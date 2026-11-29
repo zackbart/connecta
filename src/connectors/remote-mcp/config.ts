@@ -5,12 +5,23 @@ import { assertRemoteOAuthClient, type RemoteOAuthClient } from "../../auth/down
 import { assertOAuthScope } from "../../auth/downstream-oauth.js";
 import { shortSecretWarning } from "../../sent-secrets.js";
 import { assertKnownOptions, keys, optionsOf, strings } from "../../config-schema.js";
-import type { PrincipalForwarding, RequestToken } from "../../request-token.js";
+import type {
+  AgentRequestPrincipal,
+  HumanRequestPrincipal,
+  PrincipalForwarding,
+  PrincipalRequestToken,
+  RequestPrincipal,
+  RequestToken,
+  RequestTokenInput,
+} from "../../request-token.js";
+import { forwardedCredentialFor, validForwardableKind } from "../../forwarded-credential.js";
+import { ConnectorCallError } from "../../errors.js";
+import { sentSecretsFor } from "../../sent-secrets.js";
 import { type GuardedTransport } from "../../guarded-transport.js";
 import { READ_ONLY, MEMBERS, CALL_ADMISSION, REMOTE_MCP_AUTH, USAGE_GUIDE } from "../option-shapes.js";
 import type { FetchLike } from "@modelcontextprotocol/client";
-import type { ConnectorCredentialConfig } from "../../types.js";
-import type { RemoteMcpAuth, RemoteMcpOptions } from "../remote-mcp.js";
+import type { ConnectorContext, ConnectorCredentialConfig } from "../../types.js";
+import type { RemoteMcpAuth, RemoteMcpCallerAuth, RemoteMcpOptions } from "../remote-mcp.js";
 
 interface RequestAuthFields {
   type: "request";
@@ -55,6 +66,7 @@ function extraResourceHeaders(id: string, opts: RemoteMcpOptions): Readonly<Reco
     "authorization",
     ...(opts.auth?.type === "credential" ? [opts.auth.header?.trim().toLowerCase() || "authorization"] : []),
     ...(opts.auth?.type === "request" ? Object.keys(opts.auth.headers ?? {}).map((name) => name.toLowerCase()) : []),
+    ...(opts.auth?.type === "caller" ? [String(opts.auth.header).toLowerCase()] : []),
   ]);
   const normalized: Record<string, string> = Object.create(null);
   for (const [name, value] of Object.entries(opts.headers)) {
@@ -133,6 +145,80 @@ function isLoopbackHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
 }
 
+const CALLER_FRAMING = {
+  "cf-access-jwt-assertion": { header: "Cf-Access-Jwt-Assertion", scheme: null },
+  authorization: { header: "Authorization", scheme: "Bearer" },
+} as const satisfies Record<RemoteMcpCallerAuth["header"], { header: string; scheme: string | null }>;
+const AGENT_FRAMING = { header: "Authorization", scheme: "Bearer" } as const;
+
+function callerAuthFor(id: string, opts: RemoteMcpOptions, auth: RemoteMcpCallerAuth): RemoteMcpCallerAuth {
+  const path = `remoteMcp(${JSON.stringify(id)}).auth`;
+  if (!validForwardableKind(auth.kind))
+    throw new Error(`${path}.kind must name an inbound credential kind, such as "cloudflare-access".`);
+  if (!Object.hasOwn(CALLER_FRAMING, auth.header))
+    throw new Error(`${path}.header must be "cf-access-jwt-assertion" or "authorization".`);
+  if (auth.agents !== undefined && typeof auth.agents !== "function")
+    throw new Error(`${path}.agents must be a token resolver function.`);
+  if (opts.redirects !== undefined && opts.redirects !== "none")
+    throw new Error(`${path} forwards people's credentials and never follows a redirect; remove redirects.`);
+  let destination: string | undefined;
+  try {
+    destination = new URL(opts.url).origin;
+  } catch {
+    destination = undefined;
+  }
+  if (auth.trustedOrigin !== undefined) {
+    let trusted: string | undefined;
+    try {
+      const url = new URL(auth.trustedOrigin);
+      trusted = url.href === `${url.origin}/` ? url.origin : undefined;
+    } catch {
+      trusted = undefined;
+    }
+    if (trusted === undefined || trusted !== destination || !trusted.startsWith("https://"))
+      throw new Error(`${path}.trustedOrigin must be the HTTPS origin of url.`);
+  } else if (opts.fetch === undefined) {
+    throw new Error(
+      `${path} needs fetch (a service binding) or trustedOrigin naming url's HTTPS origin before it forwards people's credentials.`,
+    );
+  }
+  return Object.freeze({ ...auth });
+}
+
+function callerForwarding(id: string, auth: RemoteMcpCallerAuth): PrincipalForwarding {
+  const { kind, agents } = auth;
+  const human = (ctx: ConnectorContext): string => {
+    const credential = forwardedCredentialFor(ctx, kind);
+    if (!credential)
+      throw new ConnectorCallError(
+        "auth_required",
+        `Connector "${id}" forwards the caller's ${kind} credential, and this request carries none.`,
+      );
+    sentSecretsFor(ctx).secret(credential.token);
+    return credential.token;
+  };
+  if (!agents) {
+    const token: PrincipalRequestToken<HumanRequestPrincipal> = (ctx) => Promise.resolve().then(() => human(ctx));
+    return { accept: "human", token };
+  }
+  const invalidate = agents.invalidate;
+  const token: PrincipalRequestToken = Object.assign(
+    (ctx: ConnectorContext, input: RequestTokenInput) =>
+      input.principal.kind === "agent"
+        ? agents(ctx, input as RequestTokenInput<AgentRequestPrincipal>)
+        : Promise.resolve().then(() => human(ctx)),
+    invalidate
+      ? {
+          invalidate: (rejected: string, ctx: ConnectorContext, input: RequestTokenInput) =>
+            input.principal.kind === "agent"
+              ? invalidate(rejected, ctx, input as RequestTokenInput<AgentRequestPrincipal>)
+              : Promise.resolve(),
+        }
+      : {},
+  );
+  return { accept: "human-or-agent", token };
+}
+
 /** What every seam reads of one connector's validated configuration. */
 export interface RemoteMcpConfig {
   id: string;
@@ -146,6 +232,8 @@ export interface RemoteMcpConfig {
   isOauth: boolean;
   credentialAuth: Extract<RemoteMcpAuth, { type: "credential" }> | undefined;
   requestAuth: RequestAuthFields | undefined;
+  callerAuth: RemoteMcpCallerAuth | undefined;
+  framingFor: (principal: RequestPrincipal | undefined) => { header: string; scheme: string | null };
   forwarding: PrincipalForwarding | undefined;
   requestToken: PrincipalForwarding["token"] | RequestToken | undefined;
   principalPolicy: PrincipalForwarding["accept"] | undefined;
@@ -228,8 +316,13 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
         "`value` field only.",
     );
   }
+  const callerAuth = opts.auth?.type === "caller" ? callerAuthFor(id, opts, opts.auth) : undefined;
   // Both request shapes, read field by field; a mixture is refused below.
-  const requestAuth: RequestAuthFields | undefined = opts.auth?.type === "request" ? opts.auth : undefined;
+  const requestAuth: RequestAuthFields | undefined = callerAuth
+    ? { type: "request", principal: callerForwarding(id, callerAuth) }
+    : opts.auth?.type === "request"
+      ? opts.auth
+      : undefined;
   // Opt-in only: without it the resolver keeps receiving the context alone.
   // `principal` replaces `token`; a malformed or mixed shape has no resolver.
   const forwarding = requestAuth?.principal;
@@ -262,7 +355,8 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   const credentialConfig: ConnectorCredentialConfig = credentialAuth?.credential ?? {
     label: "API key",
   };
-  const credentialHeader = credentialAuth?.header?.trim() || "Authorization";
+  const callerFraming = callerAuth ? CALLER_FRAMING[callerAuth.header] : undefined;
+  const credentialHeader = callerFraming?.header ?? (credentialAuth?.header?.trim() || "Authorization");
   // A structural mistake in the deployment file, beside the `fields` refusal
   // above: an unsendable header name is not worth discovering on the first
   // request, where only a runtime error can report it.
@@ -275,10 +369,14 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   // `undefined` means "not stated" and takes the bearer default; `null` and
   // `""` both mean "send the stored value verbatim", which some providers
   // require for a bare API key.
-  const credentialScheme =
-    credentialAuth === undefined || credentialAuth.scheme === undefined
+  const credentialScheme = callerFraming
+    ? callerFraming.scheme
+    : credentialAuth === undefined || credentialAuth.scheme === undefined
       ? "Bearer"
       : (credentialAuth.scheme?.trim() ?? "") || null;
+  const ownFraming = { header: credentialHeader, scheme: credentialScheme };
+  const framingFor = (principal: RequestPrincipal | undefined) =>
+    callerAuth && principal?.kind === "agent" ? AGENT_FRAMING : ownFraming;
 
   // Check the destination scheme once at construction: buildTransport (and the
   // SDK's fetch) attach any static credentials to every request, so an http://
@@ -313,6 +411,8 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
     id,
     opts,
     requestAuth,
+    callerAuth,
+    framingFor,
     forwarding,
     staticClient,
     clientMetadataUrl,

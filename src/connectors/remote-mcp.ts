@@ -22,7 +22,12 @@ import { assertDownstreamOutputSafe } from "../downstream-input-context.js";
 import { runEdge } from "../runtime/run.js";
 import { credentialProbe } from "../runtime/credential-probe.js";
 import { credentialFailureClass } from "../credential-verification.js";
-import type { PrincipalForwarding, RequestToken } from "../request-token.js";
+import type {
+  AgentRequestPrincipal,
+  PrincipalForwarding,
+  PrincipalRequestToken,
+  RequestToken,
+} from "../request-token.js";
 import { tagPrincipalForwarding } from "../request-principal.js";
 import { describedEndpoint, describedUrl } from "../described.js";
 import { callerOf } from "../connector-caller.js";
@@ -110,8 +115,39 @@ export type RemoteMcpRequestAuth =
       headers?: Record<string, string>;
     };
 
+/**
+ * Forward the admitted person's own inbound credential, such as their
+ * Cloudflare Access assertion, so a downstream behind the same identity
+ * provider authenticates that person directly. Requires a `fetch` (a Workers
+ * service binding) or a `trustedOrigin` equal to `url`'s HTTPS origin, and
+ * never follows a redirect. Agents are refused unless `agents` resolves a
+ * token for them.
+ */
+export interface RemoteMcpCallerAuth {
+  type: "caller";
+  /** The inbound credential kind to forward, such as `"cloudflare-access"`. */
+  kind: string;
+  /**
+   * Where the credential rides: `"cf-access-jwt-assertion"` sends it verbatim
+   * in `Cf-Access-Jwt-Assertion`; `"authorization"` sends `Bearer <token>`.
+   */
+  header: "cf-access-jwt-assertion" | "authorization";
+  /**
+   * The HTTPS origin trusted with people's credentials, exactly `url`'s
+   * origin. Required without `fetch`; checked against `url` with it.
+   */
+  trustedOrigin?: string;
+  /**
+   * Resolve an `Authorization: Bearer` token for a declared agent, which has
+   * no person's credential to forward. Omit to refuse agents with
+   * `auth_required`. Never persisted or described.
+   */
+  agents?: PrincipalRequestToken<AgentRequestPrincipal>;
+}
+
 export type RemoteMcpAuth =
   | RemoteMcpRequestAuth
+  | RemoteMcpCallerAuth
   | { type: "headers"; headers: Record<string, string> }
   | RemoteMcpCredentialAuth
   | {
@@ -361,6 +397,7 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     credentialConfig,
     principalPolicy,
     staticClient,
+    callerAuth,
   } = rt;
   Object.assign(rt, remoteMcpErrors(rt));
   Object.assign(rt, remoteMcpTransport(rt));
@@ -404,27 +441,29 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
   // it, and a URL keeps origin and path: a CIMD document's query may carry a
   // token even though the document itself is public.
   const describedClientMetadataUrl = describedUrl(clientMetadataUrl);
-  const authDescription: ConnectorAuthDescription = requestAuth
-    ? {
-        mode: "request",
-        header: "Authorization",
-        scheme: "Bearer",
-        ...(requestAuth.headers ? { headerNames: Object.keys(requestAuth.headers) } : {}),
-      }
-    : opts.auth?.type === "headers"
-      ? { mode: "headers", headerNames: Object.keys(opts.auth.headers) }
-      : credentialAuth
-        ? { mode: "credential", header: credentialHeader, scheme: credentialScheme }
-        : isOauth
-          ? {
-              mode: "oauth",
-              ...(authorizationParams.length
-                ? { authorizationParamNames: authorizationParams.map(([name]) => name) }
-                : {}),
-              ...(oauthScope !== undefined ? { scope: oauthScope } : {}),
-              ...(describedClientMetadataUrl !== undefined ? { clientMetadataUrl: describedClientMetadataUrl } : {}),
-            }
-          : { mode: "none" };
+  const authDescription: ConnectorAuthDescription = callerAuth
+    ? { mode: "caller", header: credentialHeader, scheme: credentialScheme, callerKind: callerAuth.kind }
+    : requestAuth
+      ? {
+          mode: "request",
+          header: "Authorization",
+          scheme: "Bearer",
+          ...(requestAuth.headers ? { headerNames: Object.keys(requestAuth.headers) } : {}),
+        }
+      : opts.auth?.type === "headers"
+        ? { mode: "headers", headerNames: Object.keys(opts.auth.headers) }
+        : credentialAuth
+          ? { mode: "credential", header: credentialHeader, scheme: credentialScheme }
+          : isOauth
+            ? {
+                mode: "oauth",
+                ...(authorizationParams.length
+                  ? { authorizationParamNames: authorizationParams.map(([name]) => name) }
+                  : {}),
+                ...(oauthScope !== undefined ? { scope: oauthScope } : {}),
+                ...(describedClientMetadataUrl !== undefined ? { clientMetadataUrl: describedClientMetadataUrl } : {}),
+              }
+            : { mode: "none" };
   if (extraHeaders)
     authDescription.headerNames = [...new Set([...(authDescription.headerNames ?? []), ...Object.keys(extraHeaders)])];
   const endpoint = describedEndpoint(opts.url);
@@ -465,6 +504,7 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     ...(opts.readOnly !== undefined ? { readOnly: opts.readOnly } : {}),
     ...(opts.members !== undefined ? { members: Object.freeze([...opts.members]) } : {}),
     ...(opts.authScope !== undefined ? { authScope: opts.authScope } : {}),
+    ...(callerAuth ? { forwardCaller: Object.freeze({ kind: callerAuth.kind }) } : {}),
     ...(opts.maxResultBytes !== undefined ? { maxResultBytes: opts.maxResultBytes } : {}),
     ...(opts.callAdmission !== undefined ? { callAdmission: opts.callAdmission } : {}),
     ...(opts.usageGuide !== undefined ? { usageGuide: opts.usageGuide } : {}),

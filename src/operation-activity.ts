@@ -41,7 +41,8 @@ export function operationActivity<A, E, R>(
           connector.authScope === "personal" ||
           !connector.staticTools ||
           usesCallerIdentity(connector) ||
-          connector.describe?.().auth?.mode === "request",
+          connector.describe?.().auth?.mode === "request" ||
+          connector.describe?.().auth?.mode === "caller",
       );
     } catch {
       personal = true;

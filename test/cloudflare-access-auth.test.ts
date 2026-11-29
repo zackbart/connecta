@@ -672,8 +672,9 @@ describe("Access assertion verification without context", () => {
     const auth = cloudflareAccessAuth({ assertion });
     const value = await token();
     const expected = { ok: true, userId: "operator-1", subjectId: "operator-1" };
-    await expect(auth.authorize(asserted(value), BASE)).resolves.toEqual(expected);
-    await expect(auth.authorize(asserted(value), BASE, { waitUntil() {} } as never)).resolves.toEqual(expected);
+    const verified = { ...expected, forwardable: { kind: "cloudflare-access", token: value } };
+    await expect(auth.authorize(asserted(value), BASE)).resolves.toEqual(verified);
+    await expect(auth.authorize(asserted(value), BASE, { waitUntil() {} } as never)).resolves.toEqual(verified);
     await expect(
       auth.authorize(asserted(value), BASE, runtime({ user_uuid: "operator-1", email: "alice@example.com" })),
     ).resolves.toEqual(expected);
@@ -685,6 +686,54 @@ describe("Access assertion verification without context", () => {
     await expect(
       auth.authorize(asserted(await token({ sub: undefined, email: "alice@example.com" })), BASE),
     ).resolves.toMatchObject({ ok: true, userId: "alice@example.com" });
+  });
+
+  it("attaches the assertion as a forwardable credential only when it names the admitted person", async () => {
+    const fetcher = certs();
+    const forwardable = (value: string) => ({ kind: "cloudflare-access", token: value });
+    const context = (identity: Record<string, unknown>): InboundAuthRuntimeContext => ({
+      access: { aud: AUD, getIdentity: async () => identity },
+    });
+    const person = { user_uuid: "operator-1" };
+    const value = await token();
+    for (const auth of [cloudflareAccessAuth(), cloudflareAccessAuth({ assertion })]) {
+      await expect(auth.authorize(asserted(value), BASE, context(person))).resolves.toEqual({
+        ok: true,
+        userId: "operator-1",
+        subjectId: "operator-1",
+        forwardable: forwardable(value),
+      });
+      const unbound: [string, string, Record<string, unknown>][] = [
+        ["another person", value, { user_uuid: "operator-2" }],
+        ["an identity without user_uuid", value, { email: "alice@example.com" }],
+        ["another application", await token({ aud: ["other-application"] }), person],
+        ["an org session token", await token({ type: "org" }), person],
+        ["an expired token", await token({ exp: now() - 31, iat: now() - 3600 }), person],
+        ["a non-Access issuer", await token({ iss: "https://attacker.example" }), person],
+        ["an HS256 header", await token({}, { alg: "HS256" }), person],
+        ["a malformed assertion", "not-a-jwt", person],
+      ];
+      for (const [label, assertionValue, identity] of unbound) {
+        const result = await auth.authorize(asserted(assertionValue), BASE, context(identity));
+        expect(result.ok, label).toBe(true);
+        expect(result, label).not.toHaveProperty("forwardable");
+      }
+      const bare = await auth.authorize(new Request(`${BASE}/mcp`), BASE, context(person));
+      expect(bare).toEqual({ ok: true, userId: "operator-1", subjectId: "operator-1" });
+    }
+    const otherTeam = await token({ iss: "https://other.cloudflareaccess.com" });
+    await expect(cloudflareAccessAuth().authorize(asserted(otherTeam), BASE, context(person))).resolves.toMatchObject({
+      forwardable: forwardable(otherTeam),
+    });
+    await expect(
+      cloudflareAccessAuth({ assertion }).authorize(asserted(otherTeam), BASE, context(person)),
+    ).resolves.not.toHaveProperty("forwardable");
+    expect(fetcher).not.toHaveBeenCalled();
+    const service = await cloudflareAccessAuth({ assertion }).authorize(
+      asserted(await token({ sub: "", common_name: "robot.access" })),
+      BASE,
+    );
+    expect(service.ok).toBe(false);
   });
 
   it.each([
@@ -818,7 +867,8 @@ describe("Access assertion verification without context", () => {
     const auth = cloudflareAccessAuth({ assertion });
     const value = await token();
     const results = await Promise.all(Array.from({ length: 20 }, () => auth.authorize(asserted(value), BASE)));
-    for (const result of results) expect(result).toEqual({ ok: true, userId: "operator-1", subjectId: "operator-1" });
+    for (const result of results)
+      expect(result).toMatchObject({ ok: true, userId: "operator-1", subjectId: "operator-1" });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 

@@ -601,7 +601,10 @@ The resolver and configured transport reach the real downstream; success is
 never reuses that operator's client, even if their tokens match. Their catalog
 age and freshness observations are not retained in the shared status store;
 `catalogAgeMs` is `null` and `catalogAccess` is absent for these connectors.
-The actual catalog cache remains identity-bound. Other request
+The actual catalog cache remains identity-bound. Caller-forwarding
+connectors (`auth: { type: "caller" }`) behave the same way and forward the
+operator's own inbound credential; the Configuration card shows a "Caller's
+sign-in" badge with the forwarded header and kind, never a value. Other request
 auth, credential, OAuth and headers auth keep their existing status behavior.
 
 When no admitted caller is available, these connectors return `per_caller`:

@@ -6,16 +6,16 @@
 and package maintenance. This guide owns identity, membership, and downstream
 credential contracts; use [deployment setup](./deploying.md) for runnable steps.
 
-| Task                                                                | Sections                                                                                                                                                                                                                                                                                                      |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Connect a machine or migrate an old client                          | [Agent tokens](#agent-tokens-and-upgrading-from-earlier-tokens), [agent endpoints](#agent-endpoints), [static bearer migration](#migrating-static-bearer-clients)                                                                                                                                             |
-| Configure caller visibility, read-only endpoints, or auth ownership | [Principals and operators](#principals-visibility-and-operators), [pools](#pools), [shared and personal auth](#shared-and-personal-auth)                                                                                                                                                                      |
-| Lay out an agent's pools                                            | [Organizing an agent's pools](#organizing-an-agents-pools)                                                                                                                                                                                                                                                    |
-| Set up human sign-in                                                | [Access on Workers](#cloudflare-access-on-workers), [Clerk tokens and sessions](#clerk-oauth-tokens-and-operator-sessions), [Clerk Organizations](#one-clerk-instance-one-organization-per-deployment), [management](#human-authentication-management)                                                        |
-| Enable credential or connection controls                            | [Management permissions](#management-permissions), [start/restart/disconnect](#starting-restarting-and-disconnecting)                                                                                                                                                                                         |
-| Diagnose consent or token refresh                                   | [State at rest](#downstream-oauth-state-at-rest), [callbacks](#consents-and-callbacks), [refreshing before expiry](#refreshing-before-expiry), [refresh failures](#refresh-failures), [response bounds](#downstream-oauth-response-bounds), [safe errors](#what-a-servers-errors-may-say)                     |
-| Configure a downstream OAuth client or HTTP handler                 | [Client registration](#downstream-oauth-client-registration), [api() OAuth](#downstream-oauth-on-api), [request-local bearer tokens](#request-local-downstream-bearer-tokens), [principal forwarding](#forwarding-the-admitted-principal), [Google hosted MCP](#google-service-account-tokens-and-hosted-mcp) |
-| Review browser or downstream URL boundaries                         | [Origins](#origins), [advertised URLs](#urls-a-downstream-advertises), [one server per grant](#one-server-per-grant)                                                                                                                                                                                          |
+| Task                                                                | Sections                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connect a machine or migrate an old client                          | [Agent tokens](#agent-tokens-and-upgrading-from-earlier-tokens), [agent endpoints](#agent-endpoints), [static bearer migration](#migrating-static-bearer-clients)                                                                                                                                                                                                          |
+| Configure caller visibility, read-only endpoints, or auth ownership | [Principals and operators](#principals-visibility-and-operators), [pools](#pools), [shared and personal auth](#shared-and-personal-auth)                                                                                                                                                                                                                                   |
+| Lay out an agent's pools                                            | [Organizing an agent's pools](#organizing-an-agents-pools)                                                                                                                                                                                                                                                                                                                 |
+| Set up human sign-in                                                | [Access on Workers](#cloudflare-access-on-workers), [Clerk tokens and sessions](#clerk-oauth-tokens-and-operator-sessions), [Clerk Organizations](#one-clerk-instance-one-organization-per-deployment), [management](#human-authentication-management)                                                                                                                     |
+| Enable credential or connection controls                            | [Management permissions](#management-permissions), [start/restart/disconnect](#starting-restarting-and-disconnecting)                                                                                                                                                                                                                                                      |
+| Diagnose consent or token refresh                                   | [State at rest](#downstream-oauth-state-at-rest), [callbacks](#consents-and-callbacks), [refreshing before expiry](#refreshing-before-expiry), [refresh failures](#refresh-failures), [response bounds](#downstream-oauth-response-bounds), [safe errors](#what-a-servers-errors-may-say)                                                                                  |
+| Configure a downstream OAuth client or HTTP handler                 | [Client registration](#downstream-oauth-client-registration), [api() OAuth](#downstream-oauth-on-api), [request-local bearer tokens](#request-local-downstream-bearer-tokens), [principal forwarding](#forwarding-the-admitted-principal), [caller forwarding](#forwarding-the-callers-own-credential), [Google hosted MCP](#google-service-account-tokens-and-hosted-mcp) |
+| Review browser or downstream URL boundaries                         | [Origins](#origins), [advertised URLs](#urls-a-downstream-advertises), [one server per grant](#one-server-per-grant)                                                                                                                                                                                                                                                       |
 
 [Credential recognition and admission](#credential-recognition-and-admission)
 defines refusal precedence.
@@ -2448,7 +2448,8 @@ the adapter disposes its result once it settles, including one that arrives
 after the deadline, and a failed disposer never changes the outcome. Missing identity, service
 identity, or unusable user ids refuse. Access service credentials can admit the
 request at the edge, but connecta requires a `cta_` token at `/agent/<pool>`
-for machine identity.
+for machine identity. An admitted person's Access token is also attached for
+connectors that [forward the caller](#the-cloudflare-access-credential).
 
 Cloudflare sometimes omits `ctx.access` from the first request on a fresh
 Worker isolate, although Access admitted that request and forwarded its
@@ -3635,6 +3636,174 @@ authorization servers the downstream names.
 
 Contributor evidence: `test/remote-mcp-principal-forwarding.test.ts` runs on
 Node and, through a real service binding, on workerd.
+
+### Forwarding the caller's own credential
+
+When people sign in through Cloudflare Access, or another inbound auth that
+verifies a signed credential the person presented, a connector can send that
+same credential to its downstream. A service behind the same identity
+provider then authenticates the person directly, with no per-connector OAuth,
+no shared API token, and no assertion for the deployment to sign. This is
+opt-in per connector; a deployment that configures nothing forwards nothing.
+
+```ts
+const notes = remoteMcp("notes", {
+  url: "https://notes.example.com/mcp",
+  fetch: (input, init) => env.NOTES.fetch(input, init),
+  auth: { type: "caller", kind: "cloudflare-access", header: "cf-access-jwt-assertion" },
+});
+```
+
+- `kind` names the inbound credential to forward. `cloudflareAccessAuth()`
+  attaches `cloudflare-access` (below). A connector forwards only the kind it
+  names, so a credential from another identity provider never reaches it.
+- `header: "cf-access-jwt-assertion"` sends the credential verbatim in
+  `Cf-Access-Jwt-Assertion`. `header: "authorization"` sends
+  `Authorization: Bearer <credential>`, for a downstream that reads a Bearer
+  token. Nothing else rides with it: no static auth headers, no stored
+  credential.
+- The destination must be trusted explicitly. Give `fetch` (a Workers service
+  binding, preferred), or set `trustedOrigin` to exactly `url`'s HTTPS origin,
+  such as `trustedOrigin: "https://notes.example.com"`. Construction refuses
+  a connector with neither, a mismatched or non-HTTPS `trustedOrigin`, a
+  cleartext `url` (as for all request auth), `authScope: "personal"`, and
+  `redirects: "same-origin"`.
+  Every redirect is refused before its target is fetched, so the credential is
+  never sent anywhere but `url`. `auth` takes one type, so caller forwarding
+  never combines with OAuth.
+- Only an admitted person carries a credential: inbound auth verified it for
+  that person on this request, and core keeps it beside the admitted identity
+  for this request alone. A person whose adapter attached none, or a different
+  kind, is refused with `auth_required` before anything is sent, and is never
+  substituted by another identity or a configured token.
+- Agents never carry a person's credential. By default they are refused with
+  `auth_required` ("refuses agents unless deployment code accepts them") before
+  anything is sent. Set `agents` to resolve an `Authorization: Bearer` token for
+  a declared agent instead; it receives
+  `{ principal: { kind: "agent", name, pool } }` as a principal-forwarding
+  resolver does, and may expose `invalidate`:
+
+  ```ts
+  auth: {
+    type: "caller",
+    kind: "cloudflare-access",
+    header: "cf-access-jwt-assertion",
+    agents: async (_ctx, { principal }) => await notesAgentToken(principal.name),
+  },
+  ```
+
+- Everything else follows [principal forwarding](#forwarding-the-admitted-principal):
+  the caller comes only from the admitting authorization, never from
+  arguments, programs or request headers; the principal and credential join
+  the client's identity, so no client, connection or catalog crosses people;
+  catalog caching is partitioned per person and credential; without an
+  admitted caller, status is the non-error `per_caller`; an operator's status
+  and catalog check forwards that operator's own credential.
+- The credential is a sent secret: every eight-unit run of it is withheld from
+  agent output, errors and paged results in that request. It is never logged,
+  stored, described or written to activity. A downstream 401 fails the call with
+  `auth_required` ("The downstream rejected the credential forwarded for this
+  caller.") and is never retried with another credential. `describe()` reports
+  `{ mode: "caller", header, scheme, callerKind }` and never a value.
+
+#### The Cloudflare Access credential
+
+`cloudflareAccessAuth()` attaches the person's Access application token as a
+`cloudflare-access` credential when it admits them:
+
+- Without `ctx.access`, with `assertion` configured: the assertion it verified.
+- With `ctx.access`: the `Cf-Access-Jwt-Assertion` header Access set on the
+  request, only when its claims name the same `user_uuid` as `sub`, include
+  `ctx.access.aud`, are an application (`type: "app"`) token, are unexpired,
+  and come from an Access issuer: the configured team's when `assertion` is set,
+  any `<team>.cloudflareaccess.com` otherwise. This check reads the claims
+  without a second signature check or any I/O; the downstream verifies the
+  signature.
+
+Otherwise the person is admitted as before and carries no credential, so
+caller-forwarding connectors refuse them. A custom adapter attaches one the
+same way, by returning `forwardable: { kind, token }` on a person's `ok`
+result, after verifying it. `kind` is 1–64 characters of `a-z`, `0-9`, `.`,
+`_` and `-`; `token` is 1–16,384 visible ASCII characters. Core ignores an
+invalid shape and a result without a person.
+
+#### Verify the forwarded credential downstream
+
+The downstream must verify the forwarded token itself; Connecta's check only
+ties it to the admitted person. For an Access token, verify it as Access's own
+RS256 JWT: signature against `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`,
+issuer `https://<team>.cloudflareaccess.com`, `type: "app"`, unexpired, and an
+`aud` that contains the **deployment's** Access application AUD tag, not the
+downstream's own, because the token was issued to the deployment. Read the
+person from `sub` (the Access user id) or `email`.
+
+Accept that audience only where the deployment can reach. Over a service
+binding, bind to a named entrypoint and verify there:
+
+```jsonc
+// The deployment's Wrangler config
+"services": [{ "binding": "NOTES", "service": "notes", "entrypoint": "Connecta" }]
+```
+
+```ts
+// The notes Worker
+import { WorkerEntrypoint } from "cloudflare:workers";
+
+export class Connecta extends WorkerEntrypoint<Env> {
+  async fetch(request: Request): Promise<Response> {
+    const person = await verifyAccessToken(request.headers.get("Cf-Access-Jwt-Assertion"), {
+      teamDomain: "team.cloudflareaccess.com",
+      audience: this.env.DEPLOYMENT_ACCESS_AUD,
+    });
+    if (!person) return new Response("forbidden", { status: 403 });
+    return notesMcp(person).fetch(request);
+  }
+}
+
+export default {
+  fetch: (request: Request, env: Env) => publicNotes(request, env),
+};
+```
+
+`verifyAccessToken` and `notesMcp` are downstream code: any JWT library that
+checks RS256 against the team's key set, the issuer, `type`, time and audience
+fits. The public default export keeps its own Access application and audience
+and never accepts the deployment's AUD. With `header: "authorization"`, read
+the token from `Authorization: Bearer` instead. Over `trustedOrigin` the
+downstream's public route sees the token; accept the deployment's audience
+there only when that route is meant to accept the deployment's people.
+
+Security notes:
+
+- An Access application token is a bearer credential for the session's
+  lifetime, often hours. Whoever holds it can replay it to any service that
+  accepts the deployment's audience until it expires. Accept that audience
+  only in services the deployment is meant to reach, and keep the Access
+  session duration short.
+- Prefer a service binding. The token never crosses the public internet or
+  another Access application, the binding entrypoint is unreachable from
+  outside, and no DNS record or redirect can send it elsewhere. `trustedOrigin` is
+  for a downstream that cannot be bound, behind HTTPS.
+- Forwarding gives the downstream no more than the person already has: the
+  downstream decides what that person may do, as it would for a direct
+  sign-in.
+- The credential lives in memory for one request. Nothing caches it across
+  requests; a new request forwards whatever its own sign-in carries, so an
+  expired or revoked session fails at the downstream with `auth_required`.
+
+#### Custom and `api()` connectors
+
+A connector opts in with `forwardCaller: { kind }`; `api()` accepts the same
+option. Core then sets `ctx.forwardedCredential` (`{ kind, token }`) on that
+connector's contexts for an admitted person carrying that kind, and registers
+the token as the request's sent secret. No other connector's context, and no
+agent's, carries it. The handler owns the rules above: send it only to a
+binding or an origin the deployment controls, with `redirect: "error"` or
+`"manual"`, and never log or store it. Construction refuses an invalid `kind`.
+
+Contributor evidence: `test/remote-mcp-principal-forwarding.test.ts` covers
+caller forwarding on Node and over a real service binding on workerd;
+`test/cloudflare-access-auth.test.ts` covers the attached Access credential.
 
 ### Google service-account tokens and hosted MCP
 

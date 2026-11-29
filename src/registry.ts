@@ -40,6 +40,7 @@ import { usesCallerIdentity, type ConnectorCaller } from "./connector-caller.js"
 import { connectorAdmits, type Member } from "./membership.js";
 import { grantGroups, grantOwnerOf } from "./oauth-grant-owner.js";
 import { forwardsPrincipal } from "./request-principal.js";
+import { forwardedCredentialFor, validForwardableKind } from "./forwarded-credential.js";
 import { canonicalJson } from "./canonical-json.js";
 import type { CredentialVault } from "./credential-contract.js";
 import { storedCredentialShape } from "./credential-rules.js";
@@ -649,6 +650,17 @@ export class Registry implements RegistryView {
       if (c.authScope !== undefined && c.authScope !== "shared" && c.authScope !== "personal") {
         throw new Error(`Invalid authScope on connector "${c.id}": expected "shared" or "personal"`);
       }
+      if (
+        c.forwardCaller !== undefined &&
+        (typeof c.forwardCaller !== "object" ||
+          c.forwardCaller === null ||
+          Object.keys(c.forwardCaller).join() !== "kind" ||
+          !validForwardableKind(c.forwardCaller.kind))
+      ) {
+        throw new Error(
+          `Connector "${c.id}" forwardCaller must be { kind } naming an inbound credential kind, such as "cloudflare-access".`,
+        );
+      }
       const configuredGuideSummary =
         typeof c.usageGuide === "object" ? normalizeGuideSummary(c.usageGuide.summary ?? "") : undefined;
       if (configuredGuideSummary !== undefined && configuredGuideSummary.length > GUIDE_SUMMARY_LENGTH) {
@@ -1005,7 +1017,12 @@ export class Registry implements RegistryView {
         : {}),
     });
     attachStorageDigestKey(context, this.opts.credentialVault);
-    sentSecretsFor(context);
+    const secrets = sentSecretsFor(context);
+    const forwarded = connector?.forwardCaller && forwardedCredentialFor(context, connector.forwardCaller.kind);
+    if (forwarded) {
+      secrets.secret(forwarded.token);
+      context.forwardedCredential = forwarded;
+    }
     wrapViewCredentials(context);
     attachOAuthPartition(context, this.oauthPartition);
     // Downstream OAuth state is sealed under the vault key, bound to the

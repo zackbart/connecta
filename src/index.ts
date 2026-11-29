@@ -530,6 +530,7 @@ export type {
   RemoteMcpOptions,
   RemoteMcpAuth,
   RemoteMcpRequestAuth,
+  RemoteMcpCallerAuth,
   RemoteMcpRedirectPolicy,
 } from "./connectors/remote-mcp.js";
 export type {
@@ -595,6 +596,7 @@ export type {
   UiAuthConfig,
   AuthResult,
   AuthenticatedIdentity,
+  ForwardableCredential,
   IdentityReference,
   JsonSchema,
   KVStorage,

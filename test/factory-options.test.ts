@@ -71,7 +71,7 @@ describe("built-in factory options", () => {
 describe("discriminated factory options", () => {
   const url = "https://mcp.example/mcp";
   const headers = { "X-Key": SECRET };
-  const MCP_AUTH = '"request", "headers", "credential", "oauth"';
+  const MCP_AUTH = '"request", "caller", "headers", "credential", "oauth"';
   const STRIPE_AUTH = '"apiKey"';
 
   // A misspelled or missing discriminant used to select no case, so the walk

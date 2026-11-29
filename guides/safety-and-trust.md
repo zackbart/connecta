@@ -137,6 +137,39 @@ The [token guide](../documentation/auth.md#issue-rotate-or-revoke-an-agent-token
 and [Vercel trust guide](../documentation/auth.md#vercel-workload-credentials)
 own availability, project/environment choices, and revocation details.
 
+## Forward the caller to services behind the same Access team
+
+When people sign in to Connecta through Cloudflare Access, a connection to
+one of the organization's own services can pass along the person's own
+Access sign-in instead of a shared key. The service checks that sign-in
+itself and sees the actual person, so nobody authorizes each connection
+separately and no shared token can act for everyone.
+
+```mermaid
+flowchart LR
+    Person["Person signed in through Access"] --> Connecta["Connecta"]
+    Connecta -- "the person's own Access token, over a service binding" --> Service["Your service"]
+    Service --> Check["Verifies the token for Connecta's Access app"]
+```
+
+```ts
+remoteMcp("notes", {
+  url: "https://notes.example.com/mcp",
+  fetch: (input, init) => env.NOTES.fetch(input, init),
+  auth: { type: "caller", kind: "cloudflare-access", header: "cf-access-jwt-assertion" },
+});
+```
+
+Each connection opts in; nothing is forwarded otherwise. Agents have no
+person's sign-in to pass along, so such a connection refuses them unless the
+deployment gives agents a token of their own. The sign-in is a bearer
+credential until it expires, so prefer a service binding, which keeps it off
+the public internet, and accept Connecta's Access audience only in the
+services meant to receive it. Connecta never logs, stores or shows it.
+
+[Caller forwarding](../documentation/auth.md#forwarding-the-callers-own-credential)
+owns the configuration, the downstream verification and the security rules.
+
 ## What the operator remains responsible for
 
 | Decision                       | Why it matters                                                                                       |

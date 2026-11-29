@@ -31,6 +31,7 @@ export const REMOTE_MCP_AUTH = variants("type", {
     headers: strings(),
     principal: optionsOf<PrincipalForwarding>()(keys("accept", "token")),
   }).shape,
+  caller: optionsOf<AuthCase<"caller">>()(keys("type", "kind", "header", "trustedOrigin", "agents")).shape,
   headers: optionsOf<AuthCase<"headers">>()({ ...keys("type"), headers: strings() }).shape,
   credential: optionsOf<AuthCase<"credential">>()({
     ...keys("type", "header", "scheme"),

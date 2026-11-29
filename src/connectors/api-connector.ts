@@ -15,6 +15,7 @@ import { describedEndpoint, describedOrigin, describedTools } from "../described
 import { READ_ONLY, MEMBERS, CALL_ADMISSION, CREDENTIAL, USAGE_GUIDE } from "./option-shapes.js";
 import { assertStaticToolNames } from "../tool-name.js";
 import { registerInvocationAuth } from "../invocation-auth.js";
+import { validForwardableKind } from "../forwarded-credential.js";
 import { redactCatalog, redactSentSecrets, sentSecretsFetch } from "../sent-secrets.js";
 import { callClassification } from "../call-classification.js";
 import { classifyTool } from "../tool-safety.js";
@@ -218,6 +219,13 @@ export interface ApiOptions {
    * discovery metadata. See `Connector.usageGuide`.
    */
   usageGuide?: string | ConnectorUsageGuide;
+  /**
+   * Hand handlers the admitted person's inbound credential of this kind as
+   * `ctx.forwardedCredential`; see `Connector.forwardCaller`. Agents never
+   * carry one. A handler sends it only to a downstream the deployment
+   * controls, with `redirect: "error"` or `"manual"`, and never logs it.
+   */
+  forwardCaller?: { kind: string };
   /** Optional operator-managed credential exposed through ctx.credential and the connection in the operator UI. */
   credential?: ConnectorCredentialConfig;
   /**
@@ -281,6 +289,7 @@ export const API_OPTIONS = optionsOf<ApiOptions>()({
   members: MEMBERS,
   callAdmission: CALL_ADMISSION,
   usageGuide: USAGE_GUIDE,
+  forwardCaller: optionsOf<NonNullable<ApiOptions["forwardCaller"]>>()(keys("kind")),
   credential: CREDENTIAL,
   oauth: optionsOf<ApiOAuthConfig>()({
     ...keys(
@@ -379,6 +388,11 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
   if (opts.callAdmission !== undefined)
     CALL_ADMISSION.parse(opts.callAdmission, `api(${JSON.stringify(id)}).callAdmission`);
   assertStaticToolNames(opts.tools, `api(${JSON.stringify(id)}).tools`);
+  if (opts.forwardCaller !== undefined && !validForwardableKind(opts.forwardCaller.kind)) {
+    throw new Error(
+      `api(${JSON.stringify(id)}).forwardCaller.kind must name an inbound credential kind, such as "cloudflare-access".`,
+    );
+  }
   if (opts.oauth !== undefined && oauth === undefined) {
     throw new Error(`api() connector "${id}" declares oauth but was built without its grant; construct it with api().`);
   }
@@ -417,6 +431,7 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
       maxResultBytes: opts.maxResultBytes,
       callAdmission: opts.callAdmission,
       usageGuide: opts.usageGuide,
+      forwardCaller: opts.forwardCaller === undefined ? undefined : Object.freeze({ ...opts.forwardCaller }),
       credential: opts.credential,
       testCredential: opts.testCredential
         ? (value: string, ctx: ConnectorContext) =>

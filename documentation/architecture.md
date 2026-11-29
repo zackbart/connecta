@@ -2121,9 +2121,20 @@ does not accept before resolving, and gives `remoteMcp()` a principal key that
 joins the credential digest, so no client crosses principals. A custom `fetch`
 replaces global fetch and the owned write sender in that connector's transport,
 behind the same redirect wrapper and a same-origin guard.
+Caller forwarding (`auth: { type: "caller" }`) is principal forwarding whose
+resolver reads the admitted person's forwardable credential:
+`src/routes/shared.ts` hands an `ok` result's `forwardable` to
+`src/forwarded-credential.ts`, which keeps it in a weak map keyed by that
+request's admitted identity object, never on it, so no partition key, record
+or description serializes it. `forwardedCredentialFor` reads it back through
+`callerOf` for people only; `Registry.contextFor` sets
+`ctx.forwardedCredential` for a connector declaring `forwardCaller` and
+registers the token as a sent secret. `src/connectors/remote-mcp/config.ts`
+refuses untrusted destinations and redirects at construction and frames the
+header per principal (`framingFor`).
 `test/remote-mcp-principal-forwarding.test.ts` checks admission, forging,
 client replacement, transport confinement and secrecy on Node, and a real
-service binding on workerd.
+service binding on workerd, for both principal and caller forwarding.
 `test/google-service-account-token.test.ts` exercises signing/cache behavior on
 Node.
 Operator setup lives in [Google hosted MCP](./auth.md#google-service-account-tokens-and-hosted-mcp).

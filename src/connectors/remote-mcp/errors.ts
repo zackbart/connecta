@@ -474,7 +474,7 @@ export function remoteMcpErrors(
   | "operatorDisconnectedError"
   | "OperatorDisconnectedError"
 > {
-  const { isOauth, id, endpointOrigin, requestAuth } = rt;
+  const { isOauth, id, endpointOrigin, requestAuth, callerAuth } = rt;
 
   /**
    * Typed per-call auth signal. The `UnauthorizedError` behind it is not kept
@@ -531,7 +531,12 @@ export function remoteMcpErrors(
     }
     if (requestAuth && httpStatus === 401) {
       return attachFailureFacts(
-        new ConnectorCallError("auth_required", "The downstream rejected this request's Bearer token."),
+        new ConnectorCallError(
+          "auth_required",
+          callerAuth
+            ? "The downstream rejected the credential forwarded for this caller."
+            : "The downstream rejected this request's Bearer token.",
+        ),
         facts,
       );
     }

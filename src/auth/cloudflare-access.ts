@@ -59,7 +59,7 @@ function forbidden(error = "Cloudflare Access human identity required"): AuthRes
 }
 
 /** One human from `getIdentity()` (`user_uuid`) or a verified assertion (`sub`), `email` as fallback. */
-function human(identity: unknown, id: "user_uuid" | "sub"): AuthResult {
+function human(identity: unknown, id: "user_uuid" | "sub", assertion?: string): AuthResult {
   if (!identity || typeof identity !== "object" || Array.isArray(identity)) return forbidden();
   const fields = identity as Record<string, unknown>;
   if (
@@ -72,7 +72,45 @@ function human(identity: unknown, id: "user_uuid" | "sub"): AuthResult {
     return forbidden();
   const userId = identityString(fields, id) ?? identityString(fields, "email");
   if (!userId) return forbidden("Cloudflare Access user identity required");
-  return { ok: true, userId, subjectId: userId };
+  return {
+    ok: true,
+    userId,
+    subjectId: userId,
+    ...(assertion !== undefined ? { forwardable: { kind: "cloudflare-access", token: assertion } } : {}),
+  };
+}
+
+const ACCESS_ISSUER = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/;
+
+function audienceIncludes(aud: unknown, audience: string): boolean {
+  return aud === audience || (Array.isArray(aud) && aud.length <= 16 && aud.includes(audience));
+}
+
+function contextAssertion(
+  request: Request,
+  identity: unknown,
+  audience: string,
+  issuer: string | undefined,
+): string | undefined {
+  const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (assertion === null || !plain(identity)) return undefined;
+  const user = identityString(identity, "user_uuid");
+  const jwt = decodeJwt(assertion);
+  const claims = jwt?.claims;
+  if (
+    !user ||
+    !jwt ||
+    !claims ||
+    !rs256Header(jwt.header) ||
+    claims.sub !== user ||
+    claims.type !== "app" ||
+    typeof claims.iss !== "string" ||
+    !(issuer === undefined ? ACCESS_ISSUER.test(claims.iss) : claims.iss === issuer) ||
+    !audienceIncludes(claims.aud, audience) ||
+    !validJwtTime(claims)
+  )
+    return undefined;
+  return assertion;
 }
 
 /** Optional verification of Access's own assertion when Cloudflare omits `ctx.access`. */
@@ -150,7 +188,14 @@ function lookupIdentity(access: NonNullable<InboundAuthRuntimeContext["access"]>
  * answers a retryable 503. With `assertion` configured it instead verifies
  * that header as Access's own RS256 JWT for the team and application, and any
  * failure keeps the same 503. Present context is trusted and the header is
- * never consulted.
+ * never consulted for identity.
+ *
+ * An admitted person's assertion is attached as a `cloudflare-access`
+ * forwardable credential for connectors that forward the caller: the
+ * verified assertion, or with `ctx.access` the assertion header Access set,
+ * when its claims name the same `user_uuid`, this application's audience, an
+ * Access issuer (the configured team's, when `assertion` is set) and an
+ * unexpired time. A downstream must still verify its signature.
  */
 export function cloudflareAccessAuth(options?: CloudflareAccessOptions): InboundAuth {
   const settings = assertionSettings(options);
@@ -192,7 +237,7 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
                     !c ||
                     !rs256Header(jwt.header) ||
                     c.iss !== issuer ||
-                    !(c.aud === audience || (Array.isArray(c.aud) && c.aud.length <= 16 && c.aud.includes(audience))) ||
+                    !audienceIncludes(c.aud, audience) ||
                     c.type !== "app" ||
                     !validJwtTime(c)
                   )
@@ -213,7 +258,9 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
           } catch {
             return unavailable("access_context_unavailable", "access_keys_unavailable");
           }
-          return claims ? human(claims, "sub") : unavailable("access_context_unavailable", "access_assertion_invalid");
+          return claims
+            ? human(claims, "sub", assertion)
+            : unavailable("access_context_unavailable", "access_assertion_invalid");
         }
         if (typeof access.aud !== "string" || !/^[\x21-\x7e]{1,256}$/.test(access.aud))
           return unavailable("access_audience_invalid");
@@ -253,7 +300,7 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
           });
         }
         // Access binds ctx.access.aud to its Worker application at the edge.
-        return human(identity, "user_uuid");
+        return human(identity, "user_uuid", contextAssertion(request, identity, access.aud, settings?.issuer));
       });
     }),
   };

@@ -15,6 +15,7 @@ import type {
   InboundAuthRuntimeContext,
 } from "../types.js";
 import { identityStorageKey, validIdentityReference } from "../identity.js";
+import { admitForwardableCredential } from "../forwarded-credential.js";
 import { assertsAgents, isAgentName } from "../agent-identity.js";
 import { authenticate } from "../auth-admission.js";
 import { attachFailureFacts, carryFailureFacts, failureRecord, logFailure } from "../operator-record.js";
@@ -440,6 +441,7 @@ const authorizeNative = /* @__PURE__ */ registerAuth(
             ...(agent !== undefined ? { agent } : {}),
             interactive,
           };
+          admitForwardableCredential(identity, result.forwardable);
           return {
             ok: true,
             actor,
