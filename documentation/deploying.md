@@ -593,6 +593,18 @@ with a configuration error. Use the origin clients reach, because tokens' `resou
 must match it exactly; see
 [Clerk OAuth tokens](./auth.md#clerk-oauth-tokens-and-operator-sessions).
 
+Upgrading to 0.57.0 moves Connecta to Effect 4.1.5. A deployment that installs
+Effect itself must install `effect@4.1.5`, `@effect/platform-node@4.1.5` and
+`@effect/sql-d1@4.1.5` at exact versions. An Alchemy Worker deployment must also
+move Alchemy in the same change, because earlier Alchemy betas import
+`effect/Crypto`, which Effect 4.1 removed: install `alchemy@2.0.0-beta.87` and
+`@alchemy.run/cloudflare@2.0.0-beta.87`, and change `alchemy/Cloudflare` imports
+to `@alchemy.run/cloudflare`. The exact command is in the
+[Worker example](../examples/worker/README.md); confirm `npm ls effect` shows one
+resolved copy. Code that calls `cloudflareAccessAuth({ assertion }).authorize()`
+directly must redact the result's new `forwardable` credential before logging or
+serializing it.
+
 Before upgrading past 0.37.1 with pre-0.29 state, follow
 [Retired layout migrations](./migration-retired-layouts.md). Version 0.37.1 is
 the last bridge for KV → D1, JSON → SQLite, and OAuth layout-2 conversions.
