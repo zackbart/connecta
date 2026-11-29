@@ -17,9 +17,9 @@ import type {
 import {
   CALLER_HEADERS,
   exactHttpsOrigin,
-  forwardedCredentialFor,
   validCallerHeader,
   validForwardableKind,
+  verifiedForwardedCredential,
 } from "../../forwarded-credential.js";
 import { ConnectorCallError } from "../../errors.js";
 import { sentSecretsFor } from "../../sent-secrets.js";
@@ -183,8 +183,8 @@ function callerAuthFor(id: string, opts: RemoteMcpOptions, auth: RemoteMcpCaller
 
 function callerForwarding(id: string, auth: RemoteMcpCallerAuth): PrincipalForwarding {
   const { kind, agents } = auth;
-  const human = (ctx: ConnectorContext): string => {
-    const credential = forwardedCredentialFor(ctx, kind);
+  const human = async (ctx: ConnectorContext): Promise<string> => {
+    const credential = await verifiedForwardedCredential(ctx, kind);
     if (!credential)
       throw new ConnectorCallError(
         "auth_required",
@@ -194,15 +194,13 @@ function callerForwarding(id: string, auth: RemoteMcpCallerAuth): PrincipalForwa
     return credential.token;
   };
   if (!agents) {
-    const token: PrincipalRequestToken<HumanRequestPrincipal> = (ctx) => Promise.resolve().then(() => human(ctx));
+    const token: PrincipalRequestToken<HumanRequestPrincipal> = (ctx) => human(ctx);
     return { accept: "human", token };
   }
   const invalidate = agents.invalidate;
   const token: PrincipalRequestToken = Object.assign(
     (ctx: ConnectorContext, input: RequestTokenInput) =>
-      input.principal.kind === "agent"
-        ? agents(ctx, input as RequestTokenInput<AgentRequestPrincipal>)
-        : Promise.resolve().then(() => human(ctx)),
+      input.principal.kind === "agent" ? agents(ctx, input as RequestTokenInput<AgentRequestPrincipal>) : human(ctx),
     invalidate
       ? {
           invalidate: (rejected: string, ctx: ConnectorContext, input: RequestTokenInput) =>

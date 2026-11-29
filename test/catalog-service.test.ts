@@ -626,7 +626,10 @@ describe("discovery health across requests", () => {
         interactive: true,
       };
       if (token)
-        admitForwardableCredential(identity, { kind: "cloudflare-access", token: `eyJ.${token}.c2ln-${token}` });
+        admitForwardableCredential(identity, {
+          ok: true,
+          forwardable: { kind: "cloudflare-access", token: `eyJ.${token}.c2ln-${token}` },
+        });
       return root.scoped({
         connectorIds: ["forwarding"],
         principalKey: "alice",

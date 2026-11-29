@@ -441,7 +441,7 @@ const authorizeNative = /* @__PURE__ */ registerAuth(
             ...(agent !== undefined ? { agent } : {}),
             interactive,
           };
-          admitForwardableCredential(identity, result.forwardable);
+          admitForwardableCredential(identity, result);
           return {
             ok: true,
             actor,

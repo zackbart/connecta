@@ -40,7 +40,7 @@ import { usesCallerIdentity, type ConnectorCaller } from "./connector-caller.js"
 import { connectorAdmits, type Member } from "./membership.js";
 import { grantGroups, grantOwnerOf } from "./oauth-grant-owner.js";
 import { forwardsPrincipal } from "./request-principal.js";
-import { forwardedCredentialFor, validForwardableKind } from "./forwarded-credential.js";
+import { attachForwardedCredential, forwardedCredentialFor, validForwardableKind } from "./forwarded-credential.js";
 import { canonicalJson } from "./canonical-json.js";
 import type { CredentialVault } from "./credential-contract.js";
 import { storedCredentialShape } from "./credential-rules.js";
@@ -1200,6 +1200,7 @@ export class Registry implements RegistryView {
       if (!connector) throw new Error(`Unknown connector "${id}"`);
       if (connector.staticTools) return markCatalogFreshness(connector.staticTools, Infinity);
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
+      yield* attachForwardedCredential(ctx, connector);
       // `remoteMcp()` binds and fences its own attempts, knowing how each was made.
       const retains = !connector.forwardCaller || ctx.forwardedCredential !== undefined;
       const customListing =
@@ -1306,6 +1307,7 @@ export class Registry implements RegistryView {
       const connector = this.connectors.get(id);
       if (!connector || connector.staticTools) return undefined;
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
+      yield* attachForwardedCredential(ctx, connector);
       const peek = connector.peekCatalog
         ? yield* authInvoke<ConnectorCatalogPeek | undefined>(connector, "peekCatalog", [ctx])
         : connector.forwardCaller && ctx.forwardedCredential === undefined
@@ -1768,8 +1770,10 @@ export class Registry implements RegistryView {
                 if (shape.state === "missing") return withObservations(ownStatus({ state: "credential_required" }));
                 if (shape.state === "mismatch") return withObservations(ownStatus({ state: "auth_required" }));
               }
-              if (connector.status)
+              if (connector.status) {
+                yield* attachForwardedCredential(ctx, connector);
                 return withObservations(yield* authInvoke<ConnectorStatus>(connector, "status", [ctx]));
+              }
               yield* registryProgram(self, "getTools", id, baseUrl, requestScope, callOptions, scope);
               return withObservations({ state: "ok" });
             }),

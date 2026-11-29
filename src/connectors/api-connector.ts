@@ -18,9 +18,9 @@ import { registerInvocationAuth } from "../invocation-auth.js";
 import {
   CALLER_HEADERS,
   exactHttpsOrigin,
-  forwardedCredentialFor,
   validCallerHeader,
   validForwardableKind,
+  verifiedForwardedCredential,
 } from "../forwarded-credential.js";
 import { REDIRECT_STATUSES } from "../http-policy.js";
 import { redactCatalog, redactSentSecrets, sentSecretsFetch, sentSecretsFor } from "../sent-secrets.js";
@@ -200,10 +200,13 @@ export interface ApiHandlerContext extends ConnectorContext {
    * Present exactly when the connector declares `forwardCaller`. Sends one
    * request with the admitted person's credential in the configured header,
    * through `forwardCaller.fetch` or only to `forwardCaller.trustedOrigin`,
-   * and never follows a redirect: a 3xx answer fails the call. A caller
-   * without a credential of that kind, such as an agent, is refused with
+   * and never follows a redirect: a 301, 302, 303, 307 or 308 answer fails
+   * the call, while a 304 is returned like any other answer. A caller without
+   * a proven credential of that kind, such as an agent, is refused with
    * `auth_required` before anything is sent. The token is registered as the
-   * request's sent secret, and `forwardedCredential` is never set.
+   * request's sent secret. A handler's context never carries
+   * `forwardedCredential`, even when a connector that has one calls this
+   * connector's `callTool` with its own context.
    */
   callerFetch?: typeof fetch;
   /** Present exactly when the connector declares `oauth`. */
@@ -446,7 +449,7 @@ function callerFetch(
     : (input, init) => fetch(input, init);
   const dispatch = providerFetch(callCtx, title, false, sentSecretsFetch(ctx, send));
   return async (input, init) => {
-    const credential = forwardedCredentialFor(ctx, kind);
+    const credential = await verifiedForwardedCredential(ctx, kind);
     if (!credential)
       throw new ConnectorCallError(
         "auth_required",
@@ -588,6 +591,7 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
         ...(oauth ? { oauth: oauth.access(callCtx, { write }) } : {}),
         ...(forwardCaller ? { callerFetch: callerFetch(id, forwardCaller, ctx, callCtx, opts.title ?? id) } : {}),
       });
+      delete handlerCtx.forwardedCredential;
       setViewService(handlerCtx, ContinuationBinding, {
         connection: serviceFor(ctx, ContinuationBinding)?.connection || id,
         principal: serviceFor(ctx, ContinuationBinding)?.principal ?? null,

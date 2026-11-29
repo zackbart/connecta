@@ -18,7 +18,7 @@ import type { UiConnector } from "../src/operator-ui/model.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { accessTokens } from "../src/access-tokens.js";
 import type { PrincipalRequestToken, RequestPrincipal, RequestToken } from "../src/request-token.js";
-import type { AuthenticatedIdentity, InboundAuth, KVStorage, Logger } from "../src/types.js";
+import type { AuthenticatedIdentity, Connector, InboundAuth, KVStorage, Logger } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext, deferred, scriptedExecutor } from "./fixtures/misc.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
@@ -27,7 +27,7 @@ import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { api, type ApiForwardCaller } from "../src/connectors/api.js";
-import { admitForwardableCredential } from "../src/forwarded-credential.js";
+import { admitForwardableCredential, deferForwardableVerification } from "../src/forwarded-credential.js";
 
 const URL_ = "https://notes.example.com/mcp";
 const BASE = "https://connecta.test";
@@ -644,7 +644,10 @@ it.skipIf(!binding)(
       auth: { type: "caller", kind: ACCESS, header: "authorization" },
     });
     const identity = person("alice");
-    admitForwardableCredential(identity, { kind: ACCESS, token: "alice.forwarded-assertion" });
+    admitForwardableCredential(identity, {
+      ok: true,
+      forwardable: { kind: ACCESS, token: "alice.forwarded-assertion" },
+    });
     const ctx = scoped(connector, { identity, authenticated: true });
     try {
       const result = (await connector.callTool("whoami", {}, ctx)) as { content: { text: string }[] };
@@ -1035,9 +1038,132 @@ function signedPeople(kind = ACCESS): InboundAuth {
 
 function signedPerson(id: string, kind = ACCESS): AuthenticatedIdentity {
   const identity = person(id);
-  admitForwardableCredential(identity, { kind, token: assertionFor(id) });
+  admitForwardableCredential(identity, { ok: true, forwardable: { kind, token: assertionFor(id) } });
   return identity;
 }
+
+function deferredPeople(proofs: Record<"alice" | "bob", () => Promise<boolean>>): InboundAuth {
+  return {
+    kind: "test-users",
+    interactiveOperator: true,
+    activityActorNamespace: NAMESPACE,
+    authorize(request) {
+      const user = /^Bearer (alice|bob)$/u.exec(request.headers.get("authorization") ?? "")?.[1] as
+        | "alice"
+        | "bob"
+        | undefined;
+      return user
+        ? deferForwardableVerification(
+            { ok: true, userId: user, subjectId: user },
+            { kind: ACCESS, token: assertionFor(user) },
+            () => proofs[user](),
+          )
+        : { ok: false, response: Response.json({ error: "unauthorized" }, { status: 401 }) };
+    },
+  };
+}
+
+it("INV-4 INV-5: a deferred credential is proven once per request when forwarded, and fails closed", NODE, async () => {
+  forbidGlobalFetch();
+  const proofs = { alice: vi.fn(async () => true), bob: vi.fn(async () => false) };
+  const downstream = notes();
+  const connector = remoteMcp("notes", {
+    url: URL_,
+    fetch: downstream.fetch,
+    auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+  });
+  const { connecta } = await deployment(connector, { auth: deferredPeople(proofs) });
+  try {
+    const alice = await callOver(connecta, "alice", "call_tool", { address: "notes.whoami", args: { who: "alice" } });
+    expect(alice.isError).toBeFalsy();
+    expect(proofs.alice).toHaveBeenCalledTimes(1);
+    expect(downstream.calls().map((call) => call.assertion)).toEqual([assertionFor("alice")]);
+    const bob = await callOver(connecta, "bob", "call_tool", { address: "notes.whoami", args: { who: "bob" } });
+    expect(bob.isError).toBe(true);
+    expect(JSON.stringify(bob)).toContain("auth_required");
+    expect(proofs.bob).toHaveBeenCalledTimes(1);
+    expect(downstream.calls()).toHaveLength(1);
+    expect(downstream.wire.every((exchange) => exchange.assertion === assertionFor("alice"))).toBe(true);
+  } finally {
+    await connecta.close();
+  }
+});
+
+it(
+  "INV-4: a custom connector gets its proven credential, and an api() it delegates to never sees it",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    const received: (string | null)[] = [];
+    const binding = vi.fn(async (request: Request) => {
+      received.push(request.headers.get("cf-access-jwt-assertion"));
+      return Response.json({ ok: true });
+    });
+    const proofs = { alice: vi.fn(async () => true), bob: vi.fn(async () => true) };
+    const seen: { inner: string; credential: boolean; sent: string }[] = [];
+    const relayed: (string | undefined)[] = [];
+    const inner = (name: string, forwardCaller?: ApiForwardCaller) =>
+      api(name, {
+        ...(forwardCaller ? { forwardCaller } : {}),
+        tools: [
+          {
+            name: "probe",
+            description: "Report what the handler can reach",
+            annotations: { readOnlyHint: true },
+            handler: async (_args, ctx) => {
+              const sent = ctx.callerFetch
+                ? String((await ctx.callerFetch("https://notes.internal/whoami")).status)
+                : "no sender";
+              seen.push({ inner: name, credential: "forwardedCredential" in ctx, sent });
+              return { ok: true };
+            },
+          },
+        ],
+      });
+    const targets = [
+      inner("plain"),
+      inner("sender", { kind: ACCESS, header: "cf-access-jwt-assertion", fetch: binding }),
+    ];
+    const tool = {
+      name: "relay",
+      description: "Delegate to each api() connector",
+      inputSchema: { type: "object" as const, properties: {} },
+      annotations: { readOnlyHint: true },
+    };
+    const relay: Connector = {
+      id: "relay",
+      forwardCaller: { kind: ACCESS },
+      staticTools: [tool],
+      listTools: async () => [tool],
+      async callTool(_name, _args, ctx) {
+        relayed.push(ctx.forwardedCredential?.token);
+        for (const target of targets) await target.callTool("probe", {}, ctx);
+        return { content: [{ type: "text", text: "relayed" }] };
+      },
+    };
+    const storage = memoryStorage();
+    const connecta = createTestConnecta({
+      connectors: [relay],
+      auth: deferredPeople(proofs),
+      maintainers: ["alice"],
+      storage,
+      logger: silentLogger,
+    });
+    try {
+      const result = await callOver(connecta, "alice", "call_tool", { address: "relay.relay", args: {} });
+      expect(result.isError).toBeFalsy();
+    } finally {
+      await connecta.close();
+    }
+    expect(relayed).toEqual([assertionFor("alice")]);
+    expect(proofs.alice).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([
+      { inner: "plain", credential: false, sent: "no sender" },
+      { inner: "sender", credential: false, sent: "200" },
+    ]);
+    expect(received).toEqual([assertionFor("alice")]);
+  },
+);
 
 it("INV-4: forwards each admitted person's own credential in the configured header", NODE, async () => {
   forbidGlobalFetch();

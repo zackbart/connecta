@@ -2123,21 +2123,32 @@ replaces global fetch and the owned write sender in that connector's transport,
 behind the same redirect wrapper and a same-origin guard.
 Caller forwarding (`auth: { type: "caller" }`) is principal forwarding whose
 resolver reads the admitted person's forwardable credential:
-`src/routes/shared.ts` hands an `ok` result's `forwardable` to
-`src/forwarded-credential.ts`, which keeps it in a weak map keyed by that
-request's admitted identity object, never on it, so no partition key, record
-or description serializes it. `forwardedCredentialFor` reads it back through
-`callerOf` for people only; `Registry.contextFor` sets
-`ctx.forwardedCredential` for a connector declaring `forwardCaller` and
-registers the token as a sent secret. A custom catalog's retained partition
+`src/routes/shared.ts` hands an `ok` result to
+`src/forwarded-credential.ts`, which keeps its `forwardable`, or an unproven
+credential a built-in adapter registered beside that result object with
+`deferForwardableVerification`, in a weak map keyed by that request's
+admitted identity object, never on it, so no partition key, record or
+description serializes it. Cloudflare Access defers the signature check of a
+`ctx.access` request's assertion this way, so admission, which holds a shared
+authentication slot (`src/auth-admission.ts`), never waits on the key set.
+`forwardedCredentialFor` reads a proven credential back through `callerOf`
+for people only; `verifiedForwardedCredential` first runs a deferred proof,
+once per identity under its own deadline, and keeps the outcome.
+`Registry.contextFor` sets `ctx.forwardedCredential` for a connector
+declaring `forwardCaller` when the credential is already proven, and
+`attachForwardedCredential` proves and sets it before the registry lists,
+peeks or checks status and before `src/invocation.ts` calls a tool; each
+registers the token as a sent secret. The `remoteMcp()` resolver and
+`callerFetch` await the proof themselves. A custom catalog's retained partition
 includes a keyed digest of that credential (`customCatalogAuth` in
 `src/catalog-cache.ts`), and the registry skips retained and stale reads for a
 forwarding connector whose caller carries none. `src/connectors/remote-mcp/config.ts`
 refuses untrusted destinations, cleartext urls and redirects at construction
 and frames the header per principal (`framingFor`). `api()` never sets
 `forwardCaller` on its connector, so no context of its carries the token; it
-reads the credential itself and gives handlers `callerFetch`, which frames the
-header, confines the destination and refuses redirects.
+reads the credential itself, strips `forwardedCredential` from the handler's
+derived context, and gives handlers `callerFetch`, which frames the header,
+confines the destination and refuses redirects.
 `test/remote-mcp-principal-forwarding.test.ts` checks admission, forging,
 client replacement, transport confinement and secrecy on Node, and a real
 service binding on workerd, for both principal and caller forwarding.

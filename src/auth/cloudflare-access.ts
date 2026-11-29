@@ -1,11 +1,12 @@
 import { Effect } from "effect";
 import { withAuthenticationDeadline } from "../auth-admission.js";
+import { deferForwardableVerification } from "../forwarded-credential.js";
 import { validIdentityReference } from "../identity.js";
 import { authorizationCredential } from "../inbound-credential.js";
 import { attachFailureFacts, type AuthDenialReason } from "../operator-record.js";
-import type { AuthResult, InboundAuth, InboundAuthRuntimeContext } from "../types.js";
+import type { AuthResult, ForwardableCredential, InboundAuth, InboundAuthRuntimeContext } from "../types.js";
 import { authCall, authFlow, authMethod } from "./native.js";
-import { decodeJwt, jwksKeys, rs256Header, validJwtTime, verifyRs256 } from "./rs256-jwt.js";
+import { decodeJwt, jwksKeys, rs256Header, validJwtTime, verifyRs256, type DecodedJwt } from "./rs256-jwt.js";
 
 function identityString(identity: Record<string, unknown>, field: string): string | undefined {
   const value = identity[field];
@@ -90,59 +91,64 @@ interface AssertionVerifier {
   keys: ReturnType<typeof jwksKeys>;
 }
 
-const verifiedClaims = authMethod(
-  (request: Request, assertion: string, verifier: AssertionVerifier, audience: string) =>
-    authFlow<Record<string, unknown> | undefined>(function* () {
-      return (yield authCall(withAuthenticationDeadline, [
-        request,
-        authMethod((signal: AbortSignal) =>
-          authFlow<Record<string, unknown> | undefined>(function* () {
-            const jwt = decodeJwt(assertion);
-            const c = jwt?.claims;
-            if (
-              !jwt ||
-              !c ||
-              !rs256Header(jwt.header) ||
-              c.iss !== verifier.issuer ||
-              !audienceIncludes(c.aud, audience) ||
-              c.type !== "app" ||
-              !validJwtTime(c)
-            )
-              return undefined;
-            // A key-set failure throws: unavailable, never a verdict on the caller.
-            const key = (yield authCall(verifier.keys, [jwt.header.kid, signal])) as JsonWebKey | undefined;
-            if (!key) return undefined;
-            let valid = false;
-            try {
-              valid = (yield authCall(verifyRs256, [jwt, key, signal])) as boolean;
-            } catch {
-              signal.throwIfAborted();
-            }
-            return valid && validJwtTime(c) ? c : undefined;
-          }),
-        ),
-      ])) as Record<string, unknown> | undefined;
-    }),
+type AssertionJwt = DecodedJwt & { header: { kid: string } };
+
+function assertionClaims(assertion: string, verifier: AssertionVerifier, audience: string): AssertionJwt | undefined {
+  const jwt = decodeJwt(assertion);
+  const c = jwt?.claims;
+  return jwt &&
+    c &&
+    rs256Header(jwt.header) &&
+    c.iss === verifier.issuer &&
+    audienceIncludes(c.aud, audience) &&
+    c.type === "app" &&
+    validJwtTime(c)
+    ? (jwt as AssertionJwt)
+    : undefined;
+}
+
+const verifiedClaims = authMethod((request: Request, assertion: string, verifier: AssertionVerifier) =>
+  authFlow<Record<string, unknown> | undefined>(function* () {
+    return (yield authCall(withAuthenticationDeadline, [
+      request,
+      authMethod((signal: AbortSignal) =>
+        authFlow<Record<string, unknown> | undefined>(function* () {
+          const jwt = assertionClaims(assertion, verifier, verifier.audience);
+          if (!jwt) return undefined;
+          // A key-set failure throws: unavailable, never a verdict on the caller.
+          const key = (yield authCall(verifier.keys, [jwt.header.kid, signal])) as JsonWebKey | undefined;
+          if (!key) return undefined;
+          let valid = false;
+          try {
+            valid = (yield authCall(verifyRs256, [jwt, key, signal])) as boolean;
+          } catch {
+            signal.throwIfAborted();
+          }
+          return valid && validJwtTime(jwt.claims) ? jwt.claims : undefined;
+        }),
+      ),
+    ])) as Record<string, unknown> | undefined;
+  }),
 );
 
-const contextAssertion = authMethod(
-  (request: Request, identity: unknown, audience: string, verifier: AssertionVerifier | undefined) =>
-    authFlow<string | undefined>(function* () {
-      const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
-      if (assertion === null || !verifier || !plain(identity)) return undefined;
-      const user = identityString(identity, "user_uuid");
-      if (!user) return undefined;
-      let claims: Record<string, unknown> | undefined;
-      try {
-        claims = (yield authCall(verifiedClaims, [request, assertion, verifier, audience])) as
-          | Record<string, unknown>
-          | undefined;
-      } catch {
-        return undefined;
-      }
-      return claims?.sub === user ? assertion : undefined;
-    }),
-);
+function withContextForwardable(
+  result: AuthResult,
+  request: Request,
+  identity: unknown,
+  audience: string,
+  verifier: AssertionVerifier | undefined,
+): AuthResult {
+  const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (!result.ok || assertion === null || !verifier || !plain(identity)) return result;
+  const user = identityString(identity, "user_uuid");
+  const jwt = user === undefined ? undefined : assertionClaims(assertion, verifier, audience);
+  if (!jwt || jwt.claims.sub !== user) return result;
+  const credential: ForwardableCredential = { kind: "cloudflare-access", token: assertion };
+  return deferForwardableVerification(result, credential, async (signal) => {
+    const key = await verifier.keys(jwt.header.kid, signal);
+    return key !== undefined && (await verifyRs256(jwt, key, signal)) && validJwtTime(jwt.claims);
+  });
+}
 
 /** Optional verification of Access's own assertion when Cloudflare omits `ctx.access`. */
 export interface CloudflareAccessOptions {
@@ -222,14 +228,16 @@ function lookupIdentity(access: NonNullable<InboundAuthRuntimeContext["access"]>
  * failure keeps the same 503. Present context is trusted and the header is
  * never consulted for identity.
  *
- * With `assertion` configured, an admitted person's assertion is attached as
- * a `cloudflare-access` forwardable credential for connectors that forward
- * the caller: the verified assertion, or with `ctx.access` the assertion
- * header once its RS256 signature verifies against the team's keys and its
- * claims name the same `user_uuid`, this application's audience and an
- * unexpired time. A header that fails, or keys that cannot be read, leave
- * the person admitted with nothing to forward. Without `assertion` nothing is
- * attached.
+ * With `assertion` configured, an admitted person's assertion becomes a
+ * `cloudflare-access` credential for connectors that forward the caller.
+ * Without `ctx.access` it is the verified assertion, returned as
+ * `forwardable`. With `ctx.access` it is the assertion header when its claims
+ * name the same `user_uuid`, this application's audience and an unexpired
+ * time; admission never waits on the team's keys, and core checks its RS256
+ * signature only when a forwarding connector first needs it, so a header that
+ * fails or keys that cannot be read fail that connector with
+ * `auth_required` and leave admission untouched. Without `assertion` nothing
+ * is attached.
  */
 export function cloudflareAccessAuth(options?: CloudflareAccessOptions): InboundAuth {
   const settings = assertionSettings(options);
@@ -262,7 +270,7 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
           if (!verifier) return unavailable("access_context_unavailable");
           let claims: Record<string, unknown> | undefined;
           try {
-            claims = (yield authCall(verifiedClaims, [request, assertion, verifier, verifier.audience])) as
+            claims = (yield authCall(verifiedClaims, [request, assertion, verifier])) as
               | Record<string, unknown>
               | undefined;
           } catch {
@@ -310,10 +318,7 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
           });
         }
         // Access binds ctx.access.aud to its Worker application at the edge.
-        const forwardable = (yield authCall(contextAssertion, [request, identity, access.aud, verifier])) as
-          | string
-          | undefined;
-        return human(identity, "user_uuid", forwardable);
+        return withContextForwardable(human(identity, "user_uuid"), request, identity, access.aud, verifier);
       });
     }),
   };

@@ -284,12 +284,13 @@ export interface ConnectorContext {
    * The admitted person's own inbound credential, raw, for a custom connector
    * that declares `forwardCaller` with this credential's `kind`. Present only
    * when inbound auth admitted a person whose adapter attached a credential
-   * of that kind; never for an agent, an anonymous caller, a context no
-   * request admitted or an `api()` handler, which gets `callerFetch` instead.
-   * Connecta registers the token as a sent secret for the request, so agent
-   * output never carries it, but nothing else guards it: the connector must
-   * send it only to a destination the deployment controls, with
-   * `redirect: "manual"` and every 3xx refused, and never log, store or
+   * of that kind, and proven when the adapter defers its proof to first use;
+   * never for an agent, an anonymous caller, a context no request admitted or
+   * an `api()` handler, which gets `callerFetch` instead. Connecta registers
+   * the token as a sent secret for the request, so agent output never carries
+   * it, but nothing else guards it: the connector must send it only to a
+   * destination the deployment controls, with `redirect: "manual"` and every
+   * redirect (301, 302, 303, 307, 308) refused, and never log, store or
    * return it.
    */
   forwardedCredential?: ForwardableCredential;

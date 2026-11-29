@@ -1,11 +1,26 @@
+import { Effect } from "effect";
 import { callerOf } from "./connector-caller.js";
 import { validIdentityReference } from "./identity.js";
-import type { AuthenticatedIdentity, ConnectorContext, ForwardableCredential } from "./types.js";
+import { sentSecretsFor } from "./sent-secrets.js";
+import { withDeadline } from "./timeout.js";
+import type { AuthenticatedIdentity, AuthResult, Connector, ConnectorContext, ForwardableCredential } from "./types.js";
 
 const KIND = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const TOKEN = /^[\x21-\x7e]{1,16384}$/;
 
-const admitted = new WeakMap<AuthenticatedIdentity, ForwardableCredential>();
+const VERIFY_DEADLINE_MS = 3_000;
+
+type Verify = (signal: AbortSignal) => Promise<boolean>;
+
+interface Admitted {
+  readonly credential: ForwardableCredential;
+  verify?: Verify | undefined;
+  outcome?: Promise<boolean>;
+  verified: boolean;
+}
+
+const deferred = new WeakMap<AuthResult, { credential: ForwardableCredential; verify: Verify }>();
+const admitted = new WeakMap<AuthenticatedIdentity, Admitted>();
 
 export function validForwardableKind(kind: unknown): kind is string {
   return typeof kind === "string" && KIND.test(kind);
@@ -18,19 +33,75 @@ function forwardableCredential(value: unknown): ForwardableCredential | undefine
   return Object.freeze({ kind, token });
 }
 
-export function admitForwardableCredential(identity: AuthenticatedIdentity, value: unknown): void {
-  const credential = forwardableCredential(value);
-  if (credential && identity.agent === undefined && validIdentityReference(identity.principal))
-    admitted.set(identity, credential);
+export function deferForwardableVerification(
+  result: AuthResult,
+  credential: ForwardableCredential,
+  verify: Verify,
+): AuthResult {
+  deferred.set(result, { credential, verify });
+  return result;
 }
 
-export function forwardedCredentialFor(ctx: ConnectorContext, kind: string): ForwardableCredential | undefined {
+export function admitForwardableCredential(identity: AuthenticatedIdentity, result: AuthResult): void {
+  if (!result.ok || identity.agent !== undefined || !validIdentityReference(identity.principal)) return;
+  const pending = result.forwardable === undefined ? deferred.get(result) : undefined;
+  const credential = forwardableCredential(pending ? pending.credential : result.forwardable);
+  if (!credential) return;
+  admitted.set(
+    identity,
+    pending ? { credential, verify: pending.verify, verified: false } : { credential, verified: true },
+  );
+}
+
+function admittedFor(ctx: ConnectorContext, kind: string): Admitted | undefined {
   const caller = callerOf(ctx);
   if (!caller?.authenticated) return undefined;
   const { identity } = caller;
   if (identity.agent !== undefined || !validIdentityReference(identity.principal)) return undefined;
-  const credential = admitted.get(identity);
-  return credential?.kind === kind ? credential : undefined;
+  const entry = admitted.get(identity);
+  return entry?.credential.kind === kind ? entry : undefined;
+}
+
+export function forwardedCredentialFor(ctx: ConnectorContext, kind: string): ForwardableCredential | undefined {
+  const entry = admittedFor(ctx, kind);
+  return entry?.verified ? entry.credential : undefined;
+}
+
+function settle(entry: Admitted, verify: Verify): Promise<boolean> {
+  entry.verify = undefined;
+  return withDeadline(verify, {
+    timeoutMs: VERIFY_DEADLINE_MS,
+    timeoutError: new Error("Forwarded credential verification timed out"),
+  }).then(
+    (verified) => (entry.verified = verified === true),
+    () => false,
+  );
+}
+
+export function verifiedForwardedCredential(
+  ctx: ConnectorContext,
+  kind: string,
+): Promise<ForwardableCredential | undefined> {
+  const entry = admittedFor(ctx, kind);
+  if (!entry) return Promise.resolve(undefined);
+  if (entry.verified) return Promise.resolve(entry.credential);
+  if (entry.verify) entry.outcome = settle(entry, entry.verify);
+  return (entry.outcome ?? Promise.resolve(false)).then((verified) => (verified ? entry.credential : undefined));
+}
+
+export function attachForwardedCredential(
+  ctx: ConnectorContext,
+  connector: Connector | undefined,
+): Effect.Effect<void> {
+  const kind = connector?.forwardCaller?.kind;
+  if (kind === undefined || ctx.forwardedCredential !== undefined) return Effect.void;
+  return Effect.promise(() => verifiedForwardedCredential(ctx, kind)).pipe(
+    Effect.map((credential) => {
+      if (!credential) return;
+      sentSecretsFor(ctx).secret(credential.token);
+      ctx.forwardedCredential = credential;
+    }),
+  );
 }
 
 export const CALLER_HEADERS = {

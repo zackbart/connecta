@@ -3717,20 +3717,29 @@ admits them. Without `assertion` it attaches nothing, since it has no team
 whose keys can prove a token genuine:
 
 - Without `ctx.access`: the assertion it verified for admission.
-- With `ctx.access`: the `Cf-Access-Jwt-Assertion` header on the request, only
-  once its RS256 signature verifies against the configured team's key set
+- With `ctx.access`: the `Cf-Access-Jwt-Assertion` header on the request, when
+  its issuer is that team, its `sub` is the same `user_uuid` that `ctx.access`
+  names, its `aud` includes `ctx.access.aud`, it is an application
+  (`type: "app"`) token and it is unexpired. Admission checks only these
+  claims, with no I/O, and never waits on the key set. The RS256 signature
+  is checked against the team's key set
   (`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached as for
-  admission), its issuer is that team, its `sub` is the same `user_uuid` that
-  `ctx.access` names, its `aud` includes `ctx.access.aud`, it is an application
-  (`type: "app"`) token and it is unexpired. A header replaced by anything
-  else, such as an unsigned token with matching claims, is not attached.
+  admission) the first time a caller-forwarding connector needs the
+  credential, once per request, under its own three-second deadline and
+  outside the shared authentication capacity. Until it verifies, nothing is
+  forwarded: a header replaced by anything else, such as an unsigned token
+  with matching claims, a key set that cannot be read in time, or a timeout
+  fails that connector's work with `auth_required`, never the person's
+  admission or any other connector.
 
-Otherwise, including when the key set cannot be read, the person is admitted
-exactly as before and carries no credential, so caller-forwarding connectors
-refuse them with `auth_required`. Code that calls
-`cloudflareAccessAuth({ assertion }).authorize()` directly receives
-`forwardable` on an admitted person's result, raw token included; treat that
-result as secret. A custom adapter attaches one the same way, by returning
+Otherwise the person is admitted exactly as before and carries no
+credential, so caller-forwarding connectors refuse them with
+`auth_required`. Code that calls `cloudflareAccessAuth({ assertion }).authorize()`
+directly receives `forwardable` on a person's result admitted without
+`ctx.access`, raw token included; treat that result as secret. With
+`ctx.access` the result carries no `forwardable`: core keeps the unproven
+header beside that exact result object, so a wrapper that returns a copy
+forwards nothing. A custom adapter attaches a credential by returning
 `forwardable: { kind, token }` on a person's `ok` result, after verifying it.
 `kind` is 1–64 characters of `a-z`, `0-9`, `.`, `_` and `-`; `token` is
 1–16,384 visible ASCII characters. Core ignores an invalid shape and a result
@@ -3832,21 +3841,26 @@ api("notes", {
   `trustedOrigin`.
 - `callerFetch` replaces the handler's own value for the configured header,
   sends with `redirect: "manual"` and fails the call on any 301, 302, 303, 307
-  or 308 answer, so a redirect target never receives the credential. A request
-  to another origin than `trustedOrigin` fails before anything is sent.
-- A caller without a credential of that kind, an agent included, makes
-  `callerFetch` throw `auth_required` before anything is sent. The handler
+  or 308 answer, so a redirect target never receives the credential. A 304 is
+  not a redirect and is returned as is. A request to another origin than
+  `trustedOrigin` fails before anything is sent.
+- A caller without a credential of that kind, an agent included, or whose
+  credential cannot be proven, makes `callerFetch` throw `auth_required`
+  before anything is sent. The handler
   decides whether to call it at all.
 - The token is the request's sent secret, as above.
 
 A custom `Connector` opts in with `forwardCaller: { kind }`. Core then sets
 `ctx.forwardedCredential` (`{ kind, token }`, the raw token) on that
 connector's contexts for an admitted person carrying that kind, and registers
-the token as the request's sent secret. No other connector's context, no
-agent's, and no `api()` handler's carries it. Nothing else guards it: the
+the token as the request's sent secret. A credential whose proof is deferred
+is proven before core lists, peeks, checks the status of or calls a tool on
+that connector; any other context of it carries the credential only once
+proven. No other connector's context, no agent's, and no `api()` handler's
+carries it, even when the custom connector passes its own context to an
+`api()` connector's `callTool`. Nothing else guards it: the
 connector itself must send it only to a binding or an origin the deployment
-controls, with `redirect: "manual"` and every 3xx refused, and never log,
-store or return it. Construction refuses an invalid `kind`. A custom
+controls, with `redirect: "manual"` and every redirect (301, 302, 303, 307, 308) refused, and never log, store or return it. Construction refuses an invalid `kind`. A custom
 connector without its own `peekCatalog` has its retained catalog partitioned by
 a keyed digest of the credential, so a replaced credential never sees another's
 catalog, and a person without one gets no retained or stale catalog at all.
