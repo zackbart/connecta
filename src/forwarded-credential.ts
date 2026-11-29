@@ -10,11 +10,13 @@ const TOKEN = /^[\x21-\x7e]{1,16384}$/;
 
 const VERIFY_DEADLINE_MS = 3_000;
 
-type Verify = (signal: AbortSignal) => Promise<boolean>;
+type KeepAlive = (pending: Promise<unknown>) => void;
+type Verify = (signal: AbortSignal, keepAlive: KeepAlive) => Promise<boolean>;
 
 interface Admitted {
   readonly credential: ForwardableCredential;
   verify?: Verify | undefined;
+  keepAlive?: KeepAlive | undefined;
   outcome?: Promise<boolean>;
   verified: boolean;
 }
@@ -42,14 +44,18 @@ export function deferForwardableVerification(
   return result;
 }
 
-export function admitForwardableCredential(identity: AuthenticatedIdentity, result: AuthResult): void {
+export function admitForwardableCredential(
+  identity: AuthenticatedIdentity,
+  result: AuthResult,
+  keepAlive?: KeepAlive,
+): void {
   if (!result.ok || identity.agent !== undefined || !validIdentityReference(identity.principal)) return;
   const pending = result.forwardable === undefined ? deferred.get(result) : undefined;
   const credential = forwardableCredential(pending ? pending.credential : result.forwardable);
   if (!credential) return;
   admitted.set(
     identity,
-    pending ? { credential, verify: pending.verify, verified: false } : { credential, verified: true },
+    pending ? { credential, verify: pending.verify, keepAlive, verified: false } : { credential, verified: true },
   );
 }
 
@@ -68,8 +74,14 @@ export function forwardedCredentialFor(ctx: ConnectorContext, kind: string): For
 }
 
 function settle(entry: Admitted, verify: Verify): Promise<boolean> {
-  entry.verify = undefined;
-  return withDeadline(verify, {
+  const { keepAlive } = entry;
+  entry.verify = entry.keepAlive = undefined;
+  const hold: KeepAlive = (pending) => {
+    try {
+      keepAlive?.(pending);
+    } catch {}
+  };
+  return withDeadline((signal) => verify(signal, hold), {
     timeoutMs: VERIFY_DEADLINE_MS,
     timeoutError: new Error("Forwarded credential verification timed out"),
   }).then(

@@ -3726,7 +3726,12 @@ whose keys can prove a token genuine:
   (`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached as for
   admission) the first time a caller-forwarding connector needs the
   credential, once per request, under its own three-second deadline and
-  outside the shared authentication capacity. Until it verifies, nothing is
+  outside the shared authentication capacity. On Workers that check and any
+  key fetch it starts are handed to the request's `ctx.waitUntil`, so a
+  fetch outlives a call or response that ends first and still fills the
+  cache for later requests. A call whose own deadline is shorter ends with
+  its usual `timeout` without cancelling the check, and later calls in the
+  same request use its outcome. Until it verifies, nothing is
   forwarded: a header replaced by anything else, such as an unsigned token
   with matching claims, a key set that cannot be read in time, or a timeout
   fails that connector's work with `auth_required`, never the person's

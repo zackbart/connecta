@@ -271,6 +271,7 @@ export default defineConfig({
                 NOTES_PUBLIC: "notes-mcp",
                 NOTES_RPC: { name: "notes-mcp", entrypoint: "NotesRpc" },
                 AUTH_ADMISSION: "auth-admission",
+                ACCESS_FORWARDING: "access-forwarding",
                 AUTH_ADMISSION_SDK: "auth-admission-sdk",
                 EXECUTOR_REQUESTS: "executor-requests",
                 ...Object.fromEntries(
@@ -296,6 +297,13 @@ export default defineConfig({
                   compatibilityDate: "2025-01-01",
                   compatibilityFlags: ["nodejs_compat"],
                   d1Databases: { DB: "sql-lifetimes" },
+                },
+                {
+                  name: "access-forwarding",
+                  modules: true,
+                  script: await fixtureBundle("./test/fixtures/access-forwarding-worker.ts"),
+                  compatibilityDate: "2025-01-01",
+                  compatibilityFlags: ["nodejs_compat", "enable_request_signal", "enable_weak_ref"],
                 },
                 clerkOrganizationWorker(),
                 externalOutbound("clerk-organization-outbound", inject("clerkBackendServer")),

@@ -5,7 +5,8 @@ import { validIdentityReference } from "../identity.js";
 import { authorizationCredential } from "../inbound-credential.js";
 import { attachFailureFacts, type AuthDenialReason } from "../operator-record.js";
 import type { AuthResult, ForwardableCredential, InboundAuth, InboundAuthRuntimeContext } from "../types.js";
-import { authCall, authFlow, authMethod } from "./native.js";
+import { runEdge } from "../runtime/run.js";
+import { authCall, AuthenticationWork, authFlow, authMethod } from "./native.js";
 import { decodeJwt, jwksKeys, rs256Header, validJwtTime, verifyRs256, type DecodedJwt } from "./rs256-jwt.js";
 
 function identityString(identity: Record<string, unknown>, field: string): string | undefined {
@@ -144,11 +145,23 @@ function withContextForwardable(
   const jwt = user === undefined ? undefined : assertionClaims(assertion, verifier, audience);
   if (!jwt || jwt.claims.sub !== user) return result;
   const credential: ForwardableCredential = { kind: "cloudflare-access", token: assertion };
-  return deferForwardableVerification(result, credential, async (signal) => {
-    const key = await verifier.keys(jwt.header.kid, signal);
-    return key !== undefined && (await verifyRs256(jwt, key, signal)) && validJwtTime(jwt.claims);
-  });
+  return deferForwardableVerification(result, credential, (signal, track) =>
+    runEdge(
+      authCall<boolean>(forwardedProof, [jwt, verifier, signal]).pipe(
+        Effect.provideService(AuthenticationWork, { track }),
+      ),
+    ),
+  );
 }
+
+const forwardedProof = authMethod((jwt: AssertionJwt, verifier: AssertionVerifier, signal: AbortSignal) =>
+  authFlow<boolean>(function* () {
+    const key = (yield authCall(verifier.keys, [jwt.header.kid, signal])) as JsonWebKey | undefined;
+    return (
+      key !== undefined && ((yield authCall(verifyRs256, [jwt, key, signal])) as boolean) && validJwtTime(jwt.claims)
+    );
+  }),
+);
 
 /** Optional verification of Access's own assertion when Cloudflare omits `ctx.access`. */
 export interface CloudflareAccessOptions {

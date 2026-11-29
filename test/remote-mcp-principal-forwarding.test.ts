@@ -1090,6 +1090,78 @@ it("INV-4 INV-5: a deferred credential is proven once per request when forwarded
 });
 
 it(
+  "INV-4 INV-7: a call whose own deadline ends before the proof times out alone, and later calls in the request reuse that proof",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    const proofs = {
+      alice: vi.fn(() => new Promise<boolean>((resolve) => setTimeout(resolve, 300, true))),
+      bob: vi.fn(async () => false),
+    };
+    const downstream = notes();
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: downstream.fetch,
+      auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+    });
+    const settle = (pending: Promise<unknown>) =>
+      pending.then(
+        () => "ok",
+        (error: { details?: { code?: string } }) => error.details?.code ?? "failed",
+      );
+    const { connecta } = await deployment(connector, {
+      auth: deferredPeople(proofs),
+      executor: scriptedExecutor(async (fns) => ({
+        short: await settle(fns.call!("notes.whoami", { n: 1 }, { timeoutMs: 50 })),
+        proving: proofs.alice.mock.calls.length,
+        later: await settle(fns.call!("notes.whoami", { n: 2 })),
+        again: await settle(fns.call!("notes.whoami", { n: 3 })),
+      })),
+    });
+    try {
+      const program = await callOver(connecta, "alice", "execute_code", { code: "return 1" });
+      expect(program.isError).toBeFalsy();
+      expect(program.structuredContent.result).toEqual({ short: "timeout", proving: 1, later: "ok", again: "ok" });
+      expect(proofs.alice).toHaveBeenCalledTimes(1);
+      expect(downstream.calls().map((call) => [call.args?.n, call.assertion])).toEqual([
+        [2, assertionFor("alice")],
+        [3, assertionFor("alice")],
+      ]);
+    } finally {
+      await connecta.close();
+    }
+  },
+);
+
+const accessForwarding = bindings?.ACCESS_FORWARDING;
+
+it.skipIf(!accessForwarding)(
+  "INV-7: a request that ends before its Access key fetch keeps that fetch alive, so the next request proves promptly",
+  WORKERS,
+  async () => {
+    const call = async (timeoutMs?: number) => {
+      const response = await accessForwarding!.fetch(
+        mcpRpc("tools/call", {
+          name: "call_tool",
+          arguments: { address: "notes.whoami", args: {}, ...(timeoutMs ? { timeoutMs } : {}) },
+        }),
+      );
+      return (await readJsonRpc(response)).result as { isError?: boolean; content: { text: string }[] };
+    };
+    const early = await call(100);
+    expect(early.isError).toBe(true);
+    expect(JSON.stringify(early)).toContain("timeout");
+    const started = performance.now();
+    const next = await call();
+    expect(next.isError).toBeFalsy();
+    expect(next.content[0]!.text).toContain("forwarded");
+    expect(performance.now() - started).toBeLessThan(2_500);
+    const status = await accessForwarding!.fetch("https://connecta.test/status");
+    await expect(status.json()).resolves.toEqual({ fetches: 1 });
+  },
+);
+
+it(
   "INV-4: a custom connector gets its proven credential, and an api() it delegates to never sees it",
   NODE,
   async () => {

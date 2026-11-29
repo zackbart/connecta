@@ -441,7 +441,7 @@ const authorizeNative = /* @__PURE__ */ registerAuth(
             ...(agent !== undefined ? { agent } : {}),
             interactive,
           };
-          admitForwardableCredential(identity, result);
+          admitForwardableCredential(identity, result, runtimeContext?.waitUntil.bind(runtimeContext));
           return {
             ok: true,
             actor,

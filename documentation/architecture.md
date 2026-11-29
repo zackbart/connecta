@@ -2133,7 +2133,12 @@ description serializes it. Cloudflare Access defers the signature check of a
 authentication slot (`src/auth-admission.ts`), never waits on the key set.
 `forwardedCredentialFor` reads a proven credential back through `callerOf`
 for people only; `verifiedForwardedCredential` first runs a deferred proof,
-once per identity under its own deadline, and keeps the outcome.
+once per identity under its own deadline, and keeps the outcome. The route
+also keeps that request's `waitUntil` beside the deferred proof; the proof
+runs with it as its `AuthenticationWork`, so the shared JWKS loader in
+`src/auth/rs256-jwt.ts` hands its detached fetch to the starting invocation
+rather than an admission charge, and a caller that leaves early never
+strands the loader's pending entry.
 `Registry.contextFor` sets `ctx.forwardedCredential` for a connector
 declaring `forwardCaller` when the credential is already proven, and
 `attachForwardedCredential` proves and sets it before the registry lists,
