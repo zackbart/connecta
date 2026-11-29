@@ -11,6 +11,7 @@ const TOKEN = /^[\x21-\x7e]{1,16384}$/;
 const VERIFY_DEADLINE_MS = 3_000;
 
 type KeepAlive = (pending: Promise<unknown>) => void;
+const ignore = (): void => {};
 type Verify = (signal: AbortSignal, keepAlive: KeepAlive) => Promise<boolean>;
 
 interface Admitted {
@@ -78,7 +79,7 @@ function settle(entry: Admitted, verify: Verify): Promise<boolean> {
   entry.verify = entry.keepAlive = undefined;
   const hold: KeepAlive = (pending) => {
     try {
-      keepAlive?.(pending);
+      keepAlive?.(pending.then(ignore, ignore));
     } catch {}
   };
   return withDeadline((signal) => verify(signal, hold), {

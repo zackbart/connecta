@@ -983,3 +983,32 @@ it("INV-7: a body-held permit hands native I/O to its queued workerd request", a
     await worker.dispose();
   }
 }, 30_000);
+
+it("a rejected waitUntil promise leaves no unhandled rejection and the server keeps serving", async () => {
+  const core = createTestConnecta({ connectors: [] });
+  const reasons: unknown[] = [];
+  const onRejection = (reason: unknown) => reasons.push(reason);
+  process.on("unhandledRejection", onRejection);
+  const app = {
+    ...core,
+    fetch: async (request: Request, _env?: unknown, ctx?: unknown) => {
+      const lifetime = ctx as { waitUntil(promise: Promise<unknown>): void };
+      if (new URL(request.url).pathname === "/fail")
+        lifetime.waitUntil(Promise.reject(new Error("deferred work failed")));
+      return new Response("ok");
+    },
+  };
+  const server = listen(app, { port: 0, host: "127.0.0.1", gracefulShutdown: false });
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP address");
+  try {
+    expect((await fetch(`http://127.0.0.1:${address.port}/fail`)).status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect((await fetch(`http://127.0.0.1:${address.port}/health`)).status).toBe(200);
+    expect(reasons).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onRejection);
+    server.close();
+  }
+});
