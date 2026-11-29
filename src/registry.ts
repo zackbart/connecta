@@ -40,6 +40,7 @@ import { usesCallerIdentity, type ConnectorCaller } from "./connector-caller.js"
 import { connectorAdmits, type Member } from "./membership.js";
 import { grantGroups, grantOwnerOf } from "./oauth-grant-owner.js";
 import { forwardsPrincipal } from "./request-principal.js";
+import { attachForwardedCredential, forwardedCredentialFor, validForwardableKind } from "./forwarded-credential.js";
 import { canonicalJson } from "./canonical-json.js";
 import type { CredentialVault } from "./credential-contract.js";
 import { storedCredentialShape } from "./credential-rules.js";
@@ -649,6 +650,17 @@ export class Registry implements RegistryView {
       if (c.authScope !== undefined && c.authScope !== "shared" && c.authScope !== "personal") {
         throw new Error(`Invalid authScope on connector "${c.id}": expected "shared" or "personal"`);
       }
+      if (
+        c.forwardCaller !== undefined &&
+        (typeof c.forwardCaller !== "object" ||
+          c.forwardCaller === null ||
+          Object.keys(c.forwardCaller).join() !== "kind" ||
+          !validForwardableKind(c.forwardCaller.kind))
+      ) {
+        throw new Error(
+          `Connector "${c.id}" forwardCaller must be { kind } naming an inbound credential kind, such as "cloudflare-access".`,
+        );
+      }
       const configuredGuideSummary =
         typeof c.usageGuide === "object" ? normalizeGuideSummary(c.usageGuide.summary ?? "") : undefined;
       if (configuredGuideSummary !== undefined && configuredGuideSummary.length > GUIDE_SUMMARY_LENGTH) {
@@ -1005,7 +1017,12 @@ export class Registry implements RegistryView {
         : {}),
     });
     attachStorageDigestKey(context, this.opts.credentialVault);
-    sentSecretsFor(context);
+    const secrets = sentSecretsFor(context);
+    const forwarded = connector?.forwardCaller && forwardedCredentialFor(context, connector.forwardCaller.kind);
+    if (forwarded) {
+      secrets.secret(forwarded.token);
+      context.forwardedCredential = forwarded;
+    }
     wrapViewCredentials(context);
     attachOAuthPartition(context, this.oauthPartition);
     // Downstream OAuth state is sealed under the vault key, bound to the
@@ -1183,17 +1200,20 @@ export class Registry implements RegistryView {
       if (!connector) throw new Error(`Unknown connector "${id}"`);
       if (connector.staticTools) return markCatalogFreshness(connector.staticTools, Infinity);
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
+      yield* attachForwardedCredential(ctx, connector);
       // `remoteMcp()` binds and fences its own attempts, knowing how each was made.
-      const customListing = connector.peekCatalog
-        ? undefined
-        : yield* authCall<CustomCatalogListing | undefined>(bindCustomCatalogListing, [ctx, id]).pipe(
-            Effect.catch((failure) =>
-              Effect.sync(() => {
-                logFailure(this.opts.logger, "catalog read failed", failureRecord({ connector: id }, failure));
-                return undefined;
-              }),
-            ),
-          );
+      const retains = !connector.forwardCaller || ctx.forwardedCredential !== undefined;
+      const customListing =
+        connector.peekCatalog || !retains
+          ? undefined
+          : yield* authCall<CustomCatalogListing | undefined>(bindCustomCatalogListing, [ctx, id]).pipe(
+              Effect.catch((failure) =>
+                Effect.sync(() => {
+                  logFailure(this.opts.logger, "catalog read failed", failureRecord({ connector: id }, failure));
+                  return undefined;
+                }),
+              ),
+            );
       const listed = yield* authInvoke<ToolDef[]>(connector, "listTools", [ctx]).pipe(
         Effect.catch((error) =>
           Effect.gen({ self: this }, function* () {
@@ -1206,7 +1226,7 @@ export class Registry implements RegistryView {
                 ),
               );
             const fallback =
-              error instanceof ConnectorCallError && error.code === "unavailable"
+              retains && error instanceof ConnectorCallError && error.code === "unavailable"
                 ? yield* authCall<ToolDef[] | undefined>(customCatalogFallback, [ctx, id]).pipe(
                     Effect.catch(() => Effect.succeed(undefined)),
                   )
@@ -1287,9 +1307,12 @@ export class Registry implements RegistryView {
       const connector = this.connectors.get(id);
       if (!connector || connector.staticTools) return undefined;
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
+      yield* attachForwardedCredential(ctx, connector);
       const peek = connector.peekCatalog
         ? yield* authInvoke<ConnectorCatalogPeek | undefined>(connector, "peekCatalog", [ctx])
-        : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
+        : connector.forwardCaller && ctx.forwardedCredential === undefined
+          ? undefined
+          : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
       if (!peek || peek.tools.some((tool) => hasInvalidHeaderDeclaration(tool.inputSchema))) return undefined;
       const facts = redactCatalog(ctx, peek.tools).map(({ classification: _ignored, ...fact }) => fact);
       const overrides = this.classification[id];
@@ -1747,8 +1770,10 @@ export class Registry implements RegistryView {
                 if (shape.state === "missing") return withObservations(ownStatus({ state: "credential_required" }));
                 if (shape.state === "mismatch") return withObservations(ownStatus({ state: "auth_required" }));
               }
-              if (connector.status)
+              if (connector.status) {
+                yield* attachForwardedCredential(ctx, connector);
                 return withObservations(yield* authInvoke<ConnectorStatus>(connector, "status", [ctx]));
+              }
               yield* registryProgram(self, "getTools", id, baseUrl, requestScope, callOptions, scope);
               return withObservations({ state: "ok" });
             }),

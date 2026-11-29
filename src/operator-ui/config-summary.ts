@@ -509,6 +509,7 @@ const AUTH_MODE: Record<string, string> = {
   credential: "API key",
   oauth: "OAuth",
   request: "Request token",
+  caller: "Caller's sign-in",
 };
 
 /**
@@ -531,6 +532,7 @@ const CONNECTOR_KNOWN = [
   "auth.header",
   "auth.scheme",
   "auth.scope",
+  "auth.callerKind",
   "auth.clientMetadataUrl",
   "auth.authorizationEndpoint.origin",
   "auth.authorizationEndpoint.path",
@@ -574,6 +576,7 @@ function authBadges(connector: DescribedConnector): ConnectorBadge[] {
   if (auth?.header) mono("header", auth.scheme ? `${auth.header}: ${auth.scheme}` : auth.header);
   for (const name of auth?.headerNames ?? []) mono(`headerNames.${name}`, name);
   if (auth?.scope) mono("scope", auth.scope, { prefix: "Scope" });
+  if (auth?.callerKind) mono("callerKind", auth.callerKind, { prefix: "Forwards" });
   for (const origin of auth?.apiOrigins ?? []) mono(`apiOrigins.${origin}`, `→ ${hostOf(origin)}`, { title: origin });
   const authorize = endpointText(auth?.authorizationEndpoint);
   if (authorize) mono("authorize", authorize, { prefix: "Authorize" });

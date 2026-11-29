@@ -663,7 +663,7 @@ export function remoteMcpConnection(
           : undefined;
         if (credentialAuth || requestAuth) {
           credentialValue = preread?.credential ?? ((yield authCall(readCredential, [ctx, principal])) as string);
-          credentialFramed = credentialHeaderValue(credentialScheme, credentialValue);
+          credentialFramed = credentialHeaderValue(rt.framingFor(principal).scheme, credentialValue);
           // The principal joins the client's identity: another principal never
           // reuses this client, even if its resolver returns the same token.
           credentialDigest = (yield authCall(secretDigest, [

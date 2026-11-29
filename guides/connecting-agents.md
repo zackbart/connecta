@@ -133,6 +133,9 @@ signed in, by forwarding that person's identity. Agents cannot use such a
 connection unless the operator also allows them, and then they appear to the
 service as themselves, never as a person. See
 [forwarding the admitted principal](../documentation/auth.md#forwarding-the-admitted-principal).
+When people sign in through Cloudflare Access, such a connection can instead
+pass along the person's own sign-in, which the service verifies itself; see
+[caller forwarding](../documentation/auth.md#forwarding-the-callers-own-credential).
 
 An assistant serving several people must use a pool appropriate for everyone
 in the conversation. Its app chooses that pool; the model does not choose

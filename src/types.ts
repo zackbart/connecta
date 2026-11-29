@@ -280,6 +280,36 @@ export interface ConnectorContext {
    * it builds; build such text from it rather than spelling a tool name.
    */
   routes?: AgentRouteNames;
+  /**
+   * The admitted person's own inbound credential, raw, for a custom connector
+   * that declares `forwardCaller` with this credential's `kind`. Present only
+   * when inbound auth admitted a person whose adapter attached a credential
+   * of that kind, and proven when the adapter defers its proof to first use;
+   * never for an agent, an anonymous caller, a context no request admitted or
+   * an `api()` handler, which gets `callerFetch` instead. Connecta registers
+   * the token as a sent secret for the request, so agent output never carries
+   * it, but nothing else guards it: the connector must send it only to a
+   * destination the deployment controls, with `redirect: "manual"` and every
+   * redirect (301, 302, 303, 307, 308) refused, and never log, store or
+   * return it.
+   */
+  forwardedCredential?: ForwardableCredential;
+}
+
+/**
+ * A signed credential inbound auth verified for a person, which a connector
+ * that opts in may present to its downstream so a service behind the same
+ * identity provider authenticates that person directly.
+ */
+export interface ForwardableCredential {
+  /**
+   * Which identity provider issued it, such as `"cloudflare-access"`: 1–64
+   * characters from `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter or
+   * digit. A connector forwards only the kind it names.
+   */
+  readonly kind: string;
+  /** The credential exactly as the person presented it: 1–16,384 visible ASCII characters, no spaces. */
+  readonly token: string;
 }
 
 type ConnectorStatusState = "ok" | "per_caller" | "auth_required" | "credential_required" | "error";
@@ -360,6 +390,13 @@ export interface Connector {
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
   id: string; // address prefix; [a-z0-9_-]+
+  /**
+   * Opt in to the admitted person's inbound credential of this `kind`, as
+   * `ctx.forwardedCredential`. Without it no context carries one. Agents
+   * never have one. `remoteMcp()` sets this from `auth: { type: "caller" }`;
+   * `api()` uses its own `forwardCaller` and never exposes the token.
+   */
+  forwardCaller?: { readonly kind: string };
   /**
    * Who owns this connector's downstream authentication. `shared` keeps one
    * deployment-wide grant. `personal` isolates storage and credentials by the
@@ -535,7 +572,9 @@ export interface DescribedEndpoint {
 /** A connector's downstream authentication, without a single secret. */
 export interface ConnectorAuthDescription {
   /** `none` when the connector authenticates nothing itself. */
-  mode: "none" | "headers" | "credential" | "oauth" | "request";
+  mode: "none" | "headers" | "credential" | "oauth" | "request" | "caller";
+  /** The inbound credential kind a `caller` connector forwards. */
+  callerKind?: string;
   /** Names of deployment-owned static headers; their values never appear. */
   headerNames?: string[];
   /** Header a stored credential rides. */
@@ -740,6 +779,14 @@ export type AuthResult =
        * set it; a result from any other provider that carries it is refused.
        */
       agent?: string;
+      /**
+       * The credential this provider verified for a person, for connectors
+       * that forward the caller (`forwardCaller`). Attach it only after
+       * verifying it. Core keeps it beside the admitted identity for this
+       * request alone and never logs, stores or describes it; it is ignored on
+       * a result without a person and on an invalid shape.
+       */
+      forwardable?: ForwardableCredential;
     }
   | {
       ok: false;

@@ -188,7 +188,10 @@ for those cases. Secrets belong in deployment secret storage or the vault,
 not source literals. For a first-party downstream that already trusts this
 deployment, request auth can
 [forward the admitted principal](./auth.md#forwarding-the-admitted-principal)
-instead of asking each person to authorize it.
+instead of asking each person to authorize it. When people sign in through
+Cloudflare Access, `auth: { type: "caller" }`
+[forwards the person's own credential](./auth.md#forwarding-the-callers-own-credential)
+to a downstream behind the same Access team, which verifies it itself.
 
 Optional `fetch` sends every MCP request for one connector through a
 deployment-supplied function instead of global fetch, such as a Workers
@@ -328,7 +331,11 @@ values. With a declared static OAuth configuration, use `ctx.oauth.fetch`,
 which binds the grant to configured API origins and manages authentication.
 `api()` refuses simultaneous `oauth` and `credential` declarations.
 [Downstream OAuth on api()](./auth.md#downstream-oauth-on-api) owns a concrete
-HTTP example and the client setup contract.
+HTTP example and the client setup contract. With
+`forwardCaller: { kind, header, fetch?, trustedOrigin? }`, a handler sends the
+admitted person's own inbound credential through `ctx.callerFetch` and never
+sees the token; see
+[custom and api() connectors](./auth.md#custom-and-api-connectors).
 
 Text a handler writes for the agent that names a Connecta route, such as "call
 authorize_connector" in an auth error, uses `ctx.routes` (`ctx.routes.authorize`,

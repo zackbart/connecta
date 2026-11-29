@@ -234,7 +234,7 @@ function endpointOf(value: unknown): DescribedEndpoint | undefined {
   return describedEndpoint(value);
 }
 
-const AUTH_MODES = new Set(["none", "headers", "credential", "oauth", "request"]);
+const AUTH_MODES = new Set(["none", "headers", "credential", "oauth", "request", "caller"]);
 const SOURCE_KINDS = new Set(["remote-mcp", "api", "custom"]);
 
 /** Re-validate a connector's own description: a custom describe() may return anything. */
@@ -257,6 +257,7 @@ function copyAuth(value: unknown): ConnectorAuthDescription | undefined {
     ...(str(auth.header) !== undefined ? { header: str(auth.header)! } : {}),
     ...(auth.scheme === null || typeof auth.scheme === "string" ? { scheme: auth.scheme } : {}),
     ...(str(auth.scope) !== undefined ? { scope: str(auth.scope)! } : {}),
+    ...(str(auth.callerKind) !== undefined ? { callerKind: str(auth.callerKind)! } : {}),
     ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
     ...(authorizationEndpoint ? { authorizationEndpoint } : {}),
     ...(tokenEndpoint ? { tokenEndpoint } : {}),

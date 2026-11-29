@@ -177,7 +177,8 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
   const ctx = {
     waitUntil(promise: Promise<unknown>): void {
       pending.add(promise);
-      void promise.finally(() => pending.delete(promise));
+      const settled = () => void pending.delete(promise);
+      promise.then(settled, settled);
     },
   };
 

@@ -1,10 +1,13 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { authenticationSnapshot } from "../src/auth-admission.js";
+import { authenticate, authenticationSnapshot } from "../src/auth-admission.js";
 import { cloudflareAccessAuth } from "../src/auth/cloudflare-access.js";
+import { admitForwardableCredential, verifiedForwardedCredential } from "../src/forwarded-credential.js";
 import { failureRecord } from "../src/operator-record.js";
+import { operationView } from "../src/runtime/call.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { InboundAuthRuntimeContext } from "../src/types.js";
+import type { AuthResult, InboundAuthRuntimeContext } from "../src/types.js";
 import { makeDeployment, mcpRpc } from "./fixtures/http.js";
+import { connectorContext } from "./fixtures/misc.js";
 import { oauthVault } from "./fixtures/oauth.js";
 
 const BASE = "https://connecta.test";
@@ -17,6 +20,14 @@ function runtime(identity?: Record<string, unknown>): InboundAuthRuntimeContext 
       getIdentity: async () => identity,
     },
   };
+}
+
+function forwarded(result: AuthResult) {
+  const reference = { namespace: "cloudflare-access", id: "operator-1" };
+  const identity = { actor: { kind: "cloudflare-access", ...reference }, principal: reference, interactive: true };
+  admitForwardableCredential(identity, result);
+  const ctx = operationView(connectorContext(), { identity, authenticated: true });
+  return verifiedForwardedCredential(ctx, "cloudflare-access");
 }
 
 function workerRuntime(identity?: Record<string, unknown>) {
@@ -672,8 +683,9 @@ describe("Access assertion verification without context", () => {
     const auth = cloudflareAccessAuth({ assertion });
     const value = await token();
     const expected = { ok: true, userId: "operator-1", subjectId: "operator-1" };
-    await expect(auth.authorize(asserted(value), BASE)).resolves.toEqual(expected);
-    await expect(auth.authorize(asserted(value), BASE, { waitUntil() {} } as never)).resolves.toEqual(expected);
+    const verified = { ...expected, forwardable: { kind: "cloudflare-access", token: value } };
+    await expect(auth.authorize(asserted(value), BASE)).resolves.toEqual(verified);
+    await expect(auth.authorize(asserted(value), BASE, { waitUntil() {} } as never)).resolves.toEqual(verified);
     await expect(
       auth.authorize(asserted(value), BASE, runtime({ user_uuid: "operator-1", email: "alice@example.com" })),
     ).resolves.toEqual(expected);
@@ -685,6 +697,100 @@ describe("Access assertion verification without context", () => {
     await expect(
       auth.authorize(asserted(await token({ sub: undefined, email: "alice@example.com" })), BASE),
     ).resolves.toMatchObject({ ok: true, userId: "alice@example.com" });
+  });
+
+  it("forwards a context request's assertion only once its signature verifies and it names the admitted person", async () => {
+    const fetcher = certs();
+    const context = (identity: Record<string, unknown>): InboundAuthRuntimeContext => ({
+      access: { aud: AUD, getIdentity: async () => identity },
+    });
+    const person = { user_uuid: "operator-1" };
+    const admitted = { ok: true, userId: "operator-1", subjectId: "operator-1" };
+    const value = await token();
+    const unconfigured = await cloudflareAccessAuth().authorize(asserted(value), BASE, context(person));
+    expect(unconfigured).toEqual(admitted);
+    await expect(forwarded(unconfigured)).resolves.toBeUndefined();
+    const auth = cloudflareAccessAuth({ assertion });
+    const result = await auth.authorize(asserted(value), BASE, context(person));
+    expect(result).toEqual(admitted);
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(forwarded(result)).resolves.toEqual({ kind: "cloudflare-access", token: value });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [header, claims] = value.split(".");
+    const unbound: [string, string, Record<string, unknown>][] = [
+      ["another person", value, { user_uuid: "operator-2" }],
+      ["an identity without user_uuid", value, { email: "alice@example.com" }],
+      ["another application", await token({ aud: ["other-application"] }), person],
+      ["an org session token", await token({ type: "org" }), person],
+      ["an expired token", await token({ exp: now() - 31, iat: now() - 3600 }), person],
+      ["a non-Access issuer", await token({ iss: "https://attacker.example" }), person],
+      ["another Access team", await token({ iss: "https://other.cloudflareaccess.com" }), person],
+      ["an HS256 header", await token({}, { alg: "HS256" }), person],
+      ["an unsigned token with matching claims", `${header}.${claims}.c2lnbmF0dXJl`, person],
+      ["a token signed by an unpublished key", await token({}, {}, next.privateKey), person],
+      ["a malformed assertion", "not-a-jwt", person],
+    ];
+    for (const [label, assertionValue, identity] of unbound) {
+      const refused = await auth.authorize(asserted(assertionValue), BASE, context(identity));
+      expect(refused.ok, label).toBe(true);
+      expect(refused, label).not.toHaveProperty("forwardable");
+      await expect(forwarded(refused), label).resolves.toBeUndefined();
+    }
+    await expect(forwarded(await auth.authorize(new Request(`${BASE}/mcp`), BASE, context(person)))).resolves.toBe(
+      undefined,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("down", { status: 503 }));
+    const down = await cloudflareAccessAuth({ assertion }).authorize(asserted(value), BASE, context(person));
+    expect(down).toEqual(admitted);
+    await expect(forwarded(down)).resolves.toBeUndefined();
+    const service = await auth.authorize(asserted(await token({ sub: "", common_name: "robot.access" })), BASE);
+    expect(service.ok).toBe(false);
+  });
+
+  it("INV-7: a stalled key set never delays or holds admission, and forwarding fails closed within its deadline", async () => {
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        }),
+    );
+    const auth = cloudflareAccessAuth({ assertion });
+    const value = await token();
+    const context: InboundAuthRuntimeContext = {
+      access: { aud: AUD, getIdentity: async () => ({ user_uuid: "operator-1" }) },
+    };
+    const baseline = authenticationSnapshot();
+    const started = performance.now();
+    const admissions = await Promise.all(
+      Array.from({ length: 32 }, () =>
+        authenticate(auth, asserted(value), BASE, context, { debug() {}, info() {}, warn() {}, error() {} }),
+      ),
+    );
+    expect(performance.now() - started).toBeLessThan(1_000);
+    for (const admission of admissions) expect(admission).toMatchObject({ admitted: true, result: { ok: true } });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(authenticationSnapshot()).toMatchObject({ active: baseline.active, queued: 0 });
+    const result = admissions[0]!.admitted ? admissions[0]!.result : undefined;
+    vi.useFakeTimers();
+    const reference = { namespace: "cloudflare-access", id: "operator-1" };
+    const identity = { actor: { kind: "cloudflare-access", ...reference }, principal: reference, interactive: true };
+    admitForwardableCredential(identity, result!);
+    const ctx = operationView(connectorContext(), { identity, authenticated: true });
+    let outcome: unknown = "pending";
+    const first = verifiedForwardedCredential(ctx, "cloudflare-access").then((credential) => (outcome = credential));
+    const joined = verifiedForwardedCredential(ctx, "cloudflare-access");
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(outcome).toBe("pending");
+    expect(authenticationSnapshot()).toMatchObject({ active: baseline.active, queued: 0 });
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+    expect(outcome).toBeUndefined();
+    await expect(joined).resolves.toBeUndefined();
+    await expect(verifiedForwardedCredential(ctx, "cloudflare-access")).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
   });
 
   it.each([
@@ -818,7 +924,8 @@ describe("Access assertion verification without context", () => {
     const auth = cloudflareAccessAuth({ assertion });
     const value = await token();
     const results = await Promise.all(Array.from({ length: 20 }, () => auth.authorize(asserted(value), BASE)));
-    for (const result of results) expect(result).toEqual({ ok: true, userId: "operator-1", subjectId: "operator-1" });
+    for (const result of results)
+      expect(result).toMatchObject({ ok: true, userId: "operator-1", subjectId: "operator-1" });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 

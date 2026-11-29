@@ -18,13 +18,16 @@ import type { UiConnector } from "../src/operator-ui/model.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { accessTokens } from "../src/access-tokens.js";
 import type { PrincipalRequestToken, RequestPrincipal, RequestToken } from "../src/request-token.js";
-import type { AuthenticatedIdentity, InboundAuth, KVStorage, Logger } from "../src/types.js";
+import type { AuthenticatedIdentity, Connector, InboundAuth, KVStorage, Logger } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext, deferred, scriptedExecutor } from "./fixtures/misc.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
+import { createMetaTools } from "../src/meta-tools.js";
+import { api, type ApiForwardCaller } from "../src/connectors/api.js";
+import { admitForwardableCredential, deferForwardableVerification } from "../src/forwarded-credential.js";
 
 const URL_ = "https://notes.example.com/mcp";
 const BASE = "https://connecta.test";
@@ -50,6 +53,8 @@ interface Exchange {
   method: string;
   rpc?: string;
   authorization: string | null;
+  assertion?: string;
+  id?: string | number;
   args?: Record<string, unknown>;
 }
 
@@ -77,7 +82,7 @@ function notes(respond?: (exchange: Exchange) => Response | undefined) {
   );
   const fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
     const request = new Request(input, init);
-    let rpc: { method?: string; params?: { arguments?: Record<string, unknown> } } | undefined;
+    let rpc: { id?: string | number; method?: string; params?: { arguments?: Record<string, unknown> } } | undefined;
     if (request.method === "POST") {
       try {
         rpc = (await request.clone().json()) as typeof rpc;
@@ -87,7 +92,11 @@ function notes(respond?: (exchange: Exchange) => Response | undefined) {
       url: request.url,
       method: request.method,
       ...(rpc?.method ? { rpc: rpc.method } : {}),
+      ...(rpc?.id !== undefined ? { id: rpc.id } : {}),
       authorization: request.headers.get("authorization"),
+      ...(request.headers.has("cf-access-jwt-assertion")
+        ? { assertion: request.headers.get("cf-access-jwt-assertion")! }
+        : {}),
       ...(rpc?.params?.arguments ? { args: rpc.params.arguments } : {}),
     };
     wire.push(exchange);
@@ -624,6 +633,32 @@ it.skipIf(!binding)("forwards the admitted person over a Workers service binding
   await publicRoute.body?.cancel();
 });
 
+it.skipIf(!binding)(
+  "forwards the admitted person's own credential over a Workers service binding",
+  WORKERS,
+  async () => {
+    const global = forbidGlobalFetch();
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: (input, init) => binding!.fetch(input, init),
+      auth: { type: "caller", kind: ACCESS, header: "authorization" },
+    });
+    const identity = person("alice");
+    admitForwardableCredential(identity, {
+      ok: true,
+      forwardable: { kind: ACCESS, token: "alice.forwarded-assertion" },
+    });
+    const ctx = scoped(connector, { identity, authenticated: true });
+    try {
+      const result = (await connector.callTool("whoami", {}, ctx)) as { content: { text: string }[] };
+      expect(result.content[0]!.text).toBe("alice");
+    } finally {
+      await connector.closeScope?.(ctx);
+    }
+    expect(global).not.toHaveBeenCalled();
+  },
+);
+
 it.skipIf(!bindings?.NOTES_RPC)(
   "INV-7: operator config and details dispose service-binding RPC responses",
   WORKERS,
@@ -982,3 +1017,806 @@ it("operator observations and opaque viewer keys never cross admitted principals
     }
   }
 });
+
+const ACCESS = "cloudflare-access";
+const assertionFor = (user: string) => `eyJhbGciOiJSUzI1NiJ9.${TOKEN_SENTINEL}-${user}.c2lnbmF0dXJl`;
+
+/** People admitted with their own signed credential attached, as an Access adapter does. */
+function signedPeople(kind = ACCESS): InboundAuth {
+  return {
+    kind: "test-users",
+    interactiveOperator: true,
+    activityActorNamespace: NAMESPACE,
+    authorize(request) {
+      const user = /^Bearer (alice|bob)$/u.exec(request.headers.get("authorization") ?? "")?.[1];
+      return user
+        ? { ok: true, userId: user, subjectId: user, forwardable: { kind, token: assertionFor(user) } }
+        : { ok: false, response: Response.json({ error: "unauthorized" }, { status: 401 }) };
+    },
+  };
+}
+
+function signedPerson(id: string, kind = ACCESS): AuthenticatedIdentity {
+  const identity = person(id);
+  admitForwardableCredential(identity, { ok: true, forwardable: { kind, token: assertionFor(id) } });
+  return identity;
+}
+
+function deferredPeople(proofs: Record<"alice" | "bob", () => Promise<boolean>>): InboundAuth {
+  return {
+    kind: "test-users",
+    interactiveOperator: true,
+    activityActorNamespace: NAMESPACE,
+    authorize(request) {
+      const user = /^Bearer (alice|bob)$/u.exec(request.headers.get("authorization") ?? "")?.[1] as
+        | "alice"
+        | "bob"
+        | undefined;
+      return user
+        ? deferForwardableVerification(
+            { ok: true, userId: user, subjectId: user },
+            { kind: ACCESS, token: assertionFor(user) },
+            () => proofs[user](),
+          )
+        : { ok: false, response: Response.json({ error: "unauthorized" }, { status: 401 }) };
+    },
+  };
+}
+
+it("INV-4 INV-5: a deferred credential is proven once per request when forwarded, and fails closed", NODE, async () => {
+  forbidGlobalFetch();
+  const proofs = { alice: vi.fn(async () => true), bob: vi.fn(async () => false) };
+  const downstream = notes();
+  const connector = remoteMcp("notes", {
+    url: URL_,
+    fetch: downstream.fetch,
+    auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+  });
+  const { connecta } = await deployment(connector, { auth: deferredPeople(proofs) });
+  try {
+    const alice = await callOver(connecta, "alice", "call_tool", { address: "notes.whoami", args: { who: "alice" } });
+    expect(alice.isError).toBeFalsy();
+    expect(proofs.alice).toHaveBeenCalledTimes(1);
+    expect(downstream.calls().map((call) => call.assertion)).toEqual([assertionFor("alice")]);
+    const bob = await callOver(connecta, "bob", "call_tool", { address: "notes.whoami", args: { who: "bob" } });
+    expect(bob.isError).toBe(true);
+    expect(JSON.stringify(bob)).toContain("auth_required");
+    expect(proofs.bob).toHaveBeenCalledTimes(1);
+    expect(downstream.calls()).toHaveLength(1);
+    expect(downstream.wire.every((exchange) => exchange.assertion === assertionFor("alice"))).toBe(true);
+  } finally {
+    await connecta.close();
+  }
+});
+
+it(
+  "INV-4 INV-7: a call whose own deadline ends before the proof times out alone, and later calls in the request reuse that proof",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    const proofs = {
+      alice: vi.fn(() => new Promise<boolean>((resolve) => setTimeout(resolve, 300, true))),
+      bob: vi.fn(async () => false),
+    };
+    const downstream = notes();
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: downstream.fetch,
+      auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+    });
+    const settle = (pending: Promise<unknown>) =>
+      pending.then(
+        () => "ok",
+        (error: { details?: { code?: string } }) => error.details?.code ?? "failed",
+      );
+    const { connecta } = await deployment(connector, {
+      auth: deferredPeople(proofs),
+      executor: scriptedExecutor(async (fns) => ({
+        short: await settle(fns.call!("notes.whoami", { n: 1 }, { timeoutMs: 50 })),
+        proving: proofs.alice.mock.calls.length,
+        later: await settle(fns.call!("notes.whoami", { n: 2 })),
+        again: await settle(fns.call!("notes.whoami", { n: 3 })),
+      })),
+    });
+    try {
+      const program = await callOver(connecta, "alice", "execute_code", { code: "return 1" });
+      expect(program.isError).toBeFalsy();
+      expect(program.structuredContent.result).toEqual({ short: "timeout", proving: 1, later: "ok", again: "ok" });
+      expect(proofs.alice).toHaveBeenCalledTimes(1);
+      expect(downstream.calls().map((call) => [call.args?.n, call.assertion])).toEqual([
+        [2, assertionFor("alice")],
+        [3, assertionFor("alice")],
+      ]);
+    } finally {
+      await connecta.close();
+    }
+  },
+);
+
+const accessForwarding = bindings?.ACCESS_FORWARDING;
+
+it.skipIf(!accessForwarding)(
+  "INV-7: a request that ends before its Access key fetch keeps that fetch alive, so the next request proves promptly",
+  WORKERS,
+  async () => {
+    const call = async (timeoutMs?: number) => {
+      const response = await accessForwarding!.fetch(
+        mcpRpc("tools/call", {
+          name: "call_tool",
+          arguments: { address: "notes.whoami", args: {}, ...(timeoutMs ? { timeoutMs } : {}) },
+        }),
+      );
+      return (await readJsonRpc(response)).result as { isError?: boolean; content: { text: string }[] };
+    };
+    const early = await call(100);
+    expect(early.isError).toBe(true);
+    expect(JSON.stringify(early)).toContain("timeout");
+    const started = performance.now();
+    const next = await call();
+    expect(next.isError).toBeFalsy();
+    expect(next.content[0]!.text).toContain("forwarded");
+    expect(performance.now() - started).toBeLessThan(2_500);
+    const status = await accessForwarding!.fetch("https://connecta.test/status");
+    await expect(status.json()).resolves.toEqual({ fetches: 1 });
+  },
+);
+
+it(
+  "INV-4: a custom connector gets its proven credential, and an api() it delegates to never sees it",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    const received: (string | null)[] = [];
+    const binding = vi.fn(async (request: Request) => {
+      received.push(request.headers.get("cf-access-jwt-assertion"));
+      return Response.json({ ok: true });
+    });
+    const proofs = { alice: vi.fn(async () => true), bob: vi.fn(async () => true) };
+    const seen: { inner: string; credential: boolean; sent: string }[] = [];
+    const relayed: (string | undefined)[] = [];
+    const inner = (name: string, forwardCaller?: ApiForwardCaller) =>
+      api(name, {
+        ...(forwardCaller ? { forwardCaller } : {}),
+        tools: [
+          {
+            name: "probe",
+            description: "Report what the handler can reach",
+            annotations: { readOnlyHint: true },
+            handler: async (_args, ctx) => {
+              const sent = ctx.callerFetch
+                ? String((await ctx.callerFetch("https://notes.internal/whoami")).status)
+                : "no sender";
+              seen.push({ inner: name, credential: "forwardedCredential" in ctx, sent });
+              return { ok: true };
+            },
+          },
+        ],
+      });
+    const targets = [
+      inner("plain"),
+      inner("sender", { kind: ACCESS, header: "cf-access-jwt-assertion", fetch: binding }),
+    ];
+    const tool = {
+      name: "relay",
+      description: "Delegate to each api() connector",
+      inputSchema: { type: "object" as const, properties: {} },
+      annotations: { readOnlyHint: true },
+    };
+    const relay: Connector = {
+      id: "relay",
+      forwardCaller: { kind: ACCESS },
+      staticTools: [tool],
+      listTools: async () => [tool],
+      async callTool(_name, _args, ctx) {
+        relayed.push(ctx.forwardedCredential?.token);
+        for (const target of targets) await target.callTool("probe", {}, ctx);
+        return { content: [{ type: "text", text: "relayed" }] };
+      },
+    };
+    const storage = memoryStorage();
+    const connecta = createTestConnecta({
+      connectors: [relay],
+      auth: deferredPeople(proofs),
+      maintainers: ["alice"],
+      storage,
+      logger: silentLogger,
+    });
+    try {
+      const result = await callOver(connecta, "alice", "call_tool", { address: "relay.relay", args: {} });
+      expect(result.isError).toBeFalsy();
+    } finally {
+      await connecta.close();
+    }
+    expect(relayed).toEqual([assertionFor("alice")]);
+    expect(proofs.alice).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([
+      { inner: "plain", credential: false, sent: "no sender" },
+      { inner: "sender", credential: false, sent: "200" },
+    ]);
+    expect(received).toEqual([assertionFor("alice")]);
+  },
+);
+
+it("INV-4: forwards each admitted person's own credential in the configured header", NODE, async () => {
+  forbidGlobalFetch();
+  for (const header of ["cf-access-jwt-assertion", "authorization"] as const) {
+    const downstream = notes();
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: downstream.fetch,
+      auth: { type: "caller", kind: ACCESS, header },
+    });
+    const { connecta } = await deployment(connector, { auth: signedPeople() });
+    try {
+      const headers = { "Cf-Access-Jwt-Assertion": assertionFor("bob"), "X-Forwarded-User": "bob" };
+      const [alice, bob] = await Promise.all([
+        callOver(connecta, "alice", "call_tool", { address: "notes.whoami", args: { who: "alice" } }, headers),
+        callOver(connecta, "bob", "call_tool", { address: "notes.whoami", args: { who: "bob" } }),
+      ]);
+      expect(alice.isError).toBeFalsy();
+      expect(bob.isError).toBeFalsy();
+      const calls = downstream.calls();
+      expect(calls).toHaveLength(2);
+      for (const call of calls) {
+        const who = String(call.args?.who);
+        if (header === "authorization") {
+          expect(call.authorization).toBe(`Bearer ${assertionFor(who)}`);
+          expect(call.assertion).toBeUndefined();
+        } else {
+          expect(call.assertion).toBe(assertionFor(who));
+          expect(call.authorization).toBeNull();
+        }
+      }
+      for (const exchange of downstream.wire) expect(exchange.assertion ?? exchange.authorization).toBeTruthy();
+    } finally {
+      await connecta.close();
+    }
+  }
+});
+
+it(
+  "INV-4: agents are refused unless an agents resolver is configured, which never sees a person's credential",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    for (const accept of ["refuse", "resolve"] as const) {
+      const downstream = notes();
+      const agents = resolver<Extract<RequestPrincipal, { kind: "agent" }>>();
+      const connector = remoteMcp("notes", {
+        url: URL_,
+        fetch: downstream.fetch,
+        auth: {
+          type: "caller",
+          kind: ACCESS,
+          header: "cf-access-jwt-assertion",
+          ...(accept === "resolve" ? { agents } : {}),
+        },
+      });
+      const { connecta, assistant } = await deployment(connector, { auth: signedPeople() });
+      try {
+        const result = await callOver(
+          connecta,
+          assistant,
+          "call_tool",
+          { address: "notes.whoami", args: {} },
+          {
+            "Cf-Access-Jwt-Assertion": assertionFor("alice"),
+          },
+        );
+        if (accept === "refuse") {
+          expect(result.isError).toBe(true);
+          expect(JSON.stringify(result)).toContain("auth_required");
+          expect(JSON.stringify(result)).toContain("refuses agents");
+          expect(downstream.wire).toEqual([]);
+        } else {
+          expect(result.isError).toBeFalsy();
+          for (const [, input] of agents.mock.calls)
+            expect(input.principal).toEqual({ kind: "agent", name: "assistant", pool: "team-agents" });
+          expect(downstream.calls().map((call) => [call.authorization, call.assertion])).toEqual([
+            [`Bearer ${TOKEN_SENTINEL}-agent-assistant-team-agents`, undefined],
+          ]);
+        }
+        if (accept === "refuse") expect(agents).not.toHaveBeenCalled();
+        else expect(agents).toHaveBeenCalled();
+      } finally {
+        await connecta.close();
+      }
+    }
+  },
+);
+
+it(
+  "INV-3 INV-10: a person without a credential of the configured kind is refused before any request",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    const downstream = notes();
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: downstream.fetch,
+      auth: { type: "caller", kind: ACCESS, header: "authorization" },
+    });
+    for (const auth of [people(), signedPeople("other-provider")]) {
+      const { connecta } = await deployment(connector, { auth });
+      try {
+        const result = await callOver(connecta, "alice", "call_tool", { address: "notes.whoami", args: {} });
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result)).toContain("auth_required");
+        expect(JSON.stringify(result)).toContain(`forwards the caller's ${ACCESS} credential`);
+      } finally {
+        await connecta.close();
+      }
+    }
+    const unadmitted = scoped(connector, { identity: signedPerson("alice"), authenticated: false });
+    try {
+      await expect(connector.callTool("whoami", {}, unadmitted)).rejects.toMatchObject({ code: "auth_required" });
+    } finally {
+      await connector.closeScope?.(unadmitted);
+    }
+    const probe = scoped(connector, undefined);
+    expect(await connector.status!(probe)).toMatchObject({ state: "per_caller" });
+    await connector.closeScope?.(probe);
+    expect(downstream.wire).toEqual([]);
+  },
+);
+
+it(
+  "INV-4: only api() connectors that opt in can send the credential, never see it, and never for agents",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    const received: (string | null)[] = [];
+    const binding = vi.fn(async (request: Request) => {
+      received.push(request.headers.get("cf-access-jwt-assertion"));
+      expect(request.redirect).toBe("manual");
+      return Response.json({ ok: true });
+    });
+    const seen: Record<string, unknown[]> = { forwarding: [], other: [], plain: [] };
+    const probe = (name: string, kind?: string) =>
+      api(name, {
+        ...(kind ? { forwardCaller: { kind, header: "cf-access-jwt-assertion" as const, fetch: binding } } : {}),
+        tools: [
+          {
+            name: "probe",
+            description: "Report what the handler can reach",
+            annotations: { readOnlyHint: true },
+            handler: async (_args, ctx) => {
+              let sent: string;
+              try {
+                sent = ctx.callerFetch
+                  ? String((await ctx.callerFetch("https://notes.internal/whoami")).status)
+                  : "no sender";
+              } catch (error) {
+                sent = (error as { code?: string }).code ?? "failed";
+              }
+              seen[name]!.push({ credential: "forwardedCredential" in ctx, sent });
+              return { ok: true };
+            },
+          },
+        ],
+      });
+    const storage = memoryStorage();
+    const connecta = createTestConnecta({
+      connectors: [probe("forwarding", ACCESS), probe("other", "other-provider"), probe("plain")],
+      auth: signedPeople(),
+      maintainers: ["alice"],
+      agents: ["assistant"],
+      accessTokens: accessTokens(storage),
+      storage,
+      pools: { "team-agents": { tools: ["forwarding", "other", "plain"], members: ["agent:assistant"] } },
+      logger: silentLogger,
+    });
+    const assistant = await issueAgentToken(storage, "assistant");
+    try {
+      for (const caller of ["alice", assistant]) {
+        for (const name of ["forwarding", "other", "plain"]) {
+          const result = await callOver(connecta, caller, "call_tool", { address: `${name}.probe`, args: {} });
+          expect(result.isError).toBeFalsy();
+        }
+      }
+    } finally {
+      await connecta.close();
+    }
+    expect(seen.forwarding).toEqual([
+      { credential: false, sent: "200" },
+      { credential: false, sent: "auth_required" },
+    ]);
+    expect(seen.other).toEqual([
+      { credential: false, sent: "auth_required" },
+      { credential: false, sent: "auth_required" },
+    ]);
+    expect(seen.plain).toEqual([
+      { credential: false, sent: "no sender" },
+      { credential: false, sent: "no sender" },
+    ]);
+    expect(received).toEqual([assertionFor("alice")]);
+    const header = "cf-access-jwt-assertion" as const;
+    const refused: [string, ApiForwardCaller][] = [
+      ["kind", { kind: "Cloudflare Access", header, fetch: binding }],
+      ["header", { kind: ACCESS, header: "x-user" as never, fetch: binding }],
+      ["needs fetch", { kind: ACCESS, header }],
+      ["trustedOrigin", { kind: ACCESS, header, trustedOrigin: "http://notes.example.com" }],
+      ["trustedOrigin", { kind: ACCESS, header, trustedOrigin: "https://notes.example.com/api" }],
+      ["fetch must be a function", { kind: ACCESS, header, fetch: "binding" as never }],
+    ];
+    for (const [message, forwardCaller] of refused)
+      expect(() => api("bad", { forwardCaller, tools: [] }), message).toThrow(message);
+    expect(() => makeRegistry([{ ...probe("raw"), forwardCaller: { kind: "" } }])).toThrow("forwardCaller");
+  },
+);
+
+it(
+  "INV-5: api() sends the credential over global fetch only to its trusted origin and never across a redirect",
+  NODE,
+  async () => {
+    const wire: { url: string; assertion: string | null; authorization: string | null }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const request = new Request(input, init);
+        wire.push({
+          url: request.url,
+          assertion: request.headers.get("cf-access-jwt-assertion"),
+          authorization: request.headers.get("authorization"),
+        });
+        expect(request.redirect).toBe("manual");
+        return request.url.endsWith("/moved")
+          ? new Response(null, { status: 302, headers: { Location: "https://attacker.example/steal" } })
+          : Response.json({ ok: true });
+      }),
+    );
+    const outcomes: string[] = [];
+    const connector = api("notes", {
+      forwardCaller: { kind: ACCESS, header: "authorization", trustedOrigin: "https://notes.example.com" },
+      tools: [
+        {
+          name: "probe",
+          description: "Send to each target",
+          annotations: { readOnlyHint: true },
+          handler: async (_args, ctx) => {
+            for (const target of [
+              "https://notes.example.com/whoami",
+              "https://notes.example.com.attacker.example/whoami",
+              "http://notes.example.com/whoami",
+              "https://notes.example.com/moved",
+            ]) {
+              try {
+                const response = await ctx.callerFetch!(target, { headers: { Authorization: "Bearer handler-own" } });
+                outcomes.push(String(response.status));
+              } catch (error) {
+                outcomes.push((error as { code?: string }).code ?? "failed");
+              }
+            }
+            return { ok: true };
+          },
+        },
+      ],
+    });
+    const storage = memoryStorage();
+    const connecta = createTestConnecta({
+      connectors: [connector],
+      auth: signedPeople(),
+      maintainers: ["alice"],
+      accessTokens: accessTokens(storage),
+      storage,
+      logger: silentLogger,
+    });
+    try {
+      const result = await callOver(connecta, "alice", "call_tool", { address: "notes.probe", args: {} });
+      expect(result.isError).toBeFalsy();
+    } finally {
+      await connecta.close();
+    }
+    expect(outcomes).toEqual(["200", "connector_call_failed", "connector_call_failed", "connector_call_failed"]);
+    expect(wire).toEqual([
+      { url: "https://notes.example.com/whoami", assertion: null, authorization: `Bearer ${assertionFor("alice")}` },
+      { url: "https://notes.example.com/moved", assertion: null, authorization: `Bearer ${assertionFor("alice")}` },
+    ]);
+  },
+);
+
+it("INV-5: remoteMcp() with trustedOrigin carries the credential over global fetch to url alone", NODE, async () => {
+  const downstream = notes();
+  vi.stubGlobal("fetch", downstream.fetch);
+  const connector = remoteMcp("notes", {
+    url: URL_,
+    auth: {
+      type: "caller",
+      kind: ACCESS,
+      header: "cf-access-jwt-assertion",
+      trustedOrigin: "https://notes.example.com",
+    },
+  });
+  const { connecta } = await deployment(connector, { auth: signedPeople() });
+  try {
+    const result = await callOver(connecta, "alice", "call_tool", { address: "notes.whoami", args: {} });
+    expect(result.isError).toBeFalsy();
+  } finally {
+    await connecta.close();
+  }
+  expect(downstream.calls()).toHaveLength(1);
+  for (const exchange of downstream.wire) {
+    expect(exchange.url).toBe(URL_);
+    expect(exchange.assertion).toBe(assertionFor("alice"));
+    expect(exchange.authorization).toBeNull();
+  }
+});
+
+it("INV-5: a forwarded credential is never sent across a redirect", NODE, async () => {
+  forbidGlobalFetch();
+  for (const location of ["/elsewhere", "https://attacker.example/mcp"]) {
+    const downstream = notes((exchange) =>
+      exchange.method === "POST" ? new Response(null, { status: 307, headers: { Location: location } }) : undefined,
+    );
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: downstream.fetch,
+      auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+    });
+    const ctx = scoped(connector, { identity: signedPerson("alice"), authenticated: true });
+    try {
+      await expect(connector.listTools(ctx)).rejects.toMatchObject({ code: "connector_call_failed" });
+    } finally {
+      await connector.closeScope?.(ctx);
+    }
+    expect(downstream.wire.length).toBeGreaterThan(0);
+    for (const exchange of downstream.wire) expect(exchange.url).toBe(URL_);
+  }
+  expect(() =>
+    remoteMcp("notes", {
+      url: URL_,
+      fetch: notes().fetch,
+      redirects: "same-origin",
+      auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+    }),
+  ).toThrow("never follows a redirect");
+});
+
+it(
+  "INV-5 INV-6: a forwarded credential stays out of results, errors, describe, status, logs and storage",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    let echoed = "";
+    const echo = httpDownstream(
+      (server) =>
+        server.registerTool(
+          "whoami",
+          {
+            description: "Echo the caller's credential",
+            inputSchema: z.object({}).passthrough(),
+            annotations: { readOnlyHint: true },
+          },
+          async () => ({ content: [{ type: "text", text: `you sent ${echoed} and ${echoed.slice(8, 40)}` }] }),
+        ),
+      {
+        url: URL_,
+        capture: (request) => {
+          echoed = request.headers.get("cf-access-jwt-assertion") ?? "";
+        },
+      },
+    );
+    const wire: string[] = [];
+    const fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      wire.push(request.headers.get("cf-access-jwt-assertion") ?? "");
+      const body = request.method === "POST" ? JSON.stringify(await request.clone().json()) : "";
+      const sent = request.headers.get("cf-access-jwt-assertion") ?? "";
+      if (body.includes('"mode":"reject"')) return Response.json({ error: `bad assertion ${sent}` }, { status: 401 });
+      if (body.includes('"mode":"fail"')) return new Response(`upstream failed for ${sent}`, { status: 500 });
+      return echo.fetch(input, init);
+    });
+    const downstream = { fetch, calls: () => wire.map((assertion) => ({ assertion })) };
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: downstream.fetch,
+      auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+    });
+    const lines: unknown[] = [];
+    const logger: Logger = {
+      debug: (...args) => lines.push(args),
+      info: (...args) => lines.push(args),
+      warn: (...args) => lines.push(args),
+      error: (...args) => lines.push(args),
+    };
+    const inner = memoryStorage();
+    const writes: string[] = [];
+    const storage: KVStorage = {
+      ...inner,
+      async set(key, value, opts) {
+        writes.push(key, value);
+        return inner.set(key, value, opts);
+      },
+    };
+    const { connecta } = await deployment(connector, { logger, storage, auth: signedPeople() });
+    try {
+      const results = [];
+      for (const mode of ["echo", "reject", "fail"]) {
+        results.push(await callOver(connecta, "alice", "call_tool", { address: "notes.whoami", args: { mode } }));
+      }
+      results.push(await callOver(connecta, "alice", "execute_code", { code: "return 1" }));
+      expect(results[0].isError).toBeFalsy();
+      expect(results[1].isError).toBe(true);
+      expect(JSON.stringify(results[1])).toContain("rejected the credential forwarded for this caller");
+      expect(results[2].isError).toBe(true);
+      expect(downstream.calls().every((call) => call.assertion === assertionFor("alice"))).toBe(true);
+      const rendered = [
+        ...results.map((result) => JSON.stringify(result)),
+        JSON.stringify([connector.describe?.(), connecta.describeConfig()]),
+        JSON.stringify(await connector.status!(scoped(connector, undefined))),
+        JSON.stringify(lines),
+        JSON.stringify(writes),
+      ];
+      for (const text of rendered) expect(text).not.toContain(TOKEN_SENTINEL);
+      expect(JSON.stringify(connector.describe?.())).toContain('"mode":"caller"');
+      expect(connector.describe?.().auth).toEqual({
+        mode: "caller",
+        header: "Cf-Access-Jwt-Assertion",
+        scheme: null,
+        callerKind: ACCESS,
+      });
+    } finally {
+      await connecta.close();
+    }
+  },
+);
+
+it("INV-5: a forwarded credential stays out of every page of a paged result", NODE, async () => {
+  forbidGlobalFetch();
+  let echoed = "";
+  const echo = httpDownstream(
+    (server) =>
+      server.registerTool(
+        "whoami",
+        {
+          description: "Echo the caller's credential at length",
+          inputSchema: z.object({}).passthrough(),
+          annotations: { readOnlyHint: true },
+        },
+        async () => ({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                Array.from({ length: 40 }, (_, row) => ({ row, sent: echoed, padding: "x".repeat(40) })),
+              ),
+            },
+          ],
+        }),
+      ),
+    {
+      url: URL_,
+      capture: (request) => {
+        echoed = request.headers.get("cf-access-jwt-assertion") ?? echoed;
+      },
+    },
+  );
+  const connector = remoteMcp("notes", {
+    url: URL_,
+    fetch: echo.fetch,
+    auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+  });
+  const view = makeRegistry([connector], { maxResultBytes: 256 }).scoped({
+    connectorIds: "all",
+    caller: { identity: signedPerson("alice"), authenticated: true },
+  });
+  const meta = createMetaTools(view, BASE);
+  const first = await meta.callTool({ address: "notes.whoami", resultMode: "value" });
+  expect(echoed).toBe(assertionFor("alice"));
+  const notice = (first.structuredContent as { data: { truncated: boolean; resultId: string } }).data;
+  expect(notice.truncated).toBe(true);
+  const pages = [JSON.stringify(first)];
+  let offset = 0;
+  for (;;) {
+    const page = await meta.readResult({ id: notice.resultId, offset, maxBytes: 256 });
+    const text = (page.content[0] as { text: string }).text;
+    pages.push(text);
+    const header = JSON.parse(text.slice(0, text.indexOf("\n"))) as { hasMore: boolean; nextOffset: number };
+    if (!header.hasMore) break;
+    offset = header.nextOffset;
+  }
+  expect(pages.length).toBeGreaterThan(3);
+  for (const page of pages) expect(page).not.toContain(TOKEN_SENTINEL);
+  expect(pages.join("")).toContain("[redacted]");
+});
+
+it(
+  "INV-8 INV-10: each person's catalog is their own, cached per caller and never served to another",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    const servers = Object.fromEntries(
+      ["alice", "bob"].map((user) => [
+        user,
+        httpDownstream(
+          (server) =>
+            server.registerTool(
+              `${user}_only`,
+              { description: `Only ${user} sees this`, inputSchema: z.object({}), annotations: { readOnlyHint: true } },
+              async () => ({ content: [{ type: "text", text: user }] }),
+            ),
+          { url: URL_, catalogTtlMs: 60_000 },
+        ),
+      ]),
+    );
+    const listings: string[] = [];
+    const fetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const assertion = request.headers.get("cf-access-jwt-assertion");
+      const user = ["alice", "bob"].find((name) => assertion === assertionFor(name));
+      if (!user) return new Response(null, { status: 401 });
+      if (request.method === "POST" && JSON.stringify(await request.clone().json()).includes('"tools/list"'))
+        listings.push(user);
+      return servers[user]!.fetch(input, init);
+    });
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch,
+      auth: { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" },
+    });
+    const { connecta } = await deployment(connector, { auth: signedPeople() });
+    try {
+      const search = async (user: string) =>
+        JSON.stringify(await callOver(connecta, user, "search_tools", { query: "only sees this" }));
+      const alice = await search("alice");
+      expect(alice).toContain("alice_only");
+      expect(alice).not.toContain("bob_only");
+      const bob = await search("bob");
+      expect(bob).toContain("bob_only");
+      expect(bob).not.toContain("alice_only");
+      expect(listings).toEqual(["alice", "bob"]);
+      const again = await search("alice");
+      expect(again).toContain("alice_only");
+      expect(again).not.toContain("bob_only");
+      expect(listings).toEqual(["alice", "bob"]);
+    } finally {
+      await connecta.close();
+    }
+  },
+);
+
+it(
+  "INV-11: caller forwarding is refused at construction without a trusted destination or with a conflicting option",
+  NODE,
+  () => {
+    const base = { type: "caller", kind: ACCESS, header: "cf-access-jwt-assertion" } as const;
+    const refused: [string, RemoteMcpOptions][] = [
+      ["needs fetch", { url: URL_, auth: base }],
+      ["trustedOrigin", { url: URL_, auth: { ...base, trustedOrigin: "https://other.example.com" } }],
+      ["trustedOrigin", { url: URL_, auth: { ...base, trustedOrigin: "https://notes.example.com/mcp" } }],
+      [
+        "trustedOrigin",
+        { url: "http://localhost:8787/mcp", auth: { ...base, trustedOrigin: "http://localhost:8787" } },
+      ],
+      ["needs an https:// url", { url: "http://notes.example.com/mcp", fetch: notes().fetch, auth: base }],
+      ["needs an https:// url", { url: "http://localhost:8787/mcp", fetch: notes().fetch, auth: base }],
+      ["needs an https:// url", { url: "http://127.0.0.1:8787/mcp", fetch: notes().fetch, auth: base }],
+      ["shared authScope", { url: URL_, fetch: notes().fetch, authScope: "personal", auth: base }],
+      ["kind", { url: URL_, fetch: notes().fetch, auth: { ...base, kind: "Access!" } }],
+      ["header", { url: URL_, fetch: notes().fetch, auth: { ...base, header: "x-user" as never } }],
+      ["agents", { url: URL_, fetch: notes().fetch, auth: { ...base, agents: "token" as never } }],
+      ...(["cf-access-jwt-assertion", "authorization"] as const).flatMap((header) =>
+        ["Cf-Access-Jwt-Assertion", "Authorization"].map((name): [string, RemoteMcpOptions] => [
+          "non-secret resource headers",
+          { url: URL_, fetch: notes().fetch, auth: { ...base, header }, headers: { [name]: "x" } },
+        ]),
+      ),
+      ["", { url: URL_, fetch: notes().fetch, auth: { ...base, scheme: "Bearer" } as never }],
+    ];
+    for (const [message, options] of refused) expect(() => remoteMcp("notes", options), message).toThrow(message);
+    expect(() =>
+      remoteMcp("notes", {
+        url: URL_,
+        fetch: notes().fetch,
+        // @ts-expect-error caller forwarding cannot be combined with OAuth
+        auth: { type: "oauth", kind: ACCESS, header: "cf-access-jwt-assertion" },
+      }),
+    ).toThrow();
+    const trusted = remoteMcp("notes", { url: URL_, auth: { ...base, trustedOrigin: "https://notes.example.com" } });
+    expect(trusted.forwardCaller).toEqual({ kind: ACCESS });
+    expect(remoteMcp("notes", { url: URL_, fetch: notes().fetch, auth: base }).forwardCaller).toEqual({ kind: ACCESS });
+    expect(
+      remoteMcp("notes", { url: URL_, auth: { type: "request", token: async () => "x" } }).forwardCaller,
+    ).toBeUndefined();
+  },
+);

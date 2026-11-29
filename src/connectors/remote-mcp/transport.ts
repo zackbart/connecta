@@ -353,7 +353,6 @@ export function remoteMcpTransport(
     skillsEnabled,
     credentialAuth,
     requestAuth,
-    credentialHeader,
   } = rt;
   // Each OAuth transport's early renewal: its bound 401 flow, run before a
   // call sends a token about to expire, owned by that call's signal.
@@ -841,7 +840,7 @@ export function remoteMcpTransport(
       opts.auth?.type === "headers"
         ? opts.auth.headers
         : (credentialAuth || requestAuth) && credentialFramed !== null
-          ? { ...requestAuth?.headers, [credentialHeader]: credentialFramed }
+          ? { ...requestAuth?.headers, [rt.framingFor(principal).header]: credentialFramed }
           : undefined;
     return sendingEachWriteOnce(
       new StreamableHTTPClientTransport(url, {

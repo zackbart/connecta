@@ -6,6 +6,7 @@ import { tagAccountRestriction } from "../oauth-account.js";
 import type { ApiOptions } from "./api-connector.js";
 
 export type {
+  ApiForwardCaller,
   ApiHandlerContext,
   ApiOAuthAccess,
   ApiOAuthClientAuthentication,

@@ -37,6 +37,7 @@ import {
   labelErrorClass,
 } from "./operator-record.js";
 import { splitAddress, type RegistryView } from "./registry.js";
+import { attachForwardedCredential } from "./forwarded-credential.js";
 import { causeError, runEdge, withDeadlineEffect } from "./runtime/run.js";
 import { schemaExample, validateCatalogToolInput } from "./validate.js";
 import { sentSecretsFor, sentSecretsForRequest, type SentSecrets } from "./sent-secrets.js";
@@ -965,6 +966,7 @@ export class InvocationService {
                   routes: context.routes,
                 }),
               );
+              yield* attachForwardedCredential(operationContext, target.connector);
               const lease = callFromContext(operationContext, write ? "write" : "read", {
                 admitted: true,
                 // An invocation deadline aborts when its call finishes. A

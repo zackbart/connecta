@@ -1942,7 +1942,13 @@ const customCatalogAuth = authMethod((ctx: ConnectorContext) =>
       | ConnectorCredentialValues
       | null
       | undefined;
+    const forwarded = ctx.forwardedCredential;
     // Credential values enter the stored partition only through a keyed digest.
+    if (forwarded)
+      return (yield authCall(secretDigest, [
+        ctx,
+        JSON.stringify([credential ?? null, forwarded.kind, forwarded.token]),
+      ])) as string;
     return credential == null
       ? (
           (yield authCall(fingerprintSerializedCatalog, ["null"])) as {
