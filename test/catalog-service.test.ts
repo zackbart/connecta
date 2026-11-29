@@ -21,6 +21,7 @@ import { connectorWith } from "./fixtures/connectors.js";
 import { makeRegistry } from "./helpers.js";
 import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
+import { admitForwardableCredential } from "../src/forwarded-credential.js";
 import { oauthGrantKeys, scopes } from "../src/storage/keys.js";
 
 const BASE = "https://connecta.test";
@@ -594,6 +595,62 @@ describe("discovery health across requests", () => {
     // An unauthenticated caller retains nothing, so it finds nothing.
     const anonymous = await searchOnce(root, { query: "read" }, { probeTimeoutMs: 50 });
     expect(anonymous.page.entries).toEqual([]);
+  });
+
+  it("INV-5 INV-8: a custom connector that forwards the caller retains each catalog for that credential only", async () => {
+    const storage = memoryStorage();
+    const state = { mode: "list" as "list" | "unavailable" | "hang", listings: 0 };
+    const forwarding = connectorWith({
+      id: "forwarding",
+      forwardCaller: { kind: "cloudflare-access" },
+      tools: async (ctx) => {
+        state.listings++;
+        if (state.mode === "unavailable") throw new ConnectorCallError("unavailable", "Upstream returned 503.");
+        if (state.mode === "hang")
+          return new Promise((_, reject) => {
+            const signal = ctx.signal!;
+            if (signal.aborted) reject(signal.reason);
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        const label = ctx.forwardedCredential?.token.endsWith("-original") ? "first" : "other";
+        return [{ name: `read_${label}_list`, annotations: { readOnlyHint: true } }];
+      },
+    });
+    const root = makeRegistry([forwarding], { storage });
+    const view = (token?: string) => {
+      const reference = { namespace: "test", id: "alice" };
+      const identity = {
+        actor: { kind: "human" as const, id: "alice", namespace: "test" },
+        subject: reference,
+        principal: reference,
+        interactive: true,
+      };
+      if (token)
+        admitForwardableCredential(identity, { kind: "cloudflare-access", token: `eyJ.${token}.c2ln-${token}` });
+      return root.scoped({
+        connectorIds: ["forwarding"],
+        principalKey: "alice",
+        caller: { identity, authenticated: true },
+      });
+    };
+    const addresses = (page: Awaited<ReturnType<typeof searchOnce>>["page"]) =>
+      page.entries.map((entry) => entry.tool.address);
+    const first = (await searchOnce(view("original"), { query: "read" })).page;
+    expect(first.catalogErrors).toEqual([]);
+    expect(addresses(first)).toEqual(["forwarding.read_first_list"]);
+    for (const mode of ["unavailable", "hang"] as const) {
+      state.mode = mode;
+      for (const token of ["replacement", undefined]) {
+        const { page } = await searchOnce(view(token), { query: "read" }, { probeTimeoutMs: 50 });
+        expect(addresses(page), `${mode} ${token ?? "no credential"}`).toEqual([]);
+        expect(page.catalogErrors[0]?.stale, `${mode} ${token ?? "no credential"}`).toBeUndefined();
+      }
+    }
+    state.mode = "unavailable";
+    const original = await searchOnce(view("original"), { query: "read" }, { probeTimeoutMs: 50 });
+    expect(addresses(original.page)).toEqual(["forwarding.read_first_list"]);
+    expect(original.page.catalogErrors[0]).toMatchObject({ stale: true });
+    for (const key of await storage.list("")) expect(key).not.toContain("c2ln");
   });
 
   it("lets exactly one of many concurrent searches probe once a record's retry time passes", async () => {

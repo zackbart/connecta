@@ -32,3 +32,25 @@ export function forwardedCredentialFor(ctx: ConnectorContext, kind: string): For
   const credential = admitted.get(identity);
   return credential?.kind === kind ? credential : undefined;
 }
+
+export const CALLER_HEADERS = {
+  "cf-access-jwt-assertion": { header: "Cf-Access-Jwt-Assertion", scheme: null },
+  authorization: { header: "Authorization", scheme: "Bearer" },
+} as const satisfies Record<string, { header: string; scheme: string | null }>;
+
+export type CallerHeader = keyof typeof CALLER_HEADERS;
+
+export function validCallerHeader(header: unknown): header is CallerHeader {
+  return typeof header === "string" && Object.hasOwn(CALLER_HEADERS, header);
+}
+
+/** `value` when it is exactly an HTTPS origin, without path, query or fragment. */
+export function exactHttpsOrigin(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.href === `${url.origin}/` ? url.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}

@@ -3665,9 +3665,12 @@ const notes = remoteMcp("notes", {
 - The destination must be trusted explicitly. Give `fetch` (a Workers service
   binding, preferred), or set `trustedOrigin` to exactly `url`'s HTTPS origin,
   such as `trustedOrigin: "https://notes.example.com"`. Construction refuses
-  a connector with neither, a mismatched or non-HTTPS `trustedOrigin`, a
-  cleartext `url` (as for all request auth), `authScope: "personal"`, and
-  `redirects: "same-origin"`.
+  a connector with neither, a mismatched or non-HTTPS `trustedOrigin`, any
+  `http://` `url` (loopback included, even with `fetch`), `authScope: "personal"`,
+  `redirects: "same-origin"`, and a resource `headers` entry named
+  `Authorization` or `Cf-Access-Jwt-Assertion`, whichever `header` is chosen.
+  For local development, keep an `https://` `url` and give a `fetch` that
+  serves it from the local downstream.
   Every redirect is refused before its target is fetched, so the credential is
   never sent anywhere but `url`. `auth` takes one type, so caller forwarding
   never combines with OAuth.
@@ -3700,32 +3703,38 @@ const notes = remoteMcp("notes", {
   admitted caller, status is the non-error `per_caller`; an operator's status
   and catalog check forwards that operator's own credential.
 - The credential is a sent secret: every eight-unit run of it is withheld from
-  agent output, errors and paged results in that request. It is never logged,
-  stored, described or written to activity. A downstream 401 fails the call with
+  agent output, errors and every page of a paged result in that request. It is
+  never logged, stored, described or written to activity. A downstream 401 fails the call with
   `auth_required` ("The downstream rejected the credential forwarded for this
   caller.") and is never retried with another credential. `describe()` reports
   `{ mode: "caller", header, scheme, callerKind }` and never a value.
 
 #### The Cloudflare Access credential
 
-`cloudflareAccessAuth()` attaches the person's Access application token as a
-`cloudflare-access` credential when it admits them:
+`cloudflareAccessAuth({ assertion: { teamDomain, audience } })` attaches the
+person's Access application token as a `cloudflare-access` credential when it
+admits them. Without `assertion` it attaches nothing, since it has no team
+whose keys can prove a token genuine:
 
-- Without `ctx.access`, with `assertion` configured: the assertion it verified.
-- With `ctx.access`: the `Cf-Access-Jwt-Assertion` header Access set on the
-  request, only when its claims name the same `user_uuid` as `sub`, include
-  `ctx.access.aud`, are an application (`type: "app"`) token, are unexpired,
-  and come from an Access issuer: the configured team's when `assertion` is set,
-  any `<team>.cloudflareaccess.com` otherwise. This check reads the claims
-  without a second signature check or any I/O; the downstream verifies the
-  signature.
+- Without `ctx.access`: the assertion it verified for admission.
+- With `ctx.access`: the `Cf-Access-Jwt-Assertion` header on the request, only
+  once its RS256 signature verifies against the configured team's key set
+  (`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached as for
+  admission), its issuer is that team, its `sub` is the same `user_uuid` that
+  `ctx.access` names, its `aud` includes `ctx.access.aud`, it is an application
+  (`type: "app"`) token and it is unexpired. A header replaced by anything
+  else, such as an unsigned token with matching claims, is not attached.
 
-Otherwise the person is admitted as before and carries no credential, so
-caller-forwarding connectors refuse them. A custom adapter attaches one the
-same way, by returning `forwardable: { kind, token }` on a person's `ok`
-result, after verifying it. `kind` is 1–64 characters of `a-z`, `0-9`, `.`,
-`_` and `-`; `token` is 1–16,384 visible ASCII characters. Core ignores an
-invalid shape and a result without a person.
+Otherwise, including when the key set cannot be read, the person is admitted
+exactly as before and carries no credential, so caller-forwarding connectors
+refuse them with `auth_required`. Code that calls
+`cloudflareAccessAuth({ assertion }).authorize()` directly receives
+`forwardable` on an admitted person's result, raw token included; treat that
+result as secret. A custom adapter attaches one the same way, by returning
+`forwardable: { kind, token }` on a person's `ok` result, after verifying it.
+`kind` is 1–64 characters of `a-z`, `0-9`, `.`, `_` and `-`; `token` is
+1–16,384 visible ASCII characters. Core ignores an invalid shape and a result
+without a person.
 
 #### Verify the forwarded credential downstream
 
@@ -3793,13 +3802,54 @@ Security notes:
 
 #### Custom and `api()` connectors
 
-A connector opts in with `forwardCaller: { kind }`; `api()` accepts the same
-option. Core then sets `ctx.forwardedCredential` (`{ kind, token }`) on that
+`api()` takes `forwardCaller: { kind, header, fetch?, trustedOrigin? }`, with
+the same `kind` and `header` meanings as above. Its handlers get
+`ctx.callerFetch`, a fetch that attaches the admitted person's credential and
+sends the request, and never the token itself:
+
+```ts
+api("notes", {
+  forwardCaller: {
+    kind: "cloudflare-access",
+    header: "cf-access-jwt-assertion",
+    fetch: (request) => env.NOTES.fetch(request),
+  },
+  tools: [
+    {
+      name: "list_notes",
+      description: "List the caller's notes",
+      annotations: { readOnlyHint: true },
+      handler: async (_args, ctx) => (await ctx.callerFetch!("https://notes.internal/notes")).json(),
+    },
+  ],
+});
+```
+
+- `fetch` (a service binding, preferred) sends every `callerFetch` request.
+  `trustedOrigin`, exactly an HTTPS origin, is the only origin `callerFetch`
+  sends to; without `fetch` it uses the global `fetch`. One of them is
+  required, and construction refuses an invalid `kind`, `header`, `fetch` or
+  `trustedOrigin`.
+- `callerFetch` replaces the handler's own value for the configured header,
+  sends with `redirect: "manual"` and fails the call on any 301, 302, 303, 307
+  or 308 answer, so a redirect target never receives the credential. A request
+  to another origin than `trustedOrigin` fails before anything is sent.
+- A caller without a credential of that kind, an agent included, makes
+  `callerFetch` throw `auth_required` before anything is sent. The handler
+  decides whether to call it at all.
+- The token is the request's sent secret, as above.
+
+A custom `Connector` opts in with `forwardCaller: { kind }`. Core then sets
+`ctx.forwardedCredential` (`{ kind, token }`, the raw token) on that
 connector's contexts for an admitted person carrying that kind, and registers
-the token as the request's sent secret. No other connector's context, and no
-agent's, carries it. The handler owns the rules above: send it only to a
-binding or an origin the deployment controls, with `redirect: "error"` or
-`"manual"`, and never log or store it. Construction refuses an invalid `kind`.
+the token as the request's sent secret. No other connector's context, no
+agent's, and no `api()` handler's carries it. Nothing else guards it: the
+connector itself must send it only to a binding or an origin the deployment
+controls, with `redirect: "manual"` and every 3xx refused, and never log,
+store or return it. Construction refuses an invalid `kind`. A custom
+connector without its own `peekCatalog` has its retained catalog partitioned by
+a keyed digest of the credential, so a replaced credential never sees another's
+catalog, and a person without one gets no retained or stale catalog at all.
 
 Contributor evidence: `test/remote-mcp-principal-forwarding.test.ts` covers
 caller forwarding on Node and over a real service binding on workerd;

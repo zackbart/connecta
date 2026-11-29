@@ -80,38 +80,69 @@ function human(identity: unknown, id: "user_uuid" | "sub", assertion?: string): 
   };
 }
 
-const ACCESS_ISSUER = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/;
-
 function audienceIncludes(aud: unknown, audience: string): boolean {
   return aud === audience || (Array.isArray(aud) && aud.length <= 16 && aud.includes(audience));
 }
 
-function contextAssertion(
-  request: Request,
-  identity: unknown,
-  audience: string,
-  issuer: string | undefined,
-): string | undefined {
-  const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (assertion === null || !plain(identity)) return undefined;
-  const user = identityString(identity, "user_uuid");
-  const jwt = decodeJwt(assertion);
-  const claims = jwt?.claims;
-  if (
-    !user ||
-    !jwt ||
-    !claims ||
-    !rs256Header(jwt.header) ||
-    claims.sub !== user ||
-    claims.type !== "app" ||
-    typeof claims.iss !== "string" ||
-    !(issuer === undefined ? ACCESS_ISSUER.test(claims.iss) : claims.iss === issuer) ||
-    !audienceIncludes(claims.aud, audience) ||
-    !validJwtTime(claims)
-  )
-    return undefined;
-  return assertion;
+interface AssertionVerifier {
+  issuer: string;
+  audience: string;
+  keys: ReturnType<typeof jwksKeys>;
 }
+
+const verifiedClaims = authMethod(
+  (request: Request, assertion: string, verifier: AssertionVerifier, audience: string) =>
+    authFlow<Record<string, unknown> | undefined>(function* () {
+      return (yield authCall(withAuthenticationDeadline, [
+        request,
+        authMethod((signal: AbortSignal) =>
+          authFlow<Record<string, unknown> | undefined>(function* () {
+            const jwt = decodeJwt(assertion);
+            const c = jwt?.claims;
+            if (
+              !jwt ||
+              !c ||
+              !rs256Header(jwt.header) ||
+              c.iss !== verifier.issuer ||
+              !audienceIncludes(c.aud, audience) ||
+              c.type !== "app" ||
+              !validJwtTime(c)
+            )
+              return undefined;
+            // A key-set failure throws: unavailable, never a verdict on the caller.
+            const key = (yield authCall(verifier.keys, [jwt.header.kid, signal])) as JsonWebKey | undefined;
+            if (!key) return undefined;
+            let valid = false;
+            try {
+              valid = (yield authCall(verifyRs256, [jwt, key, signal])) as boolean;
+            } catch {
+              signal.throwIfAborted();
+            }
+            return valid && validJwtTime(c) ? c : undefined;
+          }),
+        ),
+      ])) as Record<string, unknown> | undefined;
+    }),
+);
+
+const contextAssertion = authMethod(
+  (request: Request, identity: unknown, audience: string, verifier: AssertionVerifier | undefined) =>
+    authFlow<string | undefined>(function* () {
+      const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
+      if (assertion === null || !verifier || !plain(identity)) return undefined;
+      const user = identityString(identity, "user_uuid");
+      if (!user) return undefined;
+      let claims: Record<string, unknown> | undefined;
+      try {
+        claims = (yield authCall(verifiedClaims, [request, assertion, verifier, audience])) as
+          | Record<string, unknown>
+          | undefined;
+      } catch {
+        return undefined;
+      }
+      return claims?.sub === user ? assertion : undefined;
+    }),
+);
 
 /** Optional verification of Access's own assertion when Cloudflare omits `ctx.access`. */
 export interface CloudflareAccessOptions {
@@ -119,7 +150,8 @@ export interface CloudflareAccessOptions {
    * The team domain (`<team>.cloudflareaccess.com`, with or without
    * `https://`) and the Worker-level Access application's AUD tag. Without
    * it, a request whose assertion arrives without `ctx.access` gets a
-   * retryable 503.
+   * retryable 503. Also required for the adapter to attach a person's
+   * assertion as a forwardable credential.
    */
   assertion?: { teamDomain: string; audience: string };
 }
@@ -190,16 +222,21 @@ function lookupIdentity(access: NonNullable<InboundAuthRuntimeContext["access"]>
  * failure keeps the same 503. Present context is trusted and the header is
  * never consulted for identity.
  *
- * An admitted person's assertion is attached as a `cloudflare-access`
- * forwardable credential for connectors that forward the caller: the
- * verified assertion, or with `ctx.access` the assertion header Access set,
- * when its claims name the same `user_uuid`, this application's audience, an
- * Access issuer (the configured team's, when `assertion` is set) and an
- * unexpired time. A downstream must still verify its signature.
+ * With `assertion` configured, an admitted person's assertion is attached as
+ * a `cloudflare-access` forwardable credential for connectors that forward
+ * the caller: the verified assertion, or with `ctx.access` the assertion
+ * header once its RS256 signature verifies against the team's keys and its
+ * claims name the same `user_uuid`, this application's audience and an
+ * unexpired time. A header that fails, or keys that cannot be read, leave
+ * the person admitted with nothing to forward. Without `assertion` nothing is
+ * attached.
  */
 export function cloudflareAccessAuth(options?: CloudflareAccessOptions): InboundAuth {
   const settings = assertionSettings(options);
-  const verifier = settings && { ...settings, keys: jwksKeys(`${settings.issuer}/cdn-cgi/access/certs`) };
+  const verifier: AssertionVerifier | undefined = settings && {
+    ...settings,
+    keys: jwksKeys(`${settings.issuer}/cdn-cgi/access/certs`),
+  };
   return {
     kind: "cloudflare-access",
     interactiveOperator: true,
@@ -223,38 +260,11 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
           const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
           if (assertion === null) return unauthorized("access_context_missing");
           if (!verifier) return unavailable("access_context_unavailable");
-          const { issuer, audience, keys } = verifier;
           let claims: Record<string, unknown> | undefined;
           try {
-            claims = (yield authCall(withAuthenticationDeadline, [
-              request,
-              authMethod((signal: AbortSignal) =>
-                authFlow<Record<string, unknown> | undefined>(function* () {
-                  const jwt = decodeJwt(assertion);
-                  const c = jwt?.claims;
-                  if (
-                    !jwt ||
-                    !c ||
-                    !rs256Header(jwt.header) ||
-                    c.iss !== issuer ||
-                    !audienceIncludes(c.aud, audience) ||
-                    c.type !== "app" ||
-                    !validJwtTime(c)
-                  )
-                    return undefined;
-                  // A key-set failure throws: unavailable, never a verdict on the caller.
-                  const key = (yield authCall(keys, [jwt.header.kid, signal])) as JsonWebKey | undefined;
-                  if (!key) return undefined;
-                  let valid = false;
-                  try {
-                    valid = (yield authCall(verifyRs256, [jwt, key, signal])) as boolean;
-                  } catch {
-                    signal.throwIfAborted();
-                  }
-                  return valid && validJwtTime(c) ? c : undefined;
-                }),
-              ),
-            ])) as Record<string, unknown> | undefined;
+            claims = (yield authCall(verifiedClaims, [request, assertion, verifier, verifier.audience])) as
+              | Record<string, unknown>
+              | undefined;
           } catch {
             return unavailable("access_context_unavailable", "access_keys_unavailable");
           }
@@ -300,7 +310,10 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
           });
         }
         // Access binds ctx.access.aud to its Worker application at the edge.
-        return human(identity, "user_uuid", contextAssertion(request, identity, access.aud, settings?.issuer));
+        const forwardable = (yield authCall(contextAssertion, [request, identity, access.aud, verifier])) as
+          | string
+          | undefined;
+        return human(identity, "user_uuid", forwardable);
       });
     }),
   };

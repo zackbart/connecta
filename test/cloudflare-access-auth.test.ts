@@ -688,51 +688,49 @@ describe("Access assertion verification without context", () => {
     ).resolves.toMatchObject({ ok: true, userId: "alice@example.com" });
   });
 
-  it("attaches the assertion as a forwardable credential only when it names the admitted person", async () => {
+  it("attaches a context request's assertion only once its signature verifies and it names the admitted person", async () => {
     const fetcher = certs();
     const forwardable = (value: string) => ({ kind: "cloudflare-access", token: value });
     const context = (identity: Record<string, unknown>): InboundAuthRuntimeContext => ({
       access: { aud: AUD, getIdentity: async () => identity },
     });
     const person = { user_uuid: "operator-1" };
+    const admitted = { ok: true, userId: "operator-1", subjectId: "operator-1" };
     const value = await token();
-    for (const auth of [cloudflareAccessAuth(), cloudflareAccessAuth({ assertion })]) {
-      await expect(auth.authorize(asserted(value), BASE, context(person))).resolves.toEqual({
-        ok: true,
-        userId: "operator-1",
-        subjectId: "operator-1",
-        forwardable: forwardable(value),
-      });
-      const unbound: [string, string, Record<string, unknown>][] = [
-        ["another person", value, { user_uuid: "operator-2" }],
-        ["an identity without user_uuid", value, { email: "alice@example.com" }],
-        ["another application", await token({ aud: ["other-application"] }), person],
-        ["an org session token", await token({ type: "org" }), person],
-        ["an expired token", await token({ exp: now() - 31, iat: now() - 3600 }), person],
-        ["a non-Access issuer", await token({ iss: "https://attacker.example" }), person],
-        ["an HS256 header", await token({}, { alg: "HS256" }), person],
-        ["a malformed assertion", "not-a-jwt", person],
-      ];
-      for (const [label, assertionValue, identity] of unbound) {
-        const result = await auth.authorize(asserted(assertionValue), BASE, context(identity));
-        expect(result.ok, label).toBe(true);
-        expect(result, label).not.toHaveProperty("forwardable");
-      }
-      const bare = await auth.authorize(new Request(`${BASE}/mcp`), BASE, context(person));
-      expect(bare).toEqual({ ok: true, userId: "operator-1", subjectId: "operator-1" });
-    }
-    const otherTeam = await token({ iss: "https://other.cloudflareaccess.com" });
-    await expect(cloudflareAccessAuth().authorize(asserted(otherTeam), BASE, context(person))).resolves.toMatchObject({
-      forwardable: forwardable(otherTeam),
-    });
-    await expect(
-      cloudflareAccessAuth({ assertion }).authorize(asserted(otherTeam), BASE, context(person)),
-    ).resolves.not.toHaveProperty("forwardable");
+    await expect(cloudflareAccessAuth().authorize(asserted(value), BASE, context(person))).resolves.toEqual(admitted);
     expect(fetcher).not.toHaveBeenCalled();
-    const service = await cloudflareAccessAuth({ assertion }).authorize(
-      asserted(await token({ sub: "", common_name: "robot.access" })),
-      BASE,
-    );
+    const auth = cloudflareAccessAuth({ assertion });
+    await expect(auth.authorize(asserted(value), BASE, context(person))).resolves.toEqual({
+      ...admitted,
+      forwardable: forwardable(value),
+    });
+    const [header, claims] = value.split(".");
+    const unbound: [string, string, Record<string, unknown>][] = [
+      ["another person", value, { user_uuid: "operator-2" }],
+      ["an identity without user_uuid", value, { email: "alice@example.com" }],
+      ["another application", await token({ aud: ["other-application"] }), person],
+      ["an org session token", await token({ type: "org" }), person],
+      ["an expired token", await token({ exp: now() - 31, iat: now() - 3600 }), person],
+      ["a non-Access issuer", await token({ iss: "https://attacker.example" }), person],
+      ["another Access team", await token({ iss: "https://other.cloudflareaccess.com" }), person],
+      ["an HS256 header", await token({}, { alg: "HS256" }), person],
+      ["an unsigned token with matching claims", `${header}.${claims}.c2lnbmF0dXJl`, person],
+      ["a token signed by an unpublished key", await token({}, {}, next.privateKey), person],
+      ["a malformed assertion", "not-a-jwt", person],
+    ];
+    for (const [label, assertionValue, identity] of unbound) {
+      const result = await auth.authorize(asserted(assertionValue), BASE, context(identity));
+      expect(result.ok, label).toBe(true);
+      expect(result, label).not.toHaveProperty("forwardable");
+    }
+    await expect(auth.authorize(new Request(`${BASE}/mcp`), BASE, context(person))).resolves.toEqual(admitted);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("down", { status: 503 }));
+    await expect(
+      cloudflareAccessAuth({ assertion }).authorize(asserted(value), BASE, context(person)),
+    ).resolves.toEqual(admitted);
+    const service = await auth.authorize(asserted(await token({ sub: "", common_name: "robot.access" })), BASE);
     expect(service.ok).toBe(false);
   });
 

@@ -160,7 +160,10 @@ remoteMcp("notes", {
 });
 ```
 
-Each connection opts in; nothing is forwarded otherwise. Agents have no
+Each connection opts in; nothing is forwarded otherwise. Connecta passes a
+sign-in along only after checking it against the Access team's own keys, so
+`cloudflareAccessAuth()` needs its `assertion` team and audience configured
+for this. Agents have no
 person's sign-in to pass along, so such a connection refuses them unless the
 deployment gives agents a token of their own. The sign-in is a bearer
 credential until it expires, so prefer a service binding, which keeps it off

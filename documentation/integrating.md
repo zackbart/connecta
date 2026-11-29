@@ -331,9 +331,10 @@ values. With a declared static OAuth configuration, use `ctx.oauth.fetch`,
 which binds the grant to configured API origins and manages authentication.
 `api()` refuses simultaneous `oauth` and `credential` declarations.
 [Downstream OAuth on api()](./auth.md#downstream-oauth-on-api) owns a concrete
-HTTP example and the client setup contract. With `forwardCaller: { kind }`, a
-handler reads the admitted person's own inbound credential as
-`ctx.forwardedCredential`; see
+HTTP example and the client setup contract. With
+`forwardCaller: { kind, header, fetch?, trustedOrigin? }`, a handler sends the
+admitted person's own inbound credential through `ctx.callerFetch` and never
+sees the token; see
 [custom and api() connectors](./auth.md#custom-and-api-connectors).
 
 Text a handler writes for the agent that names a Connecta route, such as "call

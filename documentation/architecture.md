@@ -2129,9 +2129,15 @@ request's admitted identity object, never on it, so no partition key, record
 or description serializes it. `forwardedCredentialFor` reads it back through
 `callerOf` for people only; `Registry.contextFor` sets
 `ctx.forwardedCredential` for a connector declaring `forwardCaller` and
-registers the token as a sent secret. `src/connectors/remote-mcp/config.ts`
-refuses untrusted destinations and redirects at construction and frames the
-header per principal (`framingFor`).
+registers the token as a sent secret. A custom catalog's retained partition
+includes a keyed digest of that credential (`customCatalogAuth` in
+`src/catalog-cache.ts`), and the registry skips retained and stale reads for a
+forwarding connector whose caller carries none. `src/connectors/remote-mcp/config.ts`
+refuses untrusted destinations, cleartext urls and redirects at construction
+and frames the header per principal (`framingFor`). `api()` never sets
+`forwardCaller` on its connector, so no context of its carries the token; it
+reads the credential itself and gives handlers `callerFetch`, which frames the
+header, confines the destination and refuses redirects.
 `test/remote-mcp-principal-forwarding.test.ts` checks admission, forging,
 client replacement, transport confinement and secrecy on Node, and a real
 service binding on workerd, for both principal and caller forwarding.

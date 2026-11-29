@@ -281,13 +281,16 @@ export interface ConnectorContext {
    */
   routes?: AgentRouteNames;
   /**
-   * The admitted person's own inbound credential, for a connector that
-   * declares `forwardCaller` with this credential's `kind`. Present only when
-   * inbound auth admitted a person whose adapter attached a credential of that
-   * kind; never for an agent, an anonymous caller or a context no request
-   * admitted. Connecta registers the token as a sent secret for the request,
-   * so agent output never carries it. Send it only to a downstream the
-   * deployment controls, never across a redirect, and never log or store it.
+   * The admitted person's own inbound credential, raw, for a custom connector
+   * that declares `forwardCaller` with this credential's `kind`. Present only
+   * when inbound auth admitted a person whose adapter attached a credential
+   * of that kind; never for an agent, an anonymous caller, a context no
+   * request admitted or an `api()` handler, which gets `callerFetch` instead.
+   * Connecta registers the token as a sent secret for the request, so agent
+   * output never carries it, but nothing else guards it: the connector must
+   * send it only to a destination the deployment controls, with
+   * `redirect: "manual"` and every 3xx refused, and never log, store or
+   * return it.
    */
   forwardedCredential?: ForwardableCredential;
 }
@@ -389,7 +392,8 @@ export interface Connector {
   /**
    * Opt in to the admitted person's inbound credential of this `kind`, as
    * `ctx.forwardedCredential`. Without it no context carries one. Agents
-   * never have one. `remoteMcp()` sets this from `auth: { type: "caller" }`.
+   * never have one. `remoteMcp()` sets this from `auth: { type: "caller" }`;
+   * `api()` uses its own `forwardCaller` and never exposes the token.
    */
   forwardCaller?: { readonly kind: string };
   /**

@@ -15,8 +15,15 @@ import { describedEndpoint, describedOrigin, describedTools } from "../described
 import { READ_ONLY, MEMBERS, CALL_ADMISSION, CREDENTIAL, USAGE_GUIDE } from "./option-shapes.js";
 import { assertStaticToolNames } from "../tool-name.js";
 import { registerInvocationAuth } from "../invocation-auth.js";
-import { validForwardableKind } from "../forwarded-credential.js";
-import { redactCatalog, redactSentSecrets, sentSecretsFetch } from "../sent-secrets.js";
+import {
+  CALLER_HEADERS,
+  exactHttpsOrigin,
+  forwardedCredentialFor,
+  validCallerHeader,
+  validForwardableKind,
+} from "../forwarded-credential.js";
+import { REDIRECT_STATUSES } from "../http-policy.js";
+import { redactCatalog, redactSentSecrets, sentSecretsFetch, sentSecretsFor } from "../sent-secrets.js";
 import { callClassification } from "../call-classification.js";
 import { classifyTool } from "../tool-safety.js";
 import {
@@ -189,8 +196,41 @@ export interface ApiOAuthAccess {
 export interface ApiHandlerContext extends ConnectorContext {
   /** Fetch with final outgoing credential headers and query values registered. */
   fetch: typeof fetch;
+  /**
+   * Present exactly when the connector declares `forwardCaller`. Sends one
+   * request with the admitted person's credential in the configured header,
+   * through `forwardCaller.fetch` or only to `forwardCaller.trustedOrigin`,
+   * and never follows a redirect: a 3xx answer fails the call. A caller
+   * without a credential of that kind, such as an agent, is refused with
+   * `auth_required` before anything is sent. The token is registered as the
+   * request's sent secret, and `forwardedCredential` is never set.
+   */
+  callerFetch?: typeof fetch;
   /** Present exactly when the connector declares `oauth`. */
   oauth?: ApiOAuthAccess;
+}
+
+/** Where an `api()` connector sends the admitted person's credential; see `ApiOptions.forwardCaller`. */
+export interface ApiForwardCaller {
+  /** The inbound credential kind to forward, such as `"cloudflare-access"`. */
+  kind: string;
+  /**
+   * Where the credential rides: `"cf-access-jwt-assertion"` sends it verbatim
+   * in `Cf-Access-Jwt-Assertion`; `"authorization"` sends `Bearer <token>`.
+   * The handler's own value for that header is replaced.
+   */
+  header: "cf-access-jwt-assertion" | "authorization";
+  /**
+   * Sends every `callerFetch` request, such as a Workers service binding's
+   * `(request) => env.NOTES.fetch(request)`. Required without `trustedOrigin`.
+   */
+  fetch?: (request: Request) => Promise<Response>;
+  /**
+   * The only HTTPS origin `callerFetch` sends to, exactly an origin such as
+   * `"https://notes.example.com"`. Required without `fetch`; with it, also
+   * confines that fetch's requests.
+   */
+  trustedOrigin?: string;
 }
 
 export interface ApiOptions {
@@ -220,12 +260,11 @@ export interface ApiOptions {
    */
   usageGuide?: string | ConnectorUsageGuide;
   /**
-   * Hand handlers the admitted person's inbound credential of this kind as
-   * `ctx.forwardedCredential`; see `Connector.forwardCaller`. Agents never
-   * carry one. A handler sends it only to a downstream the deployment
-   * controls, with `redirect: "error"` or `"manual"`, and never logs it.
+   * Give handlers `ctx.callerFetch`, which sends the admitted person's own
+   * inbound credential of this kind to one destination the deployment
+   * controls. Handlers never see the token. Agents never carry one.
    */
-  forwardCaller?: { kind: string };
+  forwardCaller?: ApiForwardCaller;
   /** Optional operator-managed credential exposed through ctx.credential and the connection in the operator UI. */
   credential?: ConnectorCredentialConfig;
   /**
@@ -289,7 +328,7 @@ export const API_OPTIONS = optionsOf<ApiOptions>()({
   members: MEMBERS,
   callAdmission: CALL_ADMISSION,
   usageGuide: USAGE_GUIDE,
-  forwardCaller: optionsOf<NonNullable<ApiOptions["forwardCaller"]>>()(keys("kind")),
+  forwardCaller: optionsOf<ApiForwardCaller>()(keys("kind", "header", "fetch", "trustedOrigin")),
   credential: CREDENTIAL,
   oauth: optionsOf<ApiOAuthConfig>()({
     ...keys(
@@ -375,6 +414,68 @@ export interface ApiOAuthHooks {
   access(ctx: ConnectorContext, call: { write: boolean }): ApiOAuthAccess;
 }
 
+function callerForwardingFor(id: string, config: ApiForwardCaller): Readonly<ApiForwardCaller> {
+  const path = `api(${JSON.stringify(id)}).forwardCaller`;
+  if (!validForwardableKind(config.kind))
+    throw new Error(`${path}.kind must name an inbound credential kind, such as "cloudflare-access".`);
+  if (!validCallerHeader(config.header))
+    throw new Error(`${path}.header must be "cf-access-jwt-assertion" or "authorization".`);
+  if (config.fetch !== undefined && typeof config.fetch !== "function")
+    throw new Error(`${path}.fetch must be a function.`);
+  const trustedOrigin = config.trustedOrigin === undefined ? undefined : exactHttpsOrigin(config.trustedOrigin);
+  if (config.trustedOrigin !== undefined && trustedOrigin === undefined)
+    throw new Error(`${path}.trustedOrigin must be exactly an HTTPS origin, such as "https://notes.example.com".`);
+  if (config.fetch === undefined && trustedOrigin === undefined)
+    throw new Error(
+      `${path} needs fetch (a service binding) or trustedOrigin naming an HTTPS origin before it forwards people's credentials.`,
+    );
+  return Object.freeze({ ...config, ...(trustedOrigin !== undefined ? { trustedOrigin } : {}) });
+}
+
+function callerFetch(
+  id: string,
+  config: Readonly<ApiForwardCaller>,
+  ctx: ConnectorContext,
+  callCtx: ConnectorContext,
+  title: string,
+): typeof fetch {
+  const { kind, header, fetch: configured, trustedOrigin } = config;
+  const framing = CALLER_HEADERS[header];
+  const send: typeof fetch = configured
+    ? (input, init) => configured(new Request(input, init))
+    : (input, init) => fetch(input, init);
+  const dispatch = providerFetch(callCtx, title, false, sentSecretsFetch(ctx, send));
+  return async (input, init) => {
+    const credential = forwardedCredentialFor(ctx, kind);
+    if (!credential)
+      throw new ConnectorCallError(
+        "auth_required",
+        `Connector "${id}" forwards the caller's ${kind} credential, and this request carries none.`,
+      );
+    const request = new Request(input, init);
+    const origin = new URL(request.url).origin;
+    if (trustedOrigin !== undefined && origin !== trustedOrigin)
+      throw new ConnectorCallError(
+        "connector_call_failed",
+        `Connector "${id}" sends the caller's credential only to ${trustedOrigin}, not ${origin}.`,
+        { retryable: false },
+      );
+    sentSecretsFor(ctx).secret(credential.token);
+    const headers = new Headers(request.headers);
+    headers.set(framing.header, framing.scheme ? `${framing.scheme} ${credential.token}` : credential.token);
+    const response = await dispatch(new Request(request, { headers, redirect: "manual" }));
+    if (REDIRECT_STATUSES.has(response.status)) {
+      void response.body?.cancel().catch(() => {});
+      throw new ConnectorCallError(
+        "connector_call_failed",
+        `Connector "${id}" refused a redirect while forwarding the caller's credential.`,
+        { retryable: false },
+      );
+    }
+    return response;
+  };
+}
+
 /**
  * A static connector; every tool passes {@link checkToolContract} first.
  *
@@ -388,11 +489,7 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
   if (opts.callAdmission !== undefined)
     CALL_ADMISSION.parse(opts.callAdmission, `api(${JSON.stringify(id)}).callAdmission`);
   assertStaticToolNames(opts.tools, `api(${JSON.stringify(id)}).tools`);
-  if (opts.forwardCaller !== undefined && !validForwardableKind(opts.forwardCaller.kind)) {
-    throw new Error(
-      `api(${JSON.stringify(id)}).forwardCaller.kind must name an inbound credential kind, such as "cloudflare-access".`,
-    );
-  }
+  const forwardCaller = opts.forwardCaller === undefined ? undefined : callerForwardingFor(id, opts.forwardCaller);
   if (opts.oauth !== undefined && oauth === undefined) {
     throw new Error(`api() connector "${id}" declares oauth but was built without its grant; construct it with api().`);
   }
@@ -431,7 +528,6 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
       maxResultBytes: opts.maxResultBytes,
       callAdmission: opts.callAdmission,
       usageGuide: opts.usageGuide,
-      forwardCaller: opts.forwardCaller === undefined ? undefined : Object.freeze({ ...opts.forwardCaller }),
       credential: opts.credential,
       testCredential: opts.testCredential
         ? (value: string, ctx: ConnectorContext) =>
@@ -490,6 +586,7 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
       const handlerCtx = deriveContext<ApiHandlerContext>(callCtx, {
         fetch: providerFetch(callCtx, opts.title ?? id, false, sentSecretsFetch(ctx)),
         ...(oauth ? { oauth: oauth.access(callCtx, { write }) } : {}),
+        ...(forwardCaller ? { callerFetch: callerFetch(id, forwardCaller, ctx, callCtx, opts.title ?? id) } : {}),
       });
       setViewService(handlerCtx, ContinuationBinding, {
         connection: serviceFor(ctx, ContinuationBinding)?.connection || id,

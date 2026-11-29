@@ -544,6 +544,7 @@ export type {
   RequestTokenInput,
 } from "./request-token.js";
 export type {
+  ApiForwardCaller,
   ApiHandlerContext,
   ApiOAuthAccess,
   ApiOAuthClientAuthentication,

@@ -1201,16 +1201,18 @@ export class Registry implements RegistryView {
       if (connector.staticTools) return markCatalogFreshness(connector.staticTools, Infinity);
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
       // `remoteMcp()` binds and fences its own attempts, knowing how each was made.
-      const customListing = connector.peekCatalog
-        ? undefined
-        : yield* authCall<CustomCatalogListing | undefined>(bindCustomCatalogListing, [ctx, id]).pipe(
-            Effect.catch((failure) =>
-              Effect.sync(() => {
-                logFailure(this.opts.logger, "catalog read failed", failureRecord({ connector: id }, failure));
-                return undefined;
-              }),
-            ),
-          );
+      const retains = !connector.forwardCaller || ctx.forwardedCredential !== undefined;
+      const customListing =
+        connector.peekCatalog || !retains
+          ? undefined
+          : yield* authCall<CustomCatalogListing | undefined>(bindCustomCatalogListing, [ctx, id]).pipe(
+              Effect.catch((failure) =>
+                Effect.sync(() => {
+                  logFailure(this.opts.logger, "catalog read failed", failureRecord({ connector: id }, failure));
+                  return undefined;
+                }),
+              ),
+            );
       const listed = yield* authInvoke<ToolDef[]>(connector, "listTools", [ctx]).pipe(
         Effect.catch((error) =>
           Effect.gen({ self: this }, function* () {
@@ -1223,7 +1225,7 @@ export class Registry implements RegistryView {
                 ),
               );
             const fallback =
-              error instanceof ConnectorCallError && error.code === "unavailable"
+              retains && error instanceof ConnectorCallError && error.code === "unavailable"
                 ? yield* authCall<ToolDef[] | undefined>(customCatalogFallback, [ctx, id]).pipe(
                     Effect.catch(() => Effect.succeed(undefined)),
                   )
@@ -1306,7 +1308,9 @@ export class Registry implements RegistryView {
       const ctx = this.contextFor(id, baseUrl, requestScope, callOptions, scope);
       const peek = connector.peekCatalog
         ? yield* authInvoke<ConnectorCatalogPeek | undefined>(connector, "peekCatalog", [ctx])
-        : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
+        : connector.forwardCaller && ctx.forwardedCredential === undefined
+          ? undefined
+          : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
       if (!peek || peek.tools.some((tool) => hasInvalidHeaderDeclaration(tool.inputSchema))) return undefined;
       const facts = redactCatalog(ctx, peek.tools).map(({ classification: _ignored, ...fact }) => fact);
       const overrides = this.classification[id];

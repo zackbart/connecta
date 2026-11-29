@@ -14,7 +14,13 @@ import type {
   RequestToken,
   RequestTokenInput,
 } from "../../request-token.js";
-import { forwardedCredentialFor, validForwardableKind } from "../../forwarded-credential.js";
+import {
+  CALLER_HEADERS,
+  exactHttpsOrigin,
+  forwardedCredentialFor,
+  validCallerHeader,
+  validForwardableKind,
+} from "../../forwarded-credential.js";
 import { ConnectorCallError } from "../../errors.js";
 import { sentSecretsFor } from "../../sent-secrets.js";
 import { type GuardedTransport } from "../../guarded-transport.js";
@@ -66,7 +72,7 @@ function extraResourceHeaders(id: string, opts: RemoteMcpOptions): Readonly<Reco
     "authorization",
     ...(opts.auth?.type === "credential" ? [opts.auth.header?.trim().toLowerCase() || "authorization"] : []),
     ...(opts.auth?.type === "request" ? Object.keys(opts.auth.headers ?? {}).map((name) => name.toLowerCase()) : []),
-    ...(opts.auth?.type === "caller" ? [String(opts.auth.header).toLowerCase()] : []),
+    ...(opts.auth?.type === "caller" ? ["cf-access-jwt-assertion"] : []),
   ]);
   const normalized: Record<string, string> = Object.create(null);
   for (const [name, value] of Object.entries(opts.headers)) {
@@ -145,37 +151,27 @@ function isLoopbackHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
 }
 
-const CALLER_FRAMING = {
-  "cf-access-jwt-assertion": { header: "Cf-Access-Jwt-Assertion", scheme: null },
-  authorization: { header: "Authorization", scheme: "Bearer" },
-} as const satisfies Record<RemoteMcpCallerAuth["header"], { header: string; scheme: string | null }>;
 const AGENT_FRAMING = { header: "Authorization", scheme: "Bearer" } as const;
 
 function callerAuthFor(id: string, opts: RemoteMcpOptions, auth: RemoteMcpCallerAuth): RemoteMcpCallerAuth {
   const path = `remoteMcp(${JSON.stringify(id)}).auth`;
   if (!validForwardableKind(auth.kind))
     throw new Error(`${path}.kind must name an inbound credential kind, such as "cloudflare-access".`);
-  if (!Object.hasOwn(CALLER_FRAMING, auth.header))
+  if (!validCallerHeader(auth.header))
     throw new Error(`${path}.header must be "cf-access-jwt-assertion" or "authorization".`);
   if (auth.agents !== undefined && typeof auth.agents !== "function")
     throw new Error(`${path}.agents must be a token resolver function.`);
   if (opts.redirects !== undefined && opts.redirects !== "none")
     throw new Error(`${path} forwards people's credentials and never follows a redirect; remove redirects.`);
-  let destination: string | undefined;
-  try {
-    destination = new URL(opts.url).origin;
-  } catch {
-    destination = undefined;
-  }
   if (auth.trustedOrigin !== undefined) {
-    let trusted: string | undefined;
+    let destination: string | undefined;
     try {
-      const url = new URL(auth.trustedOrigin);
-      trusted = url.href === `${url.origin}/` ? url.origin : undefined;
+      destination = new URL(opts.url).origin;
     } catch {
-      trusted = undefined;
+      destination = undefined;
     }
-    if (trusted === undefined || trusted !== destination || !trusted.startsWith("https://"))
+    const trusted = exactHttpsOrigin(auth.trustedOrigin);
+    if (trusted === undefined || trusted !== destination)
       throw new Error(`${path}.trustedOrigin must be the HTTPS origin of url.`);
   } else if (opts.fetch === undefined) {
     throw new Error(
@@ -355,7 +351,7 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   const credentialConfig: ConnectorCredentialConfig = credentialAuth?.credential ?? {
     label: "API key",
   };
-  const callerFraming = callerAuth ? CALLER_FRAMING[callerAuth.header] : undefined;
+  const callerFraming = callerAuth ? CALLER_HEADERS[callerAuth.header] : undefined;
   const credentialHeader = callerFraming?.header ?? (credentialAuth?.header?.trim() || "Authorization");
   // A structural mistake in the deployment file, beside the `fields` refusal
   // above: an unsendable header name is not worth discovering on the first
@@ -389,6 +385,10 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   if (destination.protocol !== "https:" && destination.protocol !== "http:") {
     throw new Error(`[connecta] connector "${id}" url must be an http(s) URL.`);
   }
+  if (callerAuth && destination.protocol !== "https:")
+    throw new Error(
+      `[connecta] connector "${id}" forwards people's credentials and needs an https:// url, loopback included; a local downstream is reached through a fetch that serves that url.`,
+    );
   const insecureDestination = destination.protocol !== "https:" && !isLoopbackHost(destination.hostname);
   if (insecureDestination) {
     if (opts.requireHttps || requestAuth) {
