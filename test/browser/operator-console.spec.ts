@@ -51,7 +51,8 @@ interface Sent {
 }
 
 /** A JSON answer, or `body` for raw bytes such as a truncated response. */
-type Handler = (request: Sent) => { status?: number; json?: unknown; body?: string } | undefined;
+type Answer = { status?: number; json?: unknown; body?: string } | undefined;
+type Handler = (request: Sent) => Answer | Promise<Answer>;
 
 /**
  * Serve one contract and record every operator request. `handle` answers
@@ -61,13 +62,20 @@ async function install(
   page: Page,
   contract: unknown,
   handle: Handler = () => undefined,
-  /** "installed" lets a test move time forward with `page.clock.fastForward`. */
-  clock: "fixed" | "installed" = "fixed",
+  {
+    clock = "fixed",
+    signedIn = true,
+  }: {
+    /** "installed" lets a test move time forward with `page.clock.fastForward`. */
+    clock?: "fixed" | "installed";
+    /** false opens at the sign-in gate with no stored bearer. */
+    signedIn?: boolean;
+  } = {},
 ) {
   const sent: Sent[] = [];
   if (clock === "fixed") await page.clock.setFixedTime(new Date(VISUAL_NOW));
   else await page.clock.install({ time: new Date(VISUAL_NOW) });
-  await page.addInitScript(`localStorage.setItem("connecta:token", ${JSON.stringify(VISUAL_TOKEN)});
+  await page.addInitScript(`${signedIn ? `localStorage.setItem("connecta:token", ${JSON.stringify(VISUAL_TOKEN)});` : ""}
     window.__csp = []; document.addEventListener("securitypolicyviolation", event => window.__csp.push(event.effectiveDirective));`);
   await page.route(`${VISUAL_ORIGIN}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -75,7 +83,7 @@ async function install(
     if (path.startsWith("/ui/") && !path.startsWith("/ui/assets/")) {
       const request = { method: route.request().method(), path: path + url.search, body: route.request().postData() };
       sent.push(request);
-      const answer = handle(request);
+      const answer = await handle(request);
       if (answer?.body !== undefined) {
         return route.fulfill({ status: answer.status ?? 200, contentType: "application/json", body: answer.body });
       }
@@ -391,8 +399,7 @@ for (const keepsGrant of [false, true]) {
 
 test.describe("focus after sign-in and Retry", () => {
   async function atGate(page: Page, contract: OperatorUiContractV2, handle?: Handler) {
-    const sent = await install(page, contract, handle);
-    await page.addInitScript(`localStorage.removeItem("connecta:token");`);
+    const sent = await install(page, contract, handle, { signedIn: false });
     await page.goto(VISUAL_ORIGIN + "/endpoints");
     await expect(page.locator("#gate")).toBeVisible();
     await page.locator("#token").fill(VISUAL_TOKEN);
@@ -436,4 +443,67 @@ test.describe("focus after sign-in and Retry", () => {
       await expect(page.getByRole("heading", { name: heading, exact: true })).toBeFocused();
     });
   }
+
+  function held() {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    return { pending, release };
+  }
+
+  test("a Retry's late data read leaves focus where the operator moved it", async ({ page }) => {
+    let available = false;
+    let dataRead = false;
+    const data = held();
+    await install(page, crowdedMaintainer(), async ({ path }) => {
+      if (path.startsWith("/ui/api/config") && !available) return { status: 500, json: { error: "unavailable" } };
+      if (path === "/ui/data" && available) {
+        dataRead = true;
+        await data.pending;
+      }
+      return undefined;
+    });
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    available = true;
+    await retry.click();
+    await expect(page.locator("#rolePending")).toHaveCount(0);
+    await expect.poll(() => dataRead).toBe(true);
+    const link = page.getByRole("link", { name: "Endpoints", exact: true });
+    await link.focus();
+    data.release();
+    await expect(page.locator("[data-endpoint]")).toHaveCount(4);
+    await expect(link).toBeFocused();
+  });
+
+  test("a Retry whose admission outlasts the read deadline still focuses the page that replaces pending", async ({
+    page,
+  }) => {
+    let available = false;
+    let contractRead = false;
+    const contract = held();
+    await install(
+      page,
+      memberWithNotes(["save"]),
+      async ({ path }) => {
+        if (!path.startsWith("/ui/api/config")) return undefined;
+        if (!available) return { status: 500, json: { error: "unavailable" } };
+        contractRead = true;
+        await contract.pending;
+        return undefined;
+      },
+      { clock: "installed" },
+    );
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    available = true;
+    await retry.click();
+    await expect.poll(() => contractRead).toBe(true);
+    await page.clock.fastForward(16_000);
+    await expect(page.locator("#rolePending")).toBeVisible();
+    contract.release();
+    await expect(page.locator("#rolePending")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeFocused();
+  });
 });

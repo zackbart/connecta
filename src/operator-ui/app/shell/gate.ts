@@ -8,6 +8,7 @@ import { starterIn } from "../run.js";
 import { OperatorController } from "../services/controller.js";
 import { ForgetBearer, RetryLoad, SignIn, SignOut } from "./commands.js";
 import { Icon } from "../components/icons.js";
+import { TakeLandingFocus } from "../components/focus.js";
 import { OperatorView } from "./operator-view.js";
 import { NoticeLine, StateBlock } from "../components/parts.js";
 
@@ -142,7 +143,7 @@ export const NoAccess = Html.component({
           .class("gate-mark", "locked")
           .attr("aria-hidden", "true")
           .children(Icon(h, "lock", 22)),
-        h.h1.attr("id", "gateHeading").attr("tabindex", "-1").children("No access"),
+        h.h1.attr("id", "gateHeading").attr("tabindex", "-1").onMount(TakeLandingFocus()).children("No access"),
         h.div
           .class("gate-card")
           .children(
