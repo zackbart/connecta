@@ -355,6 +355,18 @@ const imeSession = async (page: Page) => {
   };
 };
 
+const walkBack = async (page: Page, typed: string) => {
+  for (let length = typed.length - 1; length >= 0; length--) {
+    await page.goBack();
+    await expect(activitySearch(page)).toHaveValue(typed.slice(0, length));
+    await expect.poll(() => searchQuery(page)).toBe(length ? typed.slice(0, length) : null);
+  }
+};
+const expectSearch = async (page: Page, value: string) => {
+  await expect(activitySearch(page)).toHaveValue(value);
+  await expect.poll(() => searchQuery(page)).toBe(value || null);
+};
+
 for (const path of ["/activity", "/connectors/github#activity"]) {
   test(`Activity search at ${path} keeps every keystroke of a burst, one history entry each`, async ({ page }) => {
     await session(page);
@@ -365,11 +377,7 @@ for (const path of ["/activity", "/connectors/github#activity"]) {
     await search.pressSequentially(typed, { delay: 0 });
     await expect(search).toHaveValue(typed);
     await expect.poll(() => searchQuery(page)).toBe(typed);
-    for (let length = typed.length - 1; length >= 0; length--) {
-      await page.goBack();
-      await expect(search).toHaveValue(typed.slice(0, length));
-      await expect.poll(() => searchQuery(page)).toBe(length ? typed.slice(0, length) : null);
-    }
+    await walkBack(page, typed);
     await page.goForward();
     await expect(search).toHaveValue("g");
     await expect.poll(() => searchQuery(page)).toBe("g");
@@ -455,6 +463,100 @@ for (const ending of ["cancelled", "committed"] as const) {
     await clean(page);
   });
 }
+
+for (const path of ["/activity", "/connectors/github#activity"]) {
+  test(`Activity search at ${path} keeps a one-task burst, one history entry each`, async ({ page }) => {
+    await session(page);
+    await page.goto(origin + path);
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const typed = "github.wr";
+    await editInOneTask(
+      page,
+      [...typed].map((character) => ["insertText", character] as const),
+    );
+    await expectSearch(page, typed);
+    await walkBack(page, typed);
+    await clean(page);
+  });
+
+  test(`Activity search at ${path} drops a composition that two Backs return to an equal query`, async ({ page }) => {
+    await session(page);
+    await page.goto(origin + path);
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    await search.pressSequentially("abc");
+    await search.press("Backspace");
+    await expectSearch(page, "ab");
+    const ime = await imeSession(page);
+    await ime.compose("にほ");
+    await expect(search).toHaveValue("abにほ");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("abc");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("ab");
+    await ime.commit("日本");
+    await expectSearch(page, "ab");
+    await ime.detach();
+    await page.goForward();
+    await expectSearch(page, "abc");
+    await page.goForward();
+    await expectSearch(page, "ab");
+    await clean(page);
+  });
+
+  test(`Activity search at ${path} drops a composition that Escape cancels after Back`, async ({ page }) => {
+    await session(page);
+    await page.goto(origin + path);
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    await search.pressSequentially("ab");
+    await expectSearch(page, "ab");
+    const ime = await imeSession(page);
+    await ime.compose("にほ");
+    await expect(search).toHaveValue("abにほ");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("a");
+    await page.keyboard.press("Escape");
+    await expectSearch(page, "a");
+    await ime.detach();
+    await page.goForward();
+    await expectSearch(page, "ab");
+    await clean(page);
+  });
+}
+
+test("Activity search edits push normally after a superseded composition, and Escape clears as before", async ({
+  page,
+}) => {
+  await session(page);
+  await page.goto(origin + "/activity");
+  await expect(page.locator(".activity-item")).toHaveCount(3);
+  const search = activitySearch(page);
+  await search.pressSequentially("ab");
+  const ime = await imeSession(page);
+  await ime.compose("にほ");
+  await page.goBack();
+  await expect.poll(() => searchQuery(page)).toBe("a");
+  await ime.commit("日本");
+  await expectSearch(page, "a");
+  await search.press("z");
+  await expectSearch(page, "az");
+  await ime.compose("にほ");
+  await ime.commit("日本");
+  await expectSearch(page, "az日本");
+  await ime.detach();
+  await page.keyboard.press("Escape");
+  await expectSearch(page, "");
+  await page.goBack();
+  await expectSearch(page, "az日本");
+  await page.goBack();
+  await expectSearch(page, "az");
+  await page.goBack();
+  await expectSearch(page, "a");
+  await page.goBack();
+  await expectSearch(page, "");
+  await clean(page);
+});
 
 test("legacy pages and connector tabs replace their URL and preserve handoff queries", async ({ page }) => {
   await session(page);

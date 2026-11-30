@@ -418,11 +418,14 @@ const filterPatch = (filter: Filter, value: string) => ({ [filter]: value || und
 
 const ActivityModel = Schema.Struct({
   route: OperatorRoute,
-  composingFrom: Schema.NullOr(Schema.String),
+  composition: Schema.Literals(["none", "active", "superseded"]),
 });
 type ActivityModel = typeof ActivityModel.Type;
 
 const queryOf = (route: OperatorRoute) => route.search.q ?? "";
+
+const pushSearch = (route: OperatorRoute, value: string) =>
+  Router.patchSearch(OperatorRoute, route, { q: value || undefined }, { history: "push" }).pipe(Command.asNoop);
 
 const samePage = (a: OperatorRoute, b: OperatorRoute) => a._tag === b._tag && routePath(a) === routePath(b);
 
@@ -433,31 +436,24 @@ export const ActivityViewNoDeps = Html.component({
   message: ActivityMessage,
   restore: false,
 }).make({
-  init: ({ props }) => ({ route: props.route, composingFrom: null }),
+  init: ({ props }) => ({ route: props.route, composition: "none" as const }),
   update: {
     UpdatedSearch: ($, { value, composing, inputType }) => {
-      if (composing)
-        return $.model.composingFrom === null ? $.evolve({ composingFrom: queryOf($.model.route) }) : $.model;
+      if (composing) return $.model.composition === "none" ? $.evolve({ composition: "active" }) : $.model;
       if (inputType === "insertFromComposition") return $.model;
-      return $.evolve({ composingFrom: null }).run(
-        Router.patchSearch(OperatorRoute, $.model.route, { q: value || undefined }, { history: "push" }).pipe(
-          Command.asNoop,
-        ),
-      );
+      const ended = $.evolve({ composition: "none" });
+      return $.model.composition === "superseded" ? ended : ended.run(pushSearch($.model.route, value));
     },
     ComposedSearch: ($, { value }) => {
-      const query = queryOf($.model.route);
-      const settled = $.evolve({ composingFrom: null });
-      const traversed = $.model.composingFrom !== null && $.model.composingFrom !== query;
-      return traversed || value === query
-        ? settled
-        : settled.run(
-            Router.patchSearch(OperatorRoute, $.model.route, { q: value || undefined }, { history: "push" }).pipe(
-              Command.asNoop,
-            ),
-          );
+      const ended = $.evolve({ composition: "none" });
+      return $.model.composition === "superseded" || value === queryOf($.model.route)
+        ? ended
+        : ended.run(pushSearch($.model.route, value));
     },
-    ChangedRoute: ($, { route }) => (samePage(route, $.model.route) ? $.evolve({ route }) : $.model),
+    ChangedRoute: ($, { route }) =>
+      samePage(route, $.model.route)
+        ? $.evolve({ route, composition: $.model.composition === "none" ? "none" : "superseded" })
+        : $.model,
     ClickedFilter: ($, { filter, value }) =>
       $.run(
         Router.patchSearch(OperatorRoute, $.model.route, filterPatch(filter, value), { history: "push" }).pipe(
