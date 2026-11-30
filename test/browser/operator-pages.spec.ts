@@ -333,6 +333,231 @@ test("a connector's Activity tab shows only its calls, and its read lands after 
   await clean(page);
 });
 
+const searchQuery = (page: Page) => new URL(page.url()).searchParams.get("q");
+const activitySearch = (page: Page) => page.getByLabel("Search loaded activity");
+const editInOneTask = (page: Page, steps: ReadonlyArray<readonly ["insertText" | "delete", string?]>) =>
+  page.evaluate(
+    `(() => {
+      const input = document.getElementById("activitySearch");
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      for (const [command, text] of ${JSON.stringify(steps)}) document.execCommand(command, false, text);
+    })()`,
+  );
+const imeSession = async (page: Page) => {
+  const ime = await page.context().newCDPSession(page);
+  return {
+    compose: (text: string) =>
+      ime.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length }),
+    commit: (text: string) => ime.send("Input.insertText", { text }),
+    cancel: () => ime.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 }),
+    detach: () => ime.detach(),
+  };
+};
+
+const walkBack = async (page: Page, typed: string) => {
+  for (let length = typed.length - 1; length >= 0; length--) {
+    await page.goBack();
+    await expect(activitySearch(page)).toHaveValue(typed.slice(0, length));
+    await expect.poll(() => searchQuery(page)).toBe(length ? typed.slice(0, length) : null);
+  }
+};
+const expectSearch = async (page: Page, value: string) => {
+  await expect(activitySearch(page)).toHaveValue(value);
+  await expect.poll(() => searchQuery(page)).toBe(value || null);
+};
+
+for (const path of ["/activity", "/connectors/github#activity"]) {
+  test(`Activity search at ${path} keeps every keystroke of a burst, one history entry each`, async ({ page }) => {
+    await session(page);
+    await page.goto(origin + path);
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    const typed = "github.write";
+    await search.pressSequentially(typed, { delay: 0 });
+    await expect(search).toHaveValue(typed);
+    await expect.poll(() => searchQuery(page)).toBe(typed);
+    await walkBack(page, typed);
+    await page.goForward();
+    await expect(search).toHaveValue("g");
+    await expect.poll(() => searchQuery(page)).toBe("g");
+    await clean(page);
+  });
+}
+
+test("Activity search follows navigation after a burst that repeats or returns to a query", async ({ page }) => {
+  await session(page);
+  const search = activitySearch(page);
+  const activityLink = page.getByRole("link", { name: "Activity", exact: true });
+  await page.goto(origin + "/activity");
+  await expect(page.locator(".activity-item")).toHaveCount(3);
+  await editInOneTask(page, [["insertText", "a"], ["delete"], ["insertText", "a"]]);
+  await expect(search).toHaveValue("a");
+  await expect.poll(() => searchQuery(page)).toBe("a");
+  await activityLink.click();
+  await expect.poll(() => searchQuery(page)).toBeNull();
+  await expect(search).toHaveValue("");
+  await search.blur();
+  await expect(search).toHaveValue("");
+  await page.goto(origin + "/activity?q=read");
+  await expect(search).toHaveValue("read");
+  await editInOneTask(page, [["insertText", "x"], ["delete"]]);
+  await expect(search).toHaveValue("read");
+  await expect.poll(() => searchQuery(page)).toBe("read");
+  await activityLink.click();
+  await expect.poll(() => searchQuery(page)).toBeNull();
+  await expect(search).toHaveValue("");
+  await clean(page);
+});
+
+test("Activity search pushes composed text once committed, and Clear filters resets it", async ({ page }) => {
+  await session(page);
+  const search = activitySearch(page);
+  await page.goto(origin + "/activity");
+  await expect(page.locator(".activity-item")).toHaveCount(3);
+  await search.focus();
+  const ime = await imeSession(page);
+  const entries = await page.evaluate<number>("history.length");
+  await ime.compose("に");
+  await ime.compose("にほ");
+  await expect(search).toHaveValue("にほ");
+  expect(searchQuery(page)).toBeNull();
+  await ime.cancel();
+  await expect(search).toHaveValue("");
+  expect(searchQuery(page)).toBeNull();
+  expect(await page.evaluate<number>("history.length")).toBe(entries);
+  await ime.compose("にほ");
+  await ime.commit("日本");
+  await expect(search).toHaveValue("日本");
+  await expect.poll(() => searchQuery(page)).toBe("日本");
+  expect(await page.evaluate<number>("history.length")).toBe(entries + 1);
+  await ime.detach();
+  await expect(page.getByText("No matches", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await expect(search).toHaveValue("");
+  await expect.poll(() => searchQuery(page)).toBeNull();
+  await clean(page);
+});
+
+for (const ending of ["cancelled", "committed"] as const) {
+  test(`Back during an Activity search composition wins when the composition is ${ending}`, async ({ page }) => {
+    await session(page);
+    const search = activitySearch(page);
+    await page.goto(origin + "/activity");
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    await search.pressSequentially("ab");
+    await expect.poll(() => searchQuery(page)).toBe("ab");
+    const ime = await imeSession(page);
+    await ime.compose("にほ");
+    await expect(search).toHaveValue("abにほ");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("a");
+    if (ending === "cancelled") await ime.cancel();
+    else await ime.commit("日本");
+    await expect(search).toHaveValue("a");
+    await expect.poll(() => searchQuery(page)).toBe("a");
+    await ime.detach();
+    await page.goForward();
+    await expect(search).toHaveValue("ab");
+    await expect.poll(() => searchQuery(page)).toBe("ab");
+    await clean(page);
+  });
+}
+
+for (const path of ["/activity", "/connectors/github#activity"]) {
+  test(`Activity search at ${path} keeps a one-task burst, one history entry each`, async ({ page }) => {
+    await session(page);
+    await page.goto(origin + path);
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const typed = "github.wr";
+    await editInOneTask(
+      page,
+      [...typed].map((character) => ["insertText", character] as const),
+    );
+    await expectSearch(page, typed);
+    await walkBack(page, typed);
+    await clean(page);
+  });
+
+  test(`Activity search at ${path} drops a composition that two Backs return to an equal query`, async ({ page }) => {
+    await session(page);
+    await page.goto(origin + path);
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    await search.pressSequentially("abc");
+    await search.press("Backspace");
+    await expectSearch(page, "ab");
+    const ime = await imeSession(page);
+    await ime.compose("にほ");
+    await expect(search).toHaveValue("abにほ");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("abc");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("ab");
+    await ime.commit("日本");
+    await expectSearch(page, "ab");
+    await ime.detach();
+    await page.goForward();
+    await expectSearch(page, "abc");
+    await page.goForward();
+    await expectSearch(page, "ab");
+    await clean(page);
+  });
+
+  test(`Activity search at ${path} drops a composition that Escape cancels after Back`, async ({ page }) => {
+    await session(page);
+    await page.goto(origin + path);
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    await search.pressSequentially("ab");
+    await expectSearch(page, "ab");
+    const ime = await imeSession(page);
+    await ime.compose("にほ");
+    await expect(search).toHaveValue("abにほ");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("a");
+    await page.keyboard.press("Escape");
+    await expectSearch(page, "a");
+    await ime.detach();
+    await page.goForward();
+    await expectSearch(page, "ab");
+    await clean(page);
+  });
+}
+
+test("Activity search edits push normally after a superseded composition, and Escape clears as before", async ({
+  page,
+}) => {
+  await session(page);
+  await page.goto(origin + "/activity");
+  await expect(page.locator(".activity-item")).toHaveCount(3);
+  const search = activitySearch(page);
+  await search.pressSequentially("ab");
+  const ime = await imeSession(page);
+  await ime.compose("にほ");
+  await page.goBack();
+  await expect.poll(() => searchQuery(page)).toBe("a");
+  await ime.commit("日本");
+  await expectSearch(page, "a");
+  await search.press("z");
+  await expectSearch(page, "az");
+  await ime.compose("にほ");
+  await ime.commit("日本");
+  await expectSearch(page, "az日本");
+  await ime.detach();
+  await page.keyboard.press("Escape");
+  await expectSearch(page, "");
+  await page.goBack();
+  await expectSearch(page, "az日本");
+  await page.goBack();
+  await expectSearch(page, "az");
+  await page.goBack();
+  await expectSearch(page, "a");
+  await page.goBack();
+  await expectSearch(page, "");
+  await clean(page);
+});
+
 test("legacy pages and connector tabs replace their URL and preserve handoff queries", async ({ page }) => {
   await session(page);
   for (const [oldPath, path, heading] of [
