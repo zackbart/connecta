@@ -859,9 +859,9 @@ describe("operator focus requests", () => {
     const request = store.getState().focusRequestId;
 
     await focusPendingTarget(request, "endpoints");
-    expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: "endpointsHeading" });
+    expect(store.getState()).toMatchObject({ pendingFocus: "endpointsHeading", focusRequestId: request });
     await focusPendingTarget(request, "endpoints");
-    expect(store.getState()).toMatchObject({ focusIfLost: "endpointsHeading", focusRequestId: request });
+    expect(store.getState()).toMatchObject({ pendingFocus: "endpointsHeading", focusRequestId: request });
 
     await focusPendingTarget(request, "member");
     expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: null });

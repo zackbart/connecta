@@ -235,12 +235,8 @@ export class FocusPendingTarget extends Command.Service<FocusPendingTarget>()("o
             const id = pendingFocus ?? focusIfLost;
             if (focusRequestId !== request || id === null) return Component.noop;
             const target = document.getElementById(id);
-            if (!target) {
-              yield* controller.focusDeferred(request, owner);
-              return Component.noop;
-            }
-            if (target.closest("[inert]")) {
-              if (pendingFocus !== null) yield* controller.focusDeferred(request, owner);
+            if (!target || target.closest("[inert]")) {
+              yield* controller.focusDeferred(request, owner, !target);
               return Component.noop;
             }
             if (pendingFocus !== null || focusLost()) target.focus();

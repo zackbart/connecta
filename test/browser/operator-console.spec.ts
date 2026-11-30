@@ -121,12 +121,36 @@ async function install(
 
 const mutations = (sent: Sent[]) => sent.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`);
 
-/** Lets every render and focus command queued so far run. */
-async function settled(page: Page) {
-  await page.evaluate(
-    "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => setTimeout(resolve, 0), 0))))",
-  );
+/** Records the id (or tag) of every element that takes focus, from page load on. */
+async function recordFocus(page: Page) {
+  await page.addInitScript(`window.__focusins = [];
+    document.addEventListener("focusin", (event) => window.__focusins.push(event.target.id || event.target.tagName), true);`);
 }
+
+const focusRecord = (page: Page) => page.evaluate("window.__focusins") as Promise<string[]>;
+const clearFocusRecord = (page: Page) => page.evaluate("window.__focusins.length = 0");
+
+/**
+ * Runs the timers a committed render queued. A focus command waits one timer
+ * after its render commits, and is scheduled by tasks the fake clock does not
+ * hold, so each round lets those tasks run and then advances the clock.
+ */
+async function runFocusCallbacks(page: Page) {
+  for (let round = 0; round < 5; round++) {
+    await page.evaluate(
+      "new Promise((resolve) => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(); channel.port2.postMessage(0); })",
+    );
+    await page.clock.runFor(50);
+  }
+}
+
+/** Chromium keeps reporting the test tab visible, so these stand in for leaving and returning to it. */
+const leaveTab = (page: Page) =>
+  page.evaluate(`Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));`);
+const returnToTab = (page: Page) =>
+  page.evaluate(`delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));`);
 
 async function noCsp(page: Page) {
   expect(await page.evaluate("window.__csp")).toEqual([]);
@@ -461,14 +485,20 @@ test.describe("focus after sign-in and Retry", () => {
     let available = false;
     let dataRead = false;
     const data = held();
-    await install(page, crowdedMaintainer(), async ({ path }) => {
-      if (path.startsWith("/ui/api/config") && !available) return { status: 500, json: { error: "unavailable" } };
-      if (path === "/ui/data" && available) {
-        dataRead = true;
-        await data.pending;
-      }
-      return undefined;
-    });
+    await install(
+      page,
+      crowdedMaintainer(),
+      async ({ path }) => {
+        if (path.startsWith("/ui/api/config") && !available) return { status: 500, json: { error: "unavailable" } };
+        if (path === "/ui/data" && available) {
+          dataRead = true;
+          await data.pending;
+        }
+        return undefined;
+      },
+      { clock: "installed" },
+    );
+    await recordFocus(page);
     await page.goto(VISUAL_ORIGIN + "/endpoints");
     const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
     await expect(retry).toBeVisible();
@@ -476,10 +506,16 @@ test.describe("focus after sign-in and Retry", () => {
     await retry.click();
     await expect(page.locator("#rolePending")).toHaveCount(0);
     await expect.poll(() => dataRead).toBe(true);
+    await runFocusCallbacks(page);
     const link = page.getByRole("link", { name: "Endpoints", exact: true });
     await link.focus();
+    await clearFocusRecord(page);
+    const loaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/data");
     data.release();
+    await loaded;
     await expect(page.locator("[data-endpoint]")).toHaveCount(4);
+    await runFocusCallbacks(page);
+    expect(await focusRecord(page)).toEqual([]);
     await expect(link).toBeFocused();
   });
 
@@ -500,6 +536,7 @@ test.describe("focus after sign-in and Retry", () => {
       },
       { clock: "installed" },
     );
+    await recordFocus(page);
     await page.goto(VISUAL_ORIGIN + "/endpoints");
     const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
     await expect(retry).toBeVisible();
@@ -515,13 +552,22 @@ test.describe("focus after sign-in and Retry", () => {
       await page.clock.fastForward(delay);
       await expect.poll(() => dataReads).toBe(reads);
     }
-    await page.evaluate("document.activeElement?.blur()");
+    await runFocusCallbacks(page);
+    await page.mouse.click(2, 400);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+    await leaveTab(page);
     dataUp = true;
-    await page.clock.fastForward(8_000);
-    await page.evaluate('window.dispatchEvent(new Event("focus"))');
+    await page.clock.fastForward(120_000);
+    await clearFocusRecord(page);
+    const returned = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/ui/data" && response.ok(),
+    );
+    await returnToTab(page);
     await page.clock.fastForward(200);
+    await returned;
     await expect(page.locator("[data-endpoint]")).toHaveCount(4);
-    await settled(page);
+    await runFocusCallbacks(page);
+    expect(await focusRecord(page)).toEqual([]);
     expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
   });
 
@@ -555,41 +601,114 @@ test.describe("focus after sign-in and Retry", () => {
     await expect(page.locator("#credentialNotice-notes")).toBeFocused();
   });
 
-  test("a heading request the recovering page could not take never moves focus the operator has since moved", async ({
-    page,
-  }) => {
-    let down = false;
-    let failedReads = 0;
+  async function failConnectorsRefresh(page: Page) {
+    const server = { down: false, failedReads: 0 };
     await install(
       page,
       crowdedMaintainer(),
       ({ path }) => {
-        if (path.startsWith("/ui/api/config") && down) {
-          failedReads++;
+        if (path.startsWith("/ui/api/config") && server.down) {
+          server.failedReads++;
           return { status: 500, json: { error: "unavailable" } };
         }
         return undefined;
       },
       { clock: "installed" },
     );
+    await recordFocus(page);
     await page.goto(VISUAL_ORIGIN + "/connectors");
     await expect(page.getByRole("heading", { name: "Connectors", exact: true, level: 1 })).toBeVisible();
     const refresh = page.getByRole("button", { name: "Refresh", exact: true });
     await expect(refresh).toBeEnabled();
-    down = true;
+    server.down = true;
     await refresh.click();
-    await expect(page.locator("#recoveryBanner")).toBeVisible();
+    await expect(page.locator("#recoveryRetry")).toBeFocused();
     await expect(page.locator("#app")).toHaveAttribute("inert", "");
+    return server;
+  }
+
+  async function recovered(page: Page, server: { down: boolean }) {
+    server.down = false;
+    const read = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/ui/api/config" && response.ok(),
+    );
+    await page.clock.fastForward(2_100);
+    await read;
+    await expect(page.locator("#recoveryBanner")).toHaveCount(0);
+    await runFocusCallbacks(page);
+  }
+
+  test("a heading request made while the page is inert lands when automatic recovery succeeds", async ({ page }) => {
+    const server = await failConnectorsRefresh(page);
     await page.getByRole("link", { name: "Endpoints", exact: true }).click();
+    await expect(page.locator("#endpointsHeading")).toBeVisible();
+    await runFocusCallbacks(page);
+    await recovered(page, server);
+    await expect(page.locator("#endpointsHeading")).toBeFocused();
+  });
+
+  test("a heading request the recovering page could not take never moves focus the operator has since moved", async ({
+    page,
+  }) => {
+    const server = await failConnectorsRefresh(page);
+    await page.getByRole("link", { name: "Endpoints", exact: true }).click();
+    await expect(page.locator("#endpointsHeading")).toBeVisible();
+    await runFocusCallbacks(page);
+    const appearance = page.getByRole("button", { name: "Appearance", exact: true });
+    await appearance.focus();
+    await clearFocusRecord(page);
+    await recovered(page, server);
+    expect(await focusRecord(page)).toEqual([]);
+    await expect(appearance).toBeFocused();
+    expect(server.failedReads).toBeGreaterThan(0);
+  });
+
+  test("a focus move before the inert page defers its heading request drops that request", async ({ page }) => {
+    const server = await failConnectorsRefresh(page);
+    await runFocusCallbacks(page);
+    await page.clock.pauseAt(((await page.evaluate("Date.now()")) as number) + 1_000);
+    await page.getByRole("link", { name: "Endpoints", exact: true }).dispatchEvent("click");
     await expect(page.locator("#endpointsHeading")).toBeVisible();
     const appearance = page.getByRole("button", { name: "Appearance", exact: true });
     await appearance.focus();
-    down = false;
-    await page.clock.fastForward(8_000);
+    await page.clock.resume();
+    await runFocusCallbacks(page);
+    await page.evaluate("document.activeElement?.blur()");
+    await clearFocusRecord(page);
+    await recovered(page, server);
+    expect(await focusRecord(page)).toEqual([]);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+  });
+
+  test("a pointer press on blank space drops a deferred heading request, and exhausted recovery keeps it dropped", async ({
+    page,
+  }) => {
+    const server = await failConnectorsRefresh(page);
+    await page.getByRole("link", { name: "Endpoints", exact: true }).click();
+    await expect(page.locator("#endpointsHeading")).toBeVisible();
+    await runFocusCallbacks(page);
+    await page.mouse.click(2, 400);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+    for (const delay of [2_000, 2_000, 4_000, 8_000]) {
+      const before = server.failedReads;
+      await page.clock.fastForward(delay + 20);
+      await expect.poll(() => server.failedReads).toBeGreaterThan(before);
+    }
+    await runFocusCallbacks(page);
+    await leaveTab(page);
+    await page.clock.fastForward(120_000);
+    server.down = false;
+    await clearFocusRecord(page);
+    const returned = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/ui/api/config" && response.ok(),
+    );
+    await returnToTab(page);
+    await page.clock.fastForward(200);
+    await returned;
     await expect(page.locator("#recoveryBanner")).toHaveCount(0);
-    await settled(page);
-    await expect(appearance).toBeFocused();
-    expect(failedReads).toBeGreaterThan(0);
+    await runFocusCallbacks(page);
+    expect(await focusRecord(page)).toEqual([]);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
   });
 
   test("a Retry whose admission outlasts the read deadline still focuses the page that replaces pending", async ({

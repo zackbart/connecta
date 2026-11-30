@@ -2338,11 +2338,13 @@ for the same target. `FocusPendingTarget` carries the id and the content
 owner of the render that scheduled it, and acts only while that id is
 current, so a command from an earlier render cannot spend or clear a newer
 request. `TakeRequestedFocus` and `TakeLandingFocus` spend a request when
-their element mounts. A `pendingFocus` whose target is not mounted or sits in
-an inert page is deferred: it becomes a `focusIfLost` for the same id, which
-lands only when focus is lost. A deferred request is discarded when the
-operator focuses another control, when a newer request replaces it, or when a
-render for another content owner still lacks its target. Page navigation
+their element mounts. A request whose target is not mounted or sits in an
+inert page is deferred, and belongs to the moment it was made: it lands when
+its target becomes available only if the operator has done nothing since.
+Any pointer press, key press or focus move after the request, the tab going
+hidden or the window losing focus discards it, as does a newer request,
+exhausted automatic recovery, or a render for another content owner that
+still lacks its target. Page navigation
 requests the page heading, or nothing on the member page, which no route
 changes. Sign-in and a role-pending Retry pass their landing to the read they
 start: that read lands focus on the heading that replaces the gate, even

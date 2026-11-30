@@ -131,18 +131,32 @@ export const operatorControllerLayer = Layer.effect(
     const fork = (effect: Effect.Effect<unknown>): void => void start(effect);
     const state = () => store.get();
     let focusRequests = 0;
+    let interactions = 0;
+    let requestedAt = 0;
     let deferredIn: { readonly request: number; readonly owner: string } | null = null;
+    const newFocusRequest = () => {
+      requestedAt = interactions;
+      deferredIn = null;
+      return ++focusRequests;
+    };
     const requestingFocus = (patch: Partial<OperatorState>) =>
       (patch.pendingFocus ?? null) !== null || (patch.focusIfLost ?? null) !== null;
     const set = (patch: Partial<OperatorState>) =>
       store.set(
         requestingFocus(patch)
-          ? { pendingFocus: null, focusIfLost: null, ...patch, focusRequestId: ++focusRequests }
+          ? { pendingFocus: null, focusIfLost: null, ...patch, focusRequestId: newFocusRequest() }
           : patch,
       );
     const focusRequested = (request: number) => {
       const { pendingFocus, focusIfLost, focusRequestId } = state();
       return focusRequestId === request && (pendingFocus !== null || focusIfLost !== null);
+    };
+    const dropFocusRequest = () => {
+      deferredIn = null;
+      store.set({ pendingFocus: null, focusIfLost: null });
+    };
+    const dropDeferredFocus = () => {
+      if (deferredIn !== null && focusRequested(deferredIn.request)) dropFocusRequest();
     };
     const after = (millis: number, body: () => void): Timer =>
       start(Effect.andThen(Effect.sleep(millis), Effect.sync(body)));
@@ -161,14 +175,26 @@ export const operatorControllerLayer = Layer.effect(
     );
 
     if (typeof document !== "undefined") {
-      const operatorMovedFocus = (event: FocusEvent) => {
-        const { pendingFocus, focusIfLost } = state();
-        if (pendingFocus === null && focusIfLost !== null && (event.target as Element | null)?.id !== focusIfLost)
-          store.set({ focusIfLost: null });
+      const operatorActed = () => {
+        interactions++;
+        dropDeferredFocus();
       };
+      const leftTab = () => {
+        if (document.visibilityState === "hidden") operatorActed();
+      };
+      const documentEvents = ["pointerdown", "keydown", "focusin"] as const;
       yield* Effect.acquireRelease(
-        Effect.sync(() => document.addEventListener("focusin", operatorMovedFocus)),
-        () => Effect.sync(() => document.removeEventListener("focusin", operatorMovedFocus)),
+        Effect.sync(() => {
+          for (const name of documentEvents) document.addEventListener(name, operatorActed, true);
+          document.addEventListener("visibilitychange", leftTab);
+          window.addEventListener("blur", operatorActed);
+        }),
+        () =>
+          Effect.sync(() => {
+            for (const name of documentEvents) document.removeEventListener(name, operatorActed, true);
+            document.removeEventListener("visibilitychange", leftTab);
+            window.removeEventListener("blur", operatorActed);
+          }),
       );
     }
 
@@ -722,7 +748,7 @@ export const operatorControllerLayer = Layer.effect(
           ...next,
           pendingFocus: next.session === "ready" ? `${page}Heading` : "gateHeading",
           focusIfLost: null,
-          focusRequestId: ++focusRequests,
+          focusRequestId: newFocusRequest(),
         };
       }
       store.replace(next);
@@ -1249,7 +1275,7 @@ export const operatorControllerLayer = Layer.effect(
       if (recoveryTimer !== undefined) return;
       const delay = RECOVERY_DELAYS_MS[Math.min(recoveryAttempt, RECOVERY_DELAYS_MS.length - 1)]!;
       recoveryNotBefore = Math.max(Date.now() + delay, lastReturnPass + RETURN_MIN_INTERVAL_MS);
-      if (recoveryAttempt >= RECOVERY_DELAYS_MS.length) return;
+      if (recoveryAttempt >= RECOVERY_DELAYS_MS.length) return dropDeferredFocus();
       recoveryAttempt++;
       const current = fence();
       recoveryTimer = after(recoveryNotBefore - Date.now(), () => {
@@ -1713,18 +1739,14 @@ export const operatorControllerLayer = Layer.effect(
       retryCollection,
       focusHandled: (request) =>
         Effect.sync(() => {
-          if (focusRequested(request)) store.set({ pendingFocus: null, focusIfLost: null });
+          if (focusRequested(request)) dropFocusRequest();
         }),
-      focusDeferred: (request, owner) =>
+      focusDeferred: (request, owner, missing) =>
         Effect.sync(() => {
-          const { pendingFocus } = state();
           if (!focusRequested(request)) return;
-          if (pendingFocus !== null) {
-            deferredIn = { request, owner };
-            store.set({ pendingFocus: null, focusIfLost: pendingFocus });
-          } else if (deferredIn?.request !== request || deferredIn.owner !== owner) {
-            store.set({ focusIfLost: null });
-          }
+          if (interactions !== requestedAt) return dropFocusRequest();
+          if (deferredIn?.request !== request) deferredIn = { request, owner };
+          else if (missing && deferredIn.owner !== owner) dropFocusRequest();
         }),
       closeForRecovery: Effect.sync(() => {
         tokenConfirmChecked = null;
