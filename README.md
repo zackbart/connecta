@@ -96,7 +96,7 @@ on Node, in Docker, or on Cloudflare Workers. The
 
 Connecta checks Cloudflare Access, Vercel and Google sign-in tokens with
 `@zackbart/edge-auth`, a dependency-free verifier this repository also
-publishes for any Worker or Node service (first npm release pending). Its
+publishes for any Worker or Node service (on npm from 0.2.0). Its
 [README](https://github.com/zackbart/connecta/blob/main/packages/edge-auth/README.md) covers using it on its own.
 
 ## Read a little more

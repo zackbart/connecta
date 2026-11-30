@@ -2,6 +2,19 @@
 
 All notable changes to this package are documented here.
 
+## 0.58.0 — 2026-11-30
+
+0.58.0 moves Cloudflare Access, Vercel workload and Google ID-token verification onto `@zackbart/edge-auth` 0.2.0, a dependency-free verifier now published from this repository for any Worker or Node service. Core depends on its exact version, and npm installs it with Connecta; nothing in Connecta's configuration, key cache, admission statuses or identity rules changes.
+
+Verification is stricter in a few edge cases: an expired Access assertion, Vercel token or Google ID token no longer gets 30 seconds of leeway on `exp`; a token with a `b64` header or a malformed `aud` list is refused; and a key set with two usable keys under one `kid` fails to load, while a single undersized, oversized or malformed key is now skipped instead of failing the whole set. Apart from the `exp` leeway, which can matter only to a token presented in its final seconds, tokens those providers issue normally are unaffected.
+
+`@zackbart/connecta-eve`'s `connectaInstructions` now names up to 2,048 bytes of connectors in Eve's guide, up from 512; pass `rosterMaxBytes: 512` to keep the earlier cap. Nothing is removed and nothing is breaking, so deployments can upgrade without changes.
+
+### Changed
+
+- Access assertion, Vercel workload and Google ID-token verification now run on `@zackbart/edge-auth`, a new dependency-free package published from this repository (moved from `@seraphim/edge-auth` 0.1.2; first npm release 0.2.0). Core depends on its exact version. Connecta keeps its own documented key cache, admission statuses and identity rules; verification becomes stricter in a few places: an expired Access assertion, Vercel token or Google ID token gets no 30-second leeway on `exp` (`iat` and `nbf` keep it); a token with a `b64` header, or an `aud` list with an empty or non-string entry, is refused; a key set with two usable keys under one `kid` fails to load; and a key set no longer fails as a whole for one undersized or malformed key, which is skipped instead, while keys with a modulus over 4096 bits are skipped. A Vercel-issuer bearer whose signature does not decode is still reserved for agent auth, so a human route answers it as before. A JWKS fetch that outlives its four-second deadline still answers with a 503 at once, but stays charged to the request's authentication admission and `waitUntil` until the fetch and its body cancellation settle, including a body whose cancellation is still running.
+- `@zackbart/connecta-eve`'s `connectaInstructions` now caps the connector roster in Eve's guide at 2,048 UTF-8 bytes by default, up from 512, so more connectors are named before the roster degrades. The degrade order is unchanged: titles drop first, then whole entries give way to a `+N more` count. Set `rosterMaxBytes: 512` to restore the earlier cap.
+
 ## 0.57.0 — 2026-11-29
 
 0.57.0 adds caller forwarding: a connector can pass the signed-in person's own Cloudflare Access token to a downstream service behind the same team, over a service binding or an explicitly trusted HTTPS origin, so that service authenticates the person directly instead of needing its own OAuth grant or a shared token. It is opt-in per connector (`auth: { type: "caller" }` on `remoteMcp()`, `forwardCaller` on `api()` and custom connectors); a deployment that configures none of it behaves exactly as before. On requests where the Worker runtime supplies `ctx.access`, admission never waits on the team's keys for it: the forwarded token's signature is checked lazily, once per request, only when a forwarding connector needs it (without `ctx.access`, admission verifies the assertion as it always did). The downstream must verify the forwarded token itself, against the deployment's Access application audience; see [Verify the forwarded credential downstream](documentation/auth.md#verify-the-forwarded-credential-downstream).
