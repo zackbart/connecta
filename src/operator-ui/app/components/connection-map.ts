@@ -22,7 +22,7 @@ export const MapData = Schema.declare<ConnectionMap>((input): input is Connectio
 const ConnectionMapMessage = UiSchema.TaggedEnum({
   HoveredMapNode: { id: Schema.NullOr(Schema.String) },
   FocusedMapNode: { id: Schema.NullOr(Schema.String) },
-  PressedMapKey: { key: Schema.String },
+  MovedMapFocus: { to: Schema.String },
   ClickedLink: { href: Schema.String },
 });
 
@@ -35,7 +35,9 @@ const fromNodes = (event: MapNodeEvent) =>
     ? ConnectionMapMessage.HoveredMapNode({ id: event.id })
     : event._tag === "Focused"
       ? ConnectionMapMessage.FocusedMapNode({ id: event.id })
-      : follow(event.href);
+      : event._tag === "Moved"
+        ? ConnectionMapMessage.MovedMapFocus({ to: event.to })
+        : follow(event.href);
 
 const classes = (...values: ReadonlyArray<string | false | null | undefined>) => values.filter(Boolean).join(" ");
 
@@ -47,23 +49,6 @@ const edgeClass = (edge: MapEdge, lit: boolean) =>
     edge.noToken && "no-token",
     lit && "lit",
   );
-
-function nextNode(nodes: ReadonlyArray<MapNode>, from: MapNode, key: string): MapNode | null {
-  if (key === "Home") return nodes[0] ?? null;
-  if (key === "End") return nodes[nodes.length - 1] ?? null;
-  if (key === "ArrowUp" || key === "ArrowDown") {
-    const column = nodes.filter((n) => n.column === from.column);
-    return column[column.indexOf(from) + (key === "ArrowUp" ? -1 : 1)] ?? null;
-  }
-  if (key !== "ArrowLeft" && key !== "ArrowRight") return null;
-  const step = key === "ArrowLeft" ? -1 : 1;
-  for (let column = from.column + step; column >= 0 && column <= 2; column += step) {
-    const candidates = nodes.filter((n) => n.column === column);
-    if (!candidates.length) continue;
-    return candidates.reduce((best, n) => (Math.abs(n.y - from.y) < Math.abs(best.y - from.y) ? n : best));
-  }
-  return null;
-}
 
 const MapLegend = (h: H) => {
   const line = (className: string, label: string) =>
@@ -165,12 +150,7 @@ export const ConnectionMapViewNoDeps = Html.component({
   update: {
     HoveredMapNode: ($, { id }) => $.evolve({ hovered: id }),
     FocusedMapNode: ($, { id }) => $.evolve({ focused: id, current: (current) => id ?? current, moveTo: null }),
-    PressedMapKey: ($, { key }) => {
-      const { nodes } = $.props.map;
-      const from = nodes.find((node) => node.id === $.model.focused);
-      const to = from ? nextNode(nodes, from, key) : null;
-      return to ? $.evolve({ current: to.id, moveTo: to.id }) : $.model;
-    },
+    MovedMapFocus: ($, { to }) => $.evolve({ current: to, moveTo: to }),
     ClickedLink: ($, { href }) => $.run(NavigateToPage.make({ page: pageForPath(href.replace(/[?#].*$/, "")), href })),
   },
   view: (h, model) => {
@@ -180,7 +160,6 @@ export const ConnectionMapViewNoDeps = Html.component({
     const active = model.hovered ?? model.focused;
     const lit = active ? mapHighlight(map, active) : null;
     const summary = active ? (map.nodes.find((node) => node.id === active)?.summary ?? null) : null;
-    const focused = map.nodes.find((node) => node.id === model.focused);
     return h.div.class("map-root").children(
       h.div.class("map-figure").children(
         h.div.class("map-canvas").children(
@@ -191,12 +170,6 @@ export const ConnectionMapViewNoDeps = Html.component({
             .attr(
               "aria-label",
               "Connection map: callers, endpoints and connectors. Use the arrow keys to move between nodes.",
-            )
-            .on(
-              "keydown",
-              ({ key }) =>
-                focused && nextNode(map.nodes, focused, key) ? ConnectionMapMessage.PressedMapKey({ key }) : undefined,
-              { preventDefault: true },
             )
             .children(
               h.g.attr("aria-hidden", "true").children(

@@ -2327,6 +2327,28 @@ cases keep the previous `PageData` when the page's memoised projection is
 unchanged; Endpoints, Tokens and Member build a fresh wrapper on every change.
 The Overview has its own projection (`overviewProjection`) and render path
 beside `PageData`. The root spends every focus request through `FocusPendingTarget`.
+Each projection reads the controller's state when the merged change, router
+and history stream emits, so a late event never re-renders an older page.
+
+**Focus requests.** The controller holds at most one focus request: a
+`pendingFocus` target to focus, or a `focusIfLost` target to focus only when
+focus is on the body, a disconnected node or a disabled control. Every new
+request replaces the whole request and takes a fresh `focusRequestId`, even
+for the same target. `FocusPendingTarget` carries the id and the content
+owner of the render that scheduled it, and acts only while that id is
+current, so a command from an earlier render cannot spend or clear a newer
+request. `TakeRequestedFocus` and `TakeLandingFocus` spend a request when
+their element mounts. A request whose target is not mounted or sits in an
+inert page is deferred, and belongs to the moment it was made: it lands when
+its target becomes available only if the operator has done nothing since.
+Any pointer press, key press or focus move after the request, the tab going
+hidden or the window losing focus discards it, as does a newer request,
+exhausted automatic recovery, or a render for another content owner that
+still lacks its target. Page navigation
+requests the page heading, or nothing on the member page, which no route
+changes. Sign-in and a role-pending Retry pass their landing to the read they
+start: that read lands focus on the heading that replaces the gate, even
+past its deadline, and no other read does.
 Pages live in `app/pages/`, and the parts they share (icons, marks, skeletons,
 contract states, dialogs, the copy button, the credential form, the connection
 map) in `app/components/`. Accessible primitives come from `@effect/ui-kit`:

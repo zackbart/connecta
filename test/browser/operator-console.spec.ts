@@ -51,7 +51,8 @@ interface Sent {
 }
 
 /** A JSON answer, or `body` for raw bytes such as a truncated response. */
-type Handler = (request: Sent) => { status?: number; json?: unknown; body?: string } | undefined;
+type Answer = { status?: number; json?: unknown; body?: string } | undefined;
+type Handler = (request: Sent) => Answer | Promise<Answer>;
 
 /**
  * Serve one contract and record every operator request. `handle` answers
@@ -61,13 +62,20 @@ async function install(
   page: Page,
   contract: unknown,
   handle: Handler = () => undefined,
-  /** "installed" lets a test move time forward with `page.clock.fastForward`. */
-  clock: "fixed" | "installed" = "fixed",
+  {
+    clock = "fixed",
+    signedIn = true,
+  }: {
+    /** "installed" lets a test move time forward with `page.clock.fastForward`. */
+    clock?: "fixed" | "installed";
+    /** false opens at the sign-in gate with no stored bearer. */
+    signedIn?: boolean;
+  } = {},
 ) {
   const sent: Sent[] = [];
   if (clock === "fixed") await page.clock.setFixedTime(new Date(VISUAL_NOW));
   else await page.clock.install({ time: new Date(VISUAL_NOW) });
-  await page.addInitScript(`localStorage.setItem("connecta:token", ${JSON.stringify(VISUAL_TOKEN)});
+  await page.addInitScript(`${signedIn ? `localStorage.setItem("connecta:token", ${JSON.stringify(VISUAL_TOKEN)});` : ""}
     window.__csp = []; document.addEventListener("securitypolicyviolation", event => window.__csp.push(event.effectiveDirective));`);
   await page.route(`${VISUAL_ORIGIN}/**`, async (route) => {
     const url = new URL(route.request().url());
@@ -75,7 +83,7 @@ async function install(
     if (path.startsWith("/ui/") && !path.startsWith("/ui/assets/")) {
       const request = { method: route.request().method(), path: path + url.search, body: route.request().postData() };
       sent.push(request);
-      const answer = handle(request);
+      const answer = await handle(request);
       if (answer?.body !== undefined) {
         return route.fulfill({ status: answer.status ?? 200, contentType: "application/json", body: answer.body });
       }
@@ -112,6 +120,37 @@ async function install(
 }
 
 const mutations = (sent: Sent[]) => sent.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`);
+
+/** Records the id (or tag) of every element that takes focus, from page load on. */
+async function recordFocus(page: Page) {
+  await page.addInitScript(`window.__focusins = [];
+    document.addEventListener("focusin", (event) => window.__focusins.push(event.target.id || event.target.tagName), true);`);
+}
+
+const focusRecord = (page: Page) => page.evaluate("window.__focusins") as Promise<string[]>;
+const clearFocusRecord = (page: Page) => page.evaluate("window.__focusins.length = 0");
+
+/**
+ * Runs the timers a committed render queued. A focus command waits one timer
+ * after its render commits, and is scheduled by tasks the fake clock does not
+ * hold, so each round lets those tasks run and then advances the clock.
+ */
+async function runFocusCallbacks(page: Page) {
+  for (let round = 0; round < 5; round++) {
+    await page.evaluate(
+      "new Promise((resolve) => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(); channel.port2.postMessage(0); })",
+    );
+    await page.clock.runFor(50);
+  }
+}
+
+/** Chromium keeps reporting the test tab visible, so these stand in for leaving and returning to it. */
+const leaveTab = (page: Page) =>
+  page.evaluate(`Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));`);
+const returnToTab = (page: Page) =>
+  page.evaluate(`delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));`);
 
 async function noCsp(page: Page) {
   expect(await page.evaluate("window.__csp")).toEqual([]);
@@ -388,3 +427,318 @@ for (const keepsGrant of [false, true]) {
     await noCsp(page);
   });
 }
+
+test.describe("focus after sign-in and Retry", () => {
+  async function atGate(page: Page, contract: OperatorUiContractV2, handle?: Handler) {
+    const sent = await install(page, contract, handle, { signedIn: false });
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    await expect(page.locator("#gate")).toBeVisible();
+    await page.locator("#token").fill(VISUAL_TOKEN);
+    await page.locator("#token").press("Enter");
+    return sent;
+  }
+
+  test("a bearer denied at the gate focuses the No access heading", async ({ page }) => {
+    await atGate(page, crowdedMaintainer(), ({ path }) =>
+      path.startsWith("/ui/api/config") ? PRIVATE_404 : undefined,
+    );
+    await expect(page.locator("#noAccess")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No access", exact: true })).toBeFocused();
+  });
+
+  test("a member's bearer sign-in focuses the member heading", async ({ page }) => {
+    await atGate(page, memberWithNotes(["save"]));
+    await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeFocused();
+  });
+
+  test("a maintainer's bearer sign-in focuses the requested page's heading", async ({ page }) => {
+    await atGate(page, crowdedMaintainer());
+    await expect(page.getByRole("heading", { name: "Endpoints", exact: true })).toBeFocused();
+  });
+
+  for (const [who, contract, heading] of [
+    ["maintainer", crowdedMaintainer, "Endpoints"],
+    ["member", () => memberWithNotes(["save"]), "Your connections"],
+  ] as const) {
+    test(`Retry from role-pending focuses the ${who} page heading that replaces it`, async ({ page }) => {
+      let available = false;
+      await install(page, contract(), ({ path }) =>
+        path.startsWith("/ui/api/config") && !available ? { status: 500, json: { error: "unavailable" } } : undefined,
+      );
+      await page.goto(VISUAL_ORIGIN + "/endpoints");
+      const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
+      await expect(retry).toBeVisible();
+      available = true;
+      await retry.click();
+      await expect(page.locator("#rolePending")).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeFocused();
+    });
+  }
+
+  function held() {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    return { pending, release };
+  }
+
+  test("a Retry's late data read leaves focus where the operator moved it", async ({ page }) => {
+    let available = false;
+    let dataRead = false;
+    const data = held();
+    await install(
+      page,
+      crowdedMaintainer(),
+      async ({ path }) => {
+        if (path.startsWith("/ui/api/config") && !available) return { status: 500, json: { error: "unavailable" } };
+        if (path === "/ui/data" && available) {
+          dataRead = true;
+          await data.pending;
+        }
+        return undefined;
+      },
+      { clock: "installed" },
+    );
+    await recordFocus(page);
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    available = true;
+    await retry.click();
+    await expect(page.locator("#rolePending")).toHaveCount(0);
+    await expect.poll(() => dataRead).toBe(true);
+    await runFocusCallbacks(page);
+    const link = page.getByRole("link", { name: "Endpoints", exact: true });
+    await link.focus();
+    await clearFocusRecord(page);
+    const loaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/data");
+    data.release();
+    await loaded;
+    await expect(page.locator("[data-endpoint]")).toHaveCount(4);
+    await runFocusCallbacks(page);
+    expect(await focusRecord(page)).toEqual([]);
+    await expect(link).toBeFocused();
+  });
+
+  test("a failed Retry's landing ends with it, so a later return to the tab moves no focus", async ({ page }) => {
+    let available = false;
+    let dataUp = false;
+    let dataReads = 0;
+    await install(
+      page,
+      crowdedMaintainer(),
+      ({ path }) => {
+        if (path.startsWith("/ui/api/config") && !available) return { status: 500, json: { error: "unavailable" } };
+        if (path === "/ui/data" && !dataUp) {
+          dataReads++;
+          return { status: 500, json: { error: "unavailable" } };
+        }
+        return undefined;
+      },
+      { clock: "installed" },
+    );
+    await recordFocus(page);
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    available = true;
+    await retry.click();
+    await expect.poll(() => dataReads).toBe(1);
+    for (const [reads, delay] of [
+      [2, 2_000],
+      [3, 2_000],
+      [4, 4_000],
+      [5, 8_000],
+    ] as const) {
+      await page.clock.fastForward(delay);
+      await expect.poll(() => dataReads).toBe(reads);
+    }
+    await runFocusCallbacks(page);
+    await page.mouse.click(2, 400);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+    await leaveTab(page);
+    dataUp = true;
+    await page.clock.fastForward(120_000);
+    await clearFocusRecord(page);
+    const returned = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/ui/data" && response.ok(),
+    );
+    await returnToTab(page);
+    await page.clock.fastForward(200);
+    await returned;
+    await expect(page.locator("[data-endpoint]")).toHaveCount(4);
+    await runFocusCallbacks(page);
+    expect(await focusRecord(page)).toEqual([]);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+  });
+
+  test("Back as a member requests no page heading, so a saved credential's notice still takes focus", async ({
+    page,
+  }) => {
+    let member = false;
+    await install(page, crowdedMaintainer(), ({ method, path }) => {
+      if (method === "PUT" && path === "/ui/credentials/notes") return { json: { ok: true } };
+      if (!member) return undefined;
+      if (path.startsWith("/ui/api/config")) return { json: memberWithNotes(["save"]) };
+      if (path === "/ui/data" || path.startsWith("/ui/connectors/")) return PRIVATE_404;
+      return undefined;
+    });
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    await expect(page.getByRole("heading", { name: "Endpoints", exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect(page.locator("#settingsHeading")).toBeFocused();
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await page.getByRole("button", { name: "Change token" }).click();
+    member = true;
+    await page.locator("#token").fill(VISUAL_TOKEN);
+    await page.locator("#token").press("Enter");
+    await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(VISUAL_ORIGIN + "/endpoints");
+    await page.getByRole("button", { name: "Add credential Notes", exact: true }).click();
+    await page.getByLabel("Workspace", { exact: true }).fill("acme");
+    await page.getByLabel("Token", { exact: true }).fill("secret_member_value");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.locator("#credentialNotice-notes")).toBeFocused();
+  });
+
+  async function failConnectorsRefresh(page: Page) {
+    const server = { down: false, failedReads: 0 };
+    await install(
+      page,
+      crowdedMaintainer(),
+      ({ path }) => {
+        if (path.startsWith("/ui/api/config") && server.down) {
+          server.failedReads++;
+          return { status: 500, json: { error: "unavailable" } };
+        }
+        return undefined;
+      },
+      { clock: "installed" },
+    );
+    await recordFocus(page);
+    await page.goto(VISUAL_ORIGIN + "/connectors");
+    await expect(page.getByRole("heading", { name: "Connectors", exact: true, level: 1 })).toBeVisible();
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    await expect(refresh).toBeEnabled();
+    server.down = true;
+    await refresh.click();
+    await expect(page.locator("#recoveryRetry")).toBeFocused();
+    await expect(page.locator("#app")).toHaveAttribute("inert", "");
+    return server;
+  }
+
+  async function recovered(page: Page, server: { down: boolean }) {
+    server.down = false;
+    const read = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/ui/api/config" && response.ok(),
+    );
+    await page.clock.fastForward(2_100);
+    await read;
+    await expect(page.locator("#recoveryBanner")).toHaveCount(0);
+    await runFocusCallbacks(page);
+  }
+
+  test("a heading request made while the page is inert lands when automatic recovery succeeds", async ({ page }) => {
+    const server = await failConnectorsRefresh(page);
+    await page.getByRole("link", { name: "Endpoints", exact: true }).click();
+    await expect(page.locator("#endpointsHeading")).toBeVisible();
+    await runFocusCallbacks(page);
+    await recovered(page, server);
+    await expect(page.locator("#endpointsHeading")).toBeFocused();
+  });
+
+  test("a heading request the recovering page could not take never moves focus the operator has since moved", async ({
+    page,
+  }) => {
+    const server = await failConnectorsRefresh(page);
+    await page.getByRole("link", { name: "Endpoints", exact: true }).click();
+    await expect(page.locator("#endpointsHeading")).toBeVisible();
+    await runFocusCallbacks(page);
+    const appearance = page.getByRole("button", { name: "Appearance", exact: true });
+    await appearance.focus();
+    await clearFocusRecord(page);
+    await recovered(page, server);
+    expect(await focusRecord(page)).toEqual([]);
+    await expect(appearance).toBeFocused();
+    expect(server.failedReads).toBeGreaterThan(0);
+  });
+
+  test("a focus move before the inert page defers its heading request drops that request", async ({ page }) => {
+    const server = await failConnectorsRefresh(page);
+    await runFocusCallbacks(page);
+    await page.clock.pauseAt(((await page.evaluate("Date.now()")) as number) + 1_000);
+    await page.getByRole("link", { name: "Endpoints", exact: true }).dispatchEvent("click");
+    await expect(page.locator("#endpointsHeading")).toBeVisible();
+    const appearance = page.getByRole("button", { name: "Appearance", exact: true });
+    await appearance.focus();
+    await page.clock.resume();
+    await runFocusCallbacks(page);
+    await page.evaluate("document.activeElement?.blur()");
+    await clearFocusRecord(page);
+    await recovered(page, server);
+    expect(await focusRecord(page)).toEqual([]);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+  });
+
+  test("a pointer press on blank space drops a deferred heading request, and exhausted recovery keeps it dropped", async ({
+    page,
+  }) => {
+    const server = await failConnectorsRefresh(page);
+    await page.getByRole("link", { name: "Endpoints", exact: true }).click();
+    await expect(page.locator("#endpointsHeading")).toBeVisible();
+    await runFocusCallbacks(page);
+    await page.mouse.click(2, 400);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+    for (const delay of [2_000, 2_000, 4_000, 8_000]) {
+      const before = server.failedReads;
+      await page.clock.fastForward(delay + 20);
+      await expect.poll(() => server.failedReads).toBeGreaterThan(before);
+    }
+    await runFocusCallbacks(page);
+    await leaveTab(page);
+    await page.clock.fastForward(120_000);
+    server.down = false;
+    await clearFocusRecord(page);
+    const returned = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/ui/api/config" && response.ok(),
+    );
+    await returnToTab(page);
+    await page.clock.fastForward(200);
+    await returned;
+    await expect(page.locator("#recoveryBanner")).toHaveCount(0);
+    await runFocusCallbacks(page);
+    expect(await focusRecord(page)).toEqual([]);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+  });
+
+  test("a Retry whose admission outlasts the read deadline still focuses the page that replaces pending", async ({
+    page,
+  }) => {
+    let available = false;
+    let contractRead = false;
+    const contract = held();
+    await install(
+      page,
+      memberWithNotes(["save"]),
+      async ({ path }) => {
+        if (!path.startsWith("/ui/api/config")) return undefined;
+        if (!available) return { status: 500, json: { error: "unavailable" } };
+        contractRead = true;
+        await contract.pending;
+        return undefined;
+      },
+      { clock: "installed" },
+    );
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    available = true;
+    await retry.click();
+    await expect.poll(() => contractRead).toBe(true);
+    await page.clock.fastForward(16_000);
+    await expect(page.locator("#rolePending")).toBeVisible();
+    contract.release();
+    await expect(page.locator("#rolePending")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeFocused();
+  });
+});

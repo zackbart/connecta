@@ -95,8 +95,8 @@ const contentSource = Effect.gen(function* () {
   const moves = Stream.suspend(() =>
     Stream.merge(Stream.fromEventListener(window, "popstate"), Stream.fromEventListener(window, "hashchange")),
   );
-  const locations = Stream.map(Stream.merge(router.changes, moves), () => controller.state());
-  return { current: project(), changes: Stream.map(Stream.merge(controller.changes, locations), project) };
+  const triggers = Stream.merge(controller.changes, Stream.merge(router.changes, moves));
+  return { current: project(), changes: Stream.map(triggers, () => project()) };
 });
 
 const contentChanges = Stream.unwrap(Effect.map(contentSource, (source) => source.changes));
@@ -145,7 +145,9 @@ const OperatorContentNoDeps = Html.component({
       const entering = view.recovering && !$.model.recovering;
       return $.evolve({ view, overview, page, recovering: view.recovering }).run(
         ...(entering ? [CloseForRecovery.make(), FocusRecoveryRetry.make()] : []),
-        ...(view.focusRequested ? [FocusPendingTarget.make()] : []),
+        ...(view.focusRequest !== null
+          ? [FocusPendingTarget.make({ request: view.focusRequest, owner: view.content })]
+          : []),
         ...(view.collectionsWanted ? [LoadPageCollections.make()] : []),
       );
     },

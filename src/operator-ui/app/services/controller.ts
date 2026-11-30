@@ -32,7 +32,8 @@ export interface OperatorControllerShape {
   readonly retryLoad: Effect.Effect<void>;
   readonly retryCollection: Effect.Effect<void>;
 
-  readonly focusHandled: Effect.Effect<void>;
+  readonly focusHandled: (request: number) => Effect.Effect<void>;
+  readonly focusDeferred: (request: number, owner: string, missing: boolean) => Effect.Effect<void>;
   readonly closeForRecovery: Effect.Effect<void>;
   readonly setConnectorFilter: (filter: string) => Effect.Effect<void>;
   readonly askConfirm: (connectorId: string, action: PendingConfirm["action"]) => Effect.Effect<void>;

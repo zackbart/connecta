@@ -14,6 +14,7 @@ import { safeHttpHref, type Notice, type OperatorState, type PendingConfirm } fr
 import { productName } from "../config.js";
 import { CredentialForm } from "../components/credential-form.js";
 import { Icon } from "../components/icons.js";
+import { TakeLandingFocus } from "../components/focus.js";
 import { ConnectorMark } from "../components/marks.js";
 import { ConfirmAction, ConfirmBar, NoticeLine, Pill, pillStatus, StateBlock } from "../components/parts.js";
 import { keepSame, opaque } from "../components/projection.js";
@@ -286,7 +287,7 @@ const Heading = (h: H, account: string | null) =>
       .attr("aria-hidden", "true")
       .children(account ? account.trim().charAt(0).toUpperCase() : Icon(h, "user", 18)),
     h.div.children(
-      h.h1.attr("id", "memberHeading").attr("tabindex", "-1").children("Your connections"),
+      h.h1.attr("id", "memberHeading").attr("tabindex", "-1").onMount(TakeLandingFocus()).children("Your connections"),
       account ? h.p.class("meta").children(account) : null,
     ),
   );

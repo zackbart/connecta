@@ -482,6 +482,12 @@ export interface OperatorState {
    * announces through its live region and leaves focus where the operator is.
    */
   focusIfLost: string | null;
+  /**
+   * Identifies the current focus request. Every new request takes a fresh
+   * number, even for the same target, so a render scheduled for an earlier
+   * request can never spend a later one.
+   */
+  focusRequestId: number;
   data: UiData | null;
   /** Operator contract v2, for either role; null until `/ui/api/config` answers. */
   contract: OperatorUiContractV2 | null;
@@ -591,6 +597,7 @@ export function initialState(page: OperatorPage): OperatorState {
     loadFailure: null,
     pendingFocus: null,
     focusIfLost: null,
+    focusRequestId: 0,
     ...identityScopedState(),
   };
 }

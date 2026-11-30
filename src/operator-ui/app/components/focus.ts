@@ -2,12 +2,22 @@ import { Component, Mount } from "@effect/ui";
 import { Effect } from "effect";
 import { OperatorController } from "../services/controller.js";
 
-export const TakeRequestedFocus = Mount.make("TakeRequestedFocus", { args: {} }, (node: HTMLElement) =>
+export function focusLost(): boolean {
+  const active = document.activeElement;
+  return !active || active === document.body || !active.isConnected || (active as HTMLButtonElement).disabled === true;
+}
+
+const takeRequestedFocus = (node: HTMLElement) =>
   Effect.gen(function* () {
     const controller = yield* OperatorController;
-    if (controller.state().pendingFocus !== node.id || node.closest("[inert]")) return Component.noop;
+    const { pendingFocus, focusIfLost, focusRequestId } = controller.state();
+    const requested = pendingFocus === node.id || (pendingFocus === null && focusIfLost === node.id && focusLost());
+    if (!requested || node.closest("[inert]")) return Component.noop;
     node.focus();
-    yield* controller.focusHandled;
+    yield* controller.focusHandled(focusRequestId);
     return Component.noop;
-  }),
-);
+  });
+
+export const TakeRequestedFocus = Mount.make("TakeRequestedFocus", { args: {} }, takeRequestedFocus);
+
+export const TakeLandingFocus = Mount.make("TakeLandingFocus", { args: {} }, takeRequestedFocus);

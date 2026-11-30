@@ -23,6 +23,7 @@ import {
   type PendingConfirm,
   type RequestFailureFacts,
   type RowAction,
+  displayRole,
 } from "../../view.js";
 import { resolveSlot, slotActions, tokenFailureNotice, type AgentSlot, type SlotAction } from "../../agents.js";
 import {
@@ -129,7 +130,34 @@ export const operatorControllerLayer = Layer.effect(
     const start = starterIn(services);
     const fork = (effect: Effect.Effect<unknown>): void => void start(effect);
     const state = () => store.get();
-    const set = store.set;
+    let focusRequests = 0;
+    let interactions = 0;
+    let requestedAt = 0;
+    let deferredIn: { readonly request: number; readonly owner: string } | null = null;
+    const newFocusRequest = () => {
+      requestedAt = interactions;
+      deferredIn = null;
+      return ++focusRequests;
+    };
+    const requestingFocus = (patch: Partial<OperatorState>) =>
+      (patch.pendingFocus ?? null) !== null || (patch.focusIfLost ?? null) !== null;
+    const set = (patch: Partial<OperatorState>) =>
+      store.set(
+        requestingFocus(patch)
+          ? { pendingFocus: null, focusIfLost: null, ...patch, focusRequestId: newFocusRequest() }
+          : patch,
+      );
+    const focusRequested = (request: number) => {
+      const { pendingFocus, focusIfLost, focusRequestId } = state();
+      return focusRequestId === request && (pendingFocus !== null || focusIfLost !== null);
+    };
+    const dropFocusRequest = () => {
+      deferredIn = null;
+      store.set({ pendingFocus: null, focusIfLost: null });
+    };
+    const dropDeferredFocus = () => {
+      if (deferredIn !== null && focusRequested(deferredIn.request)) dropFocusRequest();
+    };
     const after = (millis: number, body: () => void): Timer =>
       start(Effect.andThen(Effect.sleep(millis), Effect.sync(body)));
     const cancel = (timer: Timer) => timer?.interruptUnsafe();
@@ -145,6 +173,30 @@ export const operatorControllerLayer = Layer.effect(
       ),
       (unsubscribe) => Effect.sync(unsubscribe),
     );
+
+    if (typeof document !== "undefined") {
+      const operatorActed = () => {
+        interactions++;
+        dropDeferredFocus();
+      };
+      const leftTab = () => {
+        if (document.visibilityState === "hidden") operatorActed();
+      };
+      const documentEvents = ["pointerdown", "keydown", "focusin"] as const;
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          for (const name of documentEvents) document.addEventListener(name, operatorActed, true);
+          document.addEventListener("visibilitychange", leftTab);
+          window.addEventListener("blur", operatorActed);
+        }),
+        () =>
+          Effect.sync(() => {
+            for (const name of documentEvents) document.removeEventListener(name, operatorActed, true);
+            document.removeEventListener("visibilitychange", leftTab);
+            window.removeEventListener("blur", operatorActed);
+          }),
+      );
+    }
 
     let identityReads = new AbortController();
     let viewerKey: string | null = null;
@@ -212,6 +264,15 @@ export const operatorControllerLayer = Layer.effect(
 
     let dataRevision = 0;
 
+    function landed(land: boolean, heading: string): Partial<OperatorState> {
+      return land ? { pendingFocus: null, focusIfLost: heading } : {};
+    }
+
+    function denied(land: boolean): void {
+      gate(null, "denied");
+      if (land) set({ focusIfLost: "gateHeading" });
+    }
+
     function resetOnViewerChange(contract: OperatorUiContractV2): boolean {
       if (
         (state().role === null || state().role === contract.role) &&
@@ -256,7 +317,7 @@ export const operatorControllerLayer = Layer.effect(
       };
     }
 
-    const loadData = (signal: AbortSignal) =>
+    const loadData = (signal: AbortSignal, land: boolean) =>
       Effect.gen(function* () {
         if (signedOut) return;
         const identityCurrent = fence();
@@ -277,7 +338,7 @@ export const operatorControllerLayer = Layer.effect(
         const outcome = yield* api.contract(session, signal);
         if (!current() || outcome.kind === "superseded") return;
         if (outcome.kind === "session") return refuseSession(outcome.status);
-        if (outcome.kind === "denied") return gate(null, "denied");
+        if (outcome.kind === "denied") return denied(land);
         if (outcome.kind !== "contract") return contractUnavailable(outcome.kind);
         const { contract } = outcome;
         if (resetOnViewerChange(contract)) return;
@@ -293,6 +354,7 @@ export const operatorControllerLayer = Layer.effect(
             refreshing: false,
             loadFailure: null,
             ...memberConnected(contract),
+            ...landed(land, "memberHeading"),
           });
           return resetRecovery(false);
         }
@@ -331,6 +393,7 @@ export const operatorControllerLayer = Layer.effect(
           loadFailure: null,
           admissionValid: true,
           contractPhase: "ready",
+          ...landed(land, `${state().page}Heading`),
         });
         resetRecovery(false);
         yield* refreshSnapshot(undefined, undefined, contract, publication, session);
@@ -679,8 +742,14 @@ export const operatorControllerLayer = Layer.effect(
 
     function setPage(page: OperatorPage, focus = false): void {
       let next = withPage(state(), page);
-      if (focus) {
-        next = { ...next, pendingFocus: next.session === "ready" ? `${page}Heading` : "gateHeading" };
+      const unchangedView = next.session === "ready" && (next.role === "member" || displayRole(next) === "member");
+      if (focus && !unchangedView) {
+        next = {
+          ...next,
+          pendingFocus: next.session === "ready" ? `${page}Heading` : "gateHeading",
+          focusIfLost: null,
+          focusRequestId: newFocusRequest(),
+        };
       }
       store.replace(next);
     }
@@ -1024,7 +1093,8 @@ export const operatorControllerLayer = Layer.effect(
         return Fiber.join(start(read));
       });
 
-    const loadCurrent = (exposeRetry = false) => guardedRecoveryRead(loadData, exposeRetry);
+    const loadCurrent = (exposeRetry = false, land = false) =>
+      guardedRecoveryRead((signal) => loadData(signal, land), exposeRetry);
 
     let lastExplicitRetry = -Infinity;
 
@@ -1034,8 +1104,9 @@ export const operatorControllerLayer = Layer.effect(
       lastExplicitRetry = now;
       resetRecovery();
       lastReturnPass = now;
+      const land = state().role === null;
       set({ pendingFocus: state().role === "member" ? "memberHeading" : `${state().page}Heading` });
-      return loadCurrent(true);
+      return loadCurrent(true, land);
     });
 
     const retryCollection = Effect.suspend(() => {
@@ -1070,17 +1141,7 @@ export const operatorControllerLayer = Layer.effect(
         gate(null);
         signedOut = false;
         storage.writeToken(value);
-        const current = fence();
-        fork(
-          Effect.andThen(
-            loadCurrent(),
-            Effect.sync(() => {
-              if (!current()) return;
-              if (state().session === "ready") set({ pendingFocus: `${state().page}Heading` });
-              else if (state().session === "denied") set({ pendingFocus: "gateHeading" });
-            }),
-          ),
-        );
+        fork(loadCurrent(false, true));
       });
 
     const forgetBearer = Effect.sync(() => {
@@ -1214,7 +1275,7 @@ export const operatorControllerLayer = Layer.effect(
       if (recoveryTimer !== undefined) return;
       const delay = RECOVERY_DELAYS_MS[Math.min(recoveryAttempt, RECOVERY_DELAYS_MS.length - 1)]!;
       recoveryNotBefore = Math.max(Date.now() + delay, lastReturnPass + RETURN_MIN_INTERVAL_MS);
-      if (recoveryAttempt >= RECOVERY_DELAYS_MS.length) return;
+      if (recoveryAttempt >= RECOVERY_DELAYS_MS.length) return dropDeferredFocus();
       recoveryAttempt++;
       const current = fence();
       recoveryTimer = after(recoveryNotBefore - Date.now(), () => {
@@ -1676,10 +1737,17 @@ export const operatorControllerLayer = Layer.effect(
       forgetBearer,
       retryLoad,
       retryCollection,
-      focusHandled: Effect.sync(() => {
-        if (state().pendingFocus !== null || state().focusIfLost !== null)
-          set({ pendingFocus: null, focusIfLost: null });
-      }),
+      focusHandled: (request) =>
+        Effect.sync(() => {
+          if (focusRequested(request)) dropFocusRequest();
+        }),
+      focusDeferred: (request, owner, missing) =>
+        Effect.sync(() => {
+          if (!focusRequested(request)) return;
+          if (interactions !== requestedAt) return dropFocusRequest();
+          if (deferredIn?.request !== request) deferredIn = { request, owner };
+          else if (missing && deferredIn.owner !== owner) dropFocusRequest();
+        }),
       closeForRecovery: Effect.sync(() => {
         tokenConfirmChecked = null;
         if (state().confirming || state().tokenConfirm) set({ confirming: null, tokenConfirm: null });
