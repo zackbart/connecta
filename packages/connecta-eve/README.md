@@ -298,8 +298,8 @@ nothing. A helper older than 0.48 does not read `executeReadCode` and sends ever
 program to `execute_code`; install the helper matching your server.
 
 The guide adds about 600 bytes with three connectors, and about 875 with
-`execute_read_code`. Its roster stays under 512
-bytes: titles go first, then whole entries give way to a `+N more` count. Set
+`execute_read_code`. Its roster takes up to 2,048 UTF-8
+bytes by default: titles go first, then whole entries give way to a `+N more` count. Set
 `rosterMaxBytes` on `connectaInstructions` to change that cap; it must be a
 positive integer. Connectors the pool lists in `unlisted` never appear in the
 roster or the guide, so connectors only the agent's own code calls cost the
