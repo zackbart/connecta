@@ -48,9 +48,12 @@ so the workflow cannot create one. Stop at this step and ask the owner to:
    through the workflow with provenance. If the owner instead publishes the
    intended release version by hand, the workflow skips it.
 2. Add its trusted publisher on npm: repository `zackbart/connecta`, workflow
-   filename `publish.yml`, no more than two days before the release's workflow
-   publish, since npm requires a new configuration's first successful publish
-   within two days; see [trusted publisher setup and expiry](https://docs.npmjs.com/trusted-publishers/).
+   filename `publish.yml`, with **Allow npm publish** enabled, because a new
+   trusted publisher defaults to staged publishing and publish.yml calls
+   `npm publish` directly. Add it no more than two days before the release's
+   first successful workflow publish of that package, since npm expires a new
+   configuration that has not published within two days; see
+   [trusted publisher setup and expiry](https://docs.npmjs.com/trusted-publishers/#configuring-trusted-publishing).
 
 Tag only after `npm view <name> version` succeeds and the owner confirms the
 trusted publisher. A release tagged before this fails at that package's publish
