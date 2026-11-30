@@ -147,6 +147,7 @@ export const operatorControllerLayer = Layer.effect(
     );
 
     let identityReads = new AbortController();
+    let landingWanted = false;
     let viewerKey: string | null = null;
     let signedOut = false;
 
@@ -162,6 +163,7 @@ export const operatorControllerLayer = Layer.effect(
     /* identity ------------------------------------------------------------ */
 
     function gate(notice: Notice | null = null, session: OperatorState["session"] = "gated"): void {
+      landingWanted = false;
       cancelRecoveryRead();
       viewerKey = null;
       identityReads.abort();
@@ -211,6 +213,18 @@ export const operatorControllerLayer = Layer.effect(
     }
 
     let dataRevision = 0;
+
+    function landed(heading: string): Partial<OperatorState> {
+      if (!landingWanted) return {};
+      landingWanted = false;
+      return { pendingFocus: null, focusIfLost: heading };
+    }
+
+    function denied(): void {
+      const wanted = landingWanted;
+      gate(null, "denied");
+      if (wanted) set({ focusIfLost: "gateHeading" });
+    }
 
     function resetOnViewerChange(contract: OperatorUiContractV2): boolean {
       if (
@@ -277,7 +291,7 @@ export const operatorControllerLayer = Layer.effect(
         const outcome = yield* api.contract(session, signal);
         if (!current() || outcome.kind === "superseded") return;
         if (outcome.kind === "session") return refuseSession(outcome.status);
-        if (outcome.kind === "denied") return gate(null, "denied");
+        if (outcome.kind === "denied") return denied();
         if (outcome.kind !== "contract") return contractUnavailable(outcome.kind);
         const { contract } = outcome;
         if (resetOnViewerChange(contract)) return;
@@ -293,6 +307,7 @@ export const operatorControllerLayer = Layer.effect(
             refreshing: false,
             loadFailure: null,
             ...memberConnected(contract),
+            ...landed("memberHeading"),
           });
           return resetRecovery(false);
         }
@@ -331,6 +346,7 @@ export const operatorControllerLayer = Layer.effect(
           loadFailure: null,
           admissionValid: true,
           contractPhase: "ready",
+          ...landed(`${state().page}Heading`),
         });
         resetRecovery(false);
         yield* refreshSnapshot(undefined, undefined, contract, publication, session);
@@ -1027,26 +1043,6 @@ export const operatorControllerLayer = Layer.effect(
     const loadCurrent = (exposeRetry = false) => guardedRecoveryRead(loadData, exposeRetry);
 
     let lastExplicitRetry = -Infinity;
-    let landingRequest = 0;
-
-    const landingFocus = () =>
-      state().session === "denied"
-        ? "gateHeading"
-        : state().role === "member"
-          ? "memberHeading"
-          : `${state().page}Heading`;
-
-    const focusLanding = (load: Effect.Effect<void>) =>
-      Effect.suspend(() => {
-        const request = ++landingRequest;
-        return Effect.andThen(
-          Effect.andThen(load, Effect.yieldNow),
-          Effect.sync(() => {
-            if (request !== landingRequest || signedOut) return;
-            if (state().session === "ready" || state().session === "denied") set({ pendingFocus: landingFocus() });
-          }),
-        );
-      });
 
     const retryLoad = Effect.suspend(() => {
       const now = Date.now();
@@ -1054,9 +1050,9 @@ export const operatorControllerLayer = Layer.effect(
       lastExplicitRetry = now;
       resetRecovery();
       lastReturnPass = now;
-      const rolePending = state().role === null;
-      set({ pendingFocus: landingFocus() });
-      return rolePending ? focusLanding(loadCurrent(true)) : loadCurrent(true);
+      landingWanted = state().role === null;
+      set({ pendingFocus: state().role === "member" ? "memberHeading" : `${state().page}Heading` });
+      return loadCurrent(true);
     });
 
     const retryCollection = Effect.suspend(() => {
@@ -1091,7 +1087,8 @@ export const operatorControllerLayer = Layer.effect(
         gate(null);
         signedOut = false;
         storage.writeToken(value);
-        fork(focusLanding(loadCurrent()));
+        landingWanted = true;
+        fork(loadCurrent());
       });
 
     const forgetBearer = Effect.sync(() => {
@@ -1687,10 +1684,17 @@ export const operatorControllerLayer = Layer.effect(
       forgetBearer,
       retryLoad,
       retryCollection,
-      focusHandled: Effect.sync(() => {
-        if (state().pendingFocus !== null || state().focusIfLost !== null)
-          set({ pendingFocus: null, focusIfLost: null });
-      }),
+      focusHandled: (handled) =>
+        Effect.sync(() => {
+          const { pendingFocus, focusIfLost } = state();
+          const clearPending = pendingFocus !== null && pendingFocus === handled.pendingFocus;
+          const clearIfLost = focusIfLost !== null && focusIfLost === handled.focusIfLost;
+          if (clearPending || clearIfLost)
+            set({
+              ...(clearPending ? { pendingFocus: null } : {}),
+              ...(clearIfLost ? { focusIfLost: null } : {}),
+            });
+        }),
       closeForRecovery: Effect.sync(() => {
         tokenConfirmChecked = null;
         if (state().confirming || state().tokenConfirm) set({ confirming: null, tokenConfirm: null });

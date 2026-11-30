@@ -59,7 +59,7 @@ const memberPage = await import("../src/operator-ui/app/pages/member.js");
 const pendingPage = await import("../src/operator-ui/app/pages/pending.js");
 const controls = await import("../src/operator-ui/app/shell/controls.js");
 const { memberWithNotes } = await import("./fixtures/operator-console.js");
-const { TakeRequestedFocus } = await import("../src/operator-ui/app/components/focus.js");
+const { TakeLandingFocus, TakeRequestedFocus } = await import("../src/operator-ui/app/components/focus.js");
 const { Catalog } = await import("../src/operator-ui/app/pages/catalog.js");
 const serverFixture = "./fixtures/operator-visual.js";
 const { createOperatorVisualFixture } = (await import(serverFixture)) as {
@@ -1077,6 +1077,7 @@ describe("member page", () => {
         const prepared = { refused: false, tab: null } as const;
         const s = yield* Scene.make(memberPage.MemberPageNoDeps, { data, account: "alice@example.com" });
         s.expectMount(PrepareOAuth({ connector: "slack", mode: "continue" }))
+          .expectMount(TakeLandingFocus())
           .expectMount(TakeRequestedFocus())
           .expect(Locator.attr("id", "memberHeading"))
           .toExist()
@@ -1337,7 +1338,7 @@ describe("secrets never enter Effect UI state", () => {
         });
 
         const typing = yield* Scene.make(memberPage.MemberPageNoDeps, { data, account: "alice@example.com" });
-        typing.expectMount(SubmitCredential({ connector: "notes", fields: names }));
+        typing.expectMount(SubmitCredential({ connector: "notes", fields: names })).expectMount(TakeLandingFocus());
         for (const id of ["credential-input-notes-0", "credential-input-notes-1"]) {
           typing.expect(Locator.attr("id", id)).toExist();
           expect([id, typedInto(typing, id)]).toEqual([id, false]);
@@ -1346,6 +1347,7 @@ describe("secrets never enter Effect UI state", () => {
 
         const s = yield* Scene.make(memberPage.MemberPageNoDeps, { data, account: "alice@example.com" });
         s.expectMount(SubmitCredential({ connector: "notes", fields: names }))
+          .expectMount(TakeLandingFocus())
           .expect(Locator.attr("id", "credential-input-notes-1"))
           .toHaveAttribute("type", "password")
           .expect(Locator.attr("id", "credential-input-notes-1"))

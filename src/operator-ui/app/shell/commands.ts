@@ -2,6 +2,7 @@ import { Command, Component, Router } from "@effect/ui";
 import { Effect, Predicate, Schema } from "effect";
 import { canonicalOperatorPath, type OperatorPage } from "../../view.js";
 import { OperatorController, type PreparedOAuth } from "../services/controller.js";
+import { focusLost } from "../components/focus.js";
 import { LEGACY_CONNECTOR_TABS } from "./routes.js";
 
 const afterCommit = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
@@ -233,18 +234,14 @@ export class FocusPendingTarget extends Command.Service<FocusPendingTarget>()("o
           if (!state.pendingFocus && !state.focusIfLost) return Component.noop;
           if (state.pendingFocus) {
             const target = document.getElementById(state.pendingFocus);
-            if (target?.closest("[inert]")) return Component.noop;
-            target?.focus();
+            if (!target || target.closest("[inert]")) return Component.noop;
+            target.focus();
           } else if (state.focusIfLost) {
-            const active = document.activeElement;
-            const lost =
-              !active ||
-              active === document.body ||
-              !active.isConnected ||
-              (active as HTMLButtonElement).disabled === true;
-            if (lost) document.getElementById(state.focusIfLost)?.focus();
+            const target = document.getElementById(state.focusIfLost);
+            if (!target) return Component.noop;
+            if (focusLost()) target.focus();
           }
-          yield* controller.focusHandled;
+          yield* controller.focusHandled(state);
           return Component.noop;
         }),
     ),
