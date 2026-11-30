@@ -3,6 +3,11 @@ import { defineConfig } from "vitest/config";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { build, buildSync, type Plugin } from "esbuild";
 
+const EDGE_AUTH_SOURCE = {
+  find: /^@zackbart\/edge-auth$/,
+  replacement: fileURLToPath(new URL("./packages/edge-auth/src/index.ts", import.meta.url)),
+};
+
 const EXCLUDE = ["**/node_modules/**", "**/dist/**", "**/.claude/**", "**/worktrees/**"];
 
 // workerd runs only suites that need real Workers bindings or isolates: D1,
@@ -222,10 +227,7 @@ export default defineConfig({
               find: /^@zackbart\/connecta$/,
               replacement: fileURLToPath(new URL("./src/index.ts", import.meta.url)),
             },
-            {
-              find: /^@zackbart\/edge-auth$/,
-              replacement: fileURLToPath(new URL("./packages/edge-auth/src/index.ts", import.meta.url)),
-            },
+            EDGE_AUTH_SOURCE,
           ],
         },
         test: {
@@ -242,6 +244,7 @@ export default defineConfig({
         },
       },
       {
+        resolve: { alias: [EDGE_AUTH_SOURCE] },
         plugins: [
           executorBundles(),
           cloudflareTest(async ({ inject }) => ({
