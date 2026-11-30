@@ -10,12 +10,11 @@ export function focusLost(): boolean {
 const takeRequestedFocus = (node: HTMLElement) =>
   Effect.gen(function* () {
     const controller = yield* OperatorController;
-    const request = controller.state();
-    const { pendingFocus, focusIfLost } = request;
+    const { pendingFocus, focusIfLost, focusRequestId } = controller.state();
     const requested = pendingFocus === node.id || (pendingFocus === null && focusIfLost === node.id && focusLost());
     if (!requested || node.closest("[inert]")) return Component.noop;
     node.focus();
-    yield* controller.focusHandled(request);
+    yield* controller.focusHandled(focusRequestId);
     return Component.noop;
   });
 

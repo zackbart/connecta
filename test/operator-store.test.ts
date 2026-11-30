@@ -10,6 +10,7 @@ import {
   type OperatorControllerShape,
 } from "../src/operator-ui/app/services/controller.js";
 import { operatorServicesLayer } from "../src/operator-ui/app/services/layer.js";
+import { FocusPendingTarget } from "../src/operator-ui/app/shell/commands.js";
 import {
   BrowserWindow,
   ClerkClient,
@@ -789,6 +790,81 @@ describe("operator collection ordering", () => {
     expect(fetchMock.mock.calls.length - before).toBe(1);
     expect(store.getState().tokenNotice?.message).toBe("Revoke result unknown for simon. Revoke again to be sure.");
     expect(store.getState().tokens).toEqual([issued("simon")]);
+  });
+});
+
+describe("operator focus requests", () => {
+  it("an earlier render's command for the same heading neither spends nor clears a newer request", async () => {
+    const loaded = await loadStore({ id: "sess_a", getToken: async () => "token-a" });
+    const { store, controller, fetchMock } = loaded;
+    await bootMaintainer(loaded);
+    const mounted = new Map<string, { focus: () => void; closest: () => null }>();
+    const focused: string[] = [];
+    vi.stubGlobal("document", {
+      body: {},
+      activeElement: null,
+      getElementById: (id: string) => mounted.get(id) ?? null,
+    });
+    const mount = (id: string) => mounted.set(id, { focus: () => void focused.push(id), closest: () => null });
+    const focusPendingTarget = (request: number, owner = "connectors") =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const command = yield* FocusPendingTarget;
+          return yield* command({ request, owner });
+        }).pipe(
+          Effect.provide(FocusPendingTarget.layer),
+          Effect.provideService(OperatorController, controller),
+        ) as Effect.Effect<unknown>,
+      );
+
+    fetchMock.mockResolvedValue(Response.json(uiData("operator")));
+    await store.routeChanged("/endpoints");
+    await store.routeChanged("/connectors");
+    const first = store.getState().focusRequestId;
+    await store.routeChanged("/connectors/github");
+    mount("connectorHeading");
+    await store.routeChanged("/connectors");
+    const back = store.getState().focusRequestId;
+    expect(store.getState()).toMatchObject({ pendingFocus: "connectionsHeading" });
+    expect(back).not.toBe(first);
+
+    await focusPendingTarget(first);
+    expect(focused).toEqual([]);
+    expect(store.getState()).toMatchObject({ pendingFocus: "connectionsHeading", focusRequestId: back });
+
+    mounted.clear();
+    mount("connectionsHeading");
+    await focusPendingTarget(back);
+    expect(focused).toEqual(["connectionsHeading"]);
+    expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: null });
+  });
+
+  it("defers a heading that has not mounted, then discards it once a view without it replaces that page", async () => {
+    const loaded = await loadStore({ id: "sess_a", getToken: async () => "token-a" });
+    const { store, controller, fetchMock } = loaded;
+    await bootMaintainer(loaded);
+    vi.stubGlobal("document", { body: {}, activeElement: null, getElementById: () => null });
+    const focusPendingTarget = (request: number, owner: string) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const command = yield* FocusPendingTarget;
+          return yield* command({ request, owner });
+        }).pipe(
+          Effect.provide(FocusPendingTarget.layer),
+          Effect.provideService(OperatorController, controller),
+        ) as Effect.Effect<unknown>,
+      );
+    fetchMock.mockResolvedValue(Response.json(uiData("operator")));
+    await store.routeChanged("/endpoints");
+    const request = store.getState().focusRequestId;
+
+    await focusPendingTarget(request, "endpoints");
+    expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: "endpointsHeading" });
+    await focusPendingTarget(request, "endpoints");
+    expect(store.getState()).toMatchObject({ focusIfLost: "endpointsHeading", focusRequestId: request });
+
+    await focusPendingTarget(request, "member");
+    expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: null });
   });
 });
 

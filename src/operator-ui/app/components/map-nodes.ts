@@ -160,9 +160,27 @@ function nodeClass(node: MapNode, lit: ReadonlySet<string> | null): string {
     .join(" ");
 }
 
+function nextNode(nodes: ReadonlyArray<MapNode>, from: MapNode, key: string): MapNode | null {
+  if (key === "Home") return nodes[0] ?? null;
+  if (key === "End") return nodes[nodes.length - 1] ?? null;
+  if (key === "ArrowUp" || key === "ArrowDown") {
+    const column = nodes.filter((n) => n.column === from.column);
+    return column[column.indexOf(from) + (key === "ArrowUp" ? -1 : 1)] ?? null;
+  }
+  if (key !== "ArrowLeft" && key !== "ArrowRight") return null;
+  const step = key === "ArrowLeft" ? -1 : 1;
+  for (let column = from.column + step; column >= 0 && column <= 2; column += step) {
+    const candidates = nodes.filter((n) => n.column === column);
+    if (!candidates.length) continue;
+    return candidates.reduce((best, n) => (Math.abs(n.y - from.y) < Math.abs(best.y - from.y) ? n : best));
+  }
+  return null;
+}
+
 export type MapNodeEvent =
   | { readonly _tag: "Hovered"; readonly id: string | null }
   | { readonly _tag: "Focused"; readonly id: string | null }
+  | { readonly _tag: "Moved"; readonly to: string }
   | { readonly _tag: "Followed"; readonly href: string };
 
 const Nodes = Schema.declare<ReadonlyArray<MapNode>>((input): input is ReadonlyArray<MapNode> => Array.isArray(input));
@@ -182,11 +200,19 @@ export const DrawMapNodes = Mount.makeStream(
       Effect.gen(function* () {
         const emit = (event: MapNodeEvent) => void Queue.offerUnsafe(queue, event);
         const drawn = new Map<string, { element: SVGElement; node: MapNode }>();
+        let current = _args.nodes;
         const listen = (element: SVGElement, id: string) => {
           element.addEventListener("mouseenter", () => emit({ _tag: "Hovered", id }));
           element.addEventListener("mouseleave", () => emit({ _tag: "Hovered", id: null }));
           element.addEventListener("focus", () => emit({ _tag: "Focused", id }));
           element.addEventListener("blur", () => emit({ _tag: "Focused", id: null }));
+          element.addEventListener("keydown", (event) => {
+            const from = current.find((node) => node.id === id);
+            const to = from && nextNode(current, from, event.key);
+            if (!to) return;
+            event.preventDefault();
+            emit({ _tag: "Moved", to: to.id });
+          });
           element.addEventListener("click", (event) => {
             const href = element.getAttribute("href");
             if (
@@ -204,6 +230,7 @@ export const DrawMapNodes = Mount.makeStream(
           });
         };
         const draw = ({ nodes, lit, tabStop, moveTo }: typeof _args) => {
+          current = nodes;
           const lighted = lit ? new Set(lit) : null;
           const keep = new Set<string>();
           let before: ChildNode | null = layer.firstChild;

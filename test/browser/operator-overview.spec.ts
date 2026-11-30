@@ -221,11 +221,17 @@ test("the map lights a node's paths, moves focus by arrow key and follows a node
     .evaluateAll((all) =>
       all.map((node) => node.getAttribute("data-node")!).filter((id) => /^(person|agent):/.test(id)),
     );
-  await stops.focus();
+  await page.evaluate(`(() => {
+    const node = document.querySelector(${JSON.stringify(`[data-node="${callers[0]}"]`)});
+    node.focus();
+    node.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  })()`);
+  await expect(mapNode(page, callers[1]!)).toBeFocused();
+  await expect(mapNode(page, callers[1]!)).toHaveAttribute("tabindex", "0");
+  await page.keyboard.press("ArrowUp");
   await expect(mapNode(page, callers[0]!)).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(mapNode(page, callers[1]!)).toBeFocused();
-  await expect(mapNode(page, callers[1]!)).toHaveAttribute("tabindex", "0");
   await expect(stops).toHaveCount(1);
   await page.keyboard.press("ArrowRight");
   const endpoint = page.locator('[data-node^="endpoint:"]:focus');

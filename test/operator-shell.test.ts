@@ -656,7 +656,7 @@ describe("connection map", () => {
         expect(s.model.hovered).toBe(callers[0]!.id);
         s.send({ _tag: "HoveredMapNode", id: null }).send({ _tag: "FocusedMapNode", id: callers[0]!.id });
         expect(s.model).toMatchObject({ focused: callers[0]!.id, current: callers[0]!.id, moveTo: null });
-        s.send({ _tag: "PressedMapKey", key: "ArrowDown" });
+        s.send({ _tag: "MovedMapFocus", to: callers[1]!.id });
         expect(s.model).toMatchObject({ current: callers[1]!.id, moveTo: callers[1]!.id });
         s.send({ _tag: "FocusedMapNode", id: callers[1]!.id });
         expect(s.model.moveTo).toBeNull();

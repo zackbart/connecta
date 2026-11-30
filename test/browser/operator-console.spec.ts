@@ -121,6 +121,13 @@ async function install(
 
 const mutations = (sent: Sent[]) => sent.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`);
 
+/** Lets every render and focus command queued so far run. */
+async function settled(page: Page) {
+  await page.evaluate(
+    "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => setTimeout(resolve, 0), 0))))",
+  );
+}
+
 async function noCsp(page: Page) {
   expect(await page.evaluate("window.__csp")).toEqual([]);
 }
@@ -474,6 +481,115 @@ test.describe("focus after sign-in and Retry", () => {
     data.release();
     await expect(page.locator("[data-endpoint]")).toHaveCount(4);
     await expect(link).toBeFocused();
+  });
+
+  test("a failed Retry's landing ends with it, so a later return to the tab moves no focus", async ({ page }) => {
+    let available = false;
+    let dataUp = false;
+    let dataReads = 0;
+    await install(
+      page,
+      crowdedMaintainer(),
+      ({ path }) => {
+        if (path.startsWith("/ui/api/config") && !available) return { status: 500, json: { error: "unavailable" } };
+        if (path === "/ui/data" && !dataUp) {
+          dataReads++;
+          return { status: 500, json: { error: "unavailable" } };
+        }
+        return undefined;
+      },
+      { clock: "installed" },
+    );
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    available = true;
+    await retry.click();
+    await expect.poll(() => dataReads).toBe(1);
+    for (const [reads, delay] of [
+      [2, 2_000],
+      [3, 2_000],
+      [4, 4_000],
+      [5, 8_000],
+    ] as const) {
+      await page.clock.fastForward(delay);
+      await expect.poll(() => dataReads).toBe(reads);
+    }
+    await page.evaluate("document.activeElement?.blur()");
+    dataUp = true;
+    await page.clock.fastForward(8_000);
+    await page.evaluate('window.dispatchEvent(new Event("focus"))');
+    await page.clock.fastForward(200);
+    await expect(page.locator("[data-endpoint]")).toHaveCount(4);
+    await settled(page);
+    expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+  });
+
+  test("Back as a member requests no page heading, so a saved credential's notice still takes focus", async ({
+    page,
+  }) => {
+    let member = false;
+    await install(page, crowdedMaintainer(), ({ method, path }) => {
+      if (method === "PUT" && path === "/ui/credentials/notes") return { json: { ok: true } };
+      if (!member) return undefined;
+      if (path.startsWith("/ui/api/config")) return { json: memberWithNotes(["save"]) };
+      if (path === "/ui/data" || path.startsWith("/ui/connectors/")) return PRIVATE_404;
+      return undefined;
+    });
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    await expect(page.getByRole("heading", { name: "Endpoints", exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect(page.locator("#settingsHeading")).toBeFocused();
+    await page.getByRole("button", { name: "Account", exact: true }).click();
+    await page.getByRole("button", { name: "Change token" }).click();
+    member = true;
+    await page.locator("#token").fill(VISUAL_TOKEN);
+    await page.locator("#token").press("Enter");
+    await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(VISUAL_ORIGIN + "/endpoints");
+    await page.getByRole("button", { name: "Add credential Notes", exact: true }).click();
+    await page.getByLabel("Workspace", { exact: true }).fill("acme");
+    await page.getByLabel("Token", { exact: true }).fill("secret_member_value");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.locator("#credentialNotice-notes")).toBeFocused();
+  });
+
+  test("a heading request the recovering page could not take never moves focus the operator has since moved", async ({
+    page,
+  }) => {
+    let down = false;
+    let failedReads = 0;
+    await install(
+      page,
+      crowdedMaintainer(),
+      ({ path }) => {
+        if (path.startsWith("/ui/api/config") && down) {
+          failedReads++;
+          return { status: 500, json: { error: "unavailable" } };
+        }
+        return undefined;
+      },
+      { clock: "installed" },
+    );
+    await page.goto(VISUAL_ORIGIN + "/connectors");
+    await expect(page.getByRole("heading", { name: "Connectors", exact: true, level: 1 })).toBeVisible();
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    await expect(refresh).toBeEnabled();
+    down = true;
+    await refresh.click();
+    await expect(page.locator("#recoveryBanner")).toBeVisible();
+    await expect(page.locator("#app")).toHaveAttribute("inert", "");
+    await page.getByRole("link", { name: "Endpoints", exact: true }).click();
+    await expect(page.locator("#endpointsHeading")).toBeVisible();
+    const appearance = page.getByRole("button", { name: "Appearance", exact: true });
+    await appearance.focus();
+    down = false;
+    await page.clock.fastForward(8_000);
+    await expect(page.locator("#recoveryBanner")).toHaveCount(0);
+    await settled(page);
+    await expect(appearance).toBeFocused();
+    expect(failedReads).toBeGreaterThan(0);
   });
 
   test("a Retry whose admission outlasts the read deadline still focuses the page that replaces pending", async ({
