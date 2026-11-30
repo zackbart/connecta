@@ -6,7 +6,7 @@ All notable changes to this package are documented here.
 
 0.58.0 moves Cloudflare Access, Vercel workload and Google ID-token verification onto `@zackbart/edge-auth` 0.2.0, a dependency-free verifier now published from this repository for any Worker or Node service. Core depends on its exact version, and npm installs it with Connecta; nothing in Connecta's configuration, key cache, admission statuses or identity rules changes.
 
-Verification is stricter in a few edge cases: an Access assertion, Vercel token or Google ID token is refused as soon as its `exp` passes, where it was previously accepted for up to 30 seconds after expiry; and an `aud` list with an empty or non-string entry is refused. A single undersized, oversized or malformed key is now skipped instead of failing the whole key set. Apart from the `exp` leeway, which can matter only to a token presented in its final seconds, tokens those providers issue normally are unaffected.
+Verification is stricter in a few edge cases: an Access assertion, Vercel token or Google ID token is refused as soon as its `exp` passes, where it was previously accepted for up to 30 seconds after expiry; and an `aud` list with an empty or non-string entry is refused. A single undersized, oversized or malformed key is now skipped instead of failing the whole key set. Apart from the `exp` leeway, which can matter only to a token presented within 30 seconds after expiry, tokens those providers issue normally are unaffected.
 
 `@zackbart/connecta-eve`'s `connectaInstructions` now names up to 2,048 bytes of connectors in Eve's guide, up from 512; pass `rosterMaxBytes: 512` to keep the earlier cap. Nothing is removed and nothing is breaking, so deployments can upgrade without changes.
 
