@@ -80,7 +80,7 @@ export interface ConnectaInstructionsOptions extends Omit<ConnectaEndpointOption
   ttlMs?: number;
   /**
    * UTF-8 byte cap on the connector roster in Eve's guide. Titles drop first,
-   * then whole entries become `+N more`. Default 512.
+   * then whole entries become `+N more`. Default 2048.
    */
   rosterMaxBytes?: number;
   /** Fetch implementation, for tests. */
@@ -233,7 +233,7 @@ function endpointFacts(value: unknown): EndpointFacts | undefined {
   };
 }
 
-const ROSTER_MAX_BYTES = 512;
+const ROSTER_MAX_BYTES = 2048;
 
 /** Detail degrades before names do, as the server's own inventory does. */
 function connectorRoster(facts: EndpointFacts, prefix: string, maxBytes: number): string {

@@ -640,30 +640,30 @@ it("degrades the roster by bytes, sanitizes it, and treats malformed facts as ab
   });
   // Native tool descriptions already carry their guide pointer.
   expect(native).toContain("Connectors: crm.");
-  const titled = Array.from({ length: 12 }, (_, index) => ({ id: `c${index}`, title: "x".repeat(60) }));
+  const titled = Array.from({ length: 40 }, (_, index) => ({ id: `c${index}`, title: "x".repeat(60) }));
   const untitled = await content({ ...meta, connectors: titled });
   expect(untitled).toContain("Reachable: c0, c1, c2,");
   expect(untitled).not.toContain("xxx");
   const many = Array.from({ length: 300 }, (_, index) => ({ id: `connector_${index}` }));
   const capped = await content({ ...meta, connectors: many });
   const roster = /Reachable: (.*)\.\n/.exec(capped)?.[1] ?? "";
-  expect(Buffer.byteLength(roster)).toBeLessThanOrEqual(512);
+  expect(Buffer.byteLength(roster)).toBeLessThanOrEqual(2048);
   const omitted = Number(/; \+(\d+) more$/.exec(roster)?.[1]);
   expect(roster.split(", ").length + omitted).toBe(300);
   expect(await content({ ...meta, connectors: [] })).not.toContain("Reachable:");
-  const guided17 = [
-    ...Array.from({ length: 15 }, (_, index) => ({ id: `customer_support_records_${index}` })),
+  const crowded = [
+    ...Array.from({ length: 70 }, (_, index) => ({ id: `customer_support_records_${index}` })),
     ...["ledger", "warehouse"].map((id) => ({ id, readFirst: `connector:${id}` })),
   ];
-  expect(await content({ ...meta, connectors: guided17 })).toMatch(/; \+\d+ more\.\n/);
+  expect(await content({ ...meta, connectors: crowded })).toMatch(/; \+\d+ more\.\n/);
   const listed = await content({
     ...meta,
-    connectors: guided17.map((connector) => ("readFirst" in connector ? { ...connector, unlisted: true } : connector)),
+    connectors: crowded.map((connector) => ("readFirst" in connector ? { ...connector, unlisted: true } : connector)),
   });
   const kept = /Reachable: (.*)\.\n/.exec(listed)?.[1] ?? "";
   expect(kept).not.toMatch(/more$|ledger|warehouse/);
-  expect(kept.split(", ")).toHaveLength(15);
-  expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(512);
+  expect(kept.split(", ")).toHaveLength(70);
+  expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(2048);
   const wide = await turn(
     connectaInstructions({
       url: "https://connecta.example.com",
@@ -673,9 +673,20 @@ it("degrades the roster by bytes, sanitizes it, and treats malformed facts as ab
     }),
   );
   const widened = /Reachable: (.*)\.\n/.exec((wide as { content: string }).content)?.[1] ?? "";
-  expect(Buffer.byteLength(widened)).toBeGreaterThan(512);
+  expect(Buffer.byteLength(widened)).toBeGreaterThan(2048);
   expect(Buffer.byteLength(widened)).toBeLessThanOrEqual(4096);
   expect(widened).toMatch(/; \+\d+ more$/);
+  const narrow = await turn(
+    connectaInstructions({
+      url: "https://connecta.example.com",
+      getToken: () => "cta",
+      fetch: discovering({ ...meta, connectors: many }),
+      rosterMaxBytes: 512,
+    }),
+  );
+  const narrowed = /Reachable: (.*)\.\n/.exec((narrow as { content: string }).content)?.[1] ?? "";
+  expect(Buffer.byteLength(narrowed)).toBeLessThanOrEqual(512);
+  expect(narrowed).toMatch(/; \+\d+ more$/);
   const tiny = await turn(
     connectaInstructions({
       url: "https://connecta.example.com",
