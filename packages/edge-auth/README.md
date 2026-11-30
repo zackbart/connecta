@@ -98,7 +98,8 @@ access token (`typ` `at+jwt` or `application/at+jwt`) whose `aud` contains
 `{ ok: true, userId, clientId? }`. A session never passes there, and an OAuth
 token (`typ` `at+jwt`, or a `client_id` claim) never passes as a session, with
 or without authorized parties. Clerk's leeway is **5 s** (`clockSkewSeconds`);
-a skew or clock that isn't a finite non-negative number answers `expired`.
+a skew that isn't a finite non-negative number answers `expired`; a clock that
+isn't a finite number is handled as described under The JWKS cache.
 Reasons: `malformed`, `wrong_token_kind`, `unsupported_algorithm`, `unknown_key`,
 `bad_signature`, `wrong_issuer`, `expired`, `not_yet_valid`, `wrong_party`,
 `wrong_audience`, `no_user`, `keys_unavailable`.
