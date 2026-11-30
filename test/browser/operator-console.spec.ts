@@ -388,3 +388,52 @@ for (const keepsGrant of [false, true]) {
     await noCsp(page);
   });
 }
+
+test.describe("focus after sign-in and Retry", () => {
+  async function atGate(page: Page, contract: OperatorUiContractV2, handle?: Handler) {
+    const sent = await install(page, contract, handle);
+    await page.addInitScript(`localStorage.removeItem("connecta:token");`);
+    await page.goto(VISUAL_ORIGIN + "/endpoints");
+    await expect(page.locator("#gate")).toBeVisible();
+    await page.locator("#token").fill(VISUAL_TOKEN);
+    await page.locator("#token").press("Enter");
+    return sent;
+  }
+
+  test("a bearer denied at the gate focuses the No access heading", async ({ page }) => {
+    await atGate(page, crowdedMaintainer(), ({ path }) =>
+      path.startsWith("/ui/api/config") ? PRIVATE_404 : undefined,
+    );
+    await expect(page.locator("#noAccess")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No access", exact: true })).toBeFocused();
+  });
+
+  test("a member's bearer sign-in focuses the member heading", async ({ page }) => {
+    await atGate(page, memberWithNotes(["save"]));
+    await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeFocused();
+  });
+
+  test("a maintainer's bearer sign-in focuses the requested page's heading", async ({ page }) => {
+    await atGate(page, crowdedMaintainer());
+    await expect(page.getByRole("heading", { name: "Endpoints", exact: true })).toBeFocused();
+  });
+
+  for (const [who, contract, heading] of [
+    ["maintainer", crowdedMaintainer, "Endpoints"],
+    ["member", () => memberWithNotes(["save"]), "Your connections"],
+  ] as const) {
+    test(`Retry from role-pending focuses the ${who} page heading that replaces it`, async ({ page }) => {
+      let available = false;
+      await install(page, contract(), ({ path }) =>
+        path.startsWith("/ui/api/config") && !available ? { status: 500, json: { error: "unavailable" } } : undefined,
+      );
+      await page.goto(VISUAL_ORIGIN + "/endpoints");
+      const retry = page.locator("#rolePending").getByRole("button", { name: "Retry", exact: true });
+      await expect(retry).toBeVisible();
+      available = true;
+      await retry.click();
+      await expect(page.locator("#rolePending")).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeFocused();
+    });
+  }
+});
