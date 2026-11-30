@@ -13,6 +13,7 @@ import { startProcess, stopProcess } from "../support/workerd.js";
 
 const helper = join(ROOT, "packages/connecta-eve");
 const requireEve = createRequire(join(helper, "package.json"));
+const EVE_VERSION: string = JSON.parse(readFileSync(join(helper, "package.json"), "utf8")).devDependencies.eve;
 
 /** Which helper configuration a batch tests; the defaults keep earlier batches comparable. */
 export interface EveConnection {
@@ -36,7 +37,7 @@ export function eveVersion(): string {
   const problem = eveHelperProblem();
   if (problem) throw new Error(problem);
   const version = JSON.parse(readFileSync(join(helper, "node_modules/eve/package.json"), "utf8")).version;
-  if (version !== "1.0.2") throw new Error(`Eve runner requires eve@1.0.2; got ${version}`);
+  if (version !== EVE_VERSION) throw new Error(`Eve runner requires eve@${EVE_VERSION}; got ${version}`);
   return version;
 }
 
@@ -85,7 +86,7 @@ export async function runEve(options: CodexOptions & EveConnection & { testModel
       JSON.stringify({
         name: "connecta-eval-eve",
         type: "module",
-        dependencies: { eve: "1.0.2", "@zackbart/connecta-eve": `file:${helper}` },
+        dependencies: { eve: EVE_VERSION, "@zackbart/connecta-eve": `file:${helper}` },
       }),
     );
     const endpoint = new URL(options.mcpUrl);

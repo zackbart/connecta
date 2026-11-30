@@ -5,13 +5,14 @@ once per turn. The helper runs in the Eve app; the Connecta server
 runs separately. No `@zackbart/connecta` dependency is installed by this package.
 
 Requires **Node 24+** and **Eve 1.0.2 or a later 1.x release**. Development and
-consumer checks use Eve 1.0.2 exactly. Helper releases share Connecta's version
+consumer checks use Eve 1.6.0 exactly; the helper's suite and packed-consumer
+smoke also pass on Eve 1.0.2, the lowest supported release. Helper releases share Connecta's version
 and tag; choose the helper version matching your server release.
 
 ## Install and add two files
 
 ```sh
-npm install @zackbart/connecta-eve eve@^1.0.2
+npm install @zackbart/connecta-eve eve@^1.6.0
 ```
 
 The server must declare your agent, admit it to the named pool and issue its
@@ -65,8 +66,10 @@ names must match `[a-z0-9_-]+`. `connectaEndpoint({ url, pool })` returns the sa
 URL for other clients. Keep both files pointed at the same endpoint and token
 source.
 
-Auth is app-owned. The default token comes from `CONNECTA_ACCESS_TOKEN`, read
-again for each request, so rotation requires no process restart. A `getToken`
+Auth is app-owned. The default token comes from `CONNECTA_ACCESS_TOKEN`. The
+helper reads it again for each guidance or skill request, and Eve asks for it
+on first use in each step and reuses it within that step, so rotation requires
+no process restart. A `getToken`
 callback can return a string or a promise of one; it overrides the environment.
 No user's identity is forwarded.
 
@@ -135,6 +138,57 @@ current evaluation. The two factories evaluate their predicates independently;
 use consistent trusted policy data as with a dynamic pool selector. This policy
 controls what the app offers; Connecta still enforces endpoint authorization.
 No Eve dynamic-value unwrapping is required.
+
+## Upgrading to Eve 1.6
+
+Update the app to `eve@^1.6.0`, reinstall to refresh its lockfile, then rebuild
+and test it before deploying. The helper's APIs and behavior are unchanged and
+need no authoring changes. Review Eve's release notes for
+[1.1.0](https://github.com/vercel/eve/releases/tag/eve%401.1.0) through
+[1.6.0](https://github.com/vercel/eve/releases/tag/eve%401.6.0). These change
+app-owned code and deployments the helper does not manage:
+
+- **Workflow worlds.** The local world moves to one SQLite database and does not
+  migrate run data, so local sessions in progress before the upgrade cannot
+  resume; `eve start` refuses `WORKFLOW_QUEUE_AUTH=off` (1.1.0). With
+  `@workflow/world-postgres`, run its `bootstrap` before deploying 1.2.0
+  (migration 0032) and again for 1.5.0 with world-postgres 5.5.0 (migration
+  0033). From 1.5.0 new runs use Workflow's default spec version, spec 10;
+  set `WORKFLOW_SPEC_VERSION=8` to keep creating spec 8 runs. A deployment
+  that stays on `@workflow/world-postgres` 5.1.0 through 5.4.0 keeps creating
+  spec 8 runs by default.
+- **One Eve version per deployment.** Vercel builds fail when the agents in one
+  deployment would run different Eve versions (1.6.0). Declare `eve` once, in
+  the root `package.json`. The helper only declares Eve as a peer.
+- **MCP connections.** Tool calls reuse the connection that earlier steps of
+  the same turn opened instead of repeating `initialize` and `tools/list`
+  (1.4.0). Connecta endpoints need no change. MCP `experimental.events`
+  subscription tools are replaced by `eve__subscribe` and
+  `eve__subscription_stop`, found with `eve__search` (1.6.0); the helper's
+  connection declares no events.
+- **Steered turns.** With `turnPolicy: { mode: "steer", principal: "retain" }`,
+  `ctx.session.auth.current` stays the turn's caller while another person
+  steers it, and user-scoped connection tokens fail with `turn_steered`
+  (1.4.0). The helper's connection uses app-scoped tokens, and a dynamic pool
+  or `when` predicate that reads `ctx.session.auth.current` sees the caller, so
+  a steered turn keeps the caller's pool while another person's messages drive
+  it. Eve cannot see that choice. In an app that opts into `"retain"`, read
+  `ctx.session.auth.steeredBy` in the selector to fall back to a
+  least-privileged pool or in the `when` predicate to hide the connection, or
+  set the connection's `approval` to `steered()` from `eve/tools/approval` so
+  the caller approves calls made while steered. An explicit `approval`
+  replaces `gateWrites`.
+- **Channel auth.** `routeAuth` honors only thrown `HttpError` instances, not
+  any object with a `response` property (1.5.0).
+- **CLI and sandboxes.** `eve dev --no-ui` prints `[DEV] ready at <url>`
+  instead of `[DEV] server listening at <url>` (1.1.0). Eve stops a session's
+  Vercel Sandbox or Docker sandbox after 5 idle minutes; `idleTimeoutMs` on the
+  sandbox environment sets the window and `false` restores the provider's own
+  timeout. Eve stops a custom sandbox provider's idle compute only when the
+  provider implements `onSessionIdle`; without it the provider's own lifecycle
+  applies (1.1.0). A test fixture
+  that builds a `ChannelEventContext` by hand adds `waitUntil` (1.1.0). Local
+  self-modification's subagent is renamed from `agent` to `modify` (1.6.0).
 
 ## Upgrading to Eve 1.0
 
@@ -363,7 +417,7 @@ custom audience, even when Vercel signed them.
 
 In a source checkout with dependencies installed and both packages built, run
 `pnpm --filter @zackbart/connecta-eve run probe:catalog --output /absolute/path/outside/checkout`
-on Node 24. This boots real Eve 1.0.2 with a packed, installed helper against
+on Node 24. This boots real Eve 1.6.0 with a packed, installed helper against
 seeded local catalogs of 40, 100, 250, 500, and 1,000 downstream tools on the
 meta, native, and native-plus-code surfaces. Native listings include three
 Connecta tools beyond the downstream count. A 1,001-tool native catalog must
