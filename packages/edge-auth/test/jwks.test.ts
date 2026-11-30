@@ -262,6 +262,50 @@ test("fetchJwks refuses redirects, oversized bodies, malformed JSON and error st
   );
 });
 
+test("fetchJwks answers at its deadline but hands waitUntil the fetch and body cancellation until they settle", async () => {
+  let respond!: (response: Response) => void;
+  let cancelled = 0;
+  const stalled: FetchLike = () =>
+    new Promise<Response>((resolve) => {
+      respond = resolve;
+    });
+  const kept: Array<Promise<void>> = [];
+  assert.equal(
+    await fetchJwks(certs, { fetch: stalled, timeoutMs: 20, waitUntil: (settled) => void kept.push(settled) }),
+    undefined,
+  );
+  assert.equal(kept.length, 1);
+  let settled = false;
+  void kept[0]!.then(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(settled, false);
+  respond(
+    new Response(
+      new ReadableStream({
+        pull() {},
+        cancel() {
+          cancelled++;
+        },
+      }),
+    ),
+  );
+  await kept[0];
+  assert.equal(cancelled, 1);
+  assert.equal(
+    (
+      await fetchJwks(certs, {
+        fetch: served(JSON.stringify({ keys: [keyA.jwk] })),
+        waitUntil: () => {
+          throw new Error("closed");
+        },
+      })
+    )?.size,
+    1,
+  );
+});
+
 test("importJwks: too many keys, a duplicated kid or no usable key reject the set; private and oversized keys are skipped", async () => {
   assert.deepEqual([...((await importJwks({ keys: [keyA.jwk, keyB.jwk] })) ?? new Map()).keys()], [keyA.kid, keyB.kid]);
   assert.equal(await importJwks({ keys: Array.from({ length: maxJwksKeys + 1 }, () => ({ kty: "oct" })) }), undefined);

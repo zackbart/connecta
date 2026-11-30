@@ -66,9 +66,6 @@ jobs:
         run: pnpm run release:check:eve
       - name: Use an npm CLI with trusted-publishing support
         run: npm install --global npm@^11.5.1
-      # Checks built every dist/ tree. Publish edge-auth first, since core pins
-      # it, then the helper; a rerun skips any version already published and
-      # completes a partially failed release.
       - name: Publish edge-auth unless already published
         working-directory: packages/edge-auth
         run: |

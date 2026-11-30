@@ -293,8 +293,6 @@ async function stopGroup(child) {
 try {
   const packed = JSON.parse(run(npm, ["pack", "--json", "--ignore-scripts", "--pack-destination", work], root))[0];
   const archive = join(work, packed.filename);
-  // Core pins @zackbart/edge-auth at a version that may not be on the registry
-  // yet. Every consumer below resolves that pin to this workspace's packed copy.
   const edgeAuth = JSON.parse(
     run(npm, ["pack", "--json", "--ignore-scripts", "--pack-destination", work], join(root, "packages", "edge-auth")),
   )[0];

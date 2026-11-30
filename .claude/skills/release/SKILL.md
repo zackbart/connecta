@@ -29,14 +29,32 @@ core depends on its exact version, so it must be on npm before core.
 
 All three packages need npm trusted publishing configured for `zackbart/connecta`,
 workflow `publish.yml`. Confirm that configuration when preparing a release;
-initial package creation and the first-helper bootstrap are complete for core
-and the Eve helper. `@zackbart/edge-auth` does not exist on npm until its first
-release: npm configures trusted publishing only on an existing package, so the
-owner either creates it by hand before that release or adds the trusted
-publisher right after the first publish. If a
-publish reports a trusted-publisher configuration problem, the owner must repair
-that account setting before retrying the same release. Do not create a placeholder
-version or bump either package to work around a failed publish.
+initial package creation and the first-publish bootstrap are complete for core
+and the Eve helper. If a publish reports a trusted-publisher configuration
+problem, the owner must repair that account setting before retrying the same
+release. Do not create a placeholder version or bump any package to work
+around a failed publish.
+
+## First publish of a new package name
+
+Mandatory, and the owner's to do, before tagging any release that publishes a
+package name npm does not have yet (`npm view <name> version` reports E404),
+currently `@zackbart/edge-auth`. publish.yml authenticates only through trusted
+publishing, and npm attaches a trusted publisher only to an existing package,
+so the workflow cannot create one. Stop at this step and ask the owner to:
+
+1. Publish the package once by hand with npm login and 2FA: a placeholder such
+   as `0.0.0`, deprecated afterwards, so the release version itself goes out
+   through the workflow with provenance. If the owner instead publishes the
+   intended release version by hand, the workflow skips it.
+2. Add its trusted publisher on npm: repository `zackbart/connecta`, workflow
+   filename `publish.yml`, no more than two days before the release's workflow
+   publish, since npm requires a new configuration's first successful publish
+   within two days; see [trusted publisher setup and expiry](https://docs.npmjs.com/trusted-publishers/).
+
+Tag only after `npm view <name> version` succeeds and the owner confirms the
+trusted publisher. A release tagged before this fails at that package's publish
+step and, for edge-auth, before core, which pins it.
 
 ## Steps
 
@@ -73,7 +91,9 @@ version or bump either package to work around a failed publish.
 5. On failure or interruption: `git restore --source=HEAD --staged --worktree -- CHANGELOG.md .changes`.
 6. Review the assembled section, commit it with the deletions, and complete
    the release checks and PR review required by [AGENTS.md](../../../AGENTS.md#verification).
-7. After merge, tag the merge commit `v<version>` (must equal `package.json`;
+7. Before tagging, confirm every package publish.yml publishes exists on npm;
+   for any that does not, complete [the first-publish bootstrap](#first-publish-of-a-new-package-name).
+8. After merge, tag the merge commit `v<version>` (must equal `package.json`;
    publish.yml verifies) and publish a GitHub Release with the narrative from
    that version's `CHANGELOG.md` section.
    publish.yml reruns the two checks on their respective Node versions, then

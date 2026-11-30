@@ -1,4 +1,4 @@
-import { importRs256Key } from "./jwt.js";
+import { importRs256Key, readClock } from "./jwt.js";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -43,6 +43,11 @@ export interface FetchJwksOptions {
   readonly fetch?: FetchLike | undefined;
   /** Deadline of the fetch including its body, in ms (default `defaultJwksTimeoutMs`). */
   readonly timeoutMs?: number | undefined;
+  /**
+   * Receives a promise that settles once the fetch itself and any body cancellation have settled, which can be after
+   * the deadline answers: pass the runtime's `waitUntil` to keep that work alive. It never rejects.
+   */
+  readonly waitUntil?: ((settled: Promise<void>) => void) | undefined;
 }
 
 type Keys = JwksKeys;
@@ -151,6 +156,9 @@ export const fetchJwks = async (url: string, options: FetchJwksOptions = {}): Pr
     return importJwks(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body)));
   })().catch(() => undefined);
   try {
+    options.waitUntil?.(work.then(() => undefined));
+  } catch {}
+  try {
     return await Promise.race([work, deadline]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -234,7 +242,7 @@ const found = (key: CryptoKey | undefined, otherwise: KeyLookup): KeyLookup =>
  * `unavailable` when we could not find out.
  */
 export const keyFor = async (source: KeySource, kid: string): Promise<KeyLookup> => {
-  const now = source.now();
+  const now = readClock(source.now);
   const state = cache.get(source.url);
   const fresh = isFresh(state, now);
   const held = heldKey(state, kid, now);
@@ -246,7 +254,7 @@ export const keyFor = async (source: KeySource, kid: string): Promise<KeyLookup>
   }
   const attempt = admit(source, now);
   const keys = await fetchJwks(source.url, source);
-  const after = settle(source.url, attempt, now, keys, source.now());
+  const after = settle(source.url, attempt, now, keys, readClock(source.now));
   if (after.keysAttempt >= attempt) return found(after.keys?.get(kid), { kind: "unknown" });
-  return found(heldKey(after, kid, source.now()), { kind: "unavailable" });
+  return found(heldKey(after, kid, readClock(source.now)), { kind: "unavailable" });
 };

@@ -272,7 +272,9 @@ token storage read, cookie, session, or Access context is consulted: 401 with
 the endpoint's challenge on MCP endpoints and operator data routes, and 403 on
 routes that require an interactive person. The built-in `cta_` adapter is
 never a candidate there, so a refused `cta_` token cannot fall back to an
-ambient identity. Human routes then ask only human providers. Replace custom `final` and
+ambient identity. A bearer JWT whose header and claims decode with an `iss` of
+`https://oidc.vercel.com` or under it is reserved the same way, whatever its
+signature. Human routes then ask only human providers. Replace custom `final` and
 `finalRefusals` handling with recognition; handshake redirects and admission
 policy refusals are provider verdicts too. Recognition grants no identity.
 
@@ -520,8 +522,10 @@ runs to completion under its own four-second deadline, inside the request's
 five-second authentication deadline. A caller that disconnects stops waiting
 but neither cancels nor discards the fetch, whose outcome alone fills the cache
 or starts the backoff, so disconnects cannot start fetches faster than these
-bounds. The fetch stays charged to the request that started it until it
-settles. Neither token
+bounds. The fetch stays charged to the request that started it, and in that
+request's `waitUntil`, until it settles: a fetch that ignores its abort keeps
+the charge past the deadline's 503 until the fetch and its body cancellation
+end. Neither token
 contents nor upstream errors enter activity; activity names the declared agent.
 
 Send the token as `Authorization: Bearer <OIDC token>` to

@@ -1,5 +1,14 @@
 import { type FetchLike, keyFor, type KeyResolver, lookupKey } from "./jwks.js";
-import { bindsTo, type Claims, checkHeader, checkTime, decodeJwt, validClockSkew, verifyRs256 } from "./jwt.js";
+import {
+  bindsTo,
+  type Claims,
+  checkHeader,
+  checkTime,
+  decodeJwt,
+  readClock,
+  validClockSkew,
+  verifyRs256,
+} from "./jwt.js";
 
 export const defaultAccessClockSkewSeconds = 30;
 
@@ -124,7 +133,7 @@ export const createAccessVerifier = (options: AccessVerifierOptions): AccessVeri
     if (lookup.kind === "unknown") return fail("unknown_key", "Access token signed by an unknown key");
     if (!(await verifyRs256(lookup.key, jwt))) return fail("bad_signature", "Invalid Access token signature");
     if (claims.iss !== issuer) return fail("wrong_issuer", "Access token from another team");
-    const time = checkTime(claims, now(), skew, 0);
+    const time = checkTime(claims, readClock(now), skew, 0);
     if (time === "expired") return fail("expired", "Access token expired");
     if (time === "not_yet_valid") return fail("not_yet_valid", "Access token not valid yet");
     if (!bindsTo(claims.aud, audiences)) return fail("wrong_audience", "Access token for another application");

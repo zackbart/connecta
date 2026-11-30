@@ -176,7 +176,11 @@ describe("Vercel workload verification", () => {
   });
 
   it("INV-4: rejects bad signatures, disallowed algorithms, critical headers and malformed tokens", async () => {
-    mockKeys();
+    const fetcher = mockKeys();
+    for (const header of [{ crit: ["exp"] }, { b64: false }]) {
+      expect((await auth().authorize(request(await token({}, header)), BASE)).ok).toBe(false);
+    }
+    expect(fetcher).not.toHaveBeenCalled();
     const provider = auth();
     for (const value of [
       await token({}, {}, second.privateKey),
@@ -526,6 +530,20 @@ describe("Vercel agent configuration and endpoint isolation", () => {
         (await app.fetch(request(value), undefined, { access: { aud: "access", getIdentity }, waitUntil() {} })).status,
       ).toBe(200);
       for (const path of ["/mcp", "/ui/access-tokens", "/connect/notes"]) await app.fetch(request(value, path));
+      const [head, body] = value.split(".");
+      for (const unverifiable of [`${head}.${body}.a`, `${head}.${body}.`]) {
+        const reserved = await authorize(
+          request(unverifiable, "/ui/access-tokens"),
+          BASE,
+          [auth(), human],
+          undefined,
+          true,
+          true,
+          silentLogger,
+        );
+        expect(reserved.ok).toBe(false);
+        if (!reserved.ok) expect(reserved.response.status).toBe(403);
+      }
       expect(human.authorize).not.toHaveBeenCalled();
       expect(human.recognizesCredential).not.toHaveBeenCalled();
       expect(getIdentity).not.toHaveBeenCalled();

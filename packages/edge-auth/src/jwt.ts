@@ -12,7 +12,7 @@ export const maxJwtLength = 16_384;
 const maxKeyIdLength = 256;
 
 export const looksLikeJwt = (credential: string): boolean =>
-  credential.length <= maxJwtLength && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(credential);
+  /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(credential);
 
 const base64UrlBytes = (part: string): Uint8Array<ArrayBuffer> | undefined => {
   let binary: string;
@@ -50,7 +50,7 @@ const utf8 = (text: string): Uint8Array<ArrayBuffer> => {
 };
 
 export const decodeJwt = (token: string): DecodedJwt | undefined => {
-  if (!looksLikeJwt(token)) return undefined;
+  if (token.length > maxJwtLength || !looksLikeJwt(token)) return undefined;
   const [headerPart, payloadPart, signaturePart] = token.split(".") as [string, string, string];
   const header = decodeJsonObject(headerPart);
   const claims = decodeJsonObject(payloadPart);
@@ -141,8 +141,27 @@ export const importRs256Key = async (jwk: unknown): Promise<readonly [string, Cr
   return [kid, key];
 };
 
+const rs256VerifyKey = (key: CryptoKey): boolean => {
+  const algorithm = key.algorithm as {
+    readonly name?: unknown;
+    readonly hash?: { readonly name?: unknown };
+    readonly modulusLength?: unknown;
+  };
+  return (
+    key.type === "public" &&
+    algorithm.name === "RSASSA-PKCS1-v1_5" &&
+    algorithm.hash?.name === "SHA-256" &&
+    typeof algorithm.modulusLength === "number" &&
+    algorithm.modulusLength >= minRsaModulusBits &&
+    algorithm.modulusLength <= maxRsaModulusBits &&
+    Array.isArray(key.usages) &&
+    key.usages.includes("verify")
+  );
+};
+
 export const verifyRs256 = async (key: CryptoKey, jwt: DecodedJwt): Promise<boolean> => {
   try {
+    if (!rs256VerifyKey(key)) return false;
     return await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, jwt.signature, jwt.signingInput);
   } catch {
     return false;
@@ -177,4 +196,13 @@ export const checkTime = (
   if (claims.nbf !== undefined && (!finiteNumber(claims.nbf) || claims.nbf > nowSeconds + skewSeconds))
     return "not_yet_valid";
   return "ok";
+};
+
+export const readClock = (now: () => number): number => {
+  try {
+    const value = now();
+    return typeof value === "number" ? value : Number.NaN;
+  } catch {
+    return Number.NaN;
+  }
 };

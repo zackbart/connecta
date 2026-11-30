@@ -1,4 +1,5 @@
-import { decodeJwt, type JwtResult, type KeyResolver, verifyRs256Jwt } from "@zackbart/edge-auth";
+import { decodeJwt, type JwtResult, type KeyResolver, maxJwtLength, verifyRs256Jwt } from "@zackbart/edge-auth";
+import { decodeBase64url } from "../bytes.js";
 import { authCall, authFlow, authMethod } from "./native.js";
 import { jwksKeys, keyResolver, validJwtTime } from "./jwks-keys.js";
 // Built-in workload credentials: Web APIs only; no SDK or platform import.
@@ -16,14 +17,31 @@ function bearer(request: Request): string | undefined {
   return credential.kind === "bearer" ? credential.token : undefined;
 }
 
-function parsed(request: Request) {
-  const token = bearer(request);
-  return token === undefined ? undefined : decodeJwt(token);
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+
+function jsonObject(part: string): Record<string, unknown> | undefined {
+  if (!/^[A-Za-z0-9_-]+(?![\s\S])/.test(part)) return undefined;
+  try {
+    const value: unknown = JSON.parse(utf8.decode(decodeBase64url(part, true)));
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-/** Recognition reserves Vercel's issuer namespace; verification still checks exact values. */
+function unverifiedClaims(request: Request): Record<string, unknown> | undefined {
+  const token = bearer(request);
+  if (token === undefined || token.length > maxJwtLength) return undefined;
+  const pieces = token.split(".");
+  if (pieces.length !== 3 || jsonObject(pieces[0]!) === undefined) return undefined;
+  return jsonObject(pieces[1]!);
+}
+
+/** Recognition reserves Vercel's issuer namespace whatever the signature; verification still checks exact values. */
 export function isVercelAgentCredential(request: Request): boolean {
-  const iss = parsed(request)?.claims.iss;
+  const iss = unverifiedClaims(request)?.iss;
   return typeof iss === "string" && (iss === ISSUER || iss.startsWith(`${ISSUER}/`));
 }
 
@@ -59,7 +77,14 @@ export function vercelAgentAuth(agents: readonly ResolvedAgent[]): InboundAuth |
               return authFlow<AuthResult>(function* () {
                 const token = bearer(request);
                 const jwt = token === undefined ? undefined : decodeJwt(token);
-                if (token === undefined || !jwt || jwt.header.alg !== "RS256") return denied();
+                if (
+                  token === undefined ||
+                  !jwt ||
+                  jwt.header.alg !== "RS256" ||
+                  jwt.header.crit !== undefined ||
+                  jwt.header.b64 !== undefined
+                )
+                  return denied();
                 const c = jwt.claims;
                 const segment = (value: unknown, project: boolean = false): value is string =>
                   typeof value === "string" &&

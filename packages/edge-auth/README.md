@@ -125,10 +125,17 @@ audience or subject: they are the caller's, from `result.claims`. Reasons:
 Every verifier takes `keys: (kid) => Promise<KeyLookup>` in place of the shared
 cache: `{ kind: "key", key }`, `{ kind: "unknown" }` when the keys in hand have
 no such `kid`, or `{ kind: "unavailable" }` when they could not be read. A
-resolver that throws, rejects or answers anything else is `unavailable`. With
+resolver that throws, rejects or answers anything else is `unavailable`. A
+returned `key` verifies only if it is a public `RSASSA-PKCS1-v1_5` key with hash
+`SHA-256`, usage `verify` and a 2048- to 4096-bit modulus; any other key is
+`bad_signature`, so a resolver cannot make RS256 accept another digest. With
 `keys`, `fetch` and `timeoutMs` go unused. Build such a cache on
-`fetchJwks(url, { fetch?, timeoutMs? })`, which makes one bounded read and
-resolves the imported keys or `undefined`.
+`fetchJwks(url, { fetch?, timeoutMs?, waitUntil? })`, which makes one bounded
+read and resolves the imported keys or `undefined`. It answers at its deadline
+even while a `fetch` that ignores the abort is still pending; `waitUntil`
+receives a promise that settles only once that fetch and any body cancellation
+have, so a Worker can pass `ctx.waitUntil` or a caller can keep the work
+counted until it really ends.
 
 ## The JWKS cache
 
@@ -167,7 +174,10 @@ per 30 s; while it runs they are `keys_unavailable` (retry), after it
 the caller that started it, so callers with different `timeoutMs` never cut
 each other's refetch short or wait on one past its own deadline.
 
-Tokens longer than 16 KiB (`maxJwtLength`) are `malformed`.
+Tokens longer than 16 KiB (`maxJwtLength`) are `malformed`, and `decodeJwt`
+returns `undefined` for them. `looksLikeJwt` checks only the three-part
+base64url shape, at any length, as in 0.1.2. A `now` that throws counts as a
+`NaN` clock: the token is refused (`expired`), never a rejection.
 
 The types need `Request`, `Response` and `CryptoKey` (`@cloudflare/workers-types`
 or the DOM lib).

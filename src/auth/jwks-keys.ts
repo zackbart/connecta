@@ -2,7 +2,7 @@ import { type Claims, fetchJwks, type JwksKeys, type KeyLookup, type KeyResolver
 import { Duration, Effect, Exit } from "effect";
 import { detach, fromSignal, runEdge } from "../runtime/run.js";
 import { Settlement } from "../runtime/settlement.js";
-import { authCall, AuthenticationWork, authFlow, authProgram, registerAuth } from "./native.js";
+import { authCall, AuthenticationWork, authFlow, authProgram, authValue, registerAuth } from "./native.js";
 
 const CACHE_MS = 300_000;
 const REFRESH_MS = 30_000;
@@ -26,11 +26,19 @@ export function validJwtTime(c: Claims): boolean {
   );
 }
 
-async function readKeys(url: string): Promise<JwksKeys> {
-  const keys = await fetchJwks(url, { timeoutMs: FETCH_DEADLINE_MS });
-  if (!keys) throw new Error("JWKS unavailable");
-  return keys;
+function readKeys(url: string): Promise<JwksKeys> {
+  return runEdge(authProgram<JwksKeys>(readKeysNative, [url]));
 }
+const readKeysNative = /* @__PURE__ */ registerAuth(readKeys, function (url: string) {
+  return Effect.flatMap(Effect.serviceOption(AuthenticationWork), (work) =>
+    authValue<JwksKeys | undefined>(() =>
+      fetchJwks(url, {
+        timeoutMs: FETCH_DEADLINE_MS,
+        ...(work._tag === "Some" ? { waitUntil: (settled: Promise<void>) => work.value.track(settled) } : {}),
+      }),
+    ).pipe(Effect.flatMap((keys) => (keys ? Effect.succeed(keys) : Effect.fail(new Error("JWKS unavailable"))))),
+  );
+});
 
 export type JwksLookup = (kid: string, signal: AbortSignal) => Promise<CryptoKey | undefined>;
 

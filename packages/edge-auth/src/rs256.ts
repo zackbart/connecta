@@ -1,5 +1,5 @@
 import { type FetchLike, keyFor, type KeyResolver, lookupKey } from "./jwks.js";
-import { type Claims, checkHeader, checkTime, decodeJwt, validClockSkew, verifyRs256 } from "./jwt.js";
+import { type Claims, checkHeader, checkTime, decodeJwt, readClock, validClockSkew, verifyRs256 } from "./jwt.js";
 
 export const defaultJwtClockSkewSeconds = 30;
 
@@ -66,7 +66,7 @@ export const verifyRs256Jwt = async (token: string, config: Rs256JwtConfig): Pro
   if (lookup.kind === "unavailable") return fail("keys_unavailable", "The signing keys could not be fetched");
   if (lookup.kind === "unknown") return fail("unknown_key", "Token signed by an unknown key");
   if (!(await verifyRs256(lookup.key, jwt))) return fail("bad_signature", "Invalid token signature");
-  const time = checkTime(jwt.claims, now(), skew, 0);
+  const time = checkTime(jwt.claims, readClock(now), skew, 0);
   if (time === "expired") return fail("expired", "Token expired");
   if (time === "not_yet_valid") return fail("not_yet_valid", "Token not valid yet");
   return { ok: true, header: jwt.header, claims: jwt.claims };

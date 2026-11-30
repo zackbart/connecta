@@ -45,7 +45,12 @@ const ID_TOKEN_FAILURES: Record<JwtFailureReason, string> = {
 function audienceIs(claims: Readonly<Record<string, unknown>>, clientId: string): boolean {
   const { aud, azp } = claims;
   if (aud === clientId) return azp === undefined || azp === clientId;
-  return Array.isArray(aud) && aud.includes(clientId) && azp === clientId;
+  return (
+    Array.isArray(aud) &&
+    aud.every((value) => typeof value === "string" && value !== "") &&
+    aud.includes(clientId) &&
+    azp === clientId
+  );
 }
 
 /**

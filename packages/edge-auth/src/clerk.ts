@@ -1,5 +1,5 @@
 import { type FetchLike, keyFor, type KeyResolver, lookupKey } from "./jwks.js";
-import { bindsTo, type Claims, checkHeader, checkTime, decodeJwt, verifyRs256 } from "./jwt.js";
+import { bindsTo, type Claims, checkHeader, checkTime, decodeJwt, readClock, verifyRs256 } from "./jwt.js";
 
 export const defaultClerkClockSkewSeconds = 5;
 
@@ -114,7 +114,7 @@ export const verifyClerkSessionToken = async (
   if (lookup.kind === "unknown") return fail("unknown_key", "Session token signed by an unknown key");
   if (!(await verifyRs256(lookup.key, jwt))) return fail("bad_signature", "Invalid session token signature");
   if (claims.iss !== config.issuer) return fail("wrong_issuer", "Session token from another issuer");
-  const time = checkTime(claims, source.now(), config.clockSkewSeconds ?? defaultClerkClockSkewSeconds);
+  const time = checkTime(claims, readClock(source.now), config.clockSkewSeconds ?? defaultClerkClockSkewSeconds);
   if (time === "expired") return fail("expired", "Session token expired");
   if (time === "not_yet_valid") return fail("not_yet_valid", "Session token not valid yet");
   if (
@@ -149,7 +149,7 @@ export const verifyClerkOAuthToken = async (token: string, config: ClerkOAuthCon
   if (lookup.kind === "unknown") return fail("unknown_key", "Access token signed by an unknown key");
   if (!(await verifyRs256(lookup.key, jwt))) return fail("bad_signature", "Invalid access token signature");
   if (claims.iss !== config.issuer) return fail("wrong_issuer", "Access token from another issuer");
-  const time = checkTime(claims, source.now(), config.clockSkewSeconds ?? defaultClerkClockSkewSeconds);
+  const time = checkTime(claims, readClock(source.now), config.clockSkewSeconds ?? defaultClerkClockSkewSeconds);
   if (time === "expired") return fail("expired", "Access token expired");
   if (time === "not_yet_valid") return fail("not_yet_valid", "Access token not valid yet");
   if (!bindsTo(claims.aud, [config.resource])) return fail("wrong_audience", "Access token for another resource");
