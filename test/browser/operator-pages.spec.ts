@@ -333,6 +333,40 @@ test("a connector's Activity tab shows only its calls, and its read lands after 
   await clean(page);
 });
 
+test("Activity search keeps every keystroke of a burst and still follows history and resets", async ({ page }) => {
+  await session(page);
+  const search = page.getByLabel("Search loaded activity");
+  const query = () => new URL(page.url()).searchParams.get("q");
+  for (const path of ["/activity", "/connectors/github#activity"]) {
+    await page.goto(origin + path);
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    await search.pressSequentially("github.write", { delay: 0 });
+    await expect(search, path).toHaveValue("github.write");
+    await expect.poll(query, { message: path }).toBe("github.write");
+    await page.goBack();
+    await expect(search, path).toHaveValue("github.writ");
+    await expect.poll(query, { message: path }).toBe("github.writ");
+    await page.goForward();
+    await expect(search, path).toHaveValue("github.write");
+    await search.pressSequentially("zz", { delay: 0 });
+    await expect(page.getByText("No matches", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await expect(search, path).toHaveValue("");
+    await expect.poll(query, { message: path }).toBeNull();
+    await search.focus();
+    const ime = await page.context().newCDPSession(page);
+    await ime.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await ime.send("Input.imeSetComposition", { text: "にほ", selectionStart: 2, selectionEnd: 2 });
+    await expect(search, path).toHaveValue("にほ");
+    expect(query(), path).toBeNull();
+    await ime.send("Input.insertText", { text: "日本" });
+    await expect(search, path).toHaveValue("日本");
+    await expect.poll(query, { message: path }).toBe("日本");
+    await ime.detach();
+  }
+  await clean(page);
+});
+
 test("legacy pages and connector tabs replace their URL and preserve handoff queries", async ({ page }) => {
   await session(page);
   for (const [oldPath, path, heading] of [

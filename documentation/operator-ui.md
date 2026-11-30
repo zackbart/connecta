@@ -323,6 +323,10 @@ red when the calls span more than a minute.
   Pressing a pressed chip clears it, and a selected value keeps its chip.
   Another `?outcome=` value matches exactly and shows as a clearable Exact
   outcome chip.
+  Each filter change, every committed search edit included, adds one history
+  entry, and Back and Forward restore the filters. The search field keeps
+  what was typed however fast it arrives, and `?q=` follows it; text an
+  input method is still composing reaches `?q=` when it is committed.
 - **Rows.** Grouped by recorded request id on a shared rail. Each shows a
   status dot, time, caller (a person by label or id with initials, an agent
   by name with its mark, anything else by kind), connector monogram and tool

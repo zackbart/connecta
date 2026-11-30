@@ -1,6 +1,6 @@
-import { Command, Component, Router, UiSchema } from "@effect/ui";
+import { Command, Component, Router, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import {
   activityOutcomeClass,
   activityReadable,
@@ -101,7 +101,9 @@ const Filter = Schema.Literals(["q", "outcome", "connector", "source"]);
 type Filter = typeof Filter.Type;
 
 const ActivityMessage = UiSchema.TaggedEnum({
-  UpdatedSearch: { value: Schema.String },
+  UpdatedSearch: { value: Schema.String, composing: Schema.Boolean },
+  ChangedRouteQuery: { query: Schema.String },
+  TraversedHistory: {},
   ClickedFilter: { filter: Filter, value: Schema.String },
   ClickedClearFilters: {},
   ClickedRefresh: {},
@@ -282,7 +284,15 @@ const present = (values: ReadonlyArray<string>, selected: string) => [
   ...new Set([...values, ...(selected ? [selected] : [])]),
 ];
 
-const Available = (h: H, data: Ready, route: OperatorRoute, connectorId: string | null) => {
+const ActivityModel = Schema.Struct({
+  draft: Schema.NullOr(Schema.String),
+  pending: Schema.Array(Schema.String),
+});
+type ActivityModel = typeof ActivityModel.Type;
+
+const settled: ActivityModel = { draft: null, pending: [] };
+
+const Available = (h: H, data: Ready, route: OperatorRoute, connectorId: string | null, draft: string | null) => {
   const params = route.search;
   const query = params.q ?? "";
   const connector = connectorId ?? params.connector ?? "";
@@ -346,8 +356,9 @@ const Available = (h: H, data: Ready, route: OperatorRoute, connectorId: string 
                       placeholder: "Search",
                       "aria-label": "Search loaded activity",
                     })
-                    .value(query)
-                    .on("input", ({ value }) => ActivityMessage.UpdatedSearch({ value })),
+                    .value(draft ?? query)
+                    .on("input", ({ value, composing }) => ActivityMessage.UpdatedSearch({ value, composing }))
+                    .on("compositionend", ({ value }) => ActivityMessage.UpdatedSearch({ value, composing: false })),
                 ),
                 Outcome(h, outcome),
                 h.button
@@ -411,21 +422,34 @@ const Available = (h: H, data: Ready, route: OperatorRoute, connectorId: string 
 
 const filterPatch = (filter: Filter, value: string) => ({ [filter]: value || undefined });
 
+const routeQuery = (route: OperatorRoute) => route.search.q ?? "";
+
+const followedQuery = (model: ActivityModel, query: string): ActivityModel => {
+  const echoed = model.pending.indexOf(query);
+  if (echoed < 0) return settled;
+  const pending = model.pending.slice(echoed + 1);
+  return pending.length === 0 && model.draft === query ? settled : { draft: model.draft, pending };
+};
+
 export const ActivityViewNoDeps = Html.component({
   name: "ActivityView",
   props: Schema.Struct({ route: OperatorRoute, activity: ActivityData, connectorId: Schema.NullOr(Schema.String) }),
-  model: Schema.Null,
+  model: ActivityModel,
   message: ActivityMessage,
   restore: false,
 }).make({
-  init: () => null,
+  init: () => settled,
   update: {
-    UpdatedSearch: ($, { value }) =>
-      $.run(
-        Router.patchSearch(OperatorRoute, $.props.route, { q: value || undefined }, { history: "push" }).pipe(
-          Command.asNoop,
-        ),
-      ),
+    UpdatedSearch: ($, { value, composing }) =>
+      composing || value === ($.model.pending.at(-1) ?? routeQuery($.props.route))
+        ? $.evolve({ draft: value })
+        : $.evolve({ draft: value, pending: [...$.model.pending, value] }).run(
+            Router.patchSearch(OperatorRoute, $.props.route, { q: value || undefined }, { history: "push" }).pipe(
+              Command.asNoop,
+            ),
+          ),
+    ChangedRouteQuery: ($, { query }) => followedQuery($.model, query),
+    TraversedHistory: () => settled,
     ClickedFilter: ($, { filter, value }) =>
       $.run(
         Router.patchSearch(OperatorRoute, $.props.route, filterPatch(filter, value), { history: "push" }).pipe(
@@ -433,7 +457,7 @@ export const ActivityViewNoDeps = Html.component({
         ),
       ),
     ClickedClearFilters: ($) =>
-      $.run(
+      $.set(settled).run(
         Router.patchSearch(
           OperatorRoute,
           $.props.route,
@@ -451,7 +475,19 @@ export const ActivityViewNoDeps = Html.component({
     ClickedRetryCollection: ($) => $.run(RetryCollection.make()),
     ClickedRetryLoad: ($) => $.run(RetryLoad.make()),
   },
-  view: (h) => {
+  subscriptions: ({ model, props }) => [
+    model.draft !== null &&
+      Subscription.make(
+        "history",
+        Stream.suspend(() =>
+          Stream.map(Stream.fromEventListener(window, "popstate"), () => ActivityMessage.TraversedHistory()),
+        ),
+      ),
+    Subscription.make("routeQuery", routeQuery(props.route), (query) =>
+      Stream.make(ActivityMessage.ChangedRouteQuery({ query })),
+    ),
+  ],
+  view: (h, model) => {
     const { activity, route, connectorId } = h.props;
     return h.section.attr("id", "activityView").children(
       connectorId
@@ -470,7 +506,7 @@ export const ActivityViewNoDeps = Html.component({
             action: { label: "Retry", message: ActivityMessage.ClickedRetryLoad(), id: "retryLoad" },
           }),
         Unavailable: () => h.div.class("unavailable").children("Activity isn't available."),
-        Ready: (ready) => Available(h, ready as Ready, route, connectorId),
+        Ready: (ready) => Available(h, ready as Ready, route, connectorId, model.draft),
       }),
     );
   },
