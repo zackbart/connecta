@@ -1027,6 +1027,26 @@ export const operatorControllerLayer = Layer.effect(
     const loadCurrent = (exposeRetry = false) => guardedRecoveryRead(loadData, exposeRetry);
 
     let lastExplicitRetry = -Infinity;
+    let landingRequest = 0;
+
+    const landingFocus = () =>
+      state().session === "denied"
+        ? "gateHeading"
+        : state().role === "member"
+          ? "memberHeading"
+          : `${state().page}Heading`;
+
+    const focusLanding = (load: Effect.Effect<void>) =>
+      Effect.suspend(() => {
+        const request = ++landingRequest;
+        return Effect.andThen(
+          Effect.andThen(load, Effect.yieldNow),
+          Effect.sync(() => {
+            if (request !== landingRequest || signedOut) return;
+            if (state().session === "ready" || state().session === "denied") set({ pendingFocus: landingFocus() });
+          }),
+        );
+      });
 
     const retryLoad = Effect.suspend(() => {
       const now = Date.now();
@@ -1034,8 +1054,9 @@ export const operatorControllerLayer = Layer.effect(
       lastExplicitRetry = now;
       resetRecovery();
       lastReturnPass = now;
-      set({ pendingFocus: state().role === "member" ? "memberHeading" : `${state().page}Heading` });
-      return loadCurrent(true);
+      const rolePending = state().role === null;
+      set({ pendingFocus: landingFocus() });
+      return rolePending ? focusLanding(loadCurrent(true)) : loadCurrent(true);
     });
 
     const retryCollection = Effect.suspend(() => {
@@ -1070,17 +1091,7 @@ export const operatorControllerLayer = Layer.effect(
         gate(null);
         signedOut = false;
         storage.writeToken(value);
-        const current = fence();
-        fork(
-          Effect.andThen(
-            loadCurrent(),
-            Effect.sync(() => {
-              if (!current()) return;
-              if (state().session === "ready") set({ pendingFocus: `${state().page}Heading` });
-              else if (state().session === "denied") set({ pendingFocus: "gateHeading" });
-            }),
-          ),
-        );
+        fork(focusLanding(loadCurrent()));
       });
 
     const forgetBearer = Effect.sync(() => {
