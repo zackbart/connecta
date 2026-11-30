@@ -102,7 +102,8 @@ test("a resolver's key verifies only as an RSASSA-PKCS1-v1_5 SHA-256 public key 
       ["sign", "verify"],
     )) as CryptoKeyPair;
   const claims = { sub: "s", exp: time.seconds() + 60 };
-  const signedBy = (keys: CryptoKeyPair) => sign({ kid: "k", jwk: { kid: "k" }, privateKey: keys.privateKey }, claims);
+  const signedBy = (keys: CryptoKeyPair) =>
+    sign({ kid: "k", jwk: { kty: "RSA", kid: "k" }, privateKey: keys.privateKey }, claims);
   const using =
     (key: CryptoKey): KeyResolver =>
     async () => ({ kind: "key", key });
@@ -145,6 +146,7 @@ test("a clock that throws refuses the token as a NaN clock does; no verifier rej
   const clerk = await verifyClerkSessionToken(good, {
     issuer: "https://clerk.test",
     jwksUrl: "https://clerk.test/.well-known/jwks.json",
+    authorizedParties: [],
     keys,
     now,
   });
