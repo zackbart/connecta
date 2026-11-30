@@ -18,7 +18,7 @@ import {
 // Single tenant, no tenant-tag requirement, optional organizationId,
 // allowedDomains, and gate() with ~60s identity caching.
 
-import { decodeJwt } from "@clerk/backend/jwt";
+import { decodeJwt } from "@zackbart/edge-auth";
 import { failureRecord, logFailure, type AuthDenialReason } from "../operator-record.js";
 import { assertNoRetiredToolkitOptions } from "../retired-toolkits.js";
 import type { AuthResult, InboundAuth } from "../types.js";
@@ -467,7 +467,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Only verified claims reach this comparison; resource URLs match exactly. */
 function oauthBindingRejection(
-  claims: Record<string, unknown>,
+  claims: Readonly<Record<string, unknown>>,
   resource: string,
   clientId: string,
   allowedClientIds: ReadonlySet<string>,
@@ -1026,7 +1026,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
                 return { ok: false, response: unauthorized(baseUrl, tokenPresent, request) };
               }
               const token = (yield authInvoke(auth, "getToken", [])) as string;
-              let claims: Record<string, unknown>;
+              let claims: Readonly<Record<string, unknown>>;
               if (token.startsWith("oat_")) {
                 try {
                   const verify = authMethod(() => {
@@ -1047,7 +1047,9 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
                   return { ok: false, response: unauthorized(baseUrl, tokenPresent, request) };
                 }
               } else {
-                claims = decodeJwt(token).payload as Record<string, unknown>;
+                const decoded = decodeJwt(token);
+                if (!decoded) throw new Error("Clerk OAuth access token is not a JWT");
+                claims = decoded.claims;
               }
               const rejection = oauthBindingRejection(claims, resource, auth.clientId, allowedOAuthClientIds);
               if (rejection) {

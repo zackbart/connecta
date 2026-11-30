@@ -222,6 +222,10 @@ export default defineConfig({
               find: /^@zackbart\/connecta$/,
               replacement: fileURLToPath(new URL("./src/index.ts", import.meta.url)),
             },
+            {
+              find: /^@zackbart\/edge-auth$/,
+              replacement: fileURLToPath(new URL("./packages/edge-auth/src/index.ts", import.meta.url)),
+            },
           ],
         },
         test: {
@@ -233,7 +237,7 @@ export default defineConfig({
             "./test/fixtures/remote-mcp-attempt-server.ts",
             "./test/fixtures/auth-admission-server.ts",
           ],
-          include: ["test/**/*.test.ts", "src/providers/**/*.test.ts"],
+          include: ["test/**/*.test.ts", "src/providers/**/*.test.ts", "packages/edge-auth/test/**/*.test.ts"],
           exclude: EXCLUDE,
         },
       },

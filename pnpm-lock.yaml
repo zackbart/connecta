@@ -175,6 +175,9 @@ importers:
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0
+      '@zackbart/edge-auth':
+        specifier: 0.2.0
+        version: link:packages/edge-auth
       acorn:
         specifier: ^8.19.0
         version: 8.19.0

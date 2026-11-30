@@ -247,14 +247,17 @@
     "format:check": "oxfmt --check .",
     "providers:spec": "tsx scripts/generate-openapi.mjs",
     "check:eve-package": "node scripts/check-eve-package.mjs",
-    "release:check:core": "pnpm run check && pnpm run test:browser && pnpm run check:examples && pnpm run check:security && pnpm run check:package",
+    "release:check:core": "pnpm run check && pnpm run test:browser && pnpm run check:examples && pnpm run check:security && pnpm run check:package && pnpm run check:edge-auth-package",
     "release:check:eve": "pnpm --filter @zackbart/connecta-eve run check && pnpm run check:eve-package && pnpm run check:security:eve",
-    "check:security:eve": "pnpm --dir packages/connecta-eve audit --audit-level moderate"
+    "check:security:eve": "pnpm --dir packages/connecta-eve audit --audit-level moderate",
+    "build:edge-auth": "node -e \"require('node:fs').rmSync('packages/edge-auth/dist', { recursive: true, force: true })\" && node node_modules/typescript/bin/tsc -p packages/edge-auth/tsconfig.build.json",
+    "check:edge-auth-package": "node scripts/check-edge-auth-package.mjs"
   },
   "dependencies": {
     "@cfworker/json-schema": "^4.1.1",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
+    "@zackbart/edge-auth": "0.2.0",
     "acorn": "^8.19.0",
     "effect": "4.1.5",
     "zod": "^4.6.6"

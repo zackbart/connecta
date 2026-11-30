@@ -10,8 +10,10 @@ authorization and review, and its [verification policy](../../../AGENTS.md#verif
 for release checks and Node versions.
 
 Publishing a GitHub Release runs [publish.yml](../../../.github/workflows/publish.yml),
-which publishes both `@zackbart/connecta-eve` and `@zackbart/connecta` to npm.
-They are already published packages and share every release version and tag.
+which publishes `@zackbart/edge-auth`, `@zackbart/connecta-eve` and
+`@zackbart/connecta` to npm, in that order. Core and the Eve helper share every
+release version and tag. Edge-auth (`packages/edge-auth`) keeps its own version:
+core depends on its exact version, so it must be on npm before core.
 
 ## Inputs
 
@@ -25,9 +27,13 @@ They are already published packages and share every release version and tag.
 
 ## Publishing prerequisite
 
-Both packages need npm trusted publishing configured for `zackbart/connecta`,
+All three packages need npm trusted publishing configured for `zackbart/connecta`,
 workflow `publish.yml`. Confirm that configuration when preparing a release;
-initial package creation and the first-helper bootstrap are complete. If a
+initial package creation and the first-helper bootstrap are complete for core
+and the Eve helper. `@zackbart/edge-auth` does not exist on npm until its first
+release: npm configures trusted publishing only on an existing package, so the
+owner either creates it by hand before that release or adds the trusted
+publisher right after the first publish. If a
 publish reports a trusted-publisher configuration problem, the owner must repair
 that account setting before retrying the same release. Do not create a placeholder
 version or bump either package to work around a failed publish.
@@ -45,8 +51,14 @@ version or bump either package to work around a failed publish.
    three generated version files with the manifests.
    When updating Eve, change its devDependency pin, supported peer range and
    `pnpm-workspace.yaml`'s exact `minimumReleaseAgeExclude` entry together.
+   Edge-auth's version moves only when its published contents change since the
+   version on npm (`npm view @zackbart/edge-auth version`): bump
+   `packages/edge-auth/package.json` and core's exact `@zackbart/edge-auth`
+   dependency together in that release, and record the change in its README's
+   History section. Never ship different contents under a published edge-auth
+   version: publish.yml skips a version npm already has.
 2. Review release-status wording in `README.md`, `guides/`, `documentation/`,
-   and `packages/connecta-eve/README.md` before publishing. Search for
+   `packages/connecta-eve/README.md` and `packages/edge-auth/README.md` before publishing. Search for
    `pending`, `coming in`, `planned`, and `awaiting publication`; check each
    occurrence against what this release actually includes. Prefer durable
    wording such as “available from <version>” for included features. Keep
@@ -65,10 +77,11 @@ version or bump either package to work around a failed publish.
    publish.yml verifies) and publish a GitHub Release with the narrative from
    that version's `CHANGELOG.md` section.
    publish.yml reruns the two checks on their respective Node versions, then
-   publishes the helper first and core second with provenance. Each step checks
-   `npm view "$name@$version" version` and skips versions already on npm, so a
-   `workflow_dispatch` rerun with the same tag completes a half release. Never
-   bump one package independently.
+   publishes edge-auth, the helper and core, in that order, with provenance.
+   Each step checks `npm view "$name@$version" version` and skips versions
+   already on npm, so a `workflow_dispatch` rerun with the same tag completes a
+   partial release, and an unchanged edge-auth version is never republished.
+   Never bump core or the helper independently.
 
 If a Chromium install fails in publish.yml, see the `triage-ci` skill; rerun
 the workflow with `workflow_dispatch` and the existing tag instead of retagging.

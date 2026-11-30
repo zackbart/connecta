@@ -81,7 +81,7 @@ function mockKeys(keys = [{ ...publicFirst, kid: "first" }]) {
     expect(native.url).toBe(JWKS);
     expect(native.redirect).toBe("manual");
     expect(init?.signal).toBeInstanceOf(AbortSignal);
-    expect(init?.headers).toEqual({ Accept: "application/json" });
+    expect(new Headers(init?.headers).get("accept")).toBe("application/json");
     return Response.json({ keys });
   });
 }

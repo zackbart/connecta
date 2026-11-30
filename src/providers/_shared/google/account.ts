@@ -14,7 +14,8 @@
 // claim attests a Workspace domain: a consumer account may carry a verified
 // address at any domain, so a domain rule never matches on the address alone.
 
-import { decodeJwt, jwksKeys, rs256Header, validJwtTime, verifyRs256 } from "../../../auth/rs256-jwt.js";
+import { type JwtFailureReason, type KeyLookup, verifyRs256Jwt } from "@zackbart/edge-auth";
+import { jwksKeys, validJwtTime } from "../../../auth/jwks-keys.js";
 import type { OAuthAccount, OAuthExchangedTokens } from "../../../oauth-account.js";
 
 /** Google's published OAuth 2.0 / OpenID Connect signing keys. */
@@ -27,8 +28,21 @@ export const GOOGLE_ACCOUNT_SCOPES = ["openid", "email"] as const;
 /** One bounded key cache for every Google connection in this runtime. */
 let googleKeys: ReturnType<typeof jwksKeys> | undefined;
 
+const UNSIGNED = "Google's ID token is not signed by a published Google key.";
+const NOT_CURRENT = "Google's ID token names another issuer or audience, or is not current.";
+const ID_TOKEN_FAILURES: Record<JwtFailureReason, string> = {
+  malformed: "Google's ID token is not an RS256-signed JWT.",
+  unsupported_algorithm: "Google's ID token is not an RS256-signed JWT.",
+  keys_unavailable: "JWKS unavailable",
+  unknown_key: UNSIGNED,
+  bad_signature: UNSIGNED,
+  not_configured: UNSIGNED,
+  expired: NOT_CURRENT,
+  not_yet_valid: NOT_CURRENT,
+};
+
 /** Whether the token names this client as its audience, and only party authorized. */
-function audienceIs(claims: Record<string, unknown>, clientId: string): boolean {
+function audienceIs(claims: Readonly<Record<string, unknown>>, clientId: string): boolean {
   const { aud, azp } = claims;
   if (aud === clientId) return azp === undefined || azp === clientId;
   return Array.isArray(aud) && aud.includes(clientId) && azp === clientId;
@@ -44,15 +58,19 @@ export function googleAccountIdentity(
 ): (tokens: OAuthExchangedTokens, init: { signal: AbortSignal }) => Promise<OAuthAccount> {
   return async ({ idToken }, { signal }) => {
     if (!idToken) throw new Error("Google's token response carried no ID token; openid and email were not granted.");
-    const jwt = decodeJwt(idToken);
-    if (!jwt || !rs256Header(jwt.header)) throw new Error("Google's ID token is not an RS256-signed JWT.");
-    const key = await (googleKeys ??= jwksKeys(GOOGLE_JWKS_URL))(jwt.header.kid, signal);
-    if (!key || !(await verifyRs256(jwt, key, signal))) {
-      throw new Error("Google's ID token is not signed by a published Google key.");
-    }
-    const claims = jwt.claims;
+    const keys = (googleKeys ??= jwksKeys(GOOGLE_JWKS_URL));
+    const verified = await verifyRs256Jwt(idToken, {
+      keys: (kid) =>
+        keys(kid, signal).then(
+          (key): KeyLookup => (key ? { kind: "key", key } : { kind: "unknown" }),
+          (): KeyLookup => ({ kind: "unavailable" }),
+        ),
+    });
+    signal.throwIfAborted();
+    if (!verified.ok) throw new Error(ID_TOKEN_FAILURES[verified.reason]);
+    const claims = verified.claims;
     if (!GOOGLE_ISSUERS.has(claims.iss) || !audienceIs(claims, clientId) || !validJwtTime(claims)) {
-      throw new Error("Google's ID token names another issuer or audience, or is not current.");
+      throw new Error(NOT_CURRENT);
     }
     if (typeof claims.email !== "string" || claims.email_verified !== true) {
       throw new Error("Google's ID token carries no verified email address.");

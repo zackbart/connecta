@@ -507,8 +507,9 @@ not isolate Connecta from these other token holders.
 Both team (`https://oidc.vercel.com/<team-slug>`) and global
 (`https://oidc.vercel.com`) issuer modes work. Connecta verifies RS256 signatures
 against Vercel's fixed public JWKS, exact issuer/audience/subject consistency,
-the configured team/project/environment, required expiration and issued-at,
-and not-before when present, with 30 seconds of clock skew. External-user
+the configured team/project/environment, required expiration with no leeway,
+and issued-at and not-before when present within 30 seconds of clock skew.
+External-user
 tokens carrying `external_sub` are refused. Public keys cache for five minutes;
 an unknown key can trigger one additional refresh per 30 seconds. At most one
 key fetch runs at a time, and concurrent requests wait for it rather than
@@ -2570,10 +2571,12 @@ five-second deadline and requires:
 
 - an RS256 signature by the key whose `kid` the header names, read from
   `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`; no other
-  algorithm and no `crit` header;
+  algorithm and no `crit` or `b64` header;
 - `iss` exactly `https://<team>.cloudflareaccess.com`, an `aud` that is or
-  contains the configured tag, and `type: "app"`;
-- `exp` and `iat`, and `nbf` when present, within 30 seconds of clock skew.
+  contains the configured tag with every entry a non-empty string, and
+  `type: "app"`;
+- `exp` unexpired with no leeway, `iat` and `nbf` when present within
+  30 seconds of clock skew, and both before `exp`.
 
 A verified human assertion admits its `sub`, with `email` as fallback, in the
 same `cloudflare-access` principal namespace. Cloudflare describes both the
@@ -2601,7 +2604,9 @@ every six weeks and serves the new key beside the previous one, so an unknown
 `kid` refreshes the set, at most once every 30 seconds. At most one read runs
 at a time per adapter. Every request that needs the keys while it runs waits
 for that read, within its own deadline, so a burst of fresh-isolate requests
-makes one read. When a read fails, every request waiting for it gets the same 503. The next read starts no sooner than one second later, and every request
+makes one read. A read accepts at most 16 keys and uses only RS256 signature
+keys with a 2048–4096-bit modulus and no private part, skipping any other; a
+set with none, or with two such keys under one `kid`, fails the read. When a read fails, every request waiting for it gets the same 503. The next read starts no sooner than one second later, and every request
 that arrives meanwhile waits for it instead of failing. The body is capped at
 64 KiB, and redirects are refused. Each read runs to completion under its own
 four-second deadline, even when every request waiting for it disconnects, and

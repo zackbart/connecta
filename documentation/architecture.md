@@ -2136,7 +2136,7 @@ for people only; `verifiedForwardedCredential` first runs a deferred proof,
 once per identity under its own deadline, and keeps the outcome. The route
 also keeps that request's `waitUntil` beside the deferred proof; the proof
 runs with it as its `AuthenticationWork`, so the shared JWKS loader in
-`src/auth/rs256-jwt.ts` hands its detached fetch to the starting invocation
+`src/auth/jwks-keys.ts` hands its detached fetch to the starting invocation
 rather than an admission charge, and a caller that leaves early never
 strands the loader's pending entry.
 `Registry.contextFor` sets `ctx.forwardedCredential` for a connector
@@ -2726,6 +2726,67 @@ declarations expose Promises.
   downstream; Effect's own `McpServer` is not used.
 - **The Node and browser leaves.** `node.ts`, `sqlite.ts`, the QuickJS
   child, runtime, and protocol, and the operator UI's browser app.
+- **Token verification.** `@zackbart/edge-auth` decodes and verifies JWTs
+  as Promises that never reject; see
+  [The edge-auth package](#the-edge-auth-package-contributor).
+
+### The edge-auth package (contributor)
+
+`packages/edge-auth/` publishes `@zackbart/edge-auth`: Cloudflare Access,
+Clerk and generic RS256 JWT verification over WebCrypto, with no runtime
+dependencies and no Effect. It keeps its own version, independent of core's,
+and its README is its contract. Core uses it for the Access assertion
+(`src/auth/cloudflare-access.ts`), Vercel workload tokens
+(`src/auth/vercel-agent.ts`), Google ID tokens
+(`src/providers/_shared/google/account.ts`) and the unverified claim read of a
+Clerk OAuth JWT the Clerk SDK has already verified (`src/auth/clerk.ts`).
+Edge-auth owns token decoding, header and key rules, the bounded JWKS read,
+the signature, `exp`/`nbf` and Access's claim and identity checks. Core adds
+its `iat` rule (`validJwtTime` in `src/auth/jwks-keys.ts`), the claim checks
+that run before any key read, and the mapping of each outcome to its response.
+
+Core keeps its own key cache, `jwksKeys` in `src/auth/jwks-keys.ts`, and hands
+it to edge-auth through the `keys` option (`keyResolver`): one read per adapter
+at a time, joined by every waiter, five-minute keys, a one-second retry, no
+stale keys, and each read charged to its starter's `AuthenticationWork`, as
+documentation/auth.md states. Edge-auth's own isolate cache has each caller
+fetch for itself, with longer lifetimes; core never uses it. Each read is
+edge-auth's `fetchJwks` under core's four-second deadline. The resolver
+captures the caller's `AuthenticationWork` before it crosses edge-auth's
+Promise boundary, so a read started inside edge-auth still charges the request.
+
+Workspace and lockfile layout:
+
+- Core depends on the exact version (`"@zackbart/edge-auth": "0.2.0"`), never
+  `workspace:`: `npm pack` and `npm publish` ship the manifest as written, so
+  the published dependency resolves from npm. `linkWorkspacePackages: true` in
+  `pnpm-workspace.yaml` links the workspace copy instead, recorded in core's
+  lockfile as `link:packages/edge-auth`; `test/package-surface.node.test.ts`,
+  `check:edge-auth-package`, `check:package` and publish.yml fail when the pin
+  and the package version differ.
+- Edge-auth has no dependencies or devDependencies; it builds and tests with
+  core's toolchain. `sharedWorkspaceLockfile: false` still gives it a lockfile,
+  which stays empty, so core's `--filter @zackbart/connecta` install covers
+  everything it needs and Eve's full install stays frozen.
+- Development reads source, not `dist/`: `tsconfig.json` paths and the Node
+  Vitest project's alias map `@zackbart/edge-auth` to
+  `packages/edge-auth/src/index.ts`, and tsx and esbuild read the same paths.
+  `tsconfig.build.json` clears `paths`, so core's emitted `dist/` imports the
+  package by name, and `build` runs `build:edge-auth` first; bundle caps and
+  the package smokes measure and install that build.
+- Edge-auth's suites in `packages/edge-auth/test/` run in core's Node Vitest
+  project. Its source typechecks in core's program against Workers types, in
+  `build:edge-auth` against the DOM lib, and in `check:edge-auth-package` as an
+  installed consumer under NodeNext/DOM and Bundler/Workers types; that smoke
+  also loads it in Node ESM and bundles it for Workers with nothing external.
+- CI has no edge-auth job. With no dependencies and core's Node 22, a separate
+  job would only repeat core's install: its tests run in the Node shards, its
+  typecheck and Knip in `build (static)`, and `check:edge-auth-package` in
+  `build (package)` after `check:package`. `check:package` installs core
+  through an npm `overrides` entry pointing at the packed edge-auth, because
+  the pinned version may not be on npm yet.
+- publish.yml publishes edge-auth before the Eve helper and core, and skips an
+  edge-auth version npm already has. The release skill owns when to bump it.
 
 ### Across requests
 

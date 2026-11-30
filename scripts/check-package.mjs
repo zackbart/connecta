@@ -293,6 +293,19 @@ async function stopGroup(child) {
 try {
   const packed = JSON.parse(run(npm, ["pack", "--json", "--ignore-scripts", "--pack-destination", work], root))[0];
   const archive = join(work, packed.filename);
+  // Core pins @zackbart/edge-auth at a version that may not be on the registry
+  // yet. Every consumer below resolves that pin to this workspace's packed copy.
+  const edgeAuth = JSON.parse(
+    run(npm, ["pack", "--json", "--ignore-scripts", "--pack-destination", work], join(root, "packages", "edge-auth")),
+  )[0];
+  if (rootManifest.dependencies?.["@zackbart/edge-auth"] !== edgeAuth.version) {
+    throw new Error("Core does not pin the workspace @zackbart/edge-auth version");
+  }
+  if (!edgeAuth.files.some((file) => file.path === "dist/index.js")) {
+    throw new Error("Packed @zackbart/edge-auth has no dist/index.js; build it first");
+  }
+  const edgeAuthArchive = join(work, edgeAuth.filename);
+  const edgeAuthOverride = (spec = `file:${edgeAuthArchive}`) => ({ "@zackbart/edge-auth": spec });
   const paths = new Set(packed.files.map((file) => file.path));
   // The generated operator UI bundle is an internal string constant no export
   // reaches, so the build prunes its declaration with every other unreachable
@@ -430,7 +443,10 @@ try {
     [join(root, "scripts", "check-doc-links.mjs"), "--packed", "--root", root, "--files", packedManifest],
     root,
   );
-  await writeFile(join(work, "package.json"), JSON.stringify({ private: true, type: "module" }));
+  await writeFile(
+    join(work, "package.json"),
+    JSON.stringify({ private: true, type: "module", overrides: edgeAuthOverride() }),
+  );
   await copyFile(join(root, "scripts", "provider-smoke.generated.mjs"), join(work, "provider-smoke.generated.mjs"));
   await writeFile(join(work, "storage-smoke.mjs"), `export ${checkAbsoluteExpiry.toString()}\n`);
   await writeFile(
@@ -741,6 +757,7 @@ try {
   // Substitute the tarball under test for the registry pin, then exercise the
   // generated deployment exactly as a consumer would.
   generatedPackage.dependencies["@zackbart/connecta"] = `file:${archive}`;
+  generatedPackage.overrides = edgeAuthOverride();
   await writeFile(join(work, "generated-deployment", "package.json"), JSON.stringify(generatedPackage, null, 2) + "\n");
   const generatedRoot = join(work, "generated-deployment");
   run(npm, ["install", "--ignore-scripts"], generatedRoot);
@@ -1172,7 +1189,9 @@ try {
         `for (const [key, value] of Object.entries(${JSON.stringify(legacyTokens.records)})) await storage.set(key, value);\n`,
     );
     await copyFile(archive, join(generatedRoot, packed.filename));
+    await copyFile(edgeAuthArchive, join(generatedRoot, edgeAuth.filename));
     generatedPackage.dependencies["@zackbart/connecta"] = `file:./${packed.filename}`;
+    generatedPackage.overrides = edgeAuthOverride(`file:./${edgeAuth.filename}`);
     await writeFile(join(generatedRoot, "package.json"), JSON.stringify(generatedPackage, null, 2) + "\n");
     // `connecta init` leaves no lockfile, and the local install above wrote one
     // pinned to a tarball outside the build context. Remove it so the image
@@ -1191,7 +1210,10 @@ try {
           "the container smoke fixture cannot be built",
       );
     }
-    await writeFile(dockerfilePath, dockerfile.replace(manifestCopy, `COPY ${packed.filename} ./\n${manifestCopy}`));
+    await writeFile(
+      dockerfilePath,
+      dockerfile.replace(manifestCopy, `COPY ${packed.filename} ${edgeAuth.filename} ./\n${manifestCopy}`),
+    );
 
     const containerPort = await freePort();
     // Inject a static value only in the smoke fixture to prove even an

@@ -1,0 +1,283 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "vitest";
+import {
+  type AccessResult,
+  accessCertsUrl,
+  clearJwksCache,
+  createAccessVerifier,
+  type FetchLike,
+  fetchJwks,
+  importJwks,
+  jwksMaxStaleMs,
+  jwksRefetchAfterMs,
+  jwksRetryAfterMs,
+  jwksTtlMs,
+  maxJwksBytes,
+  maxJwksKeys,
+} from "../src/index.js";
+import { clock, keysServer, makeKey, type SigningKey, sign } from "./issuer.js";
+
+const teamDomain = "seraphim-studio.cloudflareaccess.com";
+const issuer = `https://${teamDomain}`;
+const audience = "aud-0123456789abcdef";
+const certs = accessCertsUrl(teamDomain);
+
+const keyA = await makeKey("access-a");
+const keyB = await makeKey("access-b");
+const keyC = await makeKey("access-c");
+
+beforeEach(() => clearJwksCache());
+
+const reason = (result: AccessResult): string => (result.ok ? "ok" : result.reason);
+
+const claimsAt = (seconds: number) => ({
+  iss: issuer,
+  aud: [audience],
+  sub: "sub-1",
+  email: "zack@seraphim.studio",
+  type: "app",
+  nbf: seconds,
+  exp: seconds + 4 * 3600,
+});
+
+interface Pending {
+  readonly respond: (keys: ReadonlyArray<SigningKey> | "fail") => Promise<void>;
+}
+
+const gatedServer = () => {
+  const pending: Array<Pending> = [];
+  let count = 0;
+  const fetch: FetchLike = () => {
+    count++;
+    return new Promise<Response>((resolve) => {
+      pending.push({
+        respond: async (keys) => {
+          resolve(
+            keys === "fail"
+              ? new Response("down", { status: 503 })
+              : Response.json({ keys: keys.map((key) => key.jwk) }),
+          );
+          await new Promise((settled) => setTimeout(settled, 10));
+        },
+      });
+    });
+  };
+  const next = async (): Promise<Pending> => {
+    while (pending.length === 0) await new Promise((wait) => setTimeout(wait, 1));
+    return pending.shift()!;
+  };
+  return { fetch, next, fetches: () => count };
+};
+
+test("stale keys stop verifying jwksMaxStaleMs after they were fetched, however the refresh fails", async () => {
+  const time = clock();
+  const server = keysServer(certs, [keyA]);
+  const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 100 });
+  const token = await sign(keyA, claimsAt(time.seconds()));
+  assert.equal(reason(await verifier.verify(token)), "ok");
+  time.advance(jwksTtlMs);
+  server.behavior = "fail";
+  assert.equal(reason(await verifier.verify(token)), "ok");
+  time.advance(jwksMaxStaleMs - jwksTtlMs - 1);
+  assert.equal(reason(await verifier.verify(token)), "ok");
+  time.advance(1);
+  assert.equal(reason(await verifier.verify(token)), "keys_unavailable");
+  time.advance(jwksRetryAfterMs);
+  assert.equal(reason(await verifier.verify(token)), "keys_unavailable");
+  server.behavior = "serve";
+  time.advance(jwksRetryAfterMs);
+  assert.equal(reason(await verifier.verify(token)), "ok");
+});
+
+test("an empty key set is an outage: the last keys verify until they are too old, never unknown_key", async () => {
+  const time = clock();
+  const server = keysServer(certs, [keyA]);
+  const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 100 });
+  const token = await sign(keyA, claimsAt(time.seconds()));
+  assert.equal(reason(await verifier.verify(token)), "ok");
+  time.advance(jwksTtlMs);
+  server.keys = [];
+  assert.equal(reason(await verifier.verify(token)), "ok");
+  assert.equal(reason(await verifier.verify(await sign(keyB, claimsAt(time.seconds())))), "keys_unavailable");
+  time.advance(jwksMaxStaleMs - jwksTtlMs);
+  assert.equal(reason(await verifier.verify(token)), "keys_unavailable");
+  assert.equal(server.fetches(), 3);
+});
+
+test("a failed refresh never returns a key a concurrent successful refresh removed", async () => {
+  const time = clock();
+  const server = gatedServer();
+  const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 1_000 });
+  const token = await sign(keyA, claimsAt(time.seconds()));
+  const first = verifier.verify(token);
+  await (await server.next()).respond([keyA]);
+  assert.equal(reason(await first), "ok");
+  time.advance(jwksTtlMs);
+  const failing = verifier.verify(token);
+  const failingFetch = await server.next();
+  const succeeding = verifier.verify(token);
+  await (await server.next()).respond([keyB]);
+  assert.equal(reason(await succeeding), "unknown_key");
+  await failingFetch.respond("fail");
+  assert.equal(reason(await failing), "unknown_key");
+  assert.equal(reason(await verifier.verify(await sign(keyB, claimsAt(time.seconds())))), "ok");
+});
+
+test("an older refresh that succeeds late answers from the newer keys", async () => {
+  const time = clock();
+  const server = gatedServer();
+  const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 1_000 });
+  const token = await sign(keyA, claimsAt(time.seconds()));
+  const older = verifier.verify(token);
+  const olderFetch = await server.next();
+  const newer = verifier.verify(token);
+  await (await server.next()).respond([keyB]);
+  assert.equal(reason(await newer), "unknown_key");
+  await olderFetch.respond([keyA]);
+  assert.equal(reason(await older), "unknown_key");
+});
+
+test("concurrent unknown kids share one refetch per interval; while it runs they are keys_unavailable", async () => {
+  const time = clock();
+  const server = gatedServer();
+  const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 1_000 });
+  const first = verifier.verify(await sign(keyA, claimsAt(time.seconds())));
+  await (await server.next()).respond([keyA]);
+  assert.equal(reason(await first), "ok");
+  time.advance(jwksRefetchAfterMs);
+  const unknown = await sign(keyC, claimsAt(time.seconds()));
+  const refetching = verifier.verify(unknown);
+  const refetch = await server.next();
+  const during = await Promise.all([
+    verifier.verify(unknown),
+    verifier.verify(unknown),
+    verifier.verify(await sign(keyB, claimsAt(time.seconds()))),
+  ]);
+  assert.deepEqual(during.map(reason), ["keys_unavailable", "keys_unavailable", "keys_unavailable"]);
+  assert.equal(reason(await verifier.verify(await sign(keyA, claimsAt(time.seconds())))), "ok");
+  assert.equal(server.fetches(), 2);
+  await refetch.respond([keyA]);
+  assert.equal(reason(await refetching), "unknown_key");
+  assert.equal(reason(await verifier.verify(unknown)), "unknown_key");
+  assert.equal(server.fetches(), 2);
+});
+
+test("a refetch that never settles stops holding back unknown kids after its deadline", async () => {
+  const time = clock();
+  const server = gatedServer();
+  const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 1_000 });
+  const first = verifier.verify(await sign(keyA, claimsAt(time.seconds())));
+  await (await server.next()).respond([keyA]);
+  assert.equal(reason(await first), "ok");
+  time.advance(jwksRefetchAfterMs);
+  const unknown = await sign(keyC, claimsAt(time.seconds()));
+  const refetching = verifier.verify(unknown);
+  const refetch = await server.next();
+  time.advance(1_000);
+  assert.equal(reason(await verifier.verify(unknown)), "unknown_key");
+  assert.equal(server.fetches(), 2);
+  await refetch.respond([keyA]);
+  assert.equal(reason(await refetching), "unknown_key");
+});
+
+test("a shorter caller deadline never ends another caller's refresh early", async () => {
+  const time = clock();
+  const server = gatedServer();
+  const patient = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 10_000 });
+  const hurried = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 100 });
+  const first = patient.verify(await sign(keyA, claimsAt(time.seconds())));
+  await (await server.next()).respond([keyA]);
+  assert.equal(reason(await first), "ok");
+  time.advance(jwksRefetchAfterMs);
+  const unknown = await sign(keyC, claimsAt(time.seconds()));
+  const refetching = patient.verify(unknown);
+  const refetch = await server.next();
+  time.advance(1_000);
+  assert.equal(reason(await hurried.verify(unknown)), "keys_unavailable");
+  assert.equal(server.fetches(), 2);
+  time.advance(9_000);
+  assert.equal(reason(await hurried.verify(unknown)), "unknown_key");
+  await refetch.respond([keyA, keyC]);
+  assert.equal(reason(await refetching), "ok");
+  assert.equal(reason(await hurried.verify(unknown)), "ok");
+  assert.equal(server.fetches(), 2);
+});
+
+test("a hurried refresh holds back unknown kids only until its own deadline", async () => {
+  const time = clock();
+  const server = gatedServer();
+  const patient = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 10_000 });
+  const hurried = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 1_000 });
+  const first = patient.verify(await sign(keyA, claimsAt(time.seconds())));
+  await (await server.next()).respond([keyA]);
+  assert.equal(reason(await first), "ok");
+  time.advance(jwksRefetchAfterMs);
+  const unknown = await sign(keyC, claimsAt(time.seconds()));
+  const refetching = hurried.verify(unknown);
+  const refetch = await server.next();
+  time.advance(999);
+  assert.equal(reason(await patient.verify(unknown)), "keys_unavailable");
+  time.advance(1);
+  assert.equal(reason(await patient.verify(unknown)), "unknown_key");
+  await refetch.respond([keyA]);
+  assert.equal(reason(await refetching), "unknown_key");
+});
+
+const served =
+  (body: BodyInit, init: ResponseInit = {}): FetchLike =>
+  () =>
+    Promise.resolve(new Response(body, init));
+
+test("fetchJwks refuses redirects, oversized bodies, malformed JSON and error statuses", async () => {
+  const jwks = { keys: [keyA.jwk] };
+  assert.equal((await fetchJwks(certs, { fetch: served(JSON.stringify(jwks)) }))?.size, 1);
+  let redirect: string | undefined;
+  const redirecting: FetchLike = (_input, init) => {
+    redirect = init?.redirect;
+    return Promise.resolve(new Response(null, { status: 302, headers: { location: "https://evil.example/certs" } }));
+  };
+  assert.equal(await fetchJwks(certs, { fetch: redirecting }), undefined);
+  assert.equal(redirect, "manual");
+  const padded = JSON.stringify({ ...jwks, padding: "p".repeat(maxJwksBytes) });
+  assert.equal(await fetchJwks(certs, { fetch: served(padded) }), undefined);
+  const undeclared = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(padded));
+      controller.close();
+    },
+  });
+  assert.equal(await fetchJwks(certs, { fetch: served(undeclared) }), undefined);
+  assert.equal(
+    await fetchJwks(certs, {
+      fetch: served(JSON.stringify(jwks), { headers: { "content-length": String(maxJwksBytes + 1) } }),
+    }),
+    undefined,
+  );
+  assert.equal(await fetchJwks(certs, { fetch: served("{") }), undefined);
+  assert.equal(await fetchJwks(certs, { fetch: served(JSON.stringify(jwks), { status: 500 }) }), undefined);
+  assert.equal(await fetchJwks(certs, { fetch: () => Promise.reject(new Error("offline")) }), undefined);
+  assert.equal(
+    await fetchJwks(certs, { fetch: () => new Promise<Response>(() => undefined), timeoutMs: 20 }),
+    undefined,
+  );
+});
+
+test("importJwks: too many keys, a duplicated kid or no usable key reject the set; private and oversized keys are skipped", async () => {
+  assert.deepEqual([...((await importJwks({ keys: [keyA.jwk, keyB.jwk] })) ?? new Map()).keys()], [keyA.kid, keyB.kid]);
+  assert.equal(await importJwks({ keys: Array.from({ length: maxJwksKeys + 1 }, () => ({ kty: "oct" })) }), undefined);
+  assert.equal(
+    (await importJwks({ keys: [...Array.from({ length: maxJwksKeys - 1 }, () => ({ kty: "oct" })), keyA.jwk] }))?.size,
+    1,
+  );
+  assert.equal(await importJwks({ keys: [keyA.jwk, { ...keyB.jwk, kid: keyA.kid }] }), undefined);
+  assert.equal(await importJwks({ keys: [{ ...keyA.jwk, d: "private" }] }), undefined);
+  const modulus = (bytes: number) =>
+    btoa(String.fromCharCode(...new Uint8Array(bytes).fill(0xff)))
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+  assert.equal(await importJwks({ keys: [{ ...keyA.jwk, n: modulus(513) }] }), undefined);
+  assert.equal((await importJwks({ keys: [{ ...keyA.jwk, n: modulus(513) }, keyB.jwk] }))?.size, 1);
+  assert.equal(await importJwks({ keys: [] }), undefined);
+  assert.equal(await importJwks("keys"), undefined);
+});
