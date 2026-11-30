@@ -94,6 +94,11 @@ The package is `@zackbart/connecta` (`npm install @zackbart/connecta`). Run it
 on Node, in Docker, or on Cloudflare Workers. The
 [deployment guide](./documentation/deploying.md#choose-a-deployment) covers each.
 
+Connecta checks Cloudflare Access, Vercel and Google sign-in tokens with
+`@zackbart/edge-auth`, a dependency-free verifier this repository also
+publishes for any Worker or Node service (first npm release pending). Its
+[README](https://github.com/zackbart/connecta/blob/main/packages/edge-auth/README.md) covers using it on its own.
+
 ## Read a little more
 
 | Guide                                               | What you'll understand                                                   |

@@ -39,6 +39,10 @@ jobs:
             const version = require("./package.json").version;
             const helperVersion = require("./packages/connecta-eve/package.json").version;
             if (helperVersion !== version) throw new Error("Connecta and connecta-eve versions must match");
+            const edgeAuthVersion = require("./packages/edge-auth/package.json").version;
+            if (require("./package.json").dependencies["@zackbart/edge-auth"] !== edgeAuthVersion) {
+              throw new Error("Connecta must pin the workspace @zackbart/edge-auth version exactly");
+            }
             const expected = `v${version}`;
             if (process.env.RELEASE_TAG !== expected) {
               throw new Error(`Release tag ${process.env.RELEASE_TAG} must equal ${expected}`);
@@ -62,8 +66,16 @@ jobs:
         run: pnpm run release:check:eve
       - name: Use an npm CLI with trusted-publishing support
         run: npm install --global npm@^11.5.1
-      # Checks built both dist/ trees. Publish the helper first; a rerun skips
-      # either version already published and completes a partially failed release.
+      - name: Publish edge-auth unless already published
+        working-directory: packages/edge-auth
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version already on npm"
+          else
+            npm publish --ignore-scripts --provenance
+          fi
       - name: Publish Eve helper unless already published
         working-directory: packages/connecta-eve
         run: |

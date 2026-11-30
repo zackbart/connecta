@@ -92,8 +92,9 @@ CI runs `build`, `node`, `workers`, `behavior`, `browser`, `audit` and `eve` on
 every PR, main push, nightly and manual run:
 
 - `build` is a `fail-fast: false` matrix: `static` runs `check:static`;
-  `package` runs build/declarations/bundle caps, example typechecks and
-  packed-consumer/generated-deployment/Docker smoke. Each leg installs core.
+  `package` runs build/declarations/bundle caps, example typechecks,
+  packed-consumer/generated-deployment/Docker smoke and the edge-auth
+  packed-consumer smoke. Each leg installs core.
   Docker is required; an unavailable engine fails the package leg.
 - `node` is a `fail-fast: false` matrix of two `test:node --shard=N/2`
   legs through `vitest.config.node.ts`, each with four workers and file isolation.
@@ -160,6 +161,10 @@ before publishing.
 
 ## Source map
 
+- `packages/edge-auth/` owns the published `@zackbart/edge-auth` token
+  verifier: plain TypeScript with no dependencies and no Effect, its own
+  version, and its README as its contract. Core pins its exact version; see
+  [the edge-auth package](./documentation/architecture.md#the-edge-auth-package-contributor).
 - `packages/connecta-eve/` owns the separate Node 24 Eve helper, its README,
   real-Eve tests, build/typecheck configuration and isolated lockfile.
 - `src/index.ts` constructs the Promise API; `src/server.ts` composes routes.

@@ -45,6 +45,9 @@ jobs:
         env:
           CONNECTA_REQUIRE_DOCKER: "1"
         run: pnpm run check:package
+      - name: Verify the packed edge-auth consumer
+        if: matrix.phase == 'package'
+        run: pnpm run check:edge-auth-package
 
   # Retained fault probes complement deployed behavior journeys.
   node:

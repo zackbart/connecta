@@ -4,6 +4,8 @@ packages:
 # Isolate Eve's Node 24 framework and peers from core's Node 22 install.
 sharedWorkspaceLockfile: false
 
+linkWorkspacePackages: true
+
 minimumReleaseAgeExclude:
   - eve@1.0.2
 

@@ -3309,6 +3309,14 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       ],
       ["another audience", async () => signed(claimsFor("alice@org.example", { aud: "other-client" }))],
       ["another issuer", async () => signed(claimsFor("alice@org.example", { iss: "https://issuer.example" }))],
+      [
+        "an audience list with an empty entry",
+        async () => signed(claimsFor("alice@org.example", { aud: [CLIENT.clientId, ""] })),
+      ],
+      [
+        "an audience list with a non-string entry",
+        async () => signed(claimsFor("alice@org.example", { aud: [CLIENT.clientId, 17] })),
+      ],
       ["an expired token", async () => signed(claimsFor("alice@org.example", { exp: now() - 600, iat: now() - 4000 }))],
       ["an unverified address", async () => signed(claimsFor("alice@org.example", { email_verified: false }))],
     ])("refuses %s and stores nothing", NODE, async (_name, token) => {

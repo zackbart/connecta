@@ -10,7 +10,8 @@
     "exactOptionalPropertyTypes": true,
     "noUnusedLocals": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "paths": { "@zackbart/edge-auth": ["../edge-auth/src/index.ts"] }
   },
   "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
 }

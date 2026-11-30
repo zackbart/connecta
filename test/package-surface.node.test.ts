@@ -221,6 +221,20 @@ describe("public package boundary", () => {
     expect(packageJson.dependencies).not.toHaveProperty("@zackbart/connecta-eve");
   });
 
+  it("INV-13: depends on the workspace edge-auth at its exact, dependency-free version", () => {
+    const edgeAuth = JSON.parse(readFileSync(join(ROOT, "packages", "edge-auth", "package.json"), "utf8"));
+    expect(packageJson.dependencies?.["@zackbart/edge-auth"]).toBe(edgeAuth.version);
+    expect(edgeAuth.version).toMatch(/^\d+\.\d+\.\d+$/);
+    for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+      expect(edgeAuth).not.toHaveProperty(field);
+    }
+    expect(edgeAuth.exports).toEqual({
+      ".": { types: "./dist/index.d.ts", import: "./dist/index.js" },
+      "./package.json": "./package.json",
+    });
+    expect(edgeAuth.files).toEqual(["dist", "README.md", "LICENSE"]);
+  });
+
   it("INV-13: keeps the Workers executor an optional peer with a published range", () => {
     // Every Cloudflare deployment installs `@cloudflare/codemode` by hand, and
     // until #376 the only range anywhere in the package was a devDependency

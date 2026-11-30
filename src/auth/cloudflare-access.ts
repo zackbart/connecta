@@ -1,3 +1,4 @@
+import { type AccessResult, type Claims, createAccessVerifier, decodeJwt, type KeyResolver } from "@zackbart/edge-auth";
 import { Effect } from "effect";
 import { withAuthenticationDeadline } from "../auth-admission.js";
 import { deferForwardableVerification } from "../forwarded-credential.js";
@@ -7,7 +8,7 @@ import { attachFailureFacts, type AuthDenialReason } from "../operator-record.js
 import type { AuthResult, ForwardableCredential, InboundAuth, InboundAuthRuntimeContext } from "../types.js";
 import { runEdge } from "../runtime/run.js";
 import { authCall, AuthenticationWork, authFlow, authMethod } from "./native.js";
-import { decodeJwt, jwksKeys, rs256Header, validJwtTime, verifyRs256, type DecodedJwt } from "./rs256-jwt.js";
+import { jwksKeys, keyResolver, validJwtTime, type JwksLookup } from "./jwks-keys.js";
 
 function identityString(identity: Record<string, unknown>, field: string): string | undefined {
   const value = identity[field];
@@ -89,46 +90,46 @@ function audienceIncludes(aud: unknown, audience: string): boolean {
 interface AssertionVerifier {
   issuer: string;
   audience: string;
-  keys: ReturnType<typeof jwksKeys>;
+  keys: JwksLookup;
 }
 
-type AssertionJwt = DecodedJwt & { header: { kid: string } };
-
-function assertionClaims(assertion: string, verifier: AssertionVerifier, audience: string): AssertionJwt | undefined {
+function assertionClaims(assertion: string, verifier: AssertionVerifier, audience: string): Claims | undefined {
   const jwt = decodeJwt(assertion);
   const c = jwt?.claims;
   return jwt &&
     c &&
-    rs256Header(jwt.header) &&
+    jwt.header.alg === "RS256" &&
     c.iss === verifier.issuer &&
     audienceIncludes(c.aud, audience) &&
     c.type === "app" &&
     validJwtTime(c)
-    ? (jwt as AssertionJwt)
+    ? c
     : undefined;
 }
 
+const verifiedAssertion = authMethod(
+  (assertion: string, verifier: AssertionVerifier, audience: string, signal: AbortSignal) =>
+    authFlow<Claims | undefined>(function* () {
+      const claims = assertionClaims(assertion, verifier, audience);
+      if (!claims) return undefined;
+      const keys = (yield keyResolver(verifier.keys, signal)) as KeyResolver;
+      const access = createAccessVerifier({ teamDomain: verifier.issuer, audience, allowServiceTokens: true, keys });
+      const result = (yield authCall(access.verify, [assertion])) as AccessResult;
+      signal.throwIfAborted();
+      if (result.ok) return validJwtTime(result.identity.claims) ? result.identity.claims : undefined;
+      if (result.reason === "keys_unavailable") throw new Error("Access signing keys unavailable");
+      return result.reason === "no_email" || result.reason === "no_subject" ? claims : undefined;
+    }),
+);
+
 const verifiedClaims = authMethod((request: Request, assertion: string, verifier: AssertionVerifier) =>
-  authFlow<Record<string, unknown> | undefined>(function* () {
+  authFlow<Claims | undefined>(function* () {
     return (yield authCall(withAuthenticationDeadline, [
       request,
       authMethod((signal: AbortSignal) =>
-        authFlow<Record<string, unknown> | undefined>(function* () {
-          const jwt = assertionClaims(assertion, verifier, verifier.audience);
-          if (!jwt) return undefined;
-          // A key-set failure throws: unavailable, never a verdict on the caller.
-          const key = (yield authCall(verifier.keys, [jwt.header.kid, signal])) as JsonWebKey | undefined;
-          if (!key) return undefined;
-          let valid = false;
-          try {
-            valid = (yield authCall(verifyRs256, [jwt, key, signal])) as boolean;
-          } catch {
-            signal.throwIfAborted();
-          }
-          return valid && validJwtTime(jwt.claims) ? jwt.claims : undefined;
-        }),
+        authCall<Claims | undefined>(verifiedAssertion, [assertion, verifier, verifier.audience, signal]),
       ),
-    ])) as Record<string, unknown> | undefined;
+    ])) as Claims | undefined;
   }),
 );
 
@@ -143,25 +144,17 @@ function withContextForwardable(
   if (!result.ok || assertion === null || !verifier || !plain(identity)) return result;
   const user = identityString(identity, "user_uuid");
   const jwt = user === undefined ? undefined : assertionClaims(assertion, verifier, audience);
-  if (!jwt || jwt.claims.sub !== user) return result;
+  if (!jwt || jwt.sub !== user) return result;
   const credential: ForwardableCredential = { kind: "cloudflare-access", token: assertion };
   return deferForwardableVerification(result, credential, (signal, track) =>
     runEdge(
-      authCall<boolean>(forwardedProof, [jwt, verifier, signal]).pipe(
+      authCall<Claims | undefined>(verifiedAssertion, [assertion, verifier, audience, signal]).pipe(
+        Effect.map((claims) => claims?.sub === user),
         Effect.provideService(AuthenticationWork, { track }),
       ),
     ),
   );
 }
-
-const forwardedProof = authMethod((jwt: AssertionJwt, verifier: AssertionVerifier, signal: AbortSignal) =>
-  authFlow<boolean>(function* () {
-    const key = (yield authCall(verifier.keys, [jwt.header.kid, signal])) as JsonWebKey | undefined;
-    return (
-      key !== undefined && ((yield authCall(verifyRs256, [jwt, key, signal])) as boolean) && validJwtTime(jwt.claims)
-    );
-  }),
-);
 
 /** Optional verification of Access's own assertion when Cloudflare omits `ctx.access`. */
 export interface CloudflareAccessOptions {
@@ -281,11 +274,9 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
           const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
           if (assertion === null) return unauthorized("access_context_missing");
           if (!verifier) return unavailable("access_context_unavailable");
-          let claims: Record<string, unknown> | undefined;
+          let claims: Claims | undefined;
           try {
-            claims = (yield authCall(verifiedClaims, [request, assertion, verifier])) as
-              | Record<string, unknown>
-              | undefined;
+            claims = (yield authCall(verifiedClaims, [request, assertion, verifier])) as Claims | undefined;
           } catch {
             return unavailable("access_context_unavailable", "access_keys_unavailable");
           }

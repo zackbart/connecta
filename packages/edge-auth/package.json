@@ -1,0 +1,42 @@
+{
+  "name": "@zackbart/edge-auth",
+  "version": "0.2.0",
+  "type": "module",
+  "sideEffects": false,
+  "description": "Token verification for Workers and Node: Cloudflare Access application tokens, Clerk session and OAuth tokens, and any RS256 JWT, over WebCrypto with one shared JWKS cache. No runtime dependencies.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zackbart/connecta.git",
+    "directory": "packages/edge-auth"
+  },
+  "homepage": "https://github.com/zackbart/connecta/tree/main/packages/edge-auth#readme",
+  "bugs": {
+    "url": "https://github.com/zackbart/connecta/issues"
+  },
+  "keywords": [
+    "jwt",
+    "jwks",
+    "cloudflare-access",
+    "clerk",
+    "cloudflare-workers"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  }
+}

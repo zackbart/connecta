@@ -1,5 +1,7 @@
+import { decodeJwt, type JwtResult, type KeyResolver, maxJwtLength, verifyRs256Jwt } from "@zackbart/edge-auth";
+import { decodeBase64url } from "../bytes.js";
 import { authCall, authFlow, authMethod } from "./native.js";
-import { decodeJwt, jwksKeys, rs256Header, validJwtTime, verifyRs256 } from "./rs256-jwt.js";
+import { jwksKeys, keyResolver, validJwtTime } from "./jwks-keys.js";
 // Built-in workload credentials: Web APIs only; no SDK or platform import.
 import type { ResolvedAgent } from "../agent-config.js";
 import { AGENT_NAMESPACE, agentSubjectId, trustAgentProvider } from "../agent-identity.js";
@@ -10,14 +12,36 @@ import type { AuthResult, InboundAuth } from "../types.js";
 const ISSUER = "https://oidc.vercel.com";
 const JWKS = `${ISSUER}/.well-known/jwks`;
 
-function parsed(request: Request) {
+function bearer(request: Request): string | undefined {
   const credential = authorizationCredential(request);
-  return credential.kind === "bearer" ? decodeJwt(credential.token) : undefined;
+  return credential.kind === "bearer" ? credential.token : undefined;
 }
 
-/** Recognition reserves Vercel's issuer namespace; verification still checks exact values. */
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+
+function jsonObject(part: string): Record<string, unknown> | undefined {
+  if (!/^[A-Za-z0-9_-]+(?![\s\S])/.test(part)) return undefined;
+  try {
+    const value: unknown = JSON.parse(utf8.decode(decodeBase64url(part, true)));
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function unverifiedClaims(request: Request): Record<string, unknown> | undefined {
+  const token = bearer(request);
+  if (token === undefined || token.length > maxJwtLength) return undefined;
+  const pieces = token.split(".");
+  if (pieces.length !== 3 || jsonObject(pieces[0]!) === undefined) return undefined;
+  return jsonObject(pieces[1]!);
+}
+
+/** Recognition reserves Vercel's issuer namespace whatever the signature; verification still checks exact values. */
 export function isVercelAgentCredential(request: Request): boolean {
-  const iss = parsed(request)?.claims.iss;
+  const iss = unverifiedClaims(request)?.iss;
   return typeof iss === "string" && (iss === ISSUER || iss.startsWith(`${ISSUER}/`));
 }
 
@@ -51,8 +75,16 @@ export function vercelAgentAuth(agents: readonly ResolvedAgent[]): InboundAuth |
             request,
             authMethod((signal: AbortSignal) => {
               return authFlow<AuthResult>(function* () {
-                const jwt = parsed(request);
-                if (!jwt || !rs256Header(jwt.header)) return denied();
+                const token = bearer(request);
+                const jwt = token === undefined ? undefined : decodeJwt(token);
+                if (
+                  token === undefined ||
+                  !jwt ||
+                  jwt.header.alg !== "RS256" ||
+                  jwt.header.crit !== undefined ||
+                  jwt.header.b64 !== undefined
+                )
+                  return denied();
                 const c = jwt.claims;
                 const segment = (value: unknown, project: boolean = false): value is string =>
                   typeof value === "string" &&
@@ -78,10 +110,9 @@ export function vercelAgentAuth(agents: readonly ResolvedAgent[]): InboundAuth |
                 );
                 if (!agent) return denied();
                 if (!validJwtTime(c)) return denied();
-                const key = (yield authCall(keys, [jwt.header.kid, signal])) as JsonWebKey | undefined;
-                if (!key) return denied();
-                const valid = (yield authCall(verifyRs256, [jwt, key, signal])) as boolean;
-                if (!valid || !validJwtTime(c)) return denied();
+                const resolver = (yield keyResolver(keys, signal)) as KeyResolver;
+                const verified = (yield authCall(verifyRs256Jwt, [token, { keys: resolver }])) as JwtResult;
+                if (!verified.ok || !validJwtTime(c)) return denied();
                 return { ok: true, agent: agent.name, subjectId: agentSubjectId(agent.name) };
               });
             }),

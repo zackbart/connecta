@@ -32,10 +32,17 @@
       // its published names.
       "@zackbart/connecta/quickjs": ["./src/executors/quickjs.ts"],
       "@zackbart/connecta/auth/access-tokens": ["./src/access-tokens.ts"],
-      "@zackbart/connecta/*": ["./src/*"]
+      "@zackbart/connecta/*": ["./src/*"],
+      "@zackbart/edge-auth": ["./packages/edge-auth/src/index.ts"]
     }
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "eval/**/*.ts"],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "eval/**/*.ts",
+    "packages/edge-auth/src/**/*.ts",
+    "packages/edge-auth/test/**/*.ts"
+  ],
   "exclude": [
     "node_modules",
     "examples",

@@ -70,6 +70,10 @@
         "cloudflare"
       ]
     },
+    "packages/edge-auth": {
+      "entry": ["src/index.ts", "test/**/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
     "packages/connecta-eve": {
       "entry": ["src/index.ts", "test/**/*.test.ts"],
       "project": ["src/**/*.ts", "test/**/*.ts", "*.ts"]
