@@ -644,6 +644,14 @@ it("degrades the roster by bytes, sanitizes it, and treats malformed facts as ab
   const untitled = await content({ ...meta, connectors: titled });
   expect(untitled).toContain("Reachable: c0, c1, c2,");
   expect(untitled).not.toContain("xxx");
+  const fitting = Array.from({ length: 25 }, (_, index) => ({
+    id: `c${String(index).padStart(2, "0")}${"x".repeat(77)}`,
+    title: "Fitting",
+  }));
+  const exact = /Reachable: (.*)\.\n/.exec(await content({ ...meta, connectors: fitting }))?.[1] ?? "";
+  expect(Buffer.byteLength(exact)).toBe(2048);
+  expect(exact.split(", ")).toHaveLength(25);
+  expect(exact).not.toMatch(/Fitting|more$/);
   const many = Array.from({ length: 300 }, (_, index) => ({ id: `connector_${index}` }));
   const capped = await content({ ...meta, connectors: many });
   const roster = /Reachable: (.*)\.\n/.exec(capped)?.[1] ?? "";
