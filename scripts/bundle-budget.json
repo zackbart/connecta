@@ -109,7 +109,7 @@
     "2026-11-04: Response ceiling replayed onto main after #1326 squashed. Its growth against the read-deadlines head was about 950 B root and 1,060 B on the Worker example, so these caps are projected from those deltas, to check against this PR's build (package) table.",
     "Initial baseline, measured with providers:generate when the provider was added (#1397). This entry includes the shared Effect provider kit, paid once per deployment; standalone provider sizes are not additive. Provider entries are reported, not capped (#899).",
     "Initial baseline, measured with providers:generate when the provider was added (#1397). This entry includes the shared Effect provider kit, paid once per deployment; standalone provider sizes are not additive. Provider entries are reported, not capped (#899).",
-    "2026-11-30: Moving Access, Vercel workload and Google ID-token verification onto @zackbart/edge-auth (its decoder, header and key rules, bounded JWKS read and Access verifier) measures, in a local Node 22.23.2 build, the root at 474,421 B, ./ui at 480,495 B and examples/worker at 986,514 B gzip. The root cap moves 473,160 to 474,770 B, ./ui 480,470 to 480,850 B and examples/worker 985,050 to 986,860 B, each about 350 B over that measurement. CI for that head (f8b03d6d) measured the same 474,421 B, 480,495 B and 986,514 B.",
+    "2026-11-30: Moving Access, Vercel workload and Google ID-token verification onto @zackbart/edge-auth (its decoder, header and key rules, bounded JWKS read and Access verifier) measures, in a local Node 22.23.2 build, the root at 474,421 B, ./ui at 480,495 B and examples/worker at 986,514 B gzip. The root cap moves 473,160 to 474,770 B, ./ui 480,470 to 480,850 B and examples/worker 985,050 to 986,860 B, each about 350 B over that measurement. CI for that head (f8b03d6d) measured the same 474,421 B, 480,495 B and 986,514 B. CI at b561b9b2 measured the root at 474,691 B and examples/worker at 986,766 B. Holding admission until a JWKS body's first cancellation settles, refusing non-finite clock readings and timeouts in the shared JWKS cache, and ignoring what waitUntil returns add 105 B root and 85 B examples/worker, measured locally on Node 22.23.2 at 474,796 B and 986,851 B. The root cap moves 474,770 to 475,150 B and the examples/worker cap 986,860 to 987,200 B, each about 350 B over that measurement.",
     "./providers/breeze measures 348,592 B gzip standalone at ead939ea (step-2 round-1 fix snapshot), versus 341,226 B on main e4401cd7 (+7,366 B), Node 26.12.0 with system zlib. This includes the shared Effect kit, paid once per deployment; provider entries are reported, not capped, and their sizes are not additive (#899).",
     "./providers/calendar measures 401,780 B gzip standalone in CI's bundle report for its initial provider (#1395), with neutral Worker conditions and gzip level 9. This entry includes the shared Effect provider kit, paid once per deployment; standalone provider sizes are not additive. Provider entries are reported, not capped (#899).",
     "./providers/ccb merged GitHub/Cloudflare/CCB step-2 snapshot measures 391,649 B standalone gzip-9 before recording these bundle facts, Node 26.12.0 with zlib-ng 1.3.1; recomputed with the combined opt-in hatch support. Earlier step-2 standalone gzip snapshot at ffd64b04, CI run 40080865116 static job, Node 22.23.3, against main ce0c7492 (345,272 B). Includes the reviewed 385-operation request/response index. Shared Effect is paid once per deployment; provider entries are reported, uncapped and non-additive (#703) (#899).",
@@ -135,7 +135,7 @@
   "entries": {
     ".": {
       "baselineGzip": 339882,
-      "maxGzip": 474770
+      "maxGzip": 475150
     },
     "./json-schema": {
       "baselineGzip": 5870,
@@ -230,7 +230,7 @@
     },
     "examples/worker": {
       "baselineGzip": 649045,
-      "maxGzip": 986860
+      "maxGzip": 987200
     },
     "./auth/access-tokens": {
       "baselineGzip": 4222,

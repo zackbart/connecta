@@ -47,7 +47,7 @@ export interface FetchJwksOptions {
    * Receives a promise that settles once the fetch itself and any body cancellation have settled, which can be after
    * the deadline answers: pass the runtime's `waitUntil` to keep that work alive. It never rejects.
    */
-  readonly waitUntil?: ((settled: Promise<void>) => void) | undefined;
+  readonly waitUntil?: ((settled: Promise<void>) => unknown) | undefined;
 }
 
 type Keys = JwksKeys;
@@ -90,8 +90,12 @@ export const importJwks = async (body: unknown): Promise<JwksKeys | undefined> =
   return keys.size > 0 ? keys : undefined;
 };
 
+const maxTimerMs = 2_147_483_647;
+
 const timeoutOf = (source: { readonly timeoutMs?: number | undefined }): number =>
-  source.timeoutMs ?? defaultJwksTimeoutMs;
+  typeof source.timeoutMs === "number" && !Number.isNaN(source.timeoutMs)
+    ? Math.min(Math.max(source.timeoutMs, 0), maxTimerMs)
+    : defaultJwksTimeoutMs;
 
 const readBounded = async (response: Response, signal: AbortSignal): Promise<Uint8Array | undefined> => {
   const declared = Number(response.headers.get("content-length") ?? "0");
@@ -100,8 +104,14 @@ const readBounded = async (response: Response, signal: AbortSignal): Promise<Uin
     return undefined;
   }
   const reader = response.body.getReader();
-  const cancel = () => void reader.cancel().catch(() => undefined);
-  signal.addEventListener("abort", cancel, { once: true });
+  let cancelling: Promise<void> | undefined;
+  const cancel = (): Promise<void> =>
+    (cancelling ??= reader.cancel().then(
+      () => undefined,
+      () => undefined,
+    ));
+  const cancelOnAbort = () => void cancel();
+  signal.addEventListener("abort", cancelOnAbort, { once: true });
   const chunks: Array<Uint8Array> = [];
   let size = 0;
   try {
@@ -114,8 +124,8 @@ const readBounded = async (response: Response, signal: AbortSignal): Promise<Uin
       chunks.push(value);
     }
   } finally {
-    signal.removeEventListener("abort", cancel);
-    await reader.cancel().catch(() => undefined);
+    signal.removeEventListener("abort", cancelOnAbort);
+    await cancel();
   }
   const body = new Uint8Array(size);
   let offset = 0;
@@ -156,7 +166,8 @@ export const fetchJwks = async (url: string, options: FetchJwksOptions = {}): Pr
     return importJwks(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body)));
   })().catch(() => undefined);
   try {
-    options.waitUntil?.(work.then(() => undefined));
+    const kept: unknown = options.waitUntil?.(work.then(() => undefined));
+    void Promise.resolve(kept).catch(() => undefined);
   } catch {}
   try {
     return await Promise.race([work, deadline]);
@@ -209,6 +220,7 @@ const settle = (
 ): JwksState => {
   const current = cache.get(url);
   const base = current ?? emptyState(startedAt, attempt);
+  const at = Number.isFinite(settledAt) ? settledAt : startedAt;
   const settled = { ...base, settledAttempt: Math.max(base.settledAttempt, attempt) };
   const next: JwksState =
     keys !== undefined
@@ -225,7 +237,7 @@ const settle = (
         ? settled
         : {
             ...settled,
-            failedAt: Math.max(base.failedAt ?? 0, settledAt),
+            failedAt: Math.max(base.failedAt ?? 0, at),
             failedAttempt: Math.max(base.failedAttempt, attempt),
           };
   cache.set(url, next);
@@ -243,6 +255,7 @@ const found = (key: CryptoKey | undefined, otherwise: KeyLookup): KeyLookup =>
  */
 export const keyFor = async (source: KeySource, kid: string): Promise<KeyLookup> => {
   const now = readClock(source.now);
+  if (!Number.isFinite(now)) return { kind: "unavailable" };
   const state = cache.get(source.url);
   const fresh = isFresh(state, now);
   const held = heldKey(state, kid, now);

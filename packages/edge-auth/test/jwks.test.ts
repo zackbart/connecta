@@ -293,6 +293,39 @@ test("fetchJwks answers at its deadline but hands waitUntil the fetch and body c
   );
   await kept[0];
   assert.equal(cancelled, 1);
+  let finishCancel!: () => void;
+  let cancelStarted = false;
+  const slowCancel = new ReadableStream<Uint8Array>({
+    pull() {
+      return new Promise<void>(() => undefined);
+    },
+    cancel() {
+      cancelStarted = true;
+      return new Promise<void>((resolve) => {
+        finishCancel = resolve;
+      });
+    },
+  });
+  const held: Array<Promise<void>> = [];
+  const started = Date.now();
+  assert.equal(
+    await fetchJwks(certs, {
+      fetch: served(slowCancel),
+      timeoutMs: 20,
+      waitUntil: (settled) => void held.push(settled),
+    }),
+    undefined,
+  );
+  assert.ok(Date.now() - started < 1_000);
+  assert.equal(cancelStarted, true);
+  let cancelSettled = false;
+  void held[0]!.then(() => {
+    cancelSettled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(cancelSettled, false);
+  finishCancel();
+  await held[0];
   assert.equal(
     (
       await fetchJwks(certs, {
@@ -304,6 +337,77 @@ test("fetchJwks answers at its deadline but hands waitUntil the fetch and body c
     )?.size,
     1,
   );
+  const unhandled: Array<unknown> = [];
+  const record = (error: unknown) => void unhandled.push(error);
+  process.on("unhandledRejection", record);
+  try {
+    assert.equal(
+      (
+        await fetchJwks(certs, {
+          fetch: served(JSON.stringify({ keys: [keyA.jwk] })),
+          waitUntil: async () => {
+            throw new Error("closed");
+          },
+        })
+      )?.size,
+      1,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    process.off("unhandledRejection", record);
+  }
+  assert.deepEqual(unhandled, []);
+});
+
+test("a clock or timeout that is not a finite number never reaches the shared cache, so refreshes stay throttled", async () => {
+  const time = clock();
+  let broken: "throw" | "infinite" | undefined;
+  const now = (): number => {
+    if (broken === "throw") throw new Error("clock");
+    return broken === "infinite" ? Number.POSITIVE_INFINITY : time.now();
+  };
+  const server = gatedServer();
+  const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now, timeoutMs: 1_000 });
+  const first = verifier.verify(await sign(keyA, claimsAt(time.seconds())));
+  await (await server.next()).respond([keyA]);
+  assert.equal(reason(await first), "ok");
+  time.advance(jwksRefetchAfterMs);
+  const retired = await sign(keyC, claimsAt(time.seconds()));
+  for (const reading of ["throw", "infinite"] as const) {
+    broken = reading;
+    assert.equal(reason(await verifier.verify(retired)), "keys_unavailable");
+  }
+  assert.equal(server.fetches(), 1);
+  broken = undefined;
+  const refetching = verifier.verify(retired);
+  const refetch = await server.next();
+  broken = "throw";
+  await refetch.respond("fail");
+  assert.equal(reason(await refetching), "keys_unavailable");
+  broken = undefined;
+  for (let lookup = 0; lookup < 3; lookup++) assert.equal(reason(await verifier.verify(retired)), "keys_unavailable");
+  assert.equal(server.fetches(), 2);
+  time.advance(jwksRetryAfterMs);
+  const retrying = verifier.verify(retired);
+  await (await server.next()).respond([keyA]);
+  assert.equal(reason(await retrying), "unknown_key");
+  for (let lookup = 0; lookup < 3; lookup++) assert.equal(reason(await verifier.verify(retired)), "unknown_key");
+  assert.equal(server.fetches(), 3);
+
+  clearJwksCache();
+  const unbounded = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now, timeoutMs: Number.NaN });
+  const patient = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now, timeoutMs: 10_000 });
+  const seeded = unbounded.verify(await sign(keyA, claimsAt(time.seconds())));
+  await (await server.next()).respond([keyA]);
+  assert.equal(reason(await seeded), "ok");
+  time.advance(jwksRefetchAfterMs);
+  const unknown = await sign(keyC, claimsAt(time.seconds()));
+  const running = patient.verify(unknown);
+  const pending = await server.next();
+  assert.equal(reason(await patient.verify(unknown)), "keys_unavailable");
+  await pending.respond([keyA]);
+  assert.equal(reason(await running), "unknown_key");
+  assert.equal(server.fetches(), 5);
 });
 
 test("importJwks: too many keys, a duplicated kid or no usable key reject the set; private and oversized keys are skipped", async () => {

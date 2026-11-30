@@ -135,7 +135,8 @@ read and resolves the imported keys or `undefined`. It answers at its deadline
 even while a `fetch` that ignores the abort is still pending; `waitUntil`
 receives a promise that settles only once that fetch and any body cancellation
 have, so a Worker can pass `ctx.waitUntil` or a caller can keep the work
-counted until it really ends.
+counted until it really ends. Whatever `waitUntil` returns or throws is
+ignored, a rejected promise included.
 
 ## The JWKS cache
 
@@ -145,7 +146,8 @@ One cache per isolate, keyed by JWKS URL, shared by every verifier:
   refetches at most every 30 s (`jwksRefetchAfterMs`);
 - each fetch has a 5 s deadline over the response and its body (`timeoutMs`,
   `defaultJwksTimeoutMs`), aborted when it passes, even if the `fetch` ignores
-  the signal; a body still streaming then is cancelled;
+  the signal; a body still streaming then is cancelled; a `NaN` `timeoutMs`
+  takes the default, and others are clamped to 0 through 2³¹−1 ms;
 - a fetch follows no redirect, reads at most 64 KiB (`maxJwksBytes`) and
   accepts at most 16 keys (`maxJwksKeys`);
 - a key is usable only as an RS256 signature key: `kty` `RSA`, `alg` absent or
@@ -176,8 +178,11 @@ each other's refetch short or wait on one past its own deadline.
 
 Tokens longer than 16 KiB (`maxJwtLength`) are `malformed`, and `decodeJwt`
 returns `undefined` for them. `looksLikeJwt` checks only the three-part
-base64url shape, at any length, as in 0.1.2. A `now` that throws counts as a
-`NaN` clock: the token is refused (`expired`), never a rejection.
+base64url shape, at any length, as in 0.1.2. A `now` that throws or returns
+anything but a finite number counts as a `NaN` clock: the token is refused,
+never a rejection. With `keys` it is `expired`; with the shared cache it is
+`keys_unavailable`, and the cache neither reads nor records anything for that
+call, so throttling holds once the clock recovers.
 
 The types need `Request`, `Response` and `CryptoKey` (`@cloudflare/workers-types`
 or the DOM lib).

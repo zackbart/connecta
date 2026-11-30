@@ -365,7 +365,7 @@ test("exp must be a finite number and nbf, when present, too", async () => {
     now: () => Number.NaN,
     timeoutMs: 100,
   });
-  assert.equal(reason(await nanClock.verify(await raw(String(time.seconds() + 60)))), "expired");
+  assert.equal(reason(await nanClock.verify(await raw(String(time.seconds() + 60)))), "keys_unavailable");
 });
 
 test("a key whose use or key_ops exclude verifying signatures is never used", async () => {

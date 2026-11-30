@@ -140,5 +140,5 @@ test("a clock skew or clock that is not a finite number fails closed", async () 
       String(clockSkewSeconds),
     );
   }
-  assert.equal(reason(await verifyClerkSessionToken(good, { ...session, now: () => Number.NaN })), "expired");
+  assert.equal(reason(await verifyClerkSessionToken(good, { ...session, now: () => Number.NaN })), "keys_unavailable");
 });

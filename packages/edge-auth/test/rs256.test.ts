@@ -130,7 +130,7 @@ test("a resolver's key verifies only as an RSASSA-PKCS1-v1_5 SHA-256 public key 
 });
 
 test("a clock that throws refuses the token as a NaN clock does; no verifier rejects", async () => {
-  const { config, token } = setup();
+  const { config, server, token } = setup();
   const good = await token({ iss: "https://clerk.test", sub: "user_1", aud: "aud-1", type: "app", email: "a@b.co" });
   const now = (): number => {
     throw new Error("clock");
@@ -140,7 +140,8 @@ test("a clock that throws refuses the token as a NaN clock does; no verifier rej
   ]);
   const keys: KeyResolver = async () => ({ kind: "key", key });
   assert.equal(reason(await verifyRs256Jwt(good, { keys, now })), "expired");
-  assert.equal(reason(await verifyRs256Jwt(good, { ...config, now })), "expired");
+  assert.equal(reason(await verifyRs256Jwt(good, { ...config, now })), "keys_unavailable");
+  assert.equal(server.fetches(), 0);
   const access = await createAccessVerifier({ teamDomain: "clerk.test", audience: "aud-1", keys, now }).verify(good);
   assert.equal(access.ok, false);
   const clerk = await verifyClerkSessionToken(good, {

@@ -1125,6 +1125,58 @@ describe("Access assertion verification without context", () => {
     }
   });
 
+  it("INV-7: a key body still open at the deadline stays charged and kept until its cancellation settles", async () => {
+    vi.useFakeTimers();
+    const deployment = makeDeployment({
+      auth: cloudflareAccessAuth({ assertion }),
+      maintainers: ["operator-1"],
+      logger: "silent",
+    });
+    let finishCancel: (() => void) | undefined;
+    const cancelling = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishCancel = resolve;
+        }),
+    );
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(new ReadableStream({ pull: () => new Promise<void>(() => undefined), cancel: cancelling })),
+      ),
+    );
+    const kept: Promise<unknown>[] = [];
+    const baseline = authenticationSnapshot().active;
+    try {
+      const value = await token();
+      const pending = Array.from({ length: 3 }, () =>
+        deployment.fetch(
+          new Request(`${BASE}/ui/connectors/calc`, { headers: { "Cf-Access-Jwt-Assertion": value } }),
+          undefined,
+          { waitUntil: (work: Promise<unknown>) => void kept.push(work) },
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(4_001);
+      const responses = await Promise.all(pending);
+      expect(responses.map((response) => response.status)).toEqual([503, 503, 503]);
+      await Promise.all(responses.map((response) => response.body?.cancel()));
+      expect(cancelling).toHaveBeenCalledTimes(1);
+      let settled = false;
+      void Promise.all(kept).then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(authenticationSnapshot().active).toBe(baseline + 1);
+      expect(settled).toBe(false);
+      finishCancel!();
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.all(kept);
+      expect(authenticationSnapshot().active).toBe(baseline);
+    } finally {
+      finishCancel?.();
+      await deployment.close();
+    }
+  });
+
   it("INV-4 INV-7: follows key rotation with one bounded refresh and keeps the previous key", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     let keys = [{ ...publicCurrent, kid: "current" }];

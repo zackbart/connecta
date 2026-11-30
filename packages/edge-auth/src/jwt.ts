@@ -201,7 +201,7 @@ export const checkTime = (
 export const readClock = (now: () => number): number => {
   try {
     const value = now();
-    return typeof value === "number" ? value : Number.NaN;
+    return typeof value === "number" && Number.isFinite(value) ? value : Number.NaN;
   } catch {
     return Number.NaN;
   }
