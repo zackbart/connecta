@@ -66,8 +66,10 @@ names must match `[a-z0-9_-]+`. `connectaEndpoint({ url, pool })` returns the sa
 URL for other clients. Keep both files pointed at the same endpoint and token
 source.
 
-Auth is app-owned. The default token comes from `CONNECTA_ACCESS_TOKEN`, read
-again for each request, so rotation requires no process restart. A `getToken`
+Auth is app-owned. The default token comes from `CONNECTA_ACCESS_TOKEN`. The
+helper reads it again for each guidance or skill request, and Eve asks for it
+again in each step and reuses it within that step, so rotation requires no
+process restart. A `getToken`
 callback can return a string or a promise of one; it overrides the environment.
 No user's identity is forwarded.
 
@@ -151,8 +153,10 @@ app-owned code and deployments the helper does not manage:
   resume; `eve start` refuses `WORKFLOW_QUEUE_AUTH=off` (1.1.0). With
   `@workflow/world-postgres`, run its `bootstrap` before deploying 1.2.0
   (migration 0032) and again for 1.5.0 with world-postgres 5.5.0 (migration
-  0033). New runs use Workflow spec 10 from 1.5.0; set
-  `WORKFLOW_SPEC_VERSION=8` to keep creating spec 8 runs.
+  0033). From 1.5.0 new runs use Workflow's default spec version, spec 10;
+  set `WORKFLOW_SPEC_VERSION=8` to keep creating spec 8 runs. A deployment
+  that stays on `@workflow/world-postgres` 5.1.0 through 5.4.0 keeps creating
+  spec 8 runs by default.
 - **One Eve version per deployment.** Vercel builds fail when the agents in one
   deployment would run different Eve versions (1.6.0). Declare `eve` once, in
   the root `package.json`. The helper only declares Eve as a peer.
@@ -166,12 +170,21 @@ app-owned code and deployments the helper does not manage:
   `ctx.session.auth.current` stays the turn's caller while another person
   steers it, and user-scoped connection tokens fail with `turn_steered`
   (1.4.0). The helper's connection uses app-scoped tokens, and a dynamic pool
-  or `when` predicate that reads `ctx.session.auth.current` sees the caller.
+  or `when` predicate that reads `ctx.session.auth.current` sees the caller, so
+  a steered turn keeps the caller's pool while another person's messages drive
+  it. Eve cannot see that choice. In an app that opts into `"retain"`, read
+  `ctx.session.auth.steeredBy` in the selector or predicate to fall back to a
+  least-privileged pool, or set the connection's `approval` to `steered()`
+  from `eve/tools/approval` so the caller approves calls made while steered.
+  An explicit `approval` replaces `gateWrites`.
 - **Channel auth.** `routeAuth` honors only thrown `HttpError` instances, not
   any object with a `response` property (1.5.0).
 - **CLI and sandboxes.** `eve dev --no-ui` prints `[DEV] ready at <url>`
-  instead of `[DEV] server listening at <url>`, and a sandbox stops after 5
-  idle minutes unless `idleTimeoutMs` says otherwise (1.1.0). A test fixture
+  instead of `[DEV] server listening at <url>` (1.1.0). Eve stops a session's
+  Vercel Sandbox or Docker sandbox after 5 idle minutes; `idleTimeoutMs` on the
+  sandbox environment sets the window and `false` restores the provider's own
+  timeout. A custom sandbox provider stops idle compute only when it implements
+  `onSessionIdle` (1.1.0). A test fixture
   that builds a `ChannelEventContext` by hand adds `waitUntil` (1.1.0). Local
   self-modification's subagent is renamed from `agent` to `modify` (1.6.0).
 

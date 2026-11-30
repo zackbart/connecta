@@ -19,8 +19,9 @@ export interface ConnectaEndpointOptions {
   /** The agent's pool; the endpoint is `<url>/agent/<pool>`. */
   pool?: string;
   /**
-   * The agent's bearer token, resolved on every request so a rotation needs
-   * no restart. Defaults to the `CONNECTA_ACCESS_TOKEN` environment variable.
+   * The agent's bearer token, resolved again for each helper request and each
+   * Eve step so a rotation needs no restart. Defaults to the
+   * `CONNECTA_ACCESS_TOKEN` environment variable.
    */
   getToken?: () => string | Promise<string>;
   /**
