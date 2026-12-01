@@ -181,11 +181,19 @@ jobs:
       - run: pnpm --config.verify-deps-before-run=false run check:security:eve
       - name: Development graph audit (advisory)
         continue-on-error: true
+        timeout-minutes: 2
         run: |
-          pnpm --config.verify-deps-before-run=false run check:security:dev || {
+          if pnpm --config.verify-deps-before-run=false run check:security:dev > dev-audit.log 2>&1; then
+            cat dev-audit.log
+            exit 0
+          fi
+          cat dev-audit.log
+          if grep -q "vulnerabilities found" dev-audit.log; then
             echo "::warning title=Development graph audit::Core's full lockfile graph has a moderate or higher advisory in development tooling. This does not block the check; open an issue to clear it."
-            exit 1
-          }
+          else
+            echo "::warning title=Development graph audit::The development graph audit could not complete, so no advisory is confirmed. This does not block the check; read this step's log."
+          fi
+          exit 1
 
   # Branch protection requires this name. Every job must finish successfully;
   # failures, cancellations, missing jobs and unexpected skips fail the gate.

@@ -346,9 +346,10 @@ npm ls effect   # one resolved copy
 ```
 
 The deployment tooling runs on the operator's machine with the account API
-token; none of it is bundled into the Worker. Connecta's own dependency audit
+token; none of it is bundled into the Worker. Connecta's release audit
 checks only what the published package installs for a deployment (`--prod`),
-so it says nothing about this tooling, and Alchemy pulls in local tooling
+and its advisory check of development tooling reads Connecta's own lockfile,
+so neither says anything about this tooling, and Alchemy pulls in local tooling
 (dev servers, bundlers) that can carry published advisories. Run `npm audit` in the deployment and review what
 it reports, run Alchemy and Wrangler only on a trusted machine, keep
 `alchemy dev` and `wrangler dev` bound to localhost, and give the API token

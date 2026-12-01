@@ -112,11 +112,13 @@ every PR, main push, nightly and manual run:
 - `audit` checks core's production lockfile graph and the helper's full graph
   without installing dependencies, then reports core's full graph
   (`check:security:dev`, development tooling included) as a non-blocking step
-  that raises a warning annotation. Development-graph advisories do not fail
-  `check`: most arrive in transitive Cloudflare and deployment tooling that no
-  change here can patch until upstream releases, and blocking every PR on them
-  would stall unrelated work. The annotation on every PR and nightly run keeps
-  them visible; file an issue and clear one by moving the lockfile, then the
+  that raises a warning annotation and stops after two minutes, inside the
+  job's own deadline. Development-graph advisories do not fail `check`: most
+  arrive in transitive Cloudflare and deployment tooling that a change here
+  can sometimes patch only after upstream releases, and blocking every PR on
+  them would stall unrelated work. The annotation on every PR and nightly run
+  keeps them visible, and says whether an advisory was found or the audit
+  could not complete; file an issue and clear one by moving the lockfile, then the
   smallest tool release that fixes it, then a scoped `overrides` entry in
   `pnpm-workspace.yaml` naming the dependent (`miniflare>ws`). Drop an override
   once the dependent's own release resolves a patched version.

@@ -71,9 +71,11 @@ Start with `gh pr checks <pr>`, then `gh run view <run-id> --log-failed`.
   every PR and main push. The nightly run also
   audits main without a new commit. Fix it in its own PR that moves the
   dependency, then rebase; publishing stays blocked until audit passes.
-  A red `Development graph audit (advisory)` step with a warning annotation
-  in a green `audit` job is a development-tooling advisory: it does not fail
-  `check`, so file an issue rather than rerunning.
+  A `Development graph audit (advisory)` warning annotation in a green
+  `audit` job does not fail `check`. GitHub shows the step as passed because
+  it continues on error, so read the annotation and the step's log: an
+  advisory in development tooling means file an issue rather than rerunning,
+  and an audit that could not complete confirms nothing.
 
 ## Locally
 
