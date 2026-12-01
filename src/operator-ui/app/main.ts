@@ -8,8 +8,11 @@ import { OperatorContent, operatorContentProps } from "./shell/content.js";
 import { PageWrites } from "./shell/page-writes.js";
 import { readScheme } from "./shell/controls.js";
 import { OperatorNav } from "./shell/nav.js";
+import { trackNavigation } from "./shell/navigation.js";
 import { currentView } from "./shell/operator-view.js";
 import { OperatorRoute } from "./shell/routes.js";
+
+trackNavigation(window);
 
 const host = (id: string) => {
   const element = document.getElementById(id);

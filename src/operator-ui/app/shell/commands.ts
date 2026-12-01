@@ -3,7 +3,8 @@ import { Effect, Predicate, Schema } from "effect";
 import { canonicalOperatorPath } from "../../view.js";
 import { OperatorController, type PreparedOAuth } from "../services/controller.js";
 import { focusLost } from "../components/focus.js";
-import { LEGACY_CONNECTOR_TABS } from "./routes.js";
+import { writeIfCurrent } from "./navigation.js";
+import { LEGACY_CONNECTOR_TABS, OperatorRoute, routePath } from "./routes.js";
 
 const afterCommit = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
@@ -135,15 +136,19 @@ export class RecheckOnReturn extends Command.Service<RecheckOnReturn>()("operato
 }
 
 export class ReportRoute extends Command.Service<ReportRoute>()("operator/ReportRoute", {
-  args: { path: Schema.String },
+  args: {},
   success: Component.Noop,
 }) {
   static readonly layer = this.toLayer(
-    OperatorController.useSync(
-      (controller) =>
-        ({ path }) =>
-          Effect.as(controller.routeChanged(path), Component.noop),
-    ),
+    Effect.gen(function* () {
+      const controller = yield* OperatorController;
+      const router = yield* Router.Router;
+      return () =>
+        Effect.as(
+          controller.routeChanged(() => routePath(router.location().route as OperatorRoute)),
+          Component.noop,
+        );
+    }),
   );
 }
 
@@ -182,42 +187,28 @@ export const commandLayers = [
   LoadPageCollections.layer,
 ] as const;
 
-export class NavigateToPage extends Command.Service<NavigateToPage>()("operator/NavigateToPage", {
-  args: { href: Schema.String },
-  success: Component.Noop,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const controller = yield* OperatorController;
-      const router = yield* Router.Router;
-      return ({ href }) =>
-        Effect.gen(function* () {
-          yield* controller.navigated(new URL(href, window.location.href).pathname);
-          yield* router.navigate(href);
-          return Component.noop;
-        });
-    }),
-  );
-}
-
 export class CanonicalizeLocation extends Command.Service<CanonicalizeLocation>()("operator/CanonicalizeLocation", {
-  args: {},
+  args: { issuedAt: Schema.Number },
   success: Component.Noop,
 }) {
   static readonly layer = this.toLayer(
-    Router.Router.useSync((router) => () => {
-      const { url, hash } = router.location();
-      const at = url.indexOf("?");
-      const path = at < 0 ? url : url.slice(0, at);
-      const query = at < 0 ? "" : url.slice(at);
-      const canonical = canonicalOperatorPath(path);
-      const fragment = hash.replace(/^#/, "");
-      const nextHash =
-        canonical.startsWith("/connectors/") && LEGACY_CONNECTOR_TABS.includes(fragment) ? "#connection" : hash;
-      return canonical === path && nextHash === hash
-        ? Effect.succeed(Component.noop)
-        : Effect.as(router.navigate(`${canonical}${query}${nextHash}`, { replace: true }), Component.noop);
-    }),
+    Router.Router.useSync(
+      (router) =>
+        ({ issuedAt }) =>
+          writeIfCurrent(issuedAt, () => {
+            const { url, hash } = router.location();
+            const at = url.indexOf("?");
+            const path = at < 0 ? url : url.slice(0, at);
+            const query = at < 0 ? "" : url.slice(at);
+            const canonical = canonicalOperatorPath(path);
+            const fragment = hash.replace(/^#/, "");
+            const nextHash =
+              canonical.startsWith("/connectors/") && LEGACY_CONNECTOR_TABS.includes(fragment) ? "#connection" : hash;
+            return canonical === path && nextHash === hash
+              ? undefined
+              : router.navigate(`${canonical}${query}${nextHash}`, { replace: true });
+          }),
+    ),
   );
 }
 
@@ -263,7 +254,6 @@ export class FocusRecoveryRetry extends Command.Service<FocusRecoveryRetry>()("o
 }
 
 export const shellCommandLayers = [
-  NavigateToPage.layer,
   CanonicalizeLocation.layer,
   FocusPendingTarget.layer,
   FocusRecoveryRetry.layer,

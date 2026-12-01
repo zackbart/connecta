@@ -2346,8 +2346,8 @@ hidden or the window losing focus discards it, as does a newer request,
 exhausted automatic recovery, or a render for another content owner that
 still lacks its target. Page navigation
 requests the page heading, or nothing on the member page, which no route
-changes. A request comes only from a change of path, whether the router
-reports it or a link or the palette announces it first: a path change from
+changes. A request comes only from a change of path, which the controller
+learns from the Router (see Navigation below): a path change from
 one connector's detail to another's counts as a page change, and a hash or
 query change alone does not. A palette pick on the path already shown either
 changes nothing and closes only the palette, as Escape does, or changes a
@@ -2358,15 +2358,32 @@ request for the new tab's `connectorTab-<tab>` id, which lands only if the
 return found nothing to focus. The controller records
 the detail's connector (`detailConnector`) with the page, and the detail page
 and its heading id, `connectorHeading-<id>`, come from it rather than from
-the router location. The first render after a link or palette navigation,
-which runs before the router has moved, therefore already shows the new
-connector, and a request for one connector's heading can never land on
-another's. The connector and role-pending headings are keyed by their id, so
+the router location. The page, the connector and the heading request change
+in one store update, after the Router has written the entry, so a request for
+one connector's heading can never land on another's. The connector and role-pending headings are keyed by their id, so
 a new connector's heading is a new element and focusing it fires `focusin`
 even when the previous heading had focus. The location's hash, handoff and
 route apply once the route names that connector. Sign-in and a role-pending Retry pass their landing to
 the read they start: that read lands focus on the heading that replaces the gate, even
 past its deadline, and no other read does.
+
+**Navigation.** A history write belongs to the navigation state in which
+the operator issued it. Section links, page links and connection-map nodes are
+plain anchors with no click handler: `BrowserRouter` follows each in the click
+event itself, before anything renders and whatever happens to the component
+that drew it, and Back and Forward are the browser's own. Every other write runs
+later, as a Command, behind one fence in `app/shell/navigation.ts`:
+`trackNavigation` counts every `pushState`, `replaceState` and `popstate`; a
+write the operator issues (a palette pick, a connector tab, the Connectors
+list or matrix switch) claims a fresh count when its `update` issues it, and
+`CanonicalizeLocation` records the count it was issued at; `writeIfCurrent`
+compares the count and writes in one step that cannot yield, so any
+navigation or later-issued write in between drops it. An overtaken write is
+dropped, never reordered: the later action decides the page and the top of
+history. Activity's search writes are outside the fence: they are same-page
+search patches ordered by Activity's composition rules, and the Router refuses
+them once the page has changed. The controller only follows the Router:
+`ReportRoute` reads the current location in the same step that applies it.
 Pages live in `app/pages/`, and the parts they share (icons, marks, skeletons,
 contract states, dialogs, the copy button, the credential form, the connection
 map) in `app/components/`. Accessible primitives come from `@effect/ui-kit`:

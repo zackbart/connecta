@@ -42,14 +42,14 @@ const { CopyButton, CopyText, WaitBeforeReset } = await import("../src/operator-
 const { ConnectorHealth } = await import("../src/operator-ui/app/services/health.js");
 const endpointsPage = await import("../src/operator-ui/app/pages/endpoints.js");
 const tokensPage = await import("../src/operator-ui/app/pages/tokens.js");
-const { ConnectionMapViewNoDeps } = await import("../src/operator-ui/app/components/connection-map.js");
+const { ConnectionMapView } = await import("../src/operator-ui/app/components/connection-map.js");
 const { DrawMapNodes } = await import("../src/operator-ui/app/components/map-nodes.js");
 const { OperatorController } = await import("../src/operator-ui/app/services/controller.js");
 const { OperatorStore } = await import("../src/operator-ui/app/services/store.js");
 const connectorCommands = await import("../src/operator-ui/app/pages/connector-commands.js");
 const { pageProjection } = await import("../src/operator-ui/app/pages/page-data.js");
 const { ConnectorsPageNoDeps } = await import("../src/operator-ui/app/pages/connectors.js");
-const { ConnectorMatrixNoDeps, TrackPopover } = await import("../src/operator-ui/app/pages/connector-matrix.js");
+const { ConnectorMatrix, TrackPopover } = await import("../src/operator-ui/app/pages/connector-matrix.js");
 const { ConnectorDetailPageNoDeps } = await import("../src/operator-ui/app/pages/connector.js");
 const { ConnectorAuthMessage, ConnectorAuthNoDeps, PrepareOAuth } =
   await import("../src/operator-ui/app/pages/connector-auth.js");
@@ -58,6 +58,8 @@ const { SubmitCredential, credentialSubmissions, readField } =
 const memberPage = await import("../src/operator-ui/app/pages/member.js");
 const pendingPage = await import("../src/operator-ui/app/pages/pending.js");
 const controls = await import("../src/operator-ui/app/shell/controls.js");
+const { issueNavigation, navigationGeneration, trackNavigation } =
+  await import("../src/operator-ui/app/shell/navigation.js");
 const { memberWithNotes } = await import("./fixtures/operator-console.js");
 const { TakeLandingFocus, TakeRequestedFocus } = await import("../src/operator-ui/app/components/focus.js");
 const { Catalog } = await import("../src/operator-ui/app/pages/catalog.js");
@@ -223,7 +225,7 @@ describe("operator content shell", () => {
       }),
     ));
 
-  it("reports each route change by its canonical path", () =>
+  it("reports each route change by the canonical path the Router holds when the report runs", () =>
     story(
       Effect.gen(function* () {
         const s = yield* contentStory();
@@ -231,8 +233,142 @@ describe("operator content shell", () => {
           commands.ReportRoute,
           commands.CanonicalizeLocation,
         );
-        expect(s.pending.map((entry) => entry.command.args)).toContainEqual({ path: "/connectors" });
         s.resolve(commands.ReportRoute, Component.noop).resolve(commands.CanonicalizeLocation, Component.noop);
+
+        const reported: Array<string> = [];
+        const controller = {
+          routeChanged: (readPath: () => string) => Effect.sync(() => void reported.push(readPath())),
+        } as unknown as OperatorControllerShape;
+        yield* Effect.gen(function* () {
+          const report = yield* commands.ReportRoute;
+          const router = yield* Router.Router;
+          yield* report({}) as Effect.Effect<unknown>;
+          const late = report({}) as Effect.Effect<unknown>;
+          yield* router.navigate("/connectors/github");
+          yield* report({}) as Effect.Effect<unknown>;
+          yield* late;
+        }).pipe(
+          Effect.provide(
+            commands.ReportRoute.layer.pipe(
+              Layer.provideMerge(
+                Layer.mergeAll(
+                  Layer.succeed(OperatorController, controller),
+                  Router.memory({ routes: OperatorRoute, url: "/tools" }),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(reported).toEqual(["/connectors", "/connectors/github", "/connectors/github"]);
+      }),
+    ));
+});
+
+describe("deferred history writes", () => {
+  const trackedRouter = (url: string) => {
+    const memory = Router.memoryHistory(url);
+    let popped = () => {};
+    const browser = {
+      history: { pushState() {}, replaceState() {} } as Pick<History, "pushState" | "replaceState">,
+      addEventListener: (_type: "popstate", listener: () => void) => void (popped = listener),
+    };
+    trackNavigation(browser);
+    const history: Router.History = {
+      ...memory,
+      push: (next, state) => {
+        browser.history.pushState(null, "", next);
+        memory.push(next, state);
+      },
+      replace: (next, state) => {
+        browser.history.replaceState(null, "", next);
+        memory.replace(next, state);
+      },
+      go: (delta) => {
+        memory.go(delta);
+        popped();
+      },
+    };
+    return { memory, layer: Router.memory({ routes: OperatorRoute, url, history }) };
+  };
+
+  const runWith = <A, I>(
+    url: string,
+    layer: Layer.Layer<I, never, Router.Router>,
+    body: (memory: ReturnType<typeof Router.memoryHistory>) => Effect.Effect<A, never, I | Router.Router>,
+  ) => {
+    const tracked = trackedRouter(url);
+    return body(tracked.memory).pipe(Effect.provide(Layer.provideMerge(layer, tracked.layer)));
+  };
+
+  it("drops a palette pick for another tab once Back has run before it", () =>
+    story(
+      runWith("/connectors/github", controls.OpenFromPalette.layer, (memory) =>
+        Effect.gen(function* () {
+          const open = yield* controls.OpenFromPalette;
+          const router = yield* Router.Router;
+          yield* router.navigate("/connectors/github#connection");
+          const pick = open({
+            href: "/connectors/github#tools",
+            issuedAt: issueNavigation(),
+          }) as Effect.Effect<unknown>;
+          yield* router.back;
+          yield* pick;
+          expect(memory.entries()).toEqual(["/connectors/github", "/connectors/github#connection"]);
+          expect(memory.index()).toBe(0);
+        }),
+      ),
+    ));
+
+  it("drops a palette pick once later navigations have returned to the address it was made on", () =>
+    story(
+      runWith("/connectors/github#connection", controls.OpenFromPalette.layer, (memory) =>
+        Effect.gen(function* () {
+          const open = yield* controls.OpenFromPalette;
+          const router = yield* Router.Router;
+          const pick = open({
+            href: "/connectors/github#tools",
+            issuedAt: issueNavigation(),
+          }) as Effect.Effect<unknown>;
+          yield* router.navigate("/endpoints");
+          yield* router.back;
+          yield* pick;
+          expect(memory.entries()).toEqual(["/connectors/github#connection", "/endpoints"]);
+          expect(memory.index()).toBe(0);
+        }),
+      ),
+    ));
+
+  it("applies a palette pick nothing has overtaken", () =>
+    story(
+      runWith("/connectors/github#connection", controls.OpenFromPalette.layer, (memory) =>
+        Effect.gen(function* () {
+          const open = yield* controls.OpenFromPalette;
+          yield* open({ href: "/connectors/github#tools", issuedAt: issueNavigation() }) as Effect.Effect<unknown>;
+          expect(memory.entries()).toEqual(["/connectors/github#connection", "/connectors/github#tools"]);
+        }),
+      ),
+    ));
+
+  it("canonicalizes the address it was issued for, and never replaces a newer entry", () =>
+    story(
+      Effect.gen(function* () {
+        yield* runWith("/tools", commands.CanonicalizeLocation.layer, (memory) =>
+          Effect.gen(function* () {
+            const canonicalize = yield* commands.CanonicalizeLocation;
+            yield* canonicalize({ issuedAt: navigationGeneration() }) as Effect.Effect<unknown>;
+            expect(memory.entries()).toEqual(["/connectors"]);
+          }),
+        );
+        yield* runWith("/tools", commands.CanonicalizeLocation.layer, (memory) =>
+          Effect.gen(function* () {
+            const canonicalize = yield* commands.CanonicalizeLocation;
+            const router = yield* Router.Router;
+            const late = canonicalize({ issuedAt: navigationGeneration() }) as Effect.Effect<unknown>;
+            yield* router.navigate("/activity");
+            yield* late;
+            expect(memory.entries()).toEqual(["/tools", "/activity"]);
+          }),
+        );
       }),
     ));
 });
@@ -333,7 +469,7 @@ describe("overview page", () => {
     });
   });
 
-  it("renders the headline, attention list and map host, and follows its links through the controller", () =>
+  it("renders the headline, attention list and map host, with plain links the router follows", () =>
     story(
       Effect.gen(function* () {
         const overview = overviewOf(maintainerState());
@@ -345,12 +481,9 @@ describe("overview page", () => {
           .toExist()
           .expect(Locator.attr("data-attention", "connector:slot"))
           .toHaveText(/Empty slot needs a credential/)
-          .click(HtmlLocator.role("link", { name: "View endpoints" }));
-        expect(s.current.defaultPrevented).toBe(true);
-        s.expectExact(commands.NavigateToPage.make({ href: "/endpoints" })).resolve(
-          commands.NavigateToPage,
-          Component.noop,
-        );
+          .expect(HtmlLocator.role("link", { name: "View endpoints" }))
+          .toHaveAttribute("href", "/endpoints");
+        expect(s.pending).toEqual([]);
       }),
     ));
 
@@ -488,7 +621,7 @@ describe("connector pages", () => {
     expect(pageOf({ ...state, page: "settings" }, "/settings")?._tag).toBe("Settings");
   });
 
-  it("filters the list, switches to the matrix, refreshes and follows a connector through the controller", () =>
+  it("filters the list, switches to the matrix, refreshes and links each connector for the router to follow", () =>
     story(
       Effect.gen(function* () {
         const s = yield* Scene.make(ConnectorsPageNoDeps, { data: listData(maintainerState({ page: "connections" })) });
@@ -502,17 +635,14 @@ describe("connector pages", () => {
           .expect(HtmlLocator.role("link", { name: "GitHub" }))
           .toBeAbsent()
           .click(HtmlLocator.role("button", { name: "Matrix" }))
-          .expectExact(connectorCommands.ShowConnectorView.make({ view: "matrix" }))
+          .expectExact(connectorCommands.ShowConnectorView.make({ view: "matrix", issuedAt: navigationGeneration() }))
           .resolve(connectorCommands.ShowConnectorView, Component.noop)
           .click(HtmlLocator.role("button", { name: "Refresh" }))
           .expectExact(connectorCommands.LoadOperatorContract)
           .resolve(connectorCommands.LoadOperatorContract, Component.noop)
-          .click(HtmlLocator.role("link", { name: "Empty slot" }));
-        expect(s.current.defaultPrevented).toBe(true);
-        s.expectExact(commands.NavigateToPage.make({ href: "/connectors/slot" })).resolve(
-          commands.NavigateToPage,
-          Component.noop,
-        );
+          .expect(HtmlLocator.role("link", { name: "Empty slot" }))
+          .toHaveAttribute("href", "/connectors/slot");
+        expect(s.pending).toEqual([]);
       }),
     ));
 
@@ -527,7 +657,7 @@ describe("connector pages", () => {
           live: health.contract!.live.connectors.find((live) => live.id === config.id) ?? null,
         }));
         const props = { contract: health.contract!, rows, health, recovering: false };
-        const s = yield* Scene.make(ConnectorMatrixNoDeps, props);
+        const s = yield* Scene.make(ConnectorMatrix, props);
         s.expect(HtmlLocator.role("table", { name: "Connectors by endpoint" })).toExist();
         const anchor = s.all(HtmlLocator.role("button", { name: /^GitHub on / }))[0]!.attrs!.id!;
         s.click(Locator.attr("id", anchor))
@@ -562,7 +692,7 @@ describe("connector pages", () => {
           .expect(HtmlLocator.role("list", { name: "Empty slot setup" }))
           .toExist()
           .childEmit(Tabs, { _tag: "Selected", value: "tools", activationDirection: "left" })
-          .expectExact(connectorCommands.ShowConnectorTab.make({ tab: "tools" }))
+          .expectExact(connectorCommands.ShowConnectorTab.make({ tab: "tools", issuedAt: navigationGeneration() }))
           .resolve(connectorCommands.ShowConnectorTab, Component.noop)
           .click(HtmlLocator.role("button", { name: "Refresh catalog" }))
           .expectExact(connectorCommands.RefreshConnector.make({ connector: "slot" }))
@@ -655,7 +785,7 @@ describe("connection map", () => {
   it("lights what a hovered or focused node reaches, moves by arrow key and follows a node's link", () =>
     story(
       Effect.gen(function* () {
-        const s = yield* Story.make(ConnectionMapViewNoDeps, { map });
+        const s = yield* Story.make(ConnectionMapView, { map });
         s.send({ _tag: "HoveredMapNode", id: callers[0]!.id });
         expect(s.model.hovered).toBe(callers[0]!.id);
         s.send({ _tag: "HoveredMapNode", id: null }).send({ _tag: "FocusedMapNode", id: callers[0]!.id });
@@ -666,16 +796,13 @@ describe("connection map", () => {
         expect(s.model.moveTo).toBeNull();
         s.send({ _tag: "FocusedMapNode", id: null });
         expect(s.model).toMatchObject({ focused: null, current: callers[1]!.id });
-        s.send({ _tag: "ClickedLink", href: "/endpoints#pool:team" })
-          .expectExact(commands.NavigateToPage.make({ href: "/endpoints#pool:team" }))
-          .resolve(commands.NavigateToPage, Component.noop);
       }),
     ));
 
   it("draws its nodes through a mount with the lit set and one tab stop, and its edges and list natively", () =>
     story(
       Effect.gen(function* () {
-        const s = yield* Scene.make(ConnectionMapViewNoDeps, { map });
+        const s = yield* Scene.make(ConnectionMapView, { map });
         s.expectMount(DrawMapNodes({ nodes: map.nodes, lit: null, tabStop: map.nodes[0]!.id, moveTo: null }))
           .expect(HtmlLocator.role("group", { name: /^Connection map/ }))
           .toExist()
@@ -1170,10 +1297,10 @@ describe("shell controls", () => {
         s.send({ _tag: "PressedShortcut" }).send({ _tag: "UpdatedQuery", value: "act", reason: "input-change" });
         expect(s.model).toMatchObject({ palette: true, query: "act" });
         s.send({ _tag: "UpdatedQuery", value: `act${pageLabel("page:activity")}`, reason: "item-press" }).expectExact(
-          commands.NavigateToPage.make({ href: "/activity" }),
+          controls.OpenFromPalette.make({ href: "/activity", issuedAt: navigationGeneration() }),
         );
         expect(s.model).toMatchObject({ palette: false, appearance: false, returnFocus: false, query: "" });
-        s.resolve(commands.NavigateToPage, Component.noop);
+        s.resolve(controls.OpenFromPalette, Component.noop);
       }),
     ));
 
@@ -1203,28 +1330,30 @@ describe("shell controls", () => {
         s.send({ _tag: "PressedShortcut" })
           .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
           .expectExact(
-            commands.NavigateToPage.make({ href: "/connectors/github#tools" }),
+            controls.OpenFromPalette.make({ href: "/connectors/github#tools", issuedAt: navigationGeneration() }),
             controls.FocusTabIfLost.make({ target: "connectorTab-tools" }),
           );
         expect(s.model).toMatchObject({ palette: false, appearance: false, returnFocus: false });
-        s.resolve(commands.NavigateToPage, Component.noop).resolve(controls.FocusTabIfLost, Component.noop);
+        s.resolve(controls.OpenFromPalette, Component.noop).resolve(controls.FocusTabIfLost, Component.noop);
         s.send({ _tag: "SettledPalette" }).expectNone();
 
         s.send({ _tag: "ClickedSearch" })
           .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
           .expectExact(
-            commands.NavigateToPage.make({ href: "/connectors/github#tools" }),
+            controls.OpenFromPalette.make({ href: "/connectors/github#tools", issuedAt: navigationGeneration() }),
             controls.FocusTabIfLost.make({ target: "connectorTab-tools" }),
           );
         expect(s.model.returnFocus).toBe(true);
-        s.resolve(commands.NavigateToPage, Component.noop).resolve(controls.FocusTabIfLost, Component.noop);
+        s.resolve(controls.OpenFromPalette, Component.noop).resolve(controls.FocusTabIfLost, Component.noop);
 
         at("/endpoints");
         s.send({ _tag: "ClickedSearch" })
           .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
-          .expectExact(commands.NavigateToPage.make({ href: "/connectors/github#tools" }));
+          .expectExact(
+            controls.OpenFromPalette.make({ href: "/connectors/github#tools", issuedAt: navigationGeneration() }),
+          );
         expect(s.model.returnFocus).toBe(false);
-        s.resolve(commands.NavigateToPage, Component.noop);
+        s.resolve(controls.OpenFromPalette, Component.noop);
       }),
     ));
 
@@ -1755,16 +1884,13 @@ describe("secrets never enter Effect UI state", () => {
 });
 
 describe("top bar", () => {
-  it("navigates a page link through the controller and the router", () =>
+  it("forgets a bearer session when its owner asks for the session action", () =>
     story(
       Effect.gen(function* () {
         const s = yield* Story.make(OperatorNav, {
           view: view({ session: "ready", role: "maintainer" }),
           scheme: "light",
         });
-        s.send({ _tag: "ClickedPageLink", page: "activity" }).expectExact(commands.NavigateToPage);
-        expect(s.pending[0]!.command.args).toEqual({ href: "/activity" });
-        s.resolve(commands.NavigateToPage, Component.noop);
         s.send({ _tag: "RequestedSessionActionAccount" })
           .expectExact(commands.ForgetBearer)
           .resolve(commands.ForgetBearer, Component.noop);

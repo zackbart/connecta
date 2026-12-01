@@ -1,4 +1,4 @@
-import { Component, Mount, UiSchema } from "@effect/ui";
+import { Mount, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Predicate, Schema } from "effect";
 import {
@@ -9,7 +9,6 @@ import {
   type MapEdge,
   type MapNode,
 } from "../../connection-map.js";
-import { NavigateToPage } from "../shell/commands.js";
 import { DrawMapNodes, type MapNodeEvent } from "./map-nodes.js";
 import { decorative } from "./marks.js";
 import { MemberChip, PageLink, StateBlock } from "./parts.js";
@@ -22,21 +21,16 @@ const ConnectionMapMessage = UiSchema.TaggedEnum({
   HoveredMapNode: { id: Schema.NullOr(Schema.String) },
   FocusedMapNode: { id: Schema.NullOr(Schema.String) },
   MovedMapFocus: { to: Schema.String },
-  ClickedLink: { href: Schema.String },
 });
 
 type H = Html.H<typeof ConnectionMapMessage.Type>;
-
-const follow = (href: string) => ConnectionMapMessage.ClickedLink({ href });
 
 const fromNodes = (event: MapNodeEvent) =>
   event._tag === "Hovered"
     ? ConnectionMapMessage.HoveredMapNode({ id: event.id })
     : event._tag === "Focused"
       ? ConnectionMapMessage.FocusedMapNode({ id: event.id })
-      : event._tag === "Moved"
-        ? ConnectionMapMessage.MovedMapFocus({ to: event.to })
-        : follow(event.href);
+      : ConnectionMapMessage.MovedMapFocus({ to: event.to });
 
 const classes = (...values: ReadonlyArray<string | false | null | undefined>) => values.filter(Boolean).join(" ");
 
@@ -73,7 +67,7 @@ const MapLegend = (h: H) => {
 };
 
 const ListLink = (h: H, node: MapNode, className: string, text: string) =>
-  node.href ? PageLink(h, node.href, follow).class(className).children(text) : h.span.class(className).children(text);
+  node.href ? PageLink(h, node.href).class(className).children(text) : h.span.class(className).children(text);
 
 const MapList = (h: H, map: ConnectionMap) =>
   h.ul
@@ -103,7 +97,7 @@ const MapList = (h: H, map: ConnectionMap) =>
                         initials: node.initials,
                         hue: node.hue,
                       },
-                      { muted: noToken, link: node.href ? { href: node.href, follow } : null },
+                      { muted: noToken, href: node.href ?? null },
                     )
                       .key(node.id)
                       .children(noToken ? h.span.class("map-list-note", "tone-warn").children("no token") : null),
@@ -133,7 +127,7 @@ const MapList = (h: H, map: ConnectionMap) =>
       ),
     );
 
-export const ConnectionMapViewNoDeps = Html.component({
+export const ConnectionMapView = Html.component({
   name: "ConnectionMapView",
   props: Schema.Struct({ map: MapData }),
   model: Schema.Struct({
@@ -150,7 +144,6 @@ export const ConnectionMapViewNoDeps = Html.component({
     HoveredMapNode: ($, { id }) => $.evolve({ hovered: id }),
     FocusedMapNode: ($, { id }) => $.evolve({ focused: id, current: (current) => id ?? current, moveTo: null }),
     MovedMapFocus: ($, { to }) => $.evolve({ current: to, moveTo: to }),
-    ClickedLink: ($, { href }) => $.run(NavigateToPage.make({ href })),
   },
   view: (h, model) => {
     const { map } = h.props;
@@ -228,5 +221,3 @@ export const ConnectionMapViewNoDeps = Html.component({
     );
   },
 });
-
-export const ConnectionMapView = ConnectionMapViewNoDeps.pipe(Component.provide([NavigateToPage.layer]));

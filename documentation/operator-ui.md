@@ -83,6 +83,12 @@ would, unless the pick changes what the page shows:
 - **A pick for a different path** goes to that page and focuses its heading,
   closing any dialog underneath.
 
+When actions overlap, the last one the operator takes decides the page and
+the newest history entry. Links and Back and Forward take effect at once. A
+palette pick, a connector tab or the Connectors list or matrix switch that has
+not taken effect when a later action does is dropped, never applied on top of
+it, so Back returns through pages in the order they were shown.
+
 ### Overview
 
 - **Status pill.** "N need attention" (red when a connector is failing),

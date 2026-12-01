@@ -455,3 +455,62 @@ test("a same-path Search pick that changes the tab closes Appearance too and lan
   await expect(tools).toBeFocused();
   expect(await focusins(page)).not.toContain("connectorHeading-github");
 });
+
+const navLink = (href: string) => `document.querySelector('nav[aria-label="Operator pages"] a[href="${href}"]')`;
+
+test("a palette pick overtaken by a page link clicked in the same task is dropped, and the link decides", async ({
+  page,
+}) => {
+  await openShell(page);
+  await page.goto(origin + "/connectors");
+  await expect(page.locator("#connectionsHeading")).toBeVisible();
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByPlaceholder("Search pages, connectors, tools…").fill("Activity");
+  await expect(page.getByRole("option", { name: "Activity", exact: true })).toBeVisible();
+  await page.evaluate(`(() => {
+    [...document.querySelectorAll('[role="option"]')].find((option) => option.textContent.trim() === "Activity").click();
+    ${navLink("/endpoints")}.click();
+  })()`);
+  await expect(page).toHaveURL(origin + "/endpoints");
+  await expect(page.locator("#endpointsHeading")).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors");
+  await expect(page.locator("#connectionsHeading")).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(origin + "/endpoints");
+  await expect(page.locator("#endpointsHeading")).toBeVisible();
+});
+
+test("a connector tab overtaken by a page link clicked in the same task is dropped, and the link decides", async ({
+  page,
+}) => {
+  await page.route("**/ui/api/activity*", (route) => route.fulfill({ json: { events: [] } }));
+  await openShell(page);
+  await page.goto(origin + "/connectors/github#connection");
+  await expect(page.locator("#connectorHeading-github")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Activity" })).toBeVisible();
+  await page.evaluate(`(() => {
+    [...document.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent.trim() === "Activity").click();
+    ${navLink("/endpoints")}.click();
+  })()`);
+  await expect(page).toHaveURL(origin + "/endpoints");
+  await expect(page.locator("#endpointsHeading")).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors/github#connection");
+  await expect(page.getByRole("tab", { name: "Connection" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("choosing the page already shown from Search keeps its hash and Appearance, as Escape does", async ({ page }) => {
+  await openShell(page);
+  await page.goto(origin + "/endpoints#pool:team");
+  await expect(page.locator("#endpointsHeading")).toBeVisible();
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await page.getByRole("tab", { name: "Light", exact: true }).focus();
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByPlaceholder("Search pages, connectors, tools…").fill("Endpoints");
+  await expect(page.getByRole("option", { name: "Endpoints", exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Appearance" })).toBeVisible();
+  await expect(page).toHaveURL(origin + "/endpoints#pool:team");
+});

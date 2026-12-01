@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect";
 import { starterIn } from "../run.js";
 import { OperatorController, type OperatorControllerShape } from "../services/controller.js";
 import { PageWrite, PageWrites } from "../shell/page-writes.js";
+import { writeIfCurrent } from "../shell/navigation.js";
 
 const ConfirmAction = Schema.Literals(["oauth_disconnect", "oauth_restart", "credential_remove"]);
 
@@ -95,32 +96,36 @@ export class RefuseCredential extends Command.Service<RefuseCredential>()("opera
 }
 
 export class ShowConnectorTab extends Command.Service<ShowConnectorTab>()("operator/ShowConnectorTab", {
-  args: { tab: Schema.String },
+  args: { tab: Schema.String, issuedAt: Schema.Number },
   success: Component.Noop,
 }) {
   static readonly layer = this.toLayer(
     Router.Router.useSync(
       (router) =>
-        ({ tab }) =>
-          Effect.as(router.navigate(`${router.location().url}#${tab}`), Component.noop),
+        ({ tab, issuedAt }) =>
+          writeIfCurrent(issuedAt, () => router.navigate(`${router.location().url}#${tab}`)),
     ),
   );
 }
 
 export class ShowConnectorView extends Command.Service<ShowConnectorView>()("operator/ShowConnectorView", {
-  args: { view: Schema.Literals(["list", "matrix"]) },
+  args: { view: Schema.Literals(["list", "matrix"]), issuedAt: Schema.Number },
   success: Component.Noop,
 }) {
   static readonly layer = this.toLayer(
-    Router.Router.useSync((router) => ({ view }) => {
-      const { url, hash } = router.location();
-      const at = url.indexOf("?");
-      const path = at < 0 ? url : url.slice(0, at);
-      const params = new URLSearchParams(at < 0 ? "" : url.slice(at));
-      if (view === "matrix") params.set("view", "matrix");
-      else params.delete("view");
-      const query = params.toString();
-      return Effect.as(router.navigate(`${path}${query ? `?${query}` : ""}${hash}`, { replace: true }), Component.noop);
-    }),
+    Router.Router.useSync(
+      (router) =>
+        ({ view, issuedAt }) =>
+          writeIfCurrent(issuedAt, () => {
+            const { url, hash } = router.location();
+            const at = url.indexOf("?");
+            const path = at < 0 ? url : url.slice(0, at);
+            const params = new URLSearchParams(at < 0 ? "" : url.slice(at));
+            if (view === "matrix") params.set("view", "matrix");
+            else params.delete("view");
+            const query = params.toString();
+            return router.navigate(`${path}${query ? `?${query}` : ""}${hash}`, { replace: true });
+          }),
+    ),
   );
 }

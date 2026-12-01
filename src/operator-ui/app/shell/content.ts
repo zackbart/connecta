@@ -31,7 +31,8 @@ import { IssuedTokenDialog } from "../pages/tokens.js";
 import { OperatorController } from "../services/controller.js";
 import { ConnectorHealth } from "../services/health.js";
 import { OperatorView, viewOf } from "./operator-view.js";
-import { OperatorRoute, routePath } from "./routes.js";
+import { navigationGeneration } from "./navigation.js";
+import { OperatorRoute } from "./routes.js";
 
 const ContentMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: OperatorRoute },
@@ -137,10 +138,10 @@ const OperatorContentNoDeps = Html.component({
       overview: $.props.overview,
       page: $.props.page,
       recovering: $.props.view.recovering,
-    }).run(BootOperator.make(), CanonicalizeLocation.make()),
+    }).run(BootOperator.make(), CanonicalizeLocation.make({ issuedAt: navigationGeneration() })),
   update: {
     ChangedRoute: ($, { route }) =>
-      $.evolve({ route }).run(ReportRoute.make({ path: routePath(route) }), CanonicalizeLocation.make()),
+      $.evolve({ route }).run(ReportRoute.make(), CanonicalizeLocation.make({ issuedAt: navigationGeneration() })),
     ChangedOperatorView: ($, { view, overview, page }) => {
       const entering = view.recovering && !$.model.recovering;
       return $.evolve({ view, overview, page, recovering: view.recovering }).run(
@@ -153,7 +154,7 @@ const OperatorContentNoDeps = Html.component({
     },
     FocusedWindow: ($) => $.run(RecheckOnReturn.make()),
     ChangedVisibility: ($) => $.run(RecheckOnReturn.make()),
-    ChangedHash: ($) => $.run(CanonicalizeLocation.make()),
+    ChangedHash: ($) => $.run(CanonicalizeLocation.make({ issuedAt: navigationGeneration() })),
     ClickedRecoveryRetry: ($) => $.run(RetryLoad.make()),
     RequestedPageWrite: ($, { request }) => $.run(writeCommand(request)),
   },

@@ -42,8 +42,7 @@ function controllerHarness(controller: OperatorControllerShape) {
     getState: controller.state,
     subscribe: controller.subscribe,
     boot: () => run(controller.boot),
-    routeChanged: (path: string) => run(controller.routeChanged(path)),
-    navigated: (path: string) => run(controller.navigated(path)),
+    routeChanged: (path: string) => run(controller.routeChanged(() => path)),
     retryLoad: () => run(controller.retryLoad),
     signOut: () => run(controller.signOut),
     forgetBearer: () => run(controller.forgetBearer),
@@ -884,9 +883,9 @@ describe("operator focus requests", () => {
     expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: null });
 
     await store.routeChanged("/connectors/linear");
-    await store.navigated("/connectors/linear");
+    await store.routeChanged("/connectors/linear");
     expect(store.getState()).toMatchObject({ pendingFocus: null, focusRequestId: request });
-    await store.navigated("/connectors/github");
+    await store.routeChanged("/connectors/github");
     expect(store.getState()).toMatchObject({ pendingFocus: "connectorHeading-github" });
   });
 

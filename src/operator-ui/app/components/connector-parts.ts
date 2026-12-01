@@ -13,8 +13,8 @@ export function verdictFor(id: string, live: OperatorConnectorOverlay, health: C
 
 const connectorHref = (id: string, tab?: string) => `/connectors/${encodeURIComponent(id)}${tab ? `#${tab}` : ""}`;
 
-export const ConnectorLink = <M>(h: Html.H<M>, id: string, name: string, follow: (href: string) => M) =>
-  PageLink(h, connectorHref(id), follow).attr("title", name).attr("aria-label", name).children(name);
+export const ConnectorLink = <M>(h: Html.H<M>, id: string, name: string) =>
+  PageLink(h, connectorHref(id)).attr("title", name).attr("aria-label", name).children(name);
 
 export const AuthScopeBadge = <M>(h: Html.H<M>, scope: string) =>
   Badge(h, scope === "personal" ? "Per person" : "Shared");
@@ -131,10 +131,9 @@ export const ProblemAction = <M>(
     readonly id: string;
     readonly name: string;
     readonly action: string;
-    readonly follow: (href: string) => M;
   },
 ) =>
-  PageLink(h, connectorHref(options.id, "connection"), options.follow)
+  PageLink(h, connectorHref(options.id, "connection"))
     .class("btn", "sm", "problem-action")
     .attr("aria-label", `${options.action} ${options.name}`)
     .children(options.action);
@@ -146,12 +145,11 @@ export const ConnectorStatusDot = <M>(
     readonly name: string;
     readonly live: OperatorConnectorOverlay;
     readonly health: ConnectorHealth;
-    readonly follow: (href: string) => M;
   },
 ) => {
   const verdict = verdictFor(options.id, options.live, options.health);
   return verdict.action
-    ? PageLink(h, connectorHref(options.id, "connection"), options.follow)
+    ? PageLink(h, connectorHref(options.id, "connection"))
         .class("status-dot-link")
         .attr("title", verdict.label)
         .attr("aria-label", `${verdict.action} ${options.name}`)

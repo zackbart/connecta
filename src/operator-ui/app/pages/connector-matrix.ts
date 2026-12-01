@@ -1,4 +1,4 @@
-import { Component, Mount, Subscription, UiSchema } from "@effect/ui";
+import { Mount, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Queue, Schema, Stream } from "effect";
 import type { OperatorConnectorOverlay, OperatorUiContractV2 } from "../../contract.js";
@@ -16,7 +16,6 @@ import type { ConnectorHealth } from "../../health.js";
 import { ConnectorLink, ConnectorStatusDot } from "../components/connector-parts.js";
 import { EndpointName, Monogram, RunsAs, SharePie } from "../components/marks.js";
 import { opaque } from "../components/projection.js";
-import { NavigateToPage } from "../shell/commands.js";
 
 export interface MatrixRow {
   readonly id: string;
@@ -146,12 +145,9 @@ const MatrixMessage = UiSchema.TaggedEnum({
   PlacedPopover: { block: Block, inline: Inline },
   DismissedPopover: {},
   StartedRecovery: {},
-  ClickedConnectorLink: { href: Schema.String },
 });
 
 type H = Html.H<typeof MatrixMessage.Type>;
-
-const follow = (href: string) => MatrixMessage.ClickedConnectorLink({ href });
 
 const Legend = (h: H) =>
   h.div
@@ -239,7 +235,7 @@ const shownCell = (
   return cell.kind === "none" ? null : { open, row, column, cell };
 };
 
-export const ConnectorMatrixNoDeps = Html.component({
+export const ConnectorMatrix = Html.component({
   name: "ConnectorMatrix",
   props: Schema.Struct({
     contract: opaque<OperatorUiContractV2>("OperatorUiContractV2"),
@@ -261,7 +257,6 @@ export const ConnectorMatrixNoDeps = Html.component({
     PlacedPopover: ($, side) => $.evolve({ side: { block: side.block, inline: side.inline } }),
     DismissedPopover: ($) => $.evolve({ open: null, side: null }),
     StartedRecovery: ($) => $.evolve({ open: null, side: null }),
-    ClickedConnectorLink: ($, { href }) => $.run(NavigateToPage.make({ href })),
   },
   subscriptions: ({ props }) =>
     props.recovering ? [Subscription.make("recovery", Stream.make(MatrixMessage.StartedRecovery()))] : [],
@@ -302,10 +297,10 @@ export const ConnectorMatrixNoDeps = Html.component({
                         .class("matrix-connector")
                         .children(
                           Monogram(h, row.id, row.title, "sm"),
-                          ConnectorLink(h, row.id, row.title, follow),
+                          ConnectorLink(h, row.id, row.title),
                           row.readOnly ? h.span.class("badge", "tag", "accent").children("Read-only") : null,
                           row.live
-                            ? ConnectorStatusDot(h, { id: row.id, name: row.title, live: row.live, health, follow })
+                            ? ConnectorStatusDot(h, { id: row.id, name: row.title, live: row.live, health })
                             : h.span.class("meta").children("Checking…"),
                         ),
                     ),
@@ -365,5 +360,3 @@ export const ConnectorMatrixNoDeps = Html.component({
     );
   },
 });
-
-export const ConnectorMatrix = ConnectorMatrixNoDeps.pipe(Component.provide([NavigateToPage.layer]));
