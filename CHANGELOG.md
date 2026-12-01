@@ -2,6 +2,24 @@
 
 All notable changes to this package are documented here.
 
+## 0.59.0 — 2026-12-01
+
+0.59.0 fixes keyboard focus and search input in the operator UI and moves the Eve helper's checks to Eve 1.6.0. Nothing is breaking and no configuration changes. Deployments that use neither the operator UI nor the Eve helper can ignore this release.
+
+In the operator UI, focus now lands where a keyboard or screen-reader user expects it: on the No access heading when a bearer token entered on the sign-in gate is denied, on the member heading after a member signs in with a bearer token, on the heading of the page that replaces the role-pending page or the Cloudflare Access gate after Retry, and on the Connectors heading after browser Back from a connector's detail. Focus after a sign-in or Retry lands only if it was lost, even when admission arrives after the read deadline, and a later background or return-to-tab read never moves it. A focus request that cannot be served at once, such as a heading requested while the page is recovering, lands only if the operator has done nothing since it was made, so recovery never takes focus from a control the operator moved to. Arrow keys on the connection map are no longer dropped right after a node takes focus. The Activity search keeps every character of fast input, and text an input method is composing stays out of `?q=` and history until it is committed.
+
+`@zackbart/connecta-eve` now develops and checks against Eve 1.6.0. Its peer range stays `^1.0.2` and its APIs are unchanged, so an Eve app can take this helper release without upgrading Eve. The helper README's "Upgrading to Eve 1.6" notes cover the app-owned changes between Eve 1.1.0 and 1.6.0.
+
+### Changed
+
+- `@zackbart/connecta-eve` now develops and checks against Eve 1.6.0. Its Eve peer range stays `^1.0.2`: the helper's suite and packed-consumer smoke pass on both 1.0.2 and 1.6.0, and its APIs are unchanged. The helper README's upgrade notes cover the app-owned Eve changes from 1.1.0 through 1.6.0, including Workflow world migrations, the one-Eve-version-per-deployment build check and the MCP `experimental.events` subscription tools that 1.6.0 replaces.
+
+### Fixed
+
+- The Activity search, on the Activity page and on a connector's Activity tab, keeps every character of fast input such as autofill, input-method commits and synthesized key bursts, which it used to drop while `?q=` caught up, and still adds one history entry per edit. Text an input method is composing no longer reaches `?q=` or history until it is committed, a cancelled composition adds nothing, and Back, Forward or another navigation during a composition leaves the field showing the URL's query.
+- The operator UI moves focus to the No access heading when a bearer token entered on the sign-in gate is denied, to the member page heading after a member's bearer sign-in, and to the heading of the page that replaces the role-pending page or the Cloudflare Access gate after Retry. Focus lands only when it was lost, so a control the operator moved to in the meantime keeps it, and a slow admission past the read deadline still lands when it arrives. Only the read a sign-in or Retry starts can land focus, so a later background or return-to-tab read never moves it.
+- The operator UI now reliably focuses the Connectors heading after browser Back from a connector's detail, and the destination heading after any navigation that changes the page kind (Back between two connectors' details still leaves focus in place). Previously, a render still pending from the page being left could spend the new page's focus request, or render the old page again, before the new page appeared. Keyboard focus was then left on the document body. A heading requested while the page is recovering still lands when automatic recovery succeeds, but only if the operator has done nothing in the meantime: any click, key press, focus move or leaving the tab cancels it, and it never lands after recovery gives up. A heading the member page cannot show is no longer requested, and so no longer blocks a later notice from taking focus. An arrow key pressed on a connection-map node right after it takes focus now moves focus instead of being dropped.
+
 ## 0.58.0 — 2026-11-30
 
 0.58.0 moves Cloudflare Access, Vercel workload and Google ID-token verification onto `@zackbart/edge-auth` 0.2.0, a dependency-free verifier now published from this repository for any Worker or Node service. Core depends on its exact version, and npm installs it with Connecta; nothing in Connecta's configuration, key cache, admission statuses or identity rules changes.
