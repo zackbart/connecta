@@ -743,12 +743,12 @@ export const operatorControllerLayer = Layer.effect(
     /* navigation ---------------------------------------------------------- */
 
     function setPage(page: OperatorPage, focus = false): void {
-      let next = withPage(state(), page);
+      let next = { ...withPage(state(), page), detailConnector: connectorOfPath(currentPath) };
       const unchangedView = next.session === "ready" && (next.role === "member" || displayRole(next) === "member");
       if (focus && !unchangedView) {
         next = {
           ...next,
-          pendingFocus: next.session === "ready" ? pageHeadingId(page, connectorOfPath(currentPath)) : "gateHeading",
+          pendingFocus: next.session === "ready" ? pageHeadingId(page, next.detailConnector) : "gateHeading",
           focusIfLost: null,
           focusRequestId: newFocusRequest(),
         };
@@ -759,10 +759,10 @@ export const operatorControllerLayer = Layer.effect(
     let currentPath = typeof window === "undefined" ? "/" : window.location.pathname;
     let navigationRevision = 0;
 
-    const pageHeading = () => pageHeadingId(state().page, connectorOfPath(currentPath));
+    if (state().page === "connector") store.set({ detailConnector: connectorOfPath(currentPath) });
+    const pageHeading = () => pageHeadingId(state().page, state().detailConnector);
 
     function routeChanged(path: string): void {
-      const previousConnector = connectorOfPath(currentPath);
       if (path !== currentPath) {
         currentPath = path;
         ++navigationRevision;
@@ -775,7 +775,7 @@ export const operatorControllerLayer = Layer.effect(
       }
       const page = pageForPath(path);
       const connector = connectorOfPath(path);
-      if (state().page !== page || (connector !== null && connector !== previousConnector)) setPage(page, true);
+      if (state().page !== page || (connector !== null && connector !== state().detailConnector)) setPage(page, true);
     }
 
     /* oauth --------------------------------------------------------------- */

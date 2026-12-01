@@ -299,6 +299,7 @@ test("moving between two connectors' details focuses the new connector's heading
     await page.getByPlaceholder("Search pages, connectors, tools…").fill(name);
     await expect(page.getByRole("option", { name, exact: true })).toBeVisible();
     await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   };
   await open("GitHub");
   await expect(page).toHaveURL(origin + "/connectors/github#tools");

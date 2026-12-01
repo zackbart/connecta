@@ -423,7 +423,7 @@ const listData = (state: OperatorState, url = "/connectors") => {
 };
 
 const detailData = (state: OperatorState, id: string, hash = "") => {
-  const page = pageOf({ ...state, page: "connector" }, `/connectors/${id}`, hash);
+  const page = pageOf({ ...state, page: "connector", detailConnector: id }, `/connectors/${id}`, hash);
   if (page?._tag !== "Connector") throw new Error("expected a connector's detail");
   return page.data;
 };
@@ -479,8 +479,12 @@ describe("connector pages", () => {
     const detail = detailData(state, "slack", "#connection");
     expect(detail).toMatchObject({ id: "slack", tab: "connection", auth: { handoff: null, editing: false } });
     expect(detailData(state, "slack", "#nope").tab).toBe("tools");
-    const handoff = pageOf({ ...state, page: "connector" }, "/connectors/slack?h=signed", "#connection");
+    const detailOf = { ...state, page: "connector" as const, detailConnector: "slack" };
+    const handoff = pageOf(detailOf, "/connectors/slack?h=signed", "#connection");
     expect(handoff?._tag === "Connector" && handoff.data.auth?.handoff).toBe("signed");
+    const ahead = pageOf({ ...detailOf, detailConnector: "github" }, "/connectors/slack?h=signed", "#connection");
+    expect(ahead).toMatchObject({ _tag: "Connector", data: { id: "github", tab: "tools", activity: null } });
+    expect(ahead?._tag === "Connector" && ahead.data.auth?.handoff).toBeNull();
     expect(pageOf({ ...state, page: "settings" }, "/settings")?._tag).toBe("Settings");
   });
 
@@ -1112,13 +1116,13 @@ describe("pending page", () => {
       Effect.gen(function* () {
         const project = pendingPage.pendingProjection();
         const loading = { ...initialState("endpoints"), session: "loading" as const };
-        const first = project(loading, null);
+        const first = project(loading);
         expect(first).toMatchObject({ page: "endpoints", heading: "endpointsHeading", loading: true });
-        expect(project({ ...loading }, null)).toBe(first);
-        expect(project({ ...loading, page: "connector" }, "notes")).toMatchObject({
+        expect(project({ ...loading })).toBe(first);
+        expect(project({ ...loading, page: "connector", detailConnector: "notes" })).toMatchObject({
           heading: "connectorHeading-notes",
         });
-        const failed = project({ ...loading, session: "ready", contractPhase: "error" }, null);
+        const failed = project({ ...loading, session: "ready", contractPhase: "error" });
         expect(failed).toMatchObject({ loading: false, contract: { _tag: "Waiting", failed: true, retry: true } });
         const s = yield* Scene.make(pendingPage.PendingPageNoDeps, { data: first });
         s.expect(Locator.attr("id", "endpointsHeading"))

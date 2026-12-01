@@ -455,6 +455,8 @@ export interface OperatorState {
   unresolvedSlots: string[];
   tokenBusy: boolean;
   page: OperatorPage;
+  /** The connector whose detail `page` shows, from the same navigation that set `page`. */
+  detailConnector: string | null;
   /**
    * Bumped by every identity change. Async work captures it before awaiting and
    * throws its result away if the operator is no longer the one who asked —
@@ -598,6 +600,7 @@ export function activityAllowed(state: Pick<OperatorState, "contract">): boolean
 export function initialState(page: OperatorPage): OperatorState {
   return {
     page,
+    detailConnector: null,
     generation: 0,
     session: "loading",
     gate: null,

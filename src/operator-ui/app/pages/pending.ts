@@ -19,10 +19,10 @@ export type PendingData = typeof PendingData.Type;
 export const pendingProjection = () => {
   const contract = keepSameContractState();
   let last: PendingData | null = null;
-  return (state: OperatorState, connector: string | null): PendingData => {
+  return (state: OperatorState): PendingData => {
     const next = {
       page: state.page,
-      heading: pageHeadingId(state.page, connector),
+      heading: pageHeadingId(state.page, state.detailConnector),
       loading: contractLoading(state),
       contract: contract(contractStateView(state)),
     };
