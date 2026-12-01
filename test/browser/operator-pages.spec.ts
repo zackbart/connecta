@@ -558,6 +558,103 @@ test("Activity search edits push normally after a superseded composition, and Es
   await clean(page);
 });
 
+type ImeEvent =
+  | readonly ["compositionstart"]
+  | readonly ["compositionend", string]
+  | readonly ["input", string, boolean, string];
+const dispatchIme = (page: Page, events: ReadonlyArray<ImeEvent>) =>
+  page.evaluate(
+    `(() => {
+      const input = document.getElementById("activitySearch");
+      input.focus();
+      for (const [type, value, isComposing, inputType] of ${JSON.stringify(events)}) {
+        if (value !== undefined) input.value = value;
+        const event =
+          type === "input"
+            ? new InputEvent("input", { bubbles: true, isComposing })
+            : new CompositionEvent(type, { bubbles: true });
+        if (type === "input") Object.defineProperty(event, "inputType", { value: inputType });
+        input.dispatchEvent(event);
+      }
+    })()`,
+  );
+const imeOrders: Record<string, (before: string, after: string) => ReadonlyArray<ImeEvent>> = {
+  Chromium: (before, after) => [
+    ["input", after, true, "insertCompositionText"],
+    ["compositionend", after],
+  ],
+  "Firefox 136 and later": (before, after) => [
+    ["input", after, true, "insertCompositionText"],
+    ["compositionend", after],
+    ["input", after, false, "insertCompositionText"],
+  ],
+  "Firefox before 136": (before, after) => [
+    ["compositionend", after],
+    ["input", after, false, "insertCompositionText"],
+  ],
+  Safari: (before, after) => [
+    ["input", before, true, "deleteCompositionText"],
+    ...(after === before ? [] : [["input", after, false, "insertFromComposition"] as const]),
+    ["compositionend", after],
+  ],
+};
+const startIme = (page: Page, before: string) =>
+  dispatchIme(page, [["compositionstart"], ["input", before + "にほ", true, "insertCompositionText"]]);
+
+for (const [browser, ending] of Object.entries(imeOrders)) {
+  test(`Activity search adds one history entry per committed composition in ${browser}'s event order`, async ({
+    page,
+  }) => {
+    await session(page);
+    await page.goto(origin + "/activity");
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    await search.pressSequentially("ab");
+    await expectSearch(page, "ab");
+    const entries = await page.evaluate<number>("history.length");
+    await startIme(page, "ab");
+    await dispatchIme(page, ending("ab", "ab"));
+    await expectSearch(page, "ab");
+    expect(await page.evaluate<number>("history.length")).toBe(entries);
+    await startIme(page, "ab");
+    await dispatchIme(page, ending("ab", "ab日本"));
+    await expectSearch(page, "ab日本");
+    expect(await page.evaluate<number>("history.length")).toBe(entries + 1);
+    await search.press("z");
+    await expectSearch(page, "ab日本z");
+    expect(await page.evaluate<number>("history.length")).toBe(entries + 2);
+    await page.goBack();
+    await expectSearch(page, "ab日本");
+    await page.goBack();
+    await expectSearch(page, "ab");
+    await clean(page);
+  });
+
+  test(`Activity search drops a composition superseded by Back in ${browser}'s event order`, async ({ page }) => {
+    await session(page);
+    await page.goto(origin + "/activity");
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    await search.pressSequentially("ab");
+    await expectSearch(page, "ab");
+    const entries = await page.evaluate<number>("history.length");
+    await startIme(page, "ab");
+    await expect(search).toHaveValue("abにほ");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("a");
+    await dispatchIme(page, ending("ab", "ab日本"));
+    await expectSearch(page, "a");
+    expect(await page.evaluate<number>("history.length")).toBe(entries);
+    await page.goForward();
+    await expectSearch(page, "ab");
+    await dispatchIme(page, [["input", "ab日本", false, "insertFromPaste"]]);
+    await expectSearch(page, "ab日本");
+    await page.goBack();
+    await expectSearch(page, "ab");
+    await clean(page);
+  });
+}
+
 test("legacy pages and connector tabs replace their URL and preserve handoff queries", async ({ page }) => {
   await session(page);
   for (const [oldPath, path, heading] of [

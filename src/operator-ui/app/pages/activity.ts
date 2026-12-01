@@ -419,6 +419,7 @@ const filterPatch = (filter: Filter, value: string) => ({ [filter]: value || und
 const ActivityModel = Schema.Struct({
   route: OperatorRoute,
   composition: Schema.Literals(["none", "active", "superseded"]),
+  composedValue: Schema.NullOr(Schema.String),
 });
 type ActivityModel = typeof ActivityModel.Type;
 
@@ -436,16 +437,23 @@ export const ActivityViewNoDeps = Html.component({
   message: ActivityMessage,
   restore: false,
 }).make({
-  init: ({ props }) => ({ route: props.route, composition: "none" as const }),
+  init: ({ props }) => ({ route: props.route, composition: "none" as const, composedValue: null }),
   update: {
     UpdatedSearch: ($, { value, composing, inputType }) => {
-      if (composing) return $.model.composition === "none" ? $.evolve({ composition: "active" }) : $.model;
+      if (composing)
+        return $.evolve({
+          composition: $.model.composition === "none" ? "active" : $.model.composition,
+          composedValue: null,
+        });
       if (inputType === "insertFromComposition") return $.model;
-      const ended = $.evolve({ composition: "none" });
-      return $.model.composition === "superseded" ? ended : ended.run(pushSearch($.model.route, value));
+      const ended = $.evolve({ composition: "none", composedValue: null });
+      const echoesComposition = inputType === "insertCompositionText" && value === $.model.composedValue;
+      return $.model.composition === "superseded" || echoesComposition
+        ? ended
+        : ended.run(pushSearch($.model.route, value));
     },
     ComposedSearch: ($, { value }) => {
-      const ended = $.evolve({ composition: "none" });
+      const ended = $.evolve({ composition: "none", composedValue: value });
       return $.model.composition === "superseded" || value === queryOf($.model.route)
         ? ended
         : ended.run(pushSearch($.model.route, value));
