@@ -172,6 +172,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - run: echo "AUDIT_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
@@ -181,14 +182,20 @@ jobs:
       - run: pnpm --config.verify-deps-before-run=false run check:security:eve
       - name: Development graph audit (advisory)
         continue-on-error: true
-        timeout-minutes: 2
         run: |
-          if pnpm --config.verify-deps-before-run=false run check:security:dev > dev-audit.log 2>&1; then
-            cat dev-audit.log
+          remaining=$(( 240 - ($(date +%s) - AUDIT_JOB_STARTED) ))
+          if [ "$remaining" -lt 15 ]; then
+            echo "::warning title=Development graph audit::Skipped because the required audits left the job too little time, so no advisory is confirmed. This does not block the check."
             exit 0
           fi
+          if [ "$remaining" -gt 120 ]; then remaining=120; fi
+          status=0
+          timeout -k 5s "${remaining}s" pnpm --config.verify-deps-before-run=false run check:security:dev > dev-audit.log 2>&1 || status=$?
           cat dev-audit.log
-          if grep -q "vulnerabilities found" dev-audit.log; then
+          if [ "$status" -eq 0 ]; then exit 0; fi
+          if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            echo "::warning title=Development graph audit::The development graph audit timed out after ${remaining}s, so no advisory is confirmed. This does not block the check."
+          elif grep -Eq "[0-9]+ vulnerabilities found" dev-audit.log; then
             echo "::warning title=Development graph audit::Core's full lockfile graph has a moderate or higher advisory in development tooling. This does not block the check; open an issue to clear it."
           else
             echo "::warning title=Development graph audit::The development graph audit could not complete, so no advisory is confirmed. This does not block the check; read this step's log."

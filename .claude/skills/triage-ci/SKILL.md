@@ -75,7 +75,8 @@ Start with `gh pr checks <pr>`, then `gh run view <run-id> --log-failed`.
   `audit` job does not fail `check`. GitHub shows the step as passed because
   it continues on error, so read the annotation and the step's log: an
   advisory in development tooling means file an issue rather than rerunning,
-  and an audit that could not complete confirms nothing.
+  and an audit that timed out, was skipped or could not complete confirms
+  nothing.
 
 ## Locally
 
