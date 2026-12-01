@@ -2332,7 +2332,7 @@ and history stream emits, so a late event never re-renders an older page.
 
 **Focus requests.** The controller holds at most one focus request: a
 `pendingFocus` target to focus, or a `focusIfLost` target to focus only when
-focus is on the body, a disconnected node or a disabled control. Every new
+focus is on the body, a disconnected node, a disabled control or inert content (such as a tab panel being left). Every new
 request replaces the whole request and takes a fresh `focusRequestId`, even
 for the same target. `FocusPendingTarget` carries the id and the content
 owner of the render that scheduled it, and acts only while that id is
