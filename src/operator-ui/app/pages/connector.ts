@@ -25,6 +25,7 @@ import { Card, StateBlock } from "../components/parts.js";
 import { keepSame, keepSameContractState, keepShownHealth, opaque } from "../components/projection.js";
 import { OperatorController } from "../services/controller.js";
 import { OperatorRoute } from "../shell/routes.js";
+import { issueNavigation } from "../shell/navigation.js";
 import { BadgeRow, StatTiles } from "../components/config-tiles.js";
 import { ActivityData, activityProjection, ActivityView } from "./activity.js";
 import { Catalog } from "./catalog.js";
@@ -233,7 +234,7 @@ export const ConnectorDetailPageNoDeps = Html.component({
 }).make({
   init: () => null,
   update: {
-    SelectedTab: ($, { value }) => $.run(ShowConnectorTab.make({ tab: value })),
+    SelectedTab: ($, { value }) => $.run(ShowConnectorTab.make({ tab: value, issuedAt: issueNavigation() })),
     ClickedRefreshCatalog: ($) =>
       $.props.data.id === null ? $.model : $.run(RefreshConnector.make({ connector: $.props.data.id })),
     ClickedRetryLoad: ($) => $.run(RetryOperatorLoad.make()),

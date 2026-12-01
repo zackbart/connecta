@@ -27,8 +27,8 @@ import {
 import { Pill, SegmentedControl, StateBlock } from "../components/parts.js";
 import { keepSame, keepSameContractState, keepShownHealth, opaque } from "../components/projection.js";
 import { Skeleton } from "../components/skeletons.js";
-import { NavigateToPage } from "../shell/commands.js";
 import { LoadOperatorContract, RetryOperatorLoad, ShowConnectorView } from "./connector-commands.js";
+import { issueNavigation } from "../shell/navigation.js";
 import { ConnectorMatrix, type MatrixRow } from "./connector-matrix.js";
 
 const ConnectorView = Schema.Literals(["list", "matrix"]);
@@ -68,7 +68,6 @@ const ConnectorsMessage = UiSchema.TaggedEnum({
   SelectedView: { view: ConnectorView },
   ClickedRefresh: {},
   ClickedRetryLoad: {},
-  ClickedConnectorLink: { href: Schema.String },
 });
 
 type H = Html.H<typeof ConnectorsMessage.Type>;
@@ -81,8 +80,6 @@ interface Entry {
   readonly config: OperatorConfigConnector;
   readonly row: OperatorConnectorOverlay | null;
 }
-
-const follow = (href: string) => ConnectorsMessage.ClickedConnectorLink({ href });
 
 const rowOf = (config: OperatorConfigConnector, live: OperatorConnectorOverlay): Row => ({
   ...live,
@@ -124,7 +121,7 @@ const ConnectorCard = (h: H, row: Row, health: ConnectorHealth) => {
           h.h3
             .attr("id", titleId)
             .attr("title", row.title)
-            .children(ConnectorLink(h, row.id, row.title, follow)),
+            .children(ConnectorLink(h, row.id, row.title)),
           h.span
             .class("connector-card-sub")
             .children(
@@ -145,7 +142,7 @@ const ConnectorCard = (h: H, row: Row, health: ConnectorHealth) => {
               props: { observedAt: row.observedAt, parked: row.problem === "connector_timeout" },
             })
           : null,
-        verdict.action ? ProblemAction(h, { id: row.id, name: row.title, action: verdict.action, follow }) : null,
+        verdict.action ? ProblemAction(h, { id: row.id, name: row.title, action: verdict.action }) : null,
       ),
     );
 };
@@ -216,7 +213,7 @@ const Ledger = (h: H, data: ConnectorsData, query: string, filter: Filter) => {
                     ? ConnectorCard(h, rowOf(config, row), health)
                     : ConnectorCardSkeleton(h, {
                         key: config.id,
-                        title: ConnectorLink(h, config.id, config.title ?? config.id, follow),
+                        title: ConnectorLink(h, config.id, config.title ?? config.id),
                         id: config.id,
                         ...(config.description ? { description: config.description } : {}),
                       }),
@@ -237,10 +234,9 @@ export const ConnectorsPageNoDeps = Html.component({
   update: {
     UpdatedQuery: ($, { value }) => $.evolve({ query: value }),
     SelectedFilter: ($, { filter }) => $.evolve({ filter }),
-    SelectedView: ($, { view }) => $.run(ShowConnectorView.make({ view })),
+    SelectedView: ($, { view }) => $.run(ShowConnectorView.make({ view, issuedAt: issueNavigation() })),
     ClickedRefresh: ($) => $.run(LoadOperatorContract.make()),
     ClickedRetryLoad: ($) => $.run(RetryOperatorLoad.make()),
-    ClickedConnectorLink: ($, { href }) => $.run(NavigateToPage.make({ href })),
   },
   view: (h, model) => {
     const { data } = h.props;
@@ -286,10 +282,5 @@ export const ConnectorsPageNoDeps = Html.component({
 });
 
 export const ConnectorsPage = ConnectorsPageNoDeps.pipe(
-  Component.provide([
-    NavigateToPage.layer,
-    RetryOperatorLoad.layer,
-    LoadOperatorContract.layer,
-    ShowConnectorView.layer,
-  ]),
+  Component.provide([RetryOperatorLoad.layer, LoadOperatorContract.layer, ShowConnectorView.layer]),
 );

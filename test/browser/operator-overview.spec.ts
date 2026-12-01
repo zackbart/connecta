@@ -176,6 +176,173 @@ test("each page's heading takes focus across the Overview, Endpoints and the con
   await checks(page);
 });
 
+const CONNECTOR_HEADING = "connectorHeading-github";
+
+const recordHeadings = `(() => {
+  const pages = { overviewHeading: "/", connectionsHeading: "/connectors", endpointsHeading: "/endpoints", activityHeading: "/activity", ${JSON.stringify(
+    CONNECTOR_HEADING,
+  )}: "/connectors/github" };
+  let current = location.pathname;
+  let previous = current;
+  const moved = (next) => {
+    if (next === current) return;
+    previous = current;
+    current = next;
+  };
+  for (const method of ["pushState", "replaceState"]) {
+    const write = history[method];
+    history[method] = function (...args) {
+      const result = write.apply(this, args);
+      if (method === "pushState") moved(location.pathname);
+      else current = location.pathname;
+      return result;
+    };
+  }
+  addEventListener("popstate", () => moved(location.pathname), true);
+  window.__headings = { seen: 0, early: [] };
+  const check = (node) => {
+    if (!(node instanceof Element) || !node.isConnected) return;
+    for (const heading of [node, ...node.querySelectorAll("[id]")]) {
+      if (!Object.hasOwn(pages, heading.id)) continue;
+      window.__headings.seen++;
+      const page = pages[heading.id];
+      if (page !== current && page !== previous) window.__headings.early.push(heading.id + " at " + location.pathname);
+    }
+  };
+  const watch = (prototype, method, inserted) => {
+    const original = prototype[method];
+    prototype[method] = function (...args) {
+      const nodes = inserted(args).flatMap((node) => (node instanceof DocumentFragment ? [...node.childNodes] : [node]));
+      const result = original.apply(this, args);
+      nodes.forEach(check);
+      return result;
+    };
+  };
+  watch(Node.prototype, "appendChild", (args) => [args[0]]);
+  watch(Node.prototype, "insertBefore", (args) => [args[0]]);
+  watch(Node.prototype, "replaceChild", (args) => [args[0]]);
+  for (const method of ["append", "prepend", "replaceChildren", "before", "after", "replaceWith"])
+    watch(Element.prototype, method, (args) => args);
+})()`;
+
+const recordedHeadings = (page: Page) =>
+  page.evaluate("window.__headings") as Promise<{ seen: number; early: string[] }>;
+
+const headingsBeforeTheirEntry = async (page: Page) => (await recordedHeadings(page)).early;
+
+const navReady = (page: Page) =>
+  expect(
+    page.getByRole("navigation", { name: "Operator pages" }).getByRole("link", { name: "Endpoints" }),
+  ).toBeVisible();
+
+const settleOn = async (page: Page, path: string, heading: string) => {
+  await expect(page).toHaveURL(VISUAL_ORIGIN + path);
+  await expect(page.locator(`#${heading}`)).toBeVisible();
+};
+
+test("each page's heading enters the document only while its history entry is current or just left, and Back walks each page clicked", async ({
+  page,
+}) => {
+  await install(page, maintainer());
+  await page.goto(VISUAL_ORIGIN + "/");
+  await expect(page.locator("#overviewHeading")).toBeVisible();
+  await navReady(page);
+  await page.evaluate(recordHeadings);
+  await page.evaluate(`(async () => {
+    const until = (find) => new Promise((resolve) => {
+      const check = () => {
+        const found = find();
+        if (!found) return;
+        observer.disconnect();
+        resolve(found);
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(document, { subtree: true, childList: true, attributes: true });
+      check();
+    });
+    const navLink = (href) => until(() => document.querySelector('nav[aria-label="Operator pages"] a[href="' + href + '"]'));
+    for (let round = 0; round < 5; round++) {
+      (await navLink("/")).click();
+      await until(() => document.getElementById("overviewHeading"));
+      (await navLink("/connectors")).click();
+      (await until(() => document.querySelector('#connectionsView a[href="/connectors/github"]'))).click();
+      await until(() => document.getElementById(${JSON.stringify(CONNECTOR_HEADING)}));
+    }
+  })()`);
+  expect((await recordedHeadings(page)).seen).toBeGreaterThan(0);
+  expect(await headingsBeforeTheirEntry(page)).toEqual([]);
+  await settleOn(page, "/connectors/github", CONNECTOR_HEADING);
+  await page.goBack();
+  await settleOn(page, "/connectors", "connectionsHeading");
+  await page.goBack();
+  await settleOn(page, "/", "overviewHeading");
+  await checks(page);
+});
+
+test("two top-bar clicks then a page link, issued at once, end on the link with history in click order", async ({
+  page,
+}) => {
+  await install(page, maintainer());
+  await page.goto(VISUAL_ORIGIN + "/connectors");
+  await expect(page.locator("#connectionsView a[href='/connectors/github']")).toBeVisible();
+  await navReady(page);
+  await page.evaluate(recordHeadings);
+  await page.evaluate(`(() => {
+    const nav = (href) => document.querySelector('nav[aria-label="Operator pages"] a[href="' + href + '"]');
+    const github = document.querySelector('#connectionsView a[href="/connectors/github"]');
+    nav("/connectors").click();
+    nav("/endpoints").click();
+    github.click();
+  })()`);
+  await settleOn(page, "/connectors/github", CONNECTOR_HEADING);
+  expect(await headingsBeforeTheirEntry(page)).toEqual([]);
+  await page.goBack();
+  await settleOn(page, "/endpoints", "endpointsHeading");
+  await page.goBack();
+  await settleOn(page, "/connectors", "connectionsHeading");
+});
+
+test("a top-bar click then a palette pick end on the pick with history in that order", async ({ page }) => {
+  await install(page, maintainer());
+  await page.goto(VISUAL_ORIGIN + "/connectors");
+  await expect(page.locator("#connectionsHeading")).toBeVisible();
+  await navReady(page);
+  await page.evaluate(recordHeadings);
+  await page.evaluate(`(() => {
+    document.querySelector('nav[aria-label="Operator pages"] a[href="/endpoints"]').click();
+    document.querySelector('button[aria-label="Search ⌘K"]').click();
+  })()`);
+  await page.getByPlaceholder("Search pages, connectors, tools…").fill("activity");
+  await page.getByRole("option", { name: "Activity", exact: true }).click();
+  await settleOn(page, "/activity", "activityHeading");
+  expect(await headingsBeforeTheirEntry(page)).toEqual([]);
+  await page.goBack();
+  await settleOn(page, "/endpoints", "endpointsHeading");
+  await page.goBack();
+  await settleOn(page, "/connectors", "connectionsHeading");
+});
+
+test("a top-bar click then browser Back, issued at once, end where Back leads with the click forward", async ({
+  page,
+}) => {
+  await install(page, maintainer());
+  await page.goto(VISUAL_ORIGIN + "/");
+  await page.getByRole("navigation", { name: "Operator pages" }).getByRole("link", { name: "Connectors" }).click();
+  await settleOn(page, "/connectors", "connectionsHeading");
+  await page.evaluate(recordHeadings);
+  await page.evaluate(`(() => {
+    document.querySelector('nav[aria-label="Operator pages"] a[href="/endpoints"]').click();
+    history.back();
+  })()`);
+  await settleOn(page, "/connectors", "connectionsHeading");
+  expect(await headingsBeforeTheirEntry(page)).toEqual([]);
+  await page.goForward();
+  await settleOn(page, "/endpoints", "endpointsHeading");
+  await page.goBack();
+  await page.goBack();
+  await settleOn(page, "/", "overviewHeading");
+});
+
 test("a matrix cell opens its tools beside it and hands focus back when it closes", async ({ page }) => {
   await install(page, maintainer());
   await page.goto(VISUAL_ORIGIN + "/connectors?view=matrix");

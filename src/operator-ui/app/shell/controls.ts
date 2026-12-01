@@ -1,4 +1,4 @@
-import { Command, Component, Subscription, UiSchema } from "@effect/ui";
+import { Command, Component, Router, Subscription, UiSchema } from "@effect/ui";
 import { Autocomplete, Tabs, type AutocompleteItem } from "@effect/ui-kit";
 import { Html, HtmlSubscription } from "@effect/ui/html";
 import { Effect, Schema, Stream } from "effect";
@@ -9,7 +9,7 @@ import { Dialog } from "../components/dialog.js";
 import { Icon, type IconName } from "../components/icons.js";
 import { opaque } from "../components/projection.js";
 import { OperatorController } from "../services/controller.js";
-import { NavigateToPage } from "./commands.js";
+import { issueNavigation, writeIfCurrent } from "./navigation.js";
 
 export const Scheme = Schema.Literals(["light", "dark", "system"]);
 export type Scheme = typeof Scheme.Type;
@@ -303,6 +303,19 @@ const viewChange = (href: string): "page" | "none" | { readonly tab: string } =>
   return tab === "" || tab === (shown.hash.replace(/^#/, "") || "tools") ? "none" : { tab };
 };
 
+export class OpenFromPalette extends Command.Service<OpenFromPalette>()("operator/OpenFromPalette", {
+  args: { href: Schema.String, issuedAt: Schema.Number },
+  success: Component.Noop,
+}) {
+  static readonly layer = this.toLayer(
+    Router.Router.useSync(
+      (router) =>
+        ({ href, issuedAt }) =>
+          writeIfCurrent(issuedAt, () => router.navigate(href)),
+    ),
+  );
+}
+
 export class FocusTabIfLost extends Command.Service<FocusTabIfLost>()("operator/FocusTabIfLost", {
   args: { target: Schema.String },
   success: Component.Noop,
@@ -358,7 +371,7 @@ export const ShellControlsNoDeps = Html.component({
         return $.evolve({ palette: false, query: "", queued: !$.model.appearance });
       const view = viewChange(entry.target.href);
       if (view === "none") return $.evolve({ palette: false, query: "" });
-      const navigate = NavigateToPage.make({ href: entry.target.href });
+      const navigate = OpenFromPalette.make({ href: entry.target.href, issuedAt: issueNavigation() });
       if (view === "page") return $.evolve({ ...closed, returnFocus: false }).run(navigate);
       return $.evolve({ ...closed, returnFocus: !$.model.appearance }).run(
         navigate,
@@ -431,5 +444,5 @@ export const ShellControlsNoDeps = Html.component({
 });
 
 export const ShellControls = ShellControlsNoDeps.pipe(
-  Component.provide([NavigateToPage.layer, ApplyScheme.layer, AwaitFocusReturn.layer, FocusTabIfLost.layer]),
+  Component.provide([OpenFromPalette.layer, ApplyScheme.layer, AwaitFocusReturn.layer, FocusTabIfLost.layer]),
 );

@@ -21,8 +21,7 @@ export interface OperatorControllerShape {
   readonly clerkSignedIn: () => boolean;
 
   readonly boot: Effect.Effect<void>;
-  readonly routeChanged: (path: string) => Effect.Effect<void>;
-  readonly navigated: (path: string) => Effect.Effect<void>;
+  readonly routeChanged: (readPath: () => string) => Effect.Effect<void>;
   readonly returnedToTab: Effect.Effect<void>;
 
   readonly signIn: Effect.Effect<void>;

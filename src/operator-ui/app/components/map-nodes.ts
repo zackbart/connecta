@@ -180,8 +180,7 @@ function nextNode(nodes: ReadonlyArray<MapNode>, from: MapNode, key: string): Ma
 export type MapNodeEvent =
   | { readonly _tag: "Hovered"; readonly id: string | null }
   | { readonly _tag: "Focused"; readonly id: string | null }
-  | { readonly _tag: "Moved"; readonly to: string }
-  | { readonly _tag: "Followed"; readonly href: string };
+  | { readonly _tag: "Moved"; readonly to: string };
 
 const Nodes = Schema.declare<ReadonlyArray<MapNode>>((input): input is ReadonlyArray<MapNode> => Array.isArray(input));
 
@@ -212,21 +211,6 @@ export const DrawMapNodes = Mount.makeStream(
             if (!to) return;
             event.preventDefault();
             emit({ _tag: "Moved", to: to.id });
-          });
-          element.addEventListener("click", (event) => {
-            const href = element.getAttribute("href");
-            if (
-              !href ||
-              event.defaultPrevented ||
-              event.button !== 0 ||
-              event.metaKey ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey
-            )
-              return;
-            event.preventDefault();
-            emit({ _tag: "Followed", href });
           });
         };
         const draw = ({ nodes, lit, tabStop, moveTo }: typeof _args) => {

@@ -108,21 +108,7 @@ export const Card = <M, C extends View.Children<M>>(
       h.div.class("card-body").children(options.children),
     );
 
-interface LinkClick {
-  readonly button: number;
-  readonly meta: boolean;
-  readonly ctrl: boolean;
-  readonly shift: boolean;
-  readonly alt: boolean;
-}
-
-const followed =
-  <M>(message: M) =>
-  (click: LinkClick): M | undefined =>
-    click.button !== 0 || click.meta || click.ctrl || click.shift || click.alt ? undefined : message;
-
-export const PageLink = <M>(h: Html.H<M>, href: string, follow: (href: string) => M) =>
-  h.a.attr("href", href).on("click", followed(follow(href)), { preventDefault: true });
+export const PageLink = <M>(h: Html.H<M>, href: string) => h.a.attr("href", href);
 
 export const Badge = <M>(h: Html.H<M>, label: string, tone: Tone = "neutral") =>
   h.span
@@ -248,7 +234,7 @@ export const MemberChip = <M>(
   chip: AccessChip,
   options: {
     readonly muted?: boolean;
-    readonly link?: { readonly href: string; readonly follow: (href: string) => M } | null;
+    readonly href?: string | null;
   } = {},
 ) => {
   const body = [
@@ -258,11 +244,7 @@ export const MemberChip = <M>(
   ];
   return h.li
     .class("access-chip", chip.kind)
-    .children(
-      options.link
-        ? PageLink(h, options.link.href, options.link.follow).class("access-chip-link").children(body)
-        : body,
-    );
+    .children(options.href ? PageLink(h, options.href).class("access-chip-link").children(body) : body);
 };
 
 export const Unavailable = <M>(h: Html.H<M>) => h.div.class("unavailable");

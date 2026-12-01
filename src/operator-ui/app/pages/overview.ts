@@ -6,7 +6,7 @@ import type { OperatorUiContractV2 } from "../../contract.js";
 import { fixPrompt } from "../../fix-prompts.js";
 import { shownHealth, type SteadyHealth } from "../../health.js";
 import { attentionItems, overviewHeadline, type AttentionItem, type OverviewHeadline } from "../../overview.js";
-import { type OperatorState } from "../../view.js";
+import type { OperatorState } from "../../view.js";
 import {
   ContractState,
   ContractStateView,
@@ -19,7 +19,7 @@ import { CopyButton } from "../components/copy-button.js";
 import { Icon } from "../components/icons.js";
 import { Card, MemberMark, PageLink, Pill } from "../components/parts.js";
 import { OverviewSkeleton, PendingLine, Skeleton } from "../components/skeletons.js";
-import { NavigateToPage, RetryLoad } from "../shell/commands.js";
+import { RetryLoad } from "../shell/commands.js";
 
 const opaque = <A>(name: string) =>
   Schema.declare<A>((input): input is A => Predicate.isObject(input), { identifier: name });
@@ -69,13 +69,10 @@ export const overviewProjection = () => {
 };
 
 const OverviewMessage = UiSchema.TaggedEnum({
-  ClickedLink: { href: Schema.String },
   ClickedRetryLoad: {},
 });
 
 type H = Html.H<typeof OverviewMessage.Type>;
-
-const follow = (href: string) => OverviewMessage.ClickedLink({ href });
 
 const Legend = (h: H, entries: ReadonlyArray<readonly [tone: string, count: number, label: string]>) =>
   h.ul
@@ -94,7 +91,7 @@ const StatHead = (h: H, label: string, href?: string) =>
   h.div.class("stat-head").children(
     h.h2.class("stat-label").children(label),
     href
-      ? PageLink(h, href, follow)
+      ? PageLink(h, href)
           .class("stat-link")
           .attr("aria-label", `View ${label.toLowerCase()}`)
           .children(Icon(h, "back", 14))
@@ -217,10 +214,7 @@ const AttentionRow = (h: H, item: AttentionItem) => {
             .attr("title", `${item.subject} ${item.problem}`)
             .children(
               item.href
-                ? PageLink(h, item.href, follow)
-                    .attr("title", item.subject)
-                    .attr("aria-label", item.subject)
-                    .children(subject)
+                ? PageLink(h, item.href).attr("title", item.subject).attr("aria-label", item.subject).children(subject)
                 : subject,
               " ",
               item.problem,
@@ -240,7 +234,7 @@ const AttentionRow = (h: H, item: AttentionItem) => {
             })
           : null,
         item.action
-          ? PageLink(h, item.action.href, follow)
+          ? PageLink(h, item.action.href)
               .class("btn", "sm")
               .attr("aria-label", item.action.ariaLabel)
               .children(item.action.label)
@@ -303,7 +297,6 @@ export const OverviewPageNoDeps = Html.component({
 }).make({
   init: () => null,
   update: {
-    ClickedLink: ($, { href }) => $.run(NavigateToPage.make({ href })),
     ClickedRetryLoad: ($) => $.run(RetryLoad.make()),
   },
   view: (h) => {
@@ -337,4 +330,4 @@ export const OverviewPageNoDeps = Html.component({
   },
 });
 
-export const OverviewPage = OverviewPageNoDeps.pipe(Component.provide([NavigateToPage.layer, RetryLoad.layer]));
+export const OverviewPage = OverviewPageNoDeps.pipe(Component.provide([RetryLoad.layer]));

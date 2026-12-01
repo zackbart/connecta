@@ -1,10 +1,10 @@
 import { Component, Mount, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Schema, Stream } from "effect";
-import { PAGE_META, type OperatorPage } from "../../view.js";
+import { PAGE_META } from "../../view.js";
 import { auth, productName } from "../config.js";
 import { AccountMenu } from "./account-menu.js";
-import { ForgetBearer, NavigateToPage, SignOut, shellCommandLayers, commandLayers } from "./commands.js";
+import { ForgetBearer, SignOut, shellCommandLayers, commandLayers } from "./commands.js";
 import { Scheme, ShellControls } from "./controls.js";
 import { OperatorView, viewChanges } from "./operator-view.js";
 
@@ -28,7 +28,6 @@ const KeepCurrentInView = Mount.makeStream(
 const NavMessage = UiSchema.TaggedEnum({
   ChangedOperatorView: { view: OperatorView },
   ChangedScheme: { scheme: Scheme },
-  ClickedPageLink: { page: Schema.String },
   RequestedSessionActionAccount: {},
 });
 
@@ -59,7 +58,6 @@ const OperatorNavNoDeps = Html.component({
   update: {
     ChangedOperatorView: ($, { view }) => $.evolve({ view }),
     ChangedScheme: ($, { scheme }) => $.evolve({ scheme }),
-    ClickedPageLink: ($, { page }) => $.run(NavigateToPage.make({ href: PAGE_META[page as OperatorPage].path })),
     RequestedSessionActionAccount: ($) => $.run(sessionAction() === "signOut" ? SignOut.make() : ForgetBearer.make()),
   },
   subscriptions: () => [
@@ -96,14 +94,6 @@ const OperatorNavNoDeps = Html.component({
               .attr(
                 "aria-current",
                 view.page === page || (page === "connections" && view.page === "connector") ? "page" : undefined,
-              )
-              .on(
-                "click",
-                (click) =>
-                  click.button !== 0 || click.meta || click.ctrl || click.shift || click.alt
-                    ? undefined
-                    : NavMessage.ClickedPageLink({ page }),
-                { preventDefault: true },
               )
               .children(PAGE_META[page].label),
           ),
