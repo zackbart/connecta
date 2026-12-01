@@ -423,6 +423,8 @@ const ActivityModel = Schema.Struct({
 });
 type ActivityModel = typeof ActivityModel.Type;
 
+const queryOf = (route: OperatorRoute) => route.search.q ?? "";
+
 const compositionInputTypes = new Set([
   "insertCompositionText",
   "deleteCompositionText",
@@ -432,6 +434,22 @@ const compositionInputTypes = new Set([
 
 const pushSearch = (route: OperatorRoute, value: string) =>
   Router.patchSearch(OperatorRoute, route, { q: value || undefined }, { history: "push" }).pipe(Command.asNoop);
+
+const isOperatorRoute = Schema.is(OperatorRoute);
+
+class PushComposedSearch extends Command.Service<PushComposedSearch>()("operator/PushComposedSearch", {
+  args: { route: OperatorRoute, value: Schema.String },
+  success: Component.Noop,
+}) {
+  static readonly layer = this.toLayer(
+    Router.Router.useSync((router) => ({ route, value }) => {
+      const live = router.location().route;
+      return isOperatorRoute(live) && queryOf(live) === value
+        ? Effect.succeed(Component.noop)
+        : Effect.as(router.patchSearch(route, { q: value || undefined }, { history: "push" }), Component.noop);
+    }),
+  );
+}
 
 const samePage = (a: OperatorRoute, b: OperatorRoute) => a._tag === b._tag && routePath(a) === routePath(b);
 
@@ -458,7 +476,9 @@ export const ActivityViewNoDeps = Html.component({
     },
     ComposedSearch: ($, { value }) => {
       const ended = $.evolve({ composition: "none", composedValue: value });
-      return $.model.composition === "superseded" ? ended : ended.run(pushSearch($.model.route, value));
+      return $.model.composition === "superseded"
+        ? ended
+        : ended.run(PushComposedSearch.make({ route: $.model.route, value }));
     },
     ChangedRoute: ($, { route }) =>
       samePage(route, $.model.route)
@@ -518,5 +538,5 @@ export const ActivityViewNoDeps = Html.component({
 });
 
 export const ActivityView = ActivityViewNoDeps.pipe(
-  Component.provide([LoadActivity.layer, RetryCollection.layer, RetryLoad.layer]),
+  Component.provide([LoadActivity.layer, RetryCollection.layer, RetryLoad.layer, PushComposedSearch.layer]),
 );

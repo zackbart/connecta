@@ -730,6 +730,60 @@ test("Activity search pushes what the field holds when a composition over a sele
   await clean(page);
 });
 
+test("Activity search keeps Forward when a composition commits the query a differently spelled URL holds", async ({
+  page,
+}) => {
+  await session(page);
+  await page.goto(origin + "/activity?q=%61bc");
+  const search = activitySearch(page);
+  await expect(search).toHaveValue("abc");
+  await search.press("End");
+  await search.press("d");
+  await expectSearch(page, "abcd");
+  await page.goBack();
+  await expectSearch(page, "abc");
+  const entries = await page.evaluate<number>("history.length");
+  await page.evaluate(`(() => {
+    const input = document.getElementById("activitySearch");
+    input.focus();
+    input.setSelectionRange(1, 2);
+  })()`);
+  const ime = await imeSession(page);
+  await ime.compose("b");
+  await ime.commit("b");
+  await ime.detach();
+  await expectSearch(page, "abc");
+  expect(new URL(page.url()).search).toBe("?q=%61bc");
+  expect(await page.evaluate<number>("history.length")).toBe(entries);
+  await page.goForward();
+  await expectSearch(page, "abcd");
+  await clean(page);
+});
+
+test("Activity search keeps an empty query parameter when a composition is cancelled at the caret", async ({
+  page,
+}) => {
+  await session(page);
+  await page.goto(origin + "/activity?q=");
+  await expect(page.locator(".activity-item")).toHaveCount(3);
+  const search = activitySearch(page);
+  await search.focus();
+  const entries = await page.evaluate<number>("history.length");
+  const ime = await imeSession(page);
+  await ime.compose("にほ");
+  await expect(search).toHaveValue("にほ");
+  await ime.cancel();
+  await ime.detach();
+  await expect(search).toHaveValue("");
+  await search.press("z");
+  await expectSearch(page, "z");
+  expect(await page.evaluate<number>("history.length")).toBe(entries + 1);
+  await page.goBack();
+  await expect(search).toHaveValue("");
+  await expect.poll(() => new URL(page.url()).search).toBe("?q=");
+  await clean(page);
+});
+
 test("legacy pages and connector tabs replace their URL and preserve handoff queries", async ({ page }) => {
   await session(page);
   for (const [oldPath, path, heading] of [
