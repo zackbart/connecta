@@ -295,7 +295,7 @@ test("moving between two connectors' details focuses the new connector's heading
   await openShell(page);
   const heading = (id: string) => page.locator(`#connectorHeading-${id}`);
   const open = async (name: string) => {
-    await page.keyboard.press("ControlOrMeta+k");
+    await page.getByRole("button", { name: "Search" }).click();
     await page.getByPlaceholder("Search pages, connectors, tools…").fill(name);
     await expect(page.getByRole("option", { name, exact: true })).toBeVisible();
     await page.keyboard.press("Enter");

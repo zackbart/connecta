@@ -2347,11 +2347,15 @@ exhausted automatic recovery, or a render for another content owner that
 still lacks its target. Page navigation
 requests the page heading, or nothing on the member page, which no route
 changes. A path change from one connector's detail to another's counts as a
-page change; a hash or query change alone does not. Each connector's detail
-heading has its own id, `connectorHeading-<id>`, so a request for the new
-connector's heading cannot land on the outgoing connector's heading while
-that page is still rendered: it defers until the new heading mounts. Sign-in and a role-pending Retry pass their landing to the read they
-start: that read lands focus on the heading that replaces the gate, even
+page change; a hash or query change alone does not. The controller records
+the detail's connector (`detailConnector`) with the page, and the detail page
+and its heading id, `connectorHeading-<id>`, come from it rather than from
+the router location. The first render after a link or palette navigation,
+which runs before the router has moved, therefore already shows the new
+connector, and a request for one connector's heading can never land on
+another's. The location's hash, handoff and route apply once the route
+names that connector. Sign-in and a role-pending Retry pass their landing to
+the read they start: that read lands focus on the heading that replaces the gate, even
 past its deadline, and no other read does.
 Pages live in `app/pages/`, and the parts they share (icons, marks, skeletons,
 contract states, dialogs, the copy button, the credential form, the connection
