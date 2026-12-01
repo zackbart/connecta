@@ -67,17 +67,19 @@ export const pageProjection = () => {
           data: list(state, steady(state), searchOf(location.url).get("view") === "matrix" ? "matrix" : "list"),
         }),
       );
-    if (content === "connector")
+    if (content === "connector") {
+      const here = connectorId(location.route) === state.detailConnector;
       return keep(
         PageData.Connector({
           data: detail(state, steady(state), {
-            id: connectorId(location.route),
-            hash: location.hash,
-            handoff: searchOf(location.url).get("h"),
-            route: routeOf(location.route, "Connector"),
+            id: state.detailConnector,
+            hash: here ? location.hash : "",
+            handoff: here ? searchOf(location.url).get("h") : null,
+            route: here ? routeOf(location.route, "Connector") : null,
           }),
         }),
       );
+    }
     if (content === "endpoints")
       return PageData.Endpoints({ data: endpoints(state, steady(state)), recovering: contractRecovering(state) });
     if (content === "tokens") return PageData.Tokens({ data: tokens(state, issuedToken()) });

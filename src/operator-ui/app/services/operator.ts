@@ -12,7 +12,9 @@ import {
   info,
   oauthDoneNotice,
   operatorRole,
+  connectorOfPath,
   pageForPath,
+  pageHeadingId,
   refusedNotice,
   resetIdentity,
   safeHttpHref,
@@ -393,7 +395,7 @@ export const operatorControllerLayer = Layer.effect(
           loadFailure: null,
           admissionValid: true,
           contractPhase: "ready",
-          ...landed(land, `${state().page}Heading`),
+          ...landed(land, pageHeading()),
         });
         resetRecovery(false);
         yield* refreshSnapshot(undefined, undefined, contract, publication, session);
@@ -741,12 +743,12 @@ export const operatorControllerLayer = Layer.effect(
     /* navigation ---------------------------------------------------------- */
 
     function setPage(page: OperatorPage, focus = false): void {
-      let next = withPage(state(), page);
+      let next = { ...withPage(state(), page), detailConnector: connectorOfPath(currentPath) };
       const unchangedView = next.session === "ready" && (next.role === "member" || displayRole(next) === "member");
       if (focus && !unchangedView) {
         next = {
           ...next,
-          pendingFocus: next.session === "ready" ? `${page}Heading` : "gateHeading",
+          pendingFocus: next.session === "ready" ? pageHeadingId(page, next.detailConnector) : "gateHeading",
           focusIfLost: null,
           focusRequestId: newFocusRequest(),
         };
@@ -756,6 +758,9 @@ export const operatorControllerLayer = Layer.effect(
 
     let currentPath = typeof window === "undefined" ? "/" : window.location.pathname;
     let navigationRevision = 0;
+
+    if (state().page === "connector") store.set({ detailConnector: connectorOfPath(currentPath) });
+    const pageHeading = () => pageHeadingId(state().page, state().detailConnector);
 
     function routeChanged(path: string): void {
       if (path !== currentPath) {
@@ -769,7 +774,8 @@ export const operatorControllerLayer = Layer.effect(
         }
       }
       const page = pageForPath(path);
-      if (state().page !== page) setPage(page, true);
+      const connector = connectorOfPath(path);
+      if (state().page !== page || (connector !== null && connector !== state().detailConnector)) setPage(page, true);
     }
 
     /* oauth --------------------------------------------------------------- */
@@ -1105,12 +1111,12 @@ export const operatorControllerLayer = Layer.effect(
       resetRecovery();
       lastReturnPass = now;
       const land = state().role === null;
-      set({ pendingFocus: state().role === "member" ? "memberHeading" : `${state().page}Heading` });
+      set({ pendingFocus: state().role === "member" ? "memberHeading" : pageHeading() });
       return loadCurrent(true, land);
     });
 
     const retryCollection = Effect.suspend(() => {
-      set({ pendingFocus: `${state().page}Heading` });
+      set({ pendingFocus: pageHeading() });
       return loadActivity(true);
     });
 
@@ -1725,11 +1731,7 @@ export const operatorControllerLayer = Layer.effect(
       clerkSignedIn: clerk.signedIn,
       boot,
       routeChanged: (path) => Effect.sync(() => routeChanged(path)),
-      navigated: (page, path) =>
-        Effect.sync(() => {
-          routeChanged(path);
-          setPage(page, true);
-        }),
+      navigated: (path) => Effect.sync(() => routeChanged(path)),
       returnedToTab: Effect.sync(onReturn),
       signIn,
       signOut,
@@ -1737,6 +1739,7 @@ export const operatorControllerLayer = Layer.effect(
       forgetBearer,
       retryLoad,
       retryCollection,
+      requestFocusIfLost: (target) => Effect.sync(() => set({ focusIfLost: target })),
       focusHandled: (request) =>
         Effect.sync(() => {
           if (focusRequested(request)) dropFocusRequest();

@@ -9,7 +9,6 @@ import {
   type MapEdge,
   type MapNode,
 } from "../../connection-map.js";
-import { pageForPath } from "../../view.js";
 import { NavigateToPage } from "../shell/commands.js";
 import { DrawMapNodes, type MapNodeEvent } from "./map-nodes.js";
 import { decorative } from "./marks.js";
@@ -151,7 +150,7 @@ export const ConnectionMapViewNoDeps = Html.component({
     HoveredMapNode: ($, { id }) => $.evolve({ hovered: id }),
     FocusedMapNode: ($, { id }) => $.evolve({ focused: id, current: (current) => id ?? current, moveTo: null }),
     MovedMapFocus: ($, { to }) => $.evolve({ current: to, moveTo: to }),
-    ClickedLink: ($, { href }) => $.run(NavigateToPage.make({ page: pageForPath(href.replace(/[?#].*$/, "")), href })),
+    ClickedLink: ($, { href }) => $.run(NavigateToPage.make({ href })),
   },
   view: (h, model) => {
     const { map } = h.props;

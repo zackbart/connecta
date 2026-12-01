@@ -2332,7 +2332,7 @@ and history stream emits, so a late event never re-renders an older page.
 
 **Focus requests.** The controller holds at most one focus request: a
 `pendingFocus` target to focus, or a `focusIfLost` target to focus only when
-focus is on the body, a disconnected node or a disabled control. Every new
+focus is on the body, a disconnected node, a disabled control or inert content (such as a tab panel being left). Every new
 request replaces the whole request and takes a fresh `focusRequestId`, even
 for the same target. `FocusPendingTarget` carries the id and the content
 owner of the render that scheduled it, and acts only while that id is
@@ -2346,8 +2346,26 @@ hidden or the window losing focus discards it, as does a newer request,
 exhausted automatic recovery, or a render for another content owner that
 still lacks its target. Page navigation
 requests the page heading, or nothing on the member page, which no route
-changes. Sign-in and a role-pending Retry pass their landing to the read they
-start: that read lands focus on the heading that replaces the gate, even
+changes. A request comes only from a change of path, whether the router
+reports it or a link or the palette announces it first: a path change from
+one connector's detail to another's counts as a page change, and a hash or
+query change alone does not. A palette pick on the path already shown either
+changes nothing and closes only the palette, as Escape does, or changes a
+connector's tab: the palette then closes with its usual focus return (or with
+none when Appearance is open underneath, which closes too), and two frames
+later, after that return has run, it asks the controller for a `focusIfLost`
+request for the new tab's `connectorTab-<tab>` id, which lands only if the
+return found nothing to focus. The controller records
+the detail's connector (`detailConnector`) with the page, and the detail page
+and its heading id, `connectorHeading-<id>`, come from it rather than from
+the router location. The first render after a link or palette navigation,
+which runs before the router has moved, therefore already shows the new
+connector, and a request for one connector's heading can never land on
+another's. The connector and role-pending headings are keyed by their id, so
+a new connector's heading is a new element and focusing it fires `focusin`
+even when the previous heading had focus. The location's hash, handoff and
+route apply once the route names that connector. Sign-in and a role-pending Retry pass their landing to
+the read they start: that read lands focus on the heading that replaces the gate, even
 past its deadline, and no other read does.
 Pages live in `app/pages/`, and the parts they share (icons, marks, skeletons,
 contract states, dialogs, the copy button, the credential form, the connection

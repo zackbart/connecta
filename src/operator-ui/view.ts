@@ -79,8 +79,18 @@ export function checkingCopy(): string {
   return "Checking your session…";
 }
 
+export function connectorOfPath(path: string): string | null {
+  return /^\/connectors\/([a-z0-9_-]+)$/.exec(path)?.[1] ?? null;
+}
+
+export function pageHeadingId(page: OperatorPage, connector: string | null): string {
+  return page === "connector" && connector !== null ? `connectorHeading-${connector}` : `${page}Heading`;
+}
+
+export const connectorTabId = (tab: string): string => `connectorTab-${tab}`;
+
 export function pageForPath(path: string): OperatorPage {
-  if (/^\/connectors\/[a-z0-9_-]+$/.test(path)) return "connector";
+  if (connectorOfPath(path) !== null) return "connector";
   if (path === "/tokens") return "tokens";
   const match = OPERATOR_PAGES.find((page) => PAGE_META[page].path === canonicalOperatorPath(path));
   return match ?? "connections";
@@ -447,6 +457,7 @@ export interface OperatorState {
   unresolvedSlots: string[];
   tokenBusy: boolean;
   page: OperatorPage;
+  detailConnector: string | null;
   /**
    * Bumped by every identity change. Async work captures it before awaiting and
    * throws its result away if the operator is no longer the one who asked —
@@ -590,6 +601,7 @@ export function activityAllowed(state: Pick<OperatorState, "contract">): boolean
 export function initialState(page: OperatorPage): OperatorState {
   return {
     page,
+    detailConnector: null,
     generation: 0,
     session: "loading",
     gate: null,

@@ -347,7 +347,7 @@ describe("overview page", () => {
           .toHaveText(/Empty slot needs a credential/)
           .click(HtmlLocator.role("link", { name: "View endpoints" }));
         expect(s.current.defaultPrevented).toBe(true);
-        s.expectExact(commands.NavigateToPage.make({ page: "endpoints", href: "/endpoints" })).resolve(
+        s.expectExact(commands.NavigateToPage.make({ href: "/endpoints" })).resolve(
           commands.NavigateToPage,
           Component.noop,
         );
@@ -423,7 +423,7 @@ const listData = (state: OperatorState, url = "/connectors") => {
 };
 
 const detailData = (state: OperatorState, id: string, hash = "") => {
-  const page = pageOf({ ...state, page: "connector" }, `/connectors/${id}`, hash);
+  const page = pageOf({ ...state, page: "connector", detailConnector: id }, `/connectors/${id}`, hash);
   if (page?._tag !== "Connector") throw new Error("expected a connector's detail");
   return page.data;
 };
@@ -479,8 +479,12 @@ describe("connector pages", () => {
     const detail = detailData(state, "slack", "#connection");
     expect(detail).toMatchObject({ id: "slack", tab: "connection", auth: { handoff: null, editing: false } });
     expect(detailData(state, "slack", "#nope").tab).toBe("tools");
-    const handoff = pageOf({ ...state, page: "connector" }, "/connectors/slack?h=signed", "#connection");
+    const detailOf = { ...state, page: "connector" as const, detailConnector: "slack" };
+    const handoff = pageOf(detailOf, "/connectors/slack?h=signed", "#connection");
     expect(handoff?._tag === "Connector" && handoff.data.auth?.handoff).toBe("signed");
+    const ahead = pageOf({ ...detailOf, detailConnector: "github" }, "/connectors/slack?h=signed", "#connection");
+    expect(ahead).toMatchObject({ _tag: "Connector", data: { id: "github", tab: "tools", activity: null } });
+    expect(ahead?._tag === "Connector" && ahead.data.auth?.handoff).toBeNull();
     expect(pageOf({ ...state, page: "settings" }, "/settings")?._tag).toBe("Settings");
   });
 
@@ -505,7 +509,7 @@ describe("connector pages", () => {
           .resolve(connectorCommands.LoadOperatorContract, Component.noop)
           .click(HtmlLocator.role("link", { name: "Empty slot" }));
         expect(s.current.defaultPrevented).toBe(true);
-        s.expectExact(commands.NavigateToPage.make({ page: "connector", href: "/connectors/slot" })).resolve(
+        s.expectExact(commands.NavigateToPage.make({ href: "/connectors/slot" })).resolve(
           commands.NavigateToPage,
           Component.noop,
         );
@@ -663,7 +667,7 @@ describe("connection map", () => {
         s.send({ _tag: "FocusedMapNode", id: null });
         expect(s.model).toMatchObject({ focused: null, current: callers[1]!.id });
         s.send({ _tag: "ClickedLink", href: "/endpoints#pool:team" })
-          .expectExact(commands.NavigateToPage.make({ page: "endpoints", href: "/endpoints#pool:team" }))
+          .expectExact(commands.NavigateToPage.make({ href: "/endpoints#pool:team" }))
           .resolve(commands.NavigateToPage, Component.noop);
       }),
     ));
@@ -1113,8 +1117,11 @@ describe("pending page", () => {
         const project = pendingPage.pendingProjection();
         const loading = { ...initialState("endpoints"), session: "loading" as const };
         const first = project(loading);
-        expect(first).toMatchObject({ page: "endpoints", loading: true });
+        expect(first).toMatchObject({ page: "endpoints", heading: "endpointsHeading", loading: true });
         expect(project({ ...loading })).toBe(first);
+        expect(project({ ...loading, page: "connector", detailConnector: "notes" })).toMatchObject({
+          heading: "connectorHeading-notes",
+        });
         const failed = project({ ...loading, session: "ready", contractPhase: "error" });
         expect(failed).toMatchObject({ loading: false, contract: { _tag: "Waiting", failed: true, retry: true } });
         const s = yield* Scene.make(pendingPage.PendingPageNoDeps, { data: first });
@@ -1132,7 +1139,11 @@ describe("pending page", () => {
 });
 
 describe("shell controls", () => {
-  const props = { pages: ["overview", "endpoints", "activity"] as const, recovering: false, scheme: "light" as const };
+  const props = {
+    pages: ["overview", "endpoints", "activity"] as const,
+    recovering: false,
+    scheme: "light" as const,
+  };
   const pageLabel = (value: string) => `\u0000${value}`;
 
   it("ranks matches by how closely they fit, keeping each group together", () => {
@@ -1159,9 +1170,60 @@ describe("shell controls", () => {
         s.send({ _tag: "PressedShortcut" }).send({ _tag: "UpdatedQuery", value: "act", reason: "input-change" });
         expect(s.model).toMatchObject({ palette: true, query: "act" });
         s.send({ _tag: "UpdatedQuery", value: `act${pageLabel("page:activity")}`, reason: "item-press" }).expectExact(
-          commands.NavigateToPage.make({ page: "activity", href: "/activity" }),
+          commands.NavigateToPage.make({ href: "/activity" }),
         );
         expect(s.model).toMatchObject({ palette: false, appearance: false, returnFocus: false, query: "" });
+        s.resolve(commands.NavigateToPage, Component.noop);
+      }),
+    ));
+
+  it("acts as Escape for the view already shown, and asks for the new tab if a same-path pick loses focus", () =>
+    story(
+      Effect.gen(function* () {
+        const at = (url: string) => {
+          const { href, pathname, hash } = new URL(url, "https://deployment.example");
+          vi.stubGlobal("window", { location: { href, pathname, hash } });
+        };
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()));
+        const s = yield* Story.make(controls.ShellControlsNoDeps, props);
+        s.send({ _tag: "ChangedEntries", entries: controls.paletteEntries()(maintainerState()) });
+
+        at("/activity?q=deploy");
+        s.send({ _tag: "ClickedAppearance" }).send({ _tag: "PressedShortcut" });
+        s.send({ _tag: "UpdatedQuery", value: pageLabel("page:activity"), reason: "item-press" }).expectNone();
+        expect(s.model).toMatchObject({ palette: false, appearance: true, returnFocus: true });
+
+        at("/connectors/github");
+        s.send({ _tag: "PressedShortcut" })
+          .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
+          .expectNone();
+        expect(s.model).toMatchObject({ palette: false, appearance: true });
+
+        at("/connectors/github#activity");
+        s.send({ _tag: "PressedShortcut" })
+          .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
+          .expectExact(
+            commands.NavigateToPage.make({ href: "/connectors/github#tools" }),
+            controls.FocusTabIfLost.make({ target: "connectorTab-tools" }),
+          );
+        expect(s.model).toMatchObject({ palette: false, appearance: false, returnFocus: false });
+        s.resolve(commands.NavigateToPage, Component.noop).resolve(controls.FocusTabIfLost, Component.noop);
+        s.send({ _tag: "SettledPalette" }).expectNone();
+
+        s.send({ _tag: "ClickedSearch" })
+          .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
+          .expectExact(
+            commands.NavigateToPage.make({ href: "/connectors/github#tools" }),
+            controls.FocusTabIfLost.make({ target: "connectorTab-tools" }),
+          );
+        expect(s.model.returnFocus).toBe(true);
+        s.resolve(commands.NavigateToPage, Component.noop).resolve(controls.FocusTabIfLost, Component.noop);
+
+        at("/endpoints");
+        s.send({ _tag: "ClickedSearch" })
+          .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
+          .expectExact(commands.NavigateToPage.make({ href: "/connectors/github#tools" }));
+        expect(s.model.returnFocus).toBe(false);
         s.resolve(commands.NavigateToPage, Component.noop);
       }),
     ));
@@ -1701,7 +1763,7 @@ describe("top bar", () => {
           scheme: "light",
         });
         s.send({ _tag: "ClickedPageLink", page: "activity" }).expectExact(commands.NavigateToPage);
-        expect(s.pending[0]!.command.args).toEqual({ page: "activity", href: "/activity" });
+        expect(s.pending[0]!.command.args).toEqual({ href: "/activity" });
         s.resolve(commands.NavigateToPage, Component.noop);
         s.send({ _tag: "RequestedSessionActionAccount" })
           .expectExact(commands.ForgetBearer)

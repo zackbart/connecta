@@ -59,7 +59,7 @@ const OperatorNavNoDeps = Html.component({
   update: {
     ChangedOperatorView: ($, { view }) => $.evolve({ view }),
     ChangedScheme: ($, { scheme }) => $.evolve({ scheme }),
-    ClickedPageLink: ($, { page }) => $.run(NavigateToPage.make({ page, href: PAGE_META[page as OperatorPage].path })),
+    ClickedPageLink: ($, { page }) => $.run(NavigateToPage.make({ href: PAGE_META[page as OperatorPage].path })),
     RequestedSessionActionAccount: ($) => $.run(sessionAction() === "signOut" ? SignOut.make() : ForgetBearer.make()),
   },
   subscriptions: () => [
@@ -116,7 +116,11 @@ const OperatorNavNoDeps = Html.component({
           ready
             ? ShellControls(h, {
                 key: "controls",
-                props: { pages: view.pages, recovering: view.recovering, scheme },
+                props: {
+                  pages: view.pages,
+                  recovering: view.recovering,
+                  scheme,
+                },
                 onEmit: { ChangedScheme: ({ scheme }) => NavMessage.ChangedScheme({ scheme }) },
               })
             : null,

@@ -4,7 +4,13 @@ import { OperatorController } from "../services/controller.js";
 
 export function focusLost(): boolean {
   const active = document.activeElement;
-  return !active || active === document.body || !active.isConnected || (active as HTMLButtonElement).disabled === true;
+  return (
+    !active ||
+    active === document.body ||
+    !active.isConnected ||
+    (active as HTMLButtonElement).disabled === true ||
+    active.closest("[inert]") !== null
+  );
 }
 
 const takeRequestedFocus = (node: HTMLElement) =>

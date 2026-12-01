@@ -168,7 +168,7 @@ test("each page's heading takes focus across the Overview, Endpoints and the con
   await nav.getByRole("link", { name: "Connectors", exact: true }).click();
   await expect(page.locator("#connectionsHeading")).toBeFocused();
   await page.getByRole("link", { name: "GitHub", exact: true }).click();
-  await expect(page.locator("#connectorHeading")).toBeFocused();
+  await expect(page.locator("#connectorHeading-github")).toBeFocused();
   await page.goBack();
   await expect(page.locator("#connectionsHeading")).toBeFocused();
   await nav.getByRole("link", { name: "Endpoints", exact: true }).click();

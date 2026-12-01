@@ -58,6 +58,31 @@ to `/settings`, replacing the history entry. Connector hashes `#config`,
 parameters such as signed handoffs. A pool member sees the
 [member page](#use-the-member-page) on every path.
 
+For a maintainer, moving to another page moves focus to its heading, by link, the ⌘K palette or
+browser Back and Forward. Moving from one connector's detail to another's
+counts as moving page, and focus moves onto the new connector's heading even
+when the previous connector's heading had it. Changing a connector's tab, or
+any other hash or query change on the same path, never moves focus to the
+heading, whatever makes the change: a tab, Back and Forward, a page link to the
+page already shown, or the palette.
+
+A palette pick for the path already shown leaves the operator where Escape
+would, unless the pick changes what the page shows:
+
+- **A pick that changes nothing** acts as Escape. A page entry for the page
+  already shown keeps its current view, filters and opened row, and a connector
+  or tool entry for the tab already shown changes nothing. Only the palette
+  closes; a dialog underneath, such as Appearance, stays open, and focus returns
+  to the element that had it.
+- **A pick that changes a connector's tab** (connector and tool entries open
+  Tools) closes the palette and selects that tab. Focus returns to the element
+  that had it while that element still exists; otherwise it lands on the newly
+  selected tab, never on the page body or the heading. A dialog underneath
+  closes too, and focus then lands on the newly selected tab, as it would after
+  closing the dialog and clicking the tab.
+- **A pick for a different path** goes to that page and focuses its heading,
+  closing any dialog underneath.
+
 ### Overview
 
 - **Status pill.** "N need attention" (red when a connector is failing),

@@ -43,6 +43,7 @@ function controllerHarness(controller: OperatorControllerShape) {
     subscribe: controller.subscribe,
     boot: () => run(controller.boot),
     routeChanged: (path: string) => run(controller.routeChanged(path)),
+    navigated: (path: string) => run(controller.navigated(path)),
     retryLoad: () => run(controller.retryLoad),
     signOut: () => run(controller.signOut),
     forgetBearer: () => run(controller.forgetBearer),
@@ -822,7 +823,7 @@ describe("operator focus requests", () => {
     await store.routeChanged("/connectors");
     const first = store.getState().focusRequestId;
     await store.routeChanged("/connectors/github");
-    mount("connectorHeading");
+    mount("connectorHeading-github");
     await store.routeChanged("/connectors");
     const back = store.getState().focusRequestId;
     expect(store.getState()).toMatchObject({ pendingFocus: "connectionsHeading" });
@@ -837,6 +838,56 @@ describe("operator focus requests", () => {
     await focusPendingTarget(back);
     expect(focused).toEqual(["connectionsHeading"]);
     expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: null });
+  });
+
+  it("moving from one connector's detail to another's requests the new heading, which the outgoing render cannot take", async () => {
+    const loaded = await loadStore({ id: "sess_a", getToken: async () => "token-a" });
+    const { store, controller, fetchMock } = loaded;
+    await bootMaintainer(loaded);
+    const mounted = new Map<string, { focus: () => void; closest: () => null }>();
+    const focused: string[] = [];
+    vi.stubGlobal("document", {
+      body: {},
+      activeElement: null,
+      getElementById: (id: string) => mounted.get(id) ?? null,
+    });
+    const mount = (id: string) => mounted.set(id, { focus: () => void focused.push(id), closest: () => null });
+    const focusPendingTarget = (request: number) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const command = yield* FocusPendingTarget;
+          return yield* command({ request, owner: "connector" });
+        }).pipe(
+          Effect.provide(FocusPendingTarget.layer),
+          Effect.provideService(OperatorController, controller),
+        ) as Effect.Effect<unknown>,
+      );
+
+    fetchMock.mockResolvedValue(Response.json(uiData("operator")));
+    await store.routeChanged("/connectors/github");
+    expect(store.getState()).toMatchObject({ pendingFocus: "connectorHeading-github" });
+    mount("connectorHeading-github");
+    await focusPendingTarget(store.getState().focusRequestId);
+    expect(focused).toEqual(["connectorHeading-github"]);
+
+    await store.routeChanged("/connectors/linear");
+    const request = store.getState().focusRequestId;
+    expect(store.getState()).toMatchObject({ pendingFocus: "connectorHeading-linear" });
+    await focusPendingTarget(request);
+    expect(focused).toEqual(["connectorHeading-github"]);
+    expect(store.getState()).toMatchObject({ pendingFocus: "connectorHeading-linear", focusRequestId: request });
+
+    mounted.clear();
+    mount("connectorHeading-linear");
+    await focusPendingTarget(request);
+    expect(focused).toEqual(["connectorHeading-github", "connectorHeading-linear"]);
+    expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: null });
+
+    await store.routeChanged("/connectors/linear");
+    await store.navigated("/connectors/linear");
+    expect(store.getState()).toMatchObject({ pendingFocus: null, focusRequestId: request });
+    await store.navigated("/connectors/github");
+    expect(store.getState()).toMatchObject({ pendingFocus: "connectorHeading-github" });
   });
 
   it("defers a heading that has not mounted, then discards it once a view without it replaces that page", async () => {
