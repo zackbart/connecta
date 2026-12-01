@@ -110,7 +110,20 @@ every PR, main push, nightly and manual run:
   keep two CI retries. Any failed attempt retains the HTML report, diffs and
   traces as `playwright-report`.
 - `audit` checks core's production lockfile graph and the helper's full graph
-  without installing dependencies.
+  without installing dependencies, then reports core's full graph
+  (`check:security:dev`, development tooling included) as a non-blocking step
+  that raises a warning annotation. The step runs only in the time the job
+  has left, two minutes at most, and is skipped when the required audits leave
+  it under fifteen seconds, so it cannot run out the job's deadline.
+  Development-graph advisories do not fail `check`: most
+  arrive in transitive Cloudflare and deployment tooling that a change here
+  can sometimes patch only after upstream releases, and blocking every PR on
+  them would stall unrelated work. The annotation on every PR and nightly run
+  keeps them visible, and says whether an advisory was found or the audit
+  timed out, was skipped or could not complete; file an issue and clear one by moving the lockfile, then the
+  smallest tool release that fixes it, then a scoped `overrides` entry in
+  `pnpm-workspace.yaml` naming the dependent (`miniflare>ws`). Drop an override
+  once the dependent's own release resolves a patched version.
 - `eve` uses Node 24 for the separate helper's typecheck, tests, build and
   packed-consumer runtime/type smoke against real Eve.
 
