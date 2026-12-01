@@ -6,7 +6,7 @@ import type { OperatorUiContractV2 } from "../../contract.js";
 import { fixPrompt } from "../../fix-prompts.js";
 import { shownHealth, type SteadyHealth } from "../../health.js";
 import { attentionItems, overviewHeadline, type AttentionItem, type OverviewHeadline } from "../../overview.js";
-import { pageForPath, type OperatorState } from "../../view.js";
+import { type OperatorState } from "../../view.js";
 import {
   ContractState,
   ContractStateView,
@@ -303,7 +303,7 @@ export const OverviewPageNoDeps = Html.component({
 }).make({
   init: () => null,
   update: {
-    ClickedLink: ($, { href }) => $.run(NavigateToPage.make({ page: pageForPath(href.replace(/[?#].*$/, "")), href })),
+    ClickedLink: ($, { href }) => $.run(NavigateToPage.make({ href })),
     ClickedRetryLoad: ($) => $.run(RetryLoad.make()),
   },
   view: (h) => {

@@ -261,7 +261,7 @@ export const ConnectorMatrixNoDeps = Html.component({
     PlacedPopover: ($, side) => $.evolve({ side: { block: side.block, inline: side.inline } }),
     DismissedPopover: ($) => $.evolve({ open: null, side: null }),
     StartedRecovery: ($) => $.evolve({ open: null, side: null }),
-    ClickedConnectorLink: ($, { href }) => $.run(NavigateToPage.make({ page: "connector", href })),
+    ClickedConnectorLink: ($, { href }) => $.run(NavigateToPage.make({ href })),
   },
   subscriptions: ({ props }) =>
     props.recovering ? [Subscription.make("recovery", Stream.make(MatrixMessage.StartedRecovery()))] : [],

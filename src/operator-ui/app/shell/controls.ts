@@ -2,7 +2,14 @@ import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Autocomplete, Tabs, type AutocompleteItem } from "@effect/ui-kit";
 import { Html, HtmlSubscription } from "@effect/ui/html";
 import { Effect, Schema, Stream } from "effect";
-import { OPERATOR_PAGES, PAGE_META, type OperatorPage, type OperatorState } from "../../view.js";
+import {
+  connectorOfPath,
+  OPERATOR_PAGES,
+  PAGE_META,
+  pageForPath,
+  type OperatorPage,
+  type OperatorState,
+} from "../../view.js";
 import { schemePinned } from "../config.js";
 import { SCHEME_KEY } from "../scheme.js";
 import { Dialog } from "../components/dialog.js";
@@ -299,7 +306,13 @@ const closed = { palette: false, appearance: false, queued: false, query: "" } a
 
 export const ShellControlsNoDeps = Html.component({
   name: "ShellControls",
-  props: Schema.Struct({ pages: Schema.Array(Page), recovering: Schema.Boolean, scheme: Scheme }),
+  props: Schema.Struct({
+    pages: Schema.Array(Page),
+    page: Page,
+    detailConnector: Schema.NullOr(Schema.String),
+    recovering: Schema.Boolean,
+    scheme: Scheme,
+  }),
   model: Schema.Struct({
     palette: Schema.Boolean,
     appearance: Schema.Boolean,
@@ -331,9 +344,9 @@ export const ShellControlsNoDeps = Html.component({
       if (!entry) return $.evolve({ palette: false, query: "" });
       if (entry.target._tag === "Appearance")
         return $.evolve({ palette: false, query: "", queued: !$.model.appearance });
-      return $.evolve({ ...closed, returnFocus: false }).run(
-        NavigateToPage.make({ page: entry.target.page, href: entry.target.href }),
-      );
+      const path = entry.target.href.replace(/[?#].*$/, "");
+      const samePath = pageForPath(path) === $.props.page && connectorOfPath(path) === $.props.detailConnector;
+      return $.evolve({ ...closed, returnFocus: samePath }).run(NavigateToPage.make({ href: entry.target.href }));
     },
     SelectedScheme: ($, { value }) =>
       Schema.is(Scheme)(value)

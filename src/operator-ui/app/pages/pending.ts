@@ -59,7 +59,7 @@ export const PendingPageNoDeps = Html.component({
           .class("page-heading")
           .children(
             h.div.children(
-              h.h1.attr("id", heading).attr("tabindex", "-1").children(PAGE_META[page].label),
+              h.h1.key(heading).attr("id", heading).attr("tabindex", "-1").children(PAGE_META[page].label),
               h.p.class("meta").children(pageDescription(page, productDescription)),
             ),
           ),

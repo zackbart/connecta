@@ -43,6 +43,7 @@ function controllerHarness(controller: OperatorControllerShape) {
     subscribe: controller.subscribe,
     boot: () => run(controller.boot),
     routeChanged: (path: string) => run(controller.routeChanged(path)),
+    navigated: (path: string) => run(controller.navigated(path)),
     retryLoad: () => run(controller.retryLoad),
     signOut: () => run(controller.signOut),
     forgetBearer: () => run(controller.forgetBearer),
@@ -883,7 +884,10 @@ describe("operator focus requests", () => {
     expect(store.getState()).toMatchObject({ pendingFocus: null, focusIfLost: null });
 
     await store.routeChanged("/connectors/linear");
+    await store.navigated("/connectors/linear");
     expect(store.getState()).toMatchObject({ pendingFocus: null, focusRequestId: request });
+    await store.navigated("/connectors/github");
+    expect(store.getState()).toMatchObject({ pendingFocus: "connectorHeading-github" });
   });
 
   it("defers a heading that has not mounted, then discards it once a view without it replaces that page", async () => {

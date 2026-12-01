@@ -1,6 +1,6 @@
 import { Command, Component, Router } from "@effect/ui";
 import { Effect, Predicate, Schema } from "effect";
-import { canonicalOperatorPath, type OperatorPage } from "../../view.js";
+import { canonicalOperatorPath } from "../../view.js";
 import { OperatorController, type PreparedOAuth } from "../services/controller.js";
 import { focusLost } from "../components/focus.js";
 import { LEGACY_CONNECTOR_TABS } from "./routes.js";
@@ -183,16 +183,16 @@ export const commandLayers = [
 ] as const;
 
 export class NavigateToPage extends Command.Service<NavigateToPage>()("operator/NavigateToPage", {
-  args: { page: Schema.String, href: Schema.String },
+  args: { href: Schema.String },
   success: Component.Noop,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const controller = yield* OperatorController;
       const router = yield* Router.Router;
-      return ({ page, href }) =>
+      return ({ href }) =>
         Effect.gen(function* () {
-          yield* controller.navigated(page as OperatorPage, new URL(href, window.location.href).pathname);
+          yield* controller.navigated(new URL(href, window.location.href).pathname);
           yield* router.navigate(href);
           return Component.noop;
         });

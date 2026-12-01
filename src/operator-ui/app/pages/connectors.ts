@@ -240,7 +240,7 @@ export const ConnectorsPageNoDeps = Html.component({
     SelectedView: ($, { view }) => $.run(ShowConnectorView.make({ view })),
     ClickedRefresh: ($) => $.run(LoadOperatorContract.make()),
     ClickedRetryLoad: ($) => $.run(RetryOperatorLoad.make()),
-    ClickedConnectorLink: ($, { href }) => $.run(NavigateToPage.make({ page: "connector", href })),
+    ClickedConnectorLink: ($, { href }) => $.run(NavigateToPage.make({ href })),
   },
   view: (h, model) => {
     const { data } = h.props;

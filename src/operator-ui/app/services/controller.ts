@@ -1,5 +1,5 @@
 import { Context, type Brand, type Effect, type Stream } from "effect";
-import type { OperatorPage, OperatorState, PendingConfirm } from "../../view.js";
+import type { OperatorState, PendingConfirm } from "../../view.js";
 
 export type OAuthStartMode = "continue" | "restart";
 
@@ -22,7 +22,7 @@ export interface OperatorControllerShape {
 
   readonly boot: Effect.Effect<void>;
   readonly routeChanged: (path: string) => Effect.Effect<void>;
-  readonly navigated: (page: OperatorPage, path: string) => Effect.Effect<void>;
+  readonly navigated: (path: string) => Effect.Effect<void>;
   readonly returnedToTab: Effect.Effect<void>;
 
   readonly signIn: Effect.Effect<void>;

@@ -1731,11 +1731,7 @@ export const operatorControllerLayer = Layer.effect(
       clerkSignedIn: clerk.signedIn,
       boot,
       routeChanged: (path) => Effect.sync(() => routeChanged(path)),
-      navigated: (page, path) =>
-        Effect.sync(() => {
-          routeChanged(path);
-          setPage(page, true);
-        }),
+      navigated: (path) => Effect.sync(() => routeChanged(path)),
       returnedToTab: Effect.sync(onReturn),
       signIn,
       signOut,

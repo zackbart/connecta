@@ -248,6 +248,7 @@ export const ConnectorDetailPageNoDeps = Html.component({
         h.div.class("conn-head").children(
           h.div.class("conn-title").children(
             h.h1
+              .key(pageHeadingId("connector", id))
               .attr("id", pageHeadingId("connector", id))
               .attr("tabindex", "-1")
               .attr("title", config?.title ?? "Connector")

@@ -455,7 +455,6 @@ export interface OperatorState {
   unresolvedSlots: string[];
   tokenBusy: boolean;
   page: OperatorPage;
-  /** The connector whose detail `page` shows, from the same navigation that set `page`. */
   detailConnector: string | null;
   /**
    * Bumped by every identity change. Async work captures it before awaiting and

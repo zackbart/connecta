@@ -60,8 +60,13 @@ parameters such as signed handoffs. A pool member sees the
 
 For a maintainer, moving to another page moves focus to its heading, by link, the ⌘K palette or
 browser Back and Forward. Moving from one connector's detail to another's
-counts as moving page. Changing a connector's tab, or any other hash or query
-change on the same path, leaves focus where it is.
+counts as moving page, and focus moves onto the new connector's heading even
+when the previous connector's heading had it. Changing a connector's tab, or
+any other hash or query change on the same path, leaves focus where it is,
+whatever makes the change: a tab, Back and Forward, a page link to the page
+already shown, or the palette. Choosing the page already shown from the
+palette, such as a connector's Tools from its Connection tab, closes the
+palette and gives focus back as Escape would.
 
 ### Overview
 
