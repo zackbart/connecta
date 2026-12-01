@@ -179,6 +179,13 @@ jobs:
           node-version: 22
       - run: pnpm --config.verify-deps-before-run=false run check:security
       - run: pnpm --config.verify-deps-before-run=false run check:security:eve
+      - name: Development graph audit (advisory)
+        continue-on-error: true
+        run: |
+          pnpm --config.verify-deps-before-run=false run check:security:dev || {
+            echo "::warning title=Development graph audit::Core's full lockfile graph has a moderate or higher advisory in development tooling. This does not block the check; open an issue to clear it."
+            exit 1
+          }
 
   # Branch protection requires this name. Every job must finish successfully;
   # failures, cancellations, missing jobs and unexpected skips fail the gate.
