@@ -58,6 +58,11 @@ to `/settings`, replacing the history entry. Connector hashes `#config`,
 parameters such as signed handoffs. A pool member sees the
 [member page](#use-the-member-page) on every path.
 
+For a maintainer, moving to another page moves focus to its heading, by link, the ⌘K palette or
+browser Back and Forward. Moving from one connector's detail to another's
+counts as moving page. Changing a connector's tab, or any other hash or query
+change on the same path, leaves focus where it is.
+
 ### Overview
 
 - **Status pill.** "N need attention" (red when a connector is failing),

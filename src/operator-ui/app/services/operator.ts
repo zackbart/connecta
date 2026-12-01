@@ -12,7 +12,9 @@ import {
   info,
   oauthDoneNotice,
   operatorRole,
+  connectorOfPath,
   pageForPath,
+  pageHeadingId,
   refusedNotice,
   resetIdentity,
   safeHttpHref,
@@ -393,7 +395,7 @@ export const operatorControllerLayer = Layer.effect(
           loadFailure: null,
           admissionValid: true,
           contractPhase: "ready",
-          ...landed(land, `${state().page}Heading`),
+          ...landed(land, pageHeading()),
         });
         resetRecovery(false);
         yield* refreshSnapshot(undefined, undefined, contract, publication, session);
@@ -746,7 +748,7 @@ export const operatorControllerLayer = Layer.effect(
       if (focus && !unchangedView) {
         next = {
           ...next,
-          pendingFocus: next.session === "ready" ? `${page}Heading` : "gateHeading",
+          pendingFocus: next.session === "ready" ? pageHeadingId(page, connectorOfPath(currentPath)) : "gateHeading",
           focusIfLost: null,
           focusRequestId: newFocusRequest(),
         };
@@ -757,7 +759,10 @@ export const operatorControllerLayer = Layer.effect(
     let currentPath = typeof window === "undefined" ? "/" : window.location.pathname;
     let navigationRevision = 0;
 
+    const pageHeading = () => pageHeadingId(state().page, connectorOfPath(currentPath));
+
     function routeChanged(path: string): void {
+      const previousConnector = connectorOfPath(currentPath);
       if (path !== currentPath) {
         currentPath = path;
         ++navigationRevision;
@@ -769,7 +774,8 @@ export const operatorControllerLayer = Layer.effect(
         }
       }
       const page = pageForPath(path);
-      if (state().page !== page) setPage(page, true);
+      const connector = connectorOfPath(path);
+      if (state().page !== page || (connector !== null && connector !== previousConnector)) setPage(page, true);
     }
 
     /* oauth --------------------------------------------------------------- */
@@ -1105,12 +1111,12 @@ export const operatorControllerLayer = Layer.effect(
       resetRecovery();
       lastReturnPass = now;
       const land = state().role === null;
-      set({ pendingFocus: state().role === "member" ? "memberHeading" : `${state().page}Heading` });
+      set({ pendingFocus: state().role === "member" ? "memberHeading" : pageHeading() });
       return loadCurrent(true, land);
     });
 
     const retryCollection = Effect.suspend(() => {
-      set({ pendingFocus: `${state().page}Heading` });
+      set({ pendingFocus: pageHeading() });
       return loadActivity(true);
     });
 

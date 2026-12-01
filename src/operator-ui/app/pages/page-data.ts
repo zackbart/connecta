@@ -87,7 +87,7 @@ export const pageProjection = () => {
       );
     if (content === "settings") return keep(PageData.Settings({ data: settings(state) }));
     if (content === "member") return PageData.Member({ data: member(state), account });
-    if (content === "pending") return keep(PageData.Pending({ data: pending(state) }));
+    if (content === "pending") return keep(PageData.Pending({ data: pending(state, connectorId(location.route)) }));
     return null;
   };
 };

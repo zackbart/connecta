@@ -79,8 +79,16 @@ export function checkingCopy(): string {
   return "Checking your session…";
 }
 
+export function connectorOfPath(path: string): string | null {
+  return /^\/connectors\/([a-z0-9_-]+)$/.exec(path)?.[1] ?? null;
+}
+
+export function pageHeadingId(page: OperatorPage, connector: string | null): string {
+  return page === "connector" && connector !== null ? `connectorHeading-${connector}` : `${page}Heading`;
+}
+
 export function pageForPath(path: string): OperatorPage {
-  if (/^\/connectors\/[a-z0-9_-]+$/.test(path)) return "connector";
+  if (connectorOfPath(path) !== null) return "connector";
   if (path === "/tokens") return "tokens";
   const match = OPERATOR_PAGES.find((page) => PAGE_META[page].path === canonicalOperatorPath(path));
   return match ?? "connections";

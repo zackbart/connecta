@@ -2346,7 +2346,11 @@ hidden or the window losing focus discards it, as does a newer request,
 exhausted automatic recovery, or a render for another content owner that
 still lacks its target. Page navigation
 requests the page heading, or nothing on the member page, which no route
-changes. Sign-in and a role-pending Retry pass their landing to the read they
+changes. A path change from one connector's detail to another's counts as a
+page change; a hash or query change alone does not. Each connector's detail
+heading has its own id, `connectorHeading-<id>`, so a request for the new
+connector's heading cannot land on the outgoing connector's heading while
+that page is still rendered: it defers until the new heading mounts. Sign-in and a role-pending Retry pass their landing to the read they
 start: that read lands focus on the heading that replaces the gate, even
 past its deadline, and no other read does.
 Pages live in `app/pages/`, and the parts they share (icons, marks, skeletons,

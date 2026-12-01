@@ -5,7 +5,7 @@ import { Schema, Stream } from "effect";
 import { connectorSummary } from "../../config-summary.js";
 import type { ConnectorHealth, SteadyHealth } from "../../health.js";
 import type { UiConnector } from "../../model.js";
-import { activityReadable, type OperatorState } from "../../view.js";
+import { activityReadable, pageHeadingId, type OperatorState } from "../../view.js";
 import {
   AuthScopeBadge,
   StoredStatus,
@@ -248,7 +248,7 @@ export const ConnectorDetailPageNoDeps = Html.component({
         h.div.class("conn-head").children(
           h.div.class("conn-title").children(
             h.h1
-              .attr("id", "connectorHeading")
+              .attr("id", pageHeadingId("connector", id))
               .attr("tabindex", "-1")
               .attr("title", config?.title ?? "Connector")
               .children(config?.title ?? "Connector"),

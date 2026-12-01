@@ -153,7 +153,7 @@ test("INV-4 INV-9: explicit Access Retry recovers and navigation sends only read
   persistIdentityFailure = false;
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.getByRole("button", { name: "Connect CRM", exact: true })).toBeVisible();
-  await expect(page.locator("#connectorHeading")).toBeFocused();
+  await expect(page.locator("#connectorHeading-oauth")).toBeFocused();
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   await page.goBack();

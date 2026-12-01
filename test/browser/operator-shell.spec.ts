@@ -288,3 +288,55 @@ test("closing a palette above Appearance restores both focus targets", async ({ 
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(trigger).toBeFocused();
 });
+
+test("moving between two connectors' details focuses the new connector's heading, Back and Forward included", async ({
+  page,
+}) => {
+  await openShell(page);
+  const heading = (id: string) => page.locator(`#connectorHeading-${id}`);
+  const open = async (name: string) => {
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.getByPlaceholder("Search pages, connectors, tools…").fill(name);
+    await expect(page.getByRole("option", { name, exact: true })).toBeVisible();
+    await page.keyboard.press("Enter");
+  };
+  await open("GitHub");
+  await expect(page).toHaveURL(origin + "/connectors/github#tools");
+  await expect(heading("github")).toHaveText("GitHub");
+  await expect(heading("github")).toBeFocused();
+  await open("Linear");
+  await expect(page).toHaveURL(origin + "/connectors/linear#tools");
+  await expect(heading("linear")).toHaveText("Linear");
+  await expect(heading("linear")).toBeFocused();
+  await page.getByRole("button", { name: "Appearance", exact: true }).focus();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors/github#tools");
+  await expect(heading("github")).toHaveText("GitHub");
+  await expect(heading("github")).toBeFocused();
+  await page.getByRole("button", { name: "Appearance", exact: true }).focus();
+  await page.goForward();
+  await expect(page).toHaveURL(origin + "/connectors/linear#tools");
+  await expect(heading("linear")).toHaveText("Linear");
+  await expect(heading("linear")).toBeFocused();
+});
+
+test("changing a connector's tab, by click or by Back, leaves focus where it is", async ({ page }) => {
+  await openShell(page);
+  await page.goto(origin + "/connectors/linear#tools");
+  const heading = page.locator("#connectorHeading-linear");
+  await expect(heading).toHaveText("Linear");
+  const connection = page.getByRole("tab", { name: "Connection" });
+  await connection.click();
+  await expect(page).toHaveURL(origin + "/connectors/linear#connection");
+  await expect(connection).toHaveAttribute("aria-selected", "true");
+  await expect(connection).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors/linear#tools");
+  await expect(page.getByRole("tab", { name: "Tools" })).toHaveAttribute("aria-selected", "true");
+  await expect(connection).toBeFocused();
+  await page.goForward();
+  await expect(page).toHaveURL(origin + "/connectors/linear#connection");
+  await expect(connection).toHaveAttribute("aria-selected", "true");
+  await expect(connection).toBeFocused();
+  await expect(heading).not.toBeFocused();
+});

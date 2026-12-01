@@ -1112,10 +1112,13 @@ describe("pending page", () => {
       Effect.gen(function* () {
         const project = pendingPage.pendingProjection();
         const loading = { ...initialState("endpoints"), session: "loading" as const };
-        const first = project(loading);
-        expect(first).toMatchObject({ page: "endpoints", loading: true });
-        expect(project({ ...loading })).toBe(first);
-        const failed = project({ ...loading, session: "ready", contractPhase: "error" });
+        const first = project(loading, null);
+        expect(first).toMatchObject({ page: "endpoints", heading: "endpointsHeading", loading: true });
+        expect(project({ ...loading }, null)).toBe(first);
+        expect(project({ ...loading, page: "connector" }, "notes")).toMatchObject({
+          heading: "connectorHeading-notes",
+        });
+        const failed = project({ ...loading, session: "ready", contractPhase: "error" }, null);
         expect(failed).toMatchObject({ loading: false, contract: { _tag: "Waiting", failed: true, retry: true } });
         const s = yield* Scene.make(pendingPage.PendingPageNoDeps, { data: first });
         s.expect(Locator.attr("id", "endpointsHeading"))
