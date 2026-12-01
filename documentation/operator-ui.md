@@ -328,9 +328,19 @@ red when the calls span more than a minute.
   from the Router in the same update as each edit, so it keeps every
   character however fast input arrives, and always shows what `?q=` holds
   once input stops. Text an input method is composing reaches `?q=` only
-  when committed; a cancelled composition adds no entry, and Back, Forward
-  or another navigation during a composition discards it in favour of the
-  URL.
+  when the composition ends. `?q=` then follows whatever the field holds:
+  one history entry when that differs from the query the URL holds, and
+  none when it is the same, however the URL spells it (`?q=%61bc` for
+  `abc`, or an empty `?q=`), so Forward is kept. A commit adds the
+  committed text, a cancellation at the caret adds nothing, and a
+  cancellation over a selection, which the browser leaves without the
+  selected text, adds that edit. Back, Forward or another
+  navigation during a composition discards it in favour of the URL. The
+  `input` some browsers send right after `compositionend`, such as
+  Firefox's, with a composition `inputType` (`insertCompositionText`,
+  `deleteCompositionText`, `insertFromComposition` or
+  `deleteByComposition`) and the same text, belongs to that composition and
+  adds nothing.
 - **Rows.** Grouped by recorded request id on a shared rail. Each shows a
   status dot, time, caller (a person by label or id with initials, an agent
   by name with its mark, anything else by kind), connector monogram and tool
