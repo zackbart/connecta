@@ -1191,7 +1191,7 @@ describe("shell controls", () => {
         at("/activity?q=deploy");
         s.send({ _tag: "ClickedAppearance" }).send({ _tag: "PressedShortcut" });
         s.send({ _tag: "UpdatedQuery", value: pageLabel("page:activity"), reason: "item-press" }).expectNone();
-        expect(s.model).toMatchObject({ palette: false, appearance: true, returnFocus: true, fallback: null });
+        expect(s.model).toMatchObject({ palette: false, appearance: true, returnFocus: true });
 
         at("/connectors/github");
         s.send({ _tag: "PressedShortcut" })
@@ -1202,31 +1202,28 @@ describe("shell controls", () => {
         at("/connectors/github#activity");
         s.send({ _tag: "PressedShortcut" })
           .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
-          .expectExact(commands.NavigateToPage.make({ href: "/connectors/github#tools" }));
-        expect(s.model).toMatchObject({
-          palette: false,
-          appearance: false,
-          returnFocus: false,
-          fallback: "connectorTab-tools",
-        });
-        s.resolve(commands.NavigateToPage, Component.noop);
-        s.send({ _tag: "SettledPalette" }).expectExact(
-          controls.RequestFocusIfLost.make({ target: "connectorTab-tools" }),
-        );
-        expect(s.model.fallback).toBeNull();
-        s.resolve(controls.RequestFocusIfLost, Component.noop);
+          .expectExact(
+            commands.NavigateToPage.make({ href: "/connectors/github#tools" }),
+            controls.FocusTabIfLost.make({ target: "connectorTab-tools" }),
+          );
+        expect(s.model).toMatchObject({ palette: false, appearance: false, returnFocus: false });
+        s.resolve(commands.NavigateToPage, Component.noop).resolve(controls.FocusTabIfLost, Component.noop);
+        s.send({ _tag: "SettledPalette" }).expectNone();
 
         s.send({ _tag: "ClickedSearch" })
           .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
-          .expectExact(commands.NavigateToPage.make({ href: "/connectors/github#tools" }));
-        expect(s.model).toMatchObject({ returnFocus: true, fallback: "connectorTab-tools" });
-        s.resolve(commands.NavigateToPage, Component.noop);
+          .expectExact(
+            commands.NavigateToPage.make({ href: "/connectors/github#tools" }),
+            controls.FocusTabIfLost.make({ target: "connectorTab-tools" }),
+          );
+        expect(s.model.returnFocus).toBe(true);
+        s.resolve(commands.NavigateToPage, Component.noop).resolve(controls.FocusTabIfLost, Component.noop);
 
         at("/endpoints");
         s.send({ _tag: "ClickedSearch" })
           .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
           .expectExact(commands.NavigateToPage.make({ href: "/connectors/github#tools" }));
-        expect(s.model).toMatchObject({ returnFocus: false, fallback: null });
+        expect(s.model.returnFocus).toBe(false);
         s.resolve(commands.NavigateToPage, Component.noop);
       }),
     ));

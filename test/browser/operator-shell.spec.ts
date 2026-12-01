@@ -398,6 +398,7 @@ test("a same-path Search pick that removes the focused control lands on the newl
   await openShell(page);
   await page.goto(origin + "/connectors/github#activity");
   const refresh = page.locator("#refreshActivity");
+  await expect(refresh).toBeEnabled();
   await refresh.focus();
   await expect(refresh).toBeFocused();
   await page.keyboard.press("ControlOrMeta+k");

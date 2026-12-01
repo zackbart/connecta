@@ -2352,10 +2352,10 @@ one connector's detail to another's counts as a page change, and a hash or
 query change alone does not. A palette pick on the path already shown either
 changes nothing and closes only the palette, as Escape does, or changes a
 connector's tab: the palette then closes with its usual focus return (or with
-none when Appearance is open underneath, which closes too), and once it has
-settled it asks the controller for a `focusIfLost` request for the new tab's
-`connectorTab-<tab>` id, which lands only if that return found nothing to
-focus. The controller records
+none when Appearance is open underneath, which closes too), and two frames
+later, after that return has run, it asks the controller for a `focusIfLost`
+request for the new tab's `connectorTab-<tab>` id, which lands only if the
+return found nothing to focus. The controller records
 the detail's connector (`detailConnector`) with the page, and the detail page
 and its heading id, `connectorHeading-<id>`, come from it rather than from
 the router location. The first render after a link or palette navigation,

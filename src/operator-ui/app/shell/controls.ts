@@ -173,18 +173,15 @@ type Message = typeof ShellControlsMessage.Type;
 
 const ShellControlsEvents = UiSchema.TaggedEnum({ ChangedScheme: { scheme: Scheme } });
 
+const afterFocusReturn = Effect.promise(
+  () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+);
+
 export class AwaitFocusReturn extends Command.Service<AwaitFocusReturn>()("operator/AwaitFocusReturn", {
   args: {},
   success: ShellControlsMessage,
 }) {
-  static readonly layer = this.toLayer(() =>
-    Effect.as(
-      Effect.promise(
-        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
-      ),
-      ShellControlsMessage.CompletedFocusReturn(),
-    ),
-  );
+  static readonly layer = this.toLayer(() => Effect.as(afterFocusReturn, ShellControlsMessage.CompletedFocusReturn()));
 }
 
 const paletteChanges = Stream.unwrap(
@@ -306,7 +303,7 @@ const viewChange = (href: string): "page" | "none" | { readonly tab: string } =>
   return tab === "" || tab === (shown.hash.replace(/^#/, "") || "tools") ? "none" : { tab };
 };
 
-export class RequestFocusIfLost extends Command.Service<RequestFocusIfLost>()("operator/RequestFocusIfLost", {
+export class FocusTabIfLost extends Command.Service<FocusTabIfLost>()("operator/FocusTabIfLost", {
   args: { target: Schema.String },
   success: Component.Noop,
 }) {
@@ -314,12 +311,12 @@ export class RequestFocusIfLost extends Command.Service<RequestFocusIfLost>()("o
     OperatorController.useSync(
       (controller) =>
         ({ target }) =>
-          Effect.as(controller.requestFocusIfLost(target), Component.noop),
+          Effect.as(Effect.andThen(afterFocusReturn, controller.requestFocusIfLost(target)), Component.noop),
     ),
   );
 }
 
-const closed = { palette: false, appearance: false, queued: false, query: "", fallback: null } as const;
+const closed = { palette: false, appearance: false, queued: false, query: "" } as const;
 
 export const ShellControlsNoDeps = Html.component({
   name: "ShellControls",
@@ -334,7 +331,6 @@ export const ShellControlsNoDeps = Html.component({
     queued: Schema.Boolean,
     returnFocus: Schema.Boolean,
     query: Schema.String,
-    fallback: Schema.NullOr(Schema.String),
     entries: opaque<ReadonlyArray<PaletteEntry>>("PaletteEntries"),
   }),
   message: ShellControlsMessage,
@@ -348,12 +344,7 @@ export const ShellControlsNoDeps = Html.component({
     PressedShortcut: ($) => $.evolve({ palette: !$.model.palette, returnFocus: true, query: "" }),
     RequestedClosePalette: ($) => $.evolve({ palette: false, query: "" }),
     RequestedCloseAppearance: ($) => $.evolve({ appearance: false }),
-    SettledPalette: ($) =>
-      $.model.queued
-        ? $.run(AwaitFocusReturn.make())
-        : $.model.fallback !== null
-          ? $.evolve({ fallback: null }).run(RequestFocusIfLost.make({ target: $.model.fallback }))
-          : $,
+    SettledPalette: ($) => ($.model.queued ? $.run(AwaitFocusReturn.make()) : $),
     CompletedFocusReturn: ($) =>
       $.model.queued && !$.model.palette ? $.evolve({ queued: false, appearance: true, returnFocus: true }) : $,
     UpdatedQuery: ($, { value, reason }) => {
@@ -369,8 +360,9 @@ export const ShellControlsNoDeps = Html.component({
       if (view === "none") return $.evolve({ palette: false, query: "" });
       const navigate = NavigateToPage.make({ href: entry.target.href });
       if (view === "page") return $.evolve({ ...closed, returnFocus: false }).run(navigate);
-      return $.evolve({ ...closed, returnFocus: !$.model.appearance, fallback: connectorTabId(view.tab) }).run(
+      return $.evolve({ ...closed, returnFocus: !$.model.appearance }).run(
         navigate,
+        FocusTabIfLost.make({ target: connectorTabId(view.tab) }),
       );
     },
     SelectedScheme: ($, { value }) =>
@@ -439,5 +431,5 @@ export const ShellControlsNoDeps = Html.component({
 });
 
 export const ShellControls = ShellControlsNoDeps.pipe(
-  Component.provide([NavigateToPage.layer, ApplyScheme.layer, AwaitFocusReturn.layer, RequestFocusIfLost.layer]),
+  Component.provide([NavigateToPage.layer, ApplyScheme.layer, AwaitFocusReturn.layer, FocusTabIfLost.layer]),
 );
