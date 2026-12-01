@@ -423,7 +423,12 @@ const ActivityModel = Schema.Struct({
 });
 type ActivityModel = typeof ActivityModel.Type;
 
-const queryOf = (route: OperatorRoute) => route.search.q ?? "";
+const compositionInputTypes = new Set([
+  "insertCompositionText",
+  "deleteCompositionText",
+  "insertFromComposition",
+  "deleteByComposition",
+]);
 
 const pushSearch = (route: OperatorRoute, value: string) =>
   Router.patchSearch(OperatorRoute, route, { q: value || undefined }, { history: "push" }).pipe(Command.asNoop);
@@ -445,18 +450,15 @@ export const ActivityViewNoDeps = Html.component({
           composition: $.model.composition === "none" ? "active" : $.model.composition,
           composedValue: null,
         });
-      if (inputType === "insertFromComposition") return $.model;
       const ended = $.evolve({ composition: "none", composedValue: null });
-      const echoesComposition = inputType === "insertCompositionText" && value === $.model.composedValue;
+      const echoesComposition = compositionInputTypes.has(inputType) && value === $.model.composedValue;
       return $.model.composition === "superseded" || echoesComposition
         ? ended
         : ended.run(pushSearch($.model.route, value));
     },
     ComposedSearch: ($, { value }) => {
       const ended = $.evolve({ composition: "none", composedValue: value });
-      return $.model.composition === "superseded" || value === queryOf($.model.route)
-        ? ended
-        : ended.run(pushSearch($.model.route, value));
+      return $.model.composition === "superseded" ? ended : ended.run(pushSearch($.model.route, value));
     },
     ChangedRoute: ($, { route }) =>
       samePage(route, $.model.route)

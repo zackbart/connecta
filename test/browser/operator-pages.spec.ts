@@ -592,9 +592,14 @@ const imeOrders: Record<string, (before: string, after: string) => ReadonlyArray
     ["compositionend", after],
     ["input", after, false, "insertCompositionText"],
   ],
+  "Firefox with Input Events Level 2": (before, after) => [
+    ["input", after, true, "insertCompositionText"],
+    ["compositionend", after],
+    ["input", after, false, after === before ? "deleteCompositionText" : "insertFromComposition"],
+  ],
   Safari: (before, after) => [
     ["input", before, true, "deleteCompositionText"],
-    ...(after === before ? [] : [["input", after, false, "insertFromComposition"] as const]),
+    ...(after === before ? [] : [["input", after, true, "insertFromComposition"] as const]),
     ["compositionend", after],
   ],
 };
@@ -653,7 +658,77 @@ for (const [browser, ending] of Object.entries(imeOrders)) {
     await expectSearch(page, "ab");
     await clean(page);
   });
+
+  test(`Activity search drops a cancelled composition over a selection superseded by Back in ${browser}'s event order`, async ({
+    page,
+  }) => {
+    await session(page);
+    await page.goto(origin + "/activity");
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    await search.pressSequentially("abc");
+    await expectSearch(page, "abc");
+    const entries = await page.evaluate<number>("history.length");
+    await dispatchIme(page, [["compositionstart"], ["input", "aにほc", true, "insertCompositionText"]]);
+    await expect(search).toHaveValue("aにほc");
+    await page.goBack();
+    await expect.poll(() => searchQuery(page)).toBe("ab");
+    await dispatchIme(page, ending("ac", "ac"));
+    await expectSearch(page, "ab");
+    expect(await page.evaluate<number>("history.length")).toBe(entries);
+    await page.goForward();
+    await expectSearch(page, "abc");
+    await clean(page);
+  });
+
+  test(`Activity search keeps a deletion and a composition committed in one task in ${browser}'s event order`, async ({
+    page,
+  }) => {
+    await session(page);
+    await page.goto(origin + "/activity");
+    await expect(page.locator(".activity-item")).toHaveCount(3);
+    const search = activitySearch(page);
+    await search.pressSequentially("abc");
+    await expectSearch(page, "abc");
+    await dispatchIme(page, [
+      ["input", "ab", false, "deleteContentBackward"],
+      ["compositionstart"],
+      ["input", "abc", true, "insertCompositionText"],
+      ...ending("ab", "abc"),
+    ]);
+    await expectSearch(page, "abc");
+    await page.goBack();
+    await expectSearch(page, "ab");
+    await clean(page);
+  });
 }
+
+test("Activity search pushes what the field holds when a composition over a selection is cancelled", async ({
+  page,
+}) => {
+  await session(page);
+  await page.goto(origin + "/activity?q=abc");
+  await expect(page.locator(".activity-item")).toHaveCount(0);
+  const search = activitySearch(page);
+  await expect(search).toHaveValue("abc");
+  await page.evaluate(`(() => {
+    const input = document.getElementById("activitySearch");
+    input.focus();
+    input.setSelectionRange(1, 2);
+  })()`);
+  const entries = await page.evaluate<number>("history.length");
+  const ime = await imeSession(page);
+  await ime.compose("にほ");
+  await expect(search).toHaveValue("aにほc");
+  expect(searchQuery(page)).toBe("abc");
+  await ime.cancel();
+  await expectSearch(page, "ac");
+  expect(await page.evaluate<number>("history.length")).toBe(entries + 1);
+  await ime.detach();
+  await page.goBack();
+  await expectSearch(page, "abc");
+  await clean(page);
+});
 
 test("legacy pages and connector tabs replace their URL and preserve handoff queries", async ({ page }) => {
   await session(page);
