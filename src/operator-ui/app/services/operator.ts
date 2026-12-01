@@ -47,6 +47,7 @@ import {
 } from "./controller.js";
 import { BrowserStorage, BrowserWindow, ClerkClient, ShellConfig, type ClerkSession } from "./platform.js";
 import { OperatorStore } from "./store.js";
+import { countOperatorAct, lastNavigation, movedOnSince, operatorActs, type NavigationIssue } from "./acts.js";
 import { starterIn } from "../run.js";
 
 type Timer = Fiber.Fiber<void, never> | undefined;
@@ -133,11 +134,12 @@ export const operatorControllerLayer = Layer.effect(
     const fork = (effect: Effect.Effect<unknown>): void => void start(effect);
     const state = () => store.get();
     let focusRequests = 0;
-    let interactions = 0;
     let requestedAt = 0;
+    let requestedByNavigation: NavigationIssue | null = null;
     let deferredIn: { readonly request: number; readonly owner: string } | null = null;
-    const newFocusRequest = () => {
-      requestedAt = interactions;
+    const newFocusRequest = (byNavigation = false) => {
+      requestedAt = operatorActs();
+      requestedByNavigation = byNavigation ? lastNavigation() : null;
       deferredIn = null;
       return ++focusRequests;
     };
@@ -177,8 +179,8 @@ export const operatorControllerLayer = Layer.effect(
     );
 
     if (typeof document !== "undefined") {
-      const operatorActed = () => {
-        interactions++;
+      const operatorActed = (event?: Event) => {
+        countOperatorAct(event?.type === "pointerdown" || event?.type === "keydown");
         dropDeferredFocus();
       };
       const leftTab = () => {
@@ -750,7 +752,7 @@ export const operatorControllerLayer = Layer.effect(
           ...next,
           pendingFocus: next.session === "ready" ? pageHeadingId(page, next.detailConnector) : "gateHeading",
           focusIfLost: null,
-          focusRequestId: newFocusRequest(),
+          focusRequestId: newFocusRequest(true),
         };
       }
       store.replace(next);
@@ -1743,10 +1745,17 @@ export const operatorControllerLayer = Layer.effect(
         Effect.sync(() => {
           if (focusRequested(request)) dropFocusRequest();
         }),
+      focusWanted: (request) =>
+        Effect.sync(() => {
+          if (!focusRequested(request)) return false;
+          if (requestedByNavigation === null || !movedOnSince(requestedByNavigation)) return true;
+          dropFocusRequest();
+          return false;
+        }),
       focusDeferred: (request, owner, missing) =>
         Effect.sync(() => {
           if (!focusRequested(request)) return;
-          if (interactions !== requestedAt) return dropFocusRequest();
+          if (operatorActs() !== requestedAt) return dropFocusRequest();
           if (deferredIn?.request !== request) deferredIn = { request, owner };
           else if (missing && deferredIn.owner !== owner) dropFocusRequest();
         }),

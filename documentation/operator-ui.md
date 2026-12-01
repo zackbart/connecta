@@ -89,6 +89,27 @@ palette pick, a connector tab or the Connectors list or matrix switch that has
 not taken effect when a later action does is dropped, never applied on top of
 it, so Back returns through pages in the order they were shown.
 
+After a move to another page, the page's heading takes focus unless, since
+the move was made, the operator has pressed a key or pointer button and focus
+now rests on another control that is still on the page. A modifier key alone,
+a held key's repeat, or a press that leaves focus nowhere or where it was
+doesn't stop the heading. Pressing ⌘K or Ctrl+K while a palette pick is still
+closing or loading its page reopens the palette with its input focused, and
+the earlier pick's heading leaves it there: a following Enter picks from the
+palette, and each pick moves page exactly once. Tabbing onto a control that
+stays, such as Search, keeps focus there.
+
+Closing Search or Appearance (Escape, the close button, a pick that changes
+nothing, or ⌘K or Ctrl+K for Search) returns focus to the element that opened
+it. The dialog does this itself; when it doesn't, the operator UI returns focus
+to that element if it is one of the controls it can address (a top-bar link,
+the Search, Appearance or Account button, a connector tab, or an Appearance
+scheme tab) and is still on the page, and otherwise to the dialog's own button:
+Search, or Appearance. A pick that changes a connector's tab falls back to the
+new tab instead. Any newer request for focus, such as the heading of a page
+reached by Back, takes precedence. ⌘K or Ctrl+K with only Appearance open opens
+Search above it, and closing Search returns focus inside Appearance.
+
 ### Overview
 
 - **Status pill.** "N need attention" (red when a connector is failing),

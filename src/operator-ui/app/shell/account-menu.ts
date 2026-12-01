@@ -77,6 +77,7 @@ export const AccountMenu = Html.component({
       .children(
         h.button
           .attr("type", "button")
+          .attr("id", "accountTrigger")
           .class("account-trigger")
           .attr("aria-label", "Account")
           .attr("title", "Account")

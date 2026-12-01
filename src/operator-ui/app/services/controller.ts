@@ -32,6 +32,7 @@ export interface OperatorControllerShape {
   readonly retryCollection: Effect.Effect<void>;
 
   readonly focusHandled: (request: number) => Effect.Effect<void>;
+  readonly focusWanted: (request: number) => Effect.Effect<boolean>;
   readonly requestFocusIfLost: (target: string) => Effect.Effect<void>;
   readonly focusDeferred: (request: number, owner: string, missing: boolean) => Effect.Effect<void>;
   readonly closeForRecovery: Effect.Effect<void>;

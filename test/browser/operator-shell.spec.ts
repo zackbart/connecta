@@ -514,3 +514,86 @@ test("choosing the page already shown from Search keeps its hash and Appearance,
   await expect(page.getByRole("dialog", { name: "Appearance" })).toBeVisible();
   await expect(page).toHaveURL(origin + "/endpoints#pool:team");
 });
+
+test("reopening Search while a pick is still closing keeps its input focused, and each pick navigates once", async ({
+  page,
+}) => {
+  await openShell(page);
+  const input = page.getByPlaceholder("Search pages, connectors, tools…");
+  const heading = (id: string) => page.locator(`#connectorHeading-${id}`);
+  await page.keyboard.press("ControlOrMeta+k");
+  await input.fill("GitHub");
+  await expect(page.getByRole("option", { name: "GitHub", exact: true })).toBeVisible();
+  await recordFocusins(page);
+  await page.evaluate(
+    "const push = history.pushState; history.pushState = function (...args) { history.pushState = push; push.apply(this, args); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })); }",
+  );
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(origin + "/connectors/github#tools");
+  await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+  await expect(input).toBeFocused();
+  await expect(heading("github")).toHaveText("GitHub");
+  await expect(input).toHaveValue("");
+  await input.fill("Linear");
+  await expect(page.getByRole("option", { name: "Linear", exact: true })).toBeVisible();
+  expect(await focusins(page)).not.toContain("connectorHeading-github");
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(origin + "/connectors/linear#tools");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(heading("linear")).toHaveText("Linear");
+  await expect(heading("linear")).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors/github#tools");
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/endpoints");
+});
+
+const afterNextPush = (page: Page, script: string) =>
+  page.evaluate(
+    `const push = history.pushState; history.pushState = function (...args) { history.pushState = push; push.apply(this, args); ${script} }`,
+  );
+
+for (const [name, key] of [
+  ["Shift", "{ key: 'Shift', shiftKey: true }"],
+  ["a held Enter's repeat", "{ key: 'Enter', repeat: true }"],
+] as const)
+  test(`${name} pressed before a link's page renders leaves its heading to take focus`, async ({ page }) => {
+    await openShell(page);
+    await page.goto(origin + "/connectors");
+    const link = page.locator('a[href="/connectors/github"]');
+    await link.focus();
+    await afterNextPush(
+      page,
+      `(document.activeElement ?? document).dispatchEvent(new KeyboardEvent('keydown', { ...${key}, bubbles: true, cancelable: true }));`,
+    );
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(origin + "/connectors/github");
+    await expect(page.locator("#connectorHeading-github")).toBeFocused();
+  });
+
+test("Tab onto a control that survives the navigation keeps it, and the heading yields", async ({ page }) => {
+  await openShell(page);
+  await page.goto(origin + "/connectors");
+  await page.locator('a[href="/connectors/github"]').focus();
+  await recordFocusins(page);
+  await afterNextPush(
+    page,
+    "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })); document.getElementById('searchTrigger').focus();",
+  );
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(origin + "/connectors/github");
+  await expect(page.locator("#connectorHeading-github")).toHaveText("GitHub");
+  await expect(page.getByRole("button", { name: "Search" })).toBeFocused();
+  expect(await focusins(page)).not.toContain("connectorHeading-github");
+});
+
+test("closing Search opened from a focused top-bar link returns focus to that link", async ({ page }) => {
+  await openShell(page);
+  const link = page.locator('nav[aria-label="Operator pages"] a[href="/activity"]');
+  await link.focus();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByPlaceholder("Search pages, connectors, tools…")).toBeFocused();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  await expect(link).toBeFocused();
+});

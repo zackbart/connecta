@@ -230,6 +230,7 @@ export class FocusPendingTarget extends Command.Service<FocusPendingTarget>()("o
               yield* controller.focusDeferred(request, owner, !target);
               return Component.noop;
             }
+            if (!(yield* controller.focusWanted(request))) return Component.noop;
             if (pendingFocus !== null || focusLost()) target.focus();
             yield* controller.focusHandled(request);
             return Component.noop;

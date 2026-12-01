@@ -6,13 +6,15 @@ import { operatorServicesLayer } from "./services/layer.js";
 import type { OperatorPage } from "../view.js";
 import { OperatorContent, operatorContentProps } from "./shell/content.js";
 import { PageWrites } from "./shell/page-writes.js";
-import { readScheme } from "./shell/controls.js";
+import { APPEARANCE_DIALOG, PALETTE_DIALOG, readScheme } from "./shell/controls.js";
 import { OperatorNav } from "./shell/nav.js";
+import { trackDialogOrigins } from "./shell/dialog-focus.js";
 import { trackNavigation } from "./shell/navigation.js";
 import { currentView } from "./shell/operator-view.js";
 import { OperatorRoute } from "./shell/routes.js";
 
 trackNavigation(window);
+trackDialogOrigins(document, [PALETTE_DIALOG, APPEARANCE_DIALOG]);
 
 const host = (id: string) => {
   const element = document.getElementById(id);

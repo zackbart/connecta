@@ -8,8 +8,9 @@ import { SCHEME_KEY } from "../scheme.js";
 import { Dialog } from "../components/dialog.js";
 import { Icon, type IconName } from "../components/icons.js";
 import { opaque } from "../components/projection.js";
-import { OperatorController } from "../services/controller.js";
-import { issueNavigation, writeIfCurrent } from "./navigation.js";
+import { OperatorController, type OperatorControllerShape } from "../services/controller.js";
+import { takeDialogOrigin } from "./dialog-focus.js";
+import { issueNavigation, tryWrite } from "./navigation.js";
 
 export const Scheme = Schema.Literals(["light", "dark", "system"]);
 export type Scheme = typeof Scheme.Type;
@@ -303,31 +304,78 @@ const viewChange = (href: string): "page" | "none" | { readonly tab: string } =>
   return tab === "" || tab === (shown.hash.replace(/^#/, "") || "tools") ? "none" : { tab };
 };
 
+const takesFocus = (element: Element) =>
+  element.id !== "" &&
+  element.isConnected &&
+  element.closest("[inert]") === null &&
+  document.getElementById(element.id) === element;
+
+const returnFocusIfLost = (
+  controller: OperatorControllerShape,
+  origin: Element | null,
+  fallback: string,
+  request: number,
+) =>
+  Effect.andThen(
+    afterFocusReturn,
+    Effect.suspend(() =>
+      controller.state().focusRequestId === request
+        ? controller.requestFocusIfLost(origin !== null && takesFocus(origin) ? origin.id : fallback)
+        : Effect.void,
+    ),
+  );
+
+const ReturnTo = Schema.Struct({ dialog: Schema.NullOr(Schema.String), fallback: Schema.String });
+
 export class OpenFromPalette extends Command.Service<OpenFromPalette>()("operator/OpenFromPalette", {
-  args: { href: Schema.String, issuedAt: Schema.Number },
+  args: { href: Schema.String, issuedAt: Schema.Number, returnTo: Schema.NullOr(ReturnTo) },
   success: Component.Noop,
 }) {
   static readonly layer = this.toLayer(
-    Router.Router.useSync(
-      (router) =>
-        ({ href, issuedAt }) =>
-          writeIfCurrent(issuedAt, () => router.navigate(href)),
-    ),
+    Effect.gen(function* () {
+      const router = yield* Router.Router;
+      const controller = yield* OperatorController;
+      return ({ href, issuedAt, returnTo }) =>
+        Effect.gen(function* () {
+          const origin = returnTo?.dialog ? takeDialogOrigin(returnTo.dialog) : null;
+          const written = yield* tryWrite(issuedAt, () => router.navigate(href));
+          if (written !== null && returnTo !== null)
+            yield* returnFocusIfLost(controller, origin, returnTo.fallback, controller.state().focusRequestId);
+          return Component.noop;
+        });
+    }),
   );
 }
 
-export class FocusTabIfLost extends Command.Service<FocusTabIfLost>()("operator/FocusTabIfLost", {
-  args: { target: Schema.String },
+export class ReturnFocusIfLost extends Command.Service<ReturnFocusIfLost>()("operator/ReturnFocusIfLost", {
+  args: { dialog: Schema.String, fallback: Schema.String },
   success: Component.Noop,
 }) {
   static readonly layer = this.toLayer(
     OperatorController.useSync(
       (controller) =>
-        ({ target }) =>
-          Effect.as(Effect.andThen(afterFocusReturn, controller.requestFocusIfLost(target)), Component.noop),
+        ({ dialog, fallback }) =>
+          Effect.suspend(() =>
+            Effect.as(
+              returnFocusIfLost(controller, takeDialogOrigin(dialog), fallback, controller.state().focusRequestId),
+              Component.noop,
+            ),
+          ),
     ),
   );
 }
+
+export const PALETTE_DIALOG = "searchDialog";
+export const APPEARANCE_DIALOG = "appearanceDialog";
+
+export const SEARCH_TRIGGER = "searchTrigger";
+export const APPEARANCE_TRIGGER = "appearanceTrigger";
+
+const returningFromPalette = (open: boolean, returnFocus: boolean) =>
+  open && returnFocus ? [ReturnFocusIfLost.make({ dialog: PALETTE_DIALOG, fallback: SEARCH_TRIGGER })] : [];
+
+const returningFromAppearance = (open: boolean, returnFocus: boolean) =>
+  open && returnFocus ? [ReturnFocusIfLost.make({ dialog: APPEARANCE_DIALOG, fallback: APPEARANCE_TRIGGER })] : [];
 
 const closed = { palette: false, appearance: false, queued: false, query: "" } as const;
 
@@ -343,6 +391,7 @@ export const ShellControlsNoDeps = Html.component({
     appearance: Schema.Boolean,
     queued: Schema.Boolean,
     returnFocus: Schema.Boolean,
+    opened: Schema.Number,
     query: Schema.String,
     entries: opaque<ReadonlyArray<PaletteEntry>>("PaletteEntries"),
   }),
@@ -350,32 +399,48 @@ export const ShellControlsNoDeps = Html.component({
   events: ShellControlsEvents,
   restore: false,
 }).make({
-  init: () => ({ ...closed, returnFocus: true, entries: [] }),
+  init: () => ({ ...closed, returnFocus: true, opened: 0, entries: [] }),
   update: {
-    ClickedSearch: ($) => $.evolve({ palette: true, returnFocus: true, query: "" }),
+    ClickedSearch: ($) =>
+      $.evolve({ palette: true, returnFocus: true, query: "", opened: (n) => ($.model.palette ? n : n + 1) }),
     ClickedAppearance: ($) => $.evolve({ appearance: true, returnFocus: true }),
-    PressedShortcut: ($) => $.evolve({ palette: !$.model.palette, returnFocus: true, query: "" }),
-    RequestedClosePalette: ($) => $.evolve({ palette: false, query: "" }),
-    RequestedCloseAppearance: ($) => $.evolve({ appearance: false }),
+    PressedShortcut: ($) =>
+      $.evolve({
+        palette: !$.model.palette,
+        returnFocus: true,
+        query: "",
+        opened: (n) => ($.model.palette ? n : n + 1),
+      }).run(...returningFromPalette($.model.palette, true)),
+    RequestedClosePalette: ($) =>
+      $.evolve({ palette: false, query: "" }).run(...returningFromPalette($.model.palette, $.model.returnFocus)),
+    RequestedCloseAppearance: ($) =>
+      $.evolve({ appearance: false }).run(...returningFromAppearance($.model.appearance, $.model.returnFocus)),
     SettledPalette: ($) => ($.model.queued ? $.run(AwaitFocusReturn.make()) : $),
     CompletedFocusReturn: ($) =>
       $.model.queued && !$.model.palette ? $.evolve({ queued: false, appearance: true, returnFocus: true }) : $,
     UpdatedQuery: ($, { value, reason }) => {
       if (reason !== "item-press") return $.evolve({ query: value });
+      const closePalette = () =>
+        $.evolve({ palette: false, query: "" }).run(...returningFromPalette($.model.palette, $.model.returnFocus));
       const picked = pickedValue(value);
       const entry = [...$.props.pages.map(pageEntry), ...$.model.entries, APPEARANCE].find(
         (candidate) => candidate.value === picked,
       );
-      if (!entry) return $.evolve({ palette: false, query: "" });
-      if (entry.target._tag === "Appearance")
-        return $.evolve({ palette: false, query: "", queued: !$.model.appearance });
+      if (!entry) return closePalette();
+      if (entry.target._tag === "Appearance") return closePalette().evolve({ queued: !$.model.appearance });
       const view = viewChange(entry.target.href);
-      if (view === "none") return $.evolve({ palette: false, query: "" });
-      const navigate = OpenFromPalette.make({ href: entry.target.href, issuedAt: issueNavigation() });
-      if (view === "page") return $.evolve({ ...closed, returnFocus: false }).run(navigate);
+      if (view === "none") return closePalette();
+      const issuedAt = issueNavigation();
+      if (view === "page")
+        return $.evolve({ ...closed, returnFocus: false }).run(
+          OpenFromPalette.make({ href: entry.target.href, issuedAt, returnTo: null }),
+        );
       return $.evolve({ ...closed, returnFocus: !$.model.appearance }).run(
-        navigate,
-        FocusTabIfLost.make({ target: connectorTabId(view.tab) }),
+        OpenFromPalette.make({
+          href: entry.target.href,
+          issuedAt,
+          returnTo: { dialog: $.model.appearance ? null : PALETTE_DIALOG, fallback: connectorTabId(view.tab) },
+        }),
       );
     },
     SelectedScheme: ($, { value }) =>
@@ -404,6 +469,7 @@ export const ShellControlsNoDeps = Html.component({
     return h.div.class("shell-controls").children(
       h.button
         .key("search")
+        .attr("id", SEARCH_TRIGGER)
         .attr("type", "button")
         .class("icon-button", "command-trigger")
         .attr("aria-label", "Search ⌘K")
@@ -413,6 +479,7 @@ export const ShellControlsNoDeps = Html.component({
         .children(Icon(h, "search", 15)),
       h.button
         .key("appearance")
+        .attr("id", APPEARANCE_TRIGGER)
         .attr("type", "button")
         .class("icon-button", "appearance-trigger")
         .attr("aria-label", "Appearance")
@@ -421,6 +488,7 @@ export const ShellControlsNoDeps = Html.component({
         .children(Icon(h, SCHEME_ICON[scheme], 17)),
       Dialog(h, {
         key: "appearance-dialog",
+        id: APPEARANCE_DIALOG,
         open: model.appearance,
         title: "Appearance",
         description: schemePinned ? "Set by this deployment" : "Color scheme",
@@ -429,7 +497,8 @@ export const ShellControlsNoDeps = Html.component({
         children: [Appearance(h, scheme)],
       }),
       Dialog(h, {
-        key: "palette-dialog",
+        key: `palette-dialog-${model.opened}`,
+        id: PALETTE_DIALOG,
         open: model.palette,
         palette: true,
         title: "Search",
@@ -444,5 +513,5 @@ export const ShellControlsNoDeps = Html.component({
 });
 
 export const ShellControls = ShellControlsNoDeps.pipe(
-  Component.provide([OpenFromPalette.layer, ApplyScheme.layer, AwaitFocusReturn.layer, FocusTabIfLost.layer]),
+  Component.provide([OpenFromPalette.layer, ApplyScheme.layer, AwaitFocusReturn.layer, ReturnFocusIfLost.layer]),
 );
