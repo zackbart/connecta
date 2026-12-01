@@ -389,6 +389,68 @@ test("choosing the connector already shown from Search gives focus back instead 
   await expect(page).toHaveURL(origin + "/connectors/github#tools");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("tab", { name: "Tools" })).toHaveAttribute("aria-selected", "true");
-  await expect(search).toBeFocused();
+  expect(await focusins(page)).not.toContain("connectorHeading-github");
+  await expect(search, "the palette's own focus return (#1540)").toBeFocused();
+});
+
+test("a same-path Search pick that removes the focused control lands on the newly selected tab", async ({ page }) => {
+  await page.route("**/ui/api/activity*", (route) => route.fulfill({ json: { events: [] } }));
+  await openShell(page);
+  await page.goto(origin + "/connectors/github#activity");
+  const refresh = page.locator("#refreshActivity");
+  await refresh.focus();
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByPlaceholder("Search pages, connectors, tools…").fill("GitHub");
+  await expect(page.getByRole("option", { name: "GitHub", exact: true })).toBeVisible();
+  await recordFocusins(page);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(origin + "/connectors/github#tools");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(refresh).toHaveCount(0);
+  const tools = page.getByRole("tab", { name: "Tools" });
+  await expect(tools).toHaveAttribute("aria-selected", "true");
+  await expect(tools).toBeFocused();
+  expect(await focusins(page)).not.toContain("connectorHeading-github");
+});
+
+test("choosing the page already shown from Search closes only Search and returns focus as Escape does", async ({
+  page,
+}) => {
+  await openShell(page);
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  const light = page.getByRole("tab", { name: "Light", exact: true });
+  await light.focus();
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByPlaceholder("Search pages, connectors, tools…").fill("Endpoints");
+  await expect(page.getByRole("option", { name: "Endpoints", exact: true })).toBeVisible();
+  await recordFocusins(page);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Appearance" })).toBeVisible();
+  await expect(page).toHaveURL(origin + "/endpoints");
+  expect(await focusins(page)).not.toContain("endpointsHeading");
+  await expect(light, "the palette's own focus return (#1540)").toBeFocused();
+});
+
+test("a same-path Search pick that changes the tab closes Appearance too and lands on the newly selected tab", async ({
+  page,
+}) => {
+  await page.route("**/ui/api/activity*", (route) => route.fulfill({ json: { events: [] } }));
+  await openShell(page);
+  await page.goto(origin + "/connectors/github#activity");
+  await expect(page.locator("#refreshActivity")).toBeVisible();
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await page.getByRole("tab", { name: "Light", exact: true }).focus();
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByPlaceholder("Search pages, connectors, tools…").fill("GitHub");
+  await expect(page.getByRole("option", { name: "GitHub", exact: true })).toBeVisible();
+  await recordFocusins(page);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(origin + "/connectors/github#tools");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const tools = page.getByRole("tab", { name: "Tools" });
+  await expect(tools).toHaveAttribute("aria-selected", "true");
+  await expect(tools).toBeFocused();
   expect(await focusins(page)).not.toContain("connectorHeading-github");
 });

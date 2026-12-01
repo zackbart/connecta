@@ -2,14 +2,7 @@ import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Autocomplete, Tabs, type AutocompleteItem } from "@effect/ui-kit";
 import { Html, HtmlSubscription } from "@effect/ui/html";
 import { Effect, Schema, Stream } from "effect";
-import {
-  connectorOfPath,
-  OPERATOR_PAGES,
-  PAGE_META,
-  pageForPath,
-  type OperatorPage,
-  type OperatorState,
-} from "../../view.js";
+import { connectorTabId, OPERATOR_PAGES, PAGE_META, type OperatorPage, type OperatorState } from "../../view.js";
 import { schemePinned } from "../config.js";
 import { SCHEME_KEY } from "../scheme.js";
 import { Dialog } from "../components/dialog.js";
@@ -302,14 +295,36 @@ const Appearance = (h: Html.H<Message>, scheme: Scheme) =>
           ),
       });
 
-const closed = { palette: false, appearance: false, queued: false, query: "" } as const;
+const shownLocation = () => (typeof window === "undefined" ? null : window.location);
+
+const viewChange = (href: string): "page" | "none" | { readonly tab: string } => {
+  const shown = shownLocation();
+  if (shown === null) return "page";
+  const target = new URL(href, shown.href);
+  if (target.pathname !== shown.pathname) return "page";
+  const tab = target.hash.replace(/^#/, "");
+  return tab === "" || tab === (shown.hash.replace(/^#/, "") || "tools") ? "none" : { tab };
+};
+
+export class RequestFocusIfLost extends Command.Service<RequestFocusIfLost>()("operator/RequestFocusIfLost", {
+  args: { target: Schema.String },
+  success: Component.Noop,
+}) {
+  static readonly layer = this.toLayer(
+    OperatorController.useSync(
+      (controller) =>
+        ({ target }) =>
+          Effect.as(controller.requestFocusIfLost(target), Component.noop),
+    ),
+  );
+}
+
+const closed = { palette: false, appearance: false, queued: false, query: "", fallback: null } as const;
 
 export const ShellControlsNoDeps = Html.component({
   name: "ShellControls",
   props: Schema.Struct({
     pages: Schema.Array(Page),
-    page: Page,
-    detailConnector: Schema.NullOr(Schema.String),
     recovering: Schema.Boolean,
     scheme: Scheme,
   }),
@@ -319,6 +334,7 @@ export const ShellControlsNoDeps = Html.component({
     queued: Schema.Boolean,
     returnFocus: Schema.Boolean,
     query: Schema.String,
+    fallback: Schema.NullOr(Schema.String),
     entries: opaque<ReadonlyArray<PaletteEntry>>("PaletteEntries"),
   }),
   message: ShellControlsMessage,
@@ -332,7 +348,12 @@ export const ShellControlsNoDeps = Html.component({
     PressedShortcut: ($) => $.evolve({ palette: !$.model.palette, returnFocus: true, query: "" }),
     RequestedClosePalette: ($) => $.evolve({ palette: false, query: "" }),
     RequestedCloseAppearance: ($) => $.evolve({ appearance: false }),
-    SettledPalette: ($) => ($.model.queued ? $.run(AwaitFocusReturn.make()) : $),
+    SettledPalette: ($) =>
+      $.model.queued
+        ? $.run(AwaitFocusReturn.make())
+        : $.model.fallback !== null
+          ? $.evolve({ fallback: null }).run(RequestFocusIfLost.make({ target: $.model.fallback }))
+          : $,
     CompletedFocusReturn: ($) =>
       $.model.queued && !$.model.palette ? $.evolve({ queued: false, appearance: true, returnFocus: true }) : $,
     UpdatedQuery: ($, { value, reason }) => {
@@ -344,9 +365,13 @@ export const ShellControlsNoDeps = Html.component({
       if (!entry) return $.evolve({ palette: false, query: "" });
       if (entry.target._tag === "Appearance")
         return $.evolve({ palette: false, query: "", queued: !$.model.appearance });
-      const path = entry.target.href.replace(/[?#].*$/, "");
-      const samePath = pageForPath(path) === $.props.page && connectorOfPath(path) === $.props.detailConnector;
-      return $.evolve({ ...closed, returnFocus: samePath }).run(NavigateToPage.make({ href: entry.target.href }));
+      const view = viewChange(entry.target.href);
+      if (view === "none") return $.evolve({ palette: false, query: "" });
+      const navigate = NavigateToPage.make({ href: entry.target.href });
+      if (view === "page") return $.evolve({ ...closed, returnFocus: false }).run(navigate);
+      return $.evolve({ ...closed, returnFocus: !$.model.appearance, fallback: connectorTabId(view.tab) }).run(
+        navigate,
+      );
     },
     SelectedScheme: ($, { value }) =>
       Schema.is(Scheme)(value)
@@ -414,5 +439,5 @@ export const ShellControlsNoDeps = Html.component({
 });
 
 export const ShellControls = ShellControlsNoDeps.pipe(
-  Component.provide([NavigateToPage.layer, ApplyScheme.layer, AwaitFocusReturn.layer]),
+  Component.provide([NavigateToPage.layer, ApplyScheme.layer, AwaitFocusReturn.layer, RequestFocusIfLost.layer]),
 );

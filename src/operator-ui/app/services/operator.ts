@@ -1739,6 +1739,7 @@ export const operatorControllerLayer = Layer.effect(
       forgetBearer,
       retryLoad,
       retryCollection,
+      requestFocusIfLost: (target) => Effect.sync(() => set({ focusIfLost: target })),
       focusHandled: (request) =>
         Effect.sync(() => {
           if (focusRequested(request)) dropFocusRequest();

@@ -5,7 +5,7 @@ import { Schema, Stream } from "effect";
 import { connectorSummary } from "../../config-summary.js";
 import type { ConnectorHealth, SteadyHealth } from "../../health.js";
 import type { UiConnector } from "../../model.js";
-import { activityReadable, pageHeadingId, type OperatorState } from "../../view.js";
+import { activityReadable, connectorTabId, pageHeadingId, type OperatorState } from "../../view.js";
 import {
   AuthScopeBadge,
   StoredStatus,
@@ -184,34 +184,42 @@ const DetailTabs = (h: H, data: ConnectorData, id: string) => {
                   .attr("data-state", data.tab === value ? "active" : "inactive"),
                 value,
               })
+              .attr("id", connectorTabId(value))
               .children(label),
           ),
         ),
-        tabs.panel({ element: h.div.class("tabs-content"), value: "tools" })?.children(
-          live.observedAt !== undefined && live.tools.length === 0
-            ? StateBlock(h, {
-                busy: live.problem !== "connector_timeout",
-                title: "Tools awaiting live read",
-                copy:
-                  live.problem === "connector_timeout"
-                    ? "This status is stored. Refresh to read the connector and its tools."
-                    : "This status is stored. The tools appear when the live read answers.",
-              })
-            : Catalog(h, { key: id, props: { tools: live.tools, connectorId: id } }),
-        ) ?? null,
+        tabs
+          .panel({ element: h.div.class("tabs-content"), value: "tools" })
+          ?.attr("aria-labelledby", connectorTabId("tools"))
+          .children(
+            live.observedAt !== undefined && live.tools.length === 0
+              ? StateBlock(h, {
+                  busy: live.problem !== "connector_timeout",
+                  title: "Tools awaiting live read",
+                  copy:
+                    live.problem === "connector_timeout"
+                      ? "This status is stored. Refresh to read the connector and its tools."
+                      : "This status is stored. The tools appear when the live read answers.",
+                })
+              : Catalog(h, { key: id, props: { tools: live.tools, connectorId: id } }),
+          ) ?? null,
         tabs
           .panel({ element: h.div.class("tabs-content"), value: "connection" })
-          ?.children(ConnectionTab(h, data, id)) ?? null,
-        tabs.panel({ element: h.div.class("tabs-content"), value: "activity" })?.children(
-          h.div.class("connector-activity").children(
-            data.activityReadable && data.activity
-              ? ActivityView(h, {
-                  key: id,
-                  props: { route: data.activity.route, activity: data.activity.data, connectorId: id },
-                })
-              : StateBlock(h, { copy: "Activity isn't available." }),
-          ),
-        ) ?? null,
+          ?.attr("aria-labelledby", connectorTabId("connection"))
+          .children(ConnectionTab(h, data, id)) ?? null,
+        tabs
+          .panel({ element: h.div.class("tabs-content"), value: "activity" })
+          ?.attr("aria-labelledby", connectorTabId("activity"))
+          .children(
+            h.div.class("connector-activity").children(
+              data.activityReadable && data.activity
+                ? ActivityView(h, {
+                    key: id,
+                    props: { route: data.activity.route, activity: data.activity.data, connectorId: id },
+                  })
+                : StateBlock(h, { copy: "Activity isn't available." }),
+            ),
+          ) ?? null,
       ),
   });
 };

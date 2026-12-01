@@ -118,8 +118,6 @@ const OperatorNavNoDeps = Html.component({
                 key: "controls",
                 props: {
                   pages: view.pages,
-                  page: view.page,
-                  detailConnector: view.detailConnector,
                   recovering: view.recovering,
                   scheme,
                 },

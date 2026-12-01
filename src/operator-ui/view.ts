@@ -87,6 +87,8 @@ export function pageHeadingId(page: OperatorPage, connector: string | null): str
   return page === "connector" && connector !== null ? `connectorHeading-${connector}` : `${page}Heading`;
 }
 
+export const connectorTabId = (tab: string): string => `connectorTab-${tab}`;
+
 export function pageForPath(path: string): OperatorPage {
   if (connectorOfPath(path) !== null) return "connector";
   if (path === "/tokens") return "tokens";
