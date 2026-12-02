@@ -7,6 +7,7 @@ export const Dialog = <M, C extends View.Children<M>>(
   h: Html.H<M>,
   options: {
     readonly key: string;
+    readonly id?: string;
     readonly open: boolean;
     readonly title: string;
     readonly description: string;
@@ -21,7 +22,7 @@ export const Dialog = <M, C extends View.Children<M>>(
   const palette = options.palette === true;
   return KitDialog(h, {
     key: options.key,
-    props: { open: options.open, finalFocus: options.returnFocus !== false },
+    props: { open: options.open, finalFocus: options.returnFocus !== false, id: options.id },
     onEmit: {
       RequestedOpen: () => undefined,
       RequestedClose: () => options.onClose,

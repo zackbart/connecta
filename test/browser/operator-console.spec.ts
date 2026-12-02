@@ -265,6 +265,25 @@ test.describe("agent tokens across navigation", () => {
     await noCsp(page);
   });
 
+  test("Escape on a token dialog that opens over Search closes only the token dialog", async ({ page }) => {
+    await install(page, crowdedMaintainer());
+    const issued = { name: "triage", state: "issued", issuedAt: VISUAL_NOW, revision: "triageIssuedRevision" };
+    const slow = await hold(page, "POST", "/ui/access-tokens/triage", () => ({ token: SECRET, agent: issued }));
+    await page.goto(VISUAL_ORIGIN + "/tokens");
+    await page.getByRole("button", { name: "Issue triage's token", exact: true }).click();
+    await slow.entered;
+    await page.keyboard.press("ControlOrMeta+k");
+    const search = page.getByPlaceholder("Search pages, connectors, tools…");
+    await expect(search).toBeFocused();
+    slow.release();
+    const dialog = page.getByRole("dialog", { name: "New token for triage", exact: true });
+    await expect(dialog.getByRole("button", { name: "Copy token", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(search).toHaveCount(1);
+    await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+  });
+
   test("a token list read started before leaving Tokens still settles", async ({ page }) => {
     await install(page, crowdedMaintainer());
     const listed = page.waitForResponse(

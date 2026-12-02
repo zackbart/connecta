@@ -2344,7 +2344,30 @@ its target becomes available only if the operator has done nothing since.
 Any pointer press, key press or focus move after the request, the tab going
 hidden or the window losing focus discards it, as does a newer request,
 exhausted automatic recovery, or a render for another content owner that
-still lacks its target. Page navigation
+still lacks its target. A heading request made by a navigation also belongs to
+the moment the navigation was issued, mounted target or not. It yields only
+when, since then, the operator has pressed a key or pointer button and focus
+now rests on a connected element outside inert content that is neither `body`
+nor the element that had focus when the navigation was issued; otherwise it
+lands. `app/services/acts.ts` counts the controller's document `pointerdown`,
+`keydown` and `focusin` listeners (plus the tab hiding and window blur) as
+acts, and `pointerdown` and `keydown` among them as presses. A navigation is
+issued when a palette pick, connector tab or view switch's `update` calls
+`issueNavigation`, which records the press count and the focused element
+(held through a `WeakRef`) and carries them through `writeIfCurrent`, or, for
+a link, Back, Forward or any other write, at its `pushState`, `replaceState`
+or `popstate`. The heading request keeps that record, and `focusWanted`, which
+`FocusPendingTarget`, `TakeRequestedFocus` and `TakeLandingFocus` ask before
+focusing, drops it when the rule says it yields. A bare modifier, a held
+key's repeat, a press that leaves focus on `body` or on the element that
+issued the navigation, and the kit's own focus returns (no press) leave the
+heading to land. Reopening Search during a pick is covered in either order:
+if the heading mounts after the new palette input has focus, a press happened
+and focus rests on a new element, so it yields; if it mounts first, it lands
+and is spent, and the palette's open then moves focus into the input, which
+nothing takes back. While the open palette makes the page inert, the heading
+is deferred, and the input's `focusin` then drops it under the deferral rule.
+Requests that are not a navigation's land as before. Page navigation
 requests the page heading, or nothing on the member page, which no route
 changes. A request comes only from a change of path, which the controller
 learns from the Router (see Navigation below): a path change from
@@ -2352,10 +2375,9 @@ one connector's detail to another's counts as a page change, and a hash or
 query change alone does not. A palette pick on the path already shown either
 changes nothing and closes only the palette, as Escape does, or changes a
 connector's tab: the palette then closes with its usual focus return (or with
-none when Appearance is open underneath, which closes too), and two frames
-later, after that return has run, it asks the controller for a `focusIfLost`
-request for the new tab's `connectorTab-<tab>` id, which lands only if the
-return found nothing to focus. The controller records
+none when Appearance is open underneath, which closes too), and
+`OpenFromPalette` returns focus with the new tab's `connectorTab-<tab>` id as
+the fallback (see Dialog focus return below). The controller records
 the detail's connector (`detailConnector`) with the page, and the detail page
 and its heading id, `connectorHeading-<id>`, come from it rather than from
 the router location. The page, the connector and the heading request change
@@ -2366,6 +2388,36 @@ even when the previous heading had focus. The location's hash, handoff and
 route apply once the route names that connector. Sign-in and a role-pending Retry pass their landing to
 the read they start: that read lands focus on the heading that replaces the gate, even
 past its deadline, and no other read does.
+
+**Dialog focus return.** The kit's `Dialog` returns focus on close to its
+trigger or to what had focus before it opened, which its `TrackDialog` mount
+records when it starts. That mount can start after the commit that shows the
+dialog and moves focus inside it (see the contributor note on the pinned kit
+below), and then it records nothing to return to. `trackDialogOrigins`
+(`app/shell/dialog-focus.ts`, installed in `main.ts` for `searchDialog` and
+`appearanceDialog` only) records, from the first `focusin` into each opening
+of those two dialogs, the element focus came from, through `WeakRef`s to the
+dialog and the origin. The record is taken by that opening's focus return, or
+replaced by the next opening of the same dialog. The top-bar links
+(`navLink-<page>`), Search (`searchTrigger`), Appearance (`appearanceTrigger`)
+and Account (`accountTrigger`) carry ids, since a focus request names its
+target by id, as do the connector tabs (`connectorTab-<tab>`) and the
+Appearance scheme tabs. When `ShellControls` closes Search or Appearance with
+focus return on, `ReturnFocusIfLost` takes the origin and notes the current
+focus request id. Two frames later, after the kit's own return has run, and
+only if that id is still current, it asks the controller for a `focusIfLost`
+request: for the origin's id while that id still names the same element,
+connected and outside inert content, and otherwise for the dialog's trigger
+(`searchTrigger` or `appearanceTrigger`). A newer focus request, such as the
+heading of a page reached by Back before the return runs, takes precedence;
+a navigation that makes no focus request, such as a hash change, does not
+cancel the return. A heading requested after the return has run lands as
+usual. A same-path tab-change pick runs the same return inside
+`OpenFromPalette`, only if its write was applied, with the new tab's id
+instead of the trigger as the fallback. Each palette open is its own `Dialog` instance (keyed by an open
+count), so reopening the palette while the previous one is still in its exit
+transition shows a new dialog whose commit focuses the input, instead of
+reusing the closing one before its input has rendered.
 
 **Navigation.** A history write belongs to the navigation state in which
 the operator issued it. Section links, page links and connection-map nodes are
@@ -2427,6 +2479,23 @@ the same SHA, confirm their `effect` peer range accepts the exact Effect pin,
 and confirm the lockfile still resolves one `effect` copy. Then run the full
 `check`, `test:browser` with unchanged visual snapshots, and the bundle caps.
 Switch to npm versions once both publish.
+
+At `fab0fba`, the kit's `TrackDialog` is a `beforeCommit` stream mount, but
+`Running.start` in `@effect/ui`'s `internal/mountRun.ts` forks its body onto
+the tree's time-sliced `HtmlScheduler`. When the task's 5-millisecond budget
+is already spent, that fiber yields and its body runs in a later task, after
+the commit has shown the dialog and moved focus inside. Until it runs, the
+dialog has no Escape or Tab handling and no focus tracking, and when it does
+it records no element to return focus to. Separately, on an open whose portal
+was not yet mounted, `shows()` runs `opening` again after the `ShowedPortal`
+round trip with the element that had focus when the mount started.
+`focusFirst` does place focus only while the dialog is open and topmost, and
+skips placement when that captured element is inside the popup, but the
+captured element is the stale one, outside, so focus the operator has since
+moved within the popup goes back to its first field. Rarely a dialog also
+stays in its ending state and never settles; the cause is unknown. The dialog
+focus return above covers the lost return target; an ignored early Escape or
+Tab, the second placement and the stuck exit are left for the kit.
 
 ## Import-graph purity
 

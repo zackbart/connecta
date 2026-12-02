@@ -89,6 +89,7 @@ const OperatorNavNoDeps = Html.component({
           view.pages.map((page) =>
             h.a
               .key(page)
+              .attr("id", `navLink-${page}`)
               .class("navlink")
               .attr("href", PAGE_META[page].path)
               .attr(

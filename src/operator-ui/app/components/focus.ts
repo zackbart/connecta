@@ -19,6 +19,7 @@ const takeRequestedFocus = (node: HTMLElement) =>
     const { pendingFocus, focusIfLost, focusRequestId } = controller.state();
     const requested = pendingFocus === node.id || (pendingFocus === null && focusIfLost === node.id && focusLost());
     if (!requested || node.closest("[inert]")) return Component.noop;
+    if (!(yield* controller.focusWanted(focusRequestId))) return Component.noop;
     node.focus();
     yield* controller.focusHandled(focusRequestId);
     return Component.noop;

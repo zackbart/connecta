@@ -1,5 +1,6 @@
 {
   "notes": [
+    "2026-12-01: Keeping the command palette usable when reopened while closing (#1540, #1543) adds the navigation focus-yield rule, the shell dialog focus return with its origin tracker, the shell Escape handler and per-open palette keys. A Node 22.23.5 build of the round-2 head measures operator-ui/assets at 1,123,040 B raw, past its 1,121,410 B cap (CI measured 1,121,919 B for 2418c2ad). CI at 9956bb8e (run 46766632788, build (package)) measures operator-ui/assets at 406,686 B gzip, ./ui at 482,082 B and examples/worker at 989,364 B, past their caps. The raw operator-ui/assets cap moves 1,121,410 to 1,123,390 B, its gzip cap 406,280 to 407,040 B, the ./ui cap 481,850 to 482,430 B and the examples/worker cap 988,670 to 989,710 B, each about 350 B over those measurements.",
     "2026-12-01: Same-path palette picks for connector detail focus (#1532, #1539) add the Escape-equivalent pick, the focus-if-lost tab fallback with stable connectorTab ids and the inert-content focus check. CI at 9e3fca00 (run 46710170545, build (package)) measures operator-ui/assets at 1,121,031 B raw and 405,895 B gzip, ./ui at 481,467 B and examples/worker at 988,288 B gzip; a Node 22.23.5 build of the following head measures 1,121,060 B raw. The raw operator-ui/assets cap moves 1,120,650 to 1,121,410 B, its gzip cap 405,720 to 406,280 B, the ./ui cap 481,360 to 481,850 B and the examples/worker cap 987,970 to 988,670 B, each about 350 B over those measurements.",
     "2026-12-01: Moving between two connector details focuses the new connector's heading, each connector's heading is its own element, and a same-path palette pick restores focus (#1532, #1539). On top of #1538, a Node 22.23.5 build of 73ead515 measures operator-ui/assets at 1,120,301 B raw, 261 B past its 1,120,040 B cap, and 405,644 B gzip under its 405,720 B cap; CI's build (package) job for that head (run 46705470629) fails on that raw cap alone, and the same local build has reproduced CI's raw figure exactly on earlier heads. The raw cap moves 1,120,040 to 1,120,650 B, about 350 B over that measurement.",
     "2026-12-01: Activity search treats the input that echoes a composition after compositionend as part of it, and patches ?q= on every unsuperseded compositionend (#1534, #1538). CI's build (package) table for 7eaaa976 (run 46688310462) measures operator-ui/assets at 1,119,311 B raw, 31 B past its 1,119,280 B cap, and 405,469 B gzip under its 405,720 B cap; the round-1 review head measures the same 1,119,311 B raw in a same-toolchain local build that also reproduces CI's 7eaaa976 raw figure exactly. The raw cap moves 1,119,280 to 1,119,660 B, about 350 B over CI. The round-2 fix (PushComposedSearch, which reads the router's live location before pushing) measures 1,119,688 B raw in the same local build, which reproduced CI's raw figure exactly for 7eaaa976 and d42f7880, so the raw cap moves 1,119,660 to 1,120,040 B, about 350 B over that measurement.",
@@ -219,7 +220,7 @@
     },
     "./ui": {
       "baselineGzip": 272943,
-      "maxGzip": 481850
+      "maxGzip": 482430
     },
     "./credentials": {
       "baselineGzip": 1459,
@@ -235,7 +236,7 @@
     },
     "examples/worker": {
       "baselineGzip": 649045,
-      "maxGzip": 988670
+      "maxGzip": 989710
     },
     "./auth/access-tokens": {
       "baselineGzip": 4222,
@@ -247,8 +248,8 @@
     },
     "operator-ui/assets": {
       "baselineGzip": 218702,
-      "maxGzip": 406280,
-      "maxRaw": 1121410
+      "maxGzip": 407040,
+      "maxRaw": 1123390
     },
     "./google": {
       "baselineGzip": 62229,
