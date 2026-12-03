@@ -47,6 +47,9 @@ import {
   connectorGuideRequired,
   connectorGuideSummary,
   connectorSkillName,
+  guideHolder,
+  sharedGuides,
+  type SharedGuides,
 } from "./skills.js";
 import { detach, runEdge, withDeadlineEffect } from "./runtime/run.js";
 import { registryProgram } from "./runtime/registry.js";
@@ -482,16 +485,6 @@ interface CatalogSearchEntry extends CatalogSearchConnectorFacts {
 }
 
 type GuideRequiredReason = "connector_required" | "approval_required" | "schema_truncated";
-
-function connectorFacts(connector: Connector): CatalogSearchConnectorFacts {
-  const guideSummary = connectorGuideSummary(connector);
-  return {
-    connector,
-    ...(connectorGuide(connector)
-      ? { guide: connectorSkillName(connector.id), ...(guideSummary ? { guideSummary } : {}) }
-      : {}),
-  };
-}
 
 function namedAccounts(query: string, connectors: readonly Connector[]): Set<Connector> {
   const text = foldedName(query);
@@ -1026,6 +1019,7 @@ export class CatalogService {
   private readonly peeks = new Map<string, { identity: string; read: SharedRead<CatalogPeek | undefined> }>();
   // At most one deferred refresh per connector per request.
   private readonly refreshed = new Set<string>();
+  private sharedGuides: SharedGuides | undefined;
   private refreshSlots: Semaphore.Semaphore | undefined;
   private readonly unscopedProbeTimeoutMs: number;
 
@@ -2298,8 +2292,9 @@ export class CatalogService {
           renderedInput?.truncated === true || renderedOutput?.truncated === true,
         );
         return {
-          ...connectorFacts(match.connector),
-          ...(others ? { alsoOn: others.map((other) => connectorFacts(other.connector)) } : {}),
+          connector: match.connector,
+          ...this.guideFacts(match.connector),
+          ...(others ? { alsoOn: others.map(({ connector }) => ({ connector, ...this.guideFacts(connector) })) } : {}),
           tool: {
             name: match.tool.name,
             address: `${match.connector.id}.${match.tool.name}`,
@@ -2362,7 +2357,6 @@ export class CatalogService {
         offset === 0 && !answered
           ? readyFound.slice(0, MAX_READY_CALLS).map(({ connector, tool, path, summary }): CatalogReadyCall => {
               const reasons = guideRequiredReasons(connector, tool, false);
-              const guideSummary = connectorGuideSummary(connector);
               return {
                 connector,
                 call: {
@@ -2372,9 +2366,7 @@ export class CatalogService {
                   summary,
                   ...(reasons ? { guideRequired: true as const, guideRequiredReasons: reasons } : {}),
                 },
-                ...(connectorGuide(connector)
-                  ? { guide: connectorSkillName(connector.id), ...(guideSummary ? { guideSummary } : {}) }
-                  : {}),
+                ...this.guideFacts(connector),
               };
             })
           : [];
@@ -2442,8 +2434,7 @@ export class CatalogService {
       const scopedGuide =
         matches.length === 0 && scopedConnector && connectorGuide(scopedConnector)
           ? {
-              guide: connectorSkillName(scopedConnector.id),
-              guideSummary: connectorGuideSummary(scopedConnector),
+              ...this.guideFacts(scopedConnector),
               required: connectorGuideRequired(scopedConnector),
             }
           : undefined;
@@ -2633,7 +2624,11 @@ export class CatalogService {
       // just this page's tools. Bind every searched connector, including failed
       // catalogs and off-page matches, so paging cannot reveal a hidden
       // connector's contribution. Keep provenance host-only.
-      for (const connector of connectors) onCatalogReference?.(connector.id);
+      for (const connector of connectors) {
+        onCatalogReference?.(connector.id);
+        const holder = this.guideHolder(connector);
+        if (holder !== connector) onCatalogReference?.(holder.id);
+      }
       for (const entry of page.entries) {
         onCatalogReference?.(entry.connector.id, entry.tool.name);
         for (const other of entry.alsoOn ?? []) onCatalogReference?.(other.connector.id, entry.tool.name);
@@ -2647,6 +2642,20 @@ export class CatalogService {
         for (const connector of visibleConnectors) onCatalogReference?.(connector.id);
       return page;
     });
+  }
+
+  guideHolder(connector: Connector): Connector {
+    this.sharedGuides ??= sharedGuides(this.registry.listConnectors());
+    return guideHolder(connector, this.sharedGuides);
+  }
+
+  private guideFacts(connector: Connector): { guide?: string; guideSummary?: string } {
+    if (!connectorGuide(connector)) return {};
+    const guideSummary = connectorGuideSummary(connector);
+    return {
+      guide: connectorSkillName(this.guideHolder(connector).id),
+      ...(guideSummary ? { guideSummary } : {}),
+    };
   }
 
   describe(args: CatalogDescribeArgs): Promise<CatalogDescription[]> {
@@ -2776,7 +2785,6 @@ export class CatalogService {
           tool,
           inputTruncated || outputTruncated,
         );
-        const guideSummary = connectorGuideSummary(addressResolution.connector);
         return {
           address,
           schemaFormat: format === "json" ? "json" : "text",
@@ -2784,12 +2792,7 @@ export class CatalogService {
           ...(description !== undefined ? { description } : {}),
           ...(summary?.truncated ? { descriptionTruncated: true as const } : {}),
           ...connectorAccount(addressResolution.connector),
-          ...(connectorGuide(addressResolution.connector)
-            ? {
-                guide: connectorSkillName(addressResolution.connector.id),
-                ...(guideSummary ? { guideSummary } : {}),
-              }
-            : {}),
+          ...this.guideFacts(addressResolution.connector),
           ...(requiredReasons
             ? {
                 guideRequired: true as const,

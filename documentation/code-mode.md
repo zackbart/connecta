@@ -425,6 +425,11 @@ const { data: run, format } = await connecta.call("ci.get_run", { runId: 42 });
 signature fails with `invalid_args` and both exact signatures, before discovery.
 Normally returns `{ data, format: "json" | "text" }`. Oversized values may return
 a `format: "paged"` handle for `connecta.result`, as described in `L6` below.
+When the connector declares an `account`, the result also carries
+`account: { product, label, address? }` beside `data`, set by Connecta and never by
+the downstream, so a program calling several accounts of one product can report
+which one each result came from. Pages read later with `connecta.result` and errors
+thrown inside a program omit it.
 MCP `toolResult` or
 `structuredContent` is JSON; all-text content is JSON when it parses, otherwise
 text. API string values are text, other API values are JSON. Check `format`

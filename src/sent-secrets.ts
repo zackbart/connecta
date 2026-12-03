@@ -114,7 +114,7 @@ const CREDENTIAL_SCAN_WORK = 1_024 * 1_048_576;
 // beyond the word itself. Any other key, and every other value, is checked like text.
 const FRAMING_KEYS = new Set(
   (
-    "content structuredContent isError _meta resultType dev.connecta/format type text data mimeType resource uri " +
+    "content structuredContent isError _meta resultType dev.connecta/format dev.connecta/account type text data mimeType resource uri " +
     "blob annotations ok format valueFormat error code message stack name cause details retryable retryAfterMs " +
     "nextAction uncertainCall result logs failure inputRequests requestState method params mode requestedSchema url " +
     "jsonrpc id tools resources resourceTemplates uriTemplate contents prompts messages role arguments nextCursor " +

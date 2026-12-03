@@ -35,6 +35,7 @@ import {
   googleAuthScope,
   googleDelegatedGrant,
   googleOAuth,
+  googleAccountContext,
   googleOAuthContext,
   tagWorkspace,
 } from "../_shared/google/kit.js";
@@ -121,7 +122,7 @@ export const calendar = defineApiProvider<CalendarOptions>({
   blocks: { keys: ["writes"], select: (options) => (options.readOnly ? [] : ["writes"]) },
   guide: (options) => ({
     context: [
-      `Purpose: ${options.purpose}`,
+      googleAccountContext(`Purpose: ${options.purpose}`, options),
       googleOAuthContext("calendar", options) ??
         "Workspace delegation is configured by the deployment. Each call acts as the mapped Workspace user; no argument chooses a subject, and primary is that user's own calendar.",
       ...(options.readOnly ? ["This connection is read-only."] : []),

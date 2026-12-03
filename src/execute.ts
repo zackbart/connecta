@@ -79,6 +79,7 @@ import { RequestScope, requestOwner } from "./runtime/request-scope.js";
 import { executorProgram } from "./runtime/executor.js";
 import {
   connectorGuide,
+  connectorAccount,
   connectorGuideRequired,
   connectorInventoryLabel,
   connectorInventoryPurpose,
@@ -1164,7 +1165,8 @@ function sandboxProvider(
       }
       diagnostics?.recordCall(outcome);
       if (!outcome.ok) return yield* Effect.fail(new InvocationFailure(outcome.error));
-      return outcome.value;
+      const account = connectorAccount(outcome.resolved.connector);
+      return account.account ? { ...(outcome.value as object), ...account } : outcome.value;
     });
 
   // Discovery gets the same treatment from here (L2): once the run has
@@ -1539,8 +1541,12 @@ function sandboxProvider(
             const result = { tools };
             boundedDiscoveryText(result, 'Split the address list, omit fullDescriptions, or use format: "compact".');
             for (const tool of result.tools) {
-              if (!tool.error) catalogAddressDependency(tool.address);
-              else {
+              if (!tool.error) {
+                catalogAddressDependency(tool.address);
+                const connector = registry.resolveAddress(tool.address)?.connector;
+                const holder = connector && catalog.guideHolder(connector);
+                if (holder && holder !== connector) catalogDependency(holder.id);
+              } else {
                 const resolved = registry.resolveAddress(tool.address);
                 if (resolved) catalogDependency(resolved.connector.id);
                 for (const connector of tool.errorDetails?.configuredConnectors ?? []) catalogDependency(connector);

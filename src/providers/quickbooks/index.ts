@@ -87,7 +87,11 @@ export const quickbooks = defineApiProvider<QuickBooksOptions>({
   blocks: { keys: ["writes"], select: (options) => (options.readOnly === false ? ["writes"] : []) },
   guide: (options) => ({
     context: [
-      `Company ${options.realmId}, ${options.environment}: ${options.purpose}`,
+      {
+        account: `Company ${options.realmId}: ${options.purpose}`,
+        rule: `Environment: ${options.environment}.`,
+        text: `Company ${options.realmId}, ${options.environment}: ${options.purpose}`,
+      },
       options.readOnly === false
         ? "Bounded named writes are enabled. The API hatch remains read-only."
         : "This connection is read-only; named writes are unavailable.",

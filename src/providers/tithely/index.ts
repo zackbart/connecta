@@ -148,13 +148,13 @@ function usageGuide(options: Readonly<TithelyOptions>): ProviderGuideInput {
       live
         ? "Live Tithe.ly (tithe.ly): real donors and real money."
         : "Test Tithe.ly (tithelydev.com): a test account; no real money moves.",
-      `Account purpose: ${options.purpose}`,
+      { account: `Account purpose: ${options.purpose}` },
       sensitiveFields(options) === "return"
         ? "This connection returns organizations' payout bank and legal-contact details through tithely_api_read; the named reads still omit them."
         : "This connection withholds organizations' payout bank and legal-contact details from every result.",
       ...readOnlyNotice(options.readOnly === true),
       ...(options.defaultPageSize !== undefined
-        ? [`List tools return ${options.defaultPageSize} rows by default on this connection.`]
+        ? [{ account: `List tools return ${options.defaultPageSize} rows by default on this connection.` }]
         : []),
     ],
     summary: "Load for giving records, donor joins, cents, ISO dates and guarded writes.",

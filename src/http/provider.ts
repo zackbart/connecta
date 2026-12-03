@@ -1,4 +1,5 @@
 // Internal provider kit. Unreachable from src/index.ts.
+import { carryGuideParts } from "../guide-parts.js";
 import { routePhrases, routesOf } from "../agent-routes.js";
 import { credentialFailureClass } from "../credential-verification.js";
 import { Context, Effect, Option } from "effect";
@@ -541,6 +542,7 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
           `${metadata.title} declares idempotencyKey: ${idempotencyKey}, but its write tools ${idempotencyKey ? "send no" : "send an"} idempotency key.`,
         );
       const renderedGuide = provider.usageGuide(guide(options));
+      const usageGuide = transformGuide ? transformGuide(renderedGuide, options) : renderedGuide;
       const connectionScope = authScope?.(options);
       const build = (apiOptions: Parameters<typeof api>[1]) =>
         shared && oauthConfig
@@ -558,7 +560,7 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
           ...(connectionScope ? { authScope: connectionScope } : {}),
           title: options.title ?? displayTitle?.(options) ?? metadata.title,
           ...(description ? { description: description(options) } : {}),
-          usageGuide: transformGuide ? transformGuide(renderedGuide, options) : renderedGuide,
+          usageGuide,
           ...(connectionCredential
             ? {
                 credential: connectionCredential,
@@ -570,6 +572,7 @@ export function defineApiProvider<O extends ProviderOptions>(definition: ApiProv
           tools: [...builtTools, ...hatchTools],
         }),
       );
+      carryGuideParts(usageGuide, connector);
       tagConnector?.(connector, options);
       if (synonyms) registerSearchSynonyms(connector, synonyms);
       return connector;

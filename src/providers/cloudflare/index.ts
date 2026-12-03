@@ -178,7 +178,7 @@ function usageGuide(options: Readonly<CloudflareOptions>): ProviderGuideInput {
     heading: "Cloudflare usage",
     summary: "Load for Cloudflare DNS, Workers, R2, KV and analytics; resolve account and zone ids before calls.",
     context: [
-      `Connector purpose: ${options.purpose}`,
+      { account: `Connector purpose: ${options.purpose}` },
       `This connection already has an operator-configured ${auth === "apiToken" ? "scoped API token" : "Global API Key"}; there is no sign-in step.`,
       ...(auth === "globalApiKey"
         ? [
@@ -187,11 +187,14 @@ function usageGuide(options: Readonly<CloudflareOptions>): ProviderGuideInput {
         : []),
       ...(pin
         ? [
-            `Pin: account ids ${pin.accountIds?.join(", ") || "none"}; zone ids ${pin.zoneIds?.join(", ") || "none"}. A pinned account includes its zones. Calls outside this boundary are refused.`,
+            {
+              account: `Pin: account ids ${pin.accountIds?.join(", ") || "none"}; zone ids ${pin.zoneIds?.join(", ") || "none"}.`,
+              rule: "A pinned account includes its zones. Calls outside this boundary are refused.",
+            },
           ]
         : ["No additional deployment pin: the credential's vendor permissions define its reachable estate."]),
-      ...(accountId ? [`Default account id: ${accountId}.`] : []),
-      ...(zoneId ? [`Default zone id: ${zoneId}.`] : []),
+      ...(accountId ? [{ account: `Default account id: ${accountId}.` }] : []),
+      ...(zoneId ? [{ account: `Default zone id: ${zoneId}.` }] : []),
       ...readOnlyNotice(options.readOnly),
     ],
     required: true,

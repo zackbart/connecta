@@ -56,7 +56,7 @@ import {
   type RegistryView,
   type ResultIdentity,
 } from "./registry.js";
-import { connectorList, hasConnectorGuides, SkillsRegistry } from "./skills.js";
+import { connectorAccount, connectorList, hasConnectorGuides, SkillsRegistry } from "./skills.js";
 import { DEFAULT_PROBE_TIMEOUT_MS, dispatchFloorMs, normalizeTimeoutMs } from "./timeout.js";
 import { isWriteLike } from "./tool-safety.js";
 import { AUTHORIZE_OUTPUT, SEARCH_OUTPUT, withinOutputSchema } from "./meta-output.js";
@@ -64,7 +64,7 @@ import { RESULT_TTL_SECONDS, resultKeys } from "./storage/keys.js";
 import { agentOutputOperations, sentSecretsForRequest, type SentSecrets } from "./sent-secrets.js";
 import { captureDownstreamInput } from "./downstream-input.js";
 import type { ResolvedCatalogTool } from "./catalog-service.js";
-import type { Logger, ToolDef } from "./types.js";
+import type { ConnectorAccount, Logger, ToolDef } from "./types.js";
 import {
   PROGRAM_RESULT_INLINE_BYTES,
   PROGRAM_RESULT_PAGE_BYTES,
@@ -657,7 +657,7 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
     return authFlow<{ data: unknown; format: "json" | "text" } | ProgramResultHandle>(function* () {
       const passed = held?.secrets.revision ?? 0;
       const data = secrets.redact(value);
-      const wire = JSON.stringify({ data, format });
+      const wire = JSON.stringify({ data, format, ...connectorAccount(resolved.connector) });
       // Count, never encode: an oversized result would be copied whole just to measure it.
       if (utf8Length(wire, wireBytes) <= wireBytes) return Object.freeze({ data, format });
       const serialized = format === "text" ? { text: String(data), binary: false } : serializedWithBinary(data);
@@ -1334,11 +1334,18 @@ function metaToolsForRequest(
                     ...value,
                     ...(truncated ? { friction: "result_too_large" } : {}),
                   });
+                  const account = connectorAccount(resolved.connector);
+                  const meta = {
+                    "dev.connecta/format": format,
+                    ...(account.account ? { "dev.connecta/account": account.account } : {}),
+                  };
                   if (call.resultMode === "value") {
                     let value = result;
                     const guarded = yield* upwardStep(guardValue(value, results, cap));
                     value = guarded.result;
-                    return processed(jsonResult({ ok: true, data: value, format }), guarded.truncated, { value });
+                    return processed(jsonResult({ ok: true, data: value, format, ...account }), guarded.truncated, {
+                      value,
+                    });
                   }
                   if (resolved.connector.kind === "mcp") {
                     const mcpResult = result as {
@@ -1358,12 +1365,12 @@ function metaToolsForRequest(
                     const guarded = yield* upwardStep(guardContent(content, results, cap, format));
                     // Native blocks and bounded previews are the result. A format-only
                     // structuredContent hides them in clients that prefer that field.
-                    guarded.result._meta = { "dev.connecta/format": format };
+                    guarded.result._meta = meta;
                     return processed(guarded.result, guarded.truncated);
                   }
                   const value = result;
                   const guarded = yield* upwardStep(guardText(serializeResultText(value), results, cap, format));
-                  guarded.result._meta = { "dev.connecta/format": format };
+                  guarded.result._meta = meta;
                   return processed(guarded.result, guarded.truncated, { value });
                 }),
             ),
@@ -1382,22 +1389,34 @@ function metaToolsForRequest(
           outcome.error.current !== undefined ||
           ["auth_required", "invalid_args", "input_required_unsupported"].includes(outcome.error.code);
         // Every mode carries the complete repair envelope in both MCP forms.
-        const makeFailedResult = () =>
+        const makeFailedResult = (account?: ConnectorAccount) =>
           jsonResult({
             ok: false,
             error: outcome.error,
+            ...(account ? { account } : {}),
             durationMs: outcome.durationMs,
             attempts: outcome.attempts,
             ...(call.diagnostics ? { timing: outcome.timing } : {}),
           });
-        let failedResult = makeFailedResult();
+        const cap = resolveMaxResultBytes(outcome.resolved?.connector.maxResultBytes, globalCap);
+        const overCap = (result: ToolResult) => enc.encode(JSON.stringify(result)).length > cap;
+        const { account } = outcome.resolved ? connectorAccount(outcome.resolved.connector) : {};
+        const withAccount = () => {
+          if (!account) return undefined;
+          const named = { product: account.product, label: account.label };
+          return [
+            makeFailedResult(account),
+            makeFailedResult(named),
+            { ...makeFailedResult(named), content: makeFailedResult().content },
+          ].find((result) => !overCap({ ...result, isError: true }));
+        };
+        let failedResult = withAccount() ?? makeFailedResult();
         // Errors repeat in text and structuredContent. Account for
         // both copies and JSON escaping when the bounded provider reason is large.
         if (!recoveryRequired) {
-          const cap = resolveMaxResultBytes(outcome.resolved?.connector.maxResultBytes, globalCap);
           const { message } = outcome.error;
           let budget = 2 * MAX_TOOL_ERROR_BYTES;
-          while (enc.encode(JSON.stringify(failedResult)).length > cap && budget > 0) {
+          while (overCap(failedResult) && budget > 0) {
             budget = Math.floor(budget / 2);
             outcome.error.message = clipText(message, budget);
             failedResult = makeFailedResult();
@@ -1418,6 +1437,7 @@ function metaToolsForRequest(
               ok: true,
               data: outcome.value.value,
               format: outcome.format,
+              ...connectorAccount(outcome.resolved.connector),
               durationMs: outcome.durationMs,
               attempts: outcome.attempts,
               ...(call.diagnostics ? { timing: outcome.timing } : {}),

@@ -19,6 +19,7 @@ import {
   checkProgramVisibilityDependencies,
   checkQueuedWriteAtExhaustion,
   checkReadDeadlineCancels,
+  checkSharedGuideDependencies,
   checkReadDeadlineUtilities,
   checkDispatchGateAfterAuth,
   checkDispatchGateAfterCatalog,
@@ -78,6 +79,10 @@ describe("guest API contract (QuickJS executor)", () => {
   });
   it("INV-2 INV-3 INV-4: program return pages recheck identity, endpoint, pool membership and live authentication", async () => {
     await checkStashAuthority(executor, true);
+  });
+
+  it("INV-3 INV-4: a shared guide and an error about it are not replayed once one of its accounts is withdrawn", async () => {
+    await checkSharedGuideDependencies(executor);
   });
 
   for (const custom of [false, true]) {

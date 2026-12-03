@@ -73,7 +73,8 @@ or `invalid_request_state`) has no `hostCalls`, so both are text-only.
 The two direct-call tools omit `outputSchema` because their default
 mode returns native `content`. Default-mode successes declare
 `_meta["dev.connecta/format"]: "json" | "text"`; value mode places the value in
-`data` and declares `format` in its complete result envelope.
+`data` and declares `format` in its complete result envelope. Both also
+[name the connector's declared account](#result-representation).
 
 | Tool                    | Arguments                                                                                                                           | Returns                                                                                                                                                                                                                                                                                         |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -626,7 +627,9 @@ guide's `writes` blocks.
 
 Describe results carry the connector's declared `account`, a
 `guide: "connector:<id>"` pointer and a `guideSummary`; a search page carries both once per connector in
-`connectors[<id>]`. A matching tool row or description also carries
+`connectors[<id>]`. Accounts that [share a guide](#shared-account-guides) point at
+the same name; `guideSummary` stays each connector's own.
+A matching tool row or description also carries
 `guideRequired: true` and `guideRequiredReasons` when Connecta can prove review
 is necessary:
 
@@ -730,6 +733,45 @@ caller and endpoint and never shares it. Connector
 guides stay scoped to the deployment that listed them even when two deployments
 use identical content, and a deployment with no connector guides receives none of
 the short conditional guide pointers in its tool definitions.
+
+### Shared account guides
+
+Accounts of one product share one guide. When a caller can see two or more
+connectors whose declared [`account.product`](./integrating.md#name-accounts-of-one-product)
+matches, and their guides differ only in connection context, the catalog lists
+one document for them: the maintained text and deployment instructions once,
+then an `## Accounts` section with each account's connector id, label and
+connection context. The document is the first account's by connector id, so for
+`gmail_alice` and `gmail_bob` every `guide` in search and describe results reads
+`connector:gmail_alice`. `readFirst` in the [endpoint facts](#endpoint-facts) and
+native tool descriptions name each connector's own guide, so a client that leaves an
+`unlisted` account off its roster never names it. Every other name, root and URI either account's own
+guide has still resolves, to that document and its canonical URI. Its
+digest and size cover the shared bytes.
+
+| Difference between two accounts of one product                                                                                                                    | Guides   |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| Purpose, company, team, region, pinned or default ids and default page size                                                                                       | Shared   |
+| What the connection may do or return: scopes, access, pin or no pin, `sensitiveFields`, live or test mode, whose identity it acts as, a fixed or mapped `subject` | Separate |
+| `usageGuide.summary`                                                                                                                                              | Shared   |
+| Deployment `instructions`, or the maintained text                                                                                                                 | Separate |
+| Connector `readOnly`                                                                                                                                              | Separate |
+| `usageGuide.required`                                                                                                                                             | Separate |
+| Content of a `usageGuide` written for `api()`, `remoteMcp()` or a custom connector                                                                                | Separate |
+
+A shared guide is built for each request from the connectors that caller can
+see. It never names, counts or includes context for another account, and a caller
+who sees one account reads that account's ordinary guide. Adding or removing a
+visible account therefore changes the document, its digest and possibly which
+connector's URI is canonical. Native `skills/list`, `skills/get`, `resources/list`
+and `resources/read` responses that list or hold a shared guide carry `ttlMs: 0`, so a client
+does not keep showing an account the caller can no longer see. An error about a
+shared guide repeats the name it was asked for. Accounts keep their own guides when
+the combined document would come within 4 KiB of the 16 MiB skill limit.
+
+A provider built with `defineProvider()` marks what tells its accounts apart:
+`usageGuide({ context: [{ account: "Purpose: ..." }, "This connection only reads."] })`.
+Plain strings must match for two accounts to share a guide.
 
 ### Deployment skill sources
 
@@ -1121,7 +1163,8 @@ Connecta declares `resources: {}` and `io.modelcontextprotocol/skills`, then
 serves `skills/list`, `skills/get`, `resources/list` and `resources/read` from
 the same registry as `skills` and `connecta.skill`. These methods return
 `resultType: "complete"` and `cacheScope: "private"`. Local-only caller views
-advertise `ttlMs: 300000` (five minutes); any visible downstream skill source
+advertise `ttlMs: 300000` (five minutes), except a response with a
+[shared account guide](#shared-account-guides), which is `ttlMs: 0`; any visible downstream skill source
 keeps `ttlMs: 0`, including reads of local guides on that view. A visible
 skill source that limits how long its content may be cached lowers `ttlMs` to
 its limit; `inlineSkills` sets none and `githubSkills` sets `freshFor`. Clients must key
@@ -1229,7 +1272,30 @@ truncated results, so clients that prefer it cannot replace data or a preview
 with metadata. API results keep their serialized value; downstream MCP native
 content blocks pass through. Value-mode successes retain
 `{ ok: true, data, format, durationMs, attempts }` in both forms, including when
-`data` is a truncation notice. Direct-call tools advertise no `outputSchema`:
+`data` is a truncation notice.
+
+When the connector declares an `account`, every direct-call result names it beside the
+payload, so an agent holding several accounts of one product can see which one
+answered or was changed:
+
+| Result                               | Where the account is                                                      |
+| ------------------------------------ | ------------------------------------------------------------------------- |
+| `resultMode` omitted or `"mcp"`      | `_meta["dev.connecta/account"]`; `content` is exactly as without it       |
+| `resultMode: "value"`                | `account` in the envelope, beside `data`                                  |
+| A failure after the address resolved | `account` in the `{ ok: false, error, … }` envelope                       |
+| `connecta.call` in a program         | `account` on the result, beside `data`, including a `format: "paged"` one |
+
+The value is `{ product, label, address? }` as the deployment declared it.
+Connecta sets it; nothing in a downstream result can set or replace it. A result
+from a connector that declares no account has none, and neither has a later
+`connecta.result` page or an error thrown inside a program. Some hosts don't show
+`_meta` to the model; use `"value"` there when the account matters.
+
+A failure over the call's result cap drops `account.address` first, then the copy of
+`account` in `content`, then `account` entirely, and only then is framed as it would be
+without one. Naming the account never shortens the message.
+
+Direct-call tools advertise no `outputSchema`:
 MCP requires a tool declaring one to supply conforming structured results, which
 default native content does not promise.
 When downstream MCP content has no text block and downstream `structuredContent`
@@ -2693,7 +2759,8 @@ guidance. Call `skills` with `{name:"<name>"}` to read it. The name is the same
 allocated readable name listed by `skills`, including collision suffixes; a
 name reserved for a built-in guide uses its canonical connector skill URI. This
 compact pointer repeats on each tool so host search results retain it; connectors
-without guides add nothing. It depends only on the admitted connector roster.
+without guides add nothing. It depends only on the admitted connector roster. The name is always that
+connector's own, which also reaches a shared guide, so the cached list names no other account.
 
 **Names.** A name is a pure function of the connector id, the downstream tool
 name and its served classification, so it survives catalog refreshes until the
@@ -2902,7 +2969,7 @@ own guidance can read what this request reached:
 | `connectors[].id`        | Each canonical connector id the caller's scope reaches, in registry order                                                                                                                                                                               |
 | `connectors[].title`     | Present only when the title says more than the id; normalized and capped as in the [inventory](#discovery-context)                                                                                                                                      |
 | `connectors[].account`   | Present only when the connector declares it: `product`, `label` and any `address`. Entries sharing `product` are its accounts                                                                                                                           |
-| `connectors[].readFirst` | Present only for a required guide: the name to pass to `skills`                                                                                                                                                                                         |
+| `connectors[].readFirst` | Present only for a required guide: the name to pass to `skills`, always this connector's own, which also reaches a [shared guide](#shared-account-guides)                                                                                               |
 | `connectors[].unlisted`  | `true` only for a connector the pool's `unlisted` names, or a tool-less `googleAccount()` connector beside a product connector that declares `account` and is not itself `unlisted`: keep it off the model's roster. It stays callable and authorizable |
 
 The facts come from the admitted scope and deployment code, never from request

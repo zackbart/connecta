@@ -681,8 +681,9 @@ describe("server /mcp end-to-end", () => {
         events.push(event);
       },
     };
+    const account = { product: "Calculator", label: "Alice", address: "alice@example.com" };
     const c = createTestConnecta({
-      connectors: [calcApi()],
+      connectors: [{ ...calcApi(), account }],
       auth: machineAuth(TOKEN, { subjectId: "cli-zack" }),
       storage: memoryStorage(),
       publicUrl: BASE,
@@ -734,6 +735,7 @@ describe("server /mcp end-to-end", () => {
     });
     expect(events.every((event) => event.source === "call_tool")).toBe(true);
     expect(JSON.stringify(events)).not.toContain("never-store-this");
+    expect(JSON.stringify(events)).not.toContain("alice@example.com");
   });
 
   it("INV-6: stores a finite error code instead of a raw downstream error", async () => {

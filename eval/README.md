@@ -43,7 +43,10 @@ a refusal with no link, a second prompt and a read from another connector),
 a host that dispatches `accept` before its browser visit lands (a control for a
 forced reconnect and an auth-gated read: every link works, with one forced start),
 a secret rotation that never reads a value, and the QuickBooks accounting
-and named-write journeys, plus a Granola workspace meeting dossier. Provider journeys also cover
+and named-write journeys, plus a Granola workspace meeting dossier.
+`account-write-once` sends one message from one of two identical Gmail accounts:
+the ledger must hold exactly one write, on the named account, and the direct and
+program results must name it; a send from the other account fails the grade. Provider journeys also cover
 CCB read-only POST search, a Planning Center Services join, Breeze GET-shaped
 write recovery, Overflow donor paging, Gmail attachment-preserving draft refusal,
 Forms revision-conflict recovery, Docs indexes, Sheets rows across ranges and

@@ -148,11 +148,11 @@ export const overflow = defineApiProvider<OverflowOptions>({
       environmentOf(options) === "production"
         ? "Overflow production: live nonprofit giving, donors and money."
         : "Overflow staging: a sandbox with separate credentials and data.",
-      `Nonprofit purpose: ${options.purpose}`,
+      { account: `Nonprofit purpose: ${options.purpose}` },
       "Named reads minimize contact data; get_donor is the full-contact lookup. Webhook signing secrets are always removed.",
       ...readOnlyNotice(options.readOnly),
       ...(options.defaultPageSize !== undefined
-        ? [`Paged lists return ${options.defaultPageSize} items by default on this connection.`]
+        ? [{ account: `Paged lists return ${options.defaultPageSize} items by default on this connection.` }]
         : []),
     ],
     summary: "Load for giving statuses, money units, donor joins and deposit reconciliation.",
