@@ -66,7 +66,8 @@ export interface HealthSlot {
  */
 export interface HealthVerdict {
   readonly slot?: HealthSlot;
-  readonly skip?: { readonly code: ClassificationCode; readonly retryAt: number };
+  /** `refresh`: no failure was seen; another request leased the record to refresh an expired catalog. */
+  readonly skip?: { readonly code: ClassificationCode; readonly retryAt: number; readonly refresh?: true };
   /** This request's settlement wrote the record it describes, so only it may follow up with a refresh. */
   readonly recorded?: boolean;
 }
@@ -77,6 +78,7 @@ interface HealthFact {
   observedAt: number;
   retryAt: number;
   generation: string | null;
+  refresh?: true;
 }
 
 function parseFact(raw: string | null): HealthFact | undefined {
@@ -92,7 +94,14 @@ function parseFact(raw: string | null): HealthFact | undefined {
       !(value.generation === null || typeof value.generation === "string")
     )
       return undefined;
-    return { v: 1, code, observedAt: value.observedAt!, retryAt: value.retryAt!, generation: value.generation };
+    return {
+      v: 1,
+      code,
+      observedAt: value.observedAt!,
+      retryAt: value.retryAt!,
+      generation: value.generation,
+      ...(value.refresh === true ? { refresh: true as const } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -166,7 +175,10 @@ export function readDiscoveryHealth(
         verdicts[index] =
           !options.skip || !fact || fact.generation !== slot.generation
             ? { slot }
-            : { slot, skip: { code: fact.code, retryAt: fact.retryAt } };
+            : {
+                slot,
+                skip: { code: fact.code, retryAt: fact.retryAt, ...(fact.refresh ? { refresh: true as const } : {}) },
+              };
       }
     }
     return verdicts;
@@ -178,10 +190,16 @@ export function readDiscoveryHealth(
  * dispatched: one compare-and-set against the record this request read, with
  * a lease to the absolute time `leaseUntil`, past the claimant's whole
  * discovery budget. Others keep skipping until the lease lapses or the probe
- * settles. An absent record is claimed the same way, by creating it. False when
- * another request holds it, or the record changed.
+ * settles. An absent record is claimed the same way, by creating it; with
+ * `refresh` the record it creates says no failure was seen, so others report
+ * the connector as not asked rather than failed. False when another request
+ * holds it, or the record changed.
  */
-export function claimDiscoveryProbe(slot: HealthSlot, leaseUntil: number): Effect.Effect<boolean> {
+export function claimDiscoveryProbe(
+  slot: HealthSlot,
+  leaseUntil: number,
+  options: { refresh?: boolean } = {},
+): Effect.Effect<boolean> {
   return Effect.suspend(() => {
     const fact =
       slot.raw === null
@@ -191,6 +209,7 @@ export function claimDiscoveryProbe(slot: HealthSlot, leaseUntil: number): Effec
             observedAt: Date.now(),
             retryAt: leaseUntil,
             generation: slot.generation,
+            ...(options.refresh ? { refresh: true as const } : {}),
           } satisfies HealthFact)
         : parseFact(slot.raw);
     if (!fact) return Effect.succeed(false);

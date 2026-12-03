@@ -1705,14 +1705,30 @@ budget. A connector that recently timed out or failed slowly is skipped for up
 to 60 seconds: its entry keeps the recorded code with `retryable: true`,
 `retryAfterMs`, and the message `Connector "X" was skipped because its catalog
 lookup failed recently (CODE). Search with connector "X" to try it now.` A
-scoped search always probes. Records are kept per owner, admitted endpoint and
-described connector configuration. A healthy connector whose catalog always
-takes more than 5 seconds and has no earlier complete catalog can stay out of
-unscoped search; search it with `connector`, or let any longer-deadline operation
-warm its complete catalog. See
+connector the search never asked, because the budget ran out while it waited for
+a probe slot, is not a failed lookup: its entry has code `not_asked`,
+`retryable: true` and the message `Connector "X" was not asked: this search's
+discovery budget ran out first. Search with connector "X" to try it now.`, and
+no health is recorded for it, so the next search asks it. A connector another
+search is refreshing (see [Stale listings](#lexical-discovery)) is reported the
+same way, `Connector "X" was not asked: another search is refreshing its
+catalog.`, with `retryAfterMs`. A scoped search always probes. Records are kept
+per owner, admitted endpoint and described connector configuration. A healthy
+connector whose catalog always takes more than 5 seconds and has no earlier
+complete catalog can stay out of unscoped search; search it with `connector`,
+or let any longer-deadline operation warm its complete catalog. See
 [Discovery health](./architecture.md#storage-credentials-and-connectors).
 
-**Stale listings.** When a connector does not answer an unscoped search, because
+**Stale listings.** When a connector's last complete catalog has expired, an
+unscoped search lists it at once, without asking the connector, and refreshes it
+after the search has answered (below). Its `catalogErrors` entry has code
+`not_asked`, `retryable: true`, `stale: true`, `ageMs`, and the message
+`Connector "X" was not asked in this search, so its tools are listed from its
+last complete catalog. Calls still check the live catalog. Search with connector
+"X" to try it now.` A scoped search, `connecta.describe` and a native
+`tools/list` still ask the connector.
+
+When a connector does not answer an unscoped search, because
 of a timeout, a skip after a recent one, the discovery budget, `unavailable`,
 `rate_limited` or a retryable downstream failure, the search lists that
 connector's last complete catalog if the same owner, credential and catalog
@@ -1787,7 +1803,15 @@ A cached or authored catalog does not wait for a probe slot, so
 `discovery.concurrency` bounds the connectors actually being asked. A probe that
 runs out of its own deadline also starts one refresh in the runtime's tail
 (`ctx.waitUntil`, or the Node listener's tracked equivalent) under the full probe
-deadline, at most 20 seconds, and that refresh warms the next search.
+deadline, at most 20 seconds, and that refresh warms the next search. An unscoped
+search that listed expired catalogs starts at most `discovery.concurrency`
+refreshes in the same tail once it has answered, the oldest catalogs first, so
+a deployment whose catalogs all expired relists them over the searches that
+follow rather than all in one. Each refresh first claims the connector's
+discovery-health record, so concurrent searches start one refresh between them;
+one that fails records health as any probe does. Without a runtime tail an
+unscoped search asks an expired catalog's connector as before, and lists the
+catalog stale only if the connector does not answer.
 
 Tool rows carry the address, stored classification, and tool-specific
 `guideRequired` and `guideRequiredReasons`. Rows carry no `annotations`:
