@@ -64,10 +64,6 @@
         "test/**/*.ts",
         "eval/**/*.ts",
         "*.ts"
-      ],
-      "ignoreDependencies": [
-        // Native workerd module used by the service-binding RPC fixture.
-        "cloudflare"
       ]
     },
     "packages/edge-auth": {
