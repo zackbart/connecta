@@ -171,6 +171,11 @@ export function guestInitializer(): string {
   }
   async function call() {
     const reply = await apply(hostCall, undefined, arguments);
+    const value = await received(reply);
+    if (reply && reply.account) value.account = reply.account;
+    return value;
+  }
+  async function received(reply) {
     if (!reply || !reply.native) return inline(reply);
     const native = await inline(reply.native.value);
     if (native.format === "paged" && !reply.value) return native;
@@ -218,7 +223,7 @@ export function guestInitializer(): string {
   // Result fields read off an unawaited host call flag the run, still undefined.
   let unawaited = false;
   const fields = {};
-  for (const key of ["data", "format", "content", "tools", "catalogErrors", "total", "text", "resultId", "hasMore", "nextOffset", "hostCallsLeft", "writesLeft", "msLeft"])
+  for (const key of ["data", "format", "content", "account", "tools", "catalogErrors", "total", "text", "resultId", "hasMore", "nextOffset", "hostCallsLeft", "writesLeft", "msLeft"])
     fields[key] = { get() { unawaited = true; } };
   const hosted = (fn) => function () {
     const promise = apply(fn, undefined, arguments);

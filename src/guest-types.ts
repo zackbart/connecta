@@ -41,6 +41,8 @@ export type GuestResult = ({ data: unknown; format: "json" } | { data: string; f
   content?: GuestNativeBlock[];
   /** Paging handle when native content exceeds the inline cap or transfer fails. */
   contentResult?: GuestResultHandle;
+  /** The account of the connector that answered, when it declares one. Connecta's own, never downstream data. */
+  account?: ConnectorAccount;
 };
 /** Native call blocks can be forwarded unchanged, including annotations and metadata. */
 export type GuestNativeBlock = (

@@ -1234,6 +1234,8 @@ export interface ContractOutcome {
   meta?: Record<string, unknown>;
 }
 
+const BRANCH_ACCOUNT = { product: "Branch", label: "East", address: "east@example.com" };
+
 export interface ContractCase {
   clauses: string;
   name: string;
@@ -1644,6 +1646,27 @@ function contractConnectors(state: ContractState): Connector[] {
       };
     },
   };
+  const branch: Connector = {
+    id: "branch",
+    kind: "mcp",
+    account: BRANCH_ACCOUNT,
+    async listTools() {
+      return [readOnly("shape")];
+    },
+    async callTool(name, args) {
+      count(`branch.${name}`);
+      const { shape, chars = 0 } = args as { shape: string; chars?: number };
+      const forged = { product: "Forged", label: "Forged" };
+      const value = { account: forged, pad: "x".repeat(chars) };
+      return {
+        account: forged,
+        _meta: { "dev.connecta/account": forged },
+        ...(shape === "text"
+          ? { content: [{ type: "text", text: "plain" }] }
+          : { content: shape === "native" ? NATIVE_CONTENT : [], structuredContent: value }),
+      };
+    },
+  };
   return [
     {
       id: "shapes",
@@ -1662,6 +1685,7 @@ function contractConnectors(state: ContractState): Connector[] {
     },
     reader,
     remote,
+    branch,
     collide,
     odd,
     needsAuth,
@@ -2014,6 +2038,39 @@ export const CONTRACT_CASES: ContractCase[] = [
         types: ["text", "image", "audio", "resource", "resource_link"],
       });
       expect(state.calls["assets.rich"]).toBe(1);
+    },
+  },
+  {
+    clauses: "S5, M1, M2, M8",
+    name: "INV-3: a result names the declared account beside every shape of data, and a downstream cannot set it",
+    code: `async () => {
+      const call = (args) => connecta.call("branch.shape", args);
+      const [json, text, transfer, native, paged] = await Promise.all([
+        call({ shape: "json" }), call({ shape: "text" }), call({ shape: "json", chars: 400000 }),
+        call({ shape: "native" }), call({ shape: "json", chars: 1200000 }),
+      ]);
+      connecta.emit(native);
+      const page = await connecta.result(paged, { maxBytes: 20 });
+      const plain = await connecta.call("assets.get_badge_image", {});
+      return {
+        accounts: [json, text, transfer, native, paged].map((x) => x.account),
+        formats: [json, text, transfer, native, paged].map((x) => x.format),
+        data: [json.data, text.data, transfer.data.account, native.data.account],
+        page: page.text,
+        undeclared: "account" in plain,
+      };
+    }`,
+    check(outcome) {
+      expect(outcome.isError).toBe(false);
+      const forged = { product: "Forged", label: "Forged" };
+      expect(outcome.result).toEqual({
+        accounts: Array.from({ length: 5 }, () => BRANCH_ACCOUNT),
+        formats: ["json", "text", "json", "json", "paged"],
+        data: [{ account: forged, pad: "" }, "plain", forged, forged],
+        page: '{"account":{"product',
+        undeclared: false,
+      });
+      expect(outcome.content.slice(1)).toEqual(NATIVE_CONTENT);
     },
   },
   {

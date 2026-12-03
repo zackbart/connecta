@@ -12,6 +12,7 @@ import {
   type Field,
 } from "./config-schema.js";
 import { aliasCallIdentity } from "./provider-call-facts.js";
+import { carryGuideParts, renderUsageGuide } from "./guide-parts.js";
 import { isConnectorCallErrorCode, type ConnectorCallErrorCode } from "./errors.js";
 import type {
   Connector,
@@ -432,6 +433,7 @@ export function defineProvider<O extends ProviderOptions>(definition: ProviderDe
       }
       const resolved: Readonly<O> = { ...options, purpose: options.purpose.trim() };
       const instructions = options.instructions?.trim();
+      let rendered: ConnectorUsageGuide | undefined;
       const connector = frozen.create(id, resolved, {
         connectorOptions: {
           ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
@@ -454,16 +456,17 @@ export function defineProvider<O extends ProviderOptions>(definition: ProviderDe
             }
             guide = guideBlocks(frozen.skill.content, new Set(selected)).text;
           }
-          const body = [...input.context, guide].join("\n\n");
-          return {
-            content:
-              `# ${heading}\n\n${body}\n` +
-              (instructions ? `\n## ${frozen.skill.instructionsHeading}\n\n${instructions}\n` : ""),
-            ...(input.summary !== undefined ? { summary: input.summary } : {}),
-            ...(input.required === true ? { required: true } : {}),
-          };
+          const deployment = instructions ? `\n## ${frozen.skill.instructionsHeading}\n\n${instructions}\n` : "";
+          return (rendered = renderUsageGuide(
+            { heading, context: input.context, body: `${guide}\n${deployment}` },
+            {
+              ...(input.summary !== undefined ? { summary: input.summary } : {}),
+              ...(input.required === true ? { required: true } : {}),
+            },
+          ));
         },
       });
+      carryGuideParts(rendered, connector);
       if (connector?.id !== id) {
         throw new Error(`${at} create() must return a connector with id "${id}".`);
       }

@@ -56,7 +56,7 @@ import {
   type RegistryView,
   type ResultIdentity,
 } from "./registry.js";
-import { connectorList, hasConnectorGuides, SkillsRegistry } from "./skills.js";
+import { connectorAccount, connectorList, hasConnectorGuides, SkillsRegistry } from "./skills.js";
 import { DEFAULT_PROBE_TIMEOUT_MS, dispatchFloorMs, normalizeTimeoutMs } from "./timeout.js";
 import { isWriteLike } from "./tool-safety.js";
 import { AUTHORIZE_OUTPUT, SEARCH_OUTPUT, withinOutputSchema } from "./meta-output.js";
@@ -657,7 +657,7 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
     return authFlow<{ data: unknown; format: "json" | "text" } | ProgramResultHandle>(function* () {
       const passed = held?.secrets.revision ?? 0;
       const data = secrets.redact(value);
-      const wire = JSON.stringify({ data, format });
+      const wire = JSON.stringify({ data, format, ...connectorAccount(resolved.connector) });
       // Count, never encode: an oversized result would be copied whole just to measure it.
       if (utf8Length(wire, wireBytes) <= wireBytes) return Object.freeze({ data, format });
       const serialized = format === "text" ? { text: String(data), binary: false } : serializedWithBinary(data);
@@ -1334,11 +1334,18 @@ function metaToolsForRequest(
                     ...value,
                     ...(truncated ? { friction: "result_too_large" } : {}),
                   });
+                  const account = connectorAccount(resolved.connector);
+                  const meta = {
+                    "dev.connecta/format": format,
+                    ...(account.account ? { "dev.connecta/account": account.account } : {}),
+                  };
                   if (call.resultMode === "value") {
                     let value = result;
                     const guarded = yield* upwardStep(guardValue(value, results, cap));
                     value = guarded.result;
-                    return processed(jsonResult({ ok: true, data: value, format }), guarded.truncated, { value });
+                    return processed(jsonResult({ ok: true, data: value, format, ...account }), guarded.truncated, {
+                      value,
+                    });
                   }
                   if (resolved.connector.kind === "mcp") {
                     const mcpResult = result as {
@@ -1358,12 +1365,12 @@ function metaToolsForRequest(
                     const guarded = yield* upwardStep(guardContent(content, results, cap, format));
                     // Native blocks and bounded previews are the result. A format-only
                     // structuredContent hides them in clients that prefer that field.
-                    guarded.result._meta = { "dev.connecta/format": format };
+                    guarded.result._meta = meta;
                     return processed(guarded.result, guarded.truncated);
                   }
                   const value = result;
                   const guarded = yield* upwardStep(guardText(serializeResultText(value), results, cap, format));
-                  guarded.result._meta = { "dev.connecta/format": format };
+                  guarded.result._meta = meta;
                   return processed(guarded.result, guarded.truncated, { value });
                 }),
             ),
@@ -1386,6 +1393,7 @@ function metaToolsForRequest(
           jsonResult({
             ok: false,
             error: outcome.error,
+            ...(outcome.resolved ? connectorAccount(outcome.resolved.connector) : {}),
             durationMs: outcome.durationMs,
             attempts: outcome.attempts,
             ...(call.diagnostics ? { timing: outcome.timing } : {}),
@@ -1418,6 +1426,7 @@ function metaToolsForRequest(
               ok: true,
               data: outcome.value.value,
               format: outcome.format,
+              ...connectorAccount(outcome.resolved.connector),
               durationMs: outcome.durationMs,
               attempts: outcome.attempts,
               ...(call.diagnostics ? { timing: outcome.timing } : {}),

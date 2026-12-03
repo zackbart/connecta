@@ -86,6 +86,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import type { AuthenticatedIdentity, Connector, ConnectorContext, InboundAuth, KVStorage } from "../src/types.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import { sharedGuides } from "../src/skills.js";
 import { activitySink, createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { CREDENTIAL_KEY } from "./fixtures/ui.js";
@@ -3777,6 +3778,21 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       ["no purpose", { purpose: " " }, /purpose/],
     ])("refuses %s at construction", NODE, (_name, overrides, message) => {
       expect(() => workAccount(overrides)).toThrow(message);
+    });
+
+    it("shares each product's guide between two labeled accounts (#1545)", NODE, () => {
+      const home = googleAccount("home", {
+        purpose: "Home",
+        oauth: CLIENT,
+        authScope: "shared",
+        accounts: "bob@org.example",
+        label: "Home",
+      });
+      const connectors = [...workAccount({ label: "Work" }), ...home];
+      const shared = sharedGuides(connectors);
+      for (const name of GOOGLE_PRODUCTS)
+        expect(shared.get(`work_${name}`)?.map(({ id }) => id)).toEqual([`home_${name}`, `work_${name}`]);
+      expect(sharedGuides([...workAccount(), ...home]).size).toBe(0);
     });
 
     it("declares each product's account from label, with an address only where config fixes one (#1545)", NODE, () => {

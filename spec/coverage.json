@@ -194,7 +194,7 @@
       "id": "tool-content",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
-      "notes": "Default-mode direct-call successes preserve downstream content and bounded notice-first previews, omit structuredContent, and carry format in _meta[\"dev.connecta/format\"]. Value-mode and error results carry complete data in structuredContent and serialized JSON in content. Guest emission permits text, image and audio only; internal result pages retain their text and paging fields. Program calls transparently reconstruct bounded oversized values through the same stash and return larger values as format:paged handles for connecta.result(handle, { page?, offset?, maxBytes? }); completed writes remain successful and are never repeated for output.",
+      "notes": "Default-mode direct-call successes preserve downstream content and bounded notice-first previews, omit structuredContent, and carry format in _meta[\"dev.connecta/format\"] and a declared connector account in _meta[\"dev.connecta/account\"]. Value-mode and error results carry complete data in structuredContent and serialized JSON in content. Guest emission permits text, image and audio only; internal result pages retain their text and paging fields. Program calls transparently reconstruct bounded oversized values through the same stash and return larger values as format:paged handles for connecta.result(handle, { page?, offset?, maxBytes? }); completed writes remain successful and are never repeated for output.",
       "evidence": [
         "test/remote-mcp.test.ts",
         "test/execute-emit.test.ts",

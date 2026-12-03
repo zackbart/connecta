@@ -5,6 +5,7 @@ import { connectorContext } from "../../../test/fixtures/misc.js";
 import { classifyCallError, ConnectorCallError } from "../../errors.js";
 import { CredentialVault } from "../../credentials.js";
 import { createMetaTools } from "../../meta-tools.js";
+import { guideHolder, sharedGuides } from "../../skills.js";
 import { memoryStorage } from "../../storage/memory.js";
 import { makeRegistry } from "../../../test/helpers.js";
 import { vercel, type VercelTokenOptions } from "./index.js";
@@ -885,6 +886,23 @@ describe("vercel() with a deployment team pin", () => {
 
   afterEach(() => {
     globalThis.fetch = realFetch;
+  });
+
+  it("shares one guide between two accounts pinned to their own teams (#1545)", () => {
+    const pinned = (id: string, teamId: string, instructions?: string) =>
+      vercel(id, {
+        ...TOKEN,
+        teamId,
+        pin: { teamId },
+        account: { product: "Vercel", label: id },
+        ...(instructions === undefined ? {} : { instructions }),
+      } as VercelTokenOptions);
+    const holders = (...connectors: Connector[]) => {
+      const shared = sharedGuides(connectors);
+      return connectors.map((connector) => guideHolder(connector, shared).id);
+    };
+    expect(holders(pinned("alice", "team_alice"), pinned("bob", "team_bob"))).toEqual(["alice", "alice"]);
+    expect(holders(pinned("alice", "team_alice"), pinned("bob", "team_bob", "Ask first."))).toEqual(["alice", "bob"]);
   });
 
   it("INV-2 INV-5: refuses foreign, null, conflicting and encoded selectors before IO on each dispatch branch", async () => {

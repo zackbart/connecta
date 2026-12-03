@@ -3866,6 +3866,7 @@ src/
   routes/             one file per surface; shared.ts holds the auth gate
   skills.ts           MCP instructions, the usage skill, connector guides
   provider.ts         defineProvider(): the one maintained-provider shape
+  guide-parts.ts      a rendered provider guide's maintained text and connection context, kept apart for shared guides
   activity.ts         optional history factory and best-effort recorder
   auth/               Cloudflare Access, clerk (optional peer), downstream OAuth (remote and static)
   executors/          the QuickJS pool and child (Node only)

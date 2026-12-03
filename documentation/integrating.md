@@ -126,9 +126,12 @@ unknown key, or a repeated label fails construction.
 
 It is display metadata. It groups the [inventory](./meta-tools.md#discovery-context),
 helps [search](./meta-tools.md#lexical-discovery) pick the account a query names
-and tells an agent when none was named. It grants and hides nothing, and calls
-still go to the connector's own address. Only connectors the caller can see are
-grouped. To add an account, add its connector; there is no default account and no
+and tells an agent when none was named. Accounts whose guides differ only in
+connection context [share one guide](./meta-tools.md#shared-account-guides), and
+each [call result](./meta-tools.md#result-representation) names its account. To keep
+two accounts' guides separate, give them different `instructions`. `account` grants
+and hides nothing, and calls still go to the connector's own address. Only
+connectors the caller can see are grouped. To add an account, add its connector; there is no default account and no
 `account` argument.
 
 ## Maintained integrations

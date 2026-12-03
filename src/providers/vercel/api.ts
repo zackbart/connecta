@@ -16,6 +16,7 @@ import {
   refuseWithheldLinks,
   refuseWithheldBase64,
 } from "../_shared/rest/value-safety.js";
+import { editGuideBody } from "../../guide-parts.js";
 import { openapi } from "./openapi.generated.js";
 import { discoveryIndex } from "./lib/index.js";
 import { VERCEL_VALUE_SAFETY } from "./safety.js";
@@ -562,17 +563,19 @@ export function transformGuide(guide: ConnectorUsageGuide, options: Readonly<Ver
       PIN_DISCOVERY_REFUSALS[`${op.method} ${op.path}`] !== undefined,
   ).length;
   const sentence = `${base} operations are refused by design; use \`vercel_api_details\` with the method and path to see each summary and refusal,`;
-  const lines = guide.content.split("\n");
-  const targets = lines.flatMap((line, position) =>
-    line.startsWith("- **Hatch:** `vercel_api_search` ") && line.includes(sentence) ? [position] : [],
-  );
-  const position = targets[0];
-  const line = position === undefined ? undefined : lines[position];
-  if (targets.length !== 1 || line === undefined || line.indexOf(sentence) !== line.lastIndexOf(sentence))
-    throw new Error("Vercel's generated guide needs exactly one Hatch refusal-count sentence.");
-  const at = line.indexOf(sentence);
-  lines[position!] = `${line.slice(0, at)}${total}${line.slice(at + String(base).length)}`;
-  return { ...guide, content: lines.join("\n") };
+  return editGuideBody(guide, (body) => {
+    const lines = body.split("\n");
+    const targets = lines.flatMap((line, position) =>
+      line.startsWith("- **Hatch:** `vercel_api_search` ") && line.includes(sentence) ? [position] : [],
+    );
+    const position = targets[0];
+    const line = position === undefined ? undefined : lines[position];
+    if (targets.length !== 1 || line === undefined || line.indexOf(sentence) !== line.lastIndexOf(sentence))
+      throw new Error("Vercel's generated guide needs exactly one Hatch refusal-count sentence.");
+    const at = line.indexOf(sentence);
+    lines[position!] = `${line.slice(0, at)}${total}${line.slice(at + String(base).length)}`;
+    return lines.join("\n");
+  });
 }
 const cursorInputMessage =
   "Pass the signed page.nextCursor unchanged; omit it for the first page (numeric until may anchor its time window).";

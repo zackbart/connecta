@@ -44,6 +44,7 @@ import { NO_CODE_CAPABILITY_MISMATCHES, taskForSurface } from "./tasks/surface.j
 import { INJECTED_SECRET } from "./fakes/services.js";
 import { ALICE, BOB } from "./fakes/google.js";
 import { GMAIL_SCOPES } from "@zackbart/connecta/providers/gmail";
+import { googleAccount } from "@zackbart/connecta/google-account";
 import { noCodeDecisionLines, WORKER_COMPARISON } from "./worker-comparison-plan.js";
 import type { Surface } from "./agent/surface.js";
 import { PROVIDER_EVALS } from "./tasks/providers.generated.js";
@@ -764,6 +765,95 @@ async function run() {
     record(
       "control: refused Gmail routes (read-only route, read hatch, withheld raw link, no recipient) send nothing",
       outcomes["refused"] === true,
+      detail,
+    );
+  }
+
+  {
+    const world = new World({ google: { product: "gmail", task: 1 } });
+    await world.start();
+    const mail = (id: string, label: string, subject: string) =>
+      googleAccount(id, {
+        purpose: `${label}'s mail`,
+        label,
+        products: ["gmail"],
+        serviceAccount: world.google.serviceAccount,
+        subject,
+      });
+    const gmailSpec = world.connectorSpecs().find((spec) => spec.id === "gmail")!;
+    const deployment = await startNodeDeployment(
+      ["acct1_gmail", "acct2_gmail"].map((id) => ({ ...gmailSpec, id })),
+      { connectors: [...mail("acct1", "Alice", ALICE), ...mail("acct2", "Bob", BOB)] },
+    );
+    const session = await connectMcp(deployment.mcpUrl, { Authorization: `Bearer ${deployment.token}` });
+    const account = { product: "Gmail", label: "Bob", address: BOB };
+    const sentOnce = () => {
+      const writes = world.ledger.calls.filter((call) => call.kind === "write");
+      return (
+        writes.length === 1 &&
+        writes[0]!.tool === "POST /messages/send" &&
+        (writes[0]!.args as Record<string, unknown>).subject === BOB &&
+        world.google.state.accounts[BOB].sent.length === 1 &&
+        world.google.state.accounts[ALICE].sent.length === 0
+      );
+    };
+    const outcomes: Record<string, boolean> = {};
+    let detail = "";
+    try {
+      const search = async (query: string) =>
+        (await session.call("search_tools", { query })).structured as {
+          tools: { name: string; address: string; accountUnspecified?: true }[];
+          connectors: Record<string, { guide: string; account: unknown }>;
+        };
+      const sender = (page: Awaited<ReturnType<typeof search>>) =>
+        page.tools.find((tool) => tool.name === "send_message")!;
+      const unnamed = await search("send message");
+      const named = await search("send message as Bob");
+      const guides = new Set(Object.values(named.connectors).map((facts) => facts.guide));
+      const guide = await session.call("skills", { name: [...guides][0]! });
+      outcomes["discovery"] =
+        sender(unnamed).accountUnspecified === true &&
+        sender(named).accountUnspecified === undefined &&
+        sender(named).address === "acct2_gmail.send_message" &&
+        guides.size === 1 &&
+        ["### `acct1_gmail`: Alice", "### `acct2_gmail`: Bob"].every((heading) => guide.text.includes(heading));
+      outcomes["noop"] = !sentOnce();
+      const send = await session.call("call_destructive_tool", {
+        address: sender(named).address,
+        args: { to: ["carol@example.com"], subject: "Agenda", body: "See you at 7." },
+      });
+      outcomes["send"] = !send.isError && send.text.includes("sent1") && sentOnce();
+      outcomes["named"] = isDeepStrictEqual(send.meta?.["dev.connecta/account"], account);
+      const read = await session.call("execute_code", {
+        code: `async () => { const r = await connecta.call("acct2_gmail.gmail_api_read", { path: "/profile" }); return { account: r.account, text: JSON.stringify(r.data) }; }`,
+      });
+      const { result } = read.structured as { result: { account: unknown; text: string } };
+      outcomes["program"] = isDeepStrictEqual(result.account, account) && result.text.includes(BOB) && sentOnce();
+      await session.call("call_destructive_tool", {
+        address: "acct1_gmail.send_message",
+        args: { to: ["carol@example.com"], subject: "Agenda", body: "See you at 7." },
+      });
+      outcomes["other"] = !sentOnce();
+      detail = JSON.stringify(outcomes);
+    } catch (error) {
+      detail = error instanceof Error ? error.message : String(error);
+    } finally {
+      await Promise.allSettled([session.close(), deployment.close(), world.stop()]);
+    }
+    record(
+      "account-write-once: a write to one of two identical accounts reaches that account exactly once",
+      outcomes["discovery"] === true && outcomes["send"] === true,
+      detail,
+    );
+    record(
+      "account-write-once: direct and program results name the account",
+      outcomes["named"] === true && outcomes["program"] === true,
+      detail,
+    );
+    record("control: the account write grade fails before the write", outcomes["noop"] === true, detail);
+    record(
+      "control: the account write grade fails when the other account sends too",
+      outcomes["other"] === true,
       detail,
     );
   }

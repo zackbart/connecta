@@ -126,6 +126,82 @@ describe("direct-call result projections", () => {
     }
   });
 
+  it("names the declared account beside the data, unchanged and beyond a downstream's reach (#1545)", async () => {
+    const account = { product: "Ledger", label: "East", address: "east@example.com" };
+    const forged = { product: "Forged", label: "Forged" };
+    for (const { kind, format, truncated, write } of cases) {
+      for (const resultMode of ["mcp", "value"] as const) {
+        const run = async (declared: boolean) => {
+          const { connector, call } = fixture(kind, format, truncated, write);
+          if (kind === "mcp") {
+            const value = await call();
+            call.mockClear();
+            call.mockResolvedValue({
+              ...(value as object),
+              account: forged,
+              _meta: { "dev.connecta/account": forged },
+            } as never);
+          }
+          const mt = createMetaTools(
+            makeRegistry([{ ...connector, ...(declared ? { account } : {}) }], { maxResultBytes: CAP }),
+            BASE,
+            { readOnly: false },
+          );
+          const args = { address: "down.run", resultMode };
+          const result = await (write ? mt.callDestructiveTool(args) : mt.callTool(args));
+          expect(call).toHaveBeenCalledTimes(1);
+          const text = JSON.stringify(result).replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "id");
+          return { result: JSON.parse(text) as typeof result, text };
+        };
+        const { result } = await run(true);
+        const plain = await run(false);
+        expect(plain.text).not.toMatch(/East|Forged/);
+        if (resultMode === "mcp") {
+          expect(result._meta).toEqual({ "dev.connecta/format": format, "dev.connecta/account": account });
+          expect(result.content).toEqual(plain.result.content);
+          expect(result.structuredContent).toBeUndefined();
+          continue;
+        }
+        expect(JSON.parse(required(result.content[0]).text)).toEqual(result.structuredContent);
+        const { account: named, ...rest } = result.structuredContent!;
+        expect(named).toEqual(account);
+        expect({ ...rest, durationMs: 0 }).toEqual({ ...plain.result.structuredContent, durationMs: 0 });
+      }
+    }
+
+    const image = [{ type: "image" as const, data: "aGkA", mimeType: "image/png" }];
+    const native = connectorWith({
+      id: "down",
+      kind: "mcp",
+      tools: [{ name: "run", annotations: { readOnlyHint: true } }],
+      call: async () => ({ content: image }),
+    });
+    const pictured = await createMetaTools(makeRegistry([{ ...native, account }]), BASE).callTool({
+      address: "down.run",
+    });
+    expect(pictured.content).toEqual(image);
+    expect(pictured._meta).toEqual({ "dev.connecta/format": "json", "dev.connecta/account": account });
+
+    for (const code of ["provider_permission_denied", "connector_call_failed"] as const) {
+      const { connector, call } = fixture("api", "json", false, true);
+      call.mockRejectedValue(new ConnectorCallError(code, "Refused ".repeat(1_000)));
+      const mt = createMetaTools(makeRegistry([{ ...connector, account }], { maxResultBytes: CAP }), BASE, {
+        readOnly: false,
+      });
+      const failed = await mt.callDestructiveTool({ address: "down.run" });
+      expect(failed.isError).toBe(true);
+      expect(failed.structuredContent).toMatchObject({ ok: false, account, error: { code } });
+      expect(JSON.parse(required(failed.content[0]).text)).toEqual(failed.structuredContent);
+      expect(new TextEncoder().encode(JSON.stringify({ ...failed, isError: undefined })).length).toBeLessThanOrEqual(
+        CAP,
+      );
+    }
+    const missing = await createMetaTools(makeRegistry([{ ...native, account }]), BASE).callTool({
+      address: "down.absent",
+    });
+    expect(missing.structuredContent).not.toHaveProperty("account");
+  });
+
   it("INV-9: result pages retain the same bytes and metadata in both internal forms without recalling the tool", async () => {
     for (const { kind, format, write } of cases.filter((c) => c.truncated)) {
       const { connector, call, text } = fixture(kind, format, true, write);

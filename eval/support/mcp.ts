@@ -10,6 +10,7 @@ interface ToolResult {
   isError: boolean;
   text: string;
   structured: unknown;
+  meta: Record<string, unknown> | undefined;
 }
 
 export interface ListedTool {
@@ -66,6 +67,7 @@ export async function connectMcp(url: string, headers: Record<string, string>): 
           )
           .join("\n"),
         structured: result.structuredContent,
+        meta: result._meta,
       };
     },
     close: () => client.close(),

@@ -1,0 +1,5 @@
+---
+type: added
+---
+
+Accounts of one product share one guide, and results name the account they came from (#1545). When a caller sees two or more connectors with the same `account.product` whose guides differ only in connection context, the skill catalog lists one guide for them: the maintained text and instructions once, then each visible account's connector id, label and context. Every account's `guide`, `readFirst` and roster pointer names the first account's `connector:<id>`, and every other existing name and URI resolves to the same document. Different `instructions`, a different connector `readOnly` or a different `required` keep guides separate, and a caller who sees one account reads its ordinary guide. Direct-call results carry the declared account in `_meta["dev.connecta/account"]`, or as `account` in the envelope for `resultMode: "value"` and failures, and `connecta.call` returns `account` beside `data`. Connecta sets it; a downstream result cannot. Activity and logs do not record it. A deployment that declares no `account` serves the same bytes.
