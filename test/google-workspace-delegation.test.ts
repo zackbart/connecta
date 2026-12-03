@@ -3776,8 +3776,134 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       ["both modes", { serviceAccount: account() }, /googleAccount\(\) takes either .*never both/],
       ["no authScope", { authScope: undefined }, /googleAccount\(\) OAuth mode requires authScope/],
       ["no purpose", { purpose: " " }, /purpose/],
+      [
+        "an invalid sensitiveFields",
+        { people: { sensitiveFields: "all" } },
+        /sensitiveFields to be "drop" or "return"/,
+      ],
+      ["a null sensitiveFields", { people: { sensitiveFields: null } }, /sensitiveFields to be "drop" or "return"/],
+      ["People options that are not an object", { people: "return" }, /people must be an object/],
+      ["null People options", { people: null }, /people must be an object/],
+      ["an unknown People option", { people: { readOnly: true } }, /Unknown option.*people\.readOnly/],
+      ["sensitiveFields outside people", { sensitiveFields: "return" }, /Unknown option.*sensitiveFields/],
+      [
+        "People options without People",
+        { products: ["gmail"], people: { sensitiveFields: "return" } },
+        /products does not include "people"/,
+      ],
     ])("refuses %s at construction", NODE, (_name, overrides, message) => {
       expect(() => workAccount(overrides)).toThrow(message);
+    });
+
+    describe("People's sensitiveFields (#1549)", () => {
+      const OAUTH = { purpose: "Work", oauth: CLIENT, authScope: "personal" };
+      const DELEGATED = { purpose: "Work", serviceAccount: account(), subject: "alice@org.example" };
+      const CONTACT = {
+        resourceName: "people/c1",
+        etag: "e1",
+        names: [{ displayName: "Ana" }],
+        birthdays: [{ date: { year: 1990, month: 1, day: 2 } }],
+      };
+      const surface = ({ description, staticTools, usageGuide }: Connector) => ({
+        description,
+        tools: staticTools,
+        usageGuide,
+      });
+      const product = (connectors: Connector[], name: string) =>
+        connectors.find((connector) => connector.id === `work_${name}`)!;
+      const READ = { path: "/people/c1", query: { personFields: "names,birthdays" } };
+
+      it.each([
+        ["OAuth", OAUTH],
+        ["delegation", DELEGATED],
+      ])("reaches only the People connector in %s mode", NODE, (_mode, mode) => {
+        const build = (people?: GoogleAccountOptions["people"]) =>
+          googleAccount("work", { ...mode, ...(people ? { people } : {}) } as GoogleAccountOptions);
+        const alone = (sensitiveFields?: "drop" | "return") =>
+          surface(people("work_people", { ...mode, ...(sensitiveFields ? { sensitiveFields } : {}) } as never));
+        const [omitted, dropping, returning] = [
+          build(),
+          build({ sensitiveFields: "drop" }),
+          build({ sensitiveFields: "return" }),
+        ];
+        expect(surface(product(omitted, "people"))).toEqual(alone());
+        expect(surface(product(dropping, "people"))).toEqual(alone("drop"));
+        expect(surface(product(returning, "people"))).toEqual(alone("return"));
+        expect(alone("return")).not.toEqual(alone());
+        expect(returning.map(({ id }) => id)).toEqual(omitted.map(({ id }) => id));
+        for (const [index, connector] of returning.entries())
+          if (connector.id !== "work_people") expect(surface(connector)).toEqual(surface(omitted[index]!));
+      });
+
+      it("reads People options only from the deployment's own object", NODE, () => {
+        const prototype = Object.prototype as { people?: unknown };
+        prototype.people = { sensitiveFields: "return" };
+        try {
+          expect(surface(product(googleAccount("work", { ...OAUTH } as GoogleAccountOptions), "people"))).toEqual(
+            surface(people("work_people", { ...OAUTH } as never)),
+          );
+        } finally {
+          delete prototype.people;
+        }
+      });
+
+      it("INV-5: returns the fields on the account's grant only when the deployment chooses", NODE, async () => {
+        const read = async (people?: GoogleAccountOptions["people"]) => {
+          const connectors = workAccount({ products: ["gmail", "people"], ...(people ? { people } : {}) });
+          const registry = makeRegistry(connectors);
+          const principalKey = await identityStorageKey({ namespace: "synthetic", id: "alice" });
+          const as = (id: string) => () => registry.scoped({ connectorIds: "all", principalKey }).contextFor(id, BASE);
+          await connect(connectors[0]!, as("work"), "alice");
+          google.replies.push(() => Response.json(CONTACT));
+          const contacts = product(connectors, "people");
+          const result = JSON.stringify(await contacts.callTool("people_api_read", READ, as("work_people")()));
+          expect(google.api.at(-1)!.authorization).toBe(`Bearer ${google.codeAccess}`);
+          expect(result).toContain("Ana");
+          return result;
+        };
+        expect(await read()).not.toContain("1990");
+        expect(await read({ sensitiveFields: "drop" })).not.toContain("1990");
+        expect(await read({ sensitiveFields: "return" })).toContain("1990");
+      });
+
+      it("moves a separate People grant onto the account at its next full consent", NODE, async () => {
+        const storage = memoryStorage();
+        const principalKey = await identityStorageKey({ namespace: "synthetic", id: "alice" });
+        const contexts = (connectors: Connector[]) => {
+          const registry = makeRegistry(connectors, { storage });
+          return (id: string) => () => registry.scoped({ connectorIds: "all", principalKey }).contextFor(id, BASE);
+        };
+        const separate = () => [
+          ...workAccount({ products: ["gmail"] }),
+          people("work_people", { ...OAUTH, sensitiveFields: "return" } as never),
+        ];
+        const before = separate();
+        const asBefore = contexts(before);
+        await connect(before[0]!, asBefore("work"), "alice");
+        await connect(product(before, "people"), asBefore("work_people"), "alice");
+
+        const after = workAccount({ products: ["gmail", "people"], people: { sensitiveFields: "return" } });
+        const asAfter = contexts(after);
+        const [owner, mail, contacts] = after as [Connector, Connector, Connector];
+        expect(JSON.stringify(await labels(mail, asAfter("work_gmail")()))).toContain("alice label");
+        await contacts.callTool("people_api_read", READ, asAfter("work_people")());
+        const [mailCall, peopleCall] = google.api.slice(-2);
+        expect(peopleCall!.authorization).toBe(mailCall!.authorization);
+
+        expect((await owner.startAuth!(asAfter("work")())).state).toBe("ok");
+        expect((await owner.startAuth!(asAfter("work")(), { force: true })).state).toBe("auth_required");
+        const consent = await connect(owner, asAfter("work"), "alice");
+        expect(consent.searchParams.get("redirect_uri")).toBe(`${BASE}/oauth/callback/work`);
+        expect(consent.searchParams.get("scope")!.split(" ")).toEqual(
+          expect.arrayContaining([...GMAIL_SCOPES, ...PEOPLE_SCOPES]),
+        );
+        expect((await owner.status!(asAfter("work")())).state).toBe("ok");
+
+        await contacts.disconnectAuth!(asAfter("work_people")());
+        expect((await owner.status!(asAfter("work")())).state).toBe("auth_required");
+        const restored = separate();
+        expect((await product(restored, "people").status!(contexts(restored)("work_people")())).state).toBe("ok");
+      });
     });
 
     it("shares each product's guide between two labeled accounts (#1545)", NODE, () => {

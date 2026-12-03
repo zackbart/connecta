@@ -1198,6 +1198,12 @@ Rules:
 - `products` lists the products to include, from `gmail`, `drive`, `docs`,
   `sheets`, `slides`, `forms`, `meet`, `people` and `calendar`; omitted, all of
   them. Connectors come back in that fixed order, the account first.
+- `people: { sensitiveFields: "return" }` sets
+  [People's `sensitiveFields`](#google-people-contacts-and-directory) on
+  `<id>_people`, in either mode. No other product receives it, and no tool
+  argument changes it. Omitted, it is `"drop"`. Construction refuses any other
+  value, any other key in `people`, and `people` when `products` excludes
+  `people`.
 - Consent asks once for the scopes of every included product, plus `openid
   email` when `accounts` is set. Enable each included product's API in the
   OAuth client's project and register only `<publicUrl>/oauth/callback/<id>`
@@ -1228,7 +1234,50 @@ Rules:
   It keeps its own grant, callback and Connect button.
 - Moving from per-product connectors changes connector ids (`mail` becomes
   `google_gmail`), so pools, `classification` and tool addresses change, and
-  grants do not carry over: each person connects the account once.
+  grants do not carry over: each person connects the account once. To move only
+  People, see [below](#move-a-separate-people-grant-onto-the-account).
+
+### Move a separate People grant onto the account
+
+A deployment that left `people` out of `products` and added its own
+`people("google_people", { …, sensitiveFields: "return" })` can put People on
+the account's grant. In OAuth mode, stored grants do not merge: the account must
+be connected again for People's scopes.
+
+The account's `members`, `readOnly`, `callAdmission`, `authScope` and
+`accounts` apply to every product it includes, People too. If the separate
+`people()` connector is narrower than the account in any of them, for example
+`members: ["alice"]` or `readOnly: true` on an account that is open to the team
+and writable, moving it widens who can read the sensitive fields and change
+contacts. Keep it separate in that case.
+
+1. Before changing configuration, choose Disconnect on `google_people`. For
+   `authScope: "personal"`, each person does. People stops working until step 3.
+   After step 2 the old grant can no longer be used or removed in Connecta:
+   Disconnect on `google_people` then removes the account's grant. Do not
+   revoke access at Google: a revocation ends every grant the person gave the
+   Google Cloud project, so when both OAuth clients belong to one project it
+   ends the account's grant too.
+2. Remove the `people()` entry, add `people` to the account's existing
+   `products` list, set `people: { sensitiveFields: "return" }` and deploy. Do
+   not remove `products` to include People: with no `products` the account
+   includes all nine products, and the next consent asks for all of their
+   scopes. The id
+   `google_people` keeps its pools, `classification` and tool addresses; any
+   other id changes them.
+3. On the account connector, `google`, choose Reconnect and allow every
+   permission. For `authScope: "personal"`, each person does. Connect is not
+   enough: it reports the existing grant healthy and asks for nothing. Until
+   then the other products keep working and People calls fail
+   `provider_permission_denied`. During Reconnect, the existing grant keeps
+   working until the new sign-in is accepted when `accounts` is set; without
+   `accounts`, every product stops until the sign-in finishes.
+4. Read a contact, then remove `<publicUrl>/oauth/callback/google_people` from
+   the redirect URIs of the OAuth client the separate connector used. Keep
+   `<publicUrl>/oauth/callback/google`.
+
+In delegation mode there is no grant or callback to move. Make only the
+configuration change in step 2.
 
 ## Gmail
 
@@ -1781,7 +1830,8 @@ empty-query warm-up request first, then the search. Each counts as one request
 against `callAdmission`.
 
 `sensitiveFields` (`"drop"` by default, or `"return"`) decides whether results
-carry `PEOPLE_SENSITIVE_FIELDS`:
+carry `PEOPLE_SENSITIVE_FIELDS`. [`googleAccount()`](#google-account) takes it
+as `people: { sensitiveFields }`:
 
 - addresses, age ranges and birthdays;
 - notes (`biographies`) and events;
