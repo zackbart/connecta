@@ -17,8 +17,7 @@ choose the account.
 
 A connector may declare `account: { product, label, address? }`. It is display
 metadata. Discovery groups by `product`, search shows the
-account a query names, and a folded row marks the account as unspecified when the
-query names none or several. No authorization, pool, classification,
+account a query names, and marks a row whose account is still to be chosen. No authorization, pool, classification,
 grant or routing check reads it, and grouping happens after the caller's view is
 applied, so a pool that sees one of two accounts sees an ordinary connector.
 
@@ -28,16 +27,19 @@ address, and ids are the deployment's to choose. Titles and purposes of grouped
 accounts are dropped, because the product heading says what they share. Product
 headings give way before any id does.
 
-Naming is exact: a whole label, a connector id, an exact tool address or, on reads,
-a whole declared address. Scoring shared words was tried first, and it let a
-recipient's domain, a tool's own words or part of a label choose the account for a
-write. A query that names an account loosely keeps the mark, which costs a question;
-a wrong guess costs a message from the wrong account. For the same reason the query
-is judged against every visible account of the product, not only the folded row.
+A row carries `accountUnspecified` when another visible account of the product offers
+the identical tool. That is computed from the caller's catalogs, so a sibling ranking
+drops still counts. On a write row, query text never clears it: free text mixes
+sender, recipient and content, and both word scoring and exact naming let a recipient,
+a count or a topic choose the account for a write. Only a `connector` scope or a query
+that is one exact address does. The cost is a mark on writes whose account the user
+did name, so the usage guide tells the agent to use that one. A read row also accepts
+a whole label, a whole address or an exact connector id, where a wrong match costs a
+repeated read. Text still picks the address a grouped row shows.
 
-A connector's declared `product` counts as one of its names, as its title does.
-Otherwise `gmail send` could rank a connector whose id is `gmail` above its
-siblings, drop them before folding, and show one account without the mark.
+A declared `product` stands in for a missing `title` in search, and is ignored there
+when the connector has a title, so declaring an account never reorders a titled
+connector's results.
 
 `googleAccount()` sets `address` only from a fixed delegation `subject`, which every
 call uses. In OAuth mode `accounts` is a consent rule: a grant bound before the rule

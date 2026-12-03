@@ -126,9 +126,10 @@ characters, bidirectional controls included. Anything else, an
 unknown key, or a repeated label fails construction.
 
 It is display metadata. It groups the [inventory](./meta-tools.md#discovery-context),
-helps [search](./meta-tools.md#lexical-discovery) pick the account a query names
-and tells an agent when none was named. Choose labels people say whole, because part
-of a label names nothing. It grants and hides nothing, and calls
+helps [search](./meta-tools.md#lexical-discovery) pick the address a grouped row
+shows, and marks a row whose account is still to be chosen. Choose labels people say
+whole, because part of a label names nothing. A connector without a `title` is
+searched as if its `product` were one. It grants and hides nothing, and calls
 still go to the connector's own address. Only connectors the caller can see are
 grouped. To add an account, add its connector; there is no default account and no
 `account` argument.
