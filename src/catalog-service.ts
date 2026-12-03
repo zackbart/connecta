@@ -53,7 +53,7 @@ import {
 } from "./skills.js";
 import { detach, runEdge, withDeadlineEffect } from "./runtime/run.js";
 import { registryProgram } from "./runtime/registry.js";
-import { requestReads } from "./runtime/request-scope.js";
+import { requestOwner, requestReads } from "./runtime/request-scope.js";
 import { SharedRead } from "./runtime/shared-read.js";
 import { responseCacheKeys } from "./storage/keys.js";
 import { closeScope } from "./runtime/connector-scope.js";
@@ -1041,7 +1041,8 @@ export class CatalogService {
   private readonly peeks = new Map<string, { identity: string; read: SharedRead<CatalogPeek | undefined> }>();
   // At most one deferred refresh per connector per request.
   private readonly refreshed = new Set<string>();
-  private staleRefreshes = 0;
+  private readonly staleCandidates = new Map<string, { slot: HealthSlot; order: number; position: number }>();
+  private readonly closesWithRequest: boolean;
   private sharedGuides: SharedGuides | undefined;
   private refreshSlots: Semaphore.Semaphore | undefined;
   private readonly unscopedProbeTimeoutMs: number;
@@ -1081,6 +1082,7 @@ export class CatalogService {
     void CatalogService.nativePrograms;
     this.routes = options.routes ?? META_ROUTES;
     this.requestScope = options.requestScope ?? {};
+    this.closesWithRequest = options.requestScope !== undefined;
     this.probeTimeoutMs = normalizeTimeoutMs(options.probeTimeoutMs) ?? DEFAULT_PROBE_TIMEOUT_MS;
     this.discoveryBudgetMs = normalizeTimeoutMs(options.discoveryBudgetMs) ?? UNSCOPED_DISCOVERY_BUDGET_MS;
     this.unscopedProbeTimeoutMs = normalizeTimeoutMs(options.unscopedProbeTimeoutMs) ?? UNSCOPED_PROBE_TIMEOUT_MS;
@@ -1381,6 +1383,27 @@ export class CatalogService {
    * a slow claim and a slow settlement spend the same tail. Waiting on storage
    * stops at its limit; a write already sent is left to land or to lapse.
    */
+  private queueStaleRefresh(id: string, slot: HealthSlot, order: number, position: number): void {
+    if (this.staleCandidates.has(id)) return;
+    this.staleCandidates.set(id, { slot, order, position });
+    if (this.staleCandidates.size === 1) requestOwner(this.requestScope).own(() => this.startStaleRefreshes());
+  }
+
+  private startStaleRefreshes(): void {
+    const chosen = [...this.staleCandidates]
+      .sort(([, a], [, b]) => a.order - b.order || a.position - b.position)
+      .slice(0, Math.min(this.concurrency, MAX_STALE_REFRESHES));
+    this.staleCandidates.clear();
+    for (const [id, { slot }] of chosen) {
+      this.refreshLater(id, slot, 0, { refresh: true });
+      if (!this.refreshed.has(id)) continue;
+      staleRefreshAttempts.delete(slot.key);
+      staleRefreshAttempts.set(slot.key, Date.now());
+      if (staleRefreshAttempts.size > MAX_REFRESH_ATTEMPTS_KEPT)
+        staleRefreshAttempts.delete(staleRefreshAttempts.keys().next().value!);
+    }
+  }
+
   private refreshLater(id: string, slot: HealthSlot, spentMs: number, lease: { refresh?: boolean } = {}): void {
     const tailMs = Math.min(this.probeTimeoutMs, CATALOG_REFRESH_TIMEOUT_MS);
     const closeMs = Math.min(REFRESH_CLOSE_MS, Math.floor(tailMs / 4));
@@ -1504,7 +1527,6 @@ export class CatalogService {
       const budgetEnd = budgeted ? Date.now() + this.discoveryBudgetMs : Infinity;
       const settleReserve = budgeted ? Math.min(SETTLE_RESERVE_MS, Math.floor(this.discoveryBudgetMs / 10)) : 0;
       const slots = yield* Semaphore.make(this.concurrency);
-      const revalidations: { id: string; slot: HealthSlot; order: number }[] = [];
       const peekSlots = yield* Semaphore.make(CATALOG_PEEK_CONCURRENCY);
       // Health storage starts only while budget remains and the caller is
       // here; running out is not a failure, health is then unknown. Once
@@ -1591,7 +1613,9 @@ export class CatalogService {
               if (waited || !peek) peek = yield* this.peek(id, STALE_READ_TIMEOUT_MS);
               return peek ? this.staleListing(id, peek, failure) : undefined;
             });
-          if (skip && skip.retryAt > Date.now() && !peek?.fresh && !(skip.refresh && mode === "native")) {
+          const leasedForRefresh = mode === "native" && skip?.refresh === true && skip.retryAt > Date.now();
+          if (leasedForRefresh) this.health.set(id, {});
+          if (skip && skip.retryAt > Date.now() && !peek?.fresh && !leasedForRefresh) {
             const retryAfterMs = Math.ceil(skip.retryAt - Date.now());
             // Discovery health records only timeouts and retryable failures.
             if (staleListingAllowed(skip.code, true)) {
@@ -1609,17 +1633,19 @@ export class CatalogService {
                 ),
               };
           }
-          // An expired catalog answers at once, and is refreshed once this search has answered.
-          if (budgeted && peek && !peek.fresh && this.defer && verdict?.slot && this.refreshed.has(id)) {
-            this.peeks.delete(id);
-            peek = yield* this.peek(id, STALE_READ_TIMEOUT_MS);
-            const stale = peek && !peek.fresh ? this.staleListing(id, peek, { code: NOT_ASKED }) : undefined;
-            if (stale) return { id, result: Result.succeed(stale) };
-          } else if (budgeted && peek && !peek.fresh && this.defer && verdict?.slot && !this.requestSignal?.aborted) {
+          if (
+            budgeted &&
+            peek &&
+            !peek.fresh &&
+            this.defer &&
+            this.closesWithRequest &&
+            verdict?.slot &&
+            !this.requestSignal?.aborted
+          ) {
             const stale = this.staleListing(id, peek, { code: NOT_ASKED });
             if (stale) {
               const triedAt = Math.max(staleRefreshAttempts.get(verdict.slot.key) ?? 0, skip?.retryAt ?? 0);
-              revalidations.push({ id, slot: verdict.slot, order: Math.max(peek.fetchedAt, triedAt) });
+              this.queueStaleRefresh(id, verdict.slot, Math.max(peek.fetchedAt, triedAt), ids.indexOf(id));
               return { id, result: Result.succeed(stale) };
             }
           }
@@ -1739,18 +1765,6 @@ export class CatalogService {
       if (!scoped) {
         yield* readHealth;
         const probed = yield* Effect.forEach(ids, probeOne, { concurrency: "unbounded" });
-        if (!this.requestSignal?.aborted)
-          for (const { id, slot } of revalidations
-            .sort((a, b) => a.order - b.order || ids.indexOf(a.id) - ids.indexOf(b.id))
-            .slice(0, Math.max(0, Math.min(this.concurrency, MAX_STALE_REFRESHES) - this.staleRefreshes))) {
-            this.refreshLater(id, slot, 0, { refresh: true });
-            if (!this.refreshed.has(id)) continue;
-            this.staleRefreshes++;
-            staleRefreshAttempts.delete(slot.key);
-            staleRefreshAttempts.set(slot.key, Date.now());
-            if (staleRefreshAttempts.size > MAX_REFRESH_ATTEMPTS_KEPT)
-              staleRefreshAttempts.delete(staleRefreshAttempts.keys().next().value!);
-          }
         return probed.map((outcome) => outcome.result);
       }
       const [, probed] = yield* Effect.all(

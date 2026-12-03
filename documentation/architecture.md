@@ -976,22 +976,24 @@ or a refusal in the meantime retires it, in this isolate or another.
 An unscoped search with a runtime tail asks no connector whose peek is complete but
 expired: it lists that peek at once, marked stale with code `not_asked`, so probe
 slots and live-intake CPU go only to connectors with nothing stored, and no stale
-re-read races a busy isolate. Once the fan-out has answered it hands some of them
-to the same deferred refresh, which claims the health record before it lists and
-settles it after. A request starts at most four such refreshes, and no more than
-`discovery.concurrency`, because a Worker invocation has six simultaneous outbound
-connections and storage needs the rest. They go to the catalogs least recently
-tried: the later of `fetchedAt`, a recorded failure's `retryAt` and the isolate's
-last refresh start for that health key, so a connector whose refreshes keep
-failing does not hold every wave. The peek a refresh started from is not served
-again: a later search in the same request (a program's second `connecta.search`)
-reads that catalog again through every fence, so a refusal the refresh found
-retires it, lists it current once the refresh has landed, and otherwise lists it
-stale as `not_asked`. A connector with a current health record is
-not refreshed: its skip or lease stands. A claim replaces a record of an older
-catalog generation with a lease of the current one. Scoped search, describe and a
-native listing still probe, a native listing even past another request's refresh
-lease, and without `defer` an unscoped search probes as before. The first search after a revocation
+re-read races a busy isolate. The request queues those catalogs and, when it
+closes (the MCP response handed off, or the program ended), hands some of them to
+the same deferred refresh, which claims the health record before it lists and
+settles it after. Nothing the request still waits on therefore shares its
+connections with a refresh, and no refresh can retire a catalog a later search
+of the same request has already been served. A request starts at most four such
+refreshes, and no more than `discovery.concurrency`, because a Worker invocation
+has six simultaneous outbound connections and storage needs the rest. They go to
+the catalogs least recently tried: the later of `fetchedAt`, a recorded failure's
+`retryAt` and the isolate's last refresh start for that health key, so a
+connector whose refreshes keep failing does not hold every wave. Only a service
+given the request's own `requestScope` lists this way, since only that scope
+closes. A connector with a current health record is not refreshed: its skip or
+lease stands. A claim replaces a record of an older catalog generation with a
+lease of the current one. Scoped search, describe and a native listing still
+probe; a native listing asks even past another request's refresh lease, and
+neither claims nor settles that lease. Without `defer` an unscoped search probes
+as before. The first search after a revocation
 the downstream has not yet reported can therefore list the revoked caller's
 catalog stale without asking; the refresh behind it sees the refusal and fences
 the catalog, within the 24-hour limit above.

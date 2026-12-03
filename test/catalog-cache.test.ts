@@ -22,7 +22,7 @@ import { claimDiscoveryProbe, type HealthSlot } from "../src/discovery-health.js
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { Registry } from "../src/registry.js";
-import { requestReads } from "../src/runtime/request-scope.js";
+import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
 import { runEdge } from "../src/runtime/run.js";
 import { sqlStorage, type SqlStatement, type SqlDriver } from "../src/storage/sql.js";
 import { sentSecretsForRequest } from "../src/sent-secrets.js";
@@ -311,6 +311,7 @@ async function fixture(
         }),
       );
     } finally {
+      requestOwner(requestScope).close();
       await view.getConnector(id)?.closeScope?.(view.contextFor(id, BASE, requestScope));
     }
   };
@@ -3103,6 +3104,7 @@ describe("pre-connect cached catalogs", () => {
       try {
         return await new CatalogService(registry, BASE, { requestScope, ...service }).search({ query: "read" });
       } finally {
+        requestOwner(requestScope).close();
         for (const connector of connectors)
           await connector.closeScope?.(registry.contextFor(connector.id, BASE, requestScope));
       }
@@ -3114,6 +3116,7 @@ describe("pre-connect cached catalogs", () => {
       return {
         service: new CatalogService(registry, BASE, { requestScope, ...service }),
         close: async () => {
+          requestOwner(requestScope).close();
           for (const connector of connectors)
             await connector.closeScope?.(registry.contextFor(connector.id, BASE, requestScope));
         },
@@ -3293,7 +3296,7 @@ describe("pre-connect cached catalogs", () => {
     for (let settled = 0; settled < tails.length; settled++) await tails[settled];
   });
 
-  it("INV-7: a program's later search does not list a catalog its own refresh found refused", async () => {
+  it("INV-7: a program's stale refreshes start once it has ended, and a refusal they find retires the catalog", async () => {
     const d = await deployment();
     const real = Date.now.bind(Date);
     let offset = 0;
@@ -3301,19 +3304,26 @@ describe("pre-connect cached catalogs", () => {
     await d.search();
     offset += 301_000;
     for (const downstream of d.downstreams) downstream.control.refused = true;
+    const asked = d.downstreams.map((downstream) => downstream.control.asked);
     const deferred: Promise<unknown>[] = [];
     const program = d.request({ defer: (work) => void deferred.push(work) });
     try {
-      const first = await program.service.search({ query: "read" });
-      expect(names(first)).toEqual(["crm_read", "notes_read", "tickets_read"]);
-      expect(first.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
-      await Promise.all(deferred);
-      const second = await program.service.search({ query: "read" });
-      expect(names(second)).toEqual([]);
-      expect(second.catalogErrors.every((error) => !error.stale)).toBe(true);
+      for (let search = 0; search < 2; search++) {
+        const page = await program.service.search({ query: "read" });
+        expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+        expect(page.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
+      }
+      // Nothing the program waits on shares its connections with a refresh.
+      expect(deferred).toEqual([]);
+      expect(d.downstreams.map((downstream) => downstream.control.asked)).toEqual(asked);
     } finally {
       await program.close();
     }
+    expect(deferred).toHaveLength(3);
+    await Promise.all(deferred);
+    const next = await d.search(undefined, { defer: (work) => void deferred.push(work) });
+    expect(names(next)).toEqual([]);
+    expect(next.catalogErrors.every((error) => !error.stale)).toBe(true);
   });
 
   it("INV-7: a request starts no more stale refreshes than its concurrency, across all its searches", async () => {
@@ -3330,11 +3340,11 @@ describe("pre-connect cached catalogs", () => {
       await program.service.search({ query: "read" });
       await program.service.search({ query: "read" });
       await program.service.search({ query: "read" });
-      await Promise.all(deferred);
-      expect(d.listings() - before).toBe(2);
     } finally {
       await program.close();
     }
+    await Promise.all(deferred);
+    expect(d.listings() - before).toBe(2);
     const next = await d.search(undefined, { defer: (work) => void deferred.push(work), concurrency: 2 });
     expect(next.catalogErrors.map((error) => error.code)).toEqual(["not_asked"]);
     await Promise.all(deferred);
@@ -3377,7 +3387,7 @@ describe("pre-connect cached catalogs", () => {
     expect(new Set(tried).size).toBe(3);
   });
 
-  it("a native listing asks a connector another request is refreshing", async () => {
+  it("a native listing asks a connector another request is refreshing, and leaves that request's lease", async () => {
     const d = await deployment();
     const real = Date.now.bind(Date);
     let offset = 0;
@@ -3388,20 +3398,23 @@ describe("pre-connect cached catalogs", () => {
     const held = new Promise<void>((resolve) => (release = resolve));
     for (const downstream of d.downstreams) downstream.control.held = held;
     const deferred: Promise<unknown>[] = [];
+    const asked = d.downstreams.map((downstream) => downstream.control.asked);
     await d.search(undefined, { defer: (work) => void deferred.push(work) });
     await waitFor(async () => (await d.health()).length === 3);
-    const asked = d.downstreams.map((downstream) => downstream.control.asked);
+    await waitFor(() => d.downstreams.every((downstream, index) => downstream.control.asked > asked[index]!));
+    const leases = await Promise.all((await d.health()).map((key) => d.store.get(key)));
+    expect(leases.every((raw) => JSON.parse(raw!).refresh === true)).toBe(true);
+    // The refreshes stay held; the native listing's own requests go straight through.
+    for (const downstream of d.downstreams) downstream.control.held = undefined;
     const native = d.request();
     try {
-      const listing = native.service.listCatalogs(undefined, true);
-      await waitFor(() => d.downstreams.every((downstream, index) => downstream.control.asked > asked[index]!));
-      release();
-      const listed = await listing;
+      const listed = await native.service.listCatalogs(undefined, true);
       expect(listed).toHaveLength(4);
       for (const entry of listed) {
         expect(entry).toHaveProperty("tools");
         if ("tools" in entry) expect(catalogStaleness(entry.tools)).toBeUndefined();
       }
+      expect(await Promise.all((await d.health()).map((key) => d.store.get(key)))).toEqual(leases);
     } finally {
       await native.close();
       release();
