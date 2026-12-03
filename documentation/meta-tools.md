@@ -1804,10 +1804,11 @@ A cached or authored catalog does not wait for a probe slot, so
 runs out of its own deadline also starts one refresh in the runtime's tail
 (`ctx.waitUntil`, or the Node listener's tracked equivalent) under the full probe
 deadline, at most 20 seconds, and that refresh warms the next search. An unscoped
-search that listed expired catalogs starts at most `discovery.concurrency`
-refreshes in the same tail once it has answered, the oldest catalogs first, so
-a deployment whose catalogs all expired relists them over the searches that
-follow rather than all in one. Each refresh first claims the connector's
+search that listed expired catalogs starts refreshes in the same tail once it
+has answered: at most four per request and no more than `discovery.concurrency`,
+the least recently tried catalogs first, so a deployment whose catalogs all
+expired relists them over the searches that follow rather than all in one, and a
+connector whose refreshes keep failing does not hold every turn. Each refresh first claims the connector's
 discovery-health record, so concurrent searches start one refresh between them;
 one that fails records health as any probe does. Without a runtime tail an
 unscoped search asks an expired catalog's connector as before, and lists the

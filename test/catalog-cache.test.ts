@@ -2844,6 +2844,16 @@ describe("stale catalog listing", () => {
     expect(claims.filter(Boolean)).toHaveLength(1);
   });
 
+  it("INV-7: a claim over an older catalog generation's record leases the current generation", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    const key = `conn:${f.id}:discovery-claim-generation`;
+    const old = JSON.stringify({ v: 1, code: "timeout", observedAt: 1, retryAt: 2, generation: "before" });
+    await f.store.set(key, old);
+    const slot: HealthSlot = { storage: f.store, key, logger: silentLogger, generation: "after", raw: old };
+    expect(await runEdge(claimDiscoveryProbe(slot, Date.now() + 5_000, { refresh: true }))).toBe(true);
+    expect(JSON.parse((await f.store.get(key))!)).toMatchObject({ generation: "after", refresh: true });
+  });
+
   it.each([
     ["claim", 2, 0],
     ["settlement", 3, 1],
@@ -2989,7 +2999,10 @@ it.each(["zero-TTL write", "cleanup delete"] as const)(
 function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
   const requests: string[] = [];
   const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
-  const control: { stalled: boolean; held?: Promise<void>; asked: number } = { stalled: false, asked: 0 };
+  const control: { stalled: boolean; held?: Promise<void>; asked: number; refused?: boolean } = {
+    stalled: false,
+    asked: 0,
+  };
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     control.asked++;
     // Held until the test lets it through, however long its caller waits.
@@ -3001,6 +3014,7 @@ function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
         if (signal?.aborted) reject(signal.reason);
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
+    if (control.refused) return new Response(null, { status: 401 });
     const request = new Request(input, init);
     const body =
       request.method === "POST"
@@ -3093,6 +3107,18 @@ describe("pre-connect cached catalogs", () => {
           await connector.closeScope?.(registry.contextFor(connector.id, BASE, requestScope));
       }
     };
+    // One request's service across several searches and listings, as a program's are.
+    const request = (service: ConstructorParameters<typeof CatalogService>[2] = {}) => {
+      const registry = makeRegistry(connectors, { storage: store, credentialVault: vault });
+      const requestScope = {};
+      return {
+        service: new CatalogService(registry, BASE, { requestScope, ...service }),
+        close: async () => {
+          for (const connector of connectors)
+            await connector.closeScope?.(registry.contextFor(connector.id, BASE, requestScope));
+        },
+      };
+    };
     return {
       store,
       vault,
@@ -3100,6 +3126,7 @@ describe("pre-connect cached catalogs", () => {
       connectors,
       downstreams,
       search,
+      request,
       requests: () => downstreams.reduce((sum, downstream) => sum + downstream.requests.length, 0),
       listings: () => downstreams.reduce((sum, downstream) => sum + downstream.listings(), 0),
       handshakes: () => downstreams.reduce((sum, downstream) => sum + downstream.handshakes(), 0),
@@ -3264,6 +3291,122 @@ describe("pre-connect cached catalogs", () => {
     }
     hold();
     for (let settled = 0; settled < tails.length; settled++) await tails[settled];
+  });
+
+  it("INV-7: a program's later search does not list a catalog its own refresh found refused", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    for (const downstream of d.downstreams) downstream.control.refused = true;
+    const deferred: Promise<unknown>[] = [];
+    const program = d.request({ defer: (work) => void deferred.push(work) });
+    try {
+      const first = await program.service.search({ query: "read" });
+      expect(names(first)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+      expect(first.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
+      await Promise.all(deferred);
+      const second = await program.service.search({ query: "read" });
+      expect(names(second)).toEqual([]);
+      expect(second.catalogErrors.every((error) => !error.stale)).toBe(true);
+    } finally {
+      await program.close();
+    }
+  });
+
+  it("INV-7: a request starts no more stale refreshes than its concurrency, across all its searches", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    const before = d.listings();
+    const deferred: Promise<unknown>[] = [];
+    const program = d.request({ defer: (work) => void deferred.push(work), concurrency: 2 });
+    try {
+      await program.service.search({ query: "read" });
+      await program.service.search({ query: "read" });
+      await program.service.search({ query: "read" });
+      await Promise.all(deferred);
+      expect(d.listings() - before).toBe(2);
+    } finally {
+      await program.close();
+    }
+    const next = await d.search(undefined, { defer: (work) => void deferred.push(work), concurrency: 2 });
+    expect(next.catalogErrors.map((error) => error.code)).toEqual(["not_asked"]);
+    await Promise.all(deferred);
+    expect(d.listings() - before).toBe(3);
+  });
+
+  it("INV-7: a catalog whose refresh failed gives the next search's refresh to another", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 100_000;
+    await invalidateCatalogCache(d.store, d.ids.shared);
+    await invalidateCatalogCache(d.store, d.ids.pinned);
+    await d.search();
+    offset += 301_000;
+    const tickets = d.downstreams[1]!;
+    tickets.control.stalled = true;
+    const deferred: Promise<unknown>[] = [];
+    const options = {
+      defer: (work: Promise<unknown>) => void deferred.push(work),
+      concurrency: 1,
+      probeTimeoutMs: 200,
+    };
+    const refreshedBy = async () => {
+      const before = d.downstreams.map((downstream) => downstream.control.asked);
+      await d.search(undefined, options);
+      await Promise.all(deferred.splice(0));
+      return d.downstreams.map((downstream, index) => downstream.control.asked - before[index]! > 0);
+    };
+    const tried: number[] = [];
+    for (let round = 0; round < 3; round++) {
+      tried.push((await refreshedBy()).indexOf(true));
+      // Past the failure record's retry time and its linger, so only the isolate remembers the attempt.
+      offset += 130_000;
+    }
+    // tickets holds the oldest catalog, so it goes first; its failure then lets the others have a turn.
+    expect(tried[0]).toBe(1);
+    expect(new Set(tried).size).toBe(3);
+  });
+
+  it("a native listing asks a connector another request is refreshing", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    for (const downstream of d.downstreams) downstream.control.held = held;
+    const deferred: Promise<unknown>[] = [];
+    await d.search(undefined, { defer: (work) => void deferred.push(work) });
+    await waitFor(async () => (await d.health()).length === 3);
+    const asked = d.downstreams.map((downstream) => downstream.control.asked);
+    const native = d.request();
+    try {
+      const listing = native.service.listCatalogs(undefined, true);
+      await waitFor(() => d.downstreams.every((downstream, index) => downstream.control.asked > asked[index]!));
+      release();
+      const listed = await listing;
+      expect(listed).toHaveLength(4);
+      for (const entry of listed) {
+        expect(entry).toHaveProperty("tools");
+        if ("tools" in entry) expect(catalogStaleness(entry.tools)).toBeUndefined();
+      }
+    } finally {
+      await native.close();
+      release();
+      await Promise.all(deferred);
+    }
   });
 
   it("more hung connectors than slots: an expired catalog is listed within the budget, and one never probed is not asked", async () => {

@@ -190,10 +190,11 @@ export function readDiscoveryHealth(
  * dispatched: one compare-and-set against the record this request read, with
  * a lease to the absolute time `leaseUntil`, past the claimant's whole
  * discovery budget. Others keep skipping until the lease lapses or the probe
- * settles. An absent record is claimed the same way, by creating it; with
- * `refresh` the record it creates says no failure was seen, so others report
- * the connector as not asked rather than failed. False when another request
- * holds it, or the record changed.
+ * settles. An absent record, or one of an older catalog generation, is
+ * claimed by replacing it with a lease of the current generation, which every
+ * reader honours. With `refresh` the lease says a refresh holds it, so others
+ * report the connector as not asked rather than failed. False when another
+ * request holds it, or the record changed.
  */
 export function claimDiscoveryProbe(
   slot: HealthSlot,
@@ -201,18 +202,19 @@ export function claimDiscoveryProbe(
   options: { refresh?: boolean } = {},
 ): Effect.Effect<boolean> {
   return Effect.suspend(() => {
-    const fact =
-      slot.raw === null
-        ? ({
+    const held = slot.raw === null ? undefined : parseFact(slot.raw);
+    if (slot.raw !== null && !held) return Effect.succeed(false);
+    const fact: HealthFact =
+      held && held.generation === slot.generation
+        ? { ...held, ...(options.refresh ? { refresh: true as const } : {}) }
+        : {
             v: 1,
             code: "timeout",
             observedAt: Date.now(),
             retryAt: leaseUntil,
             generation: slot.generation,
             ...(options.refresh ? { refresh: true as const } : {}),
-          } satisfies HealthFact)
-        : parseFact(slot.raw);
-    if (!fact) return Effect.succeed(false);
+          };
     const claim = encodeFact({ ...fact, retryAt: leaseUntil });
     return storageCompareAndSet(slot.key, slot.raw, claim.raw, { expiresAtMs: claim.expiresAtMs }).pipe(
       Effect.provideService(Storage, slot.storage),

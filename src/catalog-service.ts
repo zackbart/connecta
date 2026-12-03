@@ -119,6 +119,10 @@ const CLAIM_MARGIN_MS = 2_000;
 
 /** The code of a connector an unscoped search did not ask: its budget ran out, or its expired catalog is listed while it refreshes. */
 const NOT_ASKED = "not_asked";
+/** Workers allow six simultaneous outbound connections per invocation; storage needs the rest. */
+const MAX_STALE_REFRESHES = 4;
+const MAX_REFRESH_ATTEMPTS_KEPT = 1_024;
+const staleRefreshAttempts = new Map<string, number>();
 
 /** A connector unscoped search never asked: its budget ran out, or another search holds its refresh. */
 class DiscoveryNotAsked extends Error {
@@ -1037,6 +1041,7 @@ export class CatalogService {
   private readonly peeks = new Map<string, { identity: string; read: SharedRead<CatalogPeek | undefined> }>();
   // At most one deferred refresh per connector per request.
   private readonly refreshed = new Set<string>();
+  private staleRefreshes = 0;
   private sharedGuides: SharedGuides | undefined;
   private refreshSlots: Semaphore.Semaphore | undefined;
   private readonly unscopedProbeTimeoutMs: number;
@@ -1499,7 +1504,7 @@ export class CatalogService {
       const budgetEnd = budgeted ? Date.now() + this.discoveryBudgetMs : Infinity;
       const settleReserve = budgeted ? Math.min(SETTLE_RESERVE_MS, Math.floor(this.discoveryBudgetMs / 10)) : 0;
       const slots = yield* Semaphore.make(this.concurrency);
-      const revalidations: { id: string; slot: HealthSlot; fetchedAt: number }[] = [];
+      const revalidations: { id: string; slot: HealthSlot; order: number }[] = [];
       const peekSlots = yield* Semaphore.make(CATALOG_PEEK_CONCURRENCY);
       // Health storage starts only while budget remains and the caller is
       // here; running out is not a failure, health is then unknown. Once
@@ -1586,7 +1591,7 @@ export class CatalogService {
               if (waited || !peek) peek = yield* this.peek(id, STALE_READ_TIMEOUT_MS);
               return peek ? this.staleListing(id, peek, failure) : undefined;
             });
-          if (skip && skip.retryAt > Date.now() && !peek?.fresh) {
+          if (skip && skip.retryAt > Date.now() && !peek?.fresh && !(skip.refresh && mode === "native")) {
             const retryAfterMs = Math.ceil(skip.retryAt - Date.now());
             // Discovery health records only timeouts and retryable failures.
             if (staleListingAllowed(skip.code, true)) {
@@ -1605,10 +1610,16 @@ export class CatalogService {
               };
           }
           // An expired catalog answers at once, and is refreshed once this search has answered.
-          if (budgeted && peek && !peek.fresh && this.defer && verdict?.slot && !this.requestSignal?.aborted) {
+          if (budgeted && peek && !peek.fresh && this.defer && verdict?.slot && this.refreshed.has(id)) {
+            this.peeks.delete(id);
+            peek = yield* this.peek(id, STALE_READ_TIMEOUT_MS);
+            const stale = peek && !peek.fresh ? this.staleListing(id, peek, { code: NOT_ASKED }) : undefined;
+            if (stale) return { id, result: Result.succeed(stale) };
+          } else if (budgeted && peek && !peek.fresh && this.defer && verdict?.slot && !this.requestSignal?.aborted) {
             const stale = this.staleListing(id, peek, { code: NOT_ASKED });
             if (stale) {
-              revalidations.push({ id, slot: verdict.slot, fetchedAt: peek.fetchedAt });
+              const triedAt = Math.max(staleRefreshAttempts.get(verdict.slot.key) ?? 0, skip?.retryAt ?? 0);
+              revalidations.push({ id, slot: verdict.slot, order: Math.max(peek.fetchedAt, triedAt) });
               return { id, result: Result.succeed(stale) };
             }
           }
@@ -1728,13 +1739,18 @@ export class CatalogService {
       if (!scoped) {
         yield* readHealth;
         const probed = yield* Effect.forEach(ids, probeOne, { concurrency: "unbounded" });
-        // One wave of refresh slots per search, oldest catalog first, so a deployment whose
-        // catalogs all expired spreads their relisting, and its CPU, across the searches that follow.
         if (!this.requestSignal?.aborted)
           for (const { id, slot } of revalidations
-            .sort((a, b) => a.fetchedAt - b.fetchedAt || ids.indexOf(a.id) - ids.indexOf(b.id))
-            .slice(0, this.concurrency))
+            .sort((a, b) => a.order - b.order || ids.indexOf(a.id) - ids.indexOf(b.id))
+            .slice(0, Math.max(0, Math.min(this.concurrency, MAX_STALE_REFRESHES) - this.staleRefreshes))) {
             this.refreshLater(id, slot, 0, { refresh: true });
+            if (!this.refreshed.has(id)) continue;
+            this.staleRefreshes++;
+            staleRefreshAttempts.delete(slot.key);
+            staleRefreshAttempts.set(slot.key, Date.now());
+            if (staleRefreshAttempts.size > MAX_REFRESH_ATTEMPTS_KEPT)
+              staleRefreshAttempts.delete(staleRefreshAttempts.keys().next().value!);
+          }
         return probed.map((outcome) => outcome.result);
       }
       const [, probed] = yield* Effect.all(
