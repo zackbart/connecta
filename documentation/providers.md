@@ -1254,9 +1254,10 @@ contacts. Keep it separate in that case.
 1. Before changing configuration, choose Disconnect on `google_people`. For
    `authScope: "personal"`, each person does. People stops working until step 3.
    After step 2 the old grant can no longer be used or removed in Connecta:
-   Disconnect on `google_people` then removes the account's grant. If the
-   separate connector used the same OAuth client as the account, do not revoke
-   access at Google; that ends the account's grant too.
+   Disconnect on `google_people` then removes the account's grant. Do not
+   revoke access at Google: a revocation ends every grant the person gave the
+   Google Cloud project, so when both OAuth clients belong to one project it
+   ends the account's grant too.
 2. Remove the `people()` entry, add `people` to the account's existing
    `products` list, set `people: { sensitiveFields: "return" }` and deploy. Do
    not remove `products` to include People: with no `products` the account
