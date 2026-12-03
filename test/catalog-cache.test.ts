@@ -3103,6 +3103,10 @@ describe("pre-connect cached catalogs", () => {
       requests: () => downstreams.reduce((sum, downstream) => sum + downstream.requests.length, 0),
       listings: () => downstreams.reduce((sum, downstream) => sum + downstream.listings(), 0),
       handshakes: () => downstreams.reduce((sum, downstream) => sum + downstream.handshakes(), 0),
+      health: async () =>
+        (await store.list("connector-health:v1:")).filter((key) =>
+          Object.values(ids).some((id) => key.startsWith(`connector-health:v1:${id}:`)),
+        ),
       reset: () => {
         for (const downstream of downstreams) downstream.requests.length = 0;
       },
@@ -3200,7 +3204,7 @@ describe("pre-connect cached catalogs", () => {
     expect(names(next)).toEqual(["crm_read", "notes_read", "tickets_read"]);
     expect(next.catalogErrors).toEqual([]);
     expect(d.requests()).toBe(before);
-    expect(await d.store.list("connector-health:v1:")).toEqual([]);
+    expect(await d.health()).toEqual([]);
   });
 
   it("INV-7: a search refreshes one wave of expired catalogs, the oldest first", async () => {
@@ -3251,7 +3255,7 @@ describe("pre-connect cached catalogs", () => {
     for (const downstream of d.downstreams) downstream.control.held = again;
     const tails: Promise<unknown>[] = [];
     await d.search(undefined, { defer: (work) => void tails.push(work) });
-    await waitFor(async () => (await d.store.list("connector-health:v1:")).length === 3);
+    await waitFor(async () => (await d.health()).length === 3);
     const during = await d.search(undefined, { defer: (work) => void tails.push(work) });
     expect(names(during)).toEqual(["crm_read", "notes_read", "tickets_read"]);
     for (const error of during.catalogErrors) {
