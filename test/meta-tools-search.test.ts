@@ -1,5 +1,10 @@
+import { Validator } from "@cfworker/json-schema";
 import { describe, expect, it } from "vitest";
-import { CatalogService, MAX_DESCRIBE_DESCRIPTION_BYTES } from "../src/catalog-service.js";
+import {
+  CATALOG_SEARCH_RESULT_SCHEMA,
+  CatalogService,
+  MAX_DESCRIBE_DESCRIPTION_BYTES,
+} from "../src/catalog-service.js";
 import {
   compactDiscoverySchema,
   compactSchema,
@@ -607,6 +612,118 @@ describe("search_tools", () => {
       "mail_beta.send_message",
     ]);
     expect((await search({ query: "" })).total).toBe(12);
+  });
+
+  it("says when the account a search names did not answer, instead of offering another's tool (#1553)", async () => {
+    const tools: ToolDef[] = [
+      { name: "list_entitlements", description: "List entitlements.", annotations: { readOnlyHint: true } },
+    ];
+    const billing = (id: string, label: string, failure?: ConnectorCallError) =>
+      connectorWith({
+        id,
+        title: "Billing",
+        kind: "api",
+        tools: failure
+          ? async () => {
+              throw failure;
+            }
+          : tools,
+        account: { product: "Billing", label },
+      });
+    const limited = new ConnectorCallError("rate_limited", "Slow down.", { retryable: true, retryAfterMs: 30_000 });
+    const refused = connectorWith({
+      id: "crm",
+      kind: "api",
+      tools: async () => {
+        throw new ConnectorCallError("auth_required", "Sign in.");
+      },
+    });
+    const search = async (connectors: Connector[], query: string) =>
+      textOf(await createMetaTools(makeRegistry(connectors), BASE).searchTools({ query })) as SearchResult & {
+        tools: Array<{
+          accountUnspecified?: true;
+          namedAccountUnavailable?: { connector: string; code: string; retryAfterMs?: number };
+        }>;
+      };
+    const four = [
+      refused,
+      billing("billing_a", "App A"),
+      billing("billing_a_android", "App A Android"),
+      billing("billing_b", "App B"),
+      billing("billing_b_android", "App B Android", limited),
+    ];
+    const named = await search(four, "App B Android list entitlements");
+    expect(named.catalogErrors.map((error) => [error.connector, error.code])).toEqual([
+      ["billing_b_android", "rate_limited"],
+      ["crm", "auth_required"],
+    ]);
+    expect(named.tools.length).toBeGreaterThan(0);
+    for (const row of named.tools)
+      expect(row).toMatchObject({
+        accountUnspecified: true,
+        namedAccountUnavailable: { connector: "billing_b_android", code: "rate_limited", retryAfterMs: 30_000 },
+      });
+    // Two accounts: the one that answered is still not the one named.
+    const two = await search(
+      [billing("billing_b", "App B"), billing("billing_b_android", "App B Android", limited)],
+      "App B Android list entitlements",
+    );
+    expect(
+      two.tools.map((row) => [row.address, row.accountUnspecified, row.namedAccountUnavailable?.connector]),
+    ).toEqual([["billing_b.list_entitlements", true, "billing_b_android"]]);
+    // A named account that answered is selected as before, and another account's failure is not its own.
+    const answered = await search(four, "App A Android list entitlements");
+    expect(answered.tools[0]).toMatchObject({ address: "billing_a_android.list_entitlements" });
+    expect(answered.tools[0]).not.toHaveProperty("accountUnspecified");
+    for (const row of answered.tools) expect(row).not.toHaveProperty("namedAccountUnavailable");
+    expect(answered.catalogErrors.map((error) => error.connector)).toEqual(["crm", "billing_b_android"]);
+    // A query that names no account changes nothing.
+    const unnamed = await search(four, "list entitlements");
+    for (const row of unnamed.tools) expect(row).not.toHaveProperty("namedAccountUnavailable");
+    expect(new Validator(CATALOG_SEARCH_RESULT_SCHEMA as never).validate(named).errors).toEqual([]);
+
+    // Another product's identical tool keeps its own row, without the warning.
+    const records: ToolDef[] = [
+      { name: "list_records", description: "List records.", annotations: { readOnlyHint: true } },
+    ];
+    const account = (id: string, product: string, label: string, failure?: ConnectorCallError) =>
+      connectorWith({
+        id,
+        title: product,
+        kind: "api",
+        tools: failure
+          ? async () => {
+              throw failure;
+            }
+          : records,
+        account: { product, label },
+      });
+    const folded = await search(
+      [
+        account("archive_west", "Archive", "West"),
+        account("ledger_west", "Ledger", "West"),
+        account("ledger_east", "Ledger", "East", limited),
+      ],
+      "East list records",
+    );
+    expect(folded.tools.map((row) => [row.address, row.alsoOn, row.namedAccountUnavailable?.connector])).toEqual(
+      expect.arrayContaining([
+        ["ledger_west.list_records", undefined, "ledger_east"],
+        ["archive_west.list_records", undefined, undefined],
+      ]),
+    );
+    expect(folded.tools).toHaveLength(2);
+
+    // A ready call is not offered on another account of the product the query named.
+    const notes = granolaFixture.create("notes_a", { account: { product: "Granola", label: "Team A" } });
+    const notesB = account("notes", "Granola", "Team B", limited);
+    expect(
+      (await search([notes, account("notes", "Granola", "Team B")], "notes list meetings")).readyCalls,
+    ).toHaveLength(1);
+    const ready = await search([notes, notesB], "notes list meetings");
+    expect(ready.readyCalls).toBeUndefined();
+    expect(ready.catalogErrors[0]).toMatchObject({ connector: "notes", code: "rate_limited" });
+    expect(ready.tools[0]).toMatchObject({ namedAccountUnavailable: { connector: "notes" } });
   });
 
   it("names the account a folded row reaches, and says when no account is matched (#1545)", async () => {

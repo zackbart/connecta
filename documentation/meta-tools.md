@@ -1820,7 +1820,7 @@ Tool rows carry the address, stored classification, and tool-specific
 `classification` is the served verdict, and a downstream's raw hints can
 disagree with it where no override rewrote them. Describe returns a tool's
 annotations, and hosts read the meta-tools' own from `tools/list`. Optional row
-and page fields (`alsoOn`, `accountUnspecified`, `descriptionTruncated`, schemas, `signature`,
+and page fields (`alsoOn`, `accountUnspecified`, `namedAccountUnavailable`, `descriptionTruncated`, schemas, `signature`,
 `outputSchemaSource`, schema keys, `callable`, `guideRequired`, `connectors`,
 `nextOffset`, `matchMode`, `absence`, `queryAnalysis`, `readyCalls`) are
 omitted, never `null`, when they do not apply; only `catalogErrors`, `tools`,
@@ -1951,6 +1951,28 @@ Nothing else in a query clears a write row, because free text mixes sender,
 recipient and content. An account named in the text is still the address a grouped
 row shows. A connector whose catalog did not load, listed in `catalogErrors`, is
 not counted. A browse marks its rows the same way.
+
+When the query names an account that way but that account's catalog did not
+answer (an entry without `stale` in `catalogErrors`), no row is that account's.
+Its `catalogErrors` entry comes first, and every row of the same product carries
+`accountUnspecified: true` and `namedAccountUnavailable: { connector, code,
+retryAfterMs? }`, the named connector and its entry's code and wait. Those rows
+never share a group with another product's identical tool, so the warning stays
+with the addresses it applies to, and search offers no `readyCalls` on that
+product's other accounts:
+
+```json
+{
+  "name": "list_entitlements",
+  "address": "billing_ios.list_entitlements",
+  "accountUnspecified": true,
+  "namedAccountUnavailable": { "connector": "billing_android", "code": "timeout" }
+}
+```
+
+Search with `connector` set to the named account to ask it directly, rather than
+calling another account's row. A named account listed stale answered from its last
+complete catalog and is selected as before.
 
 Only rows the caller can already see are grouped, and a write refused
 on a read-only connector never shares a row with the same write a writable

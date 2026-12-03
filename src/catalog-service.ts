@@ -481,6 +481,7 @@ interface CatalogSearchEntry extends CatalogSearchConnectorFacts {
     address: string;
     alsoOn?: string[];
     accountUnspecified?: true;
+    namedAccountUnavailable?: { connector: string; code: string; retryAfterMs?: number };
     description?: string;
     descriptionTruncated?: true;
     inputSchema?: unknown;
@@ -859,6 +860,12 @@ export const CATALOG_SEARCH_RESULT_SCHEMA: JsonSchema = {
           address: { type: "string" },
           alsoOn: stringListSchema,
           accountUnspecified: { const: true },
+          namedAccountUnavailable: {
+            type: "object",
+            required: ["connector", "code"],
+            additionalProperties: false,
+            properties: { connector: STRING, code: STRING, retryAfterMs: { type: "integer", minimum: 0 } },
+          },
           description: { type: "string" },
           descriptionTruncated: { const: true },
           inputSchema: {},
@@ -2308,8 +2315,16 @@ export class CatalogService {
         connectorGuideRequired(connector),
         readProgramRefuses(tool),
         this.uncallable(connector, tool),
+        connector.account ? (namedFailures.get(connector.account.product) ?? null) : null,
       ];
       const named = namedAccounts(query, connectors);
+      const namedFailures = new Map<string, string>();
+      connectors.forEach((connector, index) => {
+        if (connector.account && named.has(connector) && Result.isFailure(catalogs[index]!))
+          namedFailures.set(connector.account.product, connector.id);
+      });
+      const besideNamedFailure = (connector: Connector) =>
+        connector.account !== undefined && namedFailures.has(connector.account.product);
       const atAddress = ({ connector, tool }: (typeof matches)[number]) =>
         trimmedQuery === `${connector.id}.${tool.name}`;
       const alsoOn = isBrowse
@@ -2350,7 +2365,7 @@ export class CatalogService {
         if (writeDescriptionBytes > MAX_DESCRIBE_DESCRIPTION_BYTES) break;
       }
       const withSchemas = args.includeSchemas;
-      const entries = pageMatches.map((selected) => {
+      const entries: CatalogSearchEntry[] = pageMatches.map((selected) => {
         const match = { ...selected, tool: cloneTool(selected.tool) };
         const others = alsoOn.get(selected);
         const output = !withSchemas
@@ -2454,20 +2469,23 @@ export class CatalogService {
             )));
       const readyCalls =
         offset === 0 && !answered
-          ? readyFound.slice(0, MAX_READY_CALLS).map(({ connector, tool, path, summary }): CatalogReadyCall => {
-              const reasons = guideRequiredReasons(connector, tool, false);
-              return {
-                connector,
-                call: {
-                  address: `${connector.id}.${tool.name}`,
-                  args: { path },
-                  classification: "read",
-                  summary,
-                  ...(reasons ? { guideRequired: true as const, guideRequiredReasons: reasons } : {}),
-                },
-                ...this.guideFacts(connector),
-              };
-            })
+          ? readyFound
+              .filter(({ connector }) => !besideNamedFailure(connector))
+              .slice(0, MAX_READY_CALLS)
+              .map(({ connector, tool, path, summary }): CatalogReadyCall => {
+                const reasons = guideRequiredReasons(connector, tool, false);
+                return {
+                  connector,
+                  call: {
+                    address: `${connector.id}.${tool.name}`,
+                    args: { path },
+                    classification: "read",
+                    summary,
+                    ...(reasons ? { guideRequired: true as const, guideRequiredReasons: reasons } : {}),
+                  },
+                  ...this.guideFacts(connector),
+                };
+              })
           : [];
       const matchingTools = (term: string) =>
         new Set([
@@ -2514,7 +2532,35 @@ export class CatalogService {
         error.code === "auth_required" ||
         error.code === "downstream_oauth_required" ||
         error.code === "provider_permission_denied";
-      catalogErrors.sort((a, b) => Number(needsAuth(b)) - Number(needsAuth(a)));
+      const namedUnavailable = new Map(
+        [...namedFailures].flatMap(([product, id]) => {
+          const error = catalogErrors.find((candidate) => candidate.connector === id && !candidate.stale);
+          return error ? [[product, error] as const] : [];
+        }),
+      );
+      const namesUnavailable = (error: CatalogSearchFailure) => [...namedUnavailable.values()].includes(error);
+      catalogErrors.sort(
+        (a, b) =>
+          Number(namesUnavailable(b)) - Number(namesUnavailable(a)) || Number(needsAuth(b)) - Number(needsAuth(a)),
+      );
+      for (const entry of entries) {
+        const product = entry.connector.account?.product;
+        const failure = product === undefined ? undefined : namedUnavailable.get(product);
+        if (!failure) continue;
+        const { name, address, alsoOn: elsewhere, accountUnspecified: _unspecified, ...rest } = entry.tool;
+        entry.tool = {
+          name,
+          address,
+          ...(elsewhere ? { alsoOn: elsewhere } : {}),
+          accountUnspecified: true,
+          namedAccountUnavailable: {
+            connector: failure.connector,
+            code: failure.code,
+            ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
+          },
+          ...rest,
+        };
+      }
       // A stale row beside listed tools is not this scoped search's failure.
       const scopedFailure = args.connector ? catalogErrors.find((error) => !error.stale) : undefined;
       const scopedCatalogError: CatalogFailureDetail | undefined = scopedFailure
