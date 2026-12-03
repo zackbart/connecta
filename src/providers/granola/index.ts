@@ -69,7 +69,7 @@ export const granola = defineApiProvider<GranolaOptions>({
     heading: "Granola usage",
     summary: "Load for workspace notes and transcripts; discover accessible spaces and folders before filtering.",
     context: [
-      `Workspace purpose: ${options.purpose}`,
+      { account: `Workspace purpose: ${options.purpose}` },
       "One shared workspace API key over REST. This connection exposes only reviewed reads.",
     ],
     required: true,

@@ -125,12 +125,12 @@ export const breeze = defineApiProvider<BreezeOptions>({
   guide: (options) => ({
     heading: "Breeze ChMS usage",
     context: [
-      `Church database: ${normalizeSubdomain(options.subdomain)}${BREEZE_HOST_SUFFIX}.`,
-      `Church purpose: ${options.purpose}`,
+      { account: `Church database: ${normalizeSubdomain(options.subdomain)}${BREEZE_HOST_SUFFIX}.` },
+      { account: `Church purpose: ${options.purpose}` },
       "Calendar feed addresses and embed keys are always removed; profile details follow the requested vendor detail level.",
       ...readOnlyNotice(options.readOnly),
       ...(options.defaultPageSize !== undefined
-        ? [`Paged lists return ${options.defaultPageSize} items by default on this connection.`]
+        ? [{ account: `Paged lists return ${options.defaultPageSize} items by default on this connection.` }]
         : []),
     ],
     summary: "Load for Breeze people, giving records, paging and guarded updates.",

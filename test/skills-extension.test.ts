@@ -19,6 +19,7 @@ import {
 import { CatalogService } from "../src/catalog-service.js";
 import { keys, optionsOf } from "../src/config-schema.js";
 import { defineProvider, PROVIDER_COMMON, type ProviderOptions } from "../src/provider.js";
+import { MAX_SKILL_BYTES } from "../src/skill-source-seam.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, KVStorage } from "../src/types.js";
 import extSkillsSchema from "./fixtures/ext-skills/schema.json";
@@ -51,7 +52,10 @@ const sharedMail = defineProvider<ProviderOptions & { optional?: boolean }>({
     api(id, {
       ...provider.connectorOptions,
       usageGuide: provider.usageGuide({
-        context: [`Purpose: ${options.purpose}`],
+        context: [
+          { account: `Purpose: ${options.purpose}` },
+          options.readOnly ? "This connection only reads." : "This connection sends mail.",
+        ],
         required: options.optional !== true,
       }),
       tools: [
@@ -854,8 +858,11 @@ it("INV-4: accounts of one product share one guide built from the caller's own v
   const view = async (user: string) => {
     const listed = (await rpc(c, "skills/list", {}, "/mcp", user)).result.skills as any[];
     const guides = listed.filter((skill) => skill.uri.startsWith("skill://connecta/connectors/"));
+    const ttls = [];
     for (const { uri, resources } of guides) {
-      const [file] = (await rpc(c, "resources/read", { uri }, "/mcp", user)).result.contents;
+      const { contents, ttlMs } = (await rpc(c, "resources/read", { uri }, "/mcp", user)).result;
+      const [file] = contents;
+      ttls.push(ttlMs);
       const bytes = new TextEncoder().encode(file.text);
       expect(resources).toEqual([{ uri, digest: await sha256(bytes), size: bytes.length }]);
     }
@@ -863,7 +870,7 @@ it("INV-4: accounts of one product share one guide built from the caller's own v
       (await readJsonRpc(await mcpRpc(c, "tools/call", { name, arguments: args }, { token: user }))).result;
     const search = (await tool("search_tools", { query: "search threads" })).structuredContent;
     const read = async (name: string) => toolText(await tool("skills", { name }));
-    return { listed, guides, search, read, all: JSON.stringify([listed, search]) };
+    return { listed, guides, search, read, ttl: ttls, all: JSON.stringify([listed, search]) };
   };
   try {
     const both = await view("carol");
@@ -885,6 +892,7 @@ it("INV-4: accounts of one product share one guide built from the caller's own v
     expect(alone).toBe((connectors[0]!.usageGuide as { content: string }).content);
     expect(bob.search.connectors.mail_bob.guide).toBe("connector:mail_bob");
     expect(bob.all + alone).not.toMatch(/mail_alice|mail-alice|Alice|## Accounts/);
+    expect([bob.ttl, both.ttl]).toEqual([[300_000], [0]]);
     expect(await bob.read("connector:mail_alice")).toContain(
       "Available skills: usage, connector:mail_bob, investigate.",
     );
@@ -942,16 +950,17 @@ it("INV-4: every name and URI an account's own guide has reaches the guide it sh
   }
   const read: string[] = [];
   await new SkillsRegistry(root, BASE, { onRead: (connector) => void read.push(connector.id) }).text("mail_bob");
-  expect(read).toEqual(["mail_alice", "mail_bob"]);
-  await expect(registry.text("absent")).rejects.toThrow("Available skills: usage, connector:mail_alice, investigate.");
+  expect([...new Set(read)]).toEqual(["mail_alice", "mail_bob"]);
+  await expect(registry.text("absent")).rejects.toThrow(
+    "Available skills: usage, connector:mail_alice, connector:mail_bob, investigate.",
+  );
   expect(endpointExtension(root.listConnectors(), false, true, false, true).connectors).toEqual([
     { id: "mail_alice", account: { product: "Mail", label: "Alice" }, readFirst: "connector:mail_alice" },
     { id: "mail_bob", account: { product: "Mail", label: "Bob" }, readFirst: "connector:mail_alice" },
   ]);
-  expect((await resolvedConnectorGuides(root.listConnectors())).map(({ reference }) => reference)).toEqual([
-    shared[0]!.frontmatter.name,
-    shared[0]!.frontmatter.name,
-  ]);
+  const references = (await resolvedConnectorGuides(root.listConnectors())).map(({ reference }) => reference);
+  expect(new Set(references).size).toBe(2);
+  for (const reference of references) expect((await registry.get(reference)).skill).toEqual(shared[0]);
   const [described] = await new CatalogService(root, BASE).describe({ address: "mail_bob.search_threads" });
   expect(described!.guide).toBe("connector:mail_alice");
 });
@@ -981,6 +990,53 @@ it("keeps guides apart when more than connection context differs (#1545)", async
     "east",
     "north",
   ]);
+});
+
+it("INV-4: a shared guide's errors name what was asked for, and its accounts are bound before one is thrown (#1545)", async () => {
+  const registry = makeRegistry([mailbox("a-hidden", "Alice"), mailbox("b-public", "Bob")]);
+  for (const key of ["connector:b-public", "b-public", "skill://connecta/connectors/b-public/SKILL.md"]) {
+    const read: string[] = [];
+    const skills = new SkillsRegistry(registry, BASE, { onRead: (connector) => void read.push(connector.id) });
+    const error = await skills.text(key, "nope.md").catch((error: Error) => error.message);
+    expect(error).toContain(`Skill "${key}" has no file "nope.md"`);
+    expect(error).not.toContain("a-hidden");
+    expect(read).toEqual(["a-hidden", "b-public"]);
+  }
+  await expect(new SkillsRegistry(registry, BASE).read("skill://connecta/connectors/nope/SKILL.md")).rejects.toThrow();
+  const raw = await new SkillsRegistry(registry, BASE).read("connector:absent").catch((error: Error) => error.message);
+  expect(raw).toContain("connector:b-public");
+});
+
+it("INV-4: no response that lists or holds a shared guide is cacheable, so a withdrawn account is not replayed (#1545)", async () => {
+  const accounts = [mailbox("a-hidden", "Alice"), mailbox("b-public", "Bob")];
+  const before = new SkillsRegistry(makeRegistry([...accounts, guided("notes")]), BASE);
+  const alias = "skill://connecta/connectors/b-public/SKILL.md";
+  expect(JSON.stringify(await before.read(alias))).toContain("a-hidden");
+  for (const response of [
+    await before.read(alias),
+    await before.get(alias),
+    await before.list(),
+    await before.resources(),
+  ])
+    expect(response).toMatchObject({ ttlMs: 0, cacheScope: "private" });
+  for (const key of ["usage", "notes"]) expect(await before.get(key)).toMatchObject({ ttlMs: 300_000 });
+  expect(await before.read("skill://connecta/connectors/notes/SKILL.md")).toMatchObject({ ttlMs: 300_000 });
+
+  const after = new SkillsRegistry(makeRegistry([accounts[1]!, guided("notes")]), BASE);
+  const alone = await after.read(alias);
+  expect(alone).toMatchObject({ ttlMs: 300_000 });
+  expect(JSON.stringify([alone, await after.list()])).not.toMatch(/a-hidden|Alice/);
+});
+
+it("accounts keep their own guides when the combined document would pass the skill limit (#1545)", async () => {
+  const content = `Guide.\n\n${"g".repeat(MAX_SKILL_BYTES - 4_096)}`;
+  const account = (id: string) =>
+    ({ ...api(id, { usageGuide: content, tools: [] }), account: { product: "CRM", label: id } }) as Connector;
+  const registry = new SkillsRegistry(makeRegistry([account("east"), account("west"), guided("notes")]), BASE);
+  expect((await registry.list()).skills.map((skill) => skill.frontmatter.name)).toEqual(
+    expect.arrayContaining(["east", "west", "notes"]),
+  );
+  expect(await registry.text("connector:west")).toBe(content);
 });
 
 it("rejects ambiguous compatibility aliases without losing canonical guides", async () => {

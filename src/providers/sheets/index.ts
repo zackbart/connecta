@@ -133,7 +133,7 @@ export const sheets = defineApiProvider<SheetsOptions>({
   blocks: { keys: ["writes"], select: (options) => (options.readOnly ? [] : ["writes"]) },
   guide: (options) => ({
     context: [
-      `Purpose: ${options.purpose}`,
+      { account: `Purpose: ${options.purpose}` },
       googleOAuthContext("sheets", options) ??
         (typeof options.subject === "string"
           ? "Workspace delegation is configured to use one fixed account for every admitted caller."

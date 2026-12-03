@@ -169,7 +169,8 @@ import { RESPONSE_BUDGET } from "../src/http/hatch-response.js";
 import { canonicalJson } from "../src/canonical-json.js";
 import { expectRedactedOnRead, populated, readWorld, valuesAt } from "./fixtures/provider-reads.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { ConnectorContext } from "../src/types.js";
+import type { Connector, ConnectorContext } from "../src/types.js";
+import { guideHolder, sharedGuides } from "../src/skills.js";
 import { validateToolInput } from "../src/validate.js";
 import { silentLogger } from "./helpers.js";
 import { authoredTools, surfaceViolations } from "./provider-standard.js";
@@ -774,4 +775,60 @@ describe("hatch details list selectable response fields, hint withheld ones, and
       });
     },
   );
+});
+
+const SAME_ACCESS: Record<string, Record<string, unknown>> = {
+  breeze: { subdomain: "otherchurch", defaultPageSize: 30 },
+  ccb: { defaultPerPage: 50 },
+  intercom: { region: "eu" },
+  "planning-center": { defaultPageSize: 30 },
+  quickbooks: { realmId: "987654321" },
+};
+const OTHER_ACCESS: [provider: string, options: Record<string, unknown>, than?: Record<string, unknown>][] = [
+  ["ccb", { access: "read" }, { access: "read-write" }],
+  ["ccb", { access: undefined, scopes: ["read:individuals"] }, { access: "read" }],
+  ["ccb", { mode: "identity" }, { mode: "system" }],
+  ["ccb", { environment: "sandbox" }, { environment: "production" }],
+  ["ccb", { sensitiveFields: "return" }],
+  ["cloudflare", { pin: { accountIds: ["a".repeat(32)] } }, { pin: undefined }],
+  ["cloudflare", { auth: { type: "globalApiKey" }, unpinned: true, pin: undefined }, { pin: undefined }],
+  ["github", { scopes: [{ org: "acme", access: "read-write" }] }, { scopes: [{ org: "acme", access: "read" }] }],
+  ["gmail", { subject: "bob@org.example" }, { subject: () => "bob@org.example" }],
+  ["intercom", { admin: () => "12" }, { admin: "12" }],
+  ["overflow", { environment: "staging" }, { environment: "production" }],
+  ["people", { sensitiveFields: "return" }],
+  ["planning-center", { excludeApps: ["giving"] }],
+  ["quickbooks", { readOnly: false }, { readOnly: true }],
+  ["quickbooks", { environment: "production" }, { environment: "sandbox" }],
+  ["sheets", { subject: "bob@org.example" }, { subject: () => "bob@org.example" }],
+  ["stripe", { mode: "production" }, { mode: "sandbox" }],
+  ["stripe", { connectedAccount: "acct_fixture" }],
+  ["tithely", { environment: "live" }, { environment: "test" }],
+  ["tithely", { sensitiveFields: "return" }],
+  ["vercel", { pin: { teamId: "team_alice" }, teamId: "team_alice" }, { teamId: "team_alice" }],
+];
+
+describe("shared account guides (#1545)", () => {
+  const holders = (name: string, first: Record<string, unknown>, second: Record<string, unknown>) => {
+    const fixture = providerFixtures.find((candidate) => candidate.name === name)!;
+    const create = fixture.create as unknown as (id: string, options: object) => Connector;
+    const connectors = ["alice", "bob"].map((id, index) => ({
+      ...create(id, { purpose: `${id}'s account.`, ...(index === 0 ? first : second) }),
+      account: { product: name, label: id },
+    }));
+    const shared = sharedGuides(connectors);
+    return connectors.map((connector) => guideHolder(connector, shared).id);
+  };
+
+  it.each(providerFixtures.map(({ name }) => name))(
+    "%s accounts that differ only in identity share one guide",
+    (name) => {
+      expect(holders(name, {}, SAME_ACCESS[name] ?? {})).toEqual(["alice", "alice"]);
+      expect(holders(name, {}, { readOnly: name !== "quickbooks" })).toEqual(["alice", "bob"]);
+    },
+  );
+
+  it.each(OTHER_ACCESS)("%s accounts with different access keep their own guides: %j", (name, options, than = {}) => {
+    expect(holders(name, than, options)).toEqual(["alice", "bob"]);
+  });
 });

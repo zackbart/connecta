@@ -126,7 +126,7 @@ export const drive = defineApiProvider<DriveOptions>({
   hatch: { ...DRIVE_HATCH, binding: ({ connection }) => driveBinding(connection) },
   guide: (options) => ({
     context: [
-      `Connection purpose: ${options.purpose}`,
+      { account: `Connection purpose: ${options.purpose}` },
       googleOAuthContext("drive", options) ??
         "Acts as the Workspace user deployment config maps from the admitted caller or pool owner. No caller argument selects an account. An unmapped or ownerless caller has no access unless the deployment fixes a shared account.",
     ],

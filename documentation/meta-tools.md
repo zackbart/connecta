@@ -747,20 +747,29 @@ connection context. The document is the first account's by connector id, so for
 guide has still resolves, to that document and its canonical URI. Its
 digest and size cover the shared bytes.
 
-| Difference between two accounts of one product                                     | Guides   |
-| ---------------------------------------------------------------------------------- | -------- |
-| Connection context of a maintained provider                                        | Shared   |
-| `usageGuide.summary`                                                               | Shared   |
-| Deployment `instructions`, or the maintained text                                  | Separate |
-| Connector `readOnly`                                                               | Separate |
-| `usageGuide.required`                                                              | Separate |
-| Content of a `usageGuide` written for `api()`, `remoteMcp()` or a custom connector | Separate |
+| Difference between two accounts of one product                                                                                       | Guides   |
+| ------------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| Purpose, company, team, region, pinned or default ids and default page size                                                          | Shared   |
+| What the connection may do or return: scopes, access, pin or no pin, `sensitiveFields`, live or test mode, whose identity it acts as | Separate |
+| `usageGuide.summary`                                                                                                                 | Shared   |
+| Deployment `instructions`, or the maintained text                                                                                    | Separate |
+| Connector `readOnly`                                                                                                                 | Separate |
+| `usageGuide.required`                                                                                                                | Separate |
+| Content of a `usageGuide` written for `api()`, `remoteMcp()` or a custom connector                                                   | Separate |
 
 A shared guide is built for each request from the connectors that caller can
 see. It never names, counts or includes context for another account, and a caller
 who sees one account reads that account's ordinary guide. Adding or removing a
 visible account therefore changes the document, its digest and possibly which
-connector's URI is canonical.
+connector's URI is canonical. Native `skills/list`, `skills/get`, `resources/list`
+and `resources/read` responses that list or hold a shared guide carry `ttlMs: 0`, so a client
+does not keep showing an account the caller can no longer see. An error about a
+shared guide repeats the name it was asked for. Accounts keep their own guides when
+the combined document would come within 4 KiB of the 16 MiB skill limit.
+
+A provider built with `defineProvider()` marks what tells its accounts apart:
+`usageGuide({ context: [{ account: "Purpose: ..." }, "This connection only reads."] })`.
+Plain strings must match for two accounts to share a guide.
 
 ### Deployment skill sources
 
@@ -1152,7 +1161,8 @@ Connecta declares `resources: {}` and `io.modelcontextprotocol/skills`, then
 serves `skills/list`, `skills/get`, `resources/list` and `resources/read` from
 the same registry as `skills` and `connecta.skill`. These methods return
 `resultType: "complete"` and `cacheScope: "private"`. Local-only caller views
-advertise `ttlMs: 300000` (five minutes); any visible downstream skill source
+advertise `ttlMs: 300000` (five minutes), except a response with a
+[shared account guide](#shared-account-guides), which is `ttlMs: 0`; any visible downstream skill source
 keeps `ttlMs: 0`, including reads of local guides on that view. A visible
 skill source that limits how long its content may be cached lowers `ttlMs` to
 its limit; `inlineSkills` sets none and `githubSkills` sets `freshFor`. Clients must key
@@ -1276,8 +1286,12 @@ answered or was changed:
 The value is `{ product, label, address? }` as the deployment declared it.
 Connecta sets it; nothing in a downstream result can set or replace it. A result
 from a connector that declares no account has none, and neither has a later
-`connecta.result` page. Some hosts don't show `_meta` to the model; use
-`"value"` there when the account matters.
+`connecta.result` page or an error thrown inside a program. Some hosts don't show
+`_meta` to the model; use `"value"` there when the account matters.
+
+A failure over the call's result cap drops `account.address` first, then the copy of
+`account` in `content`, and only then shortens the message. `structuredContent` keeps
+the product and label unless the cap is too small for them and any message.
 
 Direct-call tools advertise no `outputSchema`:
 MCP requires a tool declaring one to supply conforming structured results, which
@@ -2746,7 +2760,8 @@ guidance. Call `skills` with `{name:"<name>"}` to read it. The name is the same
 allocated readable name listed by `skills`, including collision suffixes; a
 name reserved for a built-in guide uses its canonical connector skill URI. This
 compact pointer repeats on each tool so host search results retain it; connectors
-without guides add nothing. It depends only on the admitted connector roster.
+without guides add nothing. It depends only on the admitted connector roster. The name is always that
+connector's own, which also reaches a shared guide, so the cached list names no other account.
 
 **Names.** A name is a pure function of the connector id, the downstream tool
 name and its served classification, so it survives catalog refreshes until the

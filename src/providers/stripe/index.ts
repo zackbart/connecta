@@ -120,12 +120,19 @@ function usageGuide(options: Readonly<StripeOptions>): ProviderGuideInput {
         ? "Load for live Stripe payments, refunds and invoices; real money, resolve ids before acting."
         : "Load for sandbox Stripe payments, refunds and invoices; test data, resolve ids before acting.",
     context: [
-      `Mode: ${options.mode}. Connector purpose: ${options.purpose}`,
+      {
+        account: `Connector purpose: ${options.purpose}`,
+        rule: `Mode: ${options.mode}.`,
+        text: `Mode: ${options.mode}. Connector purpose: ${options.purpose}`,
+      },
       copy.warning,
       "This connection's key is already configured and reaches exactly one Stripe account in this mode; there is no account selection or sign-in step.",
       ...(account
         ? [
-            `Connected account: ${account}. Every call acts as this Connect account; the platform account's own objects are out of reach here.`,
+            {
+              account: `Connected account: ${account}.`,
+              rule: "Every call acts as this Connect account; the platform account's own objects are out of reach here.",
+            },
           ]
         : []),
       ...readOnlyNotice(options.readOnly === true),

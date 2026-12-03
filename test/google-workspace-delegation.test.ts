@@ -3781,18 +3781,20 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
     });
 
     it("shares each product's guide between two labeled accounts (#1545)", NODE, () => {
-      const home = googleAccount("home", {
-        purpose: "Home",
-        oauth: CLIENT,
-        authScope: "shared",
-        accounts: "bob@org.example",
-        label: "Home",
-      });
-      const connectors = [...workAccount({ label: "Work" }), ...home];
+      const home = (authScope: "personal" | "shared") =>
+        googleAccount("home", {
+          purpose: "Home",
+          oauth: CLIENT,
+          authScope,
+          ...(authScope === "shared" ? { accounts: "bob@org.example" } : {}),
+          label: "Home",
+        });
+      const connectors = [...workAccount({ label: "Work" }), ...home("personal")];
       const shared = sharedGuides(connectors);
       for (const name of GOOGLE_PRODUCTS)
         expect(shared.get(`work_${name}`)?.map(({ id }) => id)).toEqual([`home_${name}`, `work_${name}`]);
-      expect(sharedGuides([...workAccount(), ...home]).size).toBe(0);
+      expect(sharedGuides([...workAccount(), ...home("personal")]).size).toBe(0);
+      expect(sharedGuides([...workAccount({ label: "Work" }), ...home("shared")]).size).toBe(0);
     });
 
     it("declares each product's account from label, with an address only from a fixed subject (#1545)", NODE, () => {

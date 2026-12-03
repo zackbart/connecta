@@ -201,7 +201,11 @@ export const ccb = defineApiProvider<CcbOptions>({
   probe: { operation: getMe, request: {}, describe: () => "Connected to CCB." },
   guide: (options) => ({
     context: [
-      `${routingLine(options.environment, options.mode, writable(options))}: ${options.purpose}`,
+      {
+        account: `Church purpose: ${options.purpose}`,
+        rule: `${routingLine(options.environment, options.mode, writable(options))}.`,
+        text: `${routingLine(options.environment, options.mode, writable(options))}: ${options.purpose}`,
+      },
       "The OAuth client is configured for this environment; use the connection's existing grant. Resolve a person's identity with get_me when needed.",
       `Sensitive fields: ${options.sensitiveFields ?? "drop"}. Named projections stay narrow; credentials and private file destinations are always withheld.`,
       `Configured scopes: ${resolveScopes(options).join(" ")}.`,
@@ -210,7 +214,7 @@ export const ccb = defineApiProvider<CcbOptions>({
         : []),
       ...readOnlyNotice(options.readOnly),
       ...(options.defaultPerPage !== undefined
-        ? [`Named lists default to ${options.defaultPerPage} rows on this connection.`]
+        ? [{ account: `Named lists default to ${options.defaultPerPage} rows on this connection.` }]
         : []),
     ],
     summary: "Load for CCB person ids, sensitive data, paging, rate limits and guarded writes.",

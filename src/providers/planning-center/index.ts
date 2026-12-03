@@ -137,7 +137,7 @@ export const planningCenter = defineApiProvider<PlanningCenterOptions>({
       "Load when joining Planning Center products by person id or interpreting dates, units, roles and statuses.",
     required: true,
     context: [
-      `Purpose: ${options.purpose.trim()}`,
+      { account: `Purpose: ${options.purpose.trim()}` },
       `Reachable products: ${PLANNING_CENTER_APPS.filter(
         (app) => app !== "api" && !excludedApps(options.excludeApps).has(app),
       )
@@ -149,7 +149,7 @@ export const planningCenter = defineApiProvider<PlanningCenterOptions>({
       ...(options.readOnly === true ? ["This connection is read-only; writes are refused."] : []),
       ...(options.defaultPageSize === undefined
         ? []
-        : [`This connection's default list limit is ${options.defaultPageSize}.`]),
+        : [{ account: `This connection's default list limit is ${options.defaultPageSize}.` }]),
       "Stored credentials and private calendar access codes are permanently withheld.",
     ],
   }),

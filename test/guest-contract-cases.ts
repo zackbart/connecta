@@ -605,6 +605,72 @@ export async function checkProgramVisibilityDependencies(executor: Executor): Pr
   }
 }
 
+/** A caught error about a shared guide stays bound to every account the guide covers (#1545). */
+export async function checkSharedGuideDependencies(executor: Executor): Promise<void> {
+  const storage = memoryStorage();
+  const account = (id: string): Connector => ({
+    id,
+    kind: "mcp",
+    usageGuide: "Read before you write.",
+    account: { product: "Mail", label: id },
+    listTools: async () => [readOnly("read")],
+    callTool: async () => "ok",
+  });
+  const person = (id: string) => ({ namespace: "shared-guides", id });
+  const run = async (tools: string[], code: string) => {
+    const app = createConnecta({
+      readOnly: false,
+      connectors: [account("a-hidden"), account("b-public")],
+      storage,
+      logger: "silent",
+      executor: customExecutor({ execute: executor.execute.bind(executor) }, { lifecycle: "self-managed" }),
+      auth: {
+        kind: "shared-guides",
+        activityActorNamespace: "shared-guides",
+        authorize: () => ({ ok: true, subjectId: "alice", principal: person("alice") }),
+      },
+      maintainers: [person("root")],
+      pools: { reader: { tools, readOnly: true, members: [person("alice")] } },
+    });
+    try {
+      const response = await app.fetch(
+        new Request(`${CONTRACT_BASE}/mcp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "execute_code", arguments: { code } },
+          }),
+        }),
+      );
+      return (await readJsonRpc(response)).result as ToolResult;
+    } finally {
+      await app.close();
+    }
+  };
+  const both = ["a-hidden", "b-public"];
+  const guide = '(await connecta.skill("connector:b-public")).text';
+  const caught =
+    'await connecta.skill("connector:b-public", { file: "nope.md" }).then(() => "read", (error) => error.message)';
+  for (const [operation, names] of [
+    [guide, true],
+    [caught, false],
+  ] as const) {
+    const saved = await run(both, `async () => (${operation}).padEnd(40, "x").repeat(1000)`);
+    const id = (saved.structuredContent!.result as { resultId: string }).resultId;
+    expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    const page = `async () => await connecta.result(${JSON.stringify(id)}, { maxBytes: 1000 })`;
+    const visible = await run(both, page);
+    expect(visible.isError, JSON.stringify(visible)).toBeFalsy();
+    expect(JSON.stringify(visible).includes("a-hidden")).toBe(names);
+    const withdrawn = await run(["b-public"], page);
+    expect(withdrawn.structuredContent).toMatchObject({ error: { code: "not_found" } });
+    expect(JSON.stringify(withdrawn)).not.toContain("a-hidden");
+  }
+}
+
 /** Provider preludes run together before a guest's callback in both sandboxes. */
 export async function checkSharedPreludes(executor: Executor): Promise<void> {
   const result = await executor.execute("async () => combineFromPrelude(2, 3)", [

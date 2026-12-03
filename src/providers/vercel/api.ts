@@ -509,11 +509,21 @@ export function usageGuide(options: Readonly<VercelTokenOptions>) {
   return {
     summary: "Load for Vercel team scope, project/deployment ids, build events, runtime logs and guarded writes.",
     context: [
-      `Vercel REST access token is already configured. Account purpose: ${options.purpose}`,
+      {
+        account: `Account purpose: ${options.purpose}`,
+        rule: "Vercel REST access token is already configured.",
+        text: `Vercel REST access token is already configured. Account purpose: ${options.purpose}`,
+      },
       options.pin
-        ? `Deployment team pin: ${options.pin.teamId}. Every call stays within this team; foreign or personal selectors and unprovable global routes are refused. Team/project/deployment checks may spend additional reads. Token permissions still apply.`
+        ? {
+            account: `Deployment team pin: ${options.pin.teamId}.`,
+            rule: "Every call stays within this team; foreign or personal selectors and unprovable global routes are refused. Team/project/deployment checks may spend additional reads. Token permissions still apply.",
+          }
         : team
-          ? `Routing defaults to team ${team}. This is not a restriction or tenant pin: an explicit teamId or slug overrides it, and teamId: null selects personal scope. The token's Vercel permissions enforce access.`
+          ? {
+              account: `Routing defaults to team ${team}.`,
+              rule: "This is not a restriction or tenant pin: an explicit teamId or slug overrides it, and teamId: null selects personal scope. The token's Vercel permissions enforce access.",
+            }
           : "Routing defaults to the token owner's personal account. Explicit teamId or slug selects a team within the token's permissions.",
       ...(options.readOnly ? ["This connection is read-only."] : []),
     ],

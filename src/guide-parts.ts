@@ -1,22 +1,27 @@
+import type { ProviderGuideInput } from "./provider.js";
 import type { Connector, ConnectorUsageGuide } from "./types.js";
 
 interface GuideParts {
   heading: string;
-  context: readonly string[];
+  context: ProviderGuideInput["context"];
   body: string;
 }
 
 const rendered = new WeakMap<ConnectorUsageGuide, { parts: GuideParts; content: string }>();
 
-const guideText = ({ heading, context, body }: GuideParts) => `# ${heading}\n\n${[...context, body].join("\n\n")}`;
+const guideText = (heading: string, paragraphs: readonly string[]) => `# ${heading}\n\n${paragraphs.join("\n\n")}`;
 
 export function renderUsageGuide(
   parts: GuideParts,
   options: Pick<ConnectorUsageGuide, "summary" | "required"> = {},
 ): ConnectorUsageGuide {
-  const content = guideText(parts);
+  const context = parts.context.map((entry) => (typeof entry === "string" ? entry : Object.freeze({ ...entry })));
+  const paragraphs = context.map((entry) =>
+    typeof entry === "string" ? entry : (entry.text ?? [entry.account, ...(entry.rule ? [entry.rule] : [])].join(" ")),
+  );
+  const content = guideText(parts.heading, [...paragraphs, parts.body]);
   const guide = { content, ...options };
-  rendered.set(guide, { parts: { ...parts, context: [...parts.context] }, content });
+  rendered.set(guide, { parts: { ...parts, context }, content });
   return guide;
 }
 
@@ -38,7 +43,11 @@ export function splitUsageGuide(guide: NonNullable<Connector["usageGuide"]>): {
 } {
   if (typeof guide === "string") return { common: guide, context: [] };
   const known = rendered.get(guide);
-  return known?.content === guide.content
-    ? { common: guideText({ ...known.parts, context: [] }), context: known.parts.context }
-    : { common: guide.content, context: [] };
+  if (known?.content !== guide.content) return { common: guide.content, context: [] };
+  const { heading, context, body } = known.parts;
+  const rules = context.flatMap((entry) => (typeof entry === "string" ? entry : (entry.rule ?? [])));
+  return {
+    common: guideText(heading, [...rules, body]),
+    context: context.flatMap((entry) => (typeof entry === "string" ? [] : entry.account)),
+  };
 }

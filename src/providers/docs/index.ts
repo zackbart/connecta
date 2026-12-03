@@ -127,7 +127,7 @@ export const docs = defineApiProvider<DocsOptions>({
   guide: (options) => ({
     heading: "Google Docs usage",
     context: [
-      `Purpose: ${options.purpose}`,
+      { account: `Purpose: ${options.purpose}` },
       googleOAuthContext("docs", options) ??
         "Workspace delegation is configured by the deployment. Each call acts as the mapped Workspace user; document access follows that user's Drive sharing.",
       ...(options.readOnly ? ["This connection is read-only."] : []),

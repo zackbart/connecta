@@ -219,8 +219,15 @@ export interface ProviderGuideInput {
   /**
    * Paragraphs that lead the guide: access mode, purpose, region, account
    * scope. The first is what discovery summarizes when `summary` is omitted.
+   *
+   * Connectors that declare accounts of one product share a guide only when
+   * their plain strings match, so a string says what the connection may do.
+   * Use an object for what tells accounts apart, such as a purpose or an id:
+   * `account` goes under that account in a shared guide, and `rule`, the rest
+   * of the paragraph, must match like a string. The paragraph reads `text`, or
+   * `account` then `rule` when omitted.
    */
-  context: readonly string[];
+  context: readonly (string | { account: string; rule?: string; text?: string })[];
   /** Replaces the default `<title> usage` heading. */
   heading?: string;
   /** Discovery summary; see `ConnectorUsageGuide.summary`. */

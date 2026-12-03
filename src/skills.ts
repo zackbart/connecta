@@ -581,6 +581,8 @@ export function connectorGuideRequired(connector: ConnectorInventoryFacts): bool
   );
 }
 
+const SHARED_GUIDE_RESERVE_BYTES = 4_096;
+
 export type SharedGuides = ReadonlyMap<string, readonly Connector[]>;
 
 export function sharedGuides(connectors: readonly Connector[]): SharedGuides {
@@ -601,6 +603,7 @@ export function sharedGuides(connectors: readonly Connector[]): SharedGuides {
     [...groups.values()]
       .filter((accounts) => accounts.length > 1)
       .map((accounts) => accounts.sort((a, b) => (a.id < b.id ? -1 : 1)))
+      .filter((accounts) => utf8Length(sharedGuideText(accounts)) <= MAX_SKILL_BYTES - SHARED_GUIDE_RESERVE_BYTES)
       .flatMap((accounts) => accounts.map((connector) => [connector.id, accounts] as const)),
   );
 }
@@ -761,7 +764,7 @@ const resolvedConnectorGuidesNative = /* @__PURE__ */ registerAuth(
   function (connectors: readonly Connector[]) {
     return authFlow<{ connector: Connector; name: string; legacy: string; reference: string }[]>(function* () {
       const allocated = new Set(connectors.map((connector) => connector.id));
-      const guides = yield* upwardStep(
+      return yield* upwardStep(
         Effect.forEach(
           connectors
             .filter((connector) => connectorGuide(connector) !== undefined)
@@ -809,12 +812,6 @@ const resolvedConnectorGuidesNative = /* @__PURE__ */ registerAuth(
           { concurrency: 1 },
         ),
       );
-      const shared = sharedGuides(connectors);
-      const references = new Map(guides.map(({ connector, reference }) => [connector.id, reference]));
-      return guides.map((guide) => ({
-        ...guide,
-        reference: references.get(guideHolder(guide.connector, shared).id)!,
-      }));
     });
   },
 );
@@ -839,12 +836,11 @@ const localRecordsNative = /* @__PURE__ */ registerAuth(
       );
       const shared = sharedGuides(connectors);
       const rootOf = (name: string) => `skill://connecta/connectors/${encodeURIComponent(name)}`;
+      const identityOf = new Map(identities.map((identity) => [identity.connector.id, identity]));
       const guides = identities.flatMap(({ connector, name }) => {
         if (guideHolder(connector, shared) !== connector) return [];
         const accounts = shared.get(connector.id);
-        const covered = accounts
-          ? identities.filter((identity) => accounts.includes(identity.connector))
-          : identities.filter((identity) => identity.connector === connector);
+        const covered = (accounts ?? [connector]).map(({ id }) => identityOf.get(id)!);
         const description = accounts ? sharedGuideSummary(accounts) : connectorGuideSummary(connector)!;
         const authored = accounts ? sharedGuideText(accounts) : authoredGuide(connector)!;
         // One read-only notice: the endpoint's already covers its connections.
@@ -868,9 +864,13 @@ const localRecordsNative = /* @__PURE__ */ registerAuth(
           {
             ...localRecord(name, `${rootOf(name)}/SKILL.md`, description, content, aliases),
             connector,
-            accounts: covered
-              .slice(1)
-              .map(({ connector, name }) => ({ connector, name, uri: `${rootOf(name)}/SKILL.md` })),
+            ...(accounts
+              ? {
+                  accounts: covered
+                    .slice(1)
+                    .map(({ connector, name }) => ({ connector, name, uri: `${rootOf(name)}/SKILL.md` })),
+                }
+              : {}),
           },
         ];
       });
@@ -1185,14 +1185,24 @@ export class SkillsRegistry {
     return runEdge(authOwnMethod<SkillRecord>(SkillsRegistry.prototype, this, "lookup", [uri]));
   }
 
+  private hintsFor(records: readonly SkillRecord[]): typeof PRIVATE {
+    return records.some((record) => record.accounts) ? PRIVATE : this.cacheHints;
+  }
+
+  private bindGuide(record: SkillRecord): void {
+    if (!record.connector) return;
+    this.options.onRead?.(record.connector, "local");
+    for (const { connector } of record.accounts ?? []) this.options.onRead?.(connector, "local");
+  }
+
   private missing(name: string): ConnectorCallError {
     const guides = this.registry.listConnectors().filter((connector) => connectorGuide(connector) !== undefined);
     // The recovery message exposes these guide names even though no skill was
     // read. Keep their visibility bindings if a guest catches and returns it.
     for (const connector of guides) this.options.onRead?.(connector, "local");
-    const shared = sharedGuides(guides);
-    const guideName = (connector: Connector) => connectorSkillName(guideHolder(connector, shared).id);
-    const available = ["usage", ...new Set(guides.map(guideName)), "investigate"].join(", ");
+    const available = ["usage", ...guides.map((connector) => connectorSkillName(connector.id)), "investigate"].join(
+      ", ",
+    );
     // Caller-authored URI/error text never enters operator records. Preserve
     // legacy guidance without allowing a missing name to probe a hidden view.
     const id = name.startsWith(CONNECTOR_SKILL_PREFIX) ? name.slice(CONNECTOR_SKILL_PREFIX.length) : name;
@@ -1203,7 +1213,7 @@ export class SkillsRegistry {
     const message = connector
       ? connectorGuide(connector) === undefined
         ? `Connector "${boundedEchoText(id)}" has no usage guide.`
-        : `Connector "${boundedEchoText(id)}" has its guide at "${boundedEchoText(guideName(connector))}".`
+        : `Connector "${boundedEchoText(id)}" has its guide at "${boundedEchoText(connectorSkillName(id))}".`
       : name.startsWith(CONNECTOR_SKILL_PREFIX)
         ? `Unknown connector "${boundedEchoText(id)}".`
         : `Unknown skill "${boundedEchoText(name)}".`;
@@ -1304,7 +1314,7 @@ export class SkillsRegistry {
             authFlow<string>(function* () {
               const record = yield* upwardStep(authInvoke<SkillRecord>(self, "lookup", [name]));
               if (record.source) self.options.onSourceRead?.(record.source.id);
-              const shown = record.aliases[0] ?? record.entry.uri;
+              const shown = record.accounts ? name : (record.aliases[0] ?? record.entry.uri);
               const files = manifestFiles(record);
               if (file !== undefined) {
                 const uri = file === "SKILL.md" || validSkillFilePath(file) ? files.get(file) : undefined;
@@ -1387,15 +1397,17 @@ export class SkillsRegistry {
             }>(function* () {
               const local = localLookup(yield* upwardStep(self.local), uri);
               if (local) {
+                self.bindGuide(local);
                 const record = yield* upwardStep(authCall<SkillRecord>(withManifest, [local]));
                 self.assertSafe([record]);
-                if (record.connector) self.options.onRead?.(record.connector, "local");
-                for (const { connector } of record.accounts ?? []) self.options.onRead?.(connector, "local");
                 // A connector guide is operator-authored payload, like a downstream file; built-in guides are Connecta's own.
                 const text = record.connector
                   ? sentSecretsForRequest(self.scope).redact(record.content!)
                   : record.content!;
-                return { ...self.cacheHints, contents: [{ uri: record.entry.uri, mimeType: "text/markdown", text }] };
+                return {
+                  ...self.hintsFor([record]),
+                  contents: [{ uri: record.entry.uri, mimeType: "text/markdown", text }],
+                };
               }
               if (uri.startsWith(SOURCE_ROOT)) {
                 const source = self.sourceById(uri.slice(SOURCE_ROOT.length));
@@ -1486,6 +1498,7 @@ export class SkillsRegistry {
               );
               return {
                 ...self.cacheHints,
+                ttlMs: page.ttlMs,
                 resources: page.skills.flatMap((skill) =>
                   (skill.resources === "dynamic" ? [{ uri: skill.uri }] : skill.resources).map((file) => ({
                     uri: file.uri,
@@ -1516,10 +1529,8 @@ export class SkillsRegistry {
           () =>
             authFlow<{ skill: ConnectorSkill; resultType: "complete"; ttlMs: number; cacheScope: "private" }>(
               function* () {
-                return {
-                  ...self.cacheHints,
-                  skill: (yield* upwardStep(authInvoke<SkillRecord>(self, "lookup", [uri]))).entry,
-                };
+                const record = yield* upwardStep(authInvoke<SkillRecord>(self, "lookup", [uri]));
+                return { ...self.hintsFor([record]), skill: record.entry };
               },
             ),
         ).pipe(Effect.provideService(RequestScope, requestOwner((this as SkillsRegistry).scope)));
@@ -1546,9 +1557,10 @@ export class SkillsRegistry {
                 cursor === undefined ? 0 : /^skills:[1-9][0-9]*$/.test(cursor) ? Number(cursor.slice(7)) : NaN;
               if (!Number.isSafeInteger(offset) || offset % SKILL_PAGE_SIZE !== 0 || offset >= records.length)
                 throw new ConnectorCallError("invalid_args", "Invalid skills cursor.");
+              const page = records.slice(offset, offset + SKILL_PAGE_SIZE);
               return {
-                ...self.cacheHints,
-                skills: records.slice(offset, offset + SKILL_PAGE_SIZE).map((record) => record.entry),
+                ...self.hintsFor(page),
+                skills: page.map((record) => record.entry),
                 ...(offset + SKILL_PAGE_SIZE < records.length
                   ? { nextCursor: `skills:${offset + SKILL_PAGE_SIZE}` }
                   : {}),
@@ -1570,6 +1582,7 @@ export class SkillsRegistry {
               const records = yield* upwardStep(self.local);
               const local = localLookup(records, uri);
               if (local) {
+                self.bindGuide(local);
                 const record = yield* upwardStep(authCall<SkillRecord>(withManifest, [local]));
                 self.assertSafe([record]);
                 return record;

@@ -121,8 +121,11 @@ export const intercom = defineApiProvider<IntercomOptions>({
       heading: "Intercom usage",
       summary: "Load for Intercom conversations, contacts and tickets; replies reach customers, notes stay internal.",
       context: [
-        `Workspace purpose: ${options.purpose}`,
-        `Region: ${INTERCOM_REGION_NAMES[regionOf(options.region)]}. One shared access token over REST.`,
+        { account: `Workspace purpose: ${options.purpose}` },
+        {
+          account: `Region: ${INTERCOM_REGION_NAMES[regionOf(options.region)]}.`,
+          rule: "One shared access token over REST.",
+        },
         ...(admin === undefined
           ? []
           : [

@@ -160,7 +160,7 @@ export const gmail = defineApiProvider<GmailOptions>({
   },
   guide: (options) => ({
     context: [
-      `Purpose: ${options.purpose}`,
+      { account: `Purpose: ${options.purpose}` },
       ...(googleOAuthContext("gmail", options) !== undefined
         ? [googleOAuthContext("gmail", options)!]
         : [

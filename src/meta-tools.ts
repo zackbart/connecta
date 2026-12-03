@@ -64,7 +64,7 @@ import { RESULT_TTL_SECONDS, resultKeys } from "./storage/keys.js";
 import { agentOutputOperations, sentSecretsForRequest, type SentSecrets } from "./sent-secrets.js";
 import { captureDownstreamInput } from "./downstream-input.js";
 import type { ResolvedCatalogTool } from "./catalog-service.js";
-import type { Logger, ToolDef } from "./types.js";
+import type { ConnectorAccount, Logger, ToolDef } from "./types.js";
 import {
   PROGRAM_RESULT_INLINE_BYTES,
   PROGRAM_RESULT_PAGE_BYTES,
@@ -1389,26 +1389,52 @@ function metaToolsForRequest(
           outcome.error.current !== undefined ||
           ["auth_required", "invalid_args", "input_required_unsupported"].includes(outcome.error.code);
         // Every mode carries the complete repair envelope in both MCP forms.
-        const makeFailedResult = () =>
-          jsonResult({
+        const declared = outcome.resolved && connectorAccount(outcome.resolved.connector).account;
+        let account = declared;
+        let accountInText = true;
+        const makeFailedResult = () => {
+          const envelope = (named: ConnectorAccount | undefined) => ({
             ok: false,
             error: outcome.error,
-            ...(outcome.resolved ? connectorAccount(outcome.resolved.connector) : {}),
+            ...(named ? { account: named } : {}),
             durationMs: outcome.durationMs,
             attempts: outcome.attempts,
             ...(call.diagnostics ? { timing: outcome.timing } : {}),
           });
+          const result = jsonResult(envelope(account));
+          return accountInText ? result : { ...result, content: jsonResult(envelope(undefined)).content };
+        };
         let failedResult = makeFailedResult();
+        const cap = resolveMaxResultBytes(outcome.resolved?.connector.maxResultBytes, globalCap);
+        const overCap = () =>
+          enc.encode(JSON.stringify(declared ? { ...failedResult, isError: true } : failedResult)).length > cap;
+        if (account?.address !== undefined && overCap()) {
+          const { product, label } = account;
+          account = { product, label };
+          failedResult = makeFailedResult();
+        }
+        if (account && overCap()) {
+          accountInText = false;
+          failedResult = makeFailedResult();
+        }
         // Errors repeat in text and structuredContent. Account for
         // both copies and JSON escaping when the bounded provider reason is large.
         if (!recoveryRequired) {
-          const cap = resolveMaxResultBytes(outcome.resolved?.connector.maxResultBytes, globalCap);
           const { message } = outcome.error;
-          let budget = 2 * MAX_TOOL_ERROR_BYTES;
-          while (enc.encode(JSON.stringify(failedResult)).length > cap && budget > 0) {
-            budget = Math.floor(budget / 2);
-            outcome.error.message = clipText(message, budget);
+          const clipMessage = () => {
+            let budget = 2 * MAX_TOOL_ERROR_BYTES;
+            while (overCap() && budget > 0) {
+              budget = Math.floor(budget / 2);
+              outcome.error.message = clipText(message, budget);
+              failedResult = makeFailedResult();
+            }
+            return budget > 0;
+          };
+          if (!clipMessage() && account) {
+            account = undefined;
+            outcome.error.message = message;
             failedResult = makeFailedResult();
+            clipMessage();
           }
         }
         failedResult.isError = true;

@@ -343,17 +343,16 @@ describe("native tool surface", () => {
       storage,
       accessTokens: accessTokens(storage),
       agents: ["assistant"],
-      connectors: [
-        {
-          id: "crm",
-          usageGuide: "Use stable person ids.",
-          listTools: async () => [{ name: "read", description: "Read person", annotations: { readOnlyHint: true } }],
-          callTool: async () => ({}),
-        },
-      ],
+      connectors: ["archive", "crm"].map((id) => ({
+        id,
+        usageGuide: "Use stable person ids.",
+        account: { product: "CRM", label: id },
+        listTools: async () => [{ name: "read", description: "Read person", annotations: { readOnlyHint: true } }],
+        callTool: async () => ({}),
+      })),
       pools: {
-        native: { tools: ["crm"], members: ["agent:assistant"], surface: "native", executeCode: true },
-        nocode: { tools: ["crm"], members: ["agent:assistant"], surface: "native", executeCode: false },
+        native: { tools: ["archive", "crm"], members: ["agent:assistant"], surface: "native", executeCode: true },
+        nocode: { tools: ["archive", "crm"], members: ["agent:assistant"], surface: "native", executeCode: false },
       },
     });
     try {

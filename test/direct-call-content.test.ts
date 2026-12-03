@@ -190,11 +190,31 @@ describe("direct-call result projections", () => {
       });
       const failed = await mt.callDestructiveTool({ address: "down.run" });
       expect(failed.isError).toBe(true);
-      expect(failed.structuredContent).toMatchObject({ ok: false, account, error: { code } });
-      expect(JSON.parse(required(failed.content[0]).text)).toEqual(failed.structuredContent);
-      expect(new TextEncoder().encode(JSON.stringify({ ...failed, isError: undefined })).length).toBeLessThanOrEqual(
-        CAP,
-      );
+      expect(failed.structuredContent).toMatchObject({ ok: false, account: { label: "East" }, error: { code } });
+      expect(failed.structuredContent).toMatchObject({
+        error: { message: expect.stringContaining("Refused Refused") },
+      });
+      expect(new TextEncoder().encode(JSON.stringify(failed)).length).toBeLessThanOrEqual(CAP);
+    }
+
+    const wide = { product: "Ledger", label: "L".repeat(64), address: `${"a".repeat(245)}@example.com` };
+    const named = { product: wide.product, label: wide.label };
+    for (const [cap, message, inStructured, inText] of [
+      [4_000, "Refused.", wide, wide],
+      [1_200, "Refused.", named, named],
+      [1_100, "Refused ".repeat(10).trim(), named, undefined],
+    ] as const) {
+      const { connector, call } = fixture("api", "json", false, false);
+      call.mockRejectedValue(new ConnectorCallError("provider_permission_denied", message));
+      const failed = await createMetaTools(
+        makeRegistry([{ ...connector, account: wide }], { maxResultBytes: cap }),
+        BASE,
+      ).callTool({ address: "down.run" });
+      const mirror = JSON.parse(required(failed.content[0]).text);
+      expect(failed.structuredContent).toMatchObject({ error: { message }, account: inStructured });
+      expect(mirror).toMatchObject({ ok: false, error: { message } });
+      expect(mirror.account).toEqual(inText);
+      expect(new TextEncoder().encode(JSON.stringify(failed)).length).toBeLessThanOrEqual(cap);
     }
     const missing = await createMetaTools(makeRegistry([{ ...native, account }]), BASE).callTool({
       address: "down.absent",

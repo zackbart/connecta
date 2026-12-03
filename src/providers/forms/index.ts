@@ -127,7 +127,7 @@ export const forms = defineApiProvider<FormsOptions>({
   blocks: { keys: ["writes"], select: (options) => (options.readOnly ? [] : ["writes"]) },
   guide: (options) => ({
     context: [
-      `Purpose: ${options.purpose}`,
+      { account: `Purpose: ${options.purpose}` },
       `${
         googleOAuthContext("forms", options) ??
         "Workspace delegation is configured by the deployment. Each call acts as the mapped Workspace user; no argument chooses a subject."

@@ -144,7 +144,7 @@ export const people = defineApiProvider<PeopleOptions>({
   blocks: { keys: ["writes"], select: (options) => (options.readOnly ? [] : ["writes"]) },
   guide: (options) => ({
     context: [
-      `Purpose: ${options.purpose}`,
+      { account: `Purpose: ${options.purpose}` },
       googleOAuthContext("people", options) ??
         "Workspace delegation is configured by the deployment. Each call acts as the mapped Workspace user; no argument chooses a subject.",
       sensitiveFields(options) === "return"

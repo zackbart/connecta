@@ -242,7 +242,10 @@ Keep these out of it:
   never restate them. The kit's `cursor`, `page`, `fields` and
   `write_outcome_unknown` text is shared by every provider;
 - **connection facts** (purpose, mode, region, account, `sensitiveFields`,
-  `readOnly`, excluded products) → context in `index.ts`;
+  `readOnly`, excluded products) → context in `index.ts`. A plain string must
+  match before two accounts share a guide, so it holds anything about what the
+  connection may do or return. Wrap only what identifies an account, such as a
+  purpose or id, as `{ account, rule?, text? }`;
 - **value-safety internals** → `safety.ts` and `evidence/review.md`;
 - anything a schema states, INV ids, and repository paths.
 

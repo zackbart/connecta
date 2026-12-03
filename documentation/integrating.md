@@ -128,8 +128,8 @@ unknown key, or a repeated label fails construction.
 It is display metadata. It groups the [inventory](./meta-tools.md#discovery-context),
 helps [search](./meta-tools.md#lexical-discovery) pick the account a query names
 and tells an agent when none was named. Choose labels people say whole, because part
-of a label names nothing. Accounts whose guides differ only in connection context
-[share one guide](./meta-tools.md#shared-account-guides), and each
+of a label names nothing. Accounts whose guides differ only in what identifies them,
+such as a purpose or team id, [share one guide](./meta-tools.md#shared-account-guides), and each
 [call result](./meta-tools.md#result-representation) names its account. To keep two
 accounts' guides separate, give them different `instructions`. `account` grants and
 hides nothing, and calls still go to the connector's own address. Only connectors the
