@@ -1885,8 +1885,9 @@ fact a row shows is part of that identity. Output schemas observed from earlier
 results are local to one process, so they never affect grouping, and a grouped
 row shows no observed schema. The row's `alsoOn` lists the other
 addresses in rank order; each is callable as its own address, and `connectors`
-carries its connector's title, account and guide. The row shown is the group member whose
-connector ID and title words the query names most, then the best-ranked, so
+carries its connector's title, account and guide. The row shown is the one whose exact
+address is the whole query. Otherwise it is the group member whose connector ID and
+title words the query names most, then the best-ranked, so
 `home threads` shows `mail_home.search_threads` with `mail.search_threads` in
 `alsoOn`.
 

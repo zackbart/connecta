@@ -526,6 +526,7 @@ function namedAccounts(query: string, connectors: readonly Connector[]): Set<Con
 function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
   rows: Row[],
   query: string,
+  isExactAddress: (row: Row) => boolean,
   namesAccount: (row: Row) => boolean,
   identity: (row: Row) => unknown,
 ): Map<Row, Row[]> {
@@ -556,6 +557,7 @@ function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
     const group = groups.get(row)!;
     if (group.length === 1) continue;
     const representative =
+      group.find(isExactAddress) ??
       group.find(namesAccount) ??
       group.reduce((best, candidate) =>
         namedWords(candidate.connector) > namedWords(best.connector) ? candidate : best,
@@ -2212,10 +2214,10 @@ export class CatalogService {
       ];
       const named = namedAccounts(query, connectors);
       const atAddress = ({ connector, tool }: (typeof matches)[number]) =>
-        connector.account !== undefined && trimmedQuery === `${connector.id}.${tool.name}`;
+        trimmedQuery === `${connector.id}.${tool.name}`;
       const alsoOn = isBrowse
         ? new Map<(typeof matches)[number], typeof matches>()
-        : collapseIdentical(matches, query, (match) => atAddress(match) || named.has(match.connector), identity);
+        : collapseIdentical(matches, query, atAddress, (match) => named.has(match.connector), identity);
       const onAnotherAccount = (match: (typeof matches)[number]) =>
         connectors.some((connector, index) => {
           const catalog = searchableCatalogs[index]!;
