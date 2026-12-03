@@ -214,7 +214,6 @@ interface EndpointFacts {
     id: string;
     title?: string;
     readFirst?: string;
-    /** Display metadata: connectors sharing `product` are its accounts. Absent from older servers. */
     account?: { product: string; label: string };
   }[];
 }
@@ -257,11 +256,7 @@ const words = (text: string) =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
 
-/**
- * Detail degrades before names do, as the server's own inventory does: titles
- * and account labels, then product headings, then whole entries. Two or more
- * accounts of one product are one entry.
- */
+/** Detail degrades before names do, as the server's own inventory does. */
 function connectorRoster(facts: EndpointFacts, prefix: string, maxBytes: number): string {
   const fits = (line: string) => new TextEncoder().encode(line).length <= maxBytes;
   type Listed = EndpointFacts["connectors"][number];

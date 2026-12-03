@@ -142,7 +142,6 @@ const account = object({
   address: accountText(320),
 });
 
-/** A connector's `account`. The registry checks that labels are unique within a product. */
 export const ACCOUNT = opaque<ConnectorAccount>({
   check(value, path) {
     account.parse(assertKnownOptions(value, path, account), path);

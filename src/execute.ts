@@ -2576,7 +2576,6 @@ function inventoryEntry(connector: InventoryConnector): InventoryEntry {
   return entry;
 }
 
-/** One line per connector, or per product where `entries` holds two or more of its accounts. */
 function inventoryLines(entries: readonly InventoryEntry[]): readonly InventoryLine[] {
   const products = new Map<string, InventoryEntry[]>();
   for (const entry of entries) {

@@ -487,12 +487,6 @@ function connectorFacts(connector: Connector): CatalogSearchConnectorFacts {
   };
 }
 
-/**
- * How a query names each of several connectors offering one tool. Words of an
- * account's label and address name it as its id and title do; a word of the
- * product names none of them. An account is named when no other connector here
- * is named by all the same words.
- */
 function namedConnectors(
   query: string,
   connectors: readonly Connector[],
@@ -513,7 +507,6 @@ function namedConnectors(
   }));
 }
 
-/** Two of these connectors are accounts of one product. */
 function sharesProduct(connectors: readonly Connector[]): boolean {
   const products = connectors.flatMap(({ account }) => account?.product ?? []);
   return new Set(products).size < products.length;

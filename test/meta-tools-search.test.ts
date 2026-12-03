@@ -642,12 +642,10 @@ describe("search_tools", () => {
       return [found.address.split(".")[0], found.accountUnspecified, found.alsoOn?.length];
     };
 
-    // Naming the product, or a word several accounts share, names none of them.
     expect(await row("send message", "send_message")).toEqual(["mail", true, 2]);
     expect(await row("mail send message", "send_message")).toEqual(["mail", true, 2]);
     expect(await row("sales send message", "send_message")).toEqual(["mail_2", true, 2]);
     expect(await row("send message to carol@example.com", "send_message")).toEqual(["mail", true, 2]);
-    // Any word of a label or address that sets one account apart names it.
     expect(await row("desk send message", "send_message")).toEqual(["mail", undefined, 2]);
     expect(await row("archive search threads", "search_threads")).toEqual(["mail_3", undefined, 2]);
     expect(await row("bob@example.com search threads", "search_threads")).toEqual(["mail_2", undefined, 2]);
@@ -665,7 +663,6 @@ describe("search_tools", () => {
     });
     expect(described!.account).toEqual({ product: "Mail", label: "Sales", address: "bob@example.com" });
 
-    // Identical tools that are not accounts of one product keep today's row.
     const apart = createMetaTools(
       makeRegistry([
         connectorWith({ id: "mail", title: "Mail", kind: "api", tools }),
