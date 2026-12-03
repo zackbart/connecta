@@ -742,20 +742,22 @@ matches, and their guides differ only in connection context, the catalog lists
 one document for them: the maintained text and deployment instructions once,
 then an `## Accounts` section with each account's connector id, label and
 connection context. The document is the first account's by connector id, so for
-`gmail_alice` and `gmail_bob` every `guide`, `readFirst` and roster pointer reads
-`connector:gmail_alice`. Every other name, root and URI either account's own
+`gmail_alice` and `gmail_bob` every `guide` in search and describe results reads
+`connector:gmail_alice`. `readFirst` in the [endpoint facts](#endpoint-facts) and
+native tool descriptions name each connector's own guide, so a client that leaves an
+`unlisted` account off its roster never names it. Every other name, root and URI either account's own
 guide has still resolves, to that document and its canonical URI. Its
 digest and size cover the shared bytes.
 
-| Difference between two accounts of one product                                                                                       | Guides   |
-| ------------------------------------------------------------------------------------------------------------------------------------ | -------- |
-| Purpose, company, team, region, pinned or default ids and default page size                                                          | Shared   |
-| What the connection may do or return: scopes, access, pin or no pin, `sensitiveFields`, live or test mode, whose identity it acts as | Separate |
-| `usageGuide.summary`                                                                                                                 | Shared   |
-| Deployment `instructions`, or the maintained text                                                                                    | Separate |
-| Connector `readOnly`                                                                                                                 | Separate |
-| `usageGuide.required`                                                                                                                | Separate |
-| Content of a `usageGuide` written for `api()`, `remoteMcp()` or a custom connector                                                   | Separate |
+| Difference between two accounts of one product                                                                                                                    | Guides   |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| Purpose, company, team, region, pinned or default ids and default page size                                                                                       | Shared   |
+| What the connection may do or return: scopes, access, pin or no pin, `sensitiveFields`, live or test mode, whose identity it acts as, a fixed or mapped `subject` | Separate |
+| `usageGuide.summary`                                                                                                                                              | Shared   |
+| Deployment `instructions`, or the maintained text                                                                                                                 | Separate |
+| Connector `readOnly`                                                                                                                                              | Separate |
+| `usageGuide.required`                                                                                                                                             | Separate |
+| Content of a `usageGuide` written for `api()`, `remoteMcp()` or a custom connector                                                                                | Separate |
 
 A shared guide is built for each request from the connectors that caller can
 see. It never names, counts or includes context for another account, and a caller
@@ -1290,8 +1292,8 @@ from a connector that declares no account has none, and neither has a later
 `_meta` to the model; use `"value"` there when the account matters.
 
 A failure over the call's result cap drops `account.address` first, then the copy of
-`account` in `content`, and only then shortens the message. `structuredContent` keeps
-the product and label unless the cap is too small for them and any message.
+`account` in `content`, then `account` entirely, and only then is framed as it would be
+without one. Naming the account never shortens the message.
 
 Direct-call tools advertise no `outputSchema`:
 MCP requires a tool declaring one to supply conforming structured results, which
@@ -2967,7 +2969,7 @@ own guidance can read what this request reached:
 | `connectors[].id`        | Each canonical connector id the caller's scope reaches, in registry order                                                                                                                                                                               |
 | `connectors[].title`     | Present only when the title says more than the id; normalized and capped as in the [inventory](#discovery-context)                                                                                                                                      |
 | `connectors[].account`   | Present only when the connector declares it: `product`, `label` and any `address`. Entries sharing `product` are its accounts                                                                                                                           |
-| `connectors[].readFirst` | Present only for a required guide: the name to pass to `skills`, one name for accounts that [share a guide](#shared-account-guides)                                                                                                                     |
+| `connectors[].readFirst` | Present only for a required guide: the name to pass to `skills`, always this connector's own, which also reaches a [shared guide](#shared-account-guides)                                                                                               |
 | `connectors[].unlisted`  | `true` only for a connector the pool's `unlisted` names, or a tool-less `googleAccount()` connector beside a product connector that declares `account` and is not itself `unlisted`: keep it off the model's roster. It stays callable and authorizable |
 
 The facts come from the admitted scope and deployment code, never from request

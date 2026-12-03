@@ -954,9 +954,15 @@ it("INV-4: every name and URI an account's own guide has reaches the guide it sh
   await expect(registry.text("absent")).rejects.toThrow(
     "Available skills: usage, connector:mail_alice, connector:mail_bob, investigate.",
   );
-  expect(endpointExtension(root.listConnectors(), false, true, false, true).connectors).toEqual([
-    { id: "mail_alice", account: { product: "Mail", label: "Alice" }, readFirst: "connector:mail_alice" },
-    { id: "mail_bob", account: { product: "Mail", label: "Bob" }, readFirst: "connector:mail_alice" },
+  const unlisted = new Set(["mail_alice"]);
+  expect(endpointExtension(root.listConnectors(), false, true, false, true, unlisted).connectors).toEqual([
+    {
+      id: "mail_alice",
+      account: { product: "Mail", label: "Alice" },
+      readFirst: "connector:mail_alice",
+      unlisted: true,
+    },
+    { id: "mail_bob", account: { product: "Mail", label: "Bob" }, readFirst: "connector:mail_bob" },
   ]);
   const references = (await resolvedConnectorGuides(root.listConnectors())).map(({ reference }) => reference);
   expect(new Set(references).size).toBe(2);

@@ -171,6 +171,7 @@ import { expectRedactedOnRead, populated, readWorld, valuesAt } from "./fixtures
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ConnectorContext } from "../src/types.js";
 import { guideHolder, sharedGuides } from "../src/skills.js";
+import { GOOGLE_PRODUCTS } from "../src/google-account.js";
 import { validateToolInput } from "../src/validate.js";
 import { silentLogger } from "./helpers.js";
 import { authoredTools, surfaceViolations } from "./provider-standard.js";
@@ -785,6 +786,11 @@ const SAME_ACCESS: Record<string, Record<string, unknown>> = {
   quickbooks: { realmId: "987654321" },
 };
 const OTHER_ACCESS: [provider: string, options: Record<string, unknown>, than?: Record<string, unknown>][] = [
+  ...GOOGLE_PRODUCTS.map((name): [string, Record<string, unknown>, Record<string, unknown>] => [
+    name,
+    { subject: "bob@org.example" },
+    { subject: () => "bob@org.example" },
+  ]),
   ["ccb", { access: "read" }, { access: "read-write" }],
   ["ccb", { access: undefined, scopes: ["read:individuals"] }, { access: "read" }],
   ["ccb", { mode: "identity" }, { mode: "system" }],
@@ -793,14 +799,12 @@ const OTHER_ACCESS: [provider: string, options: Record<string, unknown>, than?: 
   ["cloudflare", { pin: { accountIds: ["a".repeat(32)] } }, { pin: undefined }],
   ["cloudflare", { auth: { type: "globalApiKey" }, unpinned: true, pin: undefined }, { pin: undefined }],
   ["github", { scopes: [{ org: "acme", access: "read-write" }] }, { scopes: [{ org: "acme", access: "read" }] }],
-  ["gmail", { subject: "bob@org.example" }, { subject: () => "bob@org.example" }],
   ["intercom", { admin: () => "12" }, { admin: "12" }],
   ["overflow", { environment: "staging" }, { environment: "production" }],
   ["people", { sensitiveFields: "return" }],
   ["planning-center", { excludeApps: ["giving"] }],
   ["quickbooks", { readOnly: false }, { readOnly: true }],
   ["quickbooks", { environment: "production" }, { environment: "sandbox" }],
-  ["sheets", { subject: "bob@org.example" }, { subject: () => "bob@org.example" }],
   ["stripe", { mode: "production" }, { mode: "sandbox" }],
   ["stripe", { connectedAccount: "acct_fixture" }],
   ["tithely", { environment: "live" }, { environment: "test" }],
@@ -824,6 +828,11 @@ describe("shared account guides (#1545)", () => {
     "%s accounts that differ only in identity share one guide",
     (name) => {
       expect(holders(name, {}, SAME_ACCESS[name] ?? {})).toEqual(["alice", "alice"]);
+      if ((GOOGLE_PRODUCTS as readonly string[]).includes(name))
+        expect(holders(name, { subject: "alice@org.example" }, { subject: "bob@org.example" })).toEqual([
+          "alice",
+          "alice",
+        ]);
       expect(holders(name, {}, { readOnly: name !== "quickbooks" })).toEqual(["alice", "bob"]);
     },
   );

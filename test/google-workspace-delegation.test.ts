@@ -3781,13 +3781,13 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
     });
 
     it("shares each product's guide between two labeled accounts (#1545)", NODE, () => {
-      const home = (authScope: "personal" | "shared") =>
-        googleAccount("home", {
-          purpose: "Home",
+      const home = (authScope: "personal" | "shared", id = "home") =>
+        googleAccount(id, {
+          purpose: `${id} mail`,
           oauth: CLIENT,
           authScope,
-          ...(authScope === "shared" ? { accounts: "bob@org.example" } : {}),
-          label: "Home",
+          ...(authScope === "shared" ? { accounts: `${id}@org.example` } : {}),
+          label: id,
         });
       const connectors = [...workAccount({ label: "Work" }), ...home("personal")];
       const shared = sharedGuides(connectors);
@@ -3795,6 +3795,9 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         expect(shared.get(`work_${name}`)?.map(({ id }) => id)).toEqual([`home_${name}`, `work_${name}`]);
       expect(sharedGuides([...workAccount(), ...home("personal")]).size).toBe(0);
       expect(sharedGuides([...workAccount({ label: "Work" }), ...home("shared")]).size).toBe(0);
+      const three = sharedGuides(["a", "b", "c"].flatMap((id) => home("shared", id)));
+      for (const name of GOOGLE_PRODUCTS)
+        expect(three.get(`c_${name}`)?.map(({ id }) => id)).toEqual([`a_${name}`, `b_${name}`, `c_${name}`]);
     });
 
     it("declares each product's account from label, with an address only from a fixed subject (#1545)", NODE, () => {

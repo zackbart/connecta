@@ -34,6 +34,7 @@ import {
   GOOGLE_GRANT_RENEWAL,
   googleActor,
   googleAuthScope,
+  googleAccountContext,
   googleOAuthContext,
   tagWorkspace,
   googleConnectionErrors,
@@ -113,7 +114,7 @@ export const meet = defineApiProvider<MeetOptions>({
   blocks: { keys: ["writes"], select: (options) => (options.readOnly ? [] : ["writes"]) },
   guide: (options) => ({
     context: [
-      { account: `Purpose: ${options.purpose}` },
+      googleAccountContext(`Purpose: ${options.purpose}`, options),
       `${
         googleOAuthContext("meet", options) ??
         "Workspace delegation is configured by the deployment. Each call acts as the mapped Workspace user; no argument chooses a subject."

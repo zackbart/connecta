@@ -34,6 +34,7 @@ import {
   GOOGLE_GRANT_RENEWAL,
   googleActor,
   googleAuthScope,
+  googleAccountContext,
   googleOAuthContext,
   tagWorkspace,
   googleConnectionErrors,
@@ -127,7 +128,7 @@ export const docs = defineApiProvider<DocsOptions>({
   guide: (options) => ({
     heading: "Google Docs usage",
     context: [
-      { account: `Purpose: ${options.purpose}` },
+      googleAccountContext(`Purpose: ${options.purpose}`, options),
       googleOAuthContext("docs", options) ??
         "Workspace delegation is configured by the deployment. Each call acts as the mapped Workspace user; document access follows that user's Drive sharing.",
       ...(options.readOnly ? ["This connection is read-only."] : []),

@@ -36,6 +36,7 @@ import {
   GOOGLE_GRANT_RENEWAL,
   googleActor,
   googleAuthScope,
+  googleAccountContext,
   googleOAuthContext,
   tagWorkspace,
   googleConnectionErrors,
@@ -160,7 +161,7 @@ export const gmail = defineApiProvider<GmailOptions>({
   },
   guide: (options) => ({
     context: [
-      { account: `Purpose: ${options.purpose}` },
+      googleAccountContext(`Purpose: ${options.purpose}`, options),
       ...(googleOAuthContext("gmail", options) !== undefined
         ? [googleOAuthContext("gmail", options)!]
         : [

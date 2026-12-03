@@ -36,6 +36,7 @@ import {
   GOOGLE_GRANT_RENEWAL,
   googleActor,
   googleAuthScope,
+  googleAccountContext,
   googleOAuthContext,
   tagWorkspace,
   googleConnectionErrors,
@@ -144,7 +145,7 @@ export const people = defineApiProvider<PeopleOptions>({
   blocks: { keys: ["writes"], select: (options) => (options.readOnly ? [] : ["writes"]) },
   guide: (options) => ({
     context: [
-      { account: `Purpose: ${options.purpose}` },
+      googleAccountContext(`Purpose: ${options.purpose}`, options),
       googleOAuthContext("people", options) ??
         "Workspace delegation is configured by the deployment. Each call acts as the mapped Workspace user; no argument chooses a subject.",
       sensitiveFields(options) === "return"

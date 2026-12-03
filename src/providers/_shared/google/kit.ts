@@ -448,6 +448,16 @@ export function googleOAuthContext(factory: string, options: Readonly<GoogleWork
     : "Every caller uses the one Google account a maintainer connected for this connection. No argument selects an account. After an authorization failure, a maintainer reconnects it.";
 }
 
+export function googleAccountContext(purpose: string, { subject }: Readonly<GoogleWorkspaceOptions>) {
+  return typeof subject === "string"
+    ? {
+        account: purpose,
+        rule: "Each account acts as one Workspace user the deployment fixed, whoever calls. That is its mapped user.",
+        text: purpose,
+      }
+    : { account: purpose };
+}
+
 /**
  * A product's failure table worded for this connection's access mode. The
  * product's own table (its meanings included) stands in delegation mode; OAuth

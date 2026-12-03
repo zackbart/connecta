@@ -182,21 +182,6 @@ describe("direct-call result projections", () => {
     expect(pictured.content).toEqual(image);
     expect(pictured._meta).toEqual({ "dev.connecta/format": "json", "dev.connecta/account": account });
 
-    for (const code of ["provider_permission_denied", "connector_call_failed"] as const) {
-      const { connector, call } = fixture("api", "json", false, true);
-      call.mockRejectedValue(new ConnectorCallError(code, "Refused ".repeat(1_000)));
-      const mt = createMetaTools(makeRegistry([{ ...connector, account }], { maxResultBytes: CAP }), BASE, {
-        readOnly: false,
-      });
-      const failed = await mt.callDestructiveTool({ address: "down.run" });
-      expect(failed.isError).toBe(true);
-      expect(failed.structuredContent).toMatchObject({ ok: false, account: { label: "East" }, error: { code } });
-      expect(failed.structuredContent).toMatchObject({
-        error: { message: expect.stringContaining("Refused Refused") },
-      });
-      expect(new TextEncoder().encode(JSON.stringify(failed)).length).toBeLessThanOrEqual(CAP);
-    }
-
     const wide = { product: "Ledger", label: "L".repeat(64), address: `${"a".repeat(245)}@example.com` };
     const named = { product: wide.product, label: wide.label };
     for (const [cap, message, inStructured, inText] of [
@@ -220,6 +205,60 @@ describe("direct-call result projections", () => {
       address: "down.absent",
     });
     expect(missing.structuredContent).not.toHaveProperty("account");
+  });
+
+  it("never shortens or outgrows a failure to name its account (#1545)", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(0);
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const account = {
+      product: "P".repeat(64),
+      label: "L".repeat(64),
+      address: `${"a".repeat(245)}@example.com`,
+    };
+    const size = (result: unknown) => new TextEncoder().encode(JSON.stringify(result)).length;
+    const { connector, call } = fixture("api", "json", false, false);
+    const strict = api("down", {
+      tools: [
+        {
+          name: "run",
+          description: "Return the balance result",
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+          handler: call,
+        },
+      ],
+    });
+    const fail = (message: string | undefined, cap: number, declared: boolean) => {
+      if (message !== undefined) call.mockRejectedValue(new ConnectorCallError("provider_permission_denied", message));
+      const failing = message === undefined ? strict : connector;
+      return createMetaTools(
+        makeRegistry([{ ...failing, ...(declared ? { account } : {}) }], { maxResultBytes: cap }),
+        BASE,
+      ).callTool({ address: "down.run", args: {} });
+    };
+    try {
+      for (const message of [undefined, "Refused.", 'Refused "\u00e9" '.repeat(20).trim(), "Refused ".repeat(1_000)]) {
+        const shapes = new Set<string>();
+        for (let cap = 300; cap <= 24_000; cap += cap < 2_500 ? 25 : 500) {
+          const plain = await fail(message, cap, false);
+          const named = await fail(message, cap, true);
+          const { account: shown, ...rest } = named.structuredContent!;
+          const { account: copied, ...mirror } = JSON.parse(required(named.content[0]).text);
+          expect(rest, `cap ${cap}`).toEqual(plain.structuredContent);
+          expect(mirror, `cap ${cap}`).toEqual(plain.structuredContent);
+          expect(size(named), `cap ${cap}`).toBeLessThanOrEqual(Math.max(cap, size(plain)));
+          if (shown === undefined) expect(named).toEqual(plain);
+          else expect(size(named), `cap ${cap}`).toBeLessThanOrEqual(cap);
+          shapes.add([shown, copied].map((value) => Object.keys(value ?? {}).length).join());
+        }
+        expect([...shapes]).toEqual(["0,0", "2,0", "2,2", "3,3"]);
+      }
+      const refused = await fail(undefined, 1_000, true);
+      expect(refused.structuredContent).toMatchObject({ error: { code: "invalid_args" } });
+      expect(size(refused)).toBeLessThanOrEqual(1_000);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("INV-9: result pages retain the same bytes and metadata in both internal forms without recalling the tool", async () => {

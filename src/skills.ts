@@ -235,7 +235,6 @@ export function endpointExtension(
   unlisted?: ReadonlySet<string>,
 ) {
   const grantOnly = grantOnlyConnectors(connectors, unlisted);
-  const shared = sharedGuides(connectors);
   return {
     surface: native ? "native" : "meta",
     executeCode,
@@ -247,9 +246,7 @@ export function endpointExtension(
         id: connector.id,
         ...(title ? { title } : {}),
         ...connectorAccount(connector),
-        ...(connectorGuideRequired(connector)
-          ? { readFirst: connectorSkillName(guideHolder(connector, shared).id) }
-          : {}),
+        ...(connectorGuideRequired(connector) ? { readFirst: connectorSkillName(connector.id) } : {}),
         ...(unlisted?.has(connector.id) || grantOnly.has(connector) ? { unlisted: true } : {}),
       };
     }),

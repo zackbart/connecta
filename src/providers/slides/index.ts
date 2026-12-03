@@ -53,6 +53,7 @@ import {
   GOOGLE_GRANT_RENEWAL,
   googleActor,
   googleAuthScope,
+  googleAccountContext,
   googleOAuthContext,
   tagWorkspace,
   googleConnectionErrors,
@@ -162,7 +163,7 @@ export const slides = defineApiProvider<SlidesOptions>({
   blocks: { keys: ["writes"], select: (options) => (options.readOnly ? [] : ["writes"]) },
   guide: (options) => ({
     context: [
-      { account: `Purpose: ${options.purpose}` },
+      googleAccountContext(`Purpose: ${options.purpose}`, options),
       googleOAuthContext("slides", options) ??
         "Workspace delegation is configured. Each call acts as the account deployment code maps the caller to; an agent uses its pool owner unless one shared account is configured. No argument selects a subject.",
       "The generic batch retains only the 49 shipped request kinds.",
