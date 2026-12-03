@@ -7,7 +7,7 @@ sharedWorkspaceLockfile: false
 linkWorkspacePackages: true
 
 minimumReleaseAgeExclude:
-  - eve@1.6.0
+  - eve@1.7.0
 
 allowBuilds:
   esbuild: true

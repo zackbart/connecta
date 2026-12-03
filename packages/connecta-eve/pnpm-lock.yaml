@@ -15,8 +15,8 @@ importers:
         specifier: ^24.19.2
         version: 24.19.2
       eve:
-        specifier: 1.6.0
-        version: 1.6.0(ai@7.0.173(zod@4.6.7))(vite@8.4.1(@types/node@24.19.2))
+        specifier: 1.7.0
+        version: 1.7.0(ai@7.0.173(zod@4.6.7))(vite@8.4.1(@types/node@24.19.2))
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -357,8 +357,8 @@ packages:
   estree-walker@3.0.3:
     resolution: {integrity: sha512-7RUKfXgSMMkzt6ZuXmqapOurLGPPfgj6l9uRZ7lRGolvk0y2yocc35LdcxKC5PQZdn2DMqioAQ2NoWcrTKmm6g==}
 
-  eve@1.6.0:
-    resolution: {integrity: sha512-3qb128oUVEEgKLQQR4hci1PMhxYJToYdrsfMfdCrbd+IIcyofwn7MUj3NjvJ95xWdONdagSwNmtm6k2H0QaKlg==}
+  eve@1.7.0:
+    resolution: {integrity: sha512-LkhC0Db2vmA98SoIXKsimvHk0f/xmfYp9Sjr/GER64XmjI93IGmjdWMVzv+2xagtzCa+nFDrK81v8q8uySPzOQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -925,7 +925,7 @@ snapshots:
     dependencies:
       '@types/estree': 1.0.9
 
-  eve@1.6.0(ai@7.0.173(zod@4.6.7))(vite@8.4.1(@types/node@24.19.2)):
+  eve@1.7.0(ai@7.0.173(zod@4.6.7))(vite@8.4.1(@types/node@24.19.2)):
     dependencies:
       ai: 7.0.173(zod@4.6.7)
       nitro: 3.0.261103-rc

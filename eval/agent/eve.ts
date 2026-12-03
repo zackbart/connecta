@@ -23,6 +23,18 @@ export interface EveConnection {
   description?: string | null;
 }
 
+function isEveReady(payload: unknown): boolean {
+  if (typeof payload !== "object" || payload === null) return false;
+  const { ok, status, workflowId, ...rest } = payload as Record<string, unknown>;
+  return (
+    ok === true &&
+    status === "ready" &&
+    typeof workflowId === "string" &&
+    workflowId.length > 0 &&
+    Object.keys(rest).length === 0
+  );
+}
+
 /** Why the helper this runner imports cannot load, in terms an operator can act on. */
 export function eveHelperProblem(dir = helper): string | undefined {
   if (!existsSync(join(dir, "node_modules/eve/package.json")))
@@ -175,7 +187,11 @@ await import("eve/bin/eve.js");
       if (server.child.exitCode !== null || server.child.signalCode !== null || Date.now() > bootDeadline)
         throw new Error(`Eve failed to start: ${server.output()}`);
       try {
-        await client.health({ signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]) });
+        const health = await client.fetch("/eve/v1/health", {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]),
+        });
+        if (!health.ok) throw new Error(`Eve health answered ${health.status}`);
+        if (!isEveReady(await health.json())) throw new Error("Eve health is not ready");
         break;
       } catch {
         await new Promise((resolve) => setTimeout(resolve, 200));

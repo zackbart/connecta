@@ -440,7 +440,7 @@ pnpm run eval:agent --runner claude --models claude-sonnet-5-5 --tasks p5-known-
 ```
 
 Eve requires Node 24+ and the installed `eve` devDependency pinned in
-`packages/connecta-eve/package.json` (currently `eve@1.6.0`). `eval:agent --runner eve` and `eval:selftest --eve-only`
+`packages/connecta-eve/package.json` (currently `eve@1.7.0`). `eval:agent --runner eve` and `eval:selftest --eve-only`
 rebuild the helper first, so a batch cannot test a stale one; with `--no-build`, or
 when calling the runner directly, a missing helper build or install fails with the
 command to run. Run it with:
@@ -474,7 +474,7 @@ tokens. A native read is called as `<connection>__<connector>__<tool>` and a nat
 `<connection>__<connector>__WRITE__<tool>`. Eve emits
 no event for a deferred name it cannot resolve, so the model wrapper records those
 calls and the trace shows each as one failed `eve__tool` in `metrics.otherTools`.
-On native-no-code, `auth-required-recovery` is N/A: Eve relists tools each step,
+On native-no-code, `auth-required-recovery` is N/A: Eve relists tools each turn,
 but the runner fixes its approvals and address map at session start.
 
 To test a helper change, `--eve-connection <name>` sets the connection's file name
