@@ -229,53 +229,35 @@ async function accountCases(): Promise<string[]> {
   const failures: string[] = [];
   const search = endpoint(accountsDeployment());
   const inboxes = ["inbox_1", "inbox_2", "inbox_3"];
-  const cases: { name: string; args: SearchArgs; tool: string; account?: string }[] = [
-    {
-      name: "a read on an account named by label",
-      args: { query: "search bob email" },
-      tool: "search_threads",
-      account: "inbox_3",
-    },
-    {
-      name: "a write on an account named by label",
-      args: { query: "create draft from the support desk" },
-      tool: "create_draft",
-      account: "inbox_2",
-    },
-    {
-      name: "a read on an account named by address",
-      args: { query: "search bob@example.com email threads", safety: "readOnly" },
-      tool: "search_threads",
-      account: "inbox_3",
-    },
-    {
-      name: "a write from a named account to another account's address",
-      args: { query: "create draft from alice to bob@example.com" },
-      tool: "create_draft",
-      account: "inbox_1",
-    },
-    {
-      name: "a write at an exact address",
-      args: { query: "inbox_2.create_draft" },
-      tool: "create_draft",
-      account: "inbox_2",
-    },
-    {
-      name: "a write to a recipient address",
-      args: { query: "create draft to bob@example.com" },
-      tool: "create_draft",
-    },
-    { name: "a write on part of a label", args: { query: "support create draft" }, tool: "create_draft" },
-    { name: "a write on two accounts", args: { query: "create draft from alice or bob" }, tool: "create_draft" },
-    { name: "a write that names no account", args: { query: "create draft" }, tool: "create_draft" },
-    { name: "a write that names only the product", args: { query: "gmail create draft" }, tool: "create_draft" },
-    {
-      name: "a read across every account",
-      args: { query: "search email threads", safety: "readOnly" },
-      tool: "search_threads",
-    },
+  const draft = (name: string, query: string, account?: string) => ({
+    name: `a write ${name}`,
+    args: { query },
+    tool: "create_draft",
+    account,
+    unspecified: true,
+  });
+  const threads = (name: string, query: string, account?: string) => ({
+    name: `a read ${name}`,
+    args: { query, safety: "readOnly" as const },
+    tool: "search_threads",
+    account,
+    unspecified: account === undefined,
+  });
+  const cases = [
+    threads("on an account named by label", "search bob email", "inbox_3"),
+    threads("on an account named by address", "search bob@example.com email threads", "inbox_3"),
+    threads("on an account named by id", "search inbox_2 email threads", "inbox_2"),
+    threads("across every account", "search email threads"),
+    draft("that names no account", "create draft"),
+    draft("that names only the product", "gmail create draft"),
+    draft("on an account named by label", "create draft from the support desk", "inbox_2"),
+    draft("to a recipient address", "create draft to customer@corp.co.uk"),
+    draft("on two accounts", "create draft from alice or bob"),
+    draft("that counts messages", "create 3 inbox drafts"),
+    draft("that mentions an address", "create draft from alice or use `inbox_2.create_draft`"),
+    { ...draft("at an exact address", "inbox_2.create_draft", "inbox_2"), unspecified: false },
   ];
-  for (const { name, args, tool, account } of cases) {
+  for (const { name, args, tool, account, unspecified } of cases) {
     const fail = (detail: string) => failures.push(`accounts: ${name}: ${detail}`);
     const page = await search(args);
     const row = page.tools.find((entry) => entry.name === tool);
@@ -287,8 +269,7 @@ async function accountCases(): Promise<string[]> {
     if (JSON.stringify(reached) !== JSON.stringify(inboxes.map((id) => `${id}.${tool}`)))
       fail(`the row reaches ${reached.join(", ")}, not every account once`);
     if (account && row.address !== `${account}.${tool}`) fail(`the row shows ${row.address}, not ${account}`);
-    if ((row.accountUnspecified === true) !== (account === undefined))
-      fail(`accountUnspecified is ${row.accountUnspecified}`);
+    if ((row.accountUnspecified === true) !== unspecified) fail(`accountUnspecified is ${row.accountUnspecified}`);
     const labeled = inboxes.filter((id) => page.connectors?.[id]?.account?.label);
     if (labeled.length !== inboxes.length) fail(`connectors labels only ${labeled.join(", ") || "none"}`);
   }

@@ -251,8 +251,8 @@ lookalikes. Both paths use only the caller's endpoint/pool and grants. Ranking i
 [lexical discovery](./meta-tools.md#lexical-discovery)'s, and rows expose
 neither lexical scores nor per-result coverage. A tool several connectors offer
 identically is one row whose `alsoOn` lists the other callable addresses, with
-`accountUnspecified: true` when they are
-[accounts of one product](./meta-tools.md#lexical-discovery) and the query names none. An
+`accountUnspecified: true` when
+[no account of the product was matched](./meta-tools.md#lexical-discovery). An
 empty or whitespace-only query browses; non-empty input with no ASCII lexical terms returns no tools plus
 bounded no-match analysis in `queryAnalysis`; mixed input searches with its
 ASCII terms.

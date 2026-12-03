@@ -190,7 +190,7 @@ type CatalogSearchTool = {
   address: string;
   /** Other addresses of this same tool on connectors the caller can see, ranked below `address`. */
   alsoOn?: string[];
-  /** The query and scope named none of the accounts this row and `alsoOn` reach. */
+  /** Another account of the product offers this tool, and search matched none: pick the account before calling. */
   accountUnspecified?: true;
   description?: string;
   descriptionTruncated?: true;

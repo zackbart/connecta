@@ -236,12 +236,13 @@ function containsPhrase(query: string, phrase: string): boolean {
   return normalized.length > 0 && ` ${normalizedPhrase(query)} `.includes(` ${normalized} `);
 }
 
+function searchTitle(connector: Connector): string | undefined {
+  return connector.title || connector.account?.product;
+}
+
 function connectorNames(connector: Connector): string[] {
-  return [
-    connector.id,
-    ...(connector.title ? [connector.title] : []),
-    ...(connector.account ? [connector.account.product] : []),
-  ];
+  const title = searchTitle(connector);
+  return [connector.id, ...(title ? [title] : [])];
 }
 
 function namedIdWords(query: string, connector: Connector): number {
@@ -485,89 +486,52 @@ interface CatalogSearchEntry extends CatalogSearchConnectorFacts {
 
 type GuideRequiredReason = "connector_required" | "approval_required" | "schema_truncated";
 
-const LETTER = "[\\p{L}\\p{M}\\p{N}]";
-const JOINED = "[\\p{L}\\p{M}\\p{N}_@/]";
-
-function accountNaming(query: string, visible: readonly Connector[]) {
-  const requested = new Set(query.split(/\s+/));
+function namedAccounts(query: string, connectors: readonly Connector[]): Set<Connector> {
   const text = foldedName(query);
-  const prose = text.replace(/\S+/g, (chunk) =>
-    /@|[^.]\.[\p{L}\p{N}]/u.test(chunk) ? " ".repeat(chunk.length) : chunk,
-  );
-  const words = (name: string) => [
-    ...new Set([...lexicalQueryTerms(name), ...foldedName(name).split(/[^\p{L}\p{M}\p{N}]+/u)].filter(Boolean)),
-  ];
-  const found = new Map<string, Set<number>[]>();
-  const positionsOf = (name: string, before: string, after: string) => {
-    const key = `${before}${name}`;
-    const known = found.get(key);
-    if (known) return known;
-    const folded = foldedName(name);
-    const literal = new RegExp(`(?<!${before})${folded.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}(?!${after})`, "gu");
-    const spans = Array.from((/[.@]/.test(folded) ? text : prose).matchAll(literal), ({ index }) => {
-      const offsets = Array.from({ length: folded.length }, (_, offset) => index + offset);
-      return new Set(offsets.filter((at) => text[at] !== " "));
-    });
-    found.set(key, spans);
-    return spans;
-  };
-  const phrase = (name: string) => positionsOf(name, `${JOINED}[.+-]?`, `[.+-]?${JOINED}`);
-  return (tool: ToolDef, group: readonly Connector[]): readonly Connector[] => {
-    const products = new Set(group.flatMap(({ account }) => account?.product ?? []));
-    const candidates = [
-      ...new Set([...group, ...visible.filter(({ account }) => account && products.has(account.product))]),
-    ];
-    const addressed = candidates.filter(({ id }) => requested.has(`${id}.${tool.name}`));
-    if (addressed.length > 0) return addressed;
-    const generic = new Set([tool.name, ...products].flatMap(words));
-    const specific = (name: string) => words(name).some((word) => !generic.has(word)) || words(name).length === 0;
-    const claims = candidates.flatMap((connector) => {
-      const { label, address } = connector.account ?? {};
-      const names = [
-        connector.id,
-        ...(label && !(tool.classification !== "read" && label.includes("@")) ? [label] : []),
-        ...(address && tool.classification === "read" ? [address] : []),
-      ];
-      const idWords = lexicalQueryTerms(connector.id).map((word) => ({
-        word,
-        spans: positionsOf(word, LETTER, LETTER),
+  const mentions = connectors.flatMap((connector) => {
+    if (!connector.account) return [];
+    const { product, label, address = "" } = connector.account;
+    return [connector.id, label, address].flatMap((name) => {
+      const phrase = foldedName(name);
+      if (!phrase || ` ${foldedName(product)} `.includes(` ${phrase} `)) return [];
+      const literal = phrase.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+      const whole = new RegExp(`(?<=^|[\\s"'\`(<])${literal}(?=[.,;:!?]*(?:$|[\\s"'\`)>]))`, "gu");
+      return Array.from(text.matchAll(whole), ({ index }) => ({
+        connector,
+        product,
+        start: index,
+        end: index + phrase.length,
       }));
-      const spans = names.filter(specific).flatMap(phrase);
-      if (specific(connector.id) && idWords.length > 0 && idWords.every((word) => word.spans.length > 0))
-        spans.push(
-          new Set(idWords.flatMap(({ word, spans }) => (generic.has(word) ? [] : spans.flatMap((span) => [...span])))),
-        );
-      return spans.map((span) => ({ connector, span }));
     });
-    const outmatched = ({ connector, span }: (typeof claims)[number]) =>
-      claims.some(
+  });
+  const longest = mentions.filter(
+    ({ product, start, end }) =>
+      !mentions.some(
         (other) =>
-          other.connector !== connector && other.span.size > span.size && [...span].every((at) => other.span.has(at)),
-      );
-    return [...new Set(claims.filter((claim) => !outmatched(claim)).map(({ connector }) => connector))];
-  };
-}
-
-function sharesProduct(connectors: readonly Connector[]): boolean {
-  const products = connectors.flatMap(({ account }) => account?.product ?? []);
-  return new Set(products).size < products.length;
-}
-
-interface Collapsed<Row> {
-  others: Row[];
-  accountUnspecified: boolean;
+          other.product === product &&
+          other.start <= start &&
+          other.end >= end &&
+          other.end - other.start > end - start,
+      ),
+  );
+  return new Set(
+    longest
+      .filter(({ connector, product }) =>
+        longest.every((other) => other.product !== product || other.connector === connector),
+      )
+      .map(({ connector }) => connector),
+  );
 }
 
 function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
   rows: Row[],
   query: string,
-  visible: readonly Connector[],
+  namesAccount: (row: Row) => boolean,
   identity: (row: Row) => unknown,
-): Map<Row, Collapsed<Row>> {
+): Map<Row, Row[]> {
   const named = new Set(lexicalQueryTerms(query));
   const namedWords = (connector: Connector) =>
     [...new Set(connectorNames(connector).flatMap(lexicalQueryTerms))].filter((word) => named.has(word)).length;
-  const namedAccounts = accountNaming(query, visible);
   const sameName = new Map<string, number>();
   for (const { tool } of rows) sameName.set(tool.name, (sameName.get(tool.name) ?? 0) + 1);
   const kept = new Map<string, { row: Row; index: number }>();
@@ -587,24 +551,20 @@ function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
     rows[length++] = row;
   }
   rows.length = length;
-  const folded = new Map<Row, Collapsed<Row>>();
+  const folded = new Map<Row, Row[]>();
   for (const { row, index } of kept.values()) {
     const group = groups.get(row)!;
     if (group.length === 1) continue;
-    const connectors = group.map(({ connector }) => connector);
-    const declared = connectors.some(({ account }) => account);
-    const accounts = declared ? namedAccounts(row.tool, connectors) : [];
-    const only = accounts.length === 1 ? group.find(({ connector }) => connector === accounts[0]) : undefined;
-    const representative = declared
-      ? (only ?? row)
-      : group.reduce((best, candidate) =>
-          namedWords(candidate.connector) > namedWords(best.connector) ? candidate : best,
-        );
+    const representative =
+      group.find(namesAccount) ??
+      group.reduce((best, candidate) =>
+        namedWords(candidate.connector) > namedWords(best.connector) ? candidate : best,
+      );
     rows[index] = representative;
-    folded.set(representative, {
-      others: group.filter((other) => other !== representative),
-      accountUnspecified: !only && sharesProduct(connectors),
-    });
+    folded.set(
+      representative,
+      group.filter((other) => other !== representative),
+    );
   }
   return folded;
 }
@@ -2061,7 +2021,7 @@ export class CatalogService {
       const connectorTextFor = (tools: ToolDef[]) => {
         const index = searchableCatalogs.findIndex((catalog) => Result.isSuccess(catalog) && catalog.success === tools);
         const connector = connectors[index];
-        return connector && `${connector.title ?? ""} ${connector.description ?? ""}`;
+        return connector && `${searchTitle(connector) ?? ""} ${connector.description ?? ""}`;
       };
       const statistics = lexicalCorpusStatistics(
         searchableCatalogs.flatMap((catalog) => (Result.isSuccess(catalog) ? [catalog.success] : [])),
@@ -2238,20 +2198,43 @@ export class CatalogService {
           a.order - b.order
         );
       });
-      const collapsed = isBrowse
-        ? new Map<(typeof matches)[number], Collapsed<(typeof matches)[number]>>()
-        : collapseIdentical(matches, query, visibleConnectors, ({ connector, tool }) => [
-            tool.name,
-            tool.classification,
-            tool.description ?? "",
-            tool.annotations ?? null,
-            tool.inputSchema ?? null,
-            tool.outputSchema ?? null,
-            connectorGuide(connector) !== undefined,
-            connectorGuideRequired(connector),
-            readProgramRefuses(tool),
-            this.uncallable(connector, tool),
-          ]);
+      const identity = ({ connector, tool }: Pick<(typeof matches)[number], "connector" | "tool">) => [
+        tool.name,
+        tool.classification,
+        tool.description ?? "",
+        tool.annotations ?? null,
+        tool.inputSchema ?? null,
+        tool.outputSchema ?? null,
+        connectorGuide(connector) !== undefined,
+        connectorGuideRequired(connector),
+        readProgramRefuses(tool),
+        this.uncallable(connector, tool),
+      ];
+      const named = namedAccounts(query, connectors);
+      const atAddress = ({ connector, tool }: (typeof matches)[number]) =>
+        connector.account !== undefined && trimmedQuery === `${connector.id}.${tool.name}`;
+      const alsoOn = isBrowse
+        ? new Map<(typeof matches)[number], typeof matches>()
+        : collapseIdentical(matches, query, (match) => atAddress(match) || named.has(match.connector), identity);
+      const onAnotherAccount = (match: (typeof matches)[number]) =>
+        connectors.some((connector, index) => {
+          const catalog = searchableCatalogs[index]!;
+          return (
+            connector !== match.connector &&
+            connector.account !== undefined &&
+            connector.account.product === match.connector.account?.product &&
+            Result.isSuccess(catalog) &&
+            catalog.success.some(
+              (tool) =>
+                tool.name === match.tool.name &&
+                JSON.stringify(identity({ connector, tool })) === JSON.stringify(identity(match)),
+            )
+          );
+        });
+      const accountUnspecified = (match: (typeof matches)[number]) =>
+        !atAddress(match) &&
+        !(match.tool.classification === "read" && named.has(match.connector)) &&
+        [match, ...(alsoOn.get(match) ?? [])].some(onAnotherAccount);
       const summarized = ({ connector, tool }: (typeof matches)[number]) =>
         tool.classification === "read" || this.scopeRefuses(connector, tool);
       const fullWriteBytes = (match: (typeof matches)[number]) =>
@@ -2270,7 +2253,7 @@ export class CatalogService {
       const withSchemas = args.includeSchemas;
       const entries = pageMatches.map((selected) => {
         const match = { ...selected, tool: cloneTool(selected.tool) };
-        const { others, accountUnspecified } = collapsed.get(selected) ?? {};
+        const others = alsoOn.get(selected);
         const output = !withSchemas
           ? {}
           : others
@@ -2316,7 +2299,7 @@ export class CatalogService {
             name: match.tool.name,
             address: `${match.connector.id}.${match.tool.name}`,
             ...(others ? { alsoOn: others.map((other) => `${other.connector.id}.${other.tool.name}`) } : {}),
-            ...(accountUnspecified ? { accountUnspecified: true as const } : {}),
+            ...(accountUnspecified(selected) ? { accountUnspecified: true as const } : {}),
             ...(description !== undefined ? { description } : {}),
             ...(summary?.truncated ? { descriptionTruncated: true as const } : {}),
             ...(schemaFormat
@@ -2397,7 +2380,7 @@ export class CatalogService {
         ]);
       const termsOnPage = (kept: typeof pageMatches) => {
         const pageTools = new Set(
-          kept.flatMap((match) => [match.tool, ...(collapsed.get(match)?.others ?? []).map((other) => other.tool)]),
+          kept.flatMap((match) => [match.tool, ...(alsoOn.get(match) ?? []).map((other) => other.tool)]),
         );
         const representedTerms: string[] = [];
         const otherResultTerms: string[] = [];
@@ -2465,11 +2448,7 @@ export class CatalogService {
               // term. A ninth term is a real search term, and a search that
               // ranked against it must not deny the connector it names.
               .filter((connector) =>
-                queryTerms.some(
-                  (term) =>
-                    matchesLexicalTerm(connector.id, term) ||
-                    (connector.title !== undefined && matchesLexicalTerm(connector.title, term)),
-                ),
+                queryTerms.some((term) => connectorNames(connector).some((name) => matchesLexicalTerm(name, term))),
               )
               .map((connector) => connector.id)
           : [];

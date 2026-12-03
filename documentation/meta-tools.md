@@ -1888,29 +1888,25 @@ connector ID and title words the query names most, then the best-ranked, so
 `home threads` shows `mail_home.search_threads` with `mail.search_threads` in
 `alsoOn`.
 
-A group with a declared [`account`](./integrating.md#name-accounts-of-one-product)
-does not count words. It shows the one account the query names, else the
-best-ranked member. A query names an account by:
+A row carries `accountUnspecified: true` when another connector the caller can see,
+with the same declared [`account.product`](./integrating.md#name-accounts-of-one-product),
+offers the identical tool, whether or not that connector is in `alsoOn`. The row's
+`address` is then one account of several, not a default. For a write, use the
+account the user named, otherwise ask; for a read, choose an account or query each.
+Three things clear it:
 
-- its exact address for this row's tool, such as `work_gmail.send_message`, which
-  decides alone;
-- its whole `label`, as one phrase between word boundaries, after Unicode
-  normalization and case folding;
-- its connector id, whole or by every word of it;
-- its whole declared `address`, on a `read` row only. In a write query an address
-  is usually the recipient.
+- a `connector` scope;
+- a query that is nothing but the row's exact address, such as `work_gmail.send_message`;
+- on a `read` row only, a query that names one account of the product by its whole
+  `label`, whole `address` or exact connector id, set off by spaces, quotes or
+  ending punctuation. Where one name contains another, only the longer counts, and
+  a name that is only words of the product, as in `gmail search threads`, names
+  none. Matching normalizes Unicode and folds case.
 
-Part of a label or address names nothing, and neither does a word inside an email
-address or domain, or a name made only of the product's or the tool's words, so
-`gmail send` names no account. Where one name contains another, only the longer
-counts: `sales west` names `Sales West`, not `Sales`. Every account of the product
-the caller can see is considered, on this row or not.
-
-When two or more members are accounts of one product and the query names no
-account, or more than one, the row carries `accountUnspecified: true`: its
-`address` is one account of several, not a default. For a write, use the account
-the user named, otherwise ask; for a read, choose an account or query each
-address. A `connector` scope leaves one account, so its rows never carry the mark.
+Nothing else in a query clears a write row, because free text mixes sender,
+recipient and content. An account named in the text is still the address a grouped
+row shows. A connector whose catalog did not load, listed in `catalogErrors`, is
+not counted. A browse marks its rows the same way.
 
 Only rows the caller can already see are grouped, and a write refused
 on a read-only connector never shares a row with the same write a writable
@@ -1946,7 +1942,8 @@ An explicit unknown `connector` scope returns no tools and an `absence` record:
 `{ service, message, configuredConnectors }`. The message says
 `No connector for "X" is configured for this endpoint.` Unscoped queries naming
 recognized services such as GitHub, Linear, Supabase, or PostHog do the
-same when no visible connector ID, title or declared `account.product` names that service. This service-name
+same when no visible connector ID or title names that service. Search treats the declared
+`account.product` of a connector without a title as its title. This service-name
 vocabulary is query interpretation, not an inventory of configured providers.
 For other service names, use the explicit `connector` scope. An unavailable
 catalog is a catalog failure, never an absence. Absence records and catalog
