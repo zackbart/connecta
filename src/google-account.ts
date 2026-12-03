@@ -55,9 +55,8 @@ export const GOOGLE_PRODUCTS = Object.freeze(Object.keys(PRODUCTS) as GoogleProd
 export type GoogleAccountOptions = DistributiveOmit<GoogleWorkspaceOptions, "baseUrl" | "account"> & {
   /**
    * The account's short name, such as `"Work"`: sets `account` on every product
-   * connector, so discovery shows several accounts of one product together. The
-   * display address is the one exact address a shared grant's `accounts` allows,
-   * or a fixed `subject`; otherwise there is none.
+   * connector, so discovery shows several accounts of one product together. Only
+   * a fixed delegation `subject` also gives `account.address`.
    */
   label?: string;
   products?: readonly GoogleProductName[];
@@ -102,11 +101,9 @@ export function googleAccount(id: string, options: GoogleAccountOptions): Connec
   options = assertKnownOptions(options, at, OPTIONS);
   const { products: selected, label, ...common } = options;
   const names = selectedProducts(at, selected);
-  const address = label === undefined ? undefined : displayAddress(common);
+  const address = typeof common.subject === "string" ? common.subject.trim() : undefined;
   const accountOf = (name: GoogleProductName): { account?: ConnectorAccount } =>
-    label === undefined
-      ? {}
-      : { account: { product: PRODUCTS[name].title, label, ...(address === undefined ? {} : { address }) } };
+    label === undefined ? {} : { account: { product: PRODUCTS[name].title, label, ...(address ? { address } : {}) } };
   const productOptions = (name: GoogleProductName) => ({ ...common, ...accountOf(name) });
   if (common.oauth === undefined && common.authScope === undefined) {
     return names.map((name) => PRODUCTS[name].factory(`${id}_${name}`, productOptions(name) as never));
@@ -138,17 +135,6 @@ export function googleAccount(id: string, options: GoogleAccountOptions): Connec
     names.map((name) => PRODUCTS[name].factory(`${id}_${name}`, productOptions(name) as never)),
   );
   return [account, ...connectors];
-}
-
-function displayAddress({
-  subject,
-  authScope,
-  accounts,
-}: Pick<GoogleAccountOptions, "subject" | "authScope" | "accounts">): string | undefined {
-  if (typeof subject === "string") return subject.trim() || undefined;
-  if (authScope !== "shared") return undefined;
-  const rules: readonly unknown[] = Array.isArray(accounts) ? accounts : [accounts];
-  return rules.length === 1 && typeof rules[0] === "string" ? rules[0].trim() || undefined : undefined;
 }
 
 function selectedProducts(at: string, selected: unknown): GoogleProductName[] {

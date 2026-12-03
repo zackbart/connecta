@@ -31,6 +31,9 @@ describe("Registry construction", () => {
       [{ ...valid, label: " Work" }, /account\.label/],
       [{ ...valid, label: "Work\u2028two" }, /account\.label/],
       [{ ...valid, product: "Mail\nWork" }, /account\.product/],
+      [{ ...valid, label: "Wo\u202erk" }, /account\.label.*format characters/],
+      [{ ...valid, product: "Ma\u200bil" }, /account\.product/],
+      [{ ...valid, address: "alice\u2066@example.com" }, /account\.address/],
       [{ ...valid, product: "x".repeat(65) }, /account\.product.*at most 64/],
       [{ ...valid, address: "x".repeat(321) }, /account\.address.*at most 320/],
       [{ ...valid, address: 7 }, /account\.address/],
@@ -48,6 +51,7 @@ describe("Registry construction", () => {
         makeRegistry(accounts.map((account, index) => build(`mail_${index}`, account as never)));
       for (const [account, message] of malformed)
         expect(() => registry(account), JSON.stringify(account)).toThrow(message);
+      expect(() => registry({ ...valid, label: "Café" }, { ...valid, label: "CAFE\u0301" })).toThrow(/is already/);
       expect(registry(valid).getConnector("mail_0")!.account).toEqual(valid);
       expect(() => registry(valid, { ...valid, label: "work" })).toThrow(
         'Connector("mail_1").account.label "work" is already the Mail account of connector "mail_0".',

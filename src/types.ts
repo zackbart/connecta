@@ -395,7 +395,7 @@ export interface ConnectorAccount {
   product: string;
   /** The account's short name, such as `"Work"`, unique within its product whatever its case. */
   label: string;
-  /** Optional display address, such as `"alice@example.com"`. Every caller who sees the connector sees it. */
+  /** Optional display address, such as `"alice@example.com"`. It is the deployment's statement, not proof of the account a grant is bound to. Every caller who sees the connector sees it. */
   address?: string;
 }
 

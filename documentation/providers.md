@@ -1190,10 +1190,10 @@ Rules:
   defaults to `Google`. `baseUrl` is refused.
 - `label` names the account, such as `"Work"`, and sets
   [`account`](./integrating.md#name-accounts-of-one-product) on every product
-  connector, with the product's own name (`Gmail`, `Google Drive`, …). Its
-  `address` is the one exact address `accounts` allows on a shared grant, or a
-  fixed `subject`; a personal grant, a domain, several rules or a `subject`
-  function give none. With `label` set, the tool-less `<id>` takes no entry in the
+  connector, with the product's own name (`Gmail`, `Google Drive`, …). A
+  fixed delegation `subject` also sets its `address`, because every call uses it.
+  OAuth mode sets none: `accounts` is checked at consent, so it can differ from the
+  account an existing grant is bound to. With `label` set, the tool-less `<id>` takes no entry in the
   inventory while a product connector is visible. Without it nothing changes.
 - `products` lists the products to include, from `gmail`, `drive`, `docs`,
   `sheets`, `slides`, `forms`, `meet`, `people` and `calendar`; omitted, all of

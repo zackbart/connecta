@@ -158,9 +158,14 @@ export function connectorAccount(connector: Connector): {
   return { account: { product, label, ...(address === undefined ? {} : { address }) } };
 }
 
-export function grantOnlyConnectors(connectors: readonly Connector[]): ReadonlySet<Connector> {
+export function grantOnlyConnectors(
+  connectors: readonly Connector[],
+  unlisted?: ReadonlySet<string>,
+): ReadonlySet<Connector> {
   const owners = new Set(
-    connectors.flatMap((connector) => (connector.account === undefined ? [] : [grantOwnerOf(connector)])),
+    connectors.flatMap((connector) =>
+      connector.account === undefined || unlisted?.has(connector.id) ? [] : [grantOwnerOf(connector)],
+    ),
   );
   return new Set(
     connectors.filter(
@@ -229,7 +234,7 @@ export function endpointExtension(
   executeReadCode: boolean,
   unlisted?: ReadonlySet<string>,
 ) {
-  const grantOnly = grantOnlyConnectors(connectors);
+  const grantOnly = grantOnlyConnectors(connectors, unlisted);
   const shared = sharedGuides(connectors);
   return {
     surface: native ? "native" : "meta",

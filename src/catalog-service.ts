@@ -26,6 +26,7 @@ import {
   compactDiscoverySchema,
   compactDescriptionSchema,
   lexicalCorpusStatistics,
+  foldedName,
   lexicalQueryTerms,
   lexicalSearchQuery,
   matchesLexicalTerm,
@@ -236,7 +237,11 @@ function containsPhrase(query: string, phrase: string): boolean {
 }
 
 function connectorNames(connector: Connector): string[] {
-  return [connector.id, ...(connector.title ? [connector.title] : [])];
+  return [
+    connector.id,
+    ...(connector.title ? [connector.title] : []),
+    ...(connector.account ? [connector.account.product] : []),
+  ];
 }
 
 function namedIdWords(query: string, connector: Connector): number {
@@ -480,24 +485,67 @@ interface CatalogSearchEntry extends CatalogSearchConnectorFacts {
 
 type GuideRequiredReason = "connector_required" | "approval_required" | "schema_truncated";
 
-function namedConnectors(
-  query: string,
-  connectors: readonly Connector[],
-): Array<{ words: readonly string[]; named: boolean }> {
-  const productWords = new Set(connectors.flatMap(({ account }) => lexicalQueryTerms(account?.product ?? "")));
-  const asked = new Set(lexicalQueryTerms(query).filter((word) => !productWords.has(word)));
-  const matched = connectors.map((connector) => {
-    const { label = "", address = "" } = connector.account ?? {};
-    return [...new Set([...connectorNames(connector), label, address].flatMap(lexicalQueryTerms))].filter((word) =>
-      asked.has(word),
-    );
-  });
-  return matched.map((words, index) => ({
-    words,
-    named:
-      words.length > 0 &&
-      !matched.some((others, other) => other !== index && words.every((word) => others.includes(word))),
-  }));
+const LETTER = "[\\p{L}\\p{M}\\p{N}]";
+const JOINED = "[\\p{L}\\p{M}\\p{N}_@/]";
+
+function accountNaming(query: string, visible: readonly Connector[]) {
+  const requested = new Set(query.split(/\s+/));
+  const text = foldedName(query);
+  const prose = text.replace(/\S+/g, (chunk) =>
+    /@|[^.]\.[\p{L}\p{N}]/u.test(chunk) ? " ".repeat(chunk.length) : chunk,
+  );
+  const words = (name: string) => [
+    ...new Set([...lexicalQueryTerms(name), ...foldedName(name).split(/[^\p{L}\p{M}\p{N}]+/u)].filter(Boolean)),
+  ];
+  const found = new Map<string, Set<number>[]>();
+  const positionsOf = (name: string, before: string, after: string) => {
+    const key = `${before}${name}`;
+    const known = found.get(key);
+    if (known) return known;
+    const folded = foldedName(name);
+    const literal = new RegExp(`(?<!${before})${folded.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}(?!${after})`, "gu");
+    const spans = Array.from((/[.@]/.test(folded) ? text : prose).matchAll(literal), ({ index }) => {
+      const offsets = Array.from({ length: folded.length }, (_, offset) => index + offset);
+      return new Set(offsets.filter((at) => text[at] !== " "));
+    });
+    found.set(key, spans);
+    return spans;
+  };
+  const phrase = (name: string) => positionsOf(name, `${JOINED}[.+-]?`, `[.+-]?${JOINED}`);
+  return (tool: ToolDef, group: readonly Connector[]): readonly Connector[] => {
+    const products = new Set(group.flatMap(({ account }) => account?.product ?? []));
+    const candidates = [
+      ...new Set([...group, ...visible.filter(({ account }) => account && products.has(account.product))]),
+    ];
+    const addressed = candidates.filter(({ id }) => requested.has(`${id}.${tool.name}`));
+    if (addressed.length > 0) return addressed;
+    const generic = new Set([tool.name, ...products].flatMap(words));
+    const specific = (name: string) => words(name).some((word) => !generic.has(word)) || words(name).length === 0;
+    const claims = candidates.flatMap((connector) => {
+      const { label, address } = connector.account ?? {};
+      const names = [
+        connector.id,
+        ...(label && !(tool.classification !== "read" && label.includes("@")) ? [label] : []),
+        ...(address && tool.classification === "read" ? [address] : []),
+      ];
+      const idWords = lexicalQueryTerms(connector.id).map((word) => ({
+        word,
+        spans: positionsOf(word, LETTER, LETTER),
+      }));
+      const spans = names.filter(specific).flatMap(phrase);
+      if (specific(connector.id) && idWords.length > 0 && idWords.every((word) => word.spans.length > 0))
+        spans.push(
+          new Set(idWords.flatMap(({ word, spans }) => (generic.has(word) ? [] : spans.flatMap((span) => [...span])))),
+        );
+      return spans.map((span) => ({ connector, span }));
+    });
+    const outmatched = ({ connector, span }: (typeof claims)[number]) =>
+      claims.some(
+        (other) =>
+          other.connector !== connector && other.span.size > span.size && [...span].every((at) => other.span.has(at)),
+      );
+    return [...new Set(claims.filter((claim) => !outmatched(claim)).map(({ connector }) => connector))];
+  };
 }
 
 function sharesProduct(connectors: readonly Connector[]): boolean {
@@ -513,8 +561,13 @@ interface Collapsed<Row> {
 function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
   rows: Row[],
   query: string,
+  visible: readonly Connector[],
   identity: (row: Row) => unknown,
 ): Map<Row, Collapsed<Row>> {
+  const named = new Set(lexicalQueryTerms(query));
+  const namedWords = (connector: Connector) =>
+    [...new Set(connectorNames(connector).flatMap(lexicalQueryTerms))].filter((word) => named.has(word)).length;
+  const namedAccounts = accountNaming(query, visible);
   const sameName = new Map<string, number>();
   for (const { tool } of rows) sameName.set(tool.name, (sameName.get(tool.name) ?? 0) + 1);
   const kept = new Map<string, { row: Row; index: number }>();
@@ -539,22 +592,18 @@ function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
     const group = groups.get(row)!;
     if (group.length === 1) continue;
     const connectors = group.map(({ connector }) => connector);
-    const accounts = sharesProduct(connectors);
-    const names = namedConnectors(query, connectors);
-    const best = names.reduce((best, candidate) =>
-      accounts && candidate.named !== best.named
-        ? candidate.named
-          ? candidate
-          : best
-        : candidate.words.length > best.words.length
-          ? candidate
-          : best,
-    );
-    const representative = group[names.indexOf(best)]!;
+    const declared = connectors.some(({ account }) => account);
+    const accounts = declared ? namedAccounts(row.tool, connectors) : [];
+    const only = accounts.length === 1 ? group.find(({ connector }) => connector === accounts[0]) : undefined;
+    const representative = declared
+      ? (only ?? row)
+      : group.reduce((best, candidate) =>
+          namedWords(candidate.connector) > namedWords(best.connector) ? candidate : best,
+        );
     rows[index] = representative;
     folded.set(representative, {
       others: group.filter((other) => other !== representative),
-      accountUnspecified: accounts && !best.named,
+      accountUnspecified: !only && sharesProduct(connectors),
     });
   }
   return folded;
@@ -2191,7 +2240,7 @@ export class CatalogService {
       });
       const collapsed = isBrowse
         ? new Map<(typeof matches)[number], Collapsed<(typeof matches)[number]>>()
-        : collapseIdentical(matches, query, ({ connector, tool }) => [
+        : collapseIdentical(matches, query, visibleConnectors, ({ connector, tool }) => [
             tool.name,
             tool.classification,
             tool.description ?? "",

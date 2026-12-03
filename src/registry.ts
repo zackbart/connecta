@@ -34,6 +34,7 @@ import {
   markCatalogFreshness,
   markCatalogStale,
 } from "./catalog-freshness.js";
+import { foldedName } from "./catalog.js";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "./catalog-limits.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
 import { usesCallerIdentity, type ConnectorCaller } from "./connector-caller.js";
@@ -656,7 +657,7 @@ export class Registry implements RegistryView {
       if (c.account !== undefined) {
         ACCOUNT.parse(c.account, `Connector(${JSON.stringify(c.id)}).account`);
         const { product, label } = c.account;
-        const key = JSON.stringify([product, label.toLowerCase()]);
+        const key = JSON.stringify([product, foldedName(label)]);
         const holder = accounts.get(key);
         if (holder !== undefined) {
           throw new ConfigError(

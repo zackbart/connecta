@@ -115,23 +115,25 @@ remoteMcp("crm_east", { url, account: { product: "CRM", label: "East", address: 
 custom connectors. [`googleAccount()`](./providers.md#google-account) takes
 `label` instead and sets it on every product connector.
 
-| Field     | Rule                                                                                                                 |
-| --------- | -------------------------------------------------------------------------------------------------------------------- |
-| `product` | Required, at most 64 characters. Connectors are accounts of one product only when this matches exactly               |
-| `label`   | Required, at most 64 characters. The account's short name, unique within its product whatever its case               |
-| `address` | Optional, at most 320 characters. Everyone who sees the connector sees it, so leave it out when it must stay private |
+| Field     | Rule                                                                                                                                                                                                                                                  |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `product` | Required, at most 64 characters. Connectors are accounts of one product only when this matches exactly                                                                                                                                                |
+| `label`   | Required, at most 64 characters. The account's short name, unique within its product whatever its case or Unicode form                                                                                                                                |
+| `address` | Optional, at most 320 characters. It is your statement, not proof of the account a grant is bound to: a reconnect or a changed `accounts` rule does not update it. Everyone who sees the connector sees it, so leave it out when it must stay private |
 
-Each is one non-empty line without surrounding whitespace. Anything else, an
+Each is one non-empty line without surrounding whitespace or control or format
+characters, bidirectional controls included. Anything else, an
 unknown key, or a repeated label fails construction.
 
 It is display metadata. It groups the [inventory](./meta-tools.md#discovery-context),
 helps [search](./meta-tools.md#lexical-discovery) pick the account a query names
-and tells an agent when none was named. Accounts whose guides differ only in
-connection context [share one guide](./meta-tools.md#shared-account-guides), and
-each [call result](./meta-tools.md#result-representation) names its account. To keep
-two accounts' guides separate, give them different `instructions`. `account` grants
-and hides nothing, and calls still go to the connector's own address. Only
-connectors the caller can see are grouped. To add an account, add its connector; there is no default account and no
+and tells an agent when none was named. Choose labels people say whole, because part
+of a label names nothing. Accounts whose guides differ only in connection context
+[share one guide](./meta-tools.md#shared-account-guides), and each
+[call result](./meta-tools.md#result-representation) names its account. To keep two
+accounts' guides separate, give them different `instructions`. `account` grants and
+hides nothing, and calls still go to the connector's own address. Only connectors the
+caller can see are grouped. To add an account, add its connector; there is no default account and no
 `account` argument.
 
 ## Maintained integrations

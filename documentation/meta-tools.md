@@ -1872,17 +1872,33 @@ addresses in rank order; each is callable as its own address, and `connectors`
 carries its connector's title, account and guide. The row shown is the group member whose
 connector ID and title words the query names most, then the best-ranked, so
 `home threads` shows `mail_home.search_threads` with `mail.search_threads` in
-`alsoOn`. Words of a declared account's label and address count the same way, and
-words of its product count for no member.
+`alsoOn`.
 
-When two or more members are accounts of one product, the query names an account
-when some of its words match that member and no other member matches all of those
-words. A named account is shown before an unnamed one. A row whose query
-names no account carries `accountUnspecified: true`: its `address` is one account
-of several, not a default. For a write, use the account the user named, otherwise
-ask; for a read, choose an account or query each address. Naming only the product
-(`gmail send`) names no account, and a `connector` scope leaves one account, so
-its rows never carry the mark. Only rows the caller can already see are grouped, and a write refused
+A group with a declared [`account`](./integrating.md#name-accounts-of-one-product)
+does not count words. It shows the one account the query names, else the
+best-ranked member. A query names an account by:
+
+- its exact address for this row's tool, such as `work_gmail.send_message`, which
+  decides alone;
+- its whole `label`, as one phrase between word boundaries, after Unicode
+  normalization and case folding;
+- its connector id, whole or by every word of it;
+- its whole declared `address`, on a `read` row only. In a write query an address
+  is usually the recipient.
+
+Part of a label or address names nothing, and neither does a word inside an email
+address or domain, or a name made only of the product's or the tool's words, so
+`gmail send` names no account. Where one name contains another, only the longer
+counts: `sales west` names `Sales West`, not `Sales`. Every account of the product
+the caller can see is considered, on this row or not.
+
+When two or more members are accounts of one product and the query names no
+account, or more than one, the row carries `accountUnspecified: true`: its
+`address` is one account of several, not a default. For a write, use the account
+the user named, otherwise ask; for a read, choose an account or query each
+address. A `connector` scope leaves one account, so its rows never carry the mark.
+
+Only rows the caller can already see are grouped, and a write refused
 on a read-only connector never shares a row with the same write a writable
 connector runs. `total`, `offset` and `nextOffset` count
 rows after grouping. A browse lists every address and groups nothing.
@@ -1916,7 +1932,7 @@ An explicit unknown `connector` scope returns no tools and an `absence` record:
 `{ service, message, configuredConnectors }`. The message says
 `No connector for "X" is configured for this endpoint.` Unscoped queries naming
 recognized services such as GitHub, Linear, Supabase, or PostHog do the
-same when no visible connector ID or title names that service. This service-name
+same when no visible connector ID, title or declared `account.product` names that service. This service-name
 vocabulary is query interpretation, not an inventory of configured providers.
 For other service names, use the explicit `connector` scope. An unavailable
 catalog is a catalog failure, never an absence. Absence records and catalog
@@ -2930,17 +2946,17 @@ own guidance can read what this request reached:
 }
 ```
 
-| Field                    | Meaning                                                                                                                                                                                                                           |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `surface`                | `"meta"` or `"native"`: the surface this request is served                                                                                                                                                                        |
-| `executeCode`            | Whether `execute_code` is listed. Always `true` on meta                                                                                                                                                                           |
-| `executeReadCode`        | Whether `execute_read_code` is listed ([read programs](#read-programs)). Always `false` on native                                                                                                                                 |
-| `readOnly`               | The effective policy: the endpoint is read-only, or every connector it reaches is. `false` on a read-only pool with `writes`                                                                                                      |
-| `connectors[].id`        | Each canonical connector id the caller's scope reaches, in registry order                                                                                                                                                         |
-| `connectors[].title`     | Present only when the title says more than the id; normalized and capped as in the [inventory](#discovery-context)                                                                                                                |
-| `connectors[].account`   | Present only when the connector declares it: `product`, `label` and any `address`. Entries sharing `product` are its accounts                                                                                                     |
-| `connectors[].readFirst` | Present only for a required guide: the name to pass to `skills`, one name for accounts that [share a guide](#shared-account-guides)                                                                                               |
-| `connectors[].unlisted`  | `true` only for a connector the pool's `unlisted` names, or a tool-less `googleAccount()` connector beside a listed product connector that declares `account`: keep it off the model's roster. It stays callable and authorizable |
+| Field                    | Meaning                                                                                                                                                                                                                                                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `surface`                | `"meta"` or `"native"`: the surface this request is served                                                                                                                                                                                              |
+| `executeCode`            | Whether `execute_code` is listed. Always `true` on meta                                                                                                                                                                                                 |
+| `executeReadCode`        | Whether `execute_read_code` is listed ([read programs](#read-programs)). Always `false` on native                                                                                                                                                       |
+| `readOnly`               | The effective policy: the endpoint is read-only, or every connector it reaches is. `false` on a read-only pool with `writes`                                                                                                                            |
+| `connectors[].id`        | Each canonical connector id the caller's scope reaches, in registry order                                                                                                                                                                               |
+| `connectors[].title`     | Present only when the title says more than the id; normalized and capped as in the [inventory](#discovery-context)                                                                                                                                      |
+| `connectors[].account`   | Present only when the connector declares it: `product`, `label` and any `address`. Entries sharing `product` are its accounts                                                                                                                           |
+| `connectors[].readFirst` | Present only for a required guide: the name to pass to `skills`, one name for accounts that [share a guide](#shared-account-guides)                                                                                                                     |
+| `connectors[].unlisted`  | `true` only for a connector the pool's `unlisted` names, or a tool-less `googleAccount()` connector beside a product connector that declares `account` and is not itself `unlisted`: keep it off the model's roster. It stays callable and authorizable |
 
 The facts come from the admitted scope and deployment code, never from request
 arguments or `_meta`: a person on plain `/mcp` sees their one pool's connectors,
