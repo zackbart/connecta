@@ -1,8 +1,14 @@
 // Node-only: exercises Eve's Node 24 runtime and a real local HTTP agent endpoint.
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
+import { Client } from "eve/client";
 import { always, type ApprovalContext } from "eve/tools/approval";
 import { type McpClientConnectionDefinition, defineMcpClientConnection } from "eve/connections";
 import {
@@ -90,6 +96,95 @@ function authOf(connection: McpClientConnectionDefinition) {
 function approvalContext(toolAnnotations?: ApprovalContext["toolAnnotations"]): ApprovalContext {
   // The additional runtime context is irrelevant to an annotation-only policy.
   return { toolName: "crm__read", toolAnnotations } as ApprovalContext;
+}
+
+const helperSource = fileURLToPath(new URL("../src/index.ts", import.meta.url));
+
+async function serveApp(fetch: (request: Request) => Promise<Response>) {
+  const server = createServer(async (req, res) => {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const response = await fetch(
+        new Request(`http://127.0.0.1${req.url}`, {
+          method: req.method ?? "POST",
+          headers: req.headers as Record<string, string>,
+          ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+        }),
+      );
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(Buffer.from(await response.arrayBuffer()));
+    } catch {
+      res.writeHead(500).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    },
+  };
+}
+
+async function startEveAgent({ env, files }: { env: Record<string, string>; files: Record<string, string> }) {
+  const root = await mkdtemp(join(tmpdir(), "connecta-eve-agent-"));
+  const eveRoot = fileURLToPath(new URL("../node_modules/eve", import.meta.url));
+  const app = {
+    "package.json": JSON.stringify({ name: "assistant", type: "module", dependencies: { eve: "*" } }),
+    "agent/agent.ts":
+      'import { defineAgent } from "eve"; import model from "../model.mjs"; export default defineAgent({ model, defaultTools: false, modelContextWindowTokens: 128000 });',
+    ...files,
+  };
+  for (const [path, text] of Object.entries(app)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  await mkdir(join(root, "node_modules"));
+  await symlink(eveRoot, join(root, "node_modules/eve"));
+  const child = spawn(
+    process.execPath,
+    [join(eveRoot, "bin/eve.js"), "dev", "--no-ui", "--no-default-extensions", "--host", "127.0.0.1", "--port", "0"],
+    {
+      cwd: root,
+      env: {
+        ...Object.fromEntries(["PATH", "HOME", "TMPDIR"].map((key) => [key, process.env[key]])),
+        DO_NOT_TRACK: "1",
+        EVE_TELEMETRY_DISABLED: "1",
+        ...env,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const close = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+      await exited;
+      clearTimeout(timer);
+    }
+    await rm(root, { recursive: true, force: true });
+  };
+  let logs = "";
+  try {
+    const baseUrl = await new Promise<string>((resolve, reject) => {
+      const read = (chunk: Buffer) => {
+        logs += chunk;
+        const ready = /(?:ready|listening) at (http:\/\/\S+)/.exec(logs)?.[1];
+        if (ready) resolve(ready);
+      };
+      child.stdout.on("data", read);
+      child.stderr.on("data", read);
+      child.once("exit", () => reject(new Error(`Eve exited: ${logs}`)));
+    });
+    return { client: new Client({ baseUrl }), close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 it("defines real Eve connections, endpoint defaults, rotating app auth and approval policies", async () => {
@@ -346,29 +441,9 @@ it("loads scoped instructions from a real local Connecta agent endpoint", async 
     ],
     executor: customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" }),
   });
-  const server = createServer(async (req, res) => {
-    try {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
-      const response = await app.fetch(
-        new Request(`http://127.0.0.1${req.url}`, {
-          method: req.method ?? "POST",
-          headers: req.headers as Record<string, string>,
-          body: Buffer.concat(chunks),
-        }),
-      );
-      res.writeHead(response.status, Object.fromEntries(response.headers));
-      res.end(Buffer.from(await response.arrayBuffer()));
-    } catch {
-      res.writeHead(500).end();
-    }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  const server = await serveApp((request) => app.fetch(request));
   try {
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Missing port");
-    const url = `http://127.0.0.1:${address.port}`;
+    const { url } = server;
     const instructions = connectaInstructions({ url, pool: "assistant", getToken: () => token });
     const result = await turn(instructions);
     expect(result?.content).toContain("CRM for the assistant");
@@ -390,11 +465,96 @@ it("loads scoped instructions from a real local Connecta agent endpoint", async 
     expect(Object.getOwnPropertySymbols(instructions).some((s) => String(s).includes("eve."))).toBe(true);
     expect(await turn(connectaInstructions({ url, pool: "assistant", getToken: () => "cta_invalid" }))).toBeNull();
   } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await server.close();
     await app.close();
   }
 });
+
+it("holds a gated write in a running Eve agent until a person approves it, and lists tools again each turn", async () => {
+  const storage = memoryStorage();
+  const token = (await new AccessTokenManager(storage, { agents: ["assistant"] }).rotate("assistant", "test")).token;
+  const calls: string[] = [];
+  const object = { type: "object" as const, properties: { id: { type: "string" as const } }, required: ["id"] };
+  const app = createConnecta({
+    readOnly: false,
+    storage,
+    accessTokens: accessTokens(storage),
+    agents: ["assistant"],
+    pools: {
+      assistant: {
+        description: "CRM for the assistant",
+        members: ["agent:assistant"],
+        tools: ["crm"],
+        surface: "native",
+        executeCode: false,
+      },
+    },
+    connectors: [
+      api("crm", {
+        tools: [
+          {
+            name: "read",
+            description: "Read a CRM record",
+            inputSchema: object,
+            annotations: { readOnlyHint: true },
+            handler: ({ id }) => ({ read: calls.push(`read ${id}`) }),
+          },
+          {
+            name: "update",
+            description: "Update a CRM record",
+            inputSchema: object,
+            annotations: { readOnlyHint: false },
+            handler: ({ id }) => ({ updated: calls.push(`update ${id}`) }),
+          },
+        ],
+      }),
+    ],
+    executor: customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" }),
+  });
+  let listings = 0;
+  const server = await serveApp(async (request) => {
+    if (request.method === "POST" && (await request.clone().text()).includes('"tools/list"')) listings++;
+    return app.fetch(request);
+  });
+  const eve = await startEveAgent({
+    env: { CONNECTA_URL: server.url, CONNECTA_ACCESS_TOKEN: token },
+    files: {
+      "agent/connections/connecta.ts": `import { connectaConnection } from ${JSON.stringify(helperSource)};
+export default connectaConnection({ pool: "assistant", gateWrites: true });`,
+      "agent/instructions/connecta.ts": `import { connectaInstructions } from ${JSON.stringify(helperSource)};
+export default connectaInstructions({ pool: "assistant" });`,
+      "model.mjs": `import { mockModel } from "eve/evals";
+export default mockModel({ modelId: "scripted", respond: ({ lastUserMessage, messages }) => {
+  if (!messages.some((message) => message.text.includes("CRM for the assistant"))) throw new Error("Guidance is missing");
+  const turn = messages.slice(messages.findLastIndex((message) => message.role === "user"));
+  const done = turn.filter((message) => message.role === "tool").length;
+  const name = ["connecta__crm__read", "connecta__crm__WRITE__update"][done];
+  return name ? { toolCalls: [{ name: "eve__tool", input: { name, input: { id: lastUserMessage } } }] } : "Finished " + lastUserMessage;
+} });`,
+    },
+  });
+  try {
+    const { session } = await eve.client.sessions.create();
+    for (const [id, optionId, writes] of [
+      ["first", "approve", ["update first"]],
+      ["second", "deny", []],
+    ] as const) {
+      calls.length = 0;
+      listings = 0;
+      const asked = await (await session.send(id)).result();
+      expect(asked.interactions).toHaveLength(1);
+      expect(calls).toEqual([`read ${id}`]);
+      const answered = await session.respond([{ interactionId: asked.interactions[0]!.interactionId, optionId }]);
+      expect(await answered.result()).toMatchObject({ reply: `Finished ${id}`, interactions: [] });
+      expect(calls).toEqual([`read ${id}`, ...writes]);
+      expect(listings).toBeGreaterThan(0);
+    }
+  } finally {
+    await eve.close();
+    await server.close();
+    await app.close();
+  }
+}, 60_000);
 
 it("projects opt-in deferred skills through real Eve with caller policy before any fetch", async () => {
   let allowed = false;
@@ -538,7 +698,7 @@ it("prefixes the server's text with the guide for each surface, from a real endp
   // The guide comes first because it answers this server sentence for Eve, which refreshes its list.
   expect(nativeServer).toContain("Tools missing: ask the operator to repair, then reconnect.");
   expect(native).toBe(
-    `Connecta tools are deferred: call eve__tool({ name: "connecta__<connector>__<tool>", input }), with writes named "connecta__<connector>__WRITE__<tool>". Find them with eve__search; scope one connector with "connecta__<connector>__", not "<connector>__". Names in this guidance and in nextAction omit "connecta__". For several, dependent or reduced calls, go straight to connecta__execute_code with { code: "async () => { ... }" }, using each tool's Program address. Tools missing: connecta__authorize_connector returns a link; give it to the user or operator once and stop. Eve lists tools again every step, so a repair needs no reconnect. Connectors: crm, billing, tickets.`,
+    `Connecta tools are deferred: call eve__tool({ name: "connecta__<connector>__<tool>", input }), with writes named "connecta__<connector>__WRITE__<tool>". Find them with eve__search; scope one connector with "connecta__<connector>__", not "<connector>__". Names in this guidance and in nextAction omit "connecta__". For several, dependent or reduced calls, go straight to connecta__execute_code with { code: "async () => { ... }" }, using each tool's Program address. Tools missing: connecta__authorize_connector returns a link; give it to the user or operator once and stop. Eve lists tools again every turn, so a repair needs no reconnect. Connectors: crm, billing, tickets.`,
   );
   const [lean] = await guide({ surface: "native", executeCode: false });
   expect(lean).toContain('"connecta__<connector>__"');

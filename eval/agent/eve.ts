@@ -175,7 +175,10 @@ await import("eve/bin/eve.js");
       if (server.child.exitCode !== null || server.child.signalCode !== null || Date.now() > bootDeadline)
         throw new Error(`Eve failed to start: ${server.output()}`);
       try {
-        await client.health({ signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]) });
+        const health = await client.fetch("/eve/v1/health", {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]),
+        });
+        if (!health.ok) throw new Error(`Eve health answered ${health.status}`);
         break;
       } catch {
         await new Promise((resolve) => setTimeout(resolve, 200));

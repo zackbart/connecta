@@ -18,6 +18,7 @@ import {
   createConnectionInstanceId,
   dynamicConnectionVersions,
   evaluateValues,
+  forgetSessionLive,
   fromCompiledBundle,
   slotsOf,
   stepDraft,
@@ -40,7 +41,8 @@ function eveSession(definitions: {
   skill?: DynamicSentinel;
 }) {
   const ctx = new ContextContainer();
-  ctx.set(SessionIdKey, randomUUID());
+  const sessionId = randomUUID();
+  ctx.set(SessionIdKey, sessionId);
   const row = (kind: string, folder: string, definition: DynamicSentinel | undefined) =>
     definition
       ? [
@@ -88,6 +90,9 @@ function eveSession(definitions: {
         .filter((section) => section.key.startsWith("instructions:"))
         .map((section) => section.text)
         .join("\n");
+    },
+    release() {
+      forgetSessionLive(sessionId);
     },
     /** The system prompt Eve hands the model for this step. */
     async system() {
@@ -183,6 +188,50 @@ it("follows a pool change within a turn without reusing another endpoint's memo"
   expect(fetched).toEqual([`${url}/agent/notes_alice`, `${url}/agent/assistant`]);
 });
 
+it("rebuilds a released session and re-evaluates its turn without another lookup or fetch", async () => {
+  const lookups: string[] = [];
+  const fetched: string[] = [];
+  const pool: ConnectaPoolSelector = (ctx) =>
+    ctx.memo(["pool", ctx.turn?.id ?? null], () => {
+      lookups.push(ctx.turn?.id ?? "");
+      return "notes_alice";
+    });
+  const endpoint = { url, pool, getToken: () => "cta_agent" };
+  const session = eveSession({
+    connection: connectaConnection({ ...endpoint, gateWrites: true }),
+    instructions: connectaInstructions({
+      ...endpoint,
+      fetch: async () => {
+        fetched.push("instructions");
+        return Response.json({ result: { instructions: "Server text." } });
+      },
+    }),
+    skill: connectaSkill({
+      ...endpoint,
+      name: "connector:crm",
+      description: "CRM conventions",
+      fetch: async () => {
+        fetched.push("skill");
+        return Response.json({ result: { content: [{ type: "text", text: "CRM guide" }] } });
+      },
+    }),
+  });
+  const guidance = await session.evaluate();
+  const offered = { version: session.version() };
+  const instanceId = session.connection().instanceId;
+  session.release();
+  expect(() => session.connection()).toThrow("Missing installed connection");
+  expect(JSON.stringify(await session.skills())).toContain("CRM guide");
+  expect((await session.system()).at(-1)).toBe(guidance);
+  for (const reevaluate of [false, true]) {
+    if (reevaluate) expect(await session.evaluate()).toBe(guidance);
+    expect(session.connection()).toMatchObject({ instanceId, approval: gateConnectaWrites });
+    expect(changedSinceOffered(offered, { version: session.version() })).toBe(false);
+  }
+  expect(lookups).toEqual(["turn_1", "turn_1", "turn_1"]);
+  expect(fetched.sort()).toEqual(["instructions", "skill"]);
+});
+
 it("gives each selected pool its own surface and roster under one named connection", async () => {
   let pool = "notes_alice";
   const session = eveSession({
@@ -210,7 +259,7 @@ it("gives each selected pool its own surface and roster under one named connecti
   expect(alice).toContain('name: "assistant_tools__<connector>__<tool>"');
   expect(alice).toContain("Connectors: notes.");
   pool = "assistant";
-  // Eve hands the model each dynamic instruction as its own system message.
+  // Eve keeps each dynamic instruction in a section of its own.
   expect((await session.system()).at(-1)).toBe(alice);
   const shared = await session.evaluate();
   expect(shared).toContain("assistant_tools__execute_code");

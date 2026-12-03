@@ -80,7 +80,7 @@ export function taskForSurface(task: ActiveTask, surface: Surface): ActiveTask {
               eve: {
                 code: "capability-mismatch" as const,
                 reason:
-                  "Eve relists tools each step, but the runner fixes its approvals, native address map and trace allowlist from the tools listed at session start, so billing__* tools saved later would be refused. Not run on this arm.",
+                  "Eve relists tools each turn, but the runner fixes its approvals, native address map and trace allowlist from the tools listed at session start, so billing__* tools saved later would be refused. Not run on this arm.",
               },
             },
           }

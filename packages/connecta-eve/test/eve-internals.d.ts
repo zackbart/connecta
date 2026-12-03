@@ -27,6 +27,8 @@ export declare function fromCompiledBundle(bundle: CompiledBundle): SessionAgent
 
 export declare function dynamicConnectionVersions(ctx: Reader): ReadonlyMap<string, string>;
 
+export declare function forgetSessionLive(sessionId: string): void;
+
 export declare function slotsOf(ctx: Reader, kind: string): readonly { readonly id: string; readonly live?: unknown }[];
 
 export interface StepSource {

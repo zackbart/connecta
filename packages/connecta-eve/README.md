@@ -5,14 +5,14 @@ once per turn. The helper runs in the Eve app; the Connecta server
 runs separately. No `@zackbart/connecta` dependency is installed by this package.
 
 Requires **Node 24+** and **Eve 1.0.2 or a later 1.x release**. Development and
-consumer checks use Eve 1.6.0 exactly; the helper's suite and packed-consumer
+consumer checks use Eve 1.7.0 exactly; the helper's suite and packed-consumer
 smoke also pass on Eve 1.0.2, the lowest supported release. Helper releases share Connecta's version
 and tag; choose the helper version matching your server release.
 
 ## Install and add two files
 
 ```sh
-npm install @zackbart/connecta-eve eve@^1.6.0
+npm install @zackbart/connecta-eve eve@^1.7.0
 ```
 
 The server must declare your agent, admit it to the named pool and issue its
@@ -138,6 +138,57 @@ current evaluation. The two factories evaluate their predicates independently;
 use consistent trusted policy data as with a dynamic pool selector. This policy
 controls what the app offers; Connecta still enforces endpoint authorization.
 No Eve dynamic-value unwrapping is required.
+
+## Upgrading to Eve 1.7
+
+Update the app to `eve@^1.7.0`, reinstall to refresh its lockfile, then rebuild
+and test it before deploying. The helper's APIs and behavior are unchanged and
+need no authoring changes. Session checkpoints, Workflow worlds and Eve's peer
+dependencies are unchanged, so sessions in progress continue after the upgrade.
+From 1.0.2, apply the 1.6 notes below first. Review Eve's release notes for
+[1.6.1](https://github.com/vercel/eve/releases/tag/eve%401.6.1) and
+[1.7.0](https://github.com/vercel/eve/releases/tag/eve%401.7.0). These change
+app-owned code and deployments the helper does not manage:
+
+- **Approvals.** A call that resumes after a connection sign-in runs its approval
+  policy again and asks a person when the policy now requires one, instead of
+  running it unapproved. An approved call that has not started survives a step
+  retry and runs without asking again. An approval answer's `clientContext` no
+  longer schedules extra model steps (1.7.0). The helper's connection uses
+  app-scoped tokens and never starts a sign-in, so `gateWrites` asks exactly as
+  before; other connections in the app may now ask where they did not.
+- **Dynamic definitions.** Eve evaluates them again after compacting in the middle
+  of a turn, and drops their cached results when the turn settles, so a selector
+  or predicate runs more often. Memoize lookups with `ctx.memo`, as above. A
+  definition that throws after a compaction fails the turn (1.7.0). Independent
+  dynamic instructions, context and announcements evaluate concurrently, so one
+  must not depend on another's side effects (1.6.1).
+- **MCP connections.** Discovery follows `tools/list` pagination up to 100 pages
+  and fails on a repeated cursor, so a server that paginates now exposes every
+  page to `eve__search`. Parallel calls that share one interactive sign-in reuse
+  it (1.7.0). Connecta answers in one page.
+- **Channel auth.** `httpBasic()` refuses every request, and logs once, when its
+  username or password is unset, empty or whitespace; `verifyHttpBasic()` returns
+  `{ ok: false }` (1.7.0). Set both in every environment before deploying.
+- **Model errors.** On a per-user model, a provider `4xx` other than `401` fails
+  the turn with `MODEL_CALL_FAILED` and the provider's message, not
+  `MODEL_AUTHORIZATION_FAILED`. OpenAI `invalid_prompt` and Azure OpenAI
+  `content_filter` refusals fail only their turn (1.7.0). Update code that
+  matches those codes.
+- **Compaction.** OpenAI Responses models, `openai/` on AI Gateway included,
+  compact on OpenAI and keep its encrypted record instead of a text summary; set
+  `compaction.model` or use `textCompaction()` to keep text summaries. The
+  experimental `experimental.compaction` strategy is opt-in (1.7.0).
+- **Sessions and builds.** `sessions.attach(id).stream()` from `eve/server` rejects
+  stranded, expired and unknown sessions when following; read a predecessor with
+  `follow: false`. Extension mounts that import an undeclared package subpath fail
+  discovery. `installCodeTooling()` and the `eve-git` image need GitHub CLI 2.82.1
+  or later (1.7.0).
+- **Local development.** `eve dev` runs the agent in its own process. It binds its
+  port before it can answer, and never answers a request that arrives in that
+  window; `Client.health()` accepts no abort signal. A test harness should wait
+  for the `[DEV] ready at <url>` line, or poll with a per-request timeout through
+  `client.fetch("/eve/v1/health", { signal })` (1.7.0).
 
 ## Upgrading to Eve 1.6
 
@@ -340,7 +391,7 @@ helper places an Eve guide before it, built from the endpoint's
   `"connecta__<connector>__"`, use `execute_code` for several, dependent or reduced
   calls (omitted when the pool has none), and when tools are missing get a link from
   `connecta__authorize_connector` for the user or operator. Eve lists tools again on
-  each step, so the repair needs no reconnect, unlike a host that keeps its first
+  each turn, so the repair needs no reconnect, unlike a host that keeps its first
   list.
 - **Older servers without facts:** only the naming rule.
 
@@ -420,7 +471,7 @@ custom audience, even when Vercel signed them.
 
 In a source checkout with dependencies installed and both packages built, run
 `pnpm --filter @zackbart/connecta-eve run probe:catalog --output /absolute/path/outside/checkout`
-on Node 24. This boots real Eve 1.6.0 with a packed, installed helper against
+on Node 24. This boots real Eve 1.7.0 with a packed, installed helper against
 seeded local catalogs of 40, 100, 250, 500, and 1,000 downstream tools on the
 meta, native, and native-plus-code surfaces. Native listings include three
 Connecta tools beyond the downstream count. A 1,001-tool native catalog must
@@ -431,10 +482,10 @@ transport, without model credentials or paid calls. It measures construction,
 cold and warm discovery, schema and result bytes, call counts, concurrent-call
 isolation, bounded-result paging, and process memory. Fresh child processes
 isolate each matrix cell; Eve startup is separate from turn latency. Each turn
-also checks what the helper's guide claims about Eve: guidance arrives as its own
-system message on every model call, `eve__search` on a meta pool reaches only
+also checks what the helper's guide claims about Eve: every model call carries the
+guidance once in its system prompt, `eve__search` on a meta pool reaches only
 routing tools, native writes are named `connecta__<connector>__WRITE__<tool>`, and
-every step lists tools again. Reports retain actual Eve events and transport inputs. Token usage and model task
+the turn lists tools. Reports retain actual Eve events and transport inputs. Token usage and model task
 quality remain unmeasured; these results establish local runtime contracts,
 not live Vercel workload admission or production model performance.
 
