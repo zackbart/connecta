@@ -9,7 +9,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { Client } from "eve/client";
-import { always, type ApprovalContext } from "eve/tools/approval";
+import * as approvalPolicies from "eve/tools/approval";
+import { always, type ApprovalContext, type ApprovalPolicy } from "eve/tools/approval";
 import { type McpClientConnectionDefinition, defineMcpClientConnection } from "eve/connections";
 import {
   type DynamicContext,
@@ -20,7 +21,7 @@ import {
 } from "eve/instructions";
 // Eve keeps a defineDynamic() function behind a private symbol; read it as its runtime does.
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
-import { listToolMetadata, rankCandidates, withAgentApproval } from "./eve-internals.js";
+import { evaluateApproval, listToolMetadata, rankCandidates, withAgentApproval } from "./eve-internals.js";
 import { createConnecta, customExecutor } from "../../../src/index.js";
 import { accessTokens, AccessTokenManager } from "../../../src/access-tokens.js";
 import { api } from "../../../src/connectors/api.js";
@@ -248,6 +249,38 @@ it("lets Eve's agent-wide approval add a gate to a connection but never remove o
   expect(await resolved(withAgentApproval(leaveAlone, gated))(write)).toBe("user-approval");
   expect(await resolved(withAgentApproval(() => "approved" as const, gated))(write)).toBe("user-approval");
 });
+
+const steered = (approvalPolicies as { steered?: () => ApprovalPolicy }).steered;
+
+it.skipIf(steered === undefined)(
+  "keeps write approval on every turn when steered turns also ask the caller",
+  async () => {
+    const onlySteered = steered!();
+    const turn = (readOnlyHint: boolean, steeredBy: readonly unknown[], principalType = "user") =>
+      ({
+        toolName: "crm__update",
+        toolAnnotations: { readOnlyHint },
+        session: { auth: { current: { principalType, principalId: "alice" }, steeredBy } },
+      }) as unknown as ApprovalContext;
+    const decide = (policy: unknown, context: ApprovalContext) => evaluateApproval(policy as ApprovalPolicy, context);
+    const url = "https://connecta.example.com/agent/assistant";
+    const gated = connectaConnection({ url, description: "CRM", gateWrites: true }).approval;
+    const agentWide = withAgentApproval(onlySteered, gated);
+    const connectionOnly: ApprovalPolicy = async (ctx) => (await onlySteered(ctx)) ?? gateConnectaWrites(ctx);
+    const bob = [{ principalType: "user", principalId: "bob" }];
+
+    for (const policy of [agentWide, connectionOnly]) {
+      expect(await decide(policy, turn(true, []))).toEqual({ denied: false });
+      expect(await decide(policy, turn(false, []))).toEqual({ denied: false, awaitsPerson: true });
+      expect(await decide(policy, turn(true, bob))).toEqual({ denied: false, awaitsPerson: true, callerOnly: true });
+      expect(await decide(policy, turn(false, bob))).toEqual({ denied: false, awaitsPerson: true, callerOnly: true });
+      expect(await decide(policy, turn(false, bob, "app"))).toMatchObject({ denied: true });
+    }
+
+    const replaced = connectaConnection({ url, description: "CRM", gateWrites: true, approval: onlySteered }).approval;
+    expect(await decide(replaced, turn(false, []))).toEqual({ denied: false });
+  },
+);
 
 it("gives a hung connection 10 seconds to list before Eve reports it unavailable", async () => {
   vi.useFakeTimers();

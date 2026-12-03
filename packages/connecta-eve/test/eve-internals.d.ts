@@ -3,7 +3,7 @@
  * points do not reach (https://github.com/vercel/eve/pull/6464). These types
  * restate the rc.10 declarations of the internals the tests drive.
  */
-import type { Approval, ApprovalPolicy } from "eve/tools/approval";
+import type { Approval, ApprovalContext, ApprovalPolicy } from "eve/tools/approval";
 import type { ContextContainer } from "../node_modules/eve/dist/src/context/container.js";
 import type { ContextReader } from "../node_modules/eve/dist/src/context/key.js";
 import type { Draft } from "../node_modules/eve/dist/src/definitions/definition.js";
@@ -22,6 +22,11 @@ export declare function withAgentApproval(
   agent: ApprovalPolicy | undefined,
   own: Approval | undefined,
 ): Approval | undefined;
+
+export declare function evaluateApproval(
+  policy: ApprovalPolicy,
+  context: ApprovalContext,
+): Promise<{ readonly denied: boolean; readonly awaitsPerson?: true; readonly callerOnly?: true }>;
 
 export declare function fromCompiledBundle(bundle: CompiledBundle): SessionAgent;
 

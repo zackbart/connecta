@@ -12,6 +12,18 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+
+function isEveReady(payload) {
+  if (typeof payload !== "object" || payload === null) return false;
+  const { ok, status, workflowId, ...rest } = payload;
+  return (
+    ok === true &&
+    status === "ready" &&
+    typeof workflowId === "string" &&
+    workflowId.length > 0 &&
+    Object.keys(rest).length === 0
+  );
+}
 const option = (name, fallback) => {
   const index = process.argv.indexOf(`--${name}`);
   return index < 0 ? fallback : process.argv[index + 1];
@@ -115,6 +127,7 @@ async function boot(consumer, url, token, transport) {
       try {
         const health = await client.fetch("/eve/v1/health", { signal: AbortSignal.timeout(1_000) });
         assert.ok(health.ok, `Eve health answered ${health.status}`);
+        assert.ok(isEveReady(await health.json()), "Eve health is not ready");
         return { client, close, startupMs: performance.now() - start, pid: child.pid };
       } catch {}
       await new Promise((accept) => setTimeout(accept, 200));

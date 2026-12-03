@@ -143,9 +143,17 @@ No Eve dynamic-value unwrapping is required.
 
 Update the app to `eve@^1.7.0`, reinstall to refresh its lockfile, then rebuild
 and test it before deploying. The helper's APIs and behavior are unchanged and
-need no authoring changes. Session checkpoints, Workflow worlds and Eve's peer
-dependencies are unchanged, so sessions in progress continue after the upgrade.
-From 1.0.2, apply the 1.6 notes below first. Review Eve's release notes for
+need no authoring changes. From 1.0.2, apply the 1.6 notes below first.
+
+What carries over depends on where sessions are stored. In a durable Workflow
+world (Vercel, Postgres, or the local world under `eve start`), sessions continue
+after the upgrade, including a turn waiting for approval. Eve 1.7.0 keeps the 1.6
+session checkpoint format (version 19, reading 18 and 19), the same `@workflow`
+packages and no new world migration. `eve dev` is different: 1.7.0 keeps its
+session inboxes and event streams in memory, not in 1.6's on-disk local world.
+Local dev sessions from 1.6 cannot be resumed or read after the upgrade, and no
+`eve dev` session survives a restart: a turn waiting for approval is lost with
+its process. `--resume` is still accepted but recovers nothing. Review Eve's release notes for
 [1.6.1](https://github.com/vercel/eve/releases/tag/eve%401.6.1) and
 [1.7.0](https://github.com/vercel/eve/releases/tag/eve%401.7.0). These change
 app-owned code and deployments the helper does not manage:
@@ -156,7 +164,10 @@ app-owned code and deployments the helper does not manage:
   retry and runs without asking again. An approval answer's `clientContext` no
   longer schedules extra model steps (1.7.0). The helper's connection uses
   app-scoped tokens and never starts a sign-in, so `gateWrites` asks exactly as
-  before; other connections in the app may now ask where they did not.
+  before; other connections in the app may now ask where they did not. On a
+  connection whose sign-in callback is single-use, a call can ask for sign-in,
+  then approval, then sign-in again: the first callback is spent before the
+  approval pauses the turn. The app's UI should expect that second sign-in.
 - **Dynamic definitions.** Eve evaluates them again after compacting in the middle
   of a turn, and drops their cached results when the turn settles, so a selector
   or predicate runs more often. Memoize lookups with `ctx.memo`, as above. A
@@ -225,10 +236,15 @@ app-owned code and deployments the helper does not manage:
   a steered turn keeps the caller's pool while another person's messages drive
   it. Eve cannot see that choice. In an app that opts into `"retain"`, read
   `ctx.session.auth.steeredBy` in the selector to fall back to a
-  least-privileged pool or in the `when` predicate to hide the connection, or
-  set the connection's `approval` to `steered()` from `eve/tools/approval` so
-  the caller approves calls made while steered. An explicit `approval`
-  replaces `gateWrites`.
+  least-privileged pool or in the `when` predicate to hide the connection. Or
+  keep `gateWrites: true` and add `approval: steered()` from
+  `eve/tools/approval` to the agent in `agent.ts`. Eve applies the stricter of
+  the agent's and the connection's policies, so every turn still asks before a
+  write, and on a steered turn only the caller can approve any tool call.
+  [Approval and writes](#approval-and-writes) shows a connection-only version.
+  Don't set `steered()` as the connection's own `approval`: it replaces
+  `gateWrites`, and on a turn nobody steered it makes no decision, so writes
+  run without asking.
 - **Channel auth.** `routeAuth` honors only thrown `HttpError` instances, not
   any object with a `response` property (1.5.0).
 - **CLI and sandboxes.** `eve dev --no-ui` prints `[DEV] ready at <url>`
@@ -368,6 +384,22 @@ reach the gate only through `execute_code` and `call_destructive_tool`.
 An agent-wide `approval` in Eve's `agent.ts` runs beside the connection's policy
 and the stricter result wins. It can add a gate to Connecta tools, including under
 the default `never()`, and cannot remove one that `gateWrites` set.
+
+To add a rule to the connection alone, compose a policy that falls through to
+`gateConnectaWrites`. For example, with Eve 1.4 or later, this asks the caller
+for every call on a steered turn and gates writes on every other turn:
+
+```ts
+import { steered } from "eve/tools/approval";
+import { connectaConnection, gateConnectaWrites } from "@zackbart/connecta-eve";
+
+const onlySteered = steered();
+
+export default connectaConnection({
+  pool: "assistant",
+  approval: async (ctx) => (await onlySteered(ctx)) ?? gateConnectaWrites(ctx),
+});
+```
 
 The gate uses the host's cached annotations. If a native tool becomes a write, its cached read name is refused before dispatch. Refresh `tools/list` and use the write's name; approval follows the host's policy. Read-only pools refuse writes.
 

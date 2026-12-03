@@ -1,4 +1,5 @@
 export { withAgentApproval } from "../node_modules/eve/dist/src/approval/agent.js";
+export { evaluateApproval } from "../node_modules/eve/dist/src/approval/evaluation.js";
 export { fromCompiledBundle } from "../node_modules/eve/dist/src/definitions/compiled-agent.js";
 export { dynamicConnectionVersions } from "../node_modules/eve/dist/src/definitions/connections.js";
 export { forgetSessionLive, slotsOf } from "../node_modules/eve/dist/src/definitions/state.js";
