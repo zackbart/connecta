@@ -1,5 +1,0 @@
----
-type: fixed
----
-
-Reopening the command palette with ⌘K or Ctrl+K while a previous pick is still closing or loading its page keeps the palette open with its input focused. The earlier pick's heading no longer takes focus from it, so a following Enter picks from the palette and each pick moves page once. After a move to another page, the heading now gives way only when the operator has pressed a key or pointer button and focus rests on another control still on the page; a modifier, a key repeat or a press that moves focus nowhere still lets it land. When Search or Appearance closes and the dialog itself does not return focus, which could happen when the browser was busy and left focus on the page body, the operator UI now returns it: to the element that opened the dialog if it is a control it can address (a top-bar link, the Search, Appearance or Account button, a connector tab or an Appearance scheme tab), otherwise to the dialog's own button, unless a newer request for focus has been made.
