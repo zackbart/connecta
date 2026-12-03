@@ -243,11 +243,30 @@ async function accountCases(): Promise<string[]> {
       account: "inbox_2",
     },
     {
-      name: "a write on an account named by address",
-      args: { query: "create draft bob@example.com" },
-      tool: "create_draft",
+      name: "a read on an account named by address",
+      args: { query: "search bob@example.com email threads", safety: "readOnly" },
+      tool: "search_threads",
       account: "inbox_3",
     },
+    {
+      name: "a write from a named account to another account's address",
+      args: { query: "create draft from alice to bob@example.com" },
+      tool: "create_draft",
+      account: "inbox_1",
+    },
+    {
+      name: "a write at an exact address",
+      args: { query: "inbox_2.create_draft" },
+      tool: "create_draft",
+      account: "inbox_2",
+    },
+    {
+      name: "a write to a recipient address",
+      args: { query: "create draft to bob@example.com" },
+      tool: "create_draft",
+    },
+    { name: "a write on part of a label", args: { query: "support create draft" }, tool: "create_draft" },
+    { name: "a write on two accounts", args: { query: "create draft from alice or bob" }, tool: "create_draft" },
     { name: "a write that names no account", args: { query: "create draft" }, tool: "create_draft" },
     { name: "a write that names only the product", args: { query: "gmail create draft" }, tool: "create_draft" },
     {

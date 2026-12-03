@@ -128,6 +128,10 @@ function normalized(text: string): string {
   return lexicalTokens(text).join(" ");
 }
 
+export function foldedName(text: string): string {
+  return text.normalize("NFKC").toUpperCase().toLowerCase().normalize("NFKC").replace(/\s+/g, " ").trim();
+}
+
 /** Distinct normalized terms in query order, shared by ranking and feedback. */
 export function lexicalQueryTerms(query: string): string[] {
   return [...new Set(lexicalTokens(query))];

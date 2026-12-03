@@ -3779,7 +3779,7 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(() => workAccount(overrides)).toThrow(message);
     });
 
-    it("declares each product's account from label, with an address only where config fixes one (#1545)", NODE, () => {
+    it("declares each product's account from label, with an address only from a fixed subject (#1545)", NODE, () => {
       const accounts = (overrides: Record<string, unknown>) =>
         workAccount({ products: ["gmail", "drive"], ...overrides }).map((connector) => connector.account);
       const labeled = (address?: string) =>
@@ -3788,10 +3788,8 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(accounts({ label: "Work" })).toEqual([undefined, ...labeled()]);
       expect(accounts({ label: "Work", accounts: "alice@org.example" })).toEqual([undefined, ...labeled()]);
       const sharedGrant = (allowed: unknown) => accounts({ label: "Work", authScope: "shared", accounts: allowed });
-      expect(sharedGrant("alice@org.example")).toEqual([undefined, ...labeled("alice@org.example")]);
-      expect(sharedGrant(["alice@org.example"])).toEqual([undefined, ...labeled("alice@org.example")]);
-      expect(sharedGrant(["alice@org.example", "bob@org.example"])).toEqual([undefined, ...labeled()]);
-      expect(sharedGrant({ domain: "org.example" })).toEqual([undefined, ...labeled()]);
+      expect(sharedGrant("alice@org.example")).toEqual([undefined, ...labeled()]);
+      expect(sharedGrant(["alice@org.example"])).toEqual([undefined, ...labeled()]);
       const delegated = (subject: unknown) =>
         accounts({ label: "Work", oauth: undefined, authScope: undefined, serviceAccount: account(), subject });
       expect(delegated("alice@org.example")).toEqual(labeled("alice@org.example"));
@@ -3805,7 +3803,7 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       NODE,
       async () => {
         const namespace = "https://clerk.example.test";
-        const inventory = async (connectors: Connector[], pool?: string[]) => {
+        const inventory = async (connectors: Connector[], pool?: string[], unlisted?: string[]) => {
           const connecta = createTestConnecta({
             connectors,
             auth: ["alice", "bob"].map((user) => ({
@@ -3813,7 +3811,13 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
               activityActorNamespace: namespace,
             })),
             maintainers: [{ namespace, id: "alice" }],
-            ...(pool ? { pools: { team: { tools: pool, members: [{ namespace, id: "bob" }] } } } : {}),
+            ...(pool
+              ? {
+                  pools: {
+                    team: { tools: pool, members: [{ namespace, id: "bob" }], ...(unlisted ? { unlisted } : {}) },
+                  },
+                }
+              : {}),
             storage: memoryStorage(),
             publicUrl: BASE,
             logger: silentLogger,
@@ -3869,6 +3873,12 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         const ownerOnly = await inventory(workAccount({ label: "Work", products: ["gmail"] }), ["work"]);
         expect(ownerOnly.line).toMatch(/^work \(/);
         expect(ownerOnly.listed).toEqual(["work"]);
+
+        const work = () => workAccount({ label: "Work", products: ["gmail", "drive"] });
+        const hiddenProduct = await inventory(work(), ["work", "work_gmail"], ["work_gmail"]);
+        expect(hiddenProduct.listed).toEqual(["work"]);
+        const oneHidden = await inventory(work(), ["work", "work_gmail", "work_drive"], ["work_gmail"]);
+        expect(oneHidden.listed).toEqual(["work_drive"]);
       },
     );
 

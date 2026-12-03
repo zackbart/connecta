@@ -127,10 +127,10 @@ const accountText = (maxLength: number) =>
         value === "" ||
         value !== value.trim() ||
         value.length > maxLength ||
-        /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
+        /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
       ) {
         throw new ConfigError(
-          `${path} must be a non-empty single line of at most ${maxLength} characters, without surrounding whitespace.`,
+          `${path} must be a non-empty single line of at most ${maxLength} characters, without surrounding whitespace or control or format characters.`,
         );
       }
     },

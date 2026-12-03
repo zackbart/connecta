@@ -252,10 +252,12 @@ offset plus its row count, the last page carries neither, `total` is stable and
 equals the rows walked, and no address repeats.
 
 **Account cases** run against three Gmail connectors whose ids name nobody, so only
-their `account` metadata tells them apart. A read or write that names an account by
-label or address must show that account's row without `accountUnspecified`. A write
-that names no account, one that names only the product, and a read meant for every
-account must carry it. Every row must reach all three accounts through `address` and
+their `account` metadata tells them apart. A read or write that names one account by
+label, a read that names one by address, a write from one account to another's
+address, and a write at an exact tool address must show that account's row without
+`accountUnspecified`. A write that names no account, only the product, part of a
+label, two accounts or only a recipient's address, and a read meant for every
+account, must carry it. Every row must reach all three accounts through `address` and
 `alsoOn`, and the page's `connectors` map must label each. These cases pass or fail
 on their own and move no score.
 

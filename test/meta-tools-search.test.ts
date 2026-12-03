@@ -644,10 +644,15 @@ describe("search_tools", () => {
 
     expect(await row("send message", "send_message")).toEqual(["mail", true, 2]);
     expect(await row("mail send message", "send_message")).toEqual(["mail", true, 2]);
-    expect(await row("sales send message", "send_message")).toEqual(["mail_2", true, 2]);
+    expect(await row("sales send message", "send_message")).toEqual(["mail_2", undefined, 2]);
+    expect(await row("sales archive send message", "send_message")).toEqual(["mail_3", undefined, 2]);
+    expect(await row("sales and support desk send message", "send_message")).toEqual(["mail", true, 2]);
     expect(await row("send message to carol@example.com", "send_message")).toEqual(["mail", true, 2]);
-    expect(await row("desk send message", "send_message")).toEqual(["mail", undefined, 2]);
-    expect(await row("archive search threads", "search_threads")).toEqual(["mail_3", undefined, 2]);
+    expect(await row("desk send message", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("support desk send message", "send_message")).toEqual(["mail", undefined, 2]);
+    expect(await row("archive search threads", "search_threads")).toEqual(["mail", true, 2]);
+    expect(await row("example.com search threads", "search_threads")).toEqual(["mail", true, 2]);
+    expect(await row("bob@example.com send message", "send_message")).toEqual(["mail", true, 2]);
     expect(await row("bob@example.com search threads", "search_threads")).toEqual(["mail_2", undefined, 2]);
     expect(await row("mail_3 send message", "send_message")).toEqual(["mail_3", undefined, 2]);
     expect(await row("send message", "send_message", "mail_2")).toEqual(["mail_2", undefined, undefined]);
@@ -673,6 +678,100 @@ describe("search_tools", () => {
     const page = textOf(await apart.searchTools({ query: "send message" })) as SearchResult;
     expect(page.tools[0]).toMatchObject({ alsoOn: ["post.send_message"] });
     expect(page.tools[0]).not.toHaveProperty("accountUnspecified");
+  });
+
+  it("names an account only by its whole label, id or address, judged against every visible account (#1545)", async () => {
+    const send: ToolDef = {
+      name: "send_message",
+      description: "Send one message.",
+      annotations: { readOnlyHint: false },
+    };
+    type Mail = [id: string, label: string, address?: string | undefined, tool?: ToolDef];
+    const pageOf = async (query: string, accounts: Mail[]) => {
+      const connectors = accounts.map(([id, label, address, tool = send]) =>
+        connectorWith({
+          id,
+          kind: "api",
+          tools: [tool],
+          account: { product: "Gmail", label, ...(address ? { address } : {}) },
+        }),
+      );
+      return textOf(await createMetaTools(makeRegistry(connectors), BASE).searchTools({ query })) as SearchResult & {
+        tools: Array<{ accountUnspecified?: true }>;
+        absence?: unknown;
+      };
+    };
+    const shown = async (query: string, accounts: Mail[]) => {
+      const row = (await pageOf(query, accounts)).tools.find(({ alsoOn }) => alsoOn)!;
+      return [row.address, row.accountUnspecified];
+    };
+
+    const pair: Mail[] = [
+      ["box_1", "Personal", "alice@example.com"],
+      ["box_2", "Work", "alice@corp.co.uk"],
+    ];
+    expect(await shown("send message from personal to customer@corp.co.uk", pair)).toEqual([
+      "box_1.send_message",
+      undefined,
+    ]);
+    for (const query of [
+      "send message to alice@corp.co.uk",
+      "send message to bob@work.example",
+      "send message to bob@my-work-team.example",
+      "send message to work.example",
+      "send message about pre-work",
+      "send message from personal or work",
+      "gmail send message",
+      "gmail send",
+    ])
+      expect([query, ...(await shown(query, pair))]).toEqual([query, "box_1.send_message", true]);
+    expect(await shown("Send message from Work.", pair)).toEqual(["box_2.send_message", undefined]);
+
+    const tooled: Mail[] = [
+      ["gmail", "Home"],
+      ["gmail_2", "Message"],
+    ];
+    expect(await shown("gmail.send_message", tooled)).toEqual(["gmail.send_message", undefined]);
+    expect(await shown("gmail_2.send_message", tooled)).toEqual(["gmail_2.send_message", undefined]);
+    expect((await shown("send message", tooled))[1]).toBe(true);
+    expect((await shown("gmail send message", tooled))[1]).toBe(true);
+    expect((await shown("gmail send", tooled))[1]).toBe(true);
+
+    expect((await shown("gmail send", [["gmail", "Home"], pair[1]!]))[1]).toBe(true);
+
+    const apart: Mail[] = [
+      ["box_1", "Sales East"],
+      ["box_2", "Support"],
+      ["box_3", "Sales West", undefined, { ...send, description: "Send one message now." }],
+    ];
+    expect((await shown("sales send message", apart))[1]).toBe(true);
+    expect((await shown("sales west send message", apart))[1]).toBe(true);
+    expect(await shown("sales east send message", apart)).toEqual(["box_1.send_message", undefined]);
+    expect((await shown("sales west send message", [["sales", "Sales"], apart[1]!, apart[2]!]))[1]).toBe(true);
+
+    const ids: Mail[] = [
+      ["work_gmail", "Alpha"],
+      ["work_gmail_archive", "Beta"],
+      ["work", "Gamma"],
+    ];
+    expect(await shown("work_gmail send message", ids)).toEqual(["work_gmail.send_message", undefined]);
+    expect(await shown("send message with work gmail archive", ids)).toEqual([
+      "work_gmail_archive.send_message",
+      undefined,
+    ]);
+
+    const unicode: Mail[] = [
+      ["box_1", "大阪"],
+      ["box_2", "東京"],
+      ["box_3", "Café Straße"],
+    ];
+    expect(await shown("東京 send message", unicode)).toEqual(["box_2.send_message", undefined]);
+    expect(await shown("send message CAFE\u0301 STRASSE", unicode)).toEqual(["box_3.send_message", undefined]);
+    expect((await shown("東京都 send message", unicode))[1]).toBe(true);
+
+    const titleless = await pageOf("gmail send message", pair);
+    expect(titleless).not.toHaveProperty("absence");
+    expect(titleless.tools[0]).toMatchObject({ address: "box_1.send_message", accountUnspecified: true });
   });
 
   it("groups on declared facts only, so an isolate's observed output schemas never move a page", async () => {
