@@ -3405,7 +3405,7 @@ describe("pre-connect cached catalogs", () => {
     const leases = await Promise.all((await d.health()).map((key) => d.store.get(key)));
     expect(leases.every((raw) => JSON.parse(raw!).refresh === true)).toBe(true);
     // The refreshes stay held; the native listing's own requests go straight through.
-    for (const downstream of d.downstreams) downstream.control.held = undefined;
+    for (const downstream of d.downstreams) delete downstream.control.held;
     const native = d.request();
     try {
       const listed = await native.service.listCatalogs(undefined, true);
