@@ -2833,6 +2833,111 @@ it("serves nothing stored under a GitHub token after the token changes, even whe
   }
 });
 
+it("stores a GitHub source with a tokenIdentity once for every token it rotates through", async () => {
+  let current = TOKEN;
+  const t = await githubDeployment({ token: () => current, tokenIdentity: "app-installation/skills" });
+  try {
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    const snapshots = async () =>
+      (await t.storage.list("skill-source:v1:team:")).filter((key) => key.endsWith(":snapshot"));
+    expect(await snapshots()).toHaveLength(1);
+
+    current = "other-skills-token-0123456789abcdef";
+    t.advance(301);
+    t.fixture.reset();
+    expect(await t.names()).toEqual(TEAM);
+    expect(t.fixture.paths()).toEqual(["commits/main"]);
+    expect(t.fixture.exchanges[0]?.headers.get("authorization")).toBe(`Bearer ${current}`);
+    expect(await snapshots()).toHaveLength(1);
+
+    const tokens = ["fourth-skills-token-0123456789abcdef", "fifth-skills-token-0123456789abcdef"];
+    const readers = tokens.map((token) => t.isolate({ token: () => token, tokenIdentity: "app-installation/skills" }));
+    t.advance(301);
+    t.fixture.reset();
+    expect(await Promise.all(readers.map((reader) => t.names(reader)))).toEqual([TEAM, TEAM]);
+    expect(t.fixture.paths()).toEqual(["commits/main"]);
+    expect(tokens.map((token) => `Bearer ${token}`)).toContain(t.fixture.exchanges[0]?.headers.get("authorization"));
+    expect(await snapshots()).toHaveLength(1);
+
+    current = "third-skills-token-0123456789abcdef";
+    t.fixture.intercept(() => new Response("{}", { status: 503 }));
+    t.advance(301);
+    t.fixture.reset();
+    expect(await t.names()).toEqual(TEAM);
+    expect(t.fixture.paths()).toEqual(["commits/main"]);
+    expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "http_status" }]]);
+  } finally {
+    endGithubDeployment();
+  }
+});
+
+it("serves a tokenIdentity's stored GitHub snapshot from a process that never resolved a token when the function fails", async () => {
+  const identity = "app-installation/skills";
+  const t = await githubDeployment({ token: () => TOKEN, tokenIdentity: identity });
+  try {
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    t.fixture.reset();
+    let calls = 0;
+    const cold = t.isolate({
+      token: () => {
+        calls++;
+        throw new Error("vault unavailable");
+      },
+      tokenIdentity: identity,
+    });
+    t.advance(301);
+    expect(await t.names(cold)).toEqual(TEAM);
+    expect(calls).toBe(1);
+    expect(t.fixture.exchanges).toEqual([]);
+    expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "token_unavailable" }]]);
+
+    t.advance(301);
+    expect(await t.names(t.isolate({ token: () => TOKEN, tokenIdentity: "another-identity" }))).toEqual(TEAM);
+    expect(t.blobs()).toBe(5);
+  } finally {
+    endGithubDeployment();
+  }
+});
+
+it("keeps a tokenIdentity's snapshot apart from every per-token partition in the same store", async () => {
+  const identity = "app-installation/skills";
+  const t = await githubDeployment({ token: () => TOKEN, tokenIdentity: identity });
+  try {
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    t.fixture.intercept(() => new Response("{}", { status: 503 }));
+    for (const token of [identity, `\0identity\0${identity}`, `\0\0identity\0${identity}`]) {
+      t.fixture.reset();
+      await expect(
+        t.read(t.isolate({ token, tokenIdentity: undefined } as never)).list(),
+        JSON.stringify(token),
+      ).rejects.toMatchObject({
+        code: "unavailable",
+      });
+    }
+  } finally {
+    endGithubDeployment();
+  }
+});
+
+it("refuses a tokenIdentity without a token function or outside 1 to 128 printable ASCII characters", () => {
+  const valid = { repo: REPO, path: SKILLS_PATH, ref: "main" };
+  expect(() => githubSkills("team", { ...valid, token: TOKEN, tokenIdentity: "app" })).toThrow(
+    "tokenIdentity needs a token function",
+  );
+  expect(() => githubSkills("team", { ...valid, tokenIdentity: "app" })).toThrow(
+    "tokenIdentity needs a token function",
+  );
+  for (const tokenIdentity of ["", "has space", "x".repeat(129), "caf\u00e9", 7 as never]) {
+    expect(() => githubSkills("team", { ...valid, token: () => TOKEN, tokenIdentity })).toThrow(
+      "tokenIdentity must be 1 to 128 printable ASCII characters",
+    );
+  }
+  expect(githubSkills("team", { ...valid, token: () => TOKEN, tokenIdentity: "x".repeat(128) }).id).toBe("team");
+});
+
 it("requires a credential vault for a GitHub source with a token, and none without one", async () => {
   const valid = { repo: REPO, path: SKILLS_PATH, ref: "main" };
   expect(() => makeRegistry([], { skillSources: [githubSkills("team", { ...valid, token: TOKEN })] } as never)).toThrow(
