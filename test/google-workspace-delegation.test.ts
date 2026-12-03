@@ -3779,6 +3779,109 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(() => workAccount(overrides)).toThrow(message);
     });
 
+    it("declares each product's account from label, with an address only from a fixed subject (#1545)", NODE, () => {
+      const accounts = (overrides: Record<string, unknown>) =>
+        workAccount({ products: ["gmail", "drive"], ...overrides }).map((connector) => connector.account);
+      const labeled = (address?: string) =>
+        ["Gmail", "Google Drive"].map((product) => ({ product, label: "Work", ...(address ? { address } : {}) }));
+      expect(accounts({})).toEqual([undefined, undefined, undefined]);
+      expect(accounts({ label: "Work" })).toEqual([undefined, ...labeled()]);
+      expect(accounts({ label: "Work", accounts: "alice@org.example" })).toEqual([undefined, ...labeled()]);
+      const sharedGrant = (allowed: unknown) => accounts({ label: "Work", authScope: "shared", accounts: allowed });
+      expect(sharedGrant("alice@org.example")).toEqual([undefined, ...labeled()]);
+      expect(sharedGrant(["alice@org.example"])).toEqual([undefined, ...labeled()]);
+      const delegated = (subject: unknown) =>
+        accounts({ label: "Work", oauth: undefined, authScope: undefined, serviceAccount: account(), subject });
+      expect(delegated("alice@org.example")).toEqual(labeled("alice@org.example"));
+      expect(delegated(() => "alice@org.example")).toEqual(labeled());
+      expect(() => accounts({ label: " " })).toThrow(/account\.label/);
+      expect(() => accounts({ account: { product: "Gmail", label: "Work" } })).toThrow(/Unknown option.*account/);
+    });
+
+    it(
+      "keeps a labeled account's tool-less connector off the inventory beside its products only (#1545)",
+      NODE,
+      async () => {
+        const namespace = "https://clerk.example.test";
+        const inventory = async (connectors: Connector[], pool?: string[], unlisted?: string[]) => {
+          const connecta = createTestConnecta({
+            connectors,
+            auth: ["alice", "bob"].map((user) => ({
+              ...fakeClerkAuth({ token: user, userId: user, signInUrl: "https://accounts.example/sign-in" }),
+              activityActorNamespace: namespace,
+            })),
+            maintainers: [{ namespace, id: "alice" }],
+            ...(pool
+              ? {
+                  pools: {
+                    team: { tools: pool, members: [{ namespace, id: "bob" }], ...(unlisted ? { unlisted } : {}) },
+                  },
+                }
+              : {}),
+            storage: memoryStorage(),
+            publicUrl: BASE,
+            logger: silentLogger,
+          });
+          const token = pool ? "bob" : "alice";
+          const tools = (await readJsonRpc(await mcpRpc(connecta, "tools/list", {}, { token }))).result.tools;
+          const initialized = await readJsonRpc(
+            await mcpRpc(
+              connecta,
+              "initialize",
+              { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } },
+              { token },
+            ),
+          );
+          const authorize = await readJsonRpc(
+            await mcpRpc(
+              connecta,
+              "tools/call",
+              { name: "authorize_connector", arguments: { connector: "work" } },
+              { token },
+            ),
+          );
+          await connecta.close();
+          return {
+            line: tools
+              .find((tool: { name: string }) => tool.name === "execute_code")
+              .description.match(/^Connectors: (.*)\. \*|^Connectors: (.*)\.$/m)
+              .slice(1)
+              .find(Boolean),
+            listed: initialized.result.capabilities.extensions["dev.connecta/endpoint"].connectors
+              .filter((connector: { unlisted?: true }) => !connector.unlisted)
+              .map((connector: { id: string }) => connector.id),
+            authorize: authorize.result.content[0].text as string,
+          };
+        };
+        const home = () =>
+          googleAccount("home", {
+            purpose: "Home",
+            oauth: CLIENT,
+            authScope: "personal",
+            label: "Family",
+            products: ["gmail"],
+          });
+        const grouped = await inventory([...workAccount({ label: "Work", products: ["gmail", "drive"] }), ...home()]);
+        expect(grouped.line).toMatch(/^Gmail: work_gmail\*, home_gmail\* \(Family\); work_drive\*? \(Google Drive; /);
+        expect(grouped.listed).toEqual(["work_gmail", "work_drive", "home_gmail"]);
+        expect(grouped.authorize).not.toContain("Unknown connector");
+
+        const unlabeled = await inventory(workAccount({ products: ["gmail"] }));
+        expect(unlabeled.line).toMatch(/^work \(/);
+        expect(unlabeled.listed).toEqual(["work", "work_gmail"]);
+
+        const ownerOnly = await inventory(workAccount({ label: "Work", products: ["gmail"] }), ["work"]);
+        expect(ownerOnly.line).toMatch(/^work \(/);
+        expect(ownerOnly.listed).toEqual(["work"]);
+
+        const work = () => workAccount({ label: "Work", products: ["gmail", "drive"] });
+        const hiddenProduct = await inventory(work(), ["work", "work_gmail"], ["work_gmail"]);
+        expect(hiddenProduct.listed).toEqual(["work"]);
+        const oneHidden = await inventory(work(), ["work", "work_gmail", "work_drive"], ["work_gmail"]);
+        expect(oneHidden.listed).toEqual(["work_drive"]);
+      },
+    );
+
     it("describes which connector holds each product's grant", NODE, () => {
       const connecta = createTestConnecta({ connectors: workAccount({ products: ["gmail"] }), logger: silentLogger });
       const described = connecta.describeConfig().connectors.map((connector) => [connector.id, connector.grantOwner]);

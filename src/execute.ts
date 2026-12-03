@@ -80,8 +80,10 @@ import { executorProgram } from "./runtime/executor.js";
 import {
   connectorGuide,
   connectorGuideRequired,
+  connectorInventoryLabel,
   connectorInventoryPurpose,
   connectorInventoryTitle,
+  grantOnlyConnectors,
   hasConnectorGuides,
   SkillsRegistry,
 } from "./skills.js";
@@ -2482,12 +2484,17 @@ const CONNECTOR_PURPOSE_MAX_BYTES = 57;
 
 type InventoryConnector = ReturnType<RegistryView["listConnectors"]>[number];
 
-interface InventoryEntry {
-  readonly inputs: readonly unknown[];
-  readonly guideFirst: boolean;
+interface InventoryLine {
   readonly bare: string;
   readonly titled: string;
   readonly described: string;
+}
+
+interface InventoryEntry extends InventoryLine {
+  readonly inputs: readonly unknown[];
+  readonly guideFirst: boolean;
+  readonly product: string | undefined;
+  readonly labeled: string;
 }
 
 const inventoryInputs = (connector: InventoryConnector): readonly unknown[] => {
@@ -2500,15 +2507,22 @@ const inventoryInputs = (connector: InventoryConnector): readonly unknown[] => {
     typeof guide === "object",
     typeof guide === "object" ? guide.content : guide,
     typeof guide === "object" ? guide.required : undefined,
+    connector.account?.product,
+    connector.account?.label,
   ];
 };
 
 /** The inputs as the connector they were read from, so an entry's text is a function of its key alone. */
 const inventoryFacts = (
   connector: InventoryConnector,
-): { inputs: readonly unknown[]; facts: ConnectorInventoryFacts } => {
+): {
+  inputs: readonly unknown[];
+  facts: ConnectorInventoryFacts;
+  product: string | undefined;
+  label: string | undefined;
+} => {
   const inputs = inventoryInputs(connector);
-  const [id, title, description, readOnly, structured, content, required] = inputs as [
+  const [id, title, description, readOnly, structured, content, required, product, label] = inputs as [
     string,
     string | undefined,
     string | undefined,
@@ -2516,11 +2530,15 @@ const inventoryFacts = (
     boolean,
     string | undefined,
     boolean | undefined,
+    string | undefined,
+    string | undefined,
   ];
   const usageGuide =
     structured && content !== undefined ? { content, ...(required === undefined ? {} : { required }) } : content;
   return {
     inputs,
+    product,
+    label,
     facts: {
       id,
       ...(title === undefined ? {} : { title }),
@@ -2534,7 +2552,7 @@ const inventoryFacts = (
 const inventoryEntries = new WeakMap<InventoryConnector, InventoryEntry>();
 
 function inventoryEntry(connector: InventoryConnector): InventoryEntry {
-  const { inputs, facts } = inventoryFacts(connector);
+  const { inputs, facts, product, label } = inventoryFacts(connector);
   const cached = inventoryEntries.get(connector);
   if (cached !== undefined && cached.inputs.every((input, index) => input === inputs[index])) return cached;
   const guideFirst = connectorGuide(facts) !== undefined && connectorGuideRequired(facts);
@@ -2545,15 +2563,43 @@ function inventoryEntry(connector: InventoryConnector): InventoryEntry {
     const present = notes.filter((note) => note !== undefined);
     return present.length > 0 ? `${bare} (${present.join("; ")})` : bare;
   };
-  const entry = { inputs, guideFirst, bare, titled: noted([title]), described: noted([title, purpose]) };
+  const entry = {
+    inputs,
+    guideFirst,
+    bare,
+    titled: noted([title]),
+    described: noted([title, purpose]),
+    product,
+    labeled: label === undefined ? bare : noted([connectorInventoryLabel(facts.id, label)]),
+  };
   inventoryEntries.set(connector, entry);
   return entry;
 }
 
+function inventoryLines(entries: readonly InventoryEntry[]): readonly InventoryLine[] {
+  const products = new Map<string, InventoryEntry[]>();
+  for (const entry of entries) {
+    if (entry.product === undefined) continue;
+    const accounts = products.get(entry.product);
+    if (accounts) accounts.push(entry);
+    else products.set(entry.product, [entry]);
+  }
+  return entries.flatMap((entry) => {
+    const accounts = entry.product === undefined ? [] : products.get(entry.product)!;
+    if (accounts.length < 2) return [entry];
+    if (accounts[0] !== entry) return [];
+    const grouped = (text: (account: InventoryEntry) => string) => `${entry.product}: ${accounts.map(text).join(", ")}`;
+    const titled = grouped((account) => account.labeled);
+    return [{ bare: grouped((account) => account.bare), titled, described: titled }];
+  });
+}
+
 /**
- * Every configured connector, from configuration alone. Detail degrades before
- * names do: purposes go first, from the end of registry order, then titles, and
- * only past the byte cap do whole entries give way to an exact omission count.
+ * Every connector the caller sees, from configuration alone. Detail degrades before
+ * names do: purposes go first, from the end of registry order, then titles and
+ * account labels, then product headings, and only past the byte cap do whole
+ * entries give way to an exact omission count. Entries are separated by "; "
+ * beside a product's own comma-separated accounts.
  * The cap is the smaller of CONNECTOR_INVENTORY_MAX_BYTES and the room the
  * longest program-tool description leaves under the host cut-off.
  * Search and describe name optional guides.
@@ -2561,17 +2607,20 @@ function inventoryEntry(connector: InventoryConnector): InventoryEntry {
 function connectorInventory(connectors: readonly InventoryConnector[], maxBytes: number): string {
   const prefix = "Connectors: ";
   if (connectors.length === 0) return `${prefix}none.`;
-  const entries = connectors.map(inventoryEntry);
+  const grantOnly = grantOnlyConnectors(connectors);
+  const entries = connectors.filter((connector) => !grantOnly.has(connector)).map(inventoryEntry);
+  const lines = inventoryLines(entries);
+  const separator = lines.length < entries.length ? "; " : ", ";
   const fits = (line: string) => boundedEchoText(line, maxBytes) === line;
   const legend = (shown: readonly InventoryEntry[]) =>
     shown.some((entry) => entry.guideFirst) ? REQUIRED_GUIDE_LEGEND : "";
   const fullLegend = legend(entries);
   const described = (purposes: number) =>
-    `${prefix}${entries.map((entry, index) => (index < purposes ? entry.described : entry.titled)).join(", ")}.${fullLegend}`;
+    `${prefix}${lines.map((line, index) => (index < purposes ? line.described : line.titled)).join(separator)}.${fullLegend}`;
   if (fits(described(0))) {
     // The most entries, in registry order, whose purposes still fit.
     let shown = 0;
-    let over = entries.length + 1;
+    let over = lines.length + 1;
     while (over - shown > 1) {
       const middle = Math.floor((shown + over) / 2);
       if (fits(described(middle))) shown = middle;
@@ -2579,8 +2628,10 @@ function connectorInventory(connectors: readonly InventoryConnector[], maxBytes:
     }
     return described(shown);
   }
-  const untitled = `${prefix}${entries.map((entry) => entry.bare).join(", ")}.${fullLegend}`;
+  const untitled = `${prefix}${lines.map((line) => line.bare).join(separator)}.${fullLegend}`;
   if (fits(untitled)) return untitled;
+  const ungrouped = `${prefix}${entries.map((entry) => entry.bare).join(", ")}.${fullLegend}`;
+  if (fits(ungrouped)) return ungrouped;
   const truncated = (shown: number) => {
     const kept = entries.slice(0, shown);
     const names = kept.map((entry) => entry.bare).join(", ");

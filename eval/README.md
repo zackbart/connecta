@@ -251,6 +251,14 @@ case the first page must carry `hasMore: true` and a `nextOffset` equal to its
 offset plus its row count, the last page carries neither, `total` is stable and
 equals the rows walked, and no address repeats.
 
+**Account cases** run against three Gmail connectors whose ids name nobody, so only
+their `account` metadata tells them apart. A read that names one account by label,
+address or id must show it without `accountUnspecified`; a read meant for every
+account must carry it. A write must carry it whatever its text says, showing an
+account named by label, and only a query that is one exact address clears it. Every row must reach all three accounts through `address` and
+`alsoOn`, and the page's `connectors` map must label each. These cases pass or fail
+on their own and move no score.
+
 **Gate**: for both sets, all and read-only, R@5 may not fall more than 0.02 below
 the baseline and MRR more than 0.01; the scored query counts must match. On the
 main set that admits two lost queries at R@5 and fails a third; on the held-out

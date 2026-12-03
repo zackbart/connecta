@@ -13,6 +13,7 @@ import { activityHistory } from "../src/activity.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { CONNECTOR_INVENTORY_MAX_BYTES } from "../src/execute.js";
 import { calcApi, fakeClerkAuth, makeDeployment, mcpRpc, readJsonRpc } from "./fixtures/http.js";
+import { connectorWith } from "./fixtures/connectors.js";
 import { createTestConnecta, required } from "./helpers.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
 
@@ -537,6 +538,58 @@ describe("server /mcp end-to-end", () => {
     await purposeApp.close();
     expect(listTools).not.toHaveBeenCalled();
     expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it("lists a product's accounts as one inventory entry of real connector ids (#1545)", async () => {
+    const account = (id: string, product: string, label: string, required = true): Connector => ({
+      ...connectorWith({ id }),
+      title: product,
+      description: `Purpose of ${id}`,
+      account: { product, label },
+      ...(required ? { usageGuide: { content: `# ${id}`, required: true } } : {}),
+    });
+    const inventory = async (connectors: Connector[]) => {
+      const c = createTestConnecta({ connectors, auth: machineAuth(TOKEN), storage: memoryStorage(), publicUrl: BASE });
+      const listed = await readJsonRpc(await mcpRpc(c, "tools/list", {}, { token: TOKEN }));
+      await c.close();
+      const lines = ["execute_code", "execute_read_code"].map(
+        (name) =>
+          listed.result.tools
+            .find((tool: { name: string }) => tool.name === name)
+            .description.match(/^Connectors: .*$/m)?.[0] as string,
+      );
+      expect(lines[1]).toBe(lines[0]);
+      return lines[0]!;
+    };
+    const legend = ' *Read connecta.skill("connector:<id>") before its first call.';
+    const crm = { ...connectorWith({ id: "crm" }), title: "Customer CRM", description: "Accounts and contracts" };
+    const alice = account("mail_alice", "Mail", "Alice");
+    const shared = account("mail_2", "Mail", "Support inbox");
+    expect(await inventory([alice, crm, shared])).toBe(
+      `Connectors: Mail: mail_alice*, mail_2* (Support inbox); crm (Customer CRM; Accounts and contracts).${legend}`,
+    );
+    expect(await inventory([alice, crm])).toBe(await inventory([{ ...alice, account: undefined } as never, crm]));
+    expect(await inventory([alice, crm])).toBe(
+      `Connectors: mail_alice* (Purpose of mail_alice), crm (Customer CRM; Accounts and contracts).${legend}`,
+    );
+    shared.account!.label = "Billing inbox";
+    expect(await inventory([alice, shared])).toContain("mail_2* (Billing inbox)");
+
+    const ids = (count: number) =>
+      Array.from({ length: count }, (_, index) => `account-${String(index).padStart(3, "0")}`);
+    const accounts = (count: number, product: string) =>
+      ids(count).map((id, index) => account(id, product, `Distinct label ${index}`, false));
+    const size = (line: string) => new TextEncoder().encode(line).length;
+    const unlabeled = await inventory(accounts(60, "Mail"));
+    expect(unlabeled).toBe(`Connectors: Mail: ${ids(60).join(", ")}.`);
+    const room = 1_024 - size(`Connectors: ${ids(77).join(", ")}.`);
+    expect(room).toBeGreaterThanOrEqual(0);
+    expect(await inventory(accounts(77, "P".repeat(64)))).toBe(`Connectors: ${ids(77).join(", ")}.`);
+    const truncated = await inventory(accounts(120, "Mail"));
+    const shown = truncated.slice("Connectors: ".length).split("; +")[0]!.split(", ");
+    expect(shown).toEqual(ids(120).slice(0, shown.length));
+    expect(truncated).toBe(`Connectors: ${shown.join(", ")}; +${120 - shown.length} more.`);
+    for (const line of [unlabeled, truncated]) expect(size(line)).toBeLessThanOrEqual(CONNECTOR_INVENTORY_MAX_BYTES);
   });
 
   it.each(["search_tools", "execute_code"] as const)(

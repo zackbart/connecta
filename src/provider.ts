@@ -15,6 +15,7 @@ import { aliasCallIdentity } from "./provider-call-facts.js";
 import { isConnectorCallErrorCode, type ConnectorCallErrorCode } from "./errors.js";
 import type {
   Connector,
+  ConnectorAccount,
   ConnectorCallAdmissionPolicy,
   ConnectorCallAdmissionRule,
   ConnectorDescription,
@@ -36,6 +37,8 @@ export interface ProviderOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: ConnectorAccount;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<Connector["members"]>;
   /** Optional per-runtime downstream call-admission policy. */
@@ -116,10 +119,40 @@ export const MEMBERS = opaque<NonNullable<Connector["members"]>>({
   },
 });
 
+const accountText = (maxLength: number) =>
+  opaque<string>({
+    check(value, path) {
+      if (
+        typeof value !== "string" ||
+        value === "" ||
+        value !== value.trim() ||
+        value.length > maxLength ||
+        /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
+      ) {
+        throw new ConfigError(
+          `${path} must be a non-empty single line of at most ${maxLength} characters, without surrounding whitespace or control or format characters.`,
+        );
+      }
+    },
+  });
+
+const account = object({
+  product: required(accountText(64)),
+  label: required(accountText(64)),
+  address: accountText(320),
+});
+
+export const ACCOUNT = opaque<ConnectorAccount>({
+  check(value, path) {
+    account.parse(assertKnownOptions(value, path, account), path);
+  },
+});
+
 /** Options every maintained provider shares. */
 export const PROVIDER_COMMON = {
   ...keys("title", "authScope", "purpose", "instructions", "maxResultBytes"),
   readOnly: READ_ONLY,
+  account: ACCOUNT,
   members: MEMBERS,
   callAdmission: CALL_ADMISSION,
 };
@@ -461,6 +494,7 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
     options = assertKnownOptions(options, `${factory}(${JSON.stringify(id)})`, shape);
     if (options?.readOnly !== undefined)
       READ_ONLY.parse(options.readOnly, `${factory}(${JSON.stringify(id)}).readOnly`);
+    if (options?.account !== undefined) ACCOUNT.parse(options.account, `${factory}(${JSON.stringify(id)}).account`);
     if (options?.members !== undefined) MEMBERS.parse(options.members, `${factory}(${JSON.stringify(id)}).members`);
     const admission = options == null ? undefined : options.callAdmission;
     if (admission !== undefined) CALL_ADMISSION.parse(admission, `${factory}(${JSON.stringify(id)}).callAdmission`);
@@ -471,6 +505,7 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
   const describe = connector.describe?.bind(connector);
   const ownDescribe = Object.getOwnPropertyDescriptor(connector, "describe");
   const ownReadOnly = Object.getOwnPropertyDescriptor(connector, "readOnly");
+  const ownAccount = Object.getOwnPropertyDescriptor(connector, "account");
   const ownMembers = Object.getOwnPropertyDescriptor(connector, "members");
   // Keep the receiver of prototype methods (including private fields). When
   // the description cannot be replaced, inherit the whole connector instead
@@ -479,6 +514,7 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
     Object.isExtensible(connector) &&
     (!ownDescribe || ownDescribe.configurable) &&
     (options.readOnly === undefined || !ownReadOnly || ownReadOnly.configurable) &&
+    (options.account === undefined || !ownAccount || ownAccount.configurable) &&
     (options.members === undefined || !ownMembers || ownMembers.configurable)
       ? connector
       : (Object.create(connector) as C);
@@ -486,6 +522,13 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
   if (stamped !== connector) aliasCallIdentity(stamped, connector);
   if (options.readOnly !== undefined) {
     Object.defineProperty(stamped, "readOnly", { value: options.readOnly, enumerable: true, configurable: true });
+  }
+  if (options.account !== undefined) {
+    Object.defineProperty(stamped, "account", {
+      value: Object.freeze({ ...options.account }),
+      enumerable: true,
+      configurable: true,
+    });
   }
   // Every maintained provider honors `members`, whether or not its builder
   // forwards it to remoteMcp() or api().

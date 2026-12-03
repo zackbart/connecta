@@ -579,6 +579,7 @@ export type {
   ConnectorAuthDescription,
   ConnectorDescription,
   ConnectorToolDescription,
+  ConnectorAccount,
   ConnectorUsageGuide,
   ConnectorSkill,
   ConnectorSkillResourceContents,

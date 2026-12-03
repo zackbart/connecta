@@ -353,7 +353,10 @@ program to `execute_code`; install the helper matching your server.
 
 The guide adds about 600 bytes with three connectors, and about 875 with
 `execute_read_code`. Its roster takes up to 2,048 UTF-8
-bytes by default: titles go first, then whole entries give way to a `+N more` count. Set
+bytes by default: titles and account labels go first, then product headings, then
+whole entries give way to a `+N more` count. Connectors whose endpoint facts share an
+`account.product` are one entry that names each account's connector id, such as
+`Gmail: personal_gmail, work_gmail`; a server without that field lists them separately. Set
 `rosterMaxBytes` on `connectaInstructions` to change that cap; it must be a
 positive integer. Connectors the pool lists in `unlisted` never appear in the
 roster or the guide, so connectors only the agent's own code calls cost the

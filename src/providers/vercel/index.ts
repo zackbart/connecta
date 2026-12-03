@@ -1,6 +1,6 @@
 import { keys, optionsOf, variants } from "../../config-schema.js";
 import { defineApiProvider } from "../../http/provider.js";
-import { CALL_ADMISSION, MEMBERS, type ProviderOptions } from "../../provider.js";
+import { CALL_ADMISSION, ACCOUNT, MEMBERS, type ProviderOptions } from "../../provider.js";
 import type { ConnectorCallAdmissionPolicy } from "../../types.js";
 import {
   authenticate,
@@ -38,6 +38,8 @@ interface VercelCommonOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: NonNullable<ProviderOptions["account"]>;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
 }
@@ -64,6 +66,7 @@ export type VercelOptions = VercelTokenOptions;
 
 const COMMON = {
   ...keys("title", "authScope", "purpose", "instructions", "maxResultBytes", "readOnly"),
+  account: ACCOUNT,
   members: MEMBERS,
   callAdmission: CALL_ADMISSION,
 };

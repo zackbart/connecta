@@ -354,6 +354,66 @@ describe("maintainers and plain /mcp", () => {
     await c.close();
   });
 
+  it("INV-4: names and counts only the accounts the caller's pool holds (#1545)", async () => {
+    const mail = (id: string, label: string) =>
+      api(id, {
+        title: "Mail",
+        account: { product: "Mail", label, address: `${label.toLowerCase()}@example.com` },
+        tools: [{ name: "search_threads", description: "Search mail threads", ...READ }],
+      });
+    const c = deployment({
+      connectors: [mail("mail_1", "Alice"), mail("mail_2", "Bob")],
+      pools: {
+        one: { tools: ["mail_1"], members: ["bob"] },
+        both: { tools: ["mail_1", "mail_2"], members: ["carol"] },
+      },
+    });
+    const seen = async (user: User) => {
+      const send = async (method: string, params: unknown) =>
+        (
+          (await readJsonRpc(
+            await c.fetch(
+              request("/mcp", user, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+              }),
+            ),
+          )) as any
+        ).result;
+      const listed = await send("tools/list", {});
+      const initialized = await send("initialize", {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      });
+      const search = (await rpc(c, "/mcp", user, "search_tools", { query: "search threads" })).result.structuredContent;
+      return {
+        inventory: listed.tools
+          .find((tool: { name: string }) => tool.name === "execute_code")
+          .description.match(/^Connectors: .*$/m)[0],
+        facts: initialized.capabilities.extensions["dev.connecta/endpoint"].connectors,
+        search,
+        all: JSON.stringify([listed, initialized, search]),
+      };
+    };
+    const alice = { product: "Mail", label: "Alice", address: "alice@example.com" };
+    const bob = { product: "Mail", label: "Bob", address: "bob@example.com" };
+    const one = await seen("bob");
+    expect(one.inventory).toBe("Connectors: mail_1.");
+    expect(one.facts).toEqual([{ id: "mail_1", account: alice }]);
+    expect(one.search.connectors).toEqual({ mail_1: { title: "Mail", account: alice } });
+    expect(one.search.tools[0]).not.toHaveProperty("alsoOn");
+    expect(one.search.tools[0]).not.toHaveProperty("accountUnspecified");
+    expect(one.all).not.toMatch(/mail_2|bob@example\.com|"Bob"/);
+
+    const both = await seen("carol");
+    expect(both.inventory).toBe("Connectors: Mail: mail_1 (Alice), mail_2 (Bob).");
+    expect(both.facts.map((connector: { account: unknown }) => connector.account)).toEqual([alice, bob]);
+    expect(both.search.tools[0]).toMatchObject({ alsoOn: ["mail_2.search_threads"], accountUnspecified: true });
+    await c.close();
+  });
+
   it("isolates equal person ids in different namespaces when resolving /mcp", async () => {
     const auth = ["east", "west"].map((namespace): InboundAuth => ({
       kind: namespace,

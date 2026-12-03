@@ -1,7 +1,7 @@
 import { readOnlyNotice } from "../_shared/guide.js";
 import { keys, optionsOf, variants } from "../../config-schema.js";
 import { defineApiProvider } from "../../http/provider.js";
-import { MEMBERS, type ProviderGuideInput, type ProviderOptions } from "../../provider.js";
+import { ACCOUNT, MEMBERS, type ProviderGuideInput, type ProviderOptions } from "../../provider.js";
 import type { ConnectorCallAdmissionPolicy } from "../../types.js";
 import {
   authenticate,
@@ -36,6 +36,8 @@ interface StripeCommonOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: NonNullable<ProviderOptions["account"]>;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
 }
@@ -88,6 +90,7 @@ const STRIPE_ADMISSION: Readonly<Record<StripeMode, ConnectorCallAdmissionPolicy
 
 const COMMON = {
   ...keys("title", "authScope", "purpose", "instructions", "maxResultBytes", "readOnly"),
+  account: ACCOUNT,
   members: MEMBERS,
 };
 

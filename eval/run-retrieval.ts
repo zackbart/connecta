@@ -5,7 +5,7 @@ import { createMetaTools } from "../src/meta-tools.js";
 import { Registry } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, Logger } from "../src/types.js";
-import { DEPLOYMENTS, pagingDeployment, type Deployment } from "./retrieval/catalogs.js";
+import { accountsDeployment, DEPLOYMENTS, pagingDeployment, type Deployment } from "./retrieval/catalogs.js";
 import { HOLDOUT_QUERIES, MAIN_QUERIES, type RetrievalQuery } from "./retrieval/queries.js";
 import {
   firstRank,
@@ -33,12 +33,15 @@ interface Baseline {
 }
 
 interface SearchRow {
+  name: string;
   address: string;
   alsoOn?: string[];
+  accountUnspecified?: true;
 }
 
 interface SearchPage {
   tools: SearchRow[];
+  connectors?: Record<string, { account?: { label: string } }>;
   total: number;
   offset: number;
   limit: number;
@@ -222,6 +225,57 @@ async function pagingCases(): Promise<string[]> {
   return failures;
 }
 
+async function accountCases(): Promise<string[]> {
+  const failures: string[] = [];
+  const search = endpoint(accountsDeployment());
+  const inboxes = ["inbox_1", "inbox_2", "inbox_3"];
+  const draft = (name: string, query: string, account?: string) => ({
+    name: `a write ${name}`,
+    args: { query },
+    tool: "create_draft",
+    account,
+    unspecified: true,
+  });
+  const threads = (name: string, query: string, account?: string) => ({
+    name: `a read ${name}`,
+    args: { query, safety: "readOnly" as const },
+    tool: "search_threads",
+    account,
+    unspecified: account === undefined,
+  });
+  const cases = [
+    threads("on an account named by label", "search bob email", "inbox_3"),
+    threads("on an account named by address", "search bob@example.com email threads", "inbox_3"),
+    threads("on an account named by id", "search inbox_2 email threads", "inbox_2"),
+    threads("across every account", "search email threads"),
+    draft("that names no account", "create draft"),
+    draft("that names only the product", "gmail create draft"),
+    draft("on an account named by label", "create draft from the support desk", "inbox_2"),
+    draft("to a recipient address", "create draft to customer@corp.co.uk"),
+    draft("on two accounts", "create draft from alice or bob"),
+    draft("that counts messages", "create 3 inbox drafts"),
+    draft("that mentions an address", "create draft from alice or use `inbox_2.create_draft`"),
+    { ...draft("at an exact address", "inbox_2.create_draft", "inbox_2"), unspecified: false },
+  ];
+  for (const { name, args, tool, account, unspecified } of cases) {
+    const fail = (detail: string) => failures.push(`accounts: ${name}: ${detail}`);
+    const page = await search(args);
+    const row = page.tools.find((entry) => entry.name === tool);
+    if (!row) {
+      fail(`${tool} is not on the first page: ${page.tools.map((entry) => entry.address).join(", ")}`);
+      continue;
+    }
+    const reached = [row.address, ...(row.alsoOn ?? [])].sort();
+    if (JSON.stringify(reached) !== JSON.stringify(inboxes.map((id) => `${id}.${tool}`)))
+      fail(`the row reaches ${reached.join(", ")}, not every account once`);
+    if (account && row.address !== `${account}.${tool}`) fail(`the row shows ${row.address}, not ${account}`);
+    if ((row.accountUnspecified === true) !== unspecified) fail(`accountUnspecified is ${row.accountUnspecified}`);
+    const labeled = inboxes.filter((id) => page.connectors?.[id]?.account?.label);
+    if (labeled.length !== inboxes.length) fail(`connectors labels only ${labeled.join(", ") || "none"}`);
+  }
+  return failures;
+}
+
 const percent = (value: number) => (value * 100).toFixed(1).padStart(5);
 const line = (label: string, m: Metrics, was?: Metrics) =>
   `${label.padEnd(18)} n=${String(m.n).padStart(3)}  R@1 ${percent(m.r1)}  R@5 ${percent(m.r5)}  R@8 ${percent(m.r8)}  MRR ${m.mrr.toFixed(3)}` +
@@ -284,6 +338,7 @@ async function main() {
   }
 
   failures.push(...(await pagingCases()));
+  failures.push(...(await accountCases()));
   failures.push(...controls(scored, summary));
 
   const rankText = (row: ScoredQuery) => `${row.all}/${row.readOnly ?? "-"}`;

@@ -609,6 +609,209 @@ describe("search_tools", () => {
     expect((await search({ query: "" })).total).toBe(12);
   });
 
+  it("names the account a folded row reaches, and says when no account is matched (#1545)", async () => {
+    const tools: ToolDef[] = [
+      {
+        name: "search_threads",
+        description: "Search mail threads by sender, subject or label.",
+        annotations: { readOnlyHint: true },
+      },
+      { name: "send_message", description: "Send one message.", annotations: { readOnlyHint: false } },
+    ];
+    const mail = (id: string, label: string, address?: string) =>
+      connectorWith({
+        id,
+        title: "Mail",
+        kind: "api",
+        tools,
+        account: { product: "Mail", label, ...(address ? { address } : {}) },
+      });
+    const connectors = [
+      mail("mail", "Support desk", "help@example.com"),
+      mail("mail_2", "Sales", "bob@example.com"),
+      mail("mail_3", "Sales archive"),
+    ];
+    const mt = createMetaTools(makeRegistry(connectors), BASE);
+    const search = async (args: Parameters<typeof mt.searchTools>[0]) =>
+      textOf(await mt.searchTools({ limit: MAX_SEARCH_LIMIT, ...args })) as SearchResult & {
+        tools: Array<{ accountUnspecified?: true }>;
+      };
+    const row = async (query: string, name: string, connector?: string) => {
+      const page = await search({ query, ...(connector ? { connector } : {}) });
+      const found = page.tools.find((tool) => tool.name === name)!;
+      return [found.address.split(".")[0], found.accountUnspecified, found.alsoOn?.length];
+    };
+
+    expect(await row("send message", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("mail send message", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("sales send message", "send_message")).toEqual(["mail_2", true, 2]);
+    expect(await row("sales archive send message", "send_message")).toEqual(["mail_3", true, 2]);
+    expect(await row("sales archive search threads", "search_threads")).toEqual(["mail_3", undefined, 2]);
+    expect(await row("sales and support desk send message", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("send message to carol@example.com", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("desk send message", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("support desk send message", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("archive search threads", "search_threads")).toEqual(["mail", true, 2]);
+    expect(await row("example.com search threads", "search_threads")).toEqual(["mail", true, 2]);
+    expect(await row("bob@example.com search threads", "search_threads")).toEqual(["mail_2", undefined, 2]);
+    expect(await row("mail_3 send message", "send_message")).toEqual(["mail_3", true, 2]);
+    expect(await row("mail_3 search threads", "search_threads")).toEqual(["mail_3", undefined, 2]);
+    expect(await row("mail_3.send_message", "send_message")).toEqual(["mail_3", undefined, 2]);
+    expect(await row("send message", "send_message", "mail_2")).toEqual(["mail_2", undefined, undefined]);
+    expect((await search({ query: "" })).tools.every((tool) => tool.accountUnspecified)).toBe(true);
+    expect((await search({ connector: "mail_2" })).tools.some((tool) => tool.accountUnspecified)).toBe(false);
+
+    expect((await search({ query: "send message" })).connectors).toEqual({
+      mail: { title: "Mail", account: { product: "Mail", label: "Support desk", address: "help@example.com" } },
+      mail_2: { title: "Mail", account: { product: "Mail", label: "Sales", address: "bob@example.com" } },
+      mail_3: { title: "Mail", account: { product: "Mail", label: "Sales archive" } },
+    });
+    const [described] = await new CatalogService(makeRegistry(connectors), BASE).describe({
+      address: "mail_2.send_message",
+    });
+    expect(described!.account).toEqual({ product: "Mail", label: "Sales", address: "bob@example.com" });
+
+    const apart = createMetaTools(
+      makeRegistry([
+        connectorWith({ id: "mail", title: "Mail", kind: "api", tools }),
+        { ...mail("post", "Sales"), account: { product: "Post", label: "Sales" } },
+      ]),
+      BASE,
+    );
+    const page = textOf(await apart.searchTools({ query: "send message" })) as SearchResult;
+    expect(page.tools[0]).toMatchObject({ alsoOn: ["post.send_message"] });
+    expect(page.tools[0]).not.toHaveProperty("accountUnspecified");
+  });
+
+  it("never matches a write to an account by its words, and a read only by a whole name (#1545)", async () => {
+    const tool = (name: string, readOnlyHint: boolean, description = `${name} in one mailbox.`): ToolDef => ({
+      name,
+      description,
+      annotations: { readOnlyHint },
+    });
+    type Mail = { id: string; label: string; address?: string; title?: string; tools?: ToolDef[] };
+    const mailbox = ({ id, label, address, title, tools }: Mail) =>
+      connectorWith({
+        id,
+        kind: "api",
+        ...(title ? { title } : {}),
+        tools: tools ?? [tool("send_message", false), tool("search_threads", true)],
+        account: { product: "Gmail", label, ...(address ? { address } : {}) },
+      });
+    const pageOf = async (query: string, accounts: Mail[]) =>
+      textOf(
+        await createMetaTools(makeRegistry(accounts.map(mailbox)), BASE).searchTools({ query }),
+      ) as SearchResult & { tools: Array<{ accountUnspecified?: true }>; absence?: unknown };
+    const shown = async (query: string, accounts: Mail[], name = "send_message") => {
+      const row = (await pageOf(query, accounts)).tools.find((found) => found.name === name)!;
+      return [row.address.split(".")[0], row.accountUnspecified === true];
+    };
+    const home = { id: "gmail", label: "Home" };
+    const pair = [
+      { id: "box_1", label: "Personal", address: "alice@example.com" },
+      { id: "box_2", label: "Work", address: "alice@corp.co.uk" },
+    ];
+
+    const writes: [string, Mail[]][] = [
+      ["send 3 gmail messages", [home, { id: "gmail_3", label: "Third" }]],
+      ["send gmail message about after-work", [home, { id: "work_gmail", label: "Office" }]],
+      ["send message from Home or use `gmail_2.send_message`", [home, { id: "gmail_2", label: "Second" }]],
+      ["send message from Home or use gmail_2.send_message", [home, { id: "gmail_2", label: "Second" }]],
+      ["send message about after\u2011work", pair],
+      ["send message to customer@corp.co.uk", [home, { id: "box", label: "customer\uff20corp.co.uk" }]],
+      ["send message from personal to customer@corp.co.uk", pair],
+      ["gmail send", pair],
+      ["gmail send message", [home, { id: "gmail_2", label: "Message" }]],
+    ];
+    for (const [query, accounts] of writes) expect([query, (await shown(query, accounts))[1]]).toEqual([query, true]);
+    expect(await shown("send message from work", pair)).toEqual(["box_2", true]);
+    const tooled = [home, { id: "gmail_2", label: "Message" }];
+    expect(await shown("gmail.send_message", tooled)).toEqual(["gmail", false]);
+    expect(await shown(" gmail_2.send_message ", tooled)).toEqual(["gmail_2", false]);
+
+    for (const title of [undefined, "Mailbox"])
+      expect(await shown("gmail send", [home, { id: "box_2", label: "Work", ...(title ? { title } : {}) }])).toEqual([
+        "gmail",
+        true,
+      ]);
+    const other = [tool("send_message", false, "Send from this mailbox only.")];
+    expect(await shown("gmail send", [home, { id: "box_2", label: "Work", title: "Mailbox", tools: other }])).toEqual([
+      "gmail",
+      false,
+    ]);
+
+    const read = (query: string, accounts: Mail[]) => shown(query, accounts, "search_threads");
+    expect(await read("search threads in Work.", pair)).toEqual(["box_2", false]);
+    expect(await read("search threads alice@corp.co.uk", pair)).toEqual(["box_2", false]);
+    expect(await read("box_2 search threads", pair)).toEqual(["box_2", false]);
+    for (const query of [
+      "gmail search threads",
+      "box 2 search threads",
+      "search threads corp.co.uk",
+      "search threads bob@my-work-team.example",
+      "search threads about after\u2011work",
+      "search threads in personal or work",
+    ])
+      expect([query, (await read(query, pair))[1]]).toEqual([query, true]);
+    expect((await read("gmail search threads", [home, pair[1]!]))[1]).toBe(true);
+
+    const apart = [
+      { id: "box_1", label: "Sales" },
+      { id: "box_2", label: "Support" },
+      { id: "box_3", label: "Sales West", tools: [tool("search_threads", true, "Search another way.")] },
+    ];
+    expect(await read("sales search threads", apart)).toEqual(["box_1", false]);
+    const west = (await pageOf("sales west search threads", apart)).tools.find(({ alsoOn }) => alsoOn)!;
+    expect(west.accountUnspecified).toBe(true);
+
+    const unicode = [
+      { id: "box_1", label: "大阪" },
+      { id: "box_2", label: "東京" },
+      { id: "box_3", label: "Café Straße" },
+    ];
+    expect(await read("東京 search threads", unicode)).toEqual(["box_2", false]);
+    expect(await read("search threads CAFE\u0301 STRASSE", unicode)).toEqual(["box_3", false]);
+    expect((await read("東京都 search threads", unicode))[1]).toBe(true);
+
+    const titleless = await pageOf("gmail send message", pair);
+    expect(titleless).not.toHaveProperty("absence");
+    expect(titleless.tools[0]).toMatchObject({ address: "box_1.send_message", accountUnspecified: true });
+  });
+
+  it("lets a declared product stand in for a missing title only (#1545)", async () => {
+    const credit = (facts: Partial<Connector>) =>
+      connectorWith({
+        id: "credit",
+        kind: "api",
+        tools: [
+          { name: "list_customers", description: "List customers.", annotations: { readOnlyHint: true } },
+          { name: "list_invoices", description: "List credit invoices.", annotations: { readOnlyHint: true } },
+        ],
+        ...facts,
+      });
+    const billing = connectorWith({
+      id: "billing",
+      title: "Billing",
+      kind: "api",
+      tools: [{ name: "list_invoices", description: "List overdue invoices.", annotations: { readOnlyHint: true } }],
+    });
+    const search = async (facts: Partial<Connector>, args: { query: string; connector?: string }) => {
+      const page = textOf(
+        await createMetaTools(makeRegistry([credit(facts), billing]), BASE).searchTools(args),
+      ) as SearchResult;
+      return page.tools.map(({ address }) => address);
+    };
+    const account = { product: "Invoices", label: "Main" };
+    const overdue = { query: "show overdue invoices" };
+    const scoped = { query: "invoices", connector: "credit" };
+    expect((await search({ title: "Credit", account }, overdue))[0]).toBe("billing.list_invoices");
+    expect(await search({ title: "Credit", account }, scoped)).toEqual(["credit.list_invoices"]);
+    for (const args of [overdue, scoped]) {
+      expect(await search({ title: "Credit", account }, args)).toEqual(await search({ title: "Credit" }, args));
+      expect(await search({ account }, args)).toEqual(await search({ title: "Invoices" }, args));
+    }
+  });
+
   it("groups on declared facts only, so an isolate's observed output schemas never move a page", async () => {
     const record = (id: string, description = "Get one record by id.") =>
       connectorWith({
