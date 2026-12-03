@@ -1136,11 +1136,15 @@ that returns a new value often downloads the directory again each time.
 A rotating token, such as a GitHub App installation token that lasts an hour,
 takes `tokenIdentity` instead. The partition is then a digest of `repo`, `path`,
 `ref` and the identity, keyed the same way and apart from every per-token
-partition, so every token the function returns shares one stored snapshot: a
-new token revalidates it with one request rather than syncing again, a check
-that fails serves it, and a process that has not resolved a token yet serves it
-when the function fails. Name the identity for the access, not the token, and
-use it only when every token the function can return reads the same contents.
+partition, so every token the function returns shares one stored snapshot. While
+the directory's commit is unchanged and the snapshot is healthy, a new token
+revalidates it with one request rather than syncing again. A check that fails
+serves it, and a process that has not resolved a token yet serves it when the
+function fails. Name the identity for the access, not the token, and use it only
+when every token the function can return reads the same contents. A failed check
+keeps serving the stored snapshot even when GitHub answers 403 or 404, so when
+the access narrows or is revoked, change or remove the identity to stop serving
+what the old access read.
 
 Storage. Keys sit under `skill-source:v1:<source-id>:<partition>:`.
 `snapshot` names the published revision, its manifest digest and when each row

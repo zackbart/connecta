@@ -48,7 +48,7 @@ export interface GitHubSkillsOptions {
   /**
    * With a token function whose tokens rotate but always read the same contents, such as GitHub App installation
    * tokens: a stable name the snapshots are stored under instead of each token, 1 to 128 printable ASCII
-   * characters. A new token revalidates the stored snapshot rather than syncing it again, and a process that has
+   * characters without spaces. A new token revalidates the stored snapshot rather than syncing it again, and a process that has
    * not resolved a token yet serves it when the function fails.
    */
   readonly tokenIdentity?: string;
@@ -671,7 +671,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           const { identityPrefix } = binding;
           if (identityPrefix !== undefined) return Effect.succeed(identityPrefix);
           return Effect.tryPromise({
-            try: () => ctx.digestSecret(`${configKey}\0\0identity\0${identity}`),
+            try: () => ctx.digestSecret(`identity\0${configKey}\0${identity}`),
             catch: () => failure("token_unavailable"),
           }).pipe(
             Effect.map(
