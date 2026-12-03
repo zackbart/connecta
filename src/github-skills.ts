@@ -45,6 +45,13 @@ export interface GitHubSkillsOptions {
   readonly description?: string;
   /** Seconds a snapshot is served without contacting GitHub: default 300, from 30 to 86,400. */
   readonly freshFor?: number;
+  /**
+   * With a token function whose tokens rotate but always read the same contents, such as GitHub App installation
+   * tokens: a stable name the snapshots are stored under instead of each token, 1 to 128 printable ASCII
+   * characters. A new token revalidates the stored snapshot rather than syncing it again, and a process that has
+   * not resolved a token yet serves it when the function fails.
+   */
+  readonly tokenIdentity?: string;
 }
 
 const API_HOST = "api.github.com";
@@ -200,7 +207,7 @@ function validRepo(repo: string): boolean {
 
 function parseOptions(label: string, options: GitHubSkillsOptions) {
   if (!isObject(options)) throw new ConfigError(`${label} options must be an object.`);
-  const { repo, path, ref, token, freshFor } = options;
+  const { repo, path, ref, token, freshFor, tokenIdentity } = options;
   if (typeof repo !== "string" || !validRepo(repo)) throw new ConfigError(`${label} repo must be "owner/name".`);
   if (typeof path !== "string" || (path !== "" && !validSkillFilePath(path)))
     throw new ConfigError(
@@ -210,13 +217,18 @@ function parseOptions(label: string, options: GitHubSkillsOptions) {
     throw new ConfigError(`${label} ref must be a branch, tag or commit SHA.`);
   if (token !== undefined && typeof token !== "function" && (typeof token !== "string" || token === ""))
     throw new ConfigError(`${label} token must be a non-empty string or a function returning one.`);
+  if (tokenIdentity !== undefined) {
+    if (typeof token !== "function") throw new ConfigError(`${label} tokenIdentity needs a token function.`);
+    if (typeof tokenIdentity !== "string" || !/^[\x21-\x7e]{1,128}$/.test(tokenIdentity))
+      throw new ConfigError(`${label} tokenIdentity must be 1 to 128 printable ASCII characters without spaces.`);
+  }
   const fresh = freshFor ?? DEFAULT_FRESH_SECONDS;
   if (!Number.isInteger(fresh) || fresh < MIN_FRESH_SECONDS || fresh > MAX_FRESH_SECONDS)
     throw new ConfigError(
       `${label} freshFor must be a whole number of seconds from ${MIN_FRESH_SECONDS} to ${MAX_FRESH_SECONDS}.`,
     );
   const [owner, name] = repo.split("/") as [string, string];
-  return { owner, name, path, ref, token, freshMs: fresh * 1000 };
+  return { owner, name, path, ref, token, tokenIdentity, freshMs: fresh * 1000 };
 }
 
 /** JSON whose every character is ASCII, so its string length is its UTF-8 byte length. */
@@ -579,7 +591,11 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
    */
   const bindings = new WeakMap<
     SkillSourceContext["digestSecret"],
-    { prefixes: Map<string, string>; remembered: { token: string; prefix: string } | undefined }
+    {
+      prefixes: Map<string, string>;
+      remembered: { token: string | undefined; prefix: string } | undefined;
+      identityPrefix: string | undefined;
+    }
   >();
   let memo: { prefix: string; digest: string; manifest: Manifest } | undefined;
 
@@ -594,7 +610,11 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
     snapshot: (ctx: SkillSourceContext) =>
       Effect.gen(function* () {
         let binding = bindings.get(ctx.digestSecret);
-        if (!binding) bindings.set(ctx.digestSecret, (binding = { prefixes: new Map(), remembered: undefined }));
+        if (!binding)
+          bindings.set(
+            ctx.digestSecret,
+            (binding = { prefixes: new Map(), remembered: undefined, identityPrefix: undefined }),
+          );
         const { prefixes } = binding;
         /** One storage operation. It is uninterruptible, so a deadline waits for it rather than leaving it in flight. */
         const io = <A>(effect: Effect.Effect<A, unknown, Storage>): Effect.Effect<A, SyncFailure> =>
@@ -643,6 +663,24 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           );
         };
 
+        /**
+         * The storage partition every token of a `tokenIdentity` shares: a digest of the repository, path, ref and
+         * identity, keyed by the credential vault's storage digest key, apart from every per-token partition.
+         */
+        const identityPartition = (identity: string): Effect.Effect<string, SyncFailure> => {
+          const { identityPrefix } = binding;
+          if (identityPrefix !== undefined) return Effect.succeed(identityPrefix);
+          return Effect.tryPromise({
+            try: () => ctx.digestSecret(`${configKey}\0\0identity\0${identity}`),
+            catch: () => failure("token_unavailable"),
+          }).pipe(
+            Effect.map(
+              (digest) =>
+                (binding.identityPrefix = skillSourceKeys.prefix(id, digest.replace(/^hmac:/, "").slice(0, 32))),
+            ),
+          );
+        };
+
         const remaining = Math.max(0, ctx.deadlineAt - Date.now());
         const budgetEnd = ctx.deadlineAt - Math.min(RESERVE_MS, Math.floor(remaining * RESERVE_FRACTION));
         const checkEnd = Math.min(Date.now() + CHECK_TIMEOUT_MS, budgetEnd);
@@ -652,9 +690,14 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           return yield* partition(yield* partitionFor(config.token), config.token);
         }
         const tokenFunction = config.token;
-        const startedWith = binding.remembered;
+        const { tokenIdentity } = config;
+        const startedWith =
+          binding.remembered ??
+          (tokenIdentity === undefined
+            ? undefined
+            : { token: undefined, prefix: yield* identityPartition(tokenIdentity) });
         if (startedWith) {
-          ctx.secret(startedWith.token);
+          if (startedWith.token !== undefined) ctx.secret(startedWith.token);
           const fresh = yield* freshSnapshot(startedWith.prefix);
           if (fresh) return fresh;
         }
@@ -681,7 +724,8 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           return stored ?? (yield* Effect.fail(resolved.failure));
         }
         ctx.secret(resolved.success);
-        const prefix = yield* partitionFor(resolved.success);
+        const prefix =
+          tokenIdentity === undefined ? yield* partitionFor(resolved.success) : yield* identityPartition(tokenIdentity);
         binding.remembered = { token: resolved.success, prefix };
         return yield* partition(prefix, resolved.success);
 
