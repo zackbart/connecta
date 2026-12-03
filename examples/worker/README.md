@@ -66,7 +66,7 @@ the vars and secrets, the Worker-level Access application with Managed OAuth,
 and [the agent bypass](#let-agents-through-access). Each deploy reconciles all
 of them, so change the stack and redeploy instead of editing these resources in
 the dashboard. Install `alchemy@2.0.0-beta.87`, `@alchemy.run/cloudflare@2.0.0-beta.87`,
-`effect@4.1.5`, `@effect/platform-node@4.1.5`, and `@effect/sql-d1@4.1.5` at
+`effect@4.1.7`, `@effect/platform-node@4.1.7`, and `@effect/sql-d1@4.1.7` at
 exact versions. Effect and every `@effect/*` package must match connecta's own
 exact pin; check `npm ls effect` for one resolved copy. Alchemy's CLI needs
 Node 24.11.1 or later, although the deployed Worker does not. Inside the connecta
@@ -340,7 +340,7 @@ secret file to it. Then install Connecta, the separately installed
 ```sh
 npm install --save-exact @zackbart/connecta@<version>
 npm install @cloudflare/codemode
-npm install --save-dev --save-exact alchemy@2.0.0-beta.87 @alchemy.run/cloudflare@2.0.0-beta.87 effect@4.1.5 @effect/platform-node@4.1.5 @effect/sql-d1@4.1.5
+npm install --save-dev --save-exact alchemy@2.0.0-beta.87 @alchemy.run/cloudflare@2.0.0-beta.87 effect@4.1.7 @effect/platform-node@4.1.7 @effect/sql-d1@4.1.7
 npm install --save-dev wrangler @cloudflare/workers-types typescript @types/node
 npm ls effect   # one resolved copy
 ```
