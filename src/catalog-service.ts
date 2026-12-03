@@ -53,7 +53,7 @@ import {
 } from "./skills.js";
 import { detach, runEdge, withDeadlineEffect } from "./runtime/run.js";
 import { registryProgram } from "./runtime/registry.js";
-import { requestReads } from "./runtime/request-scope.js";
+import { requestOwner, requestReads } from "./runtime/request-scope.js";
 import { SharedRead } from "./runtime/shared-read.js";
 import { responseCacheKeys } from "./storage/keys.js";
 import { closeScope } from "./runtime/connector-scope.js";
@@ -116,6 +116,23 @@ const lexicalStores = new WeakMap<object, number>();
 let nextLexicalStore = 0;
 /** How long a probe claim outlives its request's discovery budget, for settlement and clock skew. */
 const CLAIM_MARGIN_MS = 2_000;
+
+/** The code of a connector an unscoped search did not ask: its budget ran out, or its expired catalog is listed while it refreshes. */
+const NOT_ASKED = "not_asked";
+/** Workers allow six simultaneous outbound connections per invocation; storage needs the rest. */
+const MAX_STALE_REFRESHES = 4;
+const MAX_REFRESH_ATTEMPTS_KEPT = 1_024;
+const staleRefreshAttempts = new Map<string, number>();
+
+/** A connector unscoped search never asked: its budget ran out, or another search holds its refresh. */
+class DiscoveryNotAsked extends Error {
+  constructor(
+    readonly reason: "budget" | "refreshing",
+    readonly retryAfterMs?: number,
+  ) {
+    super("Connector discovery did not ask this connector");
+  }
+}
 
 /** A connector unscoped search skipped because its discovery failed recently. */
 class DiscoverySkipped extends Error {
@@ -657,7 +674,10 @@ function staleCatalogFailure(connector: string, stale: CatalogStaleness): Catalo
   return {
     connector,
     code: stale.code,
-    message: `Connector "${connector}" did not answer discovery (${stale.code}), so its tools are listed from its last complete catalog. Calls still check the live catalog. ${advice}`,
+    message:
+      stale.code === NOT_ASKED
+        ? `Connector "${connector}" was not asked in this search, so its tools are listed from its last complete catalog. Calls still check the live catalog. ${advice}`
+        : `Connector "${connector}" did not answer discovery (${stale.code}), so its tools are listed from its last complete catalog. Calls still check the live catalog. ${advice}`,
     retryable: true,
     ...(stale.retryAfterMs === undefined ? {} : { retryAfterMs: stale.retryAfterMs }),
     stale: true,
@@ -1021,6 +1041,8 @@ export class CatalogService {
   private readonly peeks = new Map<string, { identity: string; read: SharedRead<CatalogPeek | undefined> }>();
   // At most one deferred refresh per connector per request.
   private readonly refreshed = new Set<string>();
+  private readonly staleCandidates = new Map<string, { slot: HealthSlot; order: number; position: number }>();
+  private readonly closesWithRequest: boolean;
   private sharedGuides: SharedGuides | undefined;
   private refreshSlots: Semaphore.Semaphore | undefined;
   private readonly unscopedProbeTimeoutMs: number;
@@ -1060,6 +1082,7 @@ export class CatalogService {
     void CatalogService.nativePrograms;
     this.routes = options.routes ?? META_ROUTES;
     this.requestScope = options.requestScope ?? {};
+    this.closesWithRequest = options.requestScope !== undefined;
     this.probeTimeoutMs = normalizeTimeoutMs(options.probeTimeoutMs) ?? DEFAULT_PROBE_TIMEOUT_MS;
     this.discoveryBudgetMs = normalizeTimeoutMs(options.discoveryBudgetMs) ?? UNSCOPED_DISCOVERY_BUDGET_MS;
     this.unscopedProbeTimeoutMs = normalizeTimeoutMs(options.unscopedProbeTimeoutMs) ?? UNSCOPED_PROBE_TIMEOUT_MS;
@@ -1312,15 +1335,7 @@ export class CatalogService {
       let retained = this.peeks.get(id);
       if (!retained || retained.identity !== identity) {
         const started: SharedRead<CatalogPeek | undefined> = new SharedRead(
-          (signal) =>
-            registryProgram(this.registry, "peekCatalog", id, this.baseUrl, this.requestScope, { signal }).pipe(
-              Effect.map((peek) => {
-                if (!peek) return undefined;
-                const connector = this.registry.getConnector(id);
-                for (const tool of peek.tools) routeToolInPlace(connector, tool, this.routes);
-                return peek;
-              }),
-            ),
+          (signal) => registryProgram(this.registry, "peekCatalog", id, this.baseUrl, this.requestScope, { signal }),
           (succeeded) => {
             if (!succeeded && this.peeks.get(id)?.read === started) this.peeks.delete(id);
           },
@@ -1338,17 +1353,25 @@ export class CatalogService {
    * listing would hide stays hidden: the view is filtered like a live one, and
    * the mark is what makes search and native listing report it.
    */
-  private staleListing(peek: CatalogPeek, failure: Omit<CatalogStaleness, "ageMs">): ToolDef[] {
-    const source = markCatalogStale(
-      peek.tools.map((tool) => cloneTool(tool)),
-      { ...failure, ageMs: Math.max(0, Date.now() - peek.fetchedAt) },
+  private staleListing(id: string, peek: CatalogPeek, failure: Omit<CatalogStaleness, "ageMs">): ToolDef[] | undefined {
+    let tools: ToolDef[] | undefined;
+    try {
+      tools = peek.tools();
+    } catch {
+      return undefined;
+    }
+    if (!tools) return undefined;
+    const connector = this.registry.getConnector(id);
+    for (const tool of tools) routeToolInPlace(connector, tool, this.routes);
+    return this.searchView(
+      markCatalogStale(tools, { ...failure, ageMs: Math.max(0, Date.now() - peek.fetchedAt) }),
+      "all",
     );
-    return this.searchView(source, "all");
   }
 
   /**
-   * Refresh a catalog whose probe ran out of time, in a request scope of its
-   * own under `defer`, the runtime's tail. Nothing here shares this request's
+   * Refresh a catalog whose probe ran out of time, or whose expired catalog an
+   * unscoped search listed, in a request scope of its own under `defer`, the runtime's tail. Nothing here shares this request's
    * signal, transports or reads, so nothing request-bound outlives the request
    * (INV-7); the refresh owns its transport and closes it within its own
    * deadline, which Workers `waitUntil` covers. It lists like any discovery:
@@ -1360,7 +1383,28 @@ export class CatalogService {
    * a slow claim and a slow settlement spend the same tail. Waiting on storage
    * stops at its limit; a write already sent is left to land or to lapse.
    */
-  private refreshLater(id: string, slot: HealthSlot, spentMs: number): void {
+  private queueStaleRefresh(id: string, slot: HealthSlot, order: number, position: number): void {
+    if (this.staleCandidates.has(id)) return;
+    this.staleCandidates.set(id, { slot, order, position });
+    if (this.staleCandidates.size === 1) requestOwner(this.requestScope).own(() => this.startStaleRefreshes());
+  }
+
+  private startStaleRefreshes(): void {
+    const chosen = [...this.staleCandidates]
+      .sort(([, a], [, b]) => a.order - b.order || a.position - b.position)
+      .slice(0, Math.min(this.concurrency, MAX_STALE_REFRESHES));
+    this.staleCandidates.clear();
+    for (const [id, { slot }] of chosen) {
+      this.refreshLater(id, slot, 0, { refresh: true });
+      if (!this.refreshed.has(id)) continue;
+      staleRefreshAttempts.delete(slot.key);
+      staleRefreshAttempts.set(slot.key, Date.now());
+      if (staleRefreshAttempts.size > MAX_REFRESH_ATTEMPTS_KEPT)
+        staleRefreshAttempts.delete(staleRefreshAttempts.keys().next().value!);
+    }
+  }
+
+  private refreshLater(id: string, slot: HealthSlot, spentMs: number, lease: { refresh?: boolean } = {}): void {
     const tailMs = Math.min(this.probeTimeoutMs, CATALOG_REFRESH_TIMEOUT_MS);
     const closeMs = Math.min(REFRESH_CLOSE_MS, Math.floor(tailMs / 4));
     const settleMs = Math.min(REFRESH_SETTLE_MS, Math.floor(tailMs / 4));
@@ -1380,7 +1424,7 @@ export class CatalogService {
             ),
       );
     const refresh = Effect.gen({ self: this }, function* () {
-      const claimed = yield* until(listEnd, claimDiscoveryProbe(slot, endsAt + CLAIM_MARGIN_MS), false);
+      const claimed = yield* until(listEnd, claimDiscoveryProbe(slot, endsAt + CLAIM_MARGIN_MS, lease), false);
       // Only what the claim left: a claim that spent it all dispatches nothing,
       // and its lease lapses by itself.
       const timeoutMs = listEnd - Date.now();
@@ -1466,7 +1510,8 @@ export class CatalogService {
   // Caller cancellation and a probe the budget cut short leave health as it was.
   //
   // Unscoped search and a native listing also serve a connector's last complete
-  // catalog, marked stale, when it did not answer in time. A cached or authored
+  // catalog, marked stale, when it did not answer in time; with a runtime tail,
+  // unscoped search serves an expired one without asking and refreshes it after. A cached or authored
   // catalog is read without a probe slot, so only a connector that must actually
   // be asked waits for one. A native listing has no budget and gives a connector
   // with nothing to fall back on its full deadline, since it would otherwise vanish.
@@ -1566,17 +1611,43 @@ export class CatalogService {
               if (scoped || this.requestSignal?.aborted) return undefined;
               if (waited) this.peeks.delete(id);
               if (waited || !peek) peek = yield* this.peek(id, STALE_READ_TIMEOUT_MS);
-              return peek ? this.staleListing(peek, failure) : undefined;
+              return peek ? this.staleListing(id, peek, failure) : undefined;
             });
-          if (skip && skip.retryAt > Date.now() && !peek?.fresh) {
+          const leasedForRefresh = mode === "native" && skip?.refresh === true && skip.retryAt > Date.now();
+          if (leasedForRefresh) this.health.set(id, {});
+          if (skip && skip.retryAt > Date.now() && !peek?.fresh && !leasedForRefresh) {
             const retryAfterMs = Math.ceil(skip.retryAt - Date.now());
             // Discovery health records only timeouts and retryable failures.
             if (staleListingAllowed(skip.code, true)) {
-              const stale = yield* staleAnswer({ code: skip.code, retryAfterMs }, false);
+              const stale = yield* staleAnswer({ code: skip.refresh ? NOT_ASKED : skip.code, retryAfterMs }, false);
               if (stale) return { id, result: Result.succeed(stale) };
             }
             // A native listing has no search to come back through: it still asks.
-            if (mode !== "native") return { id, result: Result.fail(new DiscoverySkipped(skip.code, retryAfterMs)) };
+            if (mode !== "native")
+              return {
+                id,
+                result: Result.fail(
+                  skip.refresh
+                    ? new DiscoveryNotAsked("refreshing", retryAfterMs)
+                    : new DiscoverySkipped(skip.code, retryAfterMs),
+                ),
+              };
+          }
+          if (
+            budgeted &&
+            peek &&
+            !peek.fresh &&
+            this.defer &&
+            this.closesWithRequest &&
+            verdict?.slot &&
+            !this.requestSignal?.aborted
+          ) {
+            const stale = this.staleListing(id, peek, { code: NOT_ASKED });
+            if (stale) {
+              const triedAt = Math.max(staleRefreshAttempts.get(verdict.slot.key) ?? 0, skip?.retryAt ?? 0);
+              this.queueStaleRefresh(id, verdict.slot, Math.max(peek.fetchedAt, triedAt), ids.indexOf(id));
+              return { id, result: Result.succeed(stale) };
+            }
           }
           // With something to fall back on a short deadline is enough. Without
           // it, a native listing waits its full deadline, as the connector
@@ -1600,7 +1671,10 @@ export class CatalogService {
             const remaining = () => (peek?.fresh ? Infinity : Math.ceil(budgetEnd - settleReserve - Date.now()));
             let plan = timeoutFor(remaining());
             if (plan.timeoutMs <= 0)
-              return { result: Result.fail(plan.timeoutError) as Result.Result<ToolDef[], unknown>, plan };
+              return {
+                result: Result.fail(new DiscoveryNotAsked("budget")) as Result.Result<ToolDef[], unknown>,
+                plan,
+              };
             // A lapsed record: claim this probe now, as it is dispatched. The
             // lease runs to an absolute time, the end of this request's
             // discovery budget plus a margin, so however long the claim write
@@ -1610,9 +1684,12 @@ export class CatalogService {
               const claimed = yield* withinBudget(claimDiscoveryProbe(verdict.slot, leaseUntil), false);
               if (!claimed) {
                 this.health.set(id, { slot: verdict.slot, skip: { code: skip.code, retryAt: leaseUntil } });
+                const retryAfterMs = Math.max(1, Math.ceil(leaseUntil - Date.now()));
                 return {
                   result: Result.fail(
-                    new DiscoverySkipped(skip.code, Math.max(1, Math.ceil(leaseUntil - Date.now()))),
+                    skip.refresh
+                      ? new DiscoveryNotAsked("refreshing", retryAfterMs)
+                      : new DiscoverySkipped(skip.code, retryAfterMs),
                   ) as Result.Result<ToolDef[], unknown>,
                   plan,
                 };
@@ -1620,7 +1697,10 @@ export class CatalogService {
               this.health.set(id, { slot: verdict.slot });
               plan = timeoutFor(remaining());
               if (plan.timeoutMs <= 0)
-                return { result: Result.fail(plan.timeoutError) as Result.Result<ToolDef[], unknown>, plan };
+                return {
+                  result: Result.fail(new DiscoveryNotAsked("budget")) as Result.Result<ToolDef[], unknown>,
+                  plan,
+                };
             }
             const started = Date.now();
             const result = yield* Effect.result(this.probe(id, plan.timeoutMs, plan.timeoutError));
@@ -1639,7 +1719,12 @@ export class CatalogService {
               const stale = yield* staleAnswer(
                 failure instanceof DiscoverySkipped
                   ? { code: failure.code, retryAfterMs: failure.retryAfterMs }
-                  : { code: "timeout" },
+                  : failure instanceof DiscoveryNotAsked
+                    ? {
+                        code: NOT_ASKED,
+                        ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
+                      }
+                    : { code: "timeout" },
               );
               if (stale) return { id, result: Result.succeed(stale) };
             }
@@ -1850,6 +1935,18 @@ export class CatalogService {
 
   private catalogFailure(connector: Connector, failure: unknown): Effect.Effect<CatalogSearchFailure> {
     return Effect.gen({ self: this }, function* () {
+      if (failure instanceof DiscoveryNotAsked)
+        return {
+          connector: connector.id,
+          code: NOT_ASKED,
+          message: `Connector "${connector.id}" was not asked: ${
+            failure.reason === "budget"
+              ? "this search's discovery budget ran out first"
+              : "another search is refreshing its catalog"
+          }. Search with connector "${connector.id}" to try it now.`,
+          retryable: true,
+          ...(failure.retryAfterMs === undefined ? {} : { retryAfterMs: failure.retryAfterMs }),
+        };
       if (failure instanceof DiscoverySkipped) {
         return {
           connector: connector.id,

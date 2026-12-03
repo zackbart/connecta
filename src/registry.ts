@@ -315,7 +315,8 @@ export interface ProgramResultDependency {
 
 /** A cached catalog as discovery may list it. */
 export interface CatalogPeek {
-  tools: ToolDef[];
+  /** The catalog as a listing would show it, built on first use; undefined when it cannot be listed. */
+  tools: () => ToolDef[] | undefined;
   fetchedAt: number;
   expiresAt: number;
   /** Whether the connector's own cache would serve this now, with no failure to report. */
@@ -1329,13 +1330,17 @@ export class Registry implements RegistryView {
         : connector.forwardCaller && ctx.forwardedCredential === undefined
           ? undefined
           : yield* authCall<ConnectorCatalogPeek | undefined>(customCatalogPeek, [ctx, id]);
-      if (!peek || peek.tools.some((tool) => hasInvalidHeaderDeclaration(tool.inputSchema))) return undefined;
-      const facts = redactCatalog(ctx, peek.tools).map(({ classification: _ignored, ...fact }) => fact);
-      const overrides = this.classification[id];
-      return {
-        tools: this.acceptToolNames(frozenFacts(structuredClone(facts)))
+      if (!peek) return undefined;
+      const listing = () => {
+        if (peek.tools.some((tool) => hasInvalidHeaderDeclaration(tool.inputSchema))) return undefined;
+        const facts = redactCatalog(ctx, peek.tools).map(({ classification: _ignored, ...fact }) => fact);
+        const overrides = this.classification[id];
+        return this.acceptToolNames(frozenFacts(structuredClone(facts)))
           .filter((tool) => overrides?.[tool.name] !== "hidden")
-          .map((tool) => this.publishTool(id, tool)),
+          .map((tool) => this.publishTool(id, tool));
+      };
+      return {
+        tools: listing,
         fetchedAt: peek.fetchedAt,
         expiresAt: peek.expiresAt,
         // A custom catalog is always listed anew, so its retained copy is never current.
@@ -2065,7 +2070,9 @@ class ScopedRegistryView implements RegistryView {
           const peek = yield* registryProgram(registry, "peekCatalog", args[0], args[1], args[2], args[3], self.scope);
           const granted = self.scope.toolAccess?.get(args[0]);
           // A pool grant binds a stale listing exactly as it binds a live one.
-          return peek && granted ? { ...peek, tools: peek.tools.filter((tool) => granted.has(tool.name)) } : peek;
+          return peek && granted
+            ? { ...peek, tools: () => peek.tools()?.filter((tool) => granted.has(tool.name)) }
+            : peek;
         }),
       credentialDriftFor: (self, id, requestScope) =>
         Effect.suspend(() => {

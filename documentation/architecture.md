@@ -850,11 +850,16 @@ lapses, so a vault credential change, OAuth connect or disconnect, or operator
 invalidation clears every partition at once. A success, or an auth or
 permission failure that shows the connector answers, clears the record this
 request saw. Caller cancellation, a probe the budget cut short, a fast
-failure, and a non-retryable failure record nothing. After its retry time a
+failure, and a non-retryable failure record nothing. A connector still waiting
+for a probe slot when the budget runs out is never asked: it is reported with
+code `not_asked`, not as a timeout, and records nothing. After its retry time a
 record lingers for 60 seconds: the request that dispatches the next probe
 claims it by compare-and-set, with a lease to an absolute time, the end of
 that request's discovery budget plus two seconds, so a slow claim write cannot
-shorten it; the others keep skipping until it settles or the lease lapses. Health reads are one `getMany` per unscoped search, made
+shorten it; the others keep skipping until it settles or the lease lapses. A
+refresh of an expired catalog (below) claims an absent record the same way,
+creating one marked `refresh`: a search that reads it reports the connector
+`not_asked`, listing its catalog stale, since no failure was seen. Health reads are one `getMany` per unscoped search, made
 once per request; a health storage failure is logged and never fails
 discovery.
 
@@ -967,6 +972,31 @@ including creating an absent one, so concurrent failures start one refresh.
 A peek read before a wait is not served after it. Once a probe or a slot has kept
 the request waiting, the entry is read again through every fence, so an invalidation
 or a refusal in the meantime retires it, in this isolate or another.
+
+An unscoped search with a runtime tail asks no connector whose peek is complete but
+expired: it lists that peek at once, marked stale with code `not_asked`, so probe
+slots and live-intake CPU go only to connectors with nothing stored, and no stale
+re-read races a busy isolate. The request queues those catalogs and, when it
+closes (the MCP response handed off, or the program ended), hands some of them to
+the same deferred refresh, which claims the health record before it lists and
+settles it after. Nothing the request still waits on therefore shares its
+connections with a refresh, and no refresh can retire a catalog a later search
+of the same request has already been served. A request starts at most four such
+refreshes, and no more than `discovery.concurrency`, because a Worker invocation
+has six simultaneous outbound connections and storage needs the rest. They go to
+the catalogs least recently tried: the later of `fetchedAt`, a recorded failure's
+`retryAt` and the isolate's last refresh start for that health key, so a
+connector whose refreshes keep failing does not hold every wave. Only a service
+given the request's own `requestScope` lists this way, since only that scope
+closes. A connector with a current health record is not refreshed: its skip or
+lease stands. A claim replaces a record of an older catalog generation with a
+lease of the current one. Scoped search, describe and a native listing still
+probe; a native listing asks even past another request's refresh lease, and
+neither claims nor settles that lease. Without `defer` an unscoped search probes
+as before. The first search after a revocation
+the downstream has not yet reported can therefore list the revoked caller's
+catalog stale without asking; the refresh behind it sees the refusal and fences
+the catalog, within the 24-hour limit above.
 
 **Refusal fences.** `auth_required`, `downstream_oauth_required` or
 `provider_permission_denied` from a listing or its handshake writes one key
@@ -1307,7 +1337,15 @@ serialized response always walk. Repeats skipped so
 include the invocation's passes over a remote call's raw result and its
 processing input, a program presentation's pass over its call value and the
 host-to-guest pass over that presentation, and a warm search's second passes
-over each remote catalog and its definitions. A changed or restructured value,
+over each remote catalog and its definitions. A stored tool listing read back
+runs both intake walks, the tools and then the whole result, in freeze mode over
+the objects storage gave the isolate; a tool still holding `_meta` or an inline
+icon, as an earlier version could store it, is rebuilt in its stored shape
+between them, so the second walk reads the shape served. The listing a read
+serves is handed to its peek as that object, not parsed again, so the peek's
+pass over the same tools at the same revision is a repeat. The registry builds
+a peek's listing only when it is served, walking it against the request's set
+as it is then. A changed or restructured value,
 a wrapper around one, or a part of one is walked: a part's text read alone can
 decode differently, as when a neighbour's trailing backslash no longer pairs
 with it.

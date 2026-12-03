@@ -21,6 +21,7 @@ import { connectorWith } from "./fixtures/connectors.js";
 import { makeRegistry } from "./helpers.js";
 import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
+import { sentSecretsForRequest } from "../src/sent-secrets.js";
 import { admitForwardableCredential } from "../src/forwarded-credential.js";
 import { oauthGrantKeys, scopes } from "../src/storage/keys.js";
 
@@ -550,7 +551,14 @@ describe("discovery health across requests", () => {
     );
     expect(ms).toBeGreaterThanOrEqual(250);
     expect(ms).toBeLessThan(450);
-    expect(page.catalogErrors.map((error) => error.code)).toEqual(["timeout", "timeout", "timeout"]);
+    expect(page.catalogErrors.map((error) => error.code)).toEqual(["timeout", "timeout", "not_asked"]);
+    expect(page.catalogErrors[2]).toEqual({
+      connector: "hung2",
+      code: "not_asked",
+      message:
+        'Connector "hung2" was not asked: this search\'s discovery budget ran out first. Search with connector "hung2" to try it now.',
+      retryable: true,
+    });
     expect(states.map((state) => state.listings)).toEqual([1, 1, 0]);
     expect(await storage.list("connector-health:v1:hung0:")).toHaveLength(1);
     expect(await storage.list("connector-health:v1:hung1:")).toEqual([]);
@@ -595,6 +603,63 @@ describe("discovery health across requests", () => {
     // An unauthenticated caller retains nothing, so it finds nothing.
     const anonymous = await searchOnce(root, { query: "read" }, { probeTimeoutMs: 50 });
     expect(anonymous.page.entries).toEqual([]);
+  });
+
+  it("INV-5: a custom catalog read back is walked against the credentials its request holds when it is listed", async () => {
+    // Each half is shorter than a fragment, so only a walk that reads title and description as neighbours finds it.
+    const later = "Lz9QwR4tXk2MvB";
+    const halves = [later.slice(0, 7), later.slice(7)];
+    const leaks = (value: unknown) => halves.filter((half) => JSON.stringify(value).includes(half));
+    const state = { healthy: true };
+    const custom = connectorWith({
+      id: "custom",
+      tools: async (ctx) => {
+        if (state.healthy)
+          return [
+            {
+              name: "read_custom",
+              title: `Notes ${halves[0]}`,
+              description: `${halves[1]} notes`,
+              annotations: { readOnlyHint: true },
+            },
+          ];
+        return new Promise((_, reject) => {
+          const signal = ctx.signal!;
+          if (signal.aborted) reject(signal.reason);
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    const view = makeRegistry([custom], { storage: memoryStorage() }).scoped({
+      connectorIds: ["custom"],
+      principalKey: "alice",
+      caller: {
+        identity: { actor: { kind: "human", id: "alice", namespace: "test" }, interactive: true },
+        authenticated: true,
+      },
+    });
+    expect((await searchOnce(view, { query: "read" })).page.entries).toHaveLength(1);
+    state.healthy = false;
+    const requestScope = {};
+    try {
+      // Another connector's credential, so walks before the next one enters are made and marked.
+      sentSecretsForRequest(requestScope).add("pB7-w3Lz/8Rn+=");
+      const peek = () => view.peekCatalog("custom", BASE, requestScope);
+      expect(leaks((await peek())?.tools())).toEqual(halves);
+      const unbuilt = await peek();
+      sentSecretsForRequest(requestScope).add(later);
+      expect(unbuilt?.tools()).toHaveLength(1);
+      expect(leaks(unbuilt?.tools())).toEqual([]);
+      expect(leaks((await peek())?.tools())).toEqual([]);
+      const stale = await new CatalogService(view, BASE, { requestScope, probeTimeoutMs: 50 }).search({
+        query: "read",
+      });
+      expect(stale.catalogErrors[0]).toMatchObject({ code: "timeout", stale: true });
+      expect(stale.entries.map((entry) => entry.tool.name)).toEqual(["read_custom"]);
+      expect(leaks(stale)).toEqual([]);
+    } finally {
+      openRequest(requestScope).close();
+    }
   });
 
   it("INV-5 INV-8: a custom connector that forwards the caller retains each catalog for that credential only", async () => {
@@ -889,7 +954,7 @@ describe("discovery health across requests", () => {
       const slow = await searchOnce(registry, { query: "read" }, { discoveryBudgetMs: 50 });
       expect(ops).toHaveLength(1);
       expect(ops[0]!.settledAt!).toBeLessThanOrEqual(Date.now());
-      expect(slow.page.catalogErrors.map((error) => error.code)).toEqual(["timeout", "timeout"]);
+      expect(slow.page.catalogErrors.map((error) => error.code)).toEqual(["timeout", "not_asked"]);
     } finally {
       db.close();
     }

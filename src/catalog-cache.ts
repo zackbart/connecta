@@ -580,17 +580,22 @@ function catalogTtlMs(ctx: ConnectorContext, hint: unknown, method: CatalogMetho
   );
 }
 
-/** Sanitize before SDK automatic writes and before its derived tool index. */
+/** Sanitize before SDK automatic writes and before its derived tool index. A stored
+ * listing read back is taken with `freeze`: the same two walks, but over the very
+ * objects storage gave this isolate, so a later pass of this request at the same
+ * revision finds them walked. */
 export function catalogIntake(
   ctx: ConnectorContext,
   result: ListToolsResult,
+  use: "store" | "freeze" = "store",
 ): ListToolsResult & { ttlMs: number; cacheScope: "public" | "private" } {
-  const tools = redactCatalog(ctx, result.tools, "store").map(({ _meta: _ignored, icons, ...tool }) => ({
-    ...tool,
-    ...(icons ? { icons: icons.filter((icon) => !/^data:/i.test(icon.src)) } : {}),
-  }));
+  const walked = redactCatalog(ctx, result.tools, use);
+  const tools = use === "freeze" && walked.every(isStoredTool) ? walked : walked.map(storedTool);
   if (tools.length > MAX_CATALOG_TOOLS) throw catalogCeiling();
-  const clean = sentSecretsForRequest(ctx.requestScope ?? ctx).redactCredentials({ ...result, tools }, "store");
+  const clean = sentSecretsForRequest(ctx.requestScope ?? ctx).redactCredentials(
+    tools === result.tools ? result : { ...result, tools },
+    use,
+  );
   assertToolNamesKept(tools, clean.tools);
   if (new TextEncoder().encode(JSON.stringify(clean)).byteLength > MAX_SERIALIZED_CATALOG_BYTES) throw catalogCeiling();
   assertListedHeaderDeclarations(clean.tools);
@@ -599,6 +604,16 @@ export function catalogIntake(
     ttlMs: catalogTtlMs(ctx, result.ttlMs),
     cacheScope: result.cacheScope === "public" ? "public" : "private",
   };
+}
+const inlineIcon = (icon: { src: string }) => /^data:/i.test(icon.src);
+function storedTool<T extends ListToolsResult["tools"][number]>({ _meta: _ignored, icons, ...tool }: T) {
+  return { ...tool, ...(icons ? { icons: icons.filter((icon) => !inlineIcon(icon)) } : {}) };
+}
+function isStoredTool(tool: ListToolsResult["tools"][number]): boolean {
+  if (Object.hasOwn(tool, "_meta")) return false;
+  if (!Object.hasOwn(tool, "icons")) return true;
+  const keys = Object.keys(tool);
+  return Array.isArray(tool.icons) && keys[keys.length - 1] === "icons" && !tool.icons.some(inlineIcon);
 }
 function catalogCeiling(): ConnectorCallError {
   return new ConnectorCallError("connector_call_failed", "Downstream catalog exceeds the complete-catalog ceiling.", {
@@ -1015,6 +1030,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
         };
       };
       let lastStamp = 0;
+      const servedListings = new WeakMap<CacheEntry, ListToolsResult>();
       let staleTools:
         | {
             result: ListToolsResult;
@@ -1224,9 +1240,16 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           return undefined;
         }
       };
-      const intake = (ctx: ConnectorContext, method: CatalogMethod, result: CatalogResult) => {
-        const body = sharing === "private" ? { ...result, cacheScope: "private" as const } : result;
-        if (method === "tools/list") return catalogIntake(ctx, body as ListToolsResult);
+      const privateBodies = new WeakMap<CatalogResult, CatalogResult>();
+      const privateBody = (result: CatalogResult, reused: boolean) => {
+        if (!reused) return { ...result, cacheScope: "private" as const };
+        let body = privateBodies.get(result);
+        if (!body) privateBodies.set(result, (body = Object.freeze({ ...result, cacheScope: "private" as const })));
+        return body;
+      };
+      const intake = (ctx: ConnectorContext, method: CatalogMethod, result: CatalogResult, stored = false) => {
+        const body = sharing === "private" ? privateBody(result, stored) : result;
+        if (method === "tools/list") return catalogIntake(ctx, body as ListToolsResult, stored ? "freeze" : "store");
         const field = method === "resources/list" ? "resources" : "resourceTemplates";
         const items = catalogItems(method, body).map(({ _meta: _ignored, ...item }) => item);
         if (items.length > MAX_CATALOG_TOOLS) throw catalogCeiling();
@@ -1433,9 +1456,8 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               if (stopped() || validated.issues) return undefined;
               accepted = validated.value;
             }
-            // Redaction depends on this request's sent credentials. It must
-            // still run, and returns detached objects from the frozen facts.
-            const clean = intake(ctx, method, accepted);
+            // Redaction depends on this request's sent credentials, so it runs on every read.
+            const clean = intake(ctx, method, accepted, true);
             trace?.record("catalog.intake");
             trace?.record("catalog.chunks", 0, fingerprint.byteLength, 0, 0, m.chunkCount);
             rememberValidated(reuseKey, accepted, fingerprint.byteLength);
@@ -1449,7 +1471,14 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             observeCatalogFetch(ctx, m.fetchedAt, method);
             observeCatalogExpiry(ctx, method, clean.ttlMs, m.expiresAt);
             decided.served = true;
-            return { value: JSON.stringify(clean), stamp: m.stamp, expiresAt: m.expiresAt, scope: m.scope };
+            const entry = {
+              value: JSON.stringify(clean),
+              stamp: m.stamp,
+              expiresAt: m.expiresAt,
+              scope: m.scope,
+            };
+            if (method === "tools/list") servedListings.set(entry, clean as ListToolsResult);
+            return entry;
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -1771,8 +1800,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 entry = shared?.scope === "public" ? shared : undefined;
               }
               if (entry?.expiresAt === undefined || !(entry.expiresAt > Date.now())) return undefined;
-              const result = JSON.parse(entry.value) as ListToolsResult;
-              return Array.isArray(result.tools) ? result : undefined;
+              return servedListings.get(entry);
             }),
           ),
         ]),
@@ -1807,8 +1835,8 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                   stale = sharedStale;
               }
               if (entry?.expiresAt !== undefined && entry.expiresAt > Date.now()) {
-                const result = JSON.parse(entry.value) as ListToolsResult;
-                if (!Array.isArray(result.tools)) return undefined;
+                const result = servedListings.get(entry);
+                if (!result) return undefined;
                 return {
                   result,
                   fetchedAt: catalogFetchedAt(listingCtx) ?? Date.now(),

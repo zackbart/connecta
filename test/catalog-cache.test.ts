@@ -9,6 +9,7 @@ import {
   observeCompletedCatalogRefresh,
   type CompletedCatalogRefresh,
 } from "../src/catalog-cache.js";
+import { fingerprintSerializedCatalog } from "../src/catalog-fingerprint.js";
 import { catalogIsFresh, catalogStaleness } from "../src/catalog-freshness.js";
 import { sha256Hex } from "../src/bytes.js";
 import { CatalogService } from "../src/catalog-service.js";
@@ -21,7 +22,7 @@ import { claimDiscoveryProbe, type HealthSlot } from "../src/discovery-health.js
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { Registry } from "../src/registry.js";
-import { requestReads } from "../src/runtime/request-scope.js";
+import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
 import { runEdge } from "../src/runtime/run.js";
 import { sqlStorage, type SqlStatement, type SqlDriver } from "../src/storage/sql.js";
 import { sentSecretsForRequest } from "../src/sent-secrets.js";
@@ -39,6 +40,9 @@ const BASE = "https://connecta.test";
 // No eight-unit run in common: a shared run is itself a fragment of the other token.
 const TOKEN_A = "pA4-k9Xm/2Vq+=";
 const TOKEN_B = "pB7-w3Lz/8Rn+=";
+// Each half is shorter than the eight units a fragment needs, so only a walk that reads both as neighbours finds it.
+const LATER = "Lz9QwR4tXk2MvB";
+const LATER_HALVES = [LATER.slice(0, 7), LATER.slice(7)];
 const closers: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   vi.useRealTimers();
@@ -118,6 +122,9 @@ async function fixture(
     | "stalled"
     | "renamed"
     | "seam"
+    | "split"
+    | "outer"
+    | "trailing"
     | "destructive" = "ok";
   let resolvedTokens = 0;
   const stalled = new Set<() => void>();
@@ -152,6 +159,42 @@ async function fixture(
         });
       if (mode === "error" || (mode === "partial" && body.params?.cursor))
         return new Response(`Refused ${token}`, { status: 403 });
+      if (mode === "split" || mode === "outer" || mode === "trailing") {
+        const [head, tail] = LATER_HALVES;
+        const annotations = { readOnlyHint: true };
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            resultType: "complete",
+            ttlMs: options.ttl,
+            cacheScope: "private",
+            ...(mode === "outer" ? { _meta: { "example.com/note": `Notes ${head}` } } : {}),
+            tools:
+              mode === "split"
+                ? [
+                    {
+                      name: "read",
+                      title: `Notes ${head}`,
+                      description: `${tail} notes`,
+                      inputSchema: { type: "object" },
+                      annotations,
+                    },
+                    {
+                      name: "read_more",
+                      inputSchema: { type: "object", description: `More ${head}` },
+                      annotations: { title: `${tail} more`, readOnlyHint: true },
+                    },
+                  ]
+                : mode === "outer"
+                  ? [{ name: `${tail}_read`, inputSchema: { type: "object" }, annotations }]
+                  : [
+                      { name: "read", annotations, inputSchema: { type: "object", description: `Read ${head}` } },
+                      { name: `${tail}_read`, inputSchema: { type: "object" }, annotations },
+                    ],
+          },
+        });
+      }
       if (mode === "seam")
         return Response.json({
           jsonrpc: "2.0",
@@ -268,6 +311,7 @@ async function fixture(
         }),
       );
     } finally {
+      requestOwner(requestScope).close();
       await view.getConnector(id)?.closeScope?.(view.contextFor(id, BASE, requestScope));
     }
   };
@@ -1660,8 +1704,164 @@ it.each(["error", "transient"] as const)(
   },
 );
 
+describe("stored catalog reads", () => {
+  const leaks = (value: unknown) => LATER_HALVES.filter((half) => JSON.stringify(value).includes(half));
+  /** Rewrites each stored tool listing in place, under a fingerprint that matches, as an earlier version could have written it. */
+  const rewriteStored = async (
+    store: KVStorage,
+    id: string,
+    edit: (result: { tools: Record<string, unknown>[] }) => void,
+  ) => {
+    let rewritten = 0;
+    for (const key of await store.list(responseCacheKeys.prefix(id))) {
+      const chunk = /^(.*):chunk:[0-9a-f-]{36}:0$/.exec(key);
+      if (!chunk) continue;
+      const result = JSON.parse((await store.get(key))!) as { tools?: Record<string, unknown>[] };
+      if (!Array.isArray(result.tools)) continue;
+      edit(result as { tools: Record<string, unknown>[] });
+      const text = JSON.stringify(result);
+      const manifest = JSON.parse((await store.get(chunk[1]!))!) as { chunkCount: number };
+      expect(manifest.chunkCount).toBe(1);
+      const { fingerprint } = await fingerprintSerializedCatalog(text);
+      await store.set(key, text, { ttlSeconds: 172_800 });
+      await store.set(chunk[1]!, JSON.stringify({ ...manifest, fingerprint }), { ttlSeconds: 172_800 });
+      rewritten++;
+    }
+    expect(rewritten).toBeGreaterThan(0);
+  };
+  const clock = () => {
+    const time = { now: Date.now() };
+    vi.spyOn(Date, "now").mockImplementation(() => time.now);
+    return time;
+  };
+
+  it("INV-5: a credential that enters the request after its catalog was stored is withheld from every later read, split across neighbouring fields", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    const time = clock();
+    f.mode("split");
+    const root = f.registry();
+    await f.read(root);
+    const requestScope = {};
+    // Another connector's credential, so this request's walks are made, and marked, before LATER enters.
+    sentSecretsForRequest(requestScope).add(TOKEN_B);
+    const read = (view = f.viewFor(root)) =>
+      f.discover(
+        view,
+        async (service) => ({
+          page: await service.search({ query: "" }),
+          listed: await service.listCatalogs(undefined, true),
+        }),
+        { requestScope },
+      );
+    const peek = () => f.viewFor(root).peekCatalog(f.id, BASE, requestScope);
+    const first = await read();
+    expect(leaks(first.listed)).toEqual(LATER_HALVES);
+    expect(leaks(first.page.entries)).toEqual([LATER_HALVES[1]]);
+    const before = await peek();
+    expect(leaks(before?.tools())).toEqual(LATER_HALVES);
+    const unbuilt = await peek();
+    sentSecretsForRequest(requestScope).add(LATER);
+    // A peek read before the credential entered builds its listing against the set as it is now.
+    expect(unbuilt?.tools()).toHaveLength(2);
+    expect(leaks(unbuilt?.tools())).toEqual([]);
+    expect(leaks((await peek())?.tools())).toEqual([]);
+    const current = await read();
+    expect(current.page.catalogErrors).toEqual([]);
+    expect(current.page.entries.map((entry) => entry.tool.name).sort()).toEqual(["read", "read_more"]);
+    expect(leaks(current)).toEqual([]);
+    time.now += 2_000;
+    f.mode("stalled");
+    const stale = await read();
+    expect(stale.page.catalogErrors[0]).toMatchObject({ stale: true });
+    expect(stale.page.entries).toHaveLength(2);
+    expect(leaks(stale)).toEqual([]);
+    const elsewhere = await read(f.viewFor(f.registry(f.newConnector())));
+    expect(elsewhere.page.entries).toHaveLength(2);
+    expect(leaks(elsewhere)).toEqual([]);
+  });
+
+  it("INV-5: a stored entry holding _meta or an inline icon is served in a listing's stored shape, walked as served", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    const time = clock();
+    f.mode("split");
+    const root = f.registry();
+    await f.read(root);
+    const inline = "data:image/png;base64,iVBORw0KGgo=";
+    const linked = "https://example.com/read.png";
+    // _meta parts the split credential until a read strips it, so only a walk of the served shape sees it whole.
+    await rewriteStored(f.store, f.id, ({ tools }) => {
+      const { name, title, ...rest } = tools[0]!;
+      tools[0] = {
+        name,
+        title,
+        _meta: { "example.com/note": "between" },
+        ...rest,
+        icons: [{ src: inline }, { src: linked }],
+      };
+    });
+    const requestScope = {};
+    sentSecretsForRequest(requestScope).add(TOKEN_B);
+    sentSecretsForRequest(requestScope).add(LATER);
+    const fresh = f.registry(f.newConnector());
+    const read = () =>
+      f.discover(
+        f.viewFor(fresh),
+        async (service) => ({
+          page: await service.search({ query: "" }),
+          listed: await service.listCatalogs(undefined, true),
+          peek: (await f.viewFor(fresh).peekCatalog(f.id, BASE, requestScope))?.tools(),
+        }),
+        { requestScope },
+      );
+    for (const served of [await read(), ((time.now += 2_000), f.mode("stalled"), await read())]) {
+      const text = JSON.stringify(served);
+      expect(text).not.toContain("_meta");
+      expect(text).not.toContain("example.com/note");
+      expect(text).not.toContain(inline);
+      expect(leaks(served)).toEqual([]);
+      expect(served.page.entries.map((entry) => entry.tool.name).sort()).toEqual(["read", "read_more"]);
+    }
+    const listed = (await read()).listed[0]!;
+    expect("tools" in listed && listed.tools.find((tool) => tool.name === "read")?.icons).toEqual([{ src: linked }]);
+  });
+
+  it.each([
+    ["a result field", "outer"],
+    ["the tool before it", "trailing"],
+  ] as const)(
+    "INV-5 INV-8: a stored tool name that becomes a credential's echo beside %s is refused, current or stale",
+    async (_name, mode) => {
+      const f = await fixture({ ttl: 1_000 });
+      const time = clock();
+      f.mode(mode);
+      const root = f.registry();
+      await f.read(root);
+      const requestScope = {};
+      sentSecretsForRequest(requestScope).add(TOKEN_B);
+      const browse = (service: CatalogService) => service.search({ query: "" });
+      const first = await f.discover(f.viewFor(root), browse, { requestScope });
+      expect(first.entries.map((entry) => entry.tool.name)).toContain(`${LATER_HALVES[1]}_read`);
+      sentSecretsForRequest(requestScope).add(LATER);
+      const current = await f.discover(f.viewFor(root), browse, { requestScope });
+      expect(current.entries).toEqual([]);
+      expect(leaks(current)).toEqual([]);
+      time.now += 2_000;
+      f.mode("stalled");
+      const stale = await f.discover(f.viewFor(root), browse, { requestScope });
+      expect(stale.entries).toEqual([]);
+      expect(stale.catalogErrors[0]?.stale).toBeUndefined();
+      expect(leaks(stale)).toEqual([]);
+    },
+  );
+});
+
 describe("stale catalog listing", () => {
   const search = (service: CatalogService) => service.search({ query: "read" });
+  // A native listing still probes an expired catalog, so its timeout is what starts a refresh.
+  const list = async (service: CatalogService) => {
+    const [entry] = await service.listCatalogs(undefined, true);
+    return entry && "tools" in entry ? catalogStaleness(entry.tools) : undefined;
+  };
   const clock = () => {
     const time = { now: Date.now() };
     vi.spyOn(Date, "now").mockImplementation(() => time.now);
@@ -2054,7 +2254,7 @@ describe("stale catalog listing", () => {
     expect(f.listings() - listed).toBe(1);
     const deferred: Promise<unknown>[] = [];
     time.now += 61_000;
-    await f.discover(f.viewFor(root), search, {
+    await f.discover(f.viewFor(root), list, {
       defer: (work) => void deferred.push(work),
       probeTimeoutMs: 100,
       unscopedProbeTimeoutMs: 100,
@@ -2591,9 +2791,9 @@ describe("stale catalog listing", () => {
     f.mode("stalled");
     const listed = f.listings();
     const deferred: Promise<unknown>[] = [];
-    const pages = await Promise.all(
+    const listings = await Promise.all(
       Array.from({ length: 4 }, () =>
-        f.discover(f.viewFor(root), search, {
+        f.discover(f.viewFor(root), list, {
           defer: (work) => void deferred.push(work),
           probeTimeoutMs: 1_600,
           unscopedProbeTimeoutMs: 300,
@@ -2601,8 +2801,8 @@ describe("stale catalog listing", () => {
       ),
     );
     for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
-    // A search that started late skips the record, which carries a retry time; the rest each asked once.
-    const asked = pages.filter((page) => page.catalogErrors[0]?.retryAfterMs === undefined).length;
+    // A listing that started late skips the record, which carries a retry time; the rest each asked once.
+    const asked = listings.filter((stale) => stale?.retryAfterMs === undefined).length;
     // The record's one owner asked once more.
     expect(f.listings() - listed).toBe(asked + 1);
   });
@@ -2620,13 +2820,13 @@ describe("stale catalog listing", () => {
     );
     const listed = f.listings();
     const deferred: Promise<unknown>[] = [];
-    const page = await f.discover(f.viewFor(root), search, {
+    const stale = await f.discover(f.viewFor(root), list, {
       defer: (work) => void deferred.push(work),
       probeTimeoutMs: 400,
       unscopedProbeTimeoutMs: 50,
     });
     await Promise.all(deferred);
-    expect(page.catalogErrors[0]).toMatchObject({ code: "timeout", stale: true });
+    expect(stale).toMatchObject({ code: "timeout" });
     expect(f.listings() - listed).toBe(1);
   });
 
@@ -2643,6 +2843,16 @@ describe("stale catalog listing", () => {
       [slot(), slot()].map((claimant) => runEdge(claimDiscoveryProbe(claimant, Date.now() + 5_000))),
     );
     expect(claims.filter(Boolean)).toHaveLength(1);
+  });
+
+  it("INV-7: a claim over an older catalog generation's record leases the current generation", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    const key = `conn:${f.id}:discovery-claim-generation`;
+    const old = JSON.stringify({ v: 1, code: "timeout", observedAt: 1, retryAt: 2, generation: "before" });
+    await f.store.set(key, old);
+    const slot: HealthSlot = { storage: f.store, key, logger: silentLogger, generation: "after", raw: old };
+    expect(await runEdge(claimDiscoveryProbe(slot, Date.now() + 5_000, { refresh: true }))).toBe(true);
+    expect(JSON.parse((await f.store.get(key))!)).toMatchObject({ generation: "after", refresh: true });
   });
 
   it.each([
@@ -2673,7 +2883,7 @@ describe("stale catalog listing", () => {
     });
     const listed = f.listings();
     const deferred: Promise<unknown>[] = [];
-    await f.discover(f.viewFor(root), search, {
+    await f.discover(f.viewFor(root), list, {
       defer: (work) => void deferred.push(work),
       probeTimeoutMs: 400,
       unscopedProbeTimeoutMs: 50,
@@ -2790,8 +3000,14 @@ it.each(["zero-TTL write", "cleanup delete"] as const)(
 function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
   const requests: string[] = [];
   const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
-  const control = { stalled: false };
+  const control: { stalled: boolean; held?: Promise<void>; asked: number; refused?: boolean } = {
+    stalled: false,
+    asked: 0,
+  };
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    control.asked++;
+    // Held until the test lets it through, however long its caller waits.
+    await control.held;
     // A connector too slow for any deadline: it ends only when its caller gives up.
     if (control.stalled)
       await new Promise((_, reject) => {
@@ -2799,6 +3015,7 @@ function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
         if (signal?.aborted) reject(signal.reason);
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
+    if (control.refused) return new Response(null, { status: 401 });
     const request = new Request(input, init);
     const body =
       request.method === "POST"
@@ -2887,9 +3104,23 @@ describe("pre-connect cached catalogs", () => {
       try {
         return await new CatalogService(registry, BASE, { requestScope, ...service }).search({ query: "read" });
       } finally {
+        requestOwner(requestScope).close();
         for (const connector of connectors)
           await connector.closeScope?.(registry.contextFor(connector.id, BASE, requestScope));
       }
+    };
+    // One request's service across several searches and listings, as a program's are.
+    const request = (service: ConstructorParameters<typeof CatalogService>[2] = {}) => {
+      const registry = makeRegistry(connectors, { storage: store, credentialVault: vault });
+      const requestScope = {};
+      return {
+        service: new CatalogService(registry, BASE, { requestScope, ...service }),
+        close: async () => {
+          requestOwner(requestScope).close();
+          for (const connector of connectors)
+            await connector.closeScope?.(registry.contextFor(connector.id, BASE, requestScope));
+        },
+      };
     };
     return {
       store,
@@ -2898,9 +3129,14 @@ describe("pre-connect cached catalogs", () => {
       connectors,
       downstreams,
       search,
+      request,
       requests: () => downstreams.reduce((sum, downstream) => sum + downstream.requests.length, 0),
       listings: () => downstreams.reduce((sum, downstream) => sum + downstream.listings(), 0),
       handshakes: () => downstreams.reduce((sum, downstream) => sum + downstream.handshakes(), 0),
+      health: async () =>
+        (await store.list("connector-health:v1:")).filter((key) =>
+          Object.values(ids).some((id) => key.startsWith(`connector-health:v1:${id}:`)),
+        ),
       reset: () => {
         for (const downstream of downstreams) downstream.requests.length = 0;
       },
@@ -2956,6 +3192,271 @@ describe("pre-connect cached catalogs", () => {
     expect(slow.catalogErrors.map((error) => [error.connector, error.code, error.stale, error.ageMs]).sort()).toEqual(
       [d.ids.shared, d.ids.pinned, d.ids.keyed].sort().map((id) => [id, "timeout", true, 301_000]),
     );
+  });
+
+  it("INV-7 INV-8: an unscoped search lists every expired catalog at once and refreshes each after it answers", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    for (const downstream of d.downstreams) {
+      downstream.control.held = held;
+      downstream.control.asked = 0;
+    }
+    const deferred: Promise<unknown>[] = [];
+    const defer = (work: Promise<unknown>) => void deferred.push(work);
+    const started = performance.now();
+    const page = await d.search(undefined, { defer, unscopedProbeTimeoutMs: 2_000, probeTimeoutMs: 5_000 });
+    // Every downstream is held, so a search that asked one would have waited its deadline.
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+    expect(page.catalogErrors).toHaveLength(3);
+    for (const error of page.catalogErrors)
+      expect(error).toEqual({
+        connector: error.connector,
+        code: "not_asked",
+        message: `Connector "${error.connector}" was not asked in this search, so its tools are listed from its last complete catalog. Calls still check the live catalog. Search with connector "${error.connector}" to try it now.`,
+        retryable: true,
+        stale: true,
+        ageMs: expect.any(Number),
+      });
+    expect(page.catalogErrors.every((error) => error.ageMs! >= 301_000)).toBe(true);
+    expect(deferred).toHaveLength(3);
+    release();
+    await Promise.all(deferred);
+    expect(d.listings()).toBe(6);
+    const before = d.requests();
+    const next = await d.search(undefined, { defer });
+    expect(names(next)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+    expect(next.catalogErrors).toEqual([]);
+    expect(d.requests()).toBe(before);
+    expect(await d.health()).toEqual([]);
+  });
+
+  it("INV-7: a search refreshes one wave of expired catalogs, the oldest first", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 100_000;
+    await invalidateCatalogCache(d.store, d.ids.shared);
+    await d.search();
+    offset += 301_000;
+    const before = d.downstreams.map((downstream) => downstream.listings());
+    const deferred: Promise<unknown>[] = [];
+    const page = await d.search(undefined, { defer: (work) => void deferred.push(work), concurrency: 1 });
+    expect(page.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
+    await Promise.all(deferred);
+    const refreshed = d.downstreams.map((downstream, index) => downstream.listings() - before[index]!);
+    // crm was listed last, so one of the two older catalogs went first.
+    expect(refreshed[0]).toBe(0);
+    expect(refreshed[1]! + refreshed[2]!).toBe(1);
+  });
+
+  it("INV-7: concurrent searches over an expired catalog list it at once and start one refresh between them", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    for (const downstream of d.downstreams) downstream.control.held = held;
+    const deferred: Promise<unknown>[] = [];
+    const pages = await Promise.all(
+      Array.from({ length: 4 }, () => d.search(undefined, { defer: (work) => void deferred.push(work) })),
+    );
+    for (const page of pages) expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+    // Every search that read no lease scheduled a refresh; only one claim per connector dispatched.
+    const listings = d.listings();
+    release();
+    for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
+    expect(d.listings() - listings).toBe(3);
+    // A search while a refresh holds the lease lists stale and asks nothing, reported as not asked.
+    let hold!: () => void;
+    const again = new Promise<void>((resolve) => (hold = resolve));
+    offset += 301_000;
+    for (const downstream of d.downstreams) downstream.control.held = again;
+    const tails: Promise<unknown>[] = [];
+    await d.search(undefined, { defer: (work) => void tails.push(work) });
+    await waitFor(async () => (await d.health()).length === 3);
+    const during = await d.search(undefined, { defer: (work) => void tails.push(work) });
+    expect(names(during)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+    for (const error of during.catalogErrors) {
+      expect(error).toMatchObject({ code: "not_asked", stale: true });
+      expect(error.retryAfterMs).toBeGreaterThan(0);
+    }
+    hold();
+    for (let settled = 0; settled < tails.length; settled++) await tails[settled];
+  });
+
+  it("INV-7: a program's stale refreshes start once it has ended, and a refusal they find retires the catalog", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    for (const downstream of d.downstreams) downstream.control.refused = true;
+    const asked = d.downstreams.map((downstream) => downstream.control.asked);
+    const deferred: Promise<unknown>[] = [];
+    const program = d.request({ defer: (work) => void deferred.push(work) });
+    try {
+      for (let search = 0; search < 2; search++) {
+        const page = await program.service.search({ query: "read" });
+        expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+        expect(page.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
+      }
+      // Nothing the program waits on shares its connections with a refresh.
+      expect(deferred).toEqual([]);
+      expect(d.downstreams.map((downstream) => downstream.control.asked)).toEqual(asked);
+    } finally {
+      await program.close();
+    }
+    expect(deferred).toHaveLength(3);
+    await Promise.all(deferred);
+    const next = await d.search(undefined, { defer: (work) => void deferred.push(work) });
+    expect(names(next)).toEqual([]);
+    expect(next.catalogErrors.every((error) => !error.stale)).toBe(true);
+  });
+
+  it("INV-7: a request starts no more stale refreshes than its concurrency, across all its searches", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    const before = d.listings();
+    const deferred: Promise<unknown>[] = [];
+    const program = d.request({ defer: (work) => void deferred.push(work), concurrency: 2 });
+    try {
+      await program.service.search({ query: "read" });
+      await program.service.search({ query: "read" });
+      await program.service.search({ query: "read" });
+    } finally {
+      await program.close();
+    }
+    await Promise.all(deferred);
+    expect(d.listings() - before).toBe(2);
+    const next = await d.search(undefined, { defer: (work) => void deferred.push(work), concurrency: 2 });
+    expect(next.catalogErrors.map((error) => error.code)).toEqual(["not_asked"]);
+    await Promise.all(deferred);
+    expect(d.listings() - before).toBe(3);
+  });
+
+  it("INV-7: a catalog whose refresh failed gives the next search's refresh to another", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 100_000;
+    await invalidateCatalogCache(d.store, d.ids.shared);
+    await invalidateCatalogCache(d.store, d.ids.pinned);
+    await d.search();
+    offset += 301_000;
+    const tickets = d.downstreams[1]!;
+    tickets.control.stalled = true;
+    const deferred: Promise<unknown>[] = [];
+    const options = {
+      defer: (work: Promise<unknown>) => void deferred.push(work),
+      concurrency: 1,
+      probeTimeoutMs: 200,
+    };
+    const refreshedBy = async () => {
+      const before = d.downstreams.map((downstream) => downstream.control.asked);
+      await d.search(undefined, options);
+      await Promise.all(deferred.splice(0));
+      return d.downstreams.map((downstream, index) => downstream.control.asked - before[index]! > 0);
+    };
+    const tried: number[] = [];
+    for (let round = 0; round < 3; round++) {
+      tried.push((await refreshedBy()).indexOf(true));
+      // Past the failure record's retry time and its linger, so only the isolate remembers the attempt.
+      offset += 130_000;
+    }
+    // tickets holds the oldest catalog, so it goes first; its failure then lets the others have a turn.
+    expect(tried[0]).toBe(1);
+    expect(new Set(tried).size).toBe(3);
+  });
+
+  it("a native listing asks a connector another request is refreshing, and leaves that request's lease", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    for (const downstream of d.downstreams) downstream.control.held = held;
+    const deferred: Promise<unknown>[] = [];
+    const asked = d.downstreams.map((downstream) => downstream.control.asked);
+    await d.search(undefined, { defer: (work) => void deferred.push(work) });
+    await waitFor(async () => (await d.health()).length === 3);
+    await waitFor(() => d.downstreams.every((downstream, index) => downstream.control.asked > asked[index]!));
+    const leases = await Promise.all((await d.health()).map((key) => d.store.get(key)));
+    expect(leases.every((raw) => JSON.parse(raw!).refresh === true)).toBe(true);
+    // The refreshes stay held; the native listing's own requests go straight through.
+    for (const downstream of d.downstreams) delete downstream.control.held;
+    const native = d.request();
+    try {
+      const listed = await native.service.listCatalogs(undefined, true);
+      expect(listed).toHaveLength(4);
+      for (const entry of listed) {
+        expect(entry).toHaveProperty("tools");
+        if ("tools" in entry) expect(catalogStaleness(entry.tools)).toBeUndefined();
+      }
+      expect(await Promise.all((await d.health()).map((key) => d.store.get(key)))).toEqual(leases);
+    } finally {
+      await native.close();
+      release();
+      await Promise.all(deferred);
+    }
+  });
+
+  it("more hung connectors than slots: an expired catalog is listed within the budget, and one never probed is not asked", async () => {
+    const d = await deployment();
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    await d.search();
+    offset += 301_000;
+    // Two connectors with nothing stored hang; the third, configured after them, kept its expired catalog.
+    await invalidateCatalogCache(d.store, d.ids.shared);
+    await invalidateCatalogCache(d.store, d.ids.keyed);
+    d.downstreams[0]!.control.stalled = true;
+    d.downstreams[1]!.control.stalled = true;
+    const deferred: Promise<unknown>[] = [];
+    const started = performance.now();
+    const page = await d.search(undefined, {
+      defer: (work) => void deferred.push(work),
+      concurrency: 1,
+      unscopedProbeTimeoutMs: 400,
+      discoveryBudgetMs: 300,
+    });
+    expect(performance.now() - started).toBeLessThan(800);
+    expect(names(page)).toEqual(["notes_read"]);
+    const byConnector = Object.fromEntries(page.catalogErrors.map((error) => [error.connector, error]));
+    expect(byConnector[d.ids.pinned]).toMatchObject({ code: "not_asked", stale: true });
+    expect([byConnector[d.ids.shared]?.code, byConnector[d.ids.keyed]?.code].sort()).toEqual(["not_asked", "timeout"]);
+    const neverAsked = [byConnector[d.ids.shared], byConnector[d.ids.keyed]].find(
+      (error) => error?.code === "not_asked",
+    )!;
+    expect(neverAsked.stale).toBeUndefined();
+    expect(neverAsked.message).toBe(
+      `Connector "${neverAsked.connector}" was not asked: this search's discovery budget ran out first. Search with connector "${neverAsked.connector}" to try it now.`,
+    );
+    // Not asked records nothing, so the next search asks it.
+    expect(await d.store.list(`connector-health:v1:${neverAsked.connector}:`)).toEqual([]);
+    await Promise.all(deferred);
   });
 
   it("a current catalog takes no probe slot, so it never waits behind a connector that must be asked", async () => {
