@@ -657,6 +657,22 @@ describe("search_tools", () => {
     expect(await row("mail_3 send message", "send_message")).toEqual(["mail_3", true, 2]);
     expect(await row("mail_3 search threads", "search_threads")).toEqual(["mail_3", undefined, 2]);
     expect(await row("mail_3.send_message", "send_message")).toEqual(["mail_3", undefined, 2]);
+    const product = (id: string, name: string, label: string): Connector => ({
+      ...mail(id, label),
+      account: { product: name, label },
+    });
+    for (const [query, pair] of [
+      ["mail-1.send_message", [product("mail_1", "B", "mail-1.send_message"), product("mail-1", "A", "One")]],
+      ["mail-1.send_message", [product("mail_1", "A", "mail-1.send_message"), product("mail-1", "A", "One")]],
+      ["mail.send_message", [product("send_mail", "A", "One"), { ...mail("mail", "x"), account: undefined }]],
+    ] as const) {
+      for (const order of [pair, [...pair].reverse()]) {
+        const tools = createMetaTools(makeRegistry([...order] as Connector[]), BASE);
+        const [top] = (textOf(await tools.searchTools({ query })) as SearchResult).tools;
+        expect(top).toMatchObject({ address: query });
+        expect(top).not.toHaveProperty("accountUnspecified");
+      }
+    }
     expect(await row("send message", "send_message", "mail_2")).toEqual(["mail_2", undefined, undefined]);
     expect((await search({ query: "" })).tools.every((tool) => tool.accountUnspecified)).toBe(true);
     expect((await search({ connector: "mail_2" })).tools.some((tool) => tool.accountUnspecified)).toBe(false);
