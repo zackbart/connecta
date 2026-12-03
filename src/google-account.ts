@@ -19,7 +19,7 @@ import { drive, DRIVE_API_BASE_URL, DRIVE_SCOPES } from "./providers/drive/index
 import { forms, FORMS_API_BASE_URL, FORMS_SCOPES } from "./providers/forms/index.js";
 import { gmail, GMAIL_API_BASE_URL, GMAIL_SCOPES } from "./providers/gmail/index.js";
 import { meet, MEET_API_BASE_URL, MEET_SCOPES } from "./providers/meet/index.js";
-import { people, PEOPLE_API_BASE_URL, PEOPLE_SCOPES } from "./providers/people/index.js";
+import { people, PEOPLE_API_BASE_URL, PEOPLE_SCOPES, type PeopleOptions } from "./providers/people/index.js";
 import { sheets, SHEETS_API_BASE_URL, SHEETS_SCOPES } from "./providers/sheets/index.js";
 import { slides, SLIDES_API_BASE_URL, SLIDES_SCOPES } from "./providers/slides/index.js";
 
@@ -60,6 +60,8 @@ export type GoogleAccountOptions = DistributiveOmit<GoogleWorkspaceOptions, "bas
    */
   label?: string;
   products?: readonly GoogleProductName[];
+  /** Options only the People connector takes; refused when `products` excludes `people`. */
+  people?: Pick<PeopleOptions, "sensitiveFields">;
 };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -77,6 +79,7 @@ const OPTIONS = optionsOf<GoogleAccountOptions>()({
     "products",
     "label",
   ),
+  people: optionsOf<NonNullable<GoogleAccountOptions["people"]>>()(keys("sensitiveFields")),
   serviceAccount: optionsOf<GoogleServiceAccount>()(keys("clientEmail", "privateKey", "clientId")),
   members: MEMBERS,
   oauth: optionsOf<GoogleOAuthClient>()(keys("clientId", "clientSecret")),
@@ -99,12 +102,17 @@ const OPTIONS = optionsOf<GoogleAccountOptions>()({
 export function googleAccount(id: string, options: GoogleAccountOptions): Connector[] {
   const at = `googleAccount(${JSON.stringify(id)})`;
   options = assertKnownOptions(options, at, OPTIONS);
-  const { products: selected, label, ...common } = options;
+  const { products: selected, label, people: peopleOnly, ...common } = options;
   const names = selectedProducts(at, selected);
+  assertPeopleOnly(at, peopleOnly, names);
   const address = typeof common.subject === "string" ? common.subject.trim() : undefined;
   const accountOf = (name: GoogleProductName): { account?: ConnectorAccount } =>
     label === undefined ? {} : { account: { product: PRODUCTS[name].title, label, ...(address ? { address } : {}) } };
-  const productOptions = (name: GoogleProductName) => ({ ...common, ...accountOf(name) });
+  const productOptions = (name: GoogleProductName) => ({
+    ...common,
+    ...accountOf(name),
+    ...(name === "people" ? peopleOnly : {}),
+  });
   if (common.oauth === undefined && common.authScope === undefined) {
     return names.map((name) => PRODUCTS[name].factory(`${id}_${name}`, productOptions(name) as never));
   }
@@ -148,4 +156,12 @@ function selectedProducts(at: string, selected: unknown): GoogleProductName[] {
     throw new Error(`${at} products must be a non-empty list of distinct names from: ${GOOGLE_PRODUCTS.join(", ")}.`);
   }
   return GOOGLE_PRODUCTS.filter((name) => selected.includes(name));
+}
+
+function assertPeopleOnly(at: string, value: unknown, names: readonly GoogleProductName[]): void {
+  if (value === undefined) return;
+  if (typeof value !== "object" || value === null) {
+    throw new Error(`${at} people must be an object such as { sensitiveFields: "return" }.`);
+  }
+  if (!names.includes("people")) throw new Error(`${at} people is set, but products does not include "people".`);
 }

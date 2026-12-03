@@ -194,7 +194,9 @@ For delegated Google Forms setup, scopes, response privacy and refused publish/w
 operations, see [Google Forms setup](./providers.md#google-forms).
 
 Google People's `sensitiveFields` option controls contact addresses, birthdays,
-notes and the other personal fields it names; see
+notes and the other personal fields it names;
+[`googleAccount()`](./providers.md#google-account) takes it as
+`people: { sensitiveFields }`. See
 [Google People setup](./providers.md#google-people-contacts-and-directory) for
 scopes, the three address books and directory limits.
 
