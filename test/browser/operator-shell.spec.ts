@@ -600,29 +600,36 @@ test("closing Search opened from a focused top-bar link returns focus to that li
   await expect(link).toBeFocused();
 });
 
-const openAfterLongTask = (page: Page, trigger: string) =>
-  page.evaluate(`(() => {
+const pressAfterLongTaskOpen = (page: Page, trigger: string, key: "Escape" | "Shift+Tab") =>
+  page.evaluate(`(async () => {
+    let frames = 0;
+    requestAnimationFrame(() => frames++);
     const trigger = document.getElementById(${JSON.stringify(trigger)});
     trigger.focus();
     trigger.click();
     const until = performance.now() + 40;
     while (performance.now() < until);
+    await Promise.resolve();
+    const open = document.querySelectorAll('[role="dialog"]').length;
+    const tab = ${JSON.stringify(key)} === "Shift+Tab";
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key: tab ? "Tab" : "Escape", shiftKey: tab, bubbles: true, cancelable: true }),
+    );
+    return { open, frames };
   })()`);
 const afterFrames = (page: Page) =>
   page.evaluate("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 
-test("Search and Appearance opened at the end of a long task take an immediate Escape or Shift+Tab, keep focus moved inside, and leave the page once closed", async ({
+test("Search and Appearance opened at the end of a long task take an Escape or Shift+Tab sent before their first frame, keep focus moved inside, and leave the page once closed", async ({
   page,
 }) => {
   await openShell(page);
   const search = page.getByRole("button", { name: "Search" });
-  await openAfterLongTask(page, "searchTrigger");
-  await page.keyboard.press("Escape");
+  expect(await pressAfterLongTaskOpen(page, "searchTrigger", "Escape")).toEqual({ open: 1, frames: 0 });
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(search).toBeFocused();
 
-  await openAfterLongTask(page, "searchTrigger");
-  await page.keyboard.press("Shift+Tab");
+  expect(await pressAfterLongTaskOpen(page, "searchTrigger", "Shift+Tab")).toEqual({ open: 1, frames: 0 });
   const close = page.getByRole("button", { name: "Close dialog" });
   await expect(close).toBeFocused();
   await afterFrames(page);
@@ -632,8 +639,40 @@ test("Search and Appearance opened at the end of a long task take an immediate E
   await expect(search).toBeFocused();
 
   const appearance = page.getByRole("button", { name: "Appearance" });
-  await openAfterLongTask(page, "appearanceTrigger");
-  await page.keyboard.press("Escape");
+  expect(await pressAfterLongTaskOpen(page, "appearanceTrigger", "Escape")).toEqual({ open: 1, frames: 0 });
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(appearance).toBeFocused();
+});
+
+test("Search and Appearance opened with nothing focused return focus to their triggers when they close", async ({
+  page,
+}) => {
+  await openShell(page);
+  const blur = () => page.evaluate("(document.activeElement ?? document.body).blur()");
+  const search = page.getByRole("button", { name: "Search" });
+  const input = page.getByPlaceholder("Search pages, connectors, tools…");
+
+  await blur();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  await blur();
+  await page.keyboard.press("ControlOrMeta+k");
+  await input.fill("Endpoints");
+  await expect(page.getByRole("option", { name: "Endpoints", exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  await blur();
+  await page.keyboard.press("ControlOrMeta+k");
+  await input.fill("Appearance");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "Light", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("#searchTrigger:focus, #appearanceTrigger:focus")).toHaveCount(1);
 });

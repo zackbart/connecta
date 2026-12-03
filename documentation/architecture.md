@@ -2429,17 +2429,28 @@ past its deadline, and no other read does.
 
 **Dialog focus return.** The kit's `Dialog` returns focus on close to its
 trigger or to what had focus before it opened, which its `TrackDialog` mount
-records in the commit that shows the dialog, before focus moves inside. The
-shell leaves Search's and Appearance's returns to it. The top-bar links
+records in the commit that shows the dialog, before focus moves inside. When
+nothing had focus, as when ⌘K opens Search on a fresh page, or the opener has
+gone, as when a Refresh button is replaced by Back, that return leaves focus
+on the body. Closing Search or Appearance with its focus return therefore
+also issues `ReturnFocusIfLost` with that dialog's trigger, `searchTrigger` or
+`appearanceTrigger`. The top-bar links
 (`navLink-<page>`), Search (`searchTrigger`), Appearance (`appearanceTrigger`)
 and Account (`accountTrigger`) carry ids, since a focus request names its
 target by id, as do the connector tabs (`connectorTab-<tab>`) and the
-Appearance scheme tabs. A same-path tab-change pick, once its write is
-applied, notes the current focus request id inside `OpenFromPalette`. Two
-frames later, after the kit's own return has run, and only if that id is
-still current, it asks the controller for a `focusIfLost` request on the new
-tab's `connectorTab-<tab>` id. A newer focus request, such as the heading of
-a page reached by Back before the return runs, takes precedence. The palette
+Appearance scheme tabs. `ReturnFocusIfLost`, and a same-path tab-change pick
+in `OpenFromPalette` once its write is applied, note the current focus request
+id. Once the closing dialog's popup has left the document (`searchDialog` or
+`appearanceDialog`, both for a tab pick; at most 60 frames), and two frames
+later, after the kit's own return has run, and only if that id is still
+current, each asks the controller for a `focusIfLost` request on its
+fallback: the trigger, or the new tab's `connectorTab-<tab>` id. It asks only
+while focus is lost, so the kit's return to a live opener stands. Waiting for
+the popup matters because the page stays `inert` through a dialog's exit: a
+check made then counts focus the kit has already returned inside an inert
+subtree as lost, and its request, deferred behind the still-open dialog
+below, would later take focus from that dialog's own return. A newer focus request, such as the heading of a page reached by Back
+before the return runs, takes precedence. The palette
 input carries `autofocus`, so the browser focuses it as the dialog's popover
 shows, in the commit, rather than in the kit's opening frame. Each palette open is its own `Dialog` instance (keyed by an open
 count), so reopening the palette while the previous one is still in its exit
@@ -2450,9 +2461,9 @@ reusing the closing one before its input has rendered.
 the operator issued it. Section links, page links and connection-map nodes are
 plain anchors with no click handler: `BrowserRouter` follows each in the click
 event itself, before anything renders and whatever happens to the component
-that drew it, and Back and Forward are the browser's own. Every other write runs
-as a Command, which starts in the task that issued it once its `update` is
-applied, behind one fence in `app/shell/navigation.ts`:
+that drew it, and Back and Forward are the browser's own. The shell's other
+writes run as Commands, which start in the task that issued them once their
+`update` is applied, behind one fence in `app/shell/navigation.ts`:
 `trackNavigation` counts every `pushState`, `replaceState` and `popstate`; a
 write the operator issues (a palette pick, a connector tab, the Connectors
 list or matrix switch) claims a fresh count when its `update` issues it, and
@@ -2464,11 +2475,12 @@ history. A pick or tab write and a link clicked after it in the same task both
 write, in that order, because the pick's Command has already written when the
 link's click arrives. Activity's search writes are outside the fence: they are
 same-page search patches ordered by Activity's composition rules, and the
-Router refuses them once the page has changed. An edit and a composition's
-commit both go through `PushSearch`, one Command that starts in the issuing
-task, so they write in the order they were issued; the Router's own
-`PatchSearch` would run in the flush's deferred work instead, behind a
-commit issued after it. The controller only follows the Router:
+Router refuses them once the page has changed. A search edit and a
+composition's commit both go through `PushSearch`, one Command that starts in
+the issuing task, so they write in the order they were issued; the Router's
+own `PatchSearch` would run in the flush's deferred work instead, behind a
+commit issued after it. The outcome filters and Clear filters still use the
+Router's `PatchSearch`, in that deferred work. The controller only follows the Router:
 `ReportRoute` reads the current location in the same step that applies it.
 Pages live in `app/pages/`, and the parts they share (icons, marks, skeletons,
 contract states, dialogs, the copy button, the credential form, the connection

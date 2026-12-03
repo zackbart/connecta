@@ -1302,8 +1302,13 @@ describe("shell controls", () => {
         expect(s.subscriptions).toEqual(expect.arrayContaining(["paletteEntries"]));
         s.send({ _tag: "ClickedSearch" });
         expect(s.model).toMatchObject({ palette: true, returnFocus: true });
-        s.send({ _tag: "PressedShortcut" }).expectNone();
+        const paletteReturn = controls.ReturnFocusIfLost.make({
+          dialog: controls.PALETTE_DIALOG,
+          fallback: controls.SEARCH_TRIGGER,
+        });
+        s.send({ _tag: "PressedShortcut" }).expectExact(paletteReturn);
         expect(s.model.palette).toBe(false);
+        s.resolve(controls.ReturnFocusIfLost, Component.noop);
         s.send({ _tag: "PressedShortcut" })
           .expectNone()
           .send({ _tag: "UpdatedQuery", value: "act", reason: "input-change" });
@@ -1326,17 +1331,25 @@ describe("shell controls", () => {
         yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()));
         const s = yield* Story.make(controls.ShellControlsNoDeps, props);
         s.send({ _tag: "ChangedEntries", entries: controls.paletteEntries()(maintainerState()) });
+        const paletteReturn = controls.ReturnFocusIfLost.make({
+          dialog: controls.PALETTE_DIALOG,
+          fallback: controls.SEARCH_TRIGGER,
+        });
 
         at("/activity?q=deploy");
         s.send({ _tag: "ClickedAppearance" }).send({ _tag: "PressedShortcut" });
-        s.send({ _tag: "UpdatedQuery", value: pageLabel("page:activity"), reason: "item-press" }).expectNone();
+        s.send({ _tag: "UpdatedQuery", value: pageLabel("page:activity"), reason: "item-press" }).expectExact(
+          paletteReturn,
+        );
         expect(s.model).toMatchObject({ palette: false, appearance: true, returnFocus: true });
+        s.resolve(controls.ReturnFocusIfLost, Component.noop);
 
         at("/connectors/github");
         s.send({ _tag: "PressedShortcut" })
           .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
-          .expectNone();
+          .expectExact(paletteReturn);
         expect(s.model).toMatchObject({ palette: false, appearance: true });
+        s.resolve(controls.ReturnFocusIfLost, Component.noop);
 
         at("/connectors/github#activity");
         s.send({ _tag: "PressedShortcut" })
@@ -1389,8 +1402,11 @@ describe("shell controls", () => {
             value: pageLabel("appearance"),
             reason: "item-press",
           })
-          .expectNone();
+          .expectExact(
+            controls.ReturnFocusIfLost.make({ dialog: controls.PALETTE_DIALOG, fallback: controls.SEARCH_TRIGGER }),
+          );
         expect(s.model).toMatchObject({ palette: false, appearance: false, queued: true });
+        s.resolve(controls.ReturnFocusIfLost, Component.noop);
         s.send({ _tag: "SettledPalette" }).expectExact(controls.AwaitFocusReturn);
         s.resolve(controls.AwaitFocusReturn, { _tag: "CompletedFocusReturn" });
         expect(s.model).toMatchObject({ appearance: true, queued: false });
@@ -1402,15 +1418,24 @@ describe("shell controls", () => {
       }),
     ));
 
-  it("leaves each dialog's focus return to the dialog when it closes, and keys a palette per open", () =>
+  it("asks for each dialog's trigger when it closes returning focus and leaves focus lost, and keys a palette per open", () =>
     story(
       Effect.gen(function* () {
         const s = yield* Story.make(controls.ShellControlsNoDeps, props);
         s.send({ _tag: "ClickedAppearance" }).send({ _tag: "PressedShortcut" });
         expect(s.model).toMatchObject({ palette: true, appearance: true, opened: 1 });
-        s.send({ _tag: "RequestedClosePalette" }).expectNone();
+        s.send({ _tag: "RequestedClosePalette" }).expectExact(
+          controls.ReturnFocusIfLost.make({ dialog: controls.PALETTE_DIALOG, fallback: controls.SEARCH_TRIGGER }),
+        );
+        s.resolve(controls.ReturnFocusIfLost, Component.noop);
         expect(s.model).toMatchObject({ palette: false, appearance: true, returnFocus: true });
-        s.send({ _tag: "RequestedCloseAppearance" }).expectNone();
+        s.send({ _tag: "RequestedCloseAppearance" }).expectExact(
+          controls.ReturnFocusIfLost.make({
+            dialog: controls.APPEARANCE_DIALOG,
+            fallback: controls.APPEARANCE_TRIGGER,
+          }),
+        );
+        s.resolve(controls.ReturnFocusIfLost, Component.noop);
         expect(s.model).toMatchObject({ appearance: false, returnFocus: true });
         s.send({ _tag: "RequestedClosePalette" }).send({ _tag: "RequestedCloseAppearance" }).expectNone();
         s.send({ _tag: "ClickedSearch" }).send({ _tag: "ClickedSearch" });
