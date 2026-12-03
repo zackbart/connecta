@@ -3418,10 +3418,13 @@ connector in the group uses the owner's grant instead of its own:
 
 Grant ownership is set at construction and cannot be chosen by any request.
 Moving a connector into or out of a group changes where its grant is stored,
-so its people connect again. Its old grant stays stored under its own id, where
-nothing uses it, so disconnect it before the move. A connector that joins a
-group adds its scopes only at the owner's next full consent: choose Reconnect on
-the owner, because Connect reports the existing grant healthy. See
+so its people connect again. A connector that joins a group leaves its old grant
+stored under its own id, where nothing uses it, so disconnect it before the
+move. It adds its scopes only at the owner's next full consent: choose Reconnect
+on the owner, because Connect reports the existing grant healthy. A connector
+that leaves a group must not be disconnected first: Disconnect on any connector
+in the group ends the owner's grant for all of them. After the move its people
+connect it under its own id. See
 [moving a separate People grant](./providers.md#move-a-separate-people-grant-onto-the-account).
 
 ### Allowed accounts on `api()` OAuth

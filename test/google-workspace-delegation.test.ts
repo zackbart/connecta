@@ -3835,6 +3835,18 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
           if (connector.id !== "work_people") expect(surface(connector)).toEqual(surface(omitted[index]!));
       });
 
+      it("reads People options only from the deployment's own object", NODE, () => {
+        const prototype = Object.prototype as { people?: unknown };
+        prototype.people = { sensitiveFields: "return" };
+        try {
+          expect(surface(product(googleAccount("work", { ...OAUTH } as GoogleAccountOptions), "people"))).toEqual(
+            surface(people("work_people", { ...OAUTH } as never)),
+          );
+        } finally {
+          delete prototype.people;
+        }
+      });
+
       it("INV-5: returns the fields on the account's grant only when the deployment chooses", NODE, async () => {
         const read = async (people?: GoogleAccountOptions["people"]) => {
           const connectors = workAccount({ products: ["gmail", "people"], ...(people ? { people } : {}) });

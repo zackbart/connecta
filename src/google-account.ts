@@ -102,7 +102,8 @@ const OPTIONS = optionsOf<GoogleAccountOptions>()({
 export function googleAccount(id: string, options: GoogleAccountOptions): Connector[] {
   const at = `googleAccount(${JSON.stringify(id)})`;
   options = assertKnownOptions(options, at, OPTIONS);
-  const { products: selected, label, people: peopleOnly, ...common } = options;
+  const { products: selected, label, people: _people, ...common } = options;
+  const peopleOnly = Object.hasOwn(options, "people") ? options.people : undefined;
   const names = selectedProducts(at, selected);
   assertPeopleOnly(at, peopleOnly, names);
   const address = typeof common.subject === "string" ? common.subject.trim() : undefined;

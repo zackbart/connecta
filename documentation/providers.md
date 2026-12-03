@@ -1244,13 +1244,24 @@ A deployment that left `people` out of `products` and added its own
 the account's grant. In OAuth mode, stored grants do not merge: the account must
 be connected again for People's scopes.
 
+The account's `members`, `readOnly`, `callAdmission`, `authScope` and
+`accounts` apply to every product it includes, People too. If the separate
+`people()` connector is narrower than the account in any of them, for example
+`members: ["alice"]` or `readOnly: true` on an account that is open to the team
+and writable, moving it widens who can read the sensitive fields and change
+contacts. Keep it separate in that case.
+
 1. Before changing configuration, choose Disconnect on `google_people`. For
    `authScope: "personal"`, each person does. People stops working until step 3.
    After step 2 the old grant can no longer be used or removed in Connecta:
-   Disconnect on `google_people` then removes the account's grant. Do not revoke
+   Disconnect on `google_people` then removes the account's grant. If the
+   separate connector used the same OAuth client as the account, do not revoke
    access at Google; that ends the account's grant too.
-2. Remove the `people()` entry, add `people` to `products` (or omit `products`),
-   set `people: { sensitiveFields: "return" }` and deploy. The id
+2. Remove the `people()` entry, add `people` to the account's existing
+   `products` list, set `people: { sensitiveFields: "return" }` and deploy. Do
+   not remove `products` to include People: with no `products` the account
+   includes all nine products, and the next consent asks for all of their
+   scopes. The id
    `google_people` keeps its pools, `classification` and tool addresses; any
    other id changes them.
 3. On the account connector, `google`, choose Reconnect and allow every
@@ -1261,7 +1272,8 @@ be connected again for People's scopes.
    working until the new sign-in is accepted when `accounts` is set; without
    `accounts`, every product stops until the sign-in finishes.
 4. Read a contact, then remove `<publicUrl>/oauth/callback/google_people` from
-   the OAuth client's redirect URIs. Keep `<publicUrl>/oauth/callback/google`.
+   the redirect URIs of the OAuth client the separate connector used. Keep
+   `<publicUrl>/oauth/callback/google`.
 
 In delegation mode there is no grant or callback to move. Make only the
 configuration change in step 2.
