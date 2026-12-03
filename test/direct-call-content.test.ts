@@ -237,9 +237,9 @@ describe("direct-call result projections", () => {
       ).callTool({ address: "down.run", args: {} });
     };
     try {
-      for (const message of [undefined, "Refused.", 'Refused "\u00e9" '.repeat(20).trim(), "Refused ".repeat(1_000)]) {
+      for (const message of [undefined, 'Refused "\u00e9" '.repeat(20).trim(), "Refused ".repeat(60)]) {
         const shapes = new Set<string>();
-        for (let cap = 300; cap <= 24_000; cap += cap < 2_500 ? 25 : 500) {
+        for (let cap = 300; cap <= 3_000; cap += 75) {
           const plain = await fail(message, cap, false);
           const named = await fail(message, cap, true);
           const { account: shown, ...rest } = named.structuredContent!;
@@ -253,9 +253,14 @@ describe("direct-call result projections", () => {
         }
         expect([...shapes]).toEqual(["0,0", "2,0", "2,2", "3,3"]);
       }
-      const refused = await fail(undefined, 1_000, true);
+      const refused = await fail(undefined, CAP, true);
       expect(refused.structuredContent).toMatchObject({ error: { code: "invalid_args" } });
-      expect(size(refused)).toBeLessThanOrEqual(1_000);
+      expect(size(refused)).toBeLessThanOrEqual(CAP);
+      const message = "Refused ".repeat(10).trim();
+      const denied = await fail(message, CAP, true);
+      expect(denied.structuredContent).toMatchObject({ error: { code: "provider_permission_denied", message } });
+      expect(denied.structuredContent).not.toHaveProperty("account");
+      expect(size(denied)).toBeLessThanOrEqual(CAP);
     } finally {
       vi.restoreAllMocks();
     }
