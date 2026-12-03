@@ -1,5 +1,6 @@
 {
   "notes": [
+    "2026-12-03: Listing expired catalogs at once in unscoped search (#1552) adds the not-asked reporting, the stale-refresh queue started at request close with its per-request cap and least-recently-tried order, the refresh lease flag and the lazy registry peek listing. CI at c6b13d48 (run 47216270725, build (package)) measures the root at 478,543 B and examples/worker at 993,422 B gzip, past their caps. The root cap moves 478,040 to 478,890 B and the examples/worker cap 992,910 to 993,770 B, each about 350 B over CI. ./ui measures 482,054 B and keeps its 482,430 B cap.",
     "2026-12-03: Shared account guides and accounts named in call results (#1545) add guide grouping, the shared guide renderer, the account beside each result and its failure budget. A build of the head merged with #1546 at c99b8a8d, measured with the official Node 22.23.5 binary, puts the root entry at 477,682 B gzip and examples/worker at 992,558 B, past their caps. The root cap moves 476,880 to 478,040 B and the examples/worker cap 991,630 to 992,910 B, each about 350 B over those measurements.",
     "2026-12-03: Connector accounts (#1545) add account validation, inventory grouping, account matching in search and the endpoint fact. A build measured with the official Node 22.23.5 binary, the version and zlib CI uses, puts the root entry at 476,529 B gzip and examples/worker at 991,279 B, past their caps. The root cap moves 475,150 to 476,880 B and the examples/worker cap 989,710 to 991,630 B, each about 350 B over those measurements.",
     "2026-12-01: Keeping the command palette usable when reopened while closing (#1540, #1543) adds the navigation focus-yield rule, the shell dialog focus return with its origin tracker, the shell Escape handler and per-open palette keys. A Node 22.23.5 build of the round-2 head measures operator-ui/assets at 1,123,040 B raw, past its 1,121,410 B cap (CI measured 1,121,919 B for 2418c2ad). CI at 9956bb8e (run 46766632788, build (package)) measures operator-ui/assets at 406,686 B gzip, ./ui at 482,082 B and examples/worker at 989,364 B, past their caps. The raw operator-ui/assets cap moves 1,121,410 to 1,123,390 B, its gzip cap 406,280 to 407,040 B, the ./ui cap 481,850 to 482,430 B and the examples/worker cap 988,670 to 989,710 B, each about 350 B over those measurements.",
@@ -143,7 +144,7 @@
   "entries": {
     ".": {
       "baselineGzip": 339882,
-      "maxGzip": 478040
+      "maxGzip": 478890
     },
     "./json-schema": {
       "baselineGzip": 5870,
@@ -238,7 +239,7 @@
     },
     "examples/worker": {
       "baselineGzip": 649045,
-      "maxGzip": 992910
+      "maxGzip": 993770
     },
     "./auth/access-tokens": {
       "baselineGzip": 4222,
