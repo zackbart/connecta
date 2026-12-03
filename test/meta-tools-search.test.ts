@@ -609,6 +609,74 @@ describe("search_tools", () => {
     expect((await search({ query: "" })).total).toBe(12);
   });
 
+  it("says when the account a search names did not answer, instead of offering another's tool (#1553)", async () => {
+    const tools: ToolDef[] = [
+      { name: "list_entitlements", description: "List entitlements.", annotations: { readOnlyHint: true } },
+    ];
+    const billing = (id: string, label: string, failure?: ConnectorCallError) =>
+      connectorWith({
+        id,
+        title: "Billing",
+        kind: "api",
+        tools: failure
+          ? async () => {
+              throw failure;
+            }
+          : tools,
+        account: { product: "Billing", label },
+      });
+    const limited = new ConnectorCallError("rate_limited", "Slow down.", { retryable: true, retryAfterMs: 30_000 });
+    const refused = connectorWith({
+      id: "crm",
+      kind: "api",
+      tools: async () => {
+        throw new ConnectorCallError("auth_required", "Sign in.");
+      },
+    });
+    const search = async (connectors: Connector[], query: string) =>
+      textOf(await createMetaTools(makeRegistry(connectors), BASE).searchTools({ query })) as SearchResult & {
+        tools: Array<{
+          accountUnspecified?: true;
+          namedAccountUnavailable?: { connector: string; code: string; retryAfterMs?: number };
+        }>;
+      };
+    const four = [
+      refused,
+      billing("billing_a", "App A"),
+      billing("billing_a_android", "App A Android"),
+      billing("billing_b", "App B"),
+      billing("billing_b_android", "App B Android", limited),
+    ];
+    const named = await search(four, "App B Android list entitlements");
+    expect(named.catalogErrors.map((error) => [error.connector, error.code])).toEqual([
+      ["billing_b_android", "rate_limited"],
+      ["crm", "auth_required"],
+    ]);
+    expect(named.tools.length).toBeGreaterThan(0);
+    for (const row of named.tools)
+      expect(row).toMatchObject({
+        accountUnspecified: true,
+        namedAccountUnavailable: { connector: "billing_b_android", code: "rate_limited", retryAfterMs: 30_000 },
+      });
+    // Two accounts: the one that answered is still not the one named.
+    const two = await search(
+      [billing("billing_b", "App B"), billing("billing_b_android", "App B Android", limited)],
+      "App B Android list entitlements",
+    );
+    expect(
+      two.tools.map((row) => [row.address, row.accountUnspecified, row.namedAccountUnavailable?.connector]),
+    ).toEqual([["billing_b.list_entitlements", true, "billing_b_android"]]);
+    // A named account that answered is selected as before, and another account's failure is not its own.
+    const answered = await search(four, "App A Android list entitlements");
+    expect(answered.tools[0]).toMatchObject({ address: "billing_a_android.list_entitlements" });
+    expect(answered.tools[0]).not.toHaveProperty("accountUnspecified");
+    for (const row of answered.tools) expect(row).not.toHaveProperty("namedAccountUnavailable");
+    expect(answered.catalogErrors.map((error) => error.connector)).toEqual(["crm", "billing_b_android"]);
+    // A query that names no account changes nothing.
+    const unnamed = await search(four, "list entitlements");
+    for (const row of unnamed.tools) expect(row).not.toHaveProperty("namedAccountUnavailable");
+  });
+
   it("names the account a folded row reaches, and says when no account is matched (#1545)", async () => {
     const tools: ToolDef[] = [
       {

@@ -192,6 +192,8 @@ type CatalogSearchTool = {
   alsoOn?: string[];
   /** Another account of the product offers this tool, and search matched none: pick the account before calling. */
   accountUnspecified?: true;
+  /** The query named another account of this product, and its catalog did not answer: this tool is not that account's. */
+  namedAccountUnavailable?: { connector: string; code: string; retryAfterMs?: number };
   description?: string;
   descriptionTruncated?: true;
   inputSchema?: unknown;
