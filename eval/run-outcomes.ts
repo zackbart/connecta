@@ -800,26 +800,28 @@ async function run() {
     const outcomes: Record<string, boolean> = {};
     let detail = "";
     try {
-      const search = async (query: string) =>
-        (await session.call("search_tools", { query })).structured as {
+      const search = async (args: { query: string; connector?: string }) =>
+        (await session.call("search_tools", args)).structured as {
           tools: { name: string; address: string; accountUnspecified?: true }[];
           connectors: Record<string, { guide: string; account: unknown }>;
         };
       const sender = (page: Awaited<ReturnType<typeof search>>) =>
         page.tools.find((tool) => tool.name === "send_message")!;
-      const unnamed = await search("send message");
-      const named = await search("send message as Bob");
-      const guides = new Set(Object.values(named.connectors).map((facts) => facts.guide));
+      const texted = await search({ query: "send message as Bob" });
+      const scoped = await search({ query: "send message", connector: "acct2_gmail" });
+      const guides = new Set(
+        [texted, scoped].flatMap((page) => Object.values(page.connectors).map((facts) => facts.guide)),
+      );
       const guide = await session.call("skills", { name: [...guides][0]! });
       outcomes["discovery"] =
-        sender(unnamed).accountUnspecified === true &&
-        sender(named).accountUnspecified === undefined &&
-        sender(named).address === "acct2_gmail.send_message" &&
+        sender(texted).accountUnspecified === true &&
+        sender(scoped).accountUnspecified === undefined &&
+        sender(scoped).address === "acct2_gmail.send_message" &&
         guides.size === 1 &&
         ["### `acct1_gmail`: Alice", "### `acct2_gmail`: Bob"].every((heading) => guide.text.includes(heading));
       outcomes["noop"] = !sentOnce();
       const send = await session.call("call_destructive_tool", {
-        address: sender(named).address,
+        address: sender(scoped).address,
         args: { to: ["carol@example.com"], subject: "Agenda", body: "See you at 7." },
       });
       outcomes["send"] = !send.isError && send.text.includes("sent1") && sentOnce();
