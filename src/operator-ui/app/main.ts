@@ -1,3 +1,4 @@
+import type { Component } from "@effect/ui";
 import { BrowserHost, BrowserRouter } from "@effect/ui/html";
 import { Effect, Layer } from "effect";
 import { auth, initialPage, productName, TOKEN_KEY } from "./config.js";
@@ -6,15 +7,13 @@ import { operatorServicesLayer } from "./services/layer.js";
 import type { OperatorPage } from "../view.js";
 import { OperatorContent, operatorContentProps } from "./shell/content.js";
 import { PageWrites } from "./shell/page-writes.js";
-import { APPEARANCE_DIALOG, PALETTE_DIALOG, readScheme } from "./shell/controls.js";
+import { readScheme } from "./shell/controls.js";
 import { OperatorNav } from "./shell/nav.js";
-import { trackDialogOrigins } from "./shell/dialog-focus.js";
 import { trackNavigation } from "./shell/navigation.js";
 import { currentView } from "./shell/operator-view.js";
 import { OperatorRoute } from "./shell/routes.js";
 
 trackNavigation(window);
-trackDialogOrigins(document, [PALETTE_DIALOG, APPEARANCE_DIALOG]);
 
 const host = (id: string) => {
   const element = document.getElementById(id);
@@ -35,12 +34,18 @@ const mounts = Layer.mergeAll(
   nav
     ? BrowserHost.mount(
         OperatorNav,
-        Effect.map(currentView, (view) => ({ view, scheme: readScheme() })),
+        Effect.map(currentView, (view): Component.Props<typeof OperatorNav> => ({ view, scheme: readScheme() })),
         nav,
         { head: false },
       )
     : Layer.empty,
-  content ? BrowserHost.mount(OperatorContent, operatorContentProps, content) : Layer.empty,
+  content
+    ? BrowserHost.mount(
+        OperatorContent,
+        Effect.map(operatorContentProps, (props): Component.Props<typeof OperatorContent> => props),
+        content,
+      )
+    : Layer.empty,
 );
 
 launch(Layer.provide(mounts, platform));

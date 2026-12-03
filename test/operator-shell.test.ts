@@ -35,7 +35,7 @@ const { Gate, GateMessage } = await import("../src/operator-ui/app/shell/gate.js
 const { OperatorNav } = await import("../src/operator-ui/app/shell/nav.js");
 const { OperatorRoute } = await import("../src/operator-ui/app/shell/routes.js");
 const { OverviewPageNoDeps, overviewProjection } = await import("../src/operator-ui/app/pages/overview.js");
-const { ActivityViewNoDeps, activityProjection, LoadActivity, RetryCollection } =
+const { ActivityViewNoDeps, activityProjection, LoadActivity, PushSearch, RetryCollection } =
   await import("../src/operator-ui/app/pages/activity.js");
 const { SettingsPageNoDeps, settingsProjection } = await import("../src/operator-ui/app/pages/settings.js");
 const { CopyButton, CopyText, WaitBeforeReset } = await import("../src/operator-ui/app/components/copy-button.js");
@@ -60,7 +60,6 @@ const pendingPage = await import("../src/operator-ui/app/pages/pending.js");
 const controls = await import("../src/operator-ui/app/shell/controls.js");
 const { issueNavigation, navigationGeneration, trackNavigation } =
   await import("../src/operator-ui/app/shell/navigation.js");
-const dialogFocus = await import("../src/operator-ui/app/shell/dialog-focus.js");
 const { memberWithNotes } = await import("./fixtures/operator-console.js");
 const { TakeLandingFocus, TakeRequestedFocus } = await import("../src/operator-ui/app/components/focus.js");
 const { Catalog } = await import("../src/operator-ui/app/pages/catalog.js");
@@ -542,6 +541,7 @@ const locationOf = (url: string, hash = ""): import("@effect/ui").Router.Locatio
   hash,
   action: "initial",
   seq: 0,
+  index: 0,
 });
 
 const pageOf = (
@@ -1028,8 +1028,8 @@ describe("activity and settings pages", () => {
           .expect(HtmlLocator.role("group", { name: "Outcome" }))
           .toExist()
           .type(HtmlLocator.label("Search loaded activity"), "")
-          .expectExact(Router.PatchSearch.make({ route, patch: { q: undefined }, history: "push", scroll: false }))
-          .resolve(Router.PatchSearch, "navigated")
+          .expectExact(PushSearch.make({ route, value: "" }))
+          .resolve(PushSearch, Component.noop)
           .click(HtmlLocator.role("button", { name: "Failed" }))
           .expectExact(Router.PatchSearch.make({ route, patch: { outcome: "failed" }, history: "push", scroll: false }))
           .resolve(Router.PatchSearch, "navigated")
@@ -1302,11 +1302,8 @@ describe("shell controls", () => {
         expect(s.subscriptions).toEqual(expect.arrayContaining(["paletteEntries"]));
         s.send({ _tag: "ClickedSearch" });
         expect(s.model).toMatchObject({ palette: true, returnFocus: true });
-        s.send({ _tag: "PressedShortcut" }).expectExact(
-          controls.ReturnFocusIfLost.make({ dialog: controls.PALETTE_DIALOG, fallback: controls.SEARCH_TRIGGER }),
-        );
+        s.send({ _tag: "PressedShortcut" }).expectNone();
         expect(s.model.palette).toBe(false);
-        s.resolve(controls.ReturnFocusIfLost, Component.noop);
         s.send({ _tag: "PressedShortcut" })
           .expectNone()
           .send({ _tag: "UpdatedQuery", value: "act", reason: "input-change" });
@@ -1332,22 +1329,14 @@ describe("shell controls", () => {
 
         at("/activity?q=deploy");
         s.send({ _tag: "ClickedAppearance" }).send({ _tag: "PressedShortcut" });
-        const paletteReturn = controls.ReturnFocusIfLost.make({
-          dialog: controls.PALETTE_DIALOG,
-          fallback: controls.SEARCH_TRIGGER,
-        });
-        s.send({ _tag: "UpdatedQuery", value: pageLabel("page:activity"), reason: "item-press" }).expectExact(
-          paletteReturn,
-        );
+        s.send({ _tag: "UpdatedQuery", value: pageLabel("page:activity"), reason: "item-press" }).expectNone();
         expect(s.model).toMatchObject({ palette: false, appearance: true, returnFocus: true });
-        s.resolve(controls.ReturnFocusIfLost, Component.noop);
 
         at("/connectors/github");
         s.send({ _tag: "PressedShortcut" })
           .send({ _tag: "UpdatedQuery", value: pageLabel("connector:github"), reason: "item-press" })
-          .expectExact(paletteReturn);
+          .expectNone();
         expect(s.model).toMatchObject({ palette: false, appearance: true });
-        s.resolve(controls.ReturnFocusIfLost, Component.noop);
 
         at("/connectors/github#activity");
         s.send({ _tag: "PressedShortcut" })
@@ -1356,7 +1345,7 @@ describe("shell controls", () => {
             controls.OpenFromPalette.make({
               href: "/connectors/github#tools",
               issuedAt: navigationGeneration(),
-              returnTo: { dialog: null, fallback: "connectorTab-tools" },
+              returnTo: "connectorTab-tools",
             }),
           );
         expect(s.model).toMatchObject({ palette: false, appearance: false, returnFocus: false });
@@ -1369,7 +1358,7 @@ describe("shell controls", () => {
             controls.OpenFromPalette.make({
               href: "/connectors/github#tools",
               issuedAt: navigationGeneration(),
-              returnTo: { dialog: controls.PALETTE_DIALOG, fallback: "connectorTab-tools" },
+              returnTo: "connectorTab-tools",
             }),
           );
         expect(s.model.returnFocus).toBe(true);
@@ -1400,11 +1389,8 @@ describe("shell controls", () => {
             value: pageLabel("appearance"),
             reason: "item-press",
           })
-          .expectExact(
-            controls.ReturnFocusIfLost.make({ dialog: controls.PALETTE_DIALOG, fallback: controls.SEARCH_TRIGGER }),
-          );
+          .expectNone();
         expect(s.model).toMatchObject({ palette: false, appearance: false, queued: true });
-        s.resolve(controls.ReturnFocusIfLost, Component.noop);
         s.send({ _tag: "SettledPalette" }).expectExact(controls.AwaitFocusReturn);
         s.resolve(controls.AwaitFocusReturn, { _tag: "CompletedFocusReturn" });
         expect(s.model).toMatchObject({ appearance: true, queued: false });
@@ -1416,25 +1402,16 @@ describe("shell controls", () => {
       }),
     ));
 
-  it("asks for each dialog's focus origin back when it closes returning focus, and keys a palette per open", () =>
+  it("leaves each dialog's focus return to the dialog when it closes, and keys a palette per open", () =>
     story(
       Effect.gen(function* () {
         const s = yield* Story.make(controls.ShellControlsNoDeps, props);
-        const paletteReturn = controls.ReturnFocusIfLost.make({
-          dialog: controls.PALETTE_DIALOG,
-          fallback: controls.SEARCH_TRIGGER,
-        });
         s.send({ _tag: "ClickedAppearance" }).send({ _tag: "PressedShortcut" });
         expect(s.model).toMatchObject({ palette: true, appearance: true, opened: 1 });
-        s.send({ _tag: "RequestedClosePalette" }).expectExact(paletteReturn);
-        s.resolve(controls.ReturnFocusIfLost, Component.noop);
-        s.send({ _tag: "RequestedCloseAppearance" }).expectExact(
-          controls.ReturnFocusIfLost.make({
-            dialog: controls.APPEARANCE_DIALOG,
-            fallback: controls.APPEARANCE_TRIGGER,
-          }),
-        );
-        s.resolve(controls.ReturnFocusIfLost, Component.noop);
+        s.send({ _tag: "RequestedClosePalette" }).expectNone();
+        expect(s.model).toMatchObject({ palette: false, appearance: true, returnFocus: true });
+        s.send({ _tag: "RequestedCloseAppearance" }).expectNone();
+        expect(s.model).toMatchObject({ appearance: false, returnFocus: true });
         s.send({ _tag: "RequestedClosePalette" }).send({ _tag: "RequestedCloseAppearance" }).expectNone();
         s.send({ _tag: "ClickedSearch" }).send({ _tag: "ClickedSearch" });
         expect(s.model.opened).toBe(2);
@@ -1446,96 +1423,6 @@ describe("shell controls", () => {
         expect(s.model).toMatchObject({ palette: true, opened: 3 });
       }),
     ));
-
-  it("returns focus to the element focus came from while it is still that id's element, else to the dialog's trigger", async () => {
-    const listeners: Array<(event: FocusEvent) => void> = [];
-    dialogFocus.trackDialogOrigins(
-      {
-        addEventListener: (_type: string, listener: (event: FocusEvent) => void) => void listeners.push(listener),
-      } as unknown as Document,
-      [controls.PALETTE_DIALOG],
-    );
-    class FakeElement {
-      constructor(
-        readonly id: string,
-        readonly parent: FakeElement | null = null,
-        public inert = false,
-      ) {}
-      isConnected = true;
-      closest(selector: string): FakeElement | null {
-        const matches = selector === "[inert]" ? this.inert : this.parent === null && this.id.endsWith("Dialog");
-        return matches ? this : (this.parent?.closest(selector) ?? null);
-      }
-      contains(other: FakeElement): boolean {
-        return other === this || (other.parent !== null && this.contains(other.parent));
-      }
-    }
-    const byId = new Map<string, FakeElement>();
-    const add = (element: FakeElement) => (byId.set(element.id, element), element);
-    vi.stubGlobal("Element", FakeElement);
-    vi.stubGlobal("document", { getElementById: (id: string) => byId.get(id) ?? null });
-    vi.stubGlobal("requestAnimationFrame", (callback: () => void) => setTimeout(callback, 0));
-    const requested: string[] = [];
-    const controller = {
-      state: () => ({ focusRequestId: 7 }),
-      requestFocusIfLost: (target: string) => Effect.sync(() => void requested.push(target)),
-    } as unknown as OperatorControllerShape;
-    const provide = <A>(effect: Effect.Effect<A, never, any>) =>
-      Effect.runPromise(
-        effect.pipe(
-          Effect.provide(controls.ReturnFocusIfLost.layer),
-          Effect.provideService(OperatorController, controller),
-        ) as Effect.Effect<unknown>,
-      );
-    const close = (dialog: string) =>
-      provide(
-        Effect.gen(function* () {
-          const command = yield* controls.ReturnFocusIfLost;
-          return yield* command({
-            dialog,
-            fallback: dialog === controls.PALETTE_DIALOG ? controls.SEARCH_TRIGGER : controls.APPEARANCE_TRIGGER,
-          });
-        }),
-      );
-    const enter = (dialog: FakeElement, from: FakeElement | null) =>
-      listeners.forEach((listener) =>
-        listener({ target: new FakeElement("field", dialog), relatedTarget: from } as unknown as FocusEvent),
-      );
-    try {
-      const link = add(new FakeElement("navLink-activity"));
-      const unnamed = new FakeElement("");
-      const palette = () => new FakeElement(controls.PALETTE_DIALOG);
-
-      const first = palette();
-      enter(first, link);
-      enter(first, new FakeElement("close", first));
-      await close(controls.PALETTE_DIALOG);
-      expect(requested).toEqual(["navLink-activity"]);
-
-      await close(controls.PALETTE_DIALOG);
-      enter(palette(), unnamed);
-      await close(controls.PALETTE_DIALOG);
-      enter(palette(), link);
-      byId.set("navLink-activity", new FakeElement("navLink-activity"));
-      await close(controls.PALETTE_DIALOG);
-      byId.set("navLink-activity", link);
-      enter(palette(), link);
-      link.inert = true;
-      await close(controls.PALETTE_DIALOG);
-      enter(new FakeElement(controls.APPEARANCE_DIALOG), link);
-      await close(controls.APPEARANCE_DIALOG);
-      expect(requested).toEqual([
-        "navLink-activity",
-        "searchTrigger",
-        "searchTrigger",
-        "searchTrigger",
-        "searchTrigger",
-        "appearanceTrigger",
-      ]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
 
   it("closes both dialogs without returning focus when recovery starts", () =>
     story(

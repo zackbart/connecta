@@ -458,7 +458,7 @@ test("a same-path Search pick that changes the tab closes Appearance too and lan
 
 const navLink = (href: string) => `document.querySelector('nav[aria-label="Operator pages"] a[href="${href}"]')`;
 
-test("a palette pick overtaken by a page link clicked in the same task is dropped, and the link decides", async ({
+test("a palette pick and a page link clicked after it in the same task each write in order, and the link decides", async ({
   page,
 }) => {
   await openShell(page);
@@ -474,14 +474,13 @@ test("a palette pick overtaken by a page link clicked in the same task is droppe
   await expect(page).toHaveURL(origin + "/endpoints");
   await expect(page.locator("#endpointsHeading")).toBeVisible();
   await page.goBack();
+  await expect(page).toHaveURL(origin + "/activity");
+  await page.goBack();
   await expect(page).toHaveURL(origin + "/connectors");
   await expect(page.locator("#connectionsHeading")).toBeVisible();
-  await page.goForward();
-  await expect(page).toHaveURL(origin + "/endpoints");
-  await expect(page.locator("#endpointsHeading")).toBeVisible();
 });
 
-test("a connector tab overtaken by a page link clicked in the same task is dropped, and the link decides", async ({
+test("a connector tab and a page link clicked after it in the same task each write in order, and the link decides", async ({
   page,
 }) => {
   await page.route("**/ui/api/activity*", (route) => route.fulfill({ json: { events: [] } }));
@@ -495,6 +494,8 @@ test("a connector tab overtaken by a page link clicked in the same task is dropp
   })()`);
   await expect(page).toHaveURL(origin + "/endpoints");
   await expect(page.locator("#endpointsHeading")).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors/github#activity");
   await page.goBack();
   await expect(page).toHaveURL(origin + "/connectors/github#connection");
   await expect(page.getByRole("tab", { name: "Connection" })).toHaveAttribute("aria-selected", "true");
@@ -594,6 +595,45 @@ test("closing Search opened from a focused top-bar link returns focus to that li
   await link.focus();
   await page.keyboard.press("ControlOrMeta+k");
   await expect(page.getByPlaceholder("Search pages, connectors, tools…")).toBeFocused();
-  await page.getByRole("button", { name: "Close dialog" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(link).toBeFocused();
+});
+
+const openAfterLongTask = (page: Page, trigger: string) =>
+  page.evaluate(`(() => {
+    const trigger = document.getElementById(${JSON.stringify(trigger)});
+    trigger.focus();
+    trigger.click();
+    const until = performance.now() + 40;
+    while (performance.now() < until);
+  })()`);
+const afterFrames = (page: Page) =>
+  page.evaluate("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+
+test("Search and Appearance opened at the end of a long task take an immediate Escape or Shift+Tab, keep focus moved inside, and leave the page once closed", async ({
+  page,
+}) => {
+  await openShell(page);
+  const search = page.getByRole("button", { name: "Search" });
+  await openAfterLongTask(page, "searchTrigger");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  await openAfterLongTask(page, "searchTrigger");
+  await page.keyboard.press("Shift+Tab");
+  const close = page.getByRole("button", { name: "Close dialog" });
+  await expect(close).toBeFocused();
+  await afterFrames(page);
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  const appearance = page.getByRole("button", { name: "Appearance" });
+  await openAfterLongTask(page, "appearanceTrigger");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(appearance).toBeFocused();
 });

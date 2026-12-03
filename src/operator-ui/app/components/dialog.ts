@@ -33,7 +33,7 @@ export const Dialog = <M, C extends View.Children<M>>(
         .class("dialog-host")
         .children(
           dialog
-            .portal(h.dialog)
+            .portal(h.div)
             ?.children(
               dialog.backdrop(h.div.class("dialog-overlay")),
               dialog

@@ -9,7 +9,6 @@ import { Dialog } from "../components/dialog.js";
 import { Icon, type IconName } from "../components/icons.js";
 import { opaque } from "../components/projection.js";
 import { OperatorController, type OperatorControllerShape } from "../services/controller.js";
-import { takeDialogOrigin } from "./dialog-focus.js";
 import { issueNavigation, tryWrite } from "./navigation.js";
 
 export const Scheme = Schema.Literals(["light", "dark", "system"]);
@@ -241,7 +240,12 @@ const Palette = (h: Html.H<Message>, entries: ReadonlyArray<PaletteEntry>, query
           .class("command-field")
           .children(
             Icon(h, "search", 16),
-            autocomplete.input(h.input.class("command-input").attr("placeholder", "Search pages, connectors, tools…")),
+            autocomplete.input(
+              h.input
+                .class("command-input")
+                .attr("placeholder", "Search pages, connectors, tools…")
+                .attr("autofocus", ""),
+            ),
           ),
         autocomplete.empty(h.div.class("command-empty")).children("No matches"),
         autocomplete.list(h.div.class("command-list")).children(
@@ -304,31 +308,16 @@ const viewChange = (href: string): "page" | "none" | { readonly tab: string } =>
   return tab === "" || tab === (shown.hash.replace(/^#/, "") || "tools") ? "none" : { tab };
 };
 
-const takesFocus = (element: Element) =>
-  element.id !== "" &&
-  element.isConnected &&
-  element.closest("[inert]") === null &&
-  document.getElementById(element.id) === element;
-
-const returnFocusIfLost = (
-  controller: OperatorControllerShape,
-  origin: Element | null,
-  fallback: string,
-  request: number,
-) =>
+const returnFocusIfLost = (controller: OperatorControllerShape, fallback: string, request: number) =>
   Effect.andThen(
     afterFocusReturn,
     Effect.suspend(() =>
-      controller.state().focusRequestId === request
-        ? controller.requestFocusIfLost(origin !== null && takesFocus(origin) ? origin.id : fallback)
-        : Effect.void,
+      controller.state().focusRequestId === request ? controller.requestFocusIfLost(fallback) : Effect.void,
     ),
   );
 
-const ReturnTo = Schema.Struct({ dialog: Schema.NullOr(Schema.String), fallback: Schema.String });
-
 export class OpenFromPalette extends Command.Service<OpenFromPalette>()("operator/OpenFromPalette", {
-  args: { href: Schema.String, issuedAt: Schema.Number, returnTo: Schema.NullOr(ReturnTo) },
+  args: { href: Schema.String, issuedAt: Schema.Number, returnTo: Schema.NullOr(Schema.String) },
   success: Component.Noop,
 }) {
   static readonly layer = this.toLayer(
@@ -337,45 +326,20 @@ export class OpenFromPalette extends Command.Service<OpenFromPalette>()("operato
       const controller = yield* OperatorController;
       return ({ href, issuedAt, returnTo }) =>
         Effect.gen(function* () {
-          const origin = returnTo?.dialog ? takeDialogOrigin(returnTo.dialog) : null;
           const written = yield* tryWrite(issuedAt, () => router.navigate(href));
           if (written !== null && returnTo !== null)
-            yield* returnFocusIfLost(controller, origin, returnTo.fallback, controller.state().focusRequestId);
+            yield* returnFocusIfLost(controller, returnTo, controller.state().focusRequestId);
           return Component.noop;
         });
     }),
   );
 }
 
-export class ReturnFocusIfLost extends Command.Service<ReturnFocusIfLost>()("operator/ReturnFocusIfLost", {
-  args: { dialog: Schema.String, fallback: Schema.String },
-  success: Component.Noop,
-}) {
-  static readonly layer = this.toLayer(
-    OperatorController.useSync(
-      (controller) =>
-        ({ dialog, fallback }) =>
-          Effect.suspend(() =>
-            Effect.as(
-              returnFocusIfLost(controller, takeDialogOrigin(dialog), fallback, controller.state().focusRequestId),
-              Component.noop,
-            ),
-          ),
-    ),
-  );
-}
+const PALETTE_DIALOG = "searchDialog";
+const APPEARANCE_DIALOG = "appearanceDialog";
 
-export const PALETTE_DIALOG = "searchDialog";
-export const APPEARANCE_DIALOG = "appearanceDialog";
-
-export const SEARCH_TRIGGER = "searchTrigger";
-export const APPEARANCE_TRIGGER = "appearanceTrigger";
-
-const returningFromPalette = (open: boolean, returnFocus: boolean) =>
-  open && returnFocus ? [ReturnFocusIfLost.make({ dialog: PALETTE_DIALOG, fallback: SEARCH_TRIGGER })] : [];
-
-const returningFromAppearance = (open: boolean, returnFocus: boolean) =>
-  open && returnFocus ? [ReturnFocusIfLost.make({ dialog: APPEARANCE_DIALOG, fallback: APPEARANCE_TRIGGER })] : [];
+const SEARCH_TRIGGER = "searchTrigger";
+const APPEARANCE_TRIGGER = "appearanceTrigger";
 
 const closed = { palette: false, appearance: false, queued: false, query: "" } as const;
 
@@ -410,18 +374,15 @@ export const ShellControlsNoDeps = Html.component({
         returnFocus: true,
         query: "",
         opened: (n) => ($.model.palette ? n : n + 1),
-      }).run(...returningFromPalette($.model.palette, true)),
-    RequestedClosePalette: ($) =>
-      $.evolve({ palette: false, query: "" }).run(...returningFromPalette($.model.palette, $.model.returnFocus)),
-    RequestedCloseAppearance: ($) =>
-      $.evolve({ appearance: false }).run(...returningFromAppearance($.model.appearance, $.model.returnFocus)),
+      }),
+    RequestedClosePalette: ($) => $.evolve({ palette: false, query: "" }),
+    RequestedCloseAppearance: ($) => $.evolve({ appearance: false }),
     SettledPalette: ($) => ($.model.queued ? $.run(AwaitFocusReturn.make()) : $),
     CompletedFocusReturn: ($) =>
       $.model.queued && !$.model.palette ? $.evolve({ queued: false, appearance: true, returnFocus: true }) : $,
     UpdatedQuery: ($, { value, reason }) => {
       if (reason !== "item-press") return $.evolve({ query: value });
-      const closePalette = () =>
-        $.evolve({ palette: false, query: "" }).run(...returningFromPalette($.model.palette, $.model.returnFocus));
+      const closePalette = () => $.evolve({ palette: false, query: "" });
       const picked = pickedValue(value);
       const entry = [...$.props.pages.map(pageEntry), ...$.model.entries, APPEARANCE].find(
         (candidate) => candidate.value === picked,
@@ -439,7 +400,7 @@ export const ShellControlsNoDeps = Html.component({
         OpenFromPalette.make({
           href: entry.target.href,
           issuedAt,
-          returnTo: { dialog: $.model.appearance ? null : PALETTE_DIALOG, fallback: connectorTabId(view.tab) },
+          returnTo: connectorTabId(view.tab),
         }),
       );
     },
@@ -513,5 +474,5 @@ export const ShellControlsNoDeps = Html.component({
 });
 
 export const ShellControls = ShellControlsNoDeps.pipe(
-  Component.provide([OpenFromPalette.layer, ApplyScheme.layer, AwaitFocusReturn.layer, ReturnFocusIfLost.layer]),
+  Component.provide([OpenFromPalette.layer, ApplyScheme.layer, AwaitFocusReturn.layer]),
 );
