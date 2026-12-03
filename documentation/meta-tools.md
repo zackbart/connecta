@@ -363,6 +363,18 @@ carries a `*`, and one legend follows when an entry shown has the mark. Optional
 guides are not named here; search and describe name them. For example:
 `Connectors: crm* (Customer CRM; Current accounts and contracts), tickets. *Read connecta.skill("connector:<id>") before its first call.`
 
+Two or more connectors the caller sees that declare the same
+[`account.product`](./integrating.md#name-accounts-of-one-product) share one entry, at the first one's place in
+registry order: the product, then each account's connector id, with its `*` and
+the account's label when the label says more than the id. Their titles and
+purposes are omitted, and `; ` separates the line's entries, because `, `
+separates a product's accounts. For example:
+`Connectors: Gmail: personal_gmail*, work_gmail*; crm (Customer CRM); Calendar: cal_1 (Alice), cal_2 (Bob). *Read …`
+A product with one visible account is an ordinary entry. The tool-less connector
+[`googleAccount()`](./providers.md#google-account) returns has no entry while a
+visible product connector on its grant declares `account`; `authorize_connector`
+still accepts its id.
+
 Write each description so its first 60 bytes tell the connector apart from its
 neighbours. Purposes stay in this inventory, never in the instructions, which
 some hosts repeat on every tool.
@@ -374,12 +386,14 @@ the longer of the endpoint's program-tool descriptions leaves once its own
 wording is rendered without the inventory. Both tools carry the same line.
 Because a character is never fewer than one UTF-8 byte, a line within that many
 bytes is within that many characters. Past the cap, detail degrades before names do:
-purposes are dropped first, from the end of registry order, then titles. Only
+purposes are dropped first, from the end of registry order, then titles and
+account labels, then product headings. Only
 when bare ids still exceed it do whole entries give way, in registry order, to an
 exact `+N more` count. The inventory reads only the configured registry: no
 catalog load, no credential probe, no live status, no capability, and no
 replacement for canonical discovery or addressing. Search pages carry the same
-bounded title once per connector in `connectors[<id>].title`, so choosing an
+bounded title once per connector in `connectors[<id>].title`, beside its declared
+`connectors[<id>].account`, so choosing an
 account or environment costs no provider read.
 
 Read-only lookup belongs in `connecta.search` inside the program; top-level
@@ -610,8 +624,8 @@ data reduction and "absence does not prove" rules stay in the guide, as does any
 disqualifier that no refusal enforces. A read-only connection is not served its
 guide's `writes` blocks.
 
-Describe results carry a `guide: "connector:<id>"` pointer and a
-`guideSummary`; a search page carries both once per connector in
+Describe results carry the connector's declared `account`, a
+`guide: "connector:<id>"` pointer and a `guideSummary`; a search page carries both once per connector in
 `connectors[<id>]`. A matching tool row or description also carries
 `guideRequired: true` and `guideRequiredReasons` when Connecta can prove review
 is necessary:
@@ -686,7 +700,7 @@ serves identical bytes on every request and in every process or isolate. That
 keeps the always-loaded surface stable for a client's prompt cache and for hosts
 that key a remembered "always allow" approval on description text. Changing
 the configured roster (adding, removing, reordering or retitling a connector,
-or editing its description) or a budget changes the `execute_code` and
+or editing its description or `account`) or a budget changes the `execute_code` and
 `execute_read_code` descriptions, so such hosts may ask again for approval of
 those tools.
 Instructions reflect the surface and endpoint write policy, subject to connector
@@ -1699,13 +1713,14 @@ Tool rows carry the address, stored classification, and tool-specific
 `classification` is the served verdict, and a downstream's raw hints can
 disagree with it where no override rewrote them. Describe returns a tool's
 annotations, and hosts read the meta-tools' own from `tools/list`. Optional row
-and page fields (`alsoOn`, `descriptionTruncated`, schemas, `signature`,
+and page fields (`alsoOn`, `accountUnspecified`, `descriptionTruncated`, schemas, `signature`,
 `outputSchemaSource`, schema keys, `callable`, `guideRequired`, `connectors`,
 `nextOffset`, `matchMode`, `absence`, `queryAnalysis`, `readyCalls`) are
 omitted, never `null`, when they do not apply; only `catalogErrors`, `tools`,
 `total`, `offset`, `limit` and `hasMore` are always present. Facts shared by every row of one
 connector appear once per page in `connectors`, keyed by the connector id that
-prefixes each row's address: the configured display `title` when present and
+prefixes each row's address: the configured display `title` and the declared
+`account` (`product`, `label` and any `address`) when present, and
 `guide` and `guideSummary` when the connector has a guide. The map names only
 connectors with a row, an `alsoOn` address or a ready call on this page and is
 omitted when none has such facts.
@@ -1804,10 +1819,20 @@ fact a row shows is part of that identity. Output schemas observed from earlier
 results are local to one process, so they never affect grouping, and a grouped
 row shows no observed schema. The row's `alsoOn` lists the other
 addresses in rank order; each is callable as its own address, and `connectors`
-carries its connector's title and guide. The row shown is the group member whose
+carries its connector's title, account and guide. The row shown is the group member whose
 connector ID and title words the query names most, then the best-ranked, so
 `home threads` shows `mail_home.search_threads` with `mail.search_threads` in
-`alsoOn`. Only rows the caller can already see are grouped, and a write refused
+`alsoOn`. Words of a declared account's label and address count the same way, and
+words of its product count for no member.
+
+When two or more members are accounts of one product, the query names an account
+when some of its words match that member and no other member matches all of those
+words. A named account is shown before an unnamed one. A row whose query
+names no account carries `accountUnspecified: true`: its `address` is one account
+of several, not a default. For a write, use the account the user named, otherwise
+ask; for a read, choose an account or query each address. Naming only the product
+(`gmail send`) names no account, and a `connector` scope leaves one account, so
+its rows never carry the mark. Only rows the caller can already see are grouped, and a write refused
 on a read-only connector never shares a row with the same write a writable
 connector runs. `total`, `offset` and `nextOffset` count
 rows after grouping. A browse lists every address and groups nothing.
@@ -2855,22 +2880,23 @@ own guidance can read what this request reached:
 }
 ```
 
-| Field                    | Meaning                                                                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `surface`                | `"meta"` or `"native"`: the surface this request is served                                                                   |
-| `executeCode`            | Whether `execute_code` is listed. Always `true` on meta                                                                      |
-| `executeReadCode`        | Whether `execute_read_code` is listed ([read programs](#read-programs)). Always `false` on native                            |
-| `readOnly`               | The effective policy: the endpoint is read-only, or every connector it reaches is. `false` on a read-only pool with `writes` |
-| `connectors[].id`        | Each canonical connector id the caller's scope reaches, in registry order                                                    |
-| `connectors[].title`     | Present only when the title says more than the id; normalized and capped as in the [inventory](#discovery-context)           |
-| `connectors[].readFirst` | Present only for a required guide: the name to pass to `skills`                                                              |
-| `connectors[].unlisted`  | `true` only for a connector the pool's `unlisted` names: keep it off the model's roster. It stays callable                   |
+| Field                    | Meaning                                                                                                                                                                                                                           |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `surface`                | `"meta"` or `"native"`: the surface this request is served                                                                                                                                                                        |
+| `executeCode`            | Whether `execute_code` is listed. Always `true` on meta                                                                                                                                                                           |
+| `executeReadCode`        | Whether `execute_read_code` is listed ([read programs](#read-programs)). Always `false` on native                                                                                                                                 |
+| `readOnly`               | The effective policy: the endpoint is read-only, or every connector it reaches is. `false` on a read-only pool with `writes`                                                                                                      |
+| `connectors[].id`        | Each canonical connector id the caller's scope reaches, in registry order                                                                                                                                                         |
+| `connectors[].title`     | Present only when the title says more than the id; normalized and capped as in the [inventory](#discovery-context)                                                                                                                |
+| `connectors[].account`   | Present only when the connector declares it: `product`, `label` and any `address`. Entries sharing `product` are its accounts                                                                                                     |
+| `connectors[].readFirst` | Present only for a required guide: the name to pass to `skills`                                                                                                                                                                   |
+| `connectors[].unlisted`  | `true` only for a connector the pool's `unlisted` names, or a tool-less `googleAccount()` connector beside a listed product connector that declares `account`: keep it off the model's roster. It stays callable and authorizable |
 
 The facts come from the admitted scope and deployment code, never from request
 arguments or `_meta`: a person on plain `/mcp` sees their one pool's connectors,
 a maintainer sees the whole catalog, and a refused caller gets the usual 404
 with no facts. The roster is the one `execute_code`'s inventory describes for
-the same caller, without its byte cap. Reading it loads no catalog, probes no
+the same caller, without its byte cap or grouping. Reading it loads no catalog, probes no
 credential, and records no activity. It says nothing about connector health or
 authorization, and grants nothing.
 

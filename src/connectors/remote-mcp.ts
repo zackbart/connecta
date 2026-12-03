@@ -34,6 +34,7 @@ import { callerOf } from "../connector-caller.js";
 import { providerBoundary } from "../provider-call.js";
 import type {
   Connector,
+  ConnectorAccount,
   ConnectorAuthDescription,
   ConnectorCallAdmissionPolicy,
   ConnectorContext,
@@ -184,6 +185,8 @@ export interface RemoteMcpOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: ConnectorAccount;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<Connector["members"]>;
   /** Optional per-runtime downstream call-admission policy. */
@@ -502,6 +505,7 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     }),
     ...(opts.description !== undefined ? { description: opts.description } : {}),
     ...(opts.readOnly !== undefined ? { readOnly: opts.readOnly } : {}),
+    ...(opts.account !== undefined ? { account: Object.freeze({ ...opts.account }) } : {}),
     ...(opts.members !== undefined ? { members: Object.freeze([...opts.members]) } : {}),
     ...(opts.authScope !== undefined ? { authScope: opts.authScope } : {}),
     ...(callerAuth ? { forwardCaller: Object.freeze({ kind: callerAuth.kind }) } : {}),

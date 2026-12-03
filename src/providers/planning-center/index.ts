@@ -45,6 +45,8 @@ export interface PlanningCenterOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: NonNullable<ProviderOptions["account"]>;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
   /**

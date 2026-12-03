@@ -1,7 +1,7 @@
 import { readOnlyNotice } from "../_shared/guide.js";
 import { tagCallerIdentity } from "../../connector-caller.js";
 import { keys, optionsOf } from "../../config-schema.js";
-import { CALL_ADMISSION, MEMBERS, READ_ONLY } from "../../connectors/option-shapes.js";
+import { CALL_ADMISSION, ACCOUNT, MEMBERS, READ_ONLY } from "../../connectors/option-shapes.js";
 import { defineApiProvider } from "../../http/provider.js";
 import type { ProviderOptions } from "../../provider.js";
 import type { ConnectorCallAdmissionPolicy } from "../../types.js";
@@ -48,6 +48,8 @@ export interface IntercomOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: NonNullable<ProviderOptions["account"]>;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
   /** Per-runtime downstream call-admission policy; replaces the default below Intercom's documented limit. */
@@ -59,6 +61,7 @@ export interface IntercomOptions {
 const INTERCOM_OPTIONS = optionsOf<IntercomOptions>()({
   ...keys("purpose", "region", "admin", "title", "instructions", "maxResultBytes", "auth"),
   readOnly: READ_ONLY,
+  account: ACCOUNT,
   members: MEMBERS,
   callAdmission: CALL_ADMISSION,
 });

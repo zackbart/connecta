@@ -12,7 +12,7 @@ import { attachFailureFacts, carryFailureFacts, errorLabel } from "../operator-r
 import { compileValidator, normalizeToolInput, validateCatalogToolInput } from "../validate.js";
 import { array, assertKnownOptions, instance, keys, optionsOf, strings } from "../config-schema.js";
 import { describedEndpoint, describedOrigin, describedTools } from "../described.js";
-import { READ_ONLY, MEMBERS, CALL_ADMISSION, CREDENTIAL, USAGE_GUIDE } from "./option-shapes.js";
+import { READ_ONLY, ACCOUNT, MEMBERS, CALL_ADMISSION, CREDENTIAL, USAGE_GUIDE } from "./option-shapes.js";
 import { assertStaticToolNames } from "../tool-name.js";
 import { registerInvocationAuth } from "../invocation-auth.js";
 import {
@@ -43,6 +43,7 @@ import { deriveContext } from "../derived-context.js";
 import type { AccountRestriction, ApiOAuthAccountCheck } from "../oauth-account.js";
 import type {
   Connector,
+  ConnectorAccount,
   ConnectorAuthDescription,
   ConnectorCallAdmissionPolicy,
   ConnectorCredentialConfig,
@@ -252,6 +253,8 @@ export interface ApiOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: ConnectorAccount;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<Connector["members"]>;
   /** Optional per-runtime downstream call-admission policy. */
@@ -328,6 +331,7 @@ function checkToolContract(id: string, tool: ApiTool): void {
 export const API_OPTIONS = optionsOf<ApiOptions>()({
   ...keys("title", "description", "authScope", "maxResultBytes", "testCredential", "testCredentials", "validateArgs"),
   readOnly: READ_ONLY,
+  account: ACCOUNT,
   members: MEMBERS,
   callAdmission: CALL_ADMISSION,
   usageGuide: USAGE_GUIDE,
@@ -488,6 +492,7 @@ function callerFetch(
 export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks): Connector {
   opts = assertKnownOptions(opts, `api(${JSON.stringify(id)})`, API_OPTIONS);
   if (opts.readOnly !== undefined) READ_ONLY.parse(opts.readOnly, `Connector(${JSON.stringify(id)}).readOnly`);
+  if (opts.account !== undefined) ACCOUNT.parse(opts.account, `api(${JSON.stringify(id)}).account`);
   if (opts.members !== undefined) MEMBERS.parse(opts.members, `api(${JSON.stringify(id)}).members`);
   if (opts.callAdmission !== undefined)
     CALL_ADMISSION.parse(opts.callAdmission, `api(${JSON.stringify(id)}).callAdmission`);
@@ -527,6 +532,7 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
       description: opts.description,
       authScope: opts.authScope,
       readOnly: opts.readOnly,
+      account: opts.account === undefined ? undefined : Object.freeze({ ...opts.account }),
       members: opts.members === undefined ? undefined : Object.freeze([...opts.members]),
       maxResultBytes: opts.maxResultBytes,
       callAdmission: opts.callAdmission,

@@ -10,7 +10,7 @@ import { skill } from "./skill.generated.js";
  */
 import type { ConnectorCallAdmissionPolicy, ConnectorCredentialConfig } from "../../types.js";
 import { keys, optionsOf, variants } from "../../config-schema.js";
-import { CALL_ADMISSION, MEMBERS, type ProviderGuideInput, type ProviderOptions } from "../../provider.js";
+import { CALL_ADMISSION, ACCOUNT, MEMBERS, type ProviderGuideInput, type ProviderOptions } from "../../provider.js";
 import { defineApiProvider } from "../../http/provider.js";
 import {
   CloudflareApi,
@@ -47,6 +47,8 @@ interface CloudflareCommonOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: NonNullable<ProviderOptions["account"]>;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
 }
@@ -141,6 +143,7 @@ const GLOBAL_API_KEY_CREDENTIAL: ConnectorCredentialConfig = {
 
 const COMMON = {
   ...keys("title", "authScope", "purpose", "instructions", "maxResultBytes", "readOnly"),
+  account: ACCOUNT,
   members: MEMBERS,
 };
 const KEY_COMMON = keys("accountId", "zoneId", "baseUrl", "maxConcurrency");

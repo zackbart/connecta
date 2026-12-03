@@ -40,7 +40,13 @@ import { boundedEchoText, classifyCallError, ConnectorCallError, framingError } 
 import type { CallErrorDetails } from "./errors.js";
 import type { CatalogPeek, ConnectorOperationOptions, RegistryView } from "./registry.js";
 import type { DeferredWork } from "./connector-scope.js";
-import { connectorGuide, connectorGuideRequired, connectorGuideSummary, connectorSkillName } from "./skills.js";
+import {
+  connectorAccount,
+  connectorGuide,
+  connectorGuideRequired,
+  connectorGuideSummary,
+  connectorSkillName,
+} from "./skills.js";
 import { detach, runEdge, withDeadlineEffect } from "./runtime/run.js";
 import { registryProgram } from "./runtime/registry.js";
 import { requestReads } from "./runtime/request-scope.js";
@@ -61,7 +67,7 @@ import {
   settleDiscoveryHealth,
   type HealthVerdict,
 } from "./discovery-health.js";
-import type { Connector, JsonSchema, ToolDef } from "./types.js";
+import type { Connector, ConnectorAccount, JsonSchema, ToolDef } from "./types.js";
 import { keepErrorName } from "./redaction-identity.js";
 import { operationVocabularyMatches, searchSynonyms } from "./operation-vocabulary.js";
 
@@ -448,6 +454,7 @@ interface CatalogSearchEntry extends CatalogSearchConnectorFacts {
     name: string;
     address: string;
     alsoOn?: string[];
+    accountUnspecified?: true;
     description?: string;
     descriptionTruncated?: true;
     inputSchema?: unknown;
@@ -480,14 +487,48 @@ function connectorFacts(connector: Connector): CatalogSearchConnectorFacts {
   };
 }
 
+/**
+ * How a query names each of several connectors offering one tool. Words of an
+ * account's label and address name it as its id and title do; a word of the
+ * product names none of them. An account is named when no other connector here
+ * is named by all the same words.
+ */
+function namedConnectors(
+  query: string,
+  connectors: readonly Connector[],
+): Array<{ words: readonly string[]; named: boolean }> {
+  const productWords = new Set(connectors.flatMap(({ account }) => lexicalQueryTerms(account?.product ?? "")));
+  const asked = new Set(lexicalQueryTerms(query).filter((word) => !productWords.has(word)));
+  const matched = connectors.map((connector) => {
+    const { label = "", address = "" } = connector.account ?? {};
+    return [...new Set([...connectorNames(connector), label, address].flatMap(lexicalQueryTerms))].filter((word) =>
+      asked.has(word),
+    );
+  });
+  return matched.map((words, index) => ({
+    words,
+    named:
+      words.length > 0 &&
+      !matched.some((others, other) => other !== index && words.every((word) => others.includes(word))),
+  }));
+}
+
+/** Two of these connectors are accounts of one product. */
+function sharesProduct(connectors: readonly Connector[]): boolean {
+  const products = connectors.flatMap(({ account }) => account?.product ?? []);
+  return new Set(products).size < products.length;
+}
+
+interface Collapsed<Row> {
+  others: Row[];
+  accountUnspecified: boolean;
+}
+
 function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
   rows: Row[],
   query: string,
   identity: (row: Row) => unknown,
-): Map<Row, Row[]> {
-  const named = new Set(lexicalQueryTerms(query));
-  const namedWords = (connector: Connector) =>
-    [...new Set(connectorNames(connector).flatMap(lexicalQueryTerms))].filter((word) => named.has(word)).length;
+): Map<Row, Collapsed<Row>> {
   const sameName = new Map<string, number>();
   for (const { tool } of rows) sameName.set(tool.name, (sameName.get(tool.name) ?? 0) + 1);
   const kept = new Map<string, { row: Row; index: number }>();
@@ -507,18 +548,28 @@ function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
     rows[length++] = row;
   }
   rows.length = length;
-  const folded = new Map<Row, Row[]>();
+  const folded = new Map<Row, Collapsed<Row>>();
   for (const { row, index } of kept.values()) {
     const group = groups.get(row)!;
     if (group.length === 1) continue;
-    const representative = group.reduce((best, candidate) =>
-      namedWords(candidate.connector) > namedWords(best.connector) ? candidate : best,
+    const connectors = group.map(({ connector }) => connector);
+    const accounts = sharesProduct(connectors);
+    const names = namedConnectors(query, connectors);
+    const best = names.reduce((best, candidate) =>
+      accounts && candidate.named !== best.named
+        ? candidate.named
+          ? candidate
+          : best
+        : candidate.words.length > best.words.length
+          ? candidate
+          : best,
     );
+    const representative = group[names.indexOf(best)]!;
     rows[index] = representative;
-    folded.set(
-      representative,
-      group.filter((other) => other !== representative),
-    );
+    folded.set(representative, {
+      others: group.filter((other) => other !== representative),
+      accountUnspecified: accounts && !best.named,
+    });
   }
   return folded;
 }
@@ -674,6 +725,7 @@ export interface CatalogSearchPage {
 /** Connector facts shared by every row of one connector, stated once per page. */
 interface CatalogSearchConnector {
   title?: string;
+  account?: ConnectorAccount;
   guide?: string;
   guideSummary?: string;
 }
@@ -789,6 +841,7 @@ export const CATALOG_SEARCH_RESULT_SCHEMA: JsonSchema = {
           name: { type: "string" },
           address: { type: "string" },
           alsoOn: stringListSchema,
+          accountUnspecified: { const: true },
           description: { type: "string" },
           descriptionTruncated: { const: true },
           inputSchema: {},
@@ -827,7 +880,17 @@ export const CATALOG_SEARCH_RESULT_SCHEMA: JsonSchema = {
       additionalProperties: {
         type: "object",
         additionalProperties: false,
-        properties: { title: STRING, guide: STRING, guideSummary: STRING },
+        properties: {
+          title: STRING,
+          account: {
+            type: "object",
+            required: ["product", "label"],
+            additionalProperties: false,
+            properties: { product: STRING, label: STRING, address: STRING },
+          },
+          guide: STRING,
+          guideSummary: STRING,
+        },
       },
     },
     total: { type: "integer", minimum: 0 },
@@ -863,6 +926,7 @@ export interface CatalogDescription {
   name?: string;
   description?: string;
   descriptionTruncated?: true;
+  account?: ConnectorAccount;
   guide?: string;
   guideSummary?: string;
   guideRequired?: true;
@@ -2138,8 +2202,8 @@ export class CatalogService {
           a.order - b.order
         );
       });
-      const alsoOn = isBrowse
-        ? new Map<(typeof matches)[number], typeof matches>()
+      const collapsed = isBrowse
+        ? new Map<(typeof matches)[number], Collapsed<(typeof matches)[number]>>()
         : collapseIdentical(matches, query, ({ connector, tool }) => [
             tool.name,
             tool.classification,
@@ -2170,7 +2234,7 @@ export class CatalogService {
       const withSchemas = args.includeSchemas;
       const entries = pageMatches.map((selected) => {
         const match = { ...selected, tool: cloneTool(selected.tool) };
-        const others = alsoOn.get(selected);
+        const { others, accountUnspecified } = collapsed.get(selected) ?? {};
         const output = !withSchemas
           ? {}
           : others
@@ -2215,6 +2279,7 @@ export class CatalogService {
             name: match.tool.name,
             address: `${match.connector.id}.${match.tool.name}`,
             ...(others ? { alsoOn: others.map((other) => `${other.connector.id}.${other.tool.name}`) } : {}),
+            ...(accountUnspecified ? { accountUnspecified: true as const } : {}),
             ...(description !== undefined ? { description } : {}),
             ...(summary?.truncated ? { descriptionTruncated: true as const } : {}),
             ...(schemaFormat
@@ -2298,7 +2363,7 @@ export class CatalogService {
         ]);
       const termsOnPage = (kept: typeof pageMatches) => {
         const pageTools = new Set(
-          kept.flatMap((match) => [match.tool, ...(alsoOn.get(match) ?? []).map((other) => other.tool)]),
+          kept.flatMap((match) => [match.tool, ...(collapsed.get(match)?.others ?? []).map((other) => other.tool)]),
         );
         const representedTerms: string[] = [];
         const otherResultTerms: string[] = [];
@@ -2697,6 +2762,7 @@ export class CatalogService {
           name: tool.name,
           ...(description !== undefined ? { description } : {}),
           ...(summary?.truncated ? { descriptionTruncated: true as const } : {}),
+          ...connectorAccount(addressResolution.connector),
           ...(connectorGuide(addressResolution.connector)
             ? {
                 guide: connectorSkillName(addressResolution.connector.id),
@@ -2779,9 +2845,10 @@ export function flatSearchResult(page: CatalogSearchPage): CatalogSearchResult {
     ...(page.readyCalls ?? []),
   ]) {
     const title = connector.title && boundedEchoText(connector.title.replace(/\s+/g, " ").trim(), 117);
-    if (title || guide)
+    if (title || guide || connector.account)
       connectors.set(connector.id, {
         ...(title ? { title } : {}),
+        ...connectorAccount(connector),
         ...(guide ? { guide } : {}),
         ...(guideSummary ? { guideSummary } : {}),
       });

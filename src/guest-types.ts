@@ -1,4 +1,4 @@
-import type { ToolDef } from "./types.js";
+import type { ConnectorAccount, ToolDef } from "./types.js";
 import type { CallErrorDetails } from "./errors.js";
 
 /** TypeScript notation for the JavaScript guest global; programs receive no arguments. */
@@ -157,7 +157,7 @@ type CatalogSearchResult = CatalogSearchPage & {
     guideRequiredReasons?: GuideRequiredReason[];
   }>;
   /** Facts shared by a connector's rows, keyed by the id before the address's first dot. */
-  connectors?: Record<string, { title?: string; guide?: string; guideSummary?: string }>;
+  connectors?: Record<string, { title?: string; account?: ConnectorAccount; guide?: string; guideSummary?: string }>;
 };
 interface CatalogDescription {
   address: string;
@@ -165,6 +165,8 @@ interface CatalogDescription {
   name?: string;
   description?: string;
   descriptionTruncated?: true;
+  /** The account of a product this tool's connector reaches. */
+  account?: ConnectorAccount;
   guide?: string;
   guideSummary?: string;
   guideRequired?: true;
@@ -186,6 +188,8 @@ type CatalogSearchTool = {
   address: string;
   /** Other addresses of this same tool on connectors the caller can see, ranked below `address`. */
   alsoOn?: string[];
+  /** The query and scope named none of the accounts this row and `alsoOn` reach. */
+  accountUnspecified?: true;
   description?: string;
   descriptionTruncated?: true;
   inputSchema?: unknown;

@@ -210,7 +210,13 @@ interface EndpointFacts {
   executeReadCode: boolean;
   /** The server's effective policy; only `true` drops write guidance. */
   readOnly: boolean;
-  connectors: { id: string; title?: string; readFirst?: string }[];
+  connectors: {
+    id: string;
+    title?: string;
+    readFirst?: string;
+    /** Display metadata: connectors sharing `product` are its accounts. Absent from older servers. */
+    account?: { product: string; label: string };
+  }[];
 }
 
 /** Older servers omit the extension; anything malformed reads the same way. */
@@ -229,29 +235,66 @@ function endpointFacts(value: unknown): EndpointFacts | undefined {
       if (!id || (connector as { unlisted?: unknown }).unlisted === true) return [];
       const title = text(connector.title);
       const readFirst = text(connector.readFirst);
-      return [{ id, ...(title ? { title } : {}), ...(readFirst ? { readFirst } : {}) }];
+      const product = text(connector.account?.product);
+      const label = text(connector.account?.label);
+      return [
+        {
+          id,
+          ...(title ? { title } : {}),
+          ...(readFirst ? { readFirst } : {}),
+          ...(product && label ? { account: { product, label } } : {}),
+        },
+      ];
     }),
   };
 }
 
 const ROSTER_MAX_BYTES = 2048;
 
-/** Detail degrades before names do, as the server's own inventory does. */
+const words = (text: string) =>
+  text
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+/**
+ * Detail degrades before names do, as the server's own inventory does: titles
+ * and account labels, then product headings, then whole entries. Two or more
+ * accounts of one product are one entry.
+ */
 function connectorRoster(facts: EndpointFacts, prefix: string, maxBytes: number): string {
   const fits = (line: string) => new TextEncoder().encode(line).length <= maxBytes;
-  const entry = ({ id, title, readFirst }: EndpointFacts["connectors"][number], withTitle: boolean) => {
+  type Listed = EndpointFacts["connectors"][number];
+  const entry = ({ id, readFirst }: Listed, note?: string) => {
     const notes = [
-      ...(withTitle && title ? [title] : []),
+      ...(note ? [note] : []),
       // A native tool's description already carries its guide pointer.
       ...(readFirst && facts.surface === "meta" ? [`read first: ${prefix}skills { name: "${readFirst}" }`] : []),
     ];
     return notes.length ? `${id} (${notes.join("; ")})` : id;
   };
-  for (const withTitle of [true, false]) {
-    const line = facts.connectors.map((connector) => entry(connector, withTitle)).join(", ");
+  const accountsOf = (connector: Listed) =>
+    connector.account
+      ? facts.connectors.filter((other) => other.account?.product === connector.account?.product)
+      : [connector];
+  const label = ({ id, account }: Listed) =>
+    account && words(account.label).some((word) => !words(id).includes(word)) ? account.label : undefined;
+  const grouped = facts.connectors.some((connector) => accountsOf(connector).length > 1);
+  for (const withNotes of [true, false]) {
+    const line = facts.connectors
+      .flatMap((connector) => {
+        const accounts = accountsOf(connector);
+        if (accounts.length === 1) return [entry(connector, withNotes ? connector.title : undefined)];
+        if (accounts[0] !== connector) return [];
+        return [
+          `${connector.account!.product}: ${accounts.map((account) => entry(account, withNotes ? label(account) : undefined)).join(", ")}`,
+        ];
+      })
+      .join(grouped ? "; " : ", ");
     if (fits(line)) return line;
   }
-  const entries = facts.connectors.map((connector) => entry(connector, false));
+  const entries = facts.connectors.map((connector) => entry(connector));
+  if (grouped && fits(entries.join(", "))) return entries.join(", ");
   let shown = 0;
   while (fits(`${entries.slice(0, shown + 1).join(", ")}; +${entries.length - shown - 1} more`)) shown++;
   const line = `${entries.slice(0, shown).join(", ")}${shown ? "; " : ""}+${entries.length - shown} more`;

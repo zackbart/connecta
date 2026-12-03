@@ -640,6 +640,47 @@ it("degrades the roster by bytes, sanitizes it, and treats malformed facts as ab
   });
   // Native tool descriptions already carry their guide pointer.
   expect(native).toContain("Connectors: crm.");
+  const account = (id: string, label: string, extra = {}) => ({
+    id,
+    title: "Mail",
+    account: { product: "Mail", label, address: "alice@example.com" },
+    ...extra,
+  });
+  const mail = [
+    account("mail_alice", "Alice", { readFirst: "connector:mail_alice" }),
+    { id: "wiki", title: "Handbook" },
+    account("mail_2", " Support\n inbox "),
+  ];
+  expect(await content({ ...meta, connectors: mail })).toContain(
+    'Reachable: Mail: mail_alice (read first: connecta__skills { name: "connector:mail_alice" }), mail_2 (Support inbox); wiki (Handbook).',
+  );
+  expect(await content({ ...meta, connectors: [mail[0], mail[1], { ...mail[2], unlisted: true }] })).toContain(
+    'Reachable: mail_alice (Mail; read first: connecta__skills { name: "connector:mail_alice" }), wiki (Handbook).',
+  );
+  expect(
+    await content({
+      ...meta,
+      connectors: [
+        { ...mail[0], account: "Alice" },
+        { id: "wiki", account: {} },
+      ],
+    }),
+  ).toContain('Reachable: mail_alice (Mail; read first: connecta__skills { name: "connector:mail_alice" }), wiki.');
+  const inboxes = (count: number, label: string) =>
+    Array.from({ length: count }, (_, index) =>
+      account(`inbox_${String(index).padStart(3, "0")}`, `${label} ${index}`),
+    );
+  const names = (count: number) =>
+    inboxes(count, "")
+      .map(({ id }) => id)
+      .join(", ");
+  expect(await content({ ...meta, connectors: inboxes(100, "Regional team") })).toContain(
+    `Reachable: Mail: ${names(100)}.`,
+  );
+  expect(await content({ ...meta, connectors: inboxes(186, "Team") })).toContain(`Reachable: ${names(186)}.`);
+  expect(await content({ ...meta, connectors: inboxes(200, "Team") })).toMatch(
+    /Reachable: inbox_000, .*; \+\d+ more\.\n/,
+  );
   const titled = Array.from({ length: 40 }, (_, index) => ({ id: `c${index}`, title: "x".repeat(60) }));
   const untitled = await content({ ...meta, connectors: titled });
   expect(untitled).toContain("Reachable: c0, c1, c2,");

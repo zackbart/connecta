@@ -24,7 +24,7 @@ import {
 import { ConnectorCallError } from "../../errors.js";
 import { sentSecretsFor } from "../../sent-secrets.js";
 import { type GuardedTransport } from "../../guarded-transport.js";
-import { READ_ONLY, MEMBERS, CALL_ADMISSION, REMOTE_MCP_AUTH, USAGE_GUIDE } from "../option-shapes.js";
+import { READ_ONLY, ACCOUNT, MEMBERS, CALL_ADMISSION, REMOTE_MCP_AUTH, USAGE_GUIDE } from "../option-shapes.js";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import type { ConnectorContext, ConnectorCredentialConfig } from "../../types.js";
 import type { RemoteMcpAuth, RemoteMcpCallerAuth, RemoteMcpOptions } from "../remote-mcp.js";
@@ -53,6 +53,7 @@ const REMOTE_MCP_OPTIONS = optionsOf<RemoteMcpOptions>()({
     "skills",
   ),
   readOnly: READ_ONLY,
+  account: ACCOUNT,
   members: MEMBERS,
   callAdmission: CALL_ADMISSION,
   usageGuide: USAGE_GUIDE,
@@ -243,6 +244,7 @@ export interface RemoteMcpConfig {
 export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpConfig {
   opts = assertKnownOptions(opts, `remoteMcp(${JSON.stringify(id)})`, REMOTE_MCP_OPTIONS);
   if (opts.readOnly !== undefined) READ_ONLY.parse(opts.readOnly, `Connector(${JSON.stringify(id)}).readOnly`);
+  if (opts.account !== undefined) ACCOUNT.parse(opts.account, `remoteMcp(${JSON.stringify(id)}).account`);
   if (opts.members !== undefined) MEMBERS.parse(opts.members, `remoteMcp(${JSON.stringify(id)}).members`);
   if (opts.callAdmission !== undefined)
     CALL_ADMISSION.parse(opts.callAdmission, `remoteMcp(${JSON.stringify(id)}).callAdmission`);

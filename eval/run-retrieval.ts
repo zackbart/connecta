@@ -5,7 +5,7 @@ import { createMetaTools } from "../src/meta-tools.js";
 import { Registry } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, Logger } from "../src/types.js";
-import { DEPLOYMENTS, pagingDeployment, type Deployment } from "./retrieval/catalogs.js";
+import { accountsDeployment, DEPLOYMENTS, pagingDeployment, type Deployment } from "./retrieval/catalogs.js";
 import { HOLDOUT_QUERIES, MAIN_QUERIES, type RetrievalQuery } from "./retrieval/queries.js";
 import {
   firstRank,
@@ -33,12 +33,15 @@ interface Baseline {
 }
 
 interface SearchRow {
+  name: string;
   address: string;
   alsoOn?: string[];
+  accountUnspecified?: true;
 }
 
 interface SearchPage {
   tools: SearchRow[];
+  connectors?: Record<string, { account?: { label: string } }>;
   total: number;
   offset: number;
   limit: number;
@@ -222,6 +225,57 @@ async function pagingCases(): Promise<string[]> {
   return failures;
 }
 
+async function accountCases(): Promise<string[]> {
+  const failures: string[] = [];
+  const search = endpoint(accountsDeployment());
+  const inboxes = ["inbox_1", "inbox_2", "inbox_3"];
+  const cases: { name: string; args: SearchArgs; tool: string; account?: string }[] = [
+    {
+      name: "a read on an account named by label",
+      args: { query: "search bob email" },
+      tool: "search_threads",
+      account: "inbox_3",
+    },
+    {
+      name: "a write on an account named by label",
+      args: { query: "create draft from the support desk" },
+      tool: "create_draft",
+      account: "inbox_2",
+    },
+    {
+      name: "a write on an account named by address",
+      args: { query: "create draft bob@example.com" },
+      tool: "create_draft",
+      account: "inbox_3",
+    },
+    { name: "a write that names no account", args: { query: "create draft" }, tool: "create_draft" },
+    { name: "a write that names only the product", args: { query: "gmail create draft" }, tool: "create_draft" },
+    {
+      name: "a read across every account",
+      args: { query: "search email threads", safety: "readOnly" },
+      tool: "search_threads",
+    },
+  ];
+  for (const { name, args, tool, account } of cases) {
+    const fail = (detail: string) => failures.push(`accounts: ${name}: ${detail}`);
+    const page = await search(args);
+    const row = page.tools.find((entry) => entry.name === tool);
+    if (!row) {
+      fail(`${tool} is not on the first page: ${page.tools.map((entry) => entry.address).join(", ")}`);
+      continue;
+    }
+    const reached = [row.address, ...(row.alsoOn ?? [])].sort();
+    if (JSON.stringify(reached) !== JSON.stringify(inboxes.map((id) => `${id}.${tool}`)))
+      fail(`the row reaches ${reached.join(", ")}, not every account once`);
+    if (account && row.address !== `${account}.${tool}`) fail(`the row shows ${row.address}, not ${account}`);
+    if ((row.accountUnspecified === true) !== (account === undefined))
+      fail(`accountUnspecified is ${row.accountUnspecified}`);
+    const labeled = inboxes.filter((id) => page.connectors?.[id]?.account?.label);
+    if (labeled.length !== inboxes.length) fail(`connectors labels only ${labeled.join(", ") || "none"}`);
+  }
+  return failures;
+}
+
 const percent = (value: number) => (value * 100).toFixed(1).padStart(5);
 const line = (label: string, m: Metrics, was?: Metrics) =>
   `${label.padEnd(18)} n=${String(m.n).padStart(3)}  R@1 ${percent(m.r1)}  R@5 ${percent(m.r5)}  R@8 ${percent(m.r8)}  MRR ${m.mrr.toFixed(3)}` +
@@ -284,6 +338,7 @@ async function main() {
   }
 
   failures.push(...(await pagingCases()));
+  failures.push(...(await accountCases()));
   failures.push(...controls(scored, summary));
 
   const rankText = (row: ScoredQuery) => `${row.all}/${row.readOnly ?? "-"}`;

@@ -2,7 +2,7 @@ import { readOnlyNotice } from "../_shared/guide.js";
 import { CCB_ENVIRONMENTS, CCB_MEDIA_TYPE } from "./lib/constants.js";
 import { skill } from "./skill.generated.js";
 import { keys, optionsOf } from "../../config-schema.js";
-import { CALL_ADMISSION, MEMBERS } from "../../connectors/option-shapes.js";
+import { CALL_ADMISSION, ACCOUNT, MEMBERS } from "../../connectors/option-shapes.js";
 import type { ProviderOptions } from "../../provider.js";
 import { defineApiProvider } from "../../http/provider.js";
 import { sensitiveFieldsOption } from "../_shared/sensitive-fields.js";
@@ -102,6 +102,8 @@ export interface CcbOptions {
   maxResultBytes?: number;
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
+  /** The account of a product this connector reaches, for display; see `Connector.account`. */
+  account?: NonNullable<ProviderOptions["account"]>;
   /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
   /**
@@ -142,6 +144,7 @@ const CCB_OPTIONS = optionsOf<CcbOptions>()({
     "readOnly",
     "sensitiveFields",
   ),
+  account: ACCOUNT,
   members: MEMBERS,
   callAdmission: CALL_ADMISSION,
 });

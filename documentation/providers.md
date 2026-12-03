@@ -1188,6 +1188,13 @@ Rules:
   `maxResultBytes`, and one mode, `{ oauth, authScope, accounts? }` or
   `{ serviceAccount, subject }`. `title` names the account connector and
   defaults to `Google`. `baseUrl` is refused.
+- `label` names the account, such as `"Work"`, and sets
+  [`account`](./integrating.md#name-accounts-of-one-product) on every product
+  connector, with the product's own name (`Gmail`, `Google Drive`, …). Its
+  `address` is the one exact address `accounts` allows on a shared grant, or a
+  fixed `subject`; a personal grant, a domain, several rules or a `subject`
+  function give none. With `label` set, the tool-less `<id>` takes no entry in the
+  inventory while a product connector is visible. Without it nothing changes.
 - `products` lists the products to include, from `gmail`, `drive`, `docs`,
   `sheets`, `slides`, `forms`, `meet`, `people` and `calendar`; omitted, all of
   them. Connectors come back in that fixed order, the account first.
@@ -1212,7 +1219,8 @@ Rules:
 - Delegation mode has no grant to share: `googleAccount()` returns only the
   product connectors, each minting delegated tokens as it would alone.
 - Two Google accounts are two calls with different ids, such as
-  `googleAccount("work", …)` and `googleAccount("personal", …)`.
+  `googleAccount("work", …)` and `googleAccount("personal", …)`. Give each a
+  `label` so agents see them as accounts of the same products.
 - To give one product its own grant, such as a shared inbox or another
   account, leave it out of `products` and add that product's own factory with
   the same OAuth client:

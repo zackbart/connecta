@@ -250,7 +250,9 @@ carry recovery actions at the top of the page; an absent service returns no
 lookalikes. Both paths use only the caller's endpoint/pool and grants. Ranking is
 [lexical discovery](./meta-tools.md#lexical-discovery)'s, and rows expose
 neither lexical scores nor per-result coverage. A tool several connectors offer
-identically is one row whose `alsoOn` lists the other callable addresses. An
+identically is one row whose `alsoOn` lists the other callable addresses, with
+`accountUnspecified: true` when they are
+[accounts of one product](./meta-tools.md#lexical-discovery) and the query names none. An
 empty or whitespace-only query browses; non-empty input with no ASCII lexical terms returns no tools plus
 bounded no-match analysis in `queryAnalysis`; mixed input searches with its
 ASCII terms.
@@ -270,7 +272,7 @@ page early rather than cutting one, and `fullDescriptions: true` returns the
 original text. The page's `connectors` map holds each
 row's connector facts once, keyed by the id before the address's first dot: the
 configured `title` when present (normalized whitespace, at most 120 UTF-8
-bytes), and `guide` (the skill name) with a bounded `guideSummary` when the
+bytes), its declared `account`, and `guide` (the skill name) with a bounded `guideSummary` when the
 connector carries a usage guide, requested or not. An output shape learned under `S9`
 also carries `outputSchemaSource: "observed"`; provider declarations carry no
 source marker.

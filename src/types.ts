@@ -386,6 +386,19 @@ export interface ConnectorCatalogPeek {
   expiresAt: number;
 }
 
+/**
+ * Which account of one product a connector reaches. Display metadata only: it
+ * groups connectors in discovery and names the account. It grants nothing.
+ */
+export interface ConnectorAccount {
+  /** The product, such as `"Gmail"`. Connectors that share it exactly are its accounts. */
+  product: string;
+  /** The account's short name, such as `"Work"`, unique within its product whatever its case. */
+  label: string;
+  /** Optional display address, such as `"alice@example.com"`. Every caller who sees the connector sees it. */
+  address?: string;
+}
+
 export interface Connector {
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
@@ -414,6 +427,8 @@ export interface Connector {
   members?: ReadonlyArray<string | Readonly<IdentityReference>>;
   /** Human-readable display name; the stable `id` remains the tool-address prefix. */
   title?: string;
+  /** The account of a product this connector reaches; see {@link ConnectorAccount}. Validated by `createConnecta`. */
+  account?: ConnectorAccount;
   /** How call_tool wraps results. "mcp" passes the content array through; anything else is JSON-wrapped. */
   kind?: "mcp" | "api";
   description?: string;

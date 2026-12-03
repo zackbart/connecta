@@ -12,7 +12,7 @@ import type {
   GoogleServiceAccount,
   GoogleWorkspaceOptions,
 } from "./providers/_shared/google/workspace.js";
-import type { Connector } from "./types.js";
+import type { Connector, ConnectorAccount } from "./types.js";
 import { calendar, CALENDAR_API_BASE_URL, CALENDAR_SCOPES } from "./providers/calendar/index.js";
 import { docs, DOCS_API_BASE_URL, DOCS_SCOPES } from "./providers/docs/index.js";
 import { drive, DRIVE_API_BASE_URL, DRIVE_SCOPES } from "./providers/drive/index.js";
@@ -52,7 +52,14 @@ export const GOOGLE_PRODUCTS = Object.freeze(Object.keys(PRODUCTS) as GoogleProd
  * The options every Google product takes, without a per-product `baseUrl`,
  * plus `products`: the products to include, every one when omitted.
  */
-export type GoogleAccountOptions = DistributiveOmit<GoogleWorkspaceOptions, "baseUrl"> & {
+export type GoogleAccountOptions = DistributiveOmit<GoogleWorkspaceOptions, "baseUrl" | "account"> & {
+  /**
+   * The account's short name, such as `"Work"`: sets `account` on every product
+   * connector, so discovery shows several accounts of one product together. The
+   * display address is the one exact address a shared grant's `accounts` allows,
+   * or a fixed `subject`; otherwise there is none.
+   */
+  label?: string;
   products?: readonly GoogleProductName[];
 };
 
@@ -69,6 +76,7 @@ const OPTIONS = optionsOf<GoogleAccountOptions>()({
     "authScope",
     "accounts",
     "products",
+    "label",
   ),
   serviceAccount: optionsOf<GoogleServiceAccount>()(keys("clientEmail", "privateKey", "clientId")),
   members: MEMBERS,
@@ -92,13 +100,18 @@ const OPTIONS = optionsOf<GoogleAccountOptions>()({
 export function googleAccount(id: string, options: GoogleAccountOptions): Connector[] {
   const at = `googleAccount(${JSON.stringify(id)})`;
   options = assertKnownOptions(options, at, OPTIONS);
-  const { products: selected, ...common } = options;
+  const { products: selected, label, ...common } = options;
   const names = selectedProducts(at, selected);
-  const productOptions = (): GoogleWorkspaceOptions => ({ ...common }) as GoogleWorkspaceOptions;
+  const address = label === undefined ? undefined : displayAddress(common);
+  const accountOf = (name: GoogleProductName): { account?: ConnectorAccount } =>
+    label === undefined
+      ? {}
+      : { account: { product: PRODUCTS[name].title, label, ...(address === undefined ? {} : { address }) } };
+  const productOptions = (name: GoogleProductName) => ({ ...common, ...accountOf(name) });
   if (common.oauth === undefined && common.authScope === undefined) {
-    return names.map((name) => PRODUCTS[name].factory(`${id}_${name}`, productOptions() as never));
+    return names.map((name) => PRODUCTS[name].factory(`${id}_${name}`, productOptions(name) as never));
   }
-  const accountOptions = productOptions();
+  const accountOptions = { ...common } as GoogleWorkspaceOptions;
   const scopes = [...new Set(names.flatMap((name) => PRODUCTS[name].scopes))];
   const oauth = googleOAuth(
     { provider: "Google", api: "Google", scopes, notFound: "absent" },
@@ -122,9 +135,20 @@ export function googleAccount(id: string, options: GoogleAccountOptions): Connec
     grant,
   );
   const connectors = constructOnGrant(grant, oauth, () =>
-    names.map((name) => PRODUCTS[name].factory(`${id}_${name}`, productOptions() as never)),
+    names.map((name) => PRODUCTS[name].factory(`${id}_${name}`, productOptions(name) as never)),
   );
   return [account, ...connectors];
+}
+
+function displayAddress({
+  subject,
+  authScope,
+  accounts,
+}: Pick<GoogleAccountOptions, "subject" | "authScope" | "accounts">): string | undefined {
+  if (typeof subject === "string") return subject.trim() || undefined;
+  if (authScope !== "shared") return undefined;
+  const rules: readonly unknown[] = Array.isArray(accounts) ? accounts : [accounts];
+  return rules.length === 1 && typeof rules[0] === "string" ? rules[0].trim() || undefined : undefined;
 }
 
 function selectedProducts(at: string, selected: unknown): GoogleProductName[] {

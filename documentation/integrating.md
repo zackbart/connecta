@@ -101,6 +101,36 @@ concurrency `rate_limited` error, even if timer delivery is delayed. For example
 with `maxConcurrency: 1` and `queueTimeoutMs: 10`, releasing the occupied slot
 after 40 ms refuses the expired waiter instead of dispatching it.
 
+## Name accounts of one product
+
+When a deployment connects the same product for several accounts, declare which
+account each connector reaches:
+
+```ts
+gmail("personal_gmail", { purpose: "Alice's own mail", account: { product: "Gmail", label: "Personal" }, ... });
+remoteMcp("crm_east", { url, account: { product: "CRM", label: "East", address: "east@example.com" } });
+```
+
+`account` is optional on `remoteMcp()`, `api()`, every maintained provider and
+custom connectors. [`googleAccount()`](./providers.md#google-account) takes
+`label` instead and sets it on every product connector.
+
+| Field     | Rule                                                                                                                 |
+| --------- | -------------------------------------------------------------------------------------------------------------------- |
+| `product` | Required, at most 64 characters. Connectors are accounts of one product only when this matches exactly               |
+| `label`   | Required, at most 64 characters. The account's short name, unique within its product whatever its case               |
+| `address` | Optional, at most 320 characters. Everyone who sees the connector sees it, so leave it out when it must stay private |
+
+Each is one non-empty line without surrounding whitespace. Anything else, an
+unknown key, or a repeated label fails construction.
+
+It is display metadata. It groups the [inventory](./meta-tools.md#discovery-context),
+helps [search](./meta-tools.md#lexical-discovery) pick the account a query names
+and tells an agent when none was named. It grants and hides nothing, and calls
+still go to the connector's own address. Only connectors the caller can see are
+grouped. To add an account, add its connector; there is no default account and no
+`account` argument.
+
 ## Maintained integrations
 
 Import a provider individually from its published subpath. For removed presets

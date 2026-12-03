@@ -778,3 +778,15 @@ export const DEPLOYMENTS: Readonly<Record<Deployment, () => Connector[]>> = {
 };
 
 export const pagingDeployment = (): Connector[] => [projectHub(), runbook];
+
+const MAIL_ACCOUNTS = { inbox_1: "Alice", inbox_2: "Support desk", inbox_3: "Bob" } as const;
+
+/** Three accounts of one mail product whose ids name nobody, so only `account` tells them apart. */
+export const accountsDeployment = (): Connector[] => [
+  ...Object.entries(MAIL_ACCOUNTS).map(([id, label]) =>
+    Object.assign(gmail.create(id), {
+      account: { product: "Gmail", label, address: `${label.split(" ")[0]!.toLowerCase()}@example.com` },
+    }),
+  ),
+  handbook,
+];

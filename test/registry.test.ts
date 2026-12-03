@@ -1,4 +1,6 @@
 import { api } from "../src/connectors/api.js";
+import { remoteMcp } from "../src/connectors/remote-mcp.js";
+import { gmail } from "../src/providers/gmail/index.js";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "../src/catalog-limits.js";
 import { Registry } from "../src/registry.js";
@@ -17,6 +19,41 @@ describe("Registry construction", () => {
 
   it("rejects duplicate connector ids", () => {
     expect(() => makeRegistry([calcConnector, { ...calcConnector }])).toThrow(/Duplicate connector id/);
+  });
+
+  it("INV-11: rejects a malformed account on every factory and a label repeated within its product (#1545)", () => {
+    const valid = { product: "Mail", label: "Work", address: "alice@example.com" };
+    const malformed: Array<[unknown, RegExp]> = [
+      ["Work", /account.* be an object/],
+      [{ product: "Mail" }, /account\.label/],
+      [{ label: "Work" }, /account\.product/],
+      [{ ...valid, label: "" }, /account\.label.*non-empty single line/],
+      [{ ...valid, label: " Work" }, /account\.label/],
+      [{ ...valid, label: "Work\u2028two" }, /account\.label/],
+      [{ ...valid, product: "Mail\nWork" }, /account\.product/],
+      [{ ...valid, product: "x".repeat(65) }, /account\.product.*at most 64/],
+      [{ ...valid, address: "x".repeat(321) }, /account\.address.*at most 320/],
+      [{ ...valid, address: 7 }, /account\.address/],
+      [{ ...valid, defaultAccount: true }, /Unknown option.*account\.defaultAccount/],
+    ];
+    const google = { purpose: "Mail", oauth: { clientId: "id", clientSecret: "secret" }, authScope: "shared" } as const;
+    const factories: Array<(id: string, account: never) => Connector> = [
+      (id, account) => ({ ...calcConnector, id, account }),
+      (id, account) => api(id, { account, tools: [] }),
+      (id, account) => remoteMcp(id, { url: "https://mcp.example", account }),
+      (id, account) => gmail(id, { ...google, account }),
+    ];
+    for (const build of factories) {
+      const registry = (...accounts: unknown[]) =>
+        makeRegistry(accounts.map((account, index) => build(`mail_${index}`, account as never)));
+      for (const [account, message] of malformed)
+        expect(() => registry(account), JSON.stringify(account)).toThrow(message);
+      expect(registry(valid).getConnector("mail_0")!.account).toEqual(valid);
+      expect(() => registry(valid, { ...valid, label: "work" })).toThrow(
+        'Connector("mail_1").account.label "work" is already the Mail account of connector "mail_0".',
+      );
+      expect(() => registry(valid, { ...valid, label: "Home" }, { ...valid, product: "Files" })).not.toThrow();
+    }
   });
 
   it.each([

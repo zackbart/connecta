@@ -37,6 +37,8 @@ import {
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "./catalog-limits.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
 import { usesCallerIdentity, type ConnectorCaller } from "./connector-caller.js";
+import { ConfigError } from "./config-schema.js";
+import { ACCOUNT } from "./provider.js";
 import { connectorAdmits, type Member } from "./membership.js";
 import { grantGroups, grantOwnerOf } from "./oauth-grant-owner.js";
 import { forwardsPrincipal } from "./request-principal.js";
@@ -621,6 +623,7 @@ export class Registry implements RegistryView {
       opts.credentialVault,
     );
     this.configuredConnectors = [...connectors];
+    const accounts = new Map<string, string>();
     this.observedOutputSchemas = new ObservedOutputSchemas();
     this.maxResultBytes = resolveMaxResultBytes(opts.maxResultBytes, DEFAULT_MAX_RESULT_BYTES);
     for (const c of connectors) {
@@ -649,6 +652,18 @@ export class Registry implements RegistryView {
       }
       if (c.authScope !== undefined && c.authScope !== "shared" && c.authScope !== "personal") {
         throw new Error(`Invalid authScope on connector "${c.id}": expected "shared" or "personal"`);
+      }
+      if (c.account !== undefined) {
+        ACCOUNT.parse(c.account, `Connector(${JSON.stringify(c.id)}).account`);
+        const { product, label } = c.account;
+        const key = JSON.stringify([product, label.toLowerCase()]);
+        const holder = accounts.get(key);
+        if (holder !== undefined) {
+          throw new ConfigError(
+            `Connector(${JSON.stringify(c.id)}).account.label "${label}" is already the ${product} account of connector "${holder}".`,
+          );
+        }
+        accounts.set(key, c.id);
       }
       if (
         c.forwardCaller !== undefined &&

@@ -34,6 +34,7 @@ Search/describe return \`{ tools }\`, never an array, and omit fields that do no
 TypeScript \`signature\` (that format only); text schemas have \`schemaFormat: "text"\` and no .properties.
 A \`readyCalls\` entry is a complete read: \`connecta.call(entry.address, entry.args)\`. Select the exact tool and
 account/environment, inspect its schema, and supply its required keys and types.
+\`accountUnspecified: true\`: for a write, use the account the user named, otherwise ask; for a read, choose one or query each.
 
 Discover an unfamiliar read and reduce its result:
 

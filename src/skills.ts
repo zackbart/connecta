@@ -22,6 +22,7 @@ import { closeScopeOnExit } from "./runtime/connector-scope.js";
 import { sentSecretsForRequest } from "./sent-secrets.js";
 import type { RegistryView } from "./registry.js";
 import type { DeferredWork } from "./connector-scope.js";
+import { grantOwnerOf } from "./oauth-grant-owner.js";
 import type { Connector, ConnectorContext, ConnectorSkill, ConnectorSkillResourceContents } from "./types.js";
 import {
   MAX_SKILL_BYTES,
@@ -144,6 +145,40 @@ const normalizedLine = (text: string | undefined) => text?.replace(/\s+/g, " ").
 /** The configuration an inventory entry and its guide mark are rendered from. */
 export type ConnectorInventoryFacts = Pick<Connector, "id" | "title" | "description" | "readOnly" | "usageGuide">;
 
+/** A connector's bounded account label for inventories, or undefined when its id already says it. */
+export function connectorInventoryLabel(id: string, label: string): string | undefined {
+  return addsInformation(id, label) ? inventoryNote(label, 45) : undefined;
+}
+
+/** A connector's declared `account`, for any surface that shows the connector. */
+export function connectorAccount(connector: Connector): {
+  account?: { product: string; label: string; address?: string };
+} {
+  if (connector.account === undefined) return {};
+  const { product, label, address } = connector.account;
+  return { account: { product, label, ...(address === undefined ? {} : { address }) } };
+}
+
+/**
+ * Tool-less connectors that only hold the grant of a visible product connector
+ * declaring `account`. `connectors` is the caller's view, so one is left out only
+ * beside a connector the caller can see and authorize instead.
+ */
+export function grantOnlyConnectors(connectors: readonly Connector[]): ReadonlySet<Connector> {
+  const owners = new Set(
+    connectors.flatMap((connector) => (connector.account === undefined ? [] : [grantOwnerOf(connector)])),
+  );
+  return new Set(
+    connectors.filter(
+      (connector) =>
+        connector.account === undefined &&
+        connector.staticTools?.length === 0 &&
+        owners.has(connector.id) &&
+        grantOwnerOf(connector) === connector.id,
+    ),
+  );
+}
+
 /** A connector's bounded title for inventories, or undefined when it adds nothing to the id or cannot fit. */
 export function connectorInventoryTitle(connector: ConnectorInventoryFacts): string | undefined {
   const title = normalizedLine(connector.title);
@@ -188,8 +223,9 @@ export function connectorInventoryPurpose(connector: ConnectorInventoryFacts, ma
  * host-specific guidance. Built only from the admitted scope and configuration:
  * `connectors` is the caller's registry view, the roster `execute_code` and
  * `authorize_connector` already describe, and nothing here loads a catalog.
- * A connector the pool lists in `unlisted` carries `unlisted: true`, telling the
- * client to keep it off its model's roster; it stays callable.
+ * A connector the pool lists in `unlisted`, or that only holds the grant of a
+ * listed product connector, carries `unlisted: true`, telling the client to keep
+ * it off its model's roster; it stays callable.
  */
 export function endpointExtension(
   connectors: readonly Connector[],
@@ -199,6 +235,7 @@ export function endpointExtension(
   executeReadCode: boolean,
   unlisted?: ReadonlySet<string>,
 ) {
+  const grantOnly = grantOnlyConnectors(connectors);
   return {
     surface: native ? "native" : "meta",
     executeCode,
@@ -209,8 +246,9 @@ export function endpointExtension(
       return {
         id: connector.id,
         ...(title ? { title } : {}),
+        ...connectorAccount(connector),
         ...(connectorGuideRequired(connector) ? { readFirst: connectorSkillName(connector.id) } : {}),
-        ...(unlisted?.has(connector.id) ? { unlisted: true } : {}),
+        ...(unlisted?.has(connector.id) || grantOnly.has(connector) ? { unlisted: true } : {}),
       };
     }),
   };

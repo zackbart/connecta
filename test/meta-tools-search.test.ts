@@ -609,6 +609,75 @@ describe("search_tools", () => {
     expect((await search({ query: "" })).total).toBe(12);
   });
 
+  it("names the account a folded row reaches, and says when the query and scope name none (#1545)", async () => {
+    const tools: ToolDef[] = [
+      {
+        name: "search_threads",
+        description: "Search mail threads by sender, subject or label.",
+        annotations: { readOnlyHint: true },
+      },
+      { name: "send_message", description: "Send one message.", annotations: { readOnlyHint: false } },
+    ];
+    const mail = (id: string, label: string, address?: string) =>
+      connectorWith({
+        id,
+        title: "Mail",
+        kind: "api",
+        tools,
+        account: { product: "Mail", label, ...(address ? { address } : {}) },
+      });
+    const connectors = [
+      mail("mail", "Support desk", "help@example.com"),
+      mail("mail_2", "Sales", "bob@example.com"),
+      mail("mail_3", "Sales archive"),
+    ];
+    const mt = createMetaTools(makeRegistry(connectors), BASE);
+    const search = async (args: Parameters<typeof mt.searchTools>[0]) =>
+      textOf(await mt.searchTools({ limit: MAX_SEARCH_LIMIT, ...args })) as SearchResult & {
+        tools: Array<{ accountUnspecified?: true }>;
+      };
+    const row = async (query: string, name: string, connector?: string) => {
+      const page = await search({ query, ...(connector ? { connector } : {}) });
+      const found = page.tools.find((tool) => tool.name === name)!;
+      return [found.address.split(".")[0], found.accountUnspecified, found.alsoOn?.length];
+    };
+
+    // Naming the product, or a word several accounts share, names none of them.
+    expect(await row("send message", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("mail send message", "send_message")).toEqual(["mail", true, 2]);
+    expect(await row("sales send message", "send_message")).toEqual(["mail_2", true, 2]);
+    expect(await row("send message to carol@example.com", "send_message")).toEqual(["mail", true, 2]);
+    // Any word of a label or address that sets one account apart names it.
+    expect(await row("desk send message", "send_message")).toEqual(["mail", undefined, 2]);
+    expect(await row("archive search threads", "search_threads")).toEqual(["mail_3", undefined, 2]);
+    expect(await row("bob@example.com search threads", "search_threads")).toEqual(["mail_2", undefined, 2]);
+    expect(await row("mail_3 send message", "send_message")).toEqual(["mail_3", undefined, 2]);
+    expect(await row("send message", "send_message", "mail_2")).toEqual(["mail_2", undefined, undefined]);
+    expect((await search({ query: "" })).tools.some((tool) => tool.accountUnspecified)).toBe(false);
+
+    expect((await search({ query: "send message" })).connectors).toEqual({
+      mail: { title: "Mail", account: { product: "Mail", label: "Support desk", address: "help@example.com" } },
+      mail_2: { title: "Mail", account: { product: "Mail", label: "Sales", address: "bob@example.com" } },
+      mail_3: { title: "Mail", account: { product: "Mail", label: "Sales archive" } },
+    });
+    const [described] = await new CatalogService(makeRegistry(connectors), BASE).describe({
+      address: "mail_2.send_message",
+    });
+    expect(described!.account).toEqual({ product: "Mail", label: "Sales", address: "bob@example.com" });
+
+    // Identical tools that are not accounts of one product keep today's row.
+    const apart = createMetaTools(
+      makeRegistry([
+        connectorWith({ id: "mail", title: "Mail", kind: "api", tools }),
+        { ...mail("post", "Sales"), account: { product: "Post", label: "Sales" } },
+      ]),
+      BASE,
+    );
+    const page = textOf(await apart.searchTools({ query: "send message" })) as SearchResult;
+    expect(page.tools[0]).toMatchObject({ alsoOn: ["post.send_message"] });
+    expect(page.tools[0]).not.toHaveProperty("accountUnspecified");
+  });
+
   it("groups on declared facts only, so an isolate's observed output schemas never move a page", async () => {
     const record = (id: string, description = "Get one record by id.") =>
       connectorWith({
