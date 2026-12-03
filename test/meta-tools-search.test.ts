@@ -1,5 +1,10 @@
+import { Validator } from "@cfworker/json-schema";
 import { describe, expect, it } from "vitest";
-import { CatalogService, MAX_DESCRIBE_DESCRIPTION_BYTES } from "../src/catalog-service.js";
+import {
+  CATALOG_SEARCH_RESULT_SCHEMA,
+  CatalogService,
+  MAX_DESCRIBE_DESCRIPTION_BYTES,
+} from "../src/catalog-service.js";
 import {
   compactDiscoverySchema,
   compactSchema,
@@ -675,6 +680,50 @@ describe("search_tools", () => {
     // A query that names no account changes nothing.
     const unnamed = await search(four, "list entitlements");
     for (const row of unnamed.tools) expect(row).not.toHaveProperty("namedAccountUnavailable");
+    expect(new Validator(CATALOG_SEARCH_RESULT_SCHEMA as never).validate(named).errors).toEqual([]);
+
+    // Another product's identical tool keeps its own row, without the warning.
+    const records: ToolDef[] = [
+      { name: "list_records", description: "List records.", annotations: { readOnlyHint: true } },
+    ];
+    const account = (id: string, product: string, label: string, failure?: ConnectorCallError) =>
+      connectorWith({
+        id,
+        title: product,
+        kind: "api",
+        tools: failure
+          ? async () => {
+              throw failure;
+            }
+          : records,
+        account: { product, label },
+      });
+    const folded = await search(
+      [
+        account("archive_west", "Archive", "West"),
+        account("ledger_west", "Ledger", "West"),
+        account("ledger_east", "Ledger", "East", limited),
+      ],
+      "East list records",
+    );
+    expect(folded.tools.map((row) => [row.address, row.alsoOn, row.namedAccountUnavailable?.connector])).toEqual(
+      expect.arrayContaining([
+        ["ledger_west.list_records", undefined, "ledger_east"],
+        ["archive_west.list_records", undefined, undefined],
+      ]),
+    );
+    expect(folded.tools).toHaveLength(2);
+
+    // A ready call is not offered on another account of the product the query named.
+    const notes = granolaFixture.create("notes_a", { account: { product: "Granola", label: "Team A" } });
+    const notesB = account("notes", "Granola", "Team B", limited);
+    expect(
+      (await search([notes, account("notes", "Granola", "Team B")], "notes list meetings")).readyCalls,
+    ).toHaveLength(1);
+    const ready = await search([notes, notesB], "notes list meetings");
+    expect(ready.readyCalls).toBeUndefined();
+    expect(ready.catalogErrors[0]).toMatchObject({ connector: "notes", code: "rate_limited" });
+    expect(ready.tools[0]).toMatchObject({ namedAccountUnavailable: { connector: "notes" } });
   });
 
   it("names the account a folded row reaches, and says when no account is matched (#1545)", async () => {

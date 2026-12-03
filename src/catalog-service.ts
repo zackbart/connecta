@@ -2315,8 +2315,16 @@ export class CatalogService {
         connectorGuideRequired(connector),
         readProgramRefuses(tool),
         this.uncallable(connector, tool),
+        connector.account ? (namedFailures.get(connector.account.product) ?? null) : null,
       ];
       const named = namedAccounts(query, connectors);
+      const namedFailures = new Map<string, string>();
+      connectors.forEach((connector, index) => {
+        if (connector.account && named.has(connector) && Result.isFailure(catalogs[index]!))
+          namedFailures.set(connector.account.product, connector.id);
+      });
+      const besideNamedFailure = (connector: Connector) =>
+        connector.account !== undefined && namedFailures.has(connector.account.product);
       const atAddress = ({ connector, tool }: (typeof matches)[number]) =>
         trimmedQuery === `${connector.id}.${tool.name}`;
       const alsoOn = isBrowse
@@ -2461,20 +2469,23 @@ export class CatalogService {
             )));
       const readyCalls =
         offset === 0 && !answered
-          ? readyFound.slice(0, MAX_READY_CALLS).map(({ connector, tool, path, summary }): CatalogReadyCall => {
-              const reasons = guideRequiredReasons(connector, tool, false);
-              return {
-                connector,
-                call: {
-                  address: `${connector.id}.${tool.name}`,
-                  args: { path },
-                  classification: "read",
-                  summary,
-                  ...(reasons ? { guideRequired: true as const, guideRequiredReasons: reasons } : {}),
-                },
-                ...this.guideFacts(connector),
-              };
-            })
+          ? readyFound
+              .filter(({ connector }) => !besideNamedFailure(connector))
+              .slice(0, MAX_READY_CALLS)
+              .map(({ connector, tool, path, summary }): CatalogReadyCall => {
+                const reasons = guideRequiredReasons(connector, tool, false);
+                return {
+                  connector,
+                  call: {
+                    address: `${connector.id}.${tool.name}`,
+                    args: { path },
+                    classification: "read",
+                    summary,
+                    ...(reasons ? { guideRequired: true as const, guideRequiredReasons: reasons } : {}),
+                  },
+                  ...this.guideFacts(connector),
+                };
+              })
           : [];
       const matchingTools = (term: string) =>
         new Set([
@@ -2521,12 +2532,12 @@ export class CatalogService {
         error.code === "auth_required" ||
         error.code === "downstream_oauth_required" ||
         error.code === "provider_permission_denied";
-      const namedUnavailable = new Map<string, CatalogSearchFailure>();
-      for (const error of catalogErrors) {
-        const connector = connectors.find((candidate) => candidate.id === error.connector);
-        if (!error.stale && connector?.account && named.has(connector))
-          namedUnavailable.set(connector.account.product, error);
-      }
+      const namedUnavailable = new Map(
+        [...namedFailures].flatMap(([product, id]) => {
+          const error = catalogErrors.find((candidate) => candidate.connector === id && !candidate.stale);
+          return error ? [[product, error] as const] : [];
+        }),
+      );
       const namesUnavailable = (error: CatalogSearchFailure) => [...namedUnavailable.values()].includes(error);
       catalogErrors.sort(
         (a, b) =>

@@ -190,7 +190,7 @@ type CatalogSearchTool = {
   address: string;
   /** Other addresses of this same tool on connectors the caller can see, ranked below `address`. */
   alsoOn?: string[];
-  /** Another account of the product offers this tool, and search matched none: pick the account before calling. */
+  /** Another account of the product offers this tool and search matched none, or the account the query named did not answer: pick the account before calling. */
   accountUnspecified?: true;
   /** The query named another account of this product, and its catalog did not answer: this tool is not that account's. */
   namedAccountUnavailable?: { connector: string; code: string; retryAfterMs?: number };

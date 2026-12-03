@@ -1956,7 +1956,10 @@ When the query names an account that way but that account's catalog did not
 answer (an entry without `stale` in `catalogErrors`), no row is that account's.
 Its `catalogErrors` entry comes first, and every row of the same product carries
 `accountUnspecified: true` and `namedAccountUnavailable: { connector, code,
-retryAfterMs? }`, the named connector and its entry's code and wait:
+retryAfterMs? }`, the named connector and its entry's code and wait. Those rows
+never share a group with another product's identical tool, so the warning stays
+with the addresses it applies to, and search offers no `readyCalls` on that
+product's other accounts:
 
 ```json
 {
