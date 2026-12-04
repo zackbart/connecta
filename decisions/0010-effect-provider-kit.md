@@ -83,9 +83,15 @@ suite and evidence inventory. The accepted #941 bundle measurements dated
 2026-10-23 appear below; standalone provider sizes are not additive deployment
 costs. Prototype figures and baseline instructions are historical.
 
-[0009](./0009-effect-native-rewrite.md) chose the Effect HTTP layer and
-sequenced the work as B.1–B.5. The following discussion records its design and
-prototype evidence.
+[0009](./0009-effect-native-rewrite.md) chose to rebuild the HTTP layer on
+Effect and sequenced the work as B.1–B.5. This record fixed the design of
+B.1–B.4 and the gate B.5 had to pass before Phase C started. A prototype under
+`src/http/` ran three Tithe.ly tools from a side file
+(`src/providers/tithely/kit-prototype.ts`): the reads `get_charge` and
+`list_charges`, and the write `tithely_api_mutate`, with its credential, error
+and hatch paths. A second side file expressed Stripe's failure mapper on the
+kit's error contract (`src/providers/stripe/kit-prototype.ts`). Nothing live
+imported either, and the build did not emit them.
 
 The prototype gives four kinds of evidence:
 
@@ -1671,9 +1677,16 @@ retried.
 | `link`                   | the cursor parameter of a confined `next` URL            | Stripe v2, Vercel                  |
 
 - `allRows(fetchPage)` is the `Stream` that programs and the hatch walk.
-- **Historical cursor compatibility (Q5).** The migration sought to retain
-  existing cursor bytes. For the current authenticated continuation contract,
-  see the [contributor provider kit](../documentation/architecture.md#contributor-provider-kit)
+- **One cursor codec, two modes (historical design).** `plain` hands the
+  vendor's cursor through, and every migrated list keeps it (Q5). `bound` is
+  base64url of `{v, d, c}`, where `d` is 128 bits of SHA-256 over the tool
+  name and its arguments, cursor and limit excluded; a cursor from another
+  call is `invalid_args`. When Drive, Gmail, Sheets, Forms and Slides migrate,
+  `bound` replaces their private codecs only if it reproduces their cursor
+  bytes; otherwise each keeps its codec until the contract phase.
+  _Superseded:_ the unsigned `bound` sketch was replaced by the signed,
+  connection- and owner-bound continuation contract; see the
+  [contributor provider kit](../documentation/architecture.md#contributor-provider-kit)
   and [`src/http/paging.ts`](../src/http/paging.ts).
 
 **Hatch (`src/http/hatch.ts`).** The hatch is `restTools` on the kit
