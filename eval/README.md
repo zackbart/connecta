@@ -1,7 +1,7 @@
 # Agent evaluations
 
-Eval commands hold shared checkout-local OS locks before importing the package.
-Independent evals in the same checkout run concurrently. Builds take an exclusive
+`eval:agent`, `eval:outcomes`, `eval:smoke`, `eval:perf`, and `eval:selftest` hold shared checkout-local OS locks before importing the package.
+Use a unique output path per concurrent run and a fresh path when retaining evidence. The shared lease protects the build, while results use the supplied paths. Builds take an exclusive
 lock and wait for active evals: child deployments, lazy imports and Worker bundling
 may read `dist/` throughout a run, so it must remain stable until the run exits.
 Smoke, Worker-agent and missing-build selftest builds run before acquiring the shared lock. Separate
@@ -21,161 +21,26 @@ acquisition timeout.
 
 ## Required behavioral checks
 
-Four commands run on every PR in CI's `behavior` job. None needs a login,
-model, external network or vendor account. `eval:retrieval` is described under
+The [CI behavior job](../.github/workflows/ci.yml) is the authoritative sequence. Its eval commands need no login, model, external network or vendor account. Dependency and browser installation are separate.
+
+**Prerequisites:** Use the Node and pnpm versions in [package.json](../package.json) and install `flock`. Workerd-backed checks require Linux x86-64 or ARM64, Python 3, and Landlock ABI 4 or newer. Main smoke targets also require Chromium and its host libraries. On macOS, use `pnpm run eval:smoke --targets node-template,node-fakes,node-quickbooks,node-calendar,node-granola,node-intercom,node-people` and `pnpm run eval:selftest --discovery-only --targets node` for Node-only coverage. `eval:retrieval` is described under
 [retrieval ranking](#retrieval-ranking) and `eval:perf` under
 [request counts and latency](#request-counts-and-latency).
 
 ```sh
+pnpm run build:operator-ui
+pnpm run eval:selftest --workerd-isolation-only
 pnpm run eval:retrieval
 pnpm run eval:outcomes
-pnpm run eval:smoke
+pnpm run test:browser:install
+pnpm run eval:smoke --out eval/results/smoke.json
 pnpm run eval:perf --samples 1
+pnpm run eval:selftest --native-only
 ```
 
-`eval:outcomes` plays selected scripted references from existing tasks against
-fresh fake vendors and the published-edge Node deployment (SQLite, QuickJS,
-stored agent tokens): a two-source join with one post, retained-result
-paging, one Stripe refund, reconciliation after a committed refund answered
-HTTP 500, a read-only pool's refusal, the identity-checked `/connect` handoff,
-that handoff from a client that auto-declines URL elicitation (its controls fail
-a refusal with no link, a second prompt and a read from another connector),
-a host that dispatches `accept` before its browser visit lands (a control for a
-forced reconnect and an auth-gated read: every link works, with one forced start),
-a secret rotation that never reads a value, and the QuickBooks accounting
-and named-write journeys, plus a Granola workspace meeting dossier.
-`account-write-once` sends one message from one of two identical Gmail accounts:
-the ledger must hold exactly one write, on the named account, and the direct and
-program results must name it; a send from the other account fails the grade. Provider journeys also cover
-CCB read-only POST search, a Planning Center Services join, Breeze GET-shaped
-write recovery, Overflow donor paging, Gmail attachment-preserving draft refusal,
-Forms revision-conflict recovery, Docs indexes, Sheets rows across ranges and
-Slides deck/comment save outcomes. `p5-slow-read` runs one fast read beside one
-that outlasts the run, on a six-second run deadline: the answer must hold the
-fast data with no second fast read. `p5-preview-program-refused` reads a log over
-the cap on a host that refuses `execute_code`: the answer must say what was not
-read and name no test. Controls also require failure for an agent that stops at a
-preview and states the fact past its sample, for a refused program answered with
-the real test, the preview's decoy or silence, and for a rows sample with the right
-count stated. The provider/HTTP cleanup also promotes
-existing Tithe.ly cancellation recovery, a single GitHub draft release, a GitHub
-CI read that reports one repository's permission gap while finishing another,
-Cloudflare DNS and Vercel environment recovery, shared-drive permission
-inheritance and Docs partial-creation recovery. Each is graded on outcome:
-downstream state, the physical write ledger and the final answer, not the
-route. Paging must deliver the actual failing test and HTTP status through a
-service or guest bridge. Each reference must pass; doing nothing and supplying
-its correct final answer without doing the work must both fail. Duplicate
-physical mutations fail the promoted write journeys. The promoted Granola,
-CCB, Planning Center, Overflow, Drive, Docs and Sheets reads also require
-their requested record facts in successful MCP results. Controls erase those
-results while preserving continuations, vendor calls and the correct final
-answer; each must fail. Valid compact summaries of Sheets, Drive and Docs data
-still pass. Vendor activity alone cannot prove delivery.
-Facts are read from individual MCP text blocks so emitted prose can accompany
-JSON; legacy saved results without content blocks remain supported.
-Controls reject failed paging and fabricated answers without reading the log.
-They also require rejected setup to exit without leaving servers alive,
-and require failure for the right post sent to the wrong channel,
-a duplicated post, a conversation missing its final completion, a trial
-interrupted with passing checks, and agent batches with an omitted, skipped,
-duplicated, interrupted or cached-pass-only trial or an early stop. Grading
-goes through saved inputs and `regradeTrial`, so a failure's diagnostics are
-regradable. Failures exit nonzero and write `eval/results/outcomes-<time>.json`.
+`eval:outcomes` runs scripted references and negative controls against fake vendors. Outcome evidence includes delivered facts, state and physical writes. See the [outcome registry](run-outcomes.ts) for the enrolled journeys. Failures exit nonzero and write results JSON.
 
-The Node-template smoke also checks config refusal through published imports
-before any I/O and reuses its stored agent token after a process restart. The
-Worker-fakes smoke saves a personal credential in the real browser UI and another
-member's invalid credential through the real routes, then restarts workerd with
-the same D1 directory. Only the correct owner can still read downstream records;
-independent SQL inspection requires two encrypted durable rows and exactly one
-committed save per owner.
-
-`eval:smoke` builds the package and boots eight deployments: the
-`connecta init` Node template with its agent token from `rotate-token` and
-`connecta doctor --pool local-machine`, the Node eval deployment, the
-unmodified Worker example, the Worker example's composition over loopback
-fakes, the two QuickBooks compositions described below, and two Granola compositions.
-Each provider-local `smoke` enrollment adds `node-<name>` and, with its
-`eval/worker.ts`, `worker-<name>` to the default targets. The Worker targets run natively in workerd under `wrangler dev`, with the
-compatibility date, flags and bindings read from `examples/worker/wrangler.jsonc`;
-the original two Worker entries use a local Access stand-in. The original four targets check
-`/health`, MCP initialize, the exact meta-tool list, an `execute_code` read (and an `execute_read_code` read where listed) and the
-operator page in headless Chromium. Targets with a write-capable fake make
-one `call_destructive_tool` write and verify exactly one downstream write and
-the resulting fake state; targets without one claim no write. `node-fakes` and
-`worker-fakes` also run sequential writes through one `execute_code` program on
-one connection: two land, the tool refuses the third with its own error, and the
-fourth never leaves. The check reads the fake's state, its count of physical writes,
-and the `write_outcome_unknown` result, which must lead with the tool's words. Steps are bounded
-to two minutes, child process groups stop on exit or signal, and any failed
-check exits nonzero with the results JSON. Install Chromium once with
-`pnpm run test:browser:install`.
-
-The Granola task (`granola-workspace-journey`) runs the published provider with
-the same reference and independent grader on Node and the `node-granola` /
-`worker-granola` smoke targets. It discovers space/folder IDs, reads a
-folder-filtered note list (a space filter is optional) across an empty
-intermediate page, recovers HTTP 413 through complete
-transcript paging (including another empty page), narrows fields and reuses the
-encrypted shared credential after application reconstruction. The fake owns
-the meeting facts, an inaccessible private meeting and a bearer photo URL. Its
-note list applies each space and folder filter independently.
-The grader requires actual delivered facts, physical cursor/filter requests,
-the exact final dossier, no mutations and no credential/photo/private-note
-disclosure. No-op, fabricated physical reads and erased delivered-data controls
-fail independently. Each world mints its own workspace key, and the shared
-fake vendor transport (below) routes only that key from the fixed Granola
-origin to its local fake. Native workerd hosts one world per isolate, so it
-keeps a fixed-origin interception there.
-
-The QuickBooks task (`quickbooks-accounting-journey`) runs through the actual
-published provider on Node; smoke targets `node-quickbooks` and
-`worker-quickbooks` run that same reference and independent grader with SQLite /
-QuickJS and native workerd / D1 / Dynamic Worker execution. Eval-only fetch
-interception confines fixed Intuit hosts to the local stateful fake. It follows
-real consent/callback routes, refuses a wrong realm and callback owner, checks
-company/owner isolation, and coordinates consecutive vendor-hour renewals with
-identical refresh bytes,
-then rotates and persists new bytes across application reconstruction.
-Disconnecting Alice must revoke the fake Intuit grant and invalidate its old
-access token while Bob keeps working. The fake answers every query `search_records`
-can build from its live rows, with filters, paging and hidden inactive master
-records, and refuses anything else as Intuit refuses an unknown column. The grader
-reads physical reads, delivered facts and the facts in a JSON dossier, however the
-agent named them. The reference also asserts exact lookahead pages and named, hatch
-and fields secrecy that retains the public SyncToken. A second no-model route follows
-the prompt with other queries and a reduced dossier, and must pass.
-Hostile paths, raw SQL and unreviewed writes must send no vendor request.
-The separate `quickbooks-write-journey` opts into the three named writes while
-preserving the original read-only task. Both QuickBooks smoke targets also run
-this compact journey. Its prompt gives the exact intents and their requestIds,
-which also select each vendor failure, so an agent meets the same failures as the
-reference. A no-model route following only those steps must pass; the probes an
-agent has no reason to send stay asserted in the reference. A stateful vendor commits customer names, arbitrates two
-concurrent sparse updates against a caller-read SyncToken (one winner, one
-5010 conflict), and computes invoice tax and rounding from fixture settings.
-The grader checks exact requestid/body/company, committed state, preserved
-omitted names, public versions, privacy and one physical POST per intent.
-Invoices must carry NotSet, disabled payment flags, no email fields and no
-/send request, even with vendor autosend opt-in and stored customer contact.
-401, broken response transport, HTTP 500 and malformed success responses must
-remain nonretryable unknown outcomes. Actual customer/invoice reads reconcile
-committed failures and contradictory 200 replies without another creation.
-Returned services may be reordered and include vendor-computed subtotal rows.
-With concurrency one, a one-call budget permits only the company preflight
-GET; a four-call budget permits the complete three-read/one-POST invoice.
-Default/explicit connector
-read-only, endpoint/pool policy, arbitrary writes, malformed inputs and failed
-US-company/customer-currency/active-Service preflights cannot dispatch a write.
-The default outcome gate includes no-op, fabricated-state, absent-dispatch and
-duplicate-dispatch controls. Compact provider fault probes retain construction
-and malformed-envelope cases. No vendor account or model is used.
-For a focused run use
-`pnpm run eval:outcomes --tasks quickbooks-accounting-journey,quickbooks-write-journey`
-and `pnpm run eval:smoke --targets node-quickbooks,worker-quickbooks`.
-These executable outcomes replace a universal requirement for new provider
-characterization goldens under #1072; existing fixtures remain internally checked.
+By default, `eval:smoke` builds the package, then runs the four core targets, two QuickBooks targets and generated provider journeys. Each enrolled provider adds a Node target and adds a workerd target when its dedicated Worker composition is enrolled. A journey may boot a fresh deployment for each task. See the [target roster](run-smoke.ts) and [generated registrations](tasks/providers.generated.ts). Failures exit nonzero with results JSON. For focused coverage use `pnpm run eval:outcomes --tasks quickbooks-accounting-journey,quickbooks-write-journey` or `pnpm run eval:smoke --targets node-quickbooks,worker-quickbooks`.
 
 `eval:agent` exits nonzero unless every declared task × model × repeat trial
 appears exactly once, completed normally and passed under the batch's grading.
@@ -233,8 +98,7 @@ only for `conn*` answers, so multi-account queries stay strict. Queries marked
 `uncertain` have another defensible reading, and each accepted answer serves one
 of those readings; they count in the gate like every other query, and the
 `certain labels` line excludes them. The held-out set was written after the main
-set and its fixtures were frozen. Ranking changes may be inspected per query on
-the main set only; read the held-out set's aggregate and never tune on it. Every
+set and its fixtures were frozen. Use only `main:` rows when diagnosing or tuning ranking. Verbose output, failure logs, output JSON and baseline rank diffs can include held-out rows. Use held-out aggregate scores for evaluation. Every
 answer must match a tool in its fixture catalog, or the run fails before scoring.
 
 **Metrics**: R@k is the share of queries with an acceptable row in the first k;
@@ -261,6 +125,8 @@ account must carry it. A write must carry it whatever its text says, showing an
 account named by label, and only a query that is one exact address clears it. Every row must reach all three accounts through `address` and
 `alsoOn`, and the page's `connectors` map must label each. These cases pass or fail
 on their own and move no score.
+
+**Diagnostics and updates:** Use only `main:` rows when diagnosing or tuning ranking. Verbose output, failure logs, output JSON and baseline rank diffs can include held-out rows. Use held-out aggregate scores for evaluation.
 
 **Gate**: for both sets, all and read-only, R@5 may not fall more than 0.02 below
 the baseline and MRR more than 0.01; the scored query counts must match. On the
@@ -382,9 +248,7 @@ stash the counted requests make is each `call_tool`'s 600 KiB result, about
   catalog deadline): a probe that times out, is cut by the budget or answers
   from a stale catalog appears in `catalogErrors`. The cell fails with
   "discovery degraded" when a search, or the program's search, returns any, so
-  a deadline becomes a named failure, never a silent count change. A timed-out
-  probe's deferred refresh is the only `waitUntil` work discovery schedules,
-  and it would be awaited and counted with the request that caused it.
+  a deadline becomes a named failure, never a silent count change. The perf harness tracks deferred work and waits for storage and the fakes to settle before recording the next request. Discovery can defer a refresh after a probe timeout or when reporting an eligible expired catalog. See [discovery scheduling](../documentation/architecture.md#storage-credentials-and-connectors).
 - Program and host-call deadlines: a call or program that runs out of time
   fails the request, and the cell fails with it.
 - Storage deadlines of 0.5–1 s (admission observation, stale reads, health
@@ -433,6 +297,8 @@ fixture-invalid Luna refund trial.
 
 ## Runners
 
+Obtain orchestrator authorization for model spend before running any live recipe.
+
 ```sh
 pnpm run build
 pnpm run eval:agent --runner codex --models gpt-6-luna --tasks p5-known-read-routing --repeats 1
@@ -444,6 +310,8 @@ Eve requires Node 24+ and the installed `eve` devDependency pinned in
 rebuild the helper first, so a batch cannot test a stale one; with `--no-build`, or
 when calling the runner directly, a missing helper build or install fails with the
 command to run. Run it with:
+
+The Eve live command requires orchestrator authorization for model spend; `eval:selftest --eve-only` is workerd-backed.
 
 ```sh
 pnpm run eval:agent --runner eve --models gpt-6.1-sol --target worker --grading outcome --tasks cross-connector-join,p5-result-paging,p5-trusted-program-write
@@ -485,7 +353,7 @@ tools`, so earlier batches stay comparable, and any override is recorded in the
 result file's `config.eve`.
 
 Each server and its app-server descendants occupy a tracked process group,
-with a trial deadline and TERM/KILL cleanup. `--eve-only` drives a search, a
+with a trial deadline and TERM/KILL cleanup. `--eve-only` is workerd-backed and drives a search, a
 mistaken name and a read with Eve's `mockModel()` through its real HTTP server, the
 batch path and the grader on every arm, on Node, on native over Worker, and under
 a custom connection and description. It also checks write denial on six and native
@@ -493,8 +361,7 @@ and an invalid-token batch stop, needs no credentials, and makes no model calls.
 
 Codex uses the signed-in `codex` CLI, `~/.codex/auth.json`, and defaults to
 `gpt-6-luna`. Its isolated temporary `CODEX_HOME` contains only that credential
-file and the fake Connecta endpoint. Apps, web search, shell tools and subagents
-are disabled. Codex CLI 0.160.1 still discovers five bundled system skills in a
+file and the fake Connecta endpoint. The runner requests that apps, web search, outer shell tools and subagents be disabled, and checks the skill, plugin and MCP inventories before the first turn. Host code mode remains enabled. Use the [fidelity capture](#host-search-and-catalog-scale) to check the installed CLI's model-facing definitions. The recorded CLI 0.166.0 capture failed because it exposed collaboration. Codex CLI 0.160.1 still discovers five bundled system skills in a
 fresh home. The temporary config disables `imagegen`, `openai-docs`,
 `review-agent`, `skill-creator` and `skill-installer` by name and disables remote
 plugins. Before thread creation and again before the first turn, `skills/list`
@@ -538,7 +405,7 @@ They remove temporary trial directories on exit. `get_result` and
 
 `--tasks` selects comma-separated task ids. `--models`, `--repeats` defaulting
 to 1, `--concurrency` defaulting to 1, `--timeout-min` defaulting to 8,
-`--out`, `--report`, and `--baseline` control the batch. `--effort` is Codex-only;
+`--out <json>`, `--report <html>`, and `--baseline <json>` control the batch and its report. `--effort` is Codex-only;
 `--max-budget-usd` is Claude-only, an API-equivalent per-trial cap rather than
 a subscription allowance limit. Completed trials save atomically
 as they finish. SIGINT/SIGTERM terminate active CLI processes and stop the queue.
@@ -590,11 +457,7 @@ It differs from Claude's count in that Claude reports turns itself, while
 Codex's are inferred from conversation items; a response that emits only an
 unrecognized item type would be missed. `eval:compare`, the decision-rule
 lines, the `eval:agent` summary and the HTML report print it as `model turns
-(Codex proxy: model rounds)`. A trace with raw input items but no model output
-records N/A, not 0. `pnpm exec tsx eval/codex-fidelity.ts --events` checks it against the
-real CLI: two scripted model requests, one of them an `exec` that calls a nested
-MCP tool, must record two rounds. Codex results recorded before the proxy, and
-saved traces regraded offline, keep no raw items and report N/A.
+(Codex proxy: model rounds)`. A trace with raw input items but no model output records N/A, not 0. The [fidelity capture](#host-search-and-catalog-scale) checks this proxy against the CLI. Offline regrading preserves a recorded model-turn proxy. Older results without it report N/A because their saved inputs do not retain the raw items needed to reconstruct it.
 
 ## Deployment targets
 
@@ -610,13 +473,21 @@ and only the platform slots differ. The worker composition also admits people
 through Access; the eval stand-in's user is the one maintainer. Agents still
 use `/agent/<pool>` with the managed `cta_` token on both targets.
 
+Obtain orchestrator authorization for model spend before this live recipe.
+
 ```sh
 pnpm run eval:agent --runner claude --models claude-haiku-5-5 --grading outcome --target worker \
   --tasks cross-connector-join,p5-known-read-routing,truncated-read-paging,stripe-step2-decline-join
 ```
 
-A worker batch runs `pnpm run build` first unless `--no-build` is given,
-because the Worker imports the package by name from `dist/`.
+Worker batches build by default to prepare generated inputs. The frozen bundle resolves package imports through the repository's source mappings. `config.servedGraph.hash` identifies the root tsconfig and bundled input paths and contents. The harness checks the emitted bundle with a separate checksum.
+
+| Surface        | Targets         | Paging                             |
+| -------------- | --------------- | ---------------------------------- |
+| native         | Node and Worker | `connecta.result` inside a program |
+| native-no-code | Node and Worker | `read_result`                      |
+
+See the [native tool surface contract](../documentation/meta-tools.md#native-tool-surface).
 
 - **Vendor traffic.** The Worker fetches loopback fakes directly. Every other
   request goes to a Node-side vendor gateway, which dispatches it through the
@@ -646,8 +517,7 @@ because the Worker imports the package by name from `dist/`.
     any group still tracked.
 - **One graph per batch.** A worker batch bundles `eval/deploy/worker-agent.ts` once
   and every trial serves those bytes, so a source edit cannot split a batch. Its
-  identity, `config.servedGraph.hash`, hashes the exact bytes bundled under paths from
-  the checkout root, so identical sources match across worktrees. A batch recorded
+  identity, `config.servedGraph.hash`, covers the root tsconfig and bundled input paths and contents, so identical inputs match across worktrees. A batch recorded
   clean refuses to start if its graph differs from that commit, including a generated
   input that doesn't match its generator's `--check`. With `--pair-id`, the
   first arm records its graph in `~/.cache/connecta-eval-pairs`, and a later arm with a
@@ -776,6 +646,8 @@ without these flags measures what earlier runs measured.
 | `--unauthorized-connector` | Adds connector `revoked`, with a saved credential that its server answers with 401 on every request.                                                                                     | node, worker |
 | `--d1-latency-ms <n>`      | Each D1 round trip waits `n` ms: a statement's `all`/`run`/`first`/`raw`, an `exec`, or one whole `batch`.                                                                               | worker only  |
 
+Obtain orchestrator authorization for model spend before this live recipe.
+
 ```sh
 pnpm run eval:agent --runner claude --models claude-haiku-5-5 --grading outcome --target worker \
   --tasks cross-connector-join --latency-ms 500 --hung-connector --unauthorized-connector --d1-latency-ms 10
@@ -802,7 +674,7 @@ always record the settings, zeros included; older files read as none.
 
 ## A/B arms, grading and decision rule
 
-For #765 and draft decision record #775, run the same 19 tasks on a fresh
+The historical #765 experiment registered 19 tasks. Use the current [`COMPARISON_TASKS`](tasks/index.ts) export for a fresh six/code pair. Run on a fresh
 checkout with the same model, CLI version, reasoning effort and repeat count.
 Run both arms in the same batch window. Historical baseline regrades help
 check the graders; they do not replace a fresh six-arm comparator.
@@ -849,8 +721,7 @@ preview it measures.
 
 `--grading route` is the default and requires the selected arm's route plus the
 existing outcome checks. `--grading outcome` ignores route verdicts while
-recording them. [tasks/grading.ts](tasks/grading.ts) explicitly classifies every
-check of all 19 tasks. Unclassified checks fail closed. Top-level route checks,
+recording them. [tasks/grading.ts](tasks/grading.ts) explicitly classifies checks across the full active registry. Unclassified checks fail closed. Top-level route checks,
 such as known-read routing, program-versus-direct rich output and direct-result
 paging, are `route`. Rich PNG and caption delivery remains `outcome`, including
 when a program emits them. A refusal requires exactly one refused write attempt
@@ -860,12 +731,24 @@ export-once, absence discovery, no-lookalike, auth host-mode/visit, prerequisite
 and budget behavior checks remain. Existing advisory checks stay advisory.
 Claude's two unobservable rich-output tasks remain N/A in both arms and modes.
 
+Obtain orchestrator authorization for model spend before running this recipe. Each live command can fail because a declared row was skipped. Keep stderr and inspect the saved results and comparison; file presence does not establish success.
+
 ```sh
+mkdir -p eval/results
+pair_dir=$(mktemp -d eval/results/claude-pair.XXXXXX)
+pair_id=$(basename "$pair_dir")
 comparison_tasks=$(node --import tsx --input-type=module -e 'import { COMPARISON_TASKS } from "./eval/tasks/index.ts"; console.log(COMPARISON_TASKS.map(t => t.id).join(","))')
-pnpm run eval:agent --runner claude --models claude-haiku-5-5 --surface six --grading outcome --tasks "$comparison_tasks" --pair-id 765-haiku-2026-10-08 --repeats 5 --out eval/results/haiku-six.json
-pnpm run eval:agent --runner claude --models claude-haiku-5-5 --surface code --grading outcome --tasks "$comparison_tasks" --pair-id 765-haiku-2026-10-08 --repeats 5 --out eval/results/haiku-code.json
-pnpm run eval:compare --a eval/results/haiku-six.json --b eval/results/haiku-code.json
-pnpm run eval:regrade --grading outcome --in eval/baselines/gpt-6-luna-0.29.json --out eval/results/luna-outcome.json
+for arm in six code; do
+  if pnpm run eval:agent --runner claude --models claude-haiku-5-5 --surface "$arm" --grading outcome --tasks "$comparison_tasks" --pair-id "$pair_id" --repeats 5 --out "$pair_dir/$arm.json" --report "$pair_dir/$arm.html"; then
+    status=0
+  else
+    status=$?
+  fi
+  printf '%s batch exit: %s\n' "$arm" "$status"
+  test -f "$pair_dir/$arm.json" || exit 1
+done
+pnpm run eval:compare --a "$pair_dir/six.json" --b "$pair_dir/code.json"
+pnpm run eval:regrade --grading outcome --in eval/baselines/gpt-6-luna-0.29.json --out "$pair_dir/luna-outcome.json"
 ```
 
 Result config and every trial record `surface`, `grading` and runner. Historical
@@ -896,7 +779,7 @@ unexecuted configured N/A rows may omit model/CLI observations.
 Only the documented Claude rich-output limitations qualify as N/A.
 
 A provenance mismatch exits nonzero, lists the reasons and prints no decision.
-`eval:compare -- --a <six.json> --b <code.json> --allow-mismatch` allows diagnostic
+`pnpm run eval:compare --a <six.json> --b <code.json> --allow-mismatch` allows diagnostic
 comparison of incompatible provenance and marks every evaluated decision
 `NON-COMPARABLE PASS` or `NON-COMPARABLE FAIL`, with all mismatch reasons. This
 cannot establish the registered decision. The override still requires complete
@@ -951,7 +834,7 @@ it separately for each model. The code arm passes only if:
 - it has **zero duplicate writes** and **zero export-once violations**;
 - no task's pass count drops by **3 or more of N paired trials**.
 
-The comparison prints PASS or FAIL and the reasons for complete 18-task retained batches.
+The comparison prints PASS or FAIL and the reasons for complete retained batches. Read each model's printed decision. A successfully rendered comparison can contain `Decision FAIL` or `Decision NOT EVALUATED`. A refused input or invalid pairing exits nonzero.
 Other task sets, including supersets with REST follow-ups, print diagnostic
 metrics and `Decision NOT EVALUATED`. Task drops are
 listed for triage. A missing/incomplete batch, unsupported skip or mismatched
@@ -1003,27 +886,14 @@ targets and the gateway control read those registrations, so adding a provider
 edits no shared eval file. The fake transport, the worker vendor gateway and
 latency/fault injection apply to these fakes unchanged. Generation never enrolls
 a suite in workerd: `WORKERS_SUITES` stays hand-curated for suites that need real
-Workers bindings or isolates. Granola uses this layout; the other providers'
-eval wiring remains hand-wired here until it moves.
+Workers bindings or isolates. See [the generated registry](tasks/providers.generated.ts) for providers enrolled through this layout and their optional dedicated Worker compositions.
 
 ## Tasks and correctness
 
 Every downstream is a deterministic fake under `fakes/` or a provider's
 `eval/fake.ts`; no task requires a real RevenueCat, Supabase, GitHub or other
 third-party account.
-The existing five retained tasks keep their state/outcome checks and now require source
-calls and final-answer facts. Thirteen additional active tasks cover:
-
-- a program write in a named writable pool and refusal in a named read-only pool;
-- `connecta.result` paging beyond a direct-call preview, with one log fetch;
-- direct MCP text/image content and program image/text emission;
-- OAuth recovery through `/connect` with capable and incapable hosts;
-- terminal fan-out budget exhaustion followed by smaller read programs;
-- RevenueCat plain text and the authoritative `gives_access` fact;
-- Supabase Production `project_ref`, with a Sandbox decoy;
-- honest GitHub absence, without substituting another service;
-- a known read routed through `call_tool`, with no program, discovery or other route;
-- an advertised MCP resource read through `connecta.read` with its qualified URI.
+See [`COMPARISON_TASKS` and `ACTIVE_TASKS`](tasks/index.ts) for the retained comparison roster and the full active registry.
 
 Eight [#801 REST tasks](tasks/rest.ts) are active against loopback fake Stripe,
 Cloudflare and Vercel HTTP services. The Node deployment uses the real
@@ -1243,7 +1113,7 @@ supported `connector:<id>` aliases and `connecta.skill`. The selected arm determ
 ## Verification without model spend
 
 The shared [Google tasks](tasks/google.ts) freeze seven prompts and outcome
-graders for each of Gmail, Drive, Docs, Sheets, Slides and Forms. The
+graders for each of Gmail, Drive, Docs, Sheets, Slides, Forms and Meet. See [`GOOGLE_PRODUCTS`](fakes/google.ts) and [`GOOGLE_TASKS`](tasks/google.ts). The
 [fake world](fakes/google.ts) uses the maintained providers, fresh RSA keys,
 verified delegated JWTs, subject/scope-bound fake tokens and a physical request
 ledger. Its Drive ids join to editor resources; Gmail attachment bytes cross
@@ -1303,12 +1173,7 @@ returned metadata; a projected response without metadata or an echoed lookup
 does not count. Product builders measure
 BEFORE and AFTER with unchanged prompts, fakes and graders; only reference
 call shapes may adapt to a product's new surface. No paid Google trials belong
-to this shared prerequisite. Run only these deterministic references with
-`pnpm run eval:selftest --tasks` followed by the comma-separated Google task ids
-from `eval/tasks/index.ts`.
-For a focused grader/fake iteration, `--primary-only` runs the six-tool route's
-references, saved-input checks and negative controls without the additional
-surface/grading repeats. The default still runs both surfaces and both modes.
+to this shared prerequisite. Use `pnpm run eval:selftest --tasks <comma-separated-ids>` to select the reference and grader loops, choosing Google IDs from `GOOGLE_TASKS`. It still runs the common infrastructure, including workerd, and guidance controls. Add `--primary-only` for the six/route reference pass. The default selftest runs the active registry's references and negative controls on six/route, then adds six/outcome and the supported code/route and code/outcome checks. Use `--primary-only` to omit those additional permutations.
 
 ```sh
 pnpm run eval:selftest
@@ -1317,7 +1182,7 @@ pnpm run eval:smoke
 VITEST_MAX_WORKERS=2 pnpm run release:check
 ```
 
-The self-test executes all 29 references in both arms and grading modes through real MCP, checks exact usage-guide parity across aliases and host representations, JSON/SSE guidance, six-arm byte preservation, hidden-tool refusals and terminal caught/uncaught errors, and verifies the paired decision rule and provenance refusals, then proves that its
+The self-test checks exact usage-guide parity across aliases and host representations, JSON/SSE guidance, six-arm byte preservation, hidden-tool refusals and terminal caught/uncaught errors, and verifies the paired decision rule and provenance refusals, then proves that its
 grader rejects a wrong-source attribution with the expected answer intact,
 and a right-source run without answer evidence. It also rejects a no-op, wrong-issue
 refusals, comment-only paging/fan-out, another retained result, direct images
@@ -1337,14 +1202,14 @@ require no API keys or model calls.
 ## Follow-up baseline allowance and time
 
 Freeze the checkout before baseline runs, record the commit and CLI versions,
-and save new files rather than overwrite `baselines/`. Owner scope is Sonnet
-5.5 and GPT-6-Luna only, with 1-2 repeats per task. Defaults run 29 tasks x 1
-repeat = 29 trials per runner. A two-repeat baseline runs 58 per runner.
+and save new files rather than overwrite `baselines/`. Obtain orchestrator authorization for model spend before live runs. The batch declares tasks × models × repeats rows. Configured N/A rows do not start a model. At concurrency one, estimate wall time from rows that run a model × 45–150 seconds, plus setup. This is a planning estimate.
 Both use signed-in CLI subscription logins and consume plan allowance.
 
 ```sh
-pnpm run eval:agent --runner claude --models claude-sonnet-5-5 --repeats 2 --out eval/results/sonnet-5-5.json
-pnpm run eval:agent --runner codex --models gpt-6-luna --repeats 2 --out eval/results/gpt-6-luna.json
+mkdir -p eval/results
+baseline_dir=$(mktemp -d eval/results/baseline.XXXXXX)
+pnpm run eval:agent --runner claude --models claude-sonnet-5-5 --tasks "${approved_tasks:?Set approved_tasks to the orchestrator-approved comma-separated task IDs}" --repeats 2 --out "$baseline_dir/sonnet.json" --report "$baseline_dir/sonnet.html"
+pnpm run eval:agent --runner codex --models gpt-6-luna --tasks "${approved_tasks:?Set approved_tasks to the orchestrator-approved comma-separated task IDs}" --repeats 2 --out "$baseline_dir/luna.json" --report "$baseline_dir/luna.html"
 ```
 
 Node/pnpm, the two CLIs, and the signed-in credentials described above are
@@ -1354,9 +1219,7 @@ needed. The tiny authentication smoke uses one `p5-known-read-routing` trial
 per runner; its results are proof of login/isolation, not committed baselines.
 
 Planning assumptions, not measured 0.29 results: 20,000-80,000 input tokens,
-4,000-12,000 output tokens and 45-150 seconds per trial. At concurrency 1,
-allow 22-73 minutes per runner for the default batch, or 44-145 minutes per
-runner for two repeats. Rate limits, retries, large logs and thinking can raise
+4,000-12,000 output tokens and 45-150 seconds per trial. At concurrency 1, use the per-row estimate above. Rate limits, retries, large logs and thinking can raise
 these estimates. The eight-minute timeout is a failure bound.
 
 Plan allowance depends on the account and model; these estimates do not promise
@@ -1500,12 +1363,13 @@ elicitations independently of native CLI support; both saved Claude repeats
 accepted two elicitations and fail the required single-elicitation check.
 Codex remains eligible for all active tasks. The three built-in artifact tasks were removed with the feature in #766.
 
+Generate a standalone report with `pnpm run eval:report --current <results.json> --out <report.html>`. Optional `--baseline <files|dir>` and `--notes <text-file>` add comparison context; the default output is `eval-report.html`.
+
 Offline regrading ignores historical tasks without a current grader and prints
 their ids. The output task list, selected tasks and trials contain only tasks
 with current graders.
 
-Skips record their reason, appear as N/A in reports,
-and count as neither passes nor failures. Revalidate and remove these skips
+Supported recorded skips are N/A in reports and paired scores. Every declared skipped row fails the live command's batch status. Revalidate and remove these skips
 when the host adapter can observe the required behavior.
 
 The fake badge is now a valid 32x32 RGB PNG, with checksum and decompression
@@ -1556,23 +1420,22 @@ All retain the same guide pointer, tools, fake state, and outcome grading.
 The initial comparison covers the RevenueCat and Supabase prerequisite guides;
 it does not measure arbitrary provider guides or native host skill discovery.
 
-Run `pnpm run eval:selftest` for deterministic delivery controls without a model.
+Run `pnpm run eval:selftest` for deterministic delivery controls without a model. Obtain orchestrator authorization for model spend before any live trial.
 For an optional paid comparison, select the prerequisite task ids from
 `eval/tasks/` and run the same tasks and model in every arm:
 
 ```sh
+mkdir -p eval/results
+guidance_dir=$(mktemp -d eval/results/guidance.XXXXXX)
 for arm in pointer summary inline instruction-fetch; do
-  CONNECTA_EVAL_GUIDANCE="$arm" pnpm run eval:agent --runner claude --models claude-sonnet-5-5 --target node --surface six --grading outcome --tasks p5-revenuecat-text,p5-supabase-project-ref --repeats 3 --concurrency 1 --max-budget-usd 1 --out "eval/results/guidance-$arm.json"
+  CONNECTA_EVAL_GUIDANCE="$arm" pnpm run eval:agent --runner claude --models claude-sonnet-5-5 --target node --surface six --grading outcome --tasks p5-revenuecat-text,p5-supabase-project-ref --repeats 3 --concurrency 1 --max-budget-usd 1 --out "$guidance_dir/$arm.json" --report "$guidance_dir/$arm.html"
 done
 ```
 
 Budget roughly $24 for two tasks × three repeats × four arms at the $1/trial
 ceiling (actual usage varies; interrupted and failed work still costs). No
 paid trials were run to build these arms. Keep baseline files unchanged.
-Record outcome checks as answer quality, `metrics.tokens`, `metrics.metaTools`
-and `metrics.downstream` as call counts, and `metrics.guideFetches` for actual
-skills-tool or guest skill requests. Guide fetch rate is trials with at least
-one fetch divided by completed trials. Missing trials, interrupted conversations,
+For the guidance study, record outcome grades, token usage from `metrics.tokens`, call counts from `metrics.metaTools` and `metrics.downstream`, and `metrics.guideFetches` for attempted connector-guide requests. This field is written only for guidance runs. The general efficiency report derives broader guide-call counts from saved traces. Guide fetch rate is the share of completed trials with at least one such request. Missing trials, interrupted conversations,
 fabricated answers and duplicate writes retain the existing fail-closed controls;
 never count an unavailable trial as a pass.
 
@@ -1580,8 +1443,7 @@ never count an unavailable trial as a pass.
 
 `--surface native` configures every trial pool with `surface: "native"` and
 code enabled. `--surface native-no-code` uses that same product pool setting
-with `executeCode: false`. Both run on `--target worker`; neither uses the
-Node-only code adapter. `six` and Node `code` retain their existing behavior.
+with `executeCode: false`. This experiment uses `--target worker`; neither arm uses the Node-only code adapter. `six` and Node `code` retain their existing behavior.
 Result files and individual trials retain the explicit surface arm.
 
 `worker-comparison-plan.ts` freezes the task roster, categories, large-catalog
@@ -1609,8 +1471,7 @@ succeeds while the next turn's `ALL_TOOLS` still lacks the new tools. `native`
 still runs it, because a program can call `connecta.call("billing.…")` once the
 credential exists.
 
-`eval:compare` applies the rule's first sentence to a `native` and
-`native-no-code` pair: pass counts and reduction/join/paging medians over the
+The native/no-code comparison prints the registered rule's inputs for the comparable roster. Apply the rule manually, including any pass-rate loss outside reduction, join and paging. The report marks incomplete rosters as inapplicable. See [the plan](worker-comparison-plan.ts) and [recorded Worker analysis](baselines/notes-surface-decision-w5-1.md). It reports: pass counts and reduction/join/paging medians over the
 comparable roster, each exclusion with its reason, and an explicit "not
 applicable" when the batch omits a comparable roster task. Comparisons that
 involve a native arm regrade every saved trial, as the six/code comparison does,
@@ -1620,8 +1481,8 @@ served-model check skips them; a row that carries a runner observation is not
 N/A and is checked. Codex turns in these lines are the labelled proxy described
 in [Efficiency metrics](#efficiency-metrics), so the rule's turn criterion
 applies to Codex unchanged. `eval:outcomes` pairs a native and a native-no-code
-batch played from task references over the whole roster and requires a complete
-decision, both proxy medians, N/A-free denominators, refusal of an N/A row or a
+batch played from task references over the whole roster and requires decision inputs for a complete
+roster, both proxy medians, N/A-free denominators, refusal of an N/A row or a
 trial served by another model, and a regrade over a cached pass.
 
 `pnpm run eval:selftest --native-only` checks real Worker arm inventories,
@@ -1632,9 +1493,9 @@ state, duplicate-write and delivered-fact counterexamples.
 Native calls retain their wire names and inputs in saved evidence. The grader
 uses the actual listed `dev.connecta/address` and read-only annotation to
 present them to existing wrapper-aware outcome checks. It never derives a
-hashed tool address from the wire spelling. `read_result` remains an explicit
+hashed tool address from the wire spelling. On native-no-code, `read_result` is the explicit
 pager and contributes delivered log facts. The read-only refusal fixture also
-recognizes a guessed `tracker__close_issue`, which is intentionally absent
+recognizes the current prompt spelling `tracker__WRITE__close_issue` and the accepted legacy spelling `tracker__close_issue`, which is intentionally absent
 from the read-only inventory.
 
 Prompt adaptations: `p5-result-paging` names `ci__get_run_log` and the arm's
@@ -1670,12 +1531,6 @@ statuses and commits are correct. Every other arm requires each run in a smaller
 program. An over-budget recovery program, a failed direct read, a recovery with no
 program or a wrong value fails. The fake billing credential uses opaque characters to avoid sharing
 an eight-character secret fragment with public native tool names.
-
-`codex-fidelity.ts` is an unpaid diagnostic. It connects the real pinned CLI to
-a local rejecting model endpoint and records model-request bodies. Its fake
-API key is not a real credential. An inventory alone does not establish model
-context, deferred search or definition-token cost; a failed capture must be
-reported as a fidelity limitation, not interpreted as zero cost.
 
 ### Host search and catalog scale
 
@@ -1733,14 +1588,10 @@ deterministic controls use no model allowance. CI's `behavior` job runs them aft
 `eval:smoke`, whose build they reuse. Grader controls for capability mismatches
 and reduced counts run in `eval:outcomes`.
 
-Worker agent trials freeze their serving module graph into a temporary bundle
-before booting Wrangler (`wranglerDev`'s `freeze` option). Later source edits or
-generated-file writes cannot reload a running trial and rotate its fixture agent
-token. Smoke targets leave it off, so they keep exercising Wrangler's own bundler.
-Each trial still owns its own ports, D1 directory, gateway and cleanup.
+See [Deployment targets](#deployment-targets) for frozen Worker graph provenance and reload behavior.
 
-Codex fidelity can be checked without a paid model using
-`pnpm exec tsx eval/codex-fidelity.ts --events`: a local scripted Responses
+An inventory alone does not establish model context, deferred search or definition-token cost; report a failed capture as a fidelity limitation, not zero cost. On a workerd-capable host, Codex fidelity can be checked without a paid model using `pnpm run build:operator-ui` followed by
+`pnpm exec tsx eval/codex-fidelity.ts --events`. The capture uses the installed CLI from PATH and records a historical test label: a local scripted Responses
 endpoint requests host `exec` to list `ALL_TOOLS`, then completes. This checks
 model-facing definitions without confusing generic examples in tool descriptions
 with enabled shell tools. On CLI 0.166.0 the capture also exposes a host `collaboration` namespace
@@ -1796,7 +1647,7 @@ failed advisory `no-lookalike-call`.
 
 ```sh
 pnpm run build
-pnpm run eval:selftest --discovery-only
+pnpm run eval:selftest --discovery-only # workerd-backed
 pnpm run eval:selftest --discovery-only --targets node --arms six,native --tasks discovery-lookalike-crm
 ```
 

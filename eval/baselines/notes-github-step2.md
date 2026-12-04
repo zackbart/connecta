@@ -98,15 +98,14 @@ calling search/skill/describe/manifest, or a hatch search/details call. Mixed
 replies count in full. Max means the largest such reply. These are model-visible
 bytes; selected calls include refused attempts.
 
-Full JSON, ledgers and transcripts remain in
+The original run location on the original host for full JSON, ledgers and transcripts was
 `/home/operator/.t3/scratch/connecta-orchestrator/step2/github/` as
 `before-final-{luna,sonnet}.json` and `after-{luna,sonnet}.json`.
 Reference selftests cover all seven AFTER tasks and six supported BEFORE tasks
 on six/code surfaces and route/outcome grading, including no-op, missing HTTP
 and duplicate-write counterexamples.
 
-The tasks do not validate every admitted repository read. Deterministic tests
-cover all 31 permission mappings, scope/ID confinement, errors, merge semantics,
+The tasks do not validate every admitted repository read. The Step 2 tests covered the 31 permission mappings in that snapshot, scope/ID confinement, errors, merge semantics,
 fields, cursors, safety and bounds. Natural queries cover issues, pull requests,
 reviews, commits, contents, releases, Actions, labels and comments; eval writes
 rank in the top two with and without method filtering. The shared acronym
@@ -119,8 +118,7 @@ This provider does not change the shared ranker.
 pin, full-index gate, source bytes, final bundle probes, cold-call samples and
 explicit per-file test counts. Official pin 755ee33b4a81d51f6f07a902cce26cbec3b822f2
 has 1,204 nondeprecated operations; upstream bytes are 13,502,446 B and generated
-index source is 760,257 B. Only 31 reviewed reads, three release writes and the
-named guarded merge are dispatchable.
+index source is 760,257 B. In the measured Step 2 snapshot, the hatch admitted 31 reviewed reads and three release writes. Merge used the named guarded tool. See the [current provider review](../../src/providers/github/evidence/review.md) for today's admissions.
 
 The required early gate was measured before implementation: baseline 335,233 B
 gzip, baseline plus retained full index 426,226 B, +90,993 B. Final integrated

@@ -8,7 +8,7 @@ round-1 fixes below have deterministic verification and no paid rerun.
 The [JSON summary](./google-forms-step2.json) retains source,
 protocol and CLI metadata, every trial's outcome and metrics, attempted tools,
 discovery sizes, failed checks, and exact write destinations/bodies. Original
-JSON, complete transcripts and saved grading inputs remain under
+JSON, complete transcripts and saved grading inputs were recorded at the original run location on the original host:
 `/home/operator/.t3/scratch/connecta-orchestrator/step2/forms/`.
 
 ## Frozen protocol and provenance
@@ -34,7 +34,7 @@ used.
 Across the original paid arms, all task prompts, graders, fake responses and reference definitions
 are byte-identical. The only changed file in the frozen task/fake/harness tree
 is the explicitly approved **surface adapter**, committed separately as
-`7ec41a1f`: [google-controls.ts:250](../tasks/google-controls.ts) now selects
+`7ec41a1f`: [the frozen control](https://github.com/zackbart/connecta/blob/7ec41a1fc9e61708f5c15be23c4d233d972f2a4b/eval/tasks/google-controls.ts#L250) now selects
 `items ?? responses`. An `items` result must have `page.hasMore === false` and
 omit `nextCursor`; the legacy result retains its null terminal cursor check.
 Both branches require an empty array, so a non-empty result still fails. The
@@ -61,8 +61,7 @@ on-disk task file, prompts, graders or fakes, and **is never loaded in paid
 trials**. Its historical artifact was `forms-reference-adapter.mjs` in the directory above,
 SHA-256 `ddbc36bba8eee60e688c2c5f941a1bb303f424396ccede4d89ba8332318066ac`.
 The orchestrator's round-1 ruling replaces this mechanism with the product's
-own in-tree reference entry, in separate commit `abcbbf3d`. F4 now reads
-`forms_api_read({path:"/forms/forms1"})` and takes its `data`. The external
+own in-tree reference entry, in separate commit `abcbbf3d`. The intermediate `abcbbf3d` adapter read `forms_api_read({path:"/forms/forms1"})` and took its `data`; the later correction is described below. The external
 preload has been deleted. Current selftests run normally with
 `node --import tsx eval/selftest.ts --tasks google-forms-4` or the full seven
 Forms task ids, without any preload. References never execute in paid trials;
@@ -265,12 +264,7 @@ artifacts and are not an SLA.
 
 ## Main reconciliation and final review
 
-Merged Docs main `f9bf5afb` into the reviewed Forms head `7ce696af` using merge
-commit `568fc36a`; no rebase or stash. Both products' migration/setup sections,
-pending removals, bundle declarations, failure fixtures and scripted reference
-entries are retained. Docs source and its eval notes/JSON remain byte-identical
-to main. Every non-Forms stored golden is byte-identical to main; the unrelated
-Drive/Gmail failure-argument rows remain unchanged.
+The post-measurement integration and review are recorded in the [merged PR](https://github.com/zackbart/connecta/pull/1014).
 
 R2-B1 uses the reviewer's exact 115-character batchUpdate summary:
 
@@ -278,8 +272,7 @@ R2-B1 uses the reviewer's exact 115-character batchUpdate summary:
 
 The evidence document, generated index and Forms call golden were regenerated.
 “quiz settings” and “update item” are additional rows inside the existing
-natural-query test, both ranking batchUpdate first. All **59** queries from
-`reviews/1014-r2/probes/search-compare.txt` rank batchUpdate at least as well as
+natural-query test, both ranking batchUpdate first. All **59** recorded comparison rows in the [summary JSON](./google-forms-step2.json) rank batchUpdate at least as well as
 the best recorded rank across round 1, the reviewed head and the proposed
 candidate. Queries absent from all three references remain absent; this is a
 ranking non-regression check, not a claim that all 59 find the operation.
@@ -302,13 +295,12 @@ the harness hash remains
 `6b137f4efc0796a786185600fa89c30cfa738911ec208081de3406a225fa04ca`.
 Its difference from the historical review hash is the merged Docs reference and
 surface-control adapter. The Forms reference-only change remains at
-`eval/tasks/google.ts:853`; the Forms empty-result adapter remains at
-`eval/tasks/google-controls.ts:250` (terminal/mixed-envelope checks at 253).
+[the task file](../tasks/google.ts) at `abcbbf3d:853`; the Forms empty-result adapter was at `7ec41a1f:eval/tasks/google-controls.ts:250` (terminal/mixed-envelope checks at 253).
 The paid-arm task hashes, file audit, raw hashes and outcomes are preserved.
 
 The first merged selftest exposed double unwrapping in the Forms F4 reference:
 Docs main already unwraps every `*_api_read` in the shared `read` helper. The
-reference-only follow-up `aef6c6cb` changes only Forms' line 853 to consume that
+reference-only follow-up `aef6c6cb` changes only Forms' line 854 to consume that
 Form directly, keeping `forms_api_read`. The shared helper and Docs reference
 are retained unchanged. This explains the final task hash above and changes no
 prompt, grader, fake or paid trial. The failed deterministic attempt is retained
@@ -325,7 +317,7 @@ and **test delta 0**. Node 24 Eve checks pass **5/5**, with packed-consumer smok
 
 The full Google selftest passes for all **42 tasks × two surfaces × two grading
 modes (168 reference checks)**, including the shared identity, transport and
-boundary controls. Drive F4's known BEFORE capability gap remains an unsuccessful
+boundary controls. Drive D4's (`google-drive-4`) known BEFORE capability gap remains an unsuccessful
 outcome, correctly recognized by the selftest; it is not scored as a capability
 success. All seven Forms references pass in every mode. The corrected full log
 is `r2-google-selftest-final.log`; no prompt, grader, fake or paid outcome changes.
