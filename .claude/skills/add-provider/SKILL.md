@@ -1,6 +1,6 @@
 ---
 name: add-provider
-description: Add or change a maintained connecta provider under the provider standard (API layout, fixed evidence, generated drift and guide sections, one agent-facing shape), with classification, value safety, fixtures, bundle baselines, and vendor-contract drift evidence.
+description: Add or change a maintained connecta provider under the provider standard (API layout, fixed evidence, generated drift and guide sections, one agent-facing shape), with classification, value safety, fixtures, bundle baselines, and vendor-contract drift evidence, or review vendor contract drift with providers:check.
 ---
 
 # Add or change a maintained provider
@@ -192,8 +192,8 @@ Humans write sources, reasons, and dates; tools write lists and digests.
   `evidence` holds facts only (URLs, digests, counts, names); narrative goes
   to `evidence/review.md`.
 - No hand-kept lists: no `reviewed` names, and `endpoints` and
-  `versioned-endpoints` rows are `{ operation, page?, specRevision, contract }`,
-  keyed by an `operation` from `generated.operations`, with digests written by
+  `versioned-endpoints` rows are `{ operation, page?, specRevision, deprecated?, contract }`,
+  keyed by an `operation` from `generated.operations`, with digests and `deprecated` written by
   `providers:check --record` in that spelling. ReadMe operation pages name
   their `page` on each row, not in `specification.pages`. A manifest
   operation no row records is an `operation-unrecorded` finding for the
@@ -256,7 +256,7 @@ The definition declares the closed key set and a pure selector,
 and `usageGuide` renders the selected blocks; `defineProvider` and
 `providers:generate` refuse an undeclared key. Never interpolate values into
 guide text. The guide leads with the routing fact, keeps its summary within
-120 bytes, and never restates a schema (H13).
+120 characters after whitespace normalization (JavaScript string length), and never restates a schema (H13).
 
 Write rules a read-only connection cannot use go in a `writes` when-block,
 selected with `blocks: { keys: ["writes"], select: (options) => (options.readOnly ? [] : ["writes"]) }`
@@ -277,8 +277,11 @@ both `idempotencyKey` and `meanings`, even when no line renders for the key.
 ## The agent-facing surface (S)
 
 - **S1 hatch:** none, or `<prefix>_api_search` (the operation index only),
-  `_api_details`, and `_api_read`, plus `_api_write` and `_api_upload` where
-  the index has those verdicts. `_api_write` is always destructive. A data
+  `_api_details`, and `_api_read`, plus `_api_write` where the index has write
+  verdicts. `_api_write` is always destructive. An optional destructive
+  `_api_upload` is separately authored in `tools.ts` and admits only reviewed
+  indexed upload operations. Refuse those operations on the JSON hatch and use
+  `hatch.named` to point to the upload tool. A data
   search is a named `search_<object>` read. Never `_api_get` or
   `_api_mutate`. Declare it through `defineApiProvider`'s `hatch` (the kit's
   `src/http/hatch.ts`, with 0014's discovery budgets); a vendor without a
@@ -295,8 +298,8 @@ both `idempotencyKey` and `meanings`, even when no line renders for the key.
   and #902, from the kit's `VendorErrors`. Reviewed bounded body-fact and
   allowlisted-header rules run before the vendor status table and fallback
   defaults (Google revision-guarded batchUpdate 400 precondition and Stripe
-  429 lock_timeout are `conflict`). A write is never resent or
-  advertised as retryable once it may have reached the vendor.
+  429 lock_timeout are `conflict`). An ambiguous served write is non-retryable and requires reconciliation.
+  See [architecture’s write-outcome contract](../../../documentation/architecture.md) for direct keyed calls.
   Declare each value-keyed body rule's closed public values in `factVocabulary`,
   sharing constants with the rule so classification survives sent-secret
   redaction while diagnostic facts and text stay redacted. Declare
@@ -373,28 +376,35 @@ one placed raw withholds the cursor; keep Connecta's own counts as numbers.
 The output boundary matches whole forms and every eight-unit run across adjacent
 leaves, so it cannot see a value split into pieces shorter than eight with other
 fields between them, as rich-text runs or styled text runs are. Match such a
-lane joined with `requestSentSecrets(ctx).parts(pieces, bounded)` before the
-pieces are copied, and write each returned piece back. Return binary content as
+lane by completeness. For a complete lane, call
+`requestSentSecrets(ctx).parts(pieces)` before copying and write each returned
+piece back. If the read stopped inside the lane, join the original pieces, apply
+`redactBoundedRead(ctx, joinedText)`, and derive every returned representation
+of the lane from that sanitized text. Return binary content as
 `{ format: "base64", content }` (or MCP `blob`/`data`) so the boundary decodes it;
 never base64-encode bytes into another field.
 
 ## Value safety
 
-Value safety is required for every API provider. The reviewed table lives in
-`safety.ts`, candidates in `evidence/value-safety.json`, acknowledged absences
-in the table's `absent` field, and probes in `provider.safety.node.test.ts`.
+Value safety is required for every API provider at runtime. Providers using the
+pinned-schema candidate workflow keep the reviewed table in `safety.ts`, candidates
+in `evidence/value-safety.json`, acknowledged absences in the table’s `absent`
+field, and probes in `provider.safety.node.test.ts`. Other providers declare
+canonical indexed safety and focused behavioral probes, with a documented global
+review only where the design permits unindexed paths.
 
 No response may return a credential or a stored secret value unless a
 reviewed named tool exists to return it (architecture, "Value safety for REST
-vendors"). The steps:
+vendors"). For the pinned-schema candidate workflow, follow these steps:
 
 1. Set `options.valueSafety` in the OpenAPI pin, `evidence/openapi.json` (`true`, or
    `{ "operationWords": "<regex>" }` for a vendor's own secret families,
    `{ "expansions": false }` for an API that answers ids unless expanded,
    `{ "dataRoot": "result" }` for an envelope) so `providers:spec` writes the
    candidates from `scripts/value-safety.mjs`. Never edit the candidates file
-   by hand. Rerun `providers:spec` (with `--file` for an offline copy of the
-   pinned document) after every table edit: it checks each reviewed path
+   by hand. Rerun `pnpm run providers:spec --provider <name>` after every table edit.
+   Append `--file <path>` only for a single non-vendored, non-composed pin
+   with a local copy of the pinned bytes. The command checks each reviewed path
    against the pinned response schema and stamps the ones that resolve. A path
    the schema lacks fails it; fix the path, or, for a shared verdict or a
    field the schema leaves undeclared, acknowledge it in the table's
@@ -403,7 +413,8 @@ vendors"). The steps:
    `vendored: true` and keeps the reviewed JSON conversion in
    `evidence/openapi.document.json`, except deterministic Discovery conversions
    derived from their pinned originals as described above. `providers:spec`
-   compiles offline, and the pin moves only by review, never by `--record`. The generated
+   compiles these retained documents offline, and the pin moves only by review,
+   never by `--record`. The generated
    index states that document's digest, so `check:providers-generated` reads
    it as stale once the document changes: rerun `providers:spec`.
 2. Write the table with the shared `refuse`, `redact`, and `safe` helpers
@@ -440,11 +451,11 @@ vendors"). The steps:
    to store withheld destinations. Record exact reviewed paths and evidence,
    false positives and binary/base64 exclusions. Generic hosted MCP
    connections do not inherit vendored API safety rules.
-4. Build the engine with `valueSafety(TABLE, () => index)` and use
-   `withholdsErrors(call.op)` so failures replace the vendor's text with
-   codes and status. On the kit, the connection's `safety` option carries it
-   (0010's value-safety boundary); a named tool never reaches an unredacted
-   body.
+4. Build the reviewed engine with `valueSafety(TABLE, () => index)`. Set the
+   kit’s `safety` callback to return `{ reviewed: restSafety(engine, index),
+   sensitiveFields }`, using `restSafety` from `src/http/safety.ts`. The adapter
+   resolves the canonical operation and applies the table’s error withholding
+   before named tools or hatch projections read the result.
 5. Run `describeValueSafety` from `test/fixtures/value-safety.ts` in the
    safety suite with the verdict counts, a connector, a vendor-shaped error
    body, the absences, and examples for conditional resource rules, plus
@@ -482,6 +493,12 @@ vendors"). The steps:
    Preserve paging metadata through the result hook; adapters read safe data
    before `fields` selection. The hatch returns bound `nextCursor` bytes in
    `{ hasMore, nextCursor?, param, in }` and decodes them before dispatch.
+   By default, callers pass `page.nextCursor` in `query[page.param]` or
+   `body[page.param]`, according to `page.in`. With `pageCursor: "argument"`,
+   callers pass it as top-level `cursor` and omit raw paging anchors. In that
+   mode, `param` and `in` name the restored vendor parameter. Continue only when
+   `nextCursor` is present. When `hasMore` is true and `nextCursor` is absent,
+   report the result as incomplete.
    Preserve the cursor value's scalar type, canonicalize nested argument key
    order, and refuse redacted cursor values before minting and after decoding.
    Request only required protocol headers. Link adapters extract a cursor
@@ -491,30 +508,35 @@ vendors"). The steps:
 
 ## Transport and authentication
 
-- Every maintained API provider uses the kit and indexed hatch. Shared
+- Every maintained API provider uses the kit. A finite authored surface may
+  omit the hatch. Any hatch uses the reviewed operation index. Shared
   REST call shapes and pinned-schema conversion live in
   `src/providers/_shared/rest/kit.ts`; use those shared implementations. Rejected hosted selectors remain
   construction guards pointing to generic `remoteMcp()` connections.
-- Pin the vendor's document in `evidence/openapi.json`, compile
+- For a compiled OpenAPI index, pin the vendor's document in `evidence/openapi.json`, compile
   `openapi.generated.ts` with `pnpm run providers:spec --provider <name>`,
   and record its digest in `drift.json`. Shrink details (depth, descriptions,
   long enums; for very large documents `operationIds: false`,
   `pathParams: "typed"`, and an `opBudget`) before accepting a larger bundle.
   `providers:spec` prints the largest operation. Use `--record` only when
-  deliberately accepting a new pin.
+  deliberately accepting a new ordinary, non-vendored, non-composed pin;
+  vendored and composed pins move by review of their retained evidence. For
+  hand-authored endpoint contracts, follow S1 under [The agent-facing surface](#the-agent-facing-surface-s)
+  and use `vendorIndex`.
 - Before sending a sequential auxiliary request inside an admitted tool call,
   await `chargeConnectorCall(ctx)` from `src/call-admission-context.ts` and
   propagate its refusal. It charges the enclosing call's admission partition
   and rolling budget while keeping its concurrency slot, and does nothing
   outside registry invocation. Keep any narrower provider limits.
-- Writes use the owned transport and kit write capacity, so a dispatched
-  write is never resent or advertised as retryable.
-- A write answered 401 is an unknown outcome that keeps its auth code and
-  handoff. Declare `authBeforeExecution` on the provider's `guardedFetch` only
+- Writes use the owned transport and kit write capacity. Connecta never
+  automatically resends a dispatched write.
+- An ambiguous write answered 401 stays unknown and keeps its auth handoff
+  while unrenewed. Declare `authBeforeExecution` on the active `VendorErrors` only
   where the vendor's documentation says it authenticates a request before
   acting on it: cite the page and its words in `evidence` and in the
-  provider's `evidence/review.md`, keep `matches` to raw status, headers, method
-  and path, and prove the refusal versus an ambiguous committed write through
+  provider's `evidence/review.md`, list needed headers in its reviewed allowlist,
+  and use only status, those headers, and canonical operation method and template
+  in `matches`. Prove the refusal versus an ambiguous committed write through
   an existing outcome journey or focused vendor fault probe. Do not copy a
   provider declaration into a source-scanned exemption list. Without such a page, leave it out.
 - A provider that renews its credential after a 401 (a login, a refresh, a
@@ -567,8 +589,9 @@ Give a new provider its stateful fake, tasks and deployment wiring in its own
 and the contract in `eval/support/provider-eval.ts` define each export
 (`evalFake`, `evalTasks`, `evalDeploy`). `providers:generate` registers them
 with the world, saved grading inputs, Node and workerd compositions, the task
-index, grading, `eval:outcomes`, the `node-<name>`/`worker-<name>` smoke
-targets and the gateway control. Do not edit those shared eval files for a new
+index, grading, `eval:outcomes`, the gateway control and, for provider-local smoke enrollment, a `node-<name>`
+smoke target. For provider-local smoke enrollment, a `worker-<name>` target is
+added only when both `smoke.worker` and `eval/worker.ts` exist. Do not edit those shared eval files for a new
 provider. The fake routes its own credentials through
 `eval/fakes/transport.ts` (`routeFakeVendor`) and records ledger calls under
 `service: "<name>"`. Granola is the reference; providers whose eval wiring
@@ -591,19 +614,17 @@ A new provider touches these files outside its folder:
   `test/providers.generated.ts`, `scripts/provider-smoke.generated.mjs`, and
   `eval/{fakes,tasks,deploy}/providers.generated.ts`.
 
-Granola's original change (#1082) touched 22 files outside its folder, 16 of
-them by hand: 11 eval harness files, `vitest.config.ts`, the eval README,
-architecture, providers.md and the fragment. The same provider now needs 2
-hand edits outside its folder; the rest are generated.
-
 ## Verification
 
 Run provider-local tests, `test/provider-standard.node.test.ts`, conventions,
 registry, purity and package-boundary suites on Node. Reuse the existing
 stateful fake vendors, deployment adapters and outcome tasks for affected
 behavior; `pnpm run eval:outcomes` checks representative real workflows, and
-`pnpm run eval:smoke --targets node-<name>,worker-<name>` runs a provider's
-smoke journeys.
+`pnpm run eval:smoke --targets node-<name>` runs a configured Node smoke
+journey. A provider-local `worker-<name>` target exists only when both
+`smoke.worker` and `eval/worker.ts` exist. Hand-wired targets such as
+`worker-quickbooks` and the shared journeys are listed in
+[eval/README.md](../../../eval/README.md).
 Follow [AGENTS.md](../../../AGENTS.md#tests) for Node/workerd selection and
 focused-probe conventions.
 
