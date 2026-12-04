@@ -745,7 +745,8 @@ for arm in six code; do
     status=$?
   fi
   printf '%s batch exit: %s\n' "$arm" "$status"
-  test -f "$pair_dir/$arm.json" || exit 1
+  if [ "$status" -ge 128 ]; then exit "$status"; fi
+  node -e 'const f = require(process.argv[1]); const c = f.config; if (f.stopped || !c || !Array.isArray(c.tasks) || !Array.isArray(c.models) || !Number.isInteger(c.repeats) || !Array.isArray(f.trials) || f.trials.length !== c.tasks.length * c.models.length * c.repeats) { console.error("Stopped or incomplete batch:", process.argv[1]); process.exit(1); }' "./$pair_dir/$arm.json" || exit 1
 done
 pnpm run eval:compare --a "$pair_dir/six.json" --b "$pair_dir/code.json"
 pnpm run eval:regrade --grading outcome --in eval/baselines/gpt-6-luna-0.29.json --out "$pair_dir/luna-outcome.json"
@@ -1202,7 +1203,7 @@ require no API keys or model calls.
 ## Follow-up baseline allowance and time
 
 Freeze the checkout before baseline runs, record the commit and CLI versions,
-and save new files rather than overwrite `baselines/`. Obtain orchestrator authorization for model spend before live runs. The batch declares tasks × models × repeats rows. Configured N/A rows do not start a model. At concurrency one, estimate wall time from rows that run a model × 45–150 seconds, plus setup. This is a planning estimate.
+and save new files rather than overwrite `baselines/`. The follow-up baseline scope is Sonnet 5.5 and GPT-6-Luna with one or two repeats per task. Obtain orchestrator authorization for model spend before live runs. The batch declares tasks × models × repeats rows. Configured N/A rows do not start a model. At concurrency one, estimate wall time from rows that run a model × 45–150 seconds, plus setup. This is a planning estimate.
 Both use signed-in CLI subscription logins and consume plan allowance.
 
 ```sh
@@ -1330,7 +1331,7 @@ triage. Both final files have complete grading inputs with no required live
 rerun. The original JSON files stay unchanged.
 
 ```sh
-pnpm run eval:regrade --in eval/results/sonnet-5-5.json --out eval/results/sonnet-5-5-regraded.json
+pnpm run eval:regrade --grading outcome --in eval/baselines/sonnet-5-5-0.29.json --out eval/results/sonnet-5-5-0.29-regraded.json
 ```
 
 `--grading route` is the default; `--grading outcome` applies the route-neutral checks described above. Regrading starts no CLI, model, HTTP server, or saved program. It preserves the
@@ -1450,6 +1451,31 @@ Result files and individual trials retain the explicit surface arm.
 labels and decision rule before trials. Use outcome grading. Keep every
 Worker-eligible comparison task, plus the seven Planning Center workflows.
 The OAuth-host tasks remain refused by the Worker target.
+
+Obtain orchestrator authorization for model spend before running this pair. The
+native-no-code arm has an expected skipped row, so its batch exit status can be
+nonzero. The recipe checks for signals, stopped batches and incomplete trial
+counts before running the next arm or comparing. Review stderr and the comparison
+output. If using `--no-build` to run arms concurrently, run `pnpm run build`
+first; use a fresh shared pair ID and separate output paths for each arm.
+
+```sh
+mkdir -p eval/results
+pair_dir=$(mktemp -d eval/results/worker-pair.XXXXXX)
+pair_id=$(basename "$pair_dir")
+worker_tasks=$(node --import tsx --input-type=module -e 'import { WORKER_COMPARISON } from "./eval/worker-comparison-plan.ts"; console.log(WORKER_COMPARISON.map(t => t.id).join(","))')
+for arm in native native-no-code; do
+  if pnpm run eval:agent --runner claude --models claude-sonnet-5-5 --target worker --surface "$arm" --grading outcome --tasks "$worker_tasks" --pair-id "$pair_id" --repeats 1 --out "$pair_dir/$arm.json" --report "$pair_dir/$arm.html"; then
+    status=0
+  else
+    status=$?
+  fi
+  printf '%s batch exit: %s\n' "$arm" "$status"
+  if [ "$status" -ge 128 ]; then exit "$status"; fi
+  node -e 'const f = require(process.argv[1]); const c = f.config; if (f.stopped || !c || !Array.isArray(c.tasks) || !Array.isArray(c.models) || !Number.isInteger(c.repeats) || !Array.isArray(f.trials) || f.trials.length !== c.tasks.length * c.models.length * c.repeats) { console.error("Stopped or incomplete batch:", process.argv[1]); process.exit(1); }' "./$pair_dir/$arm.json" || exit 1
+done
+pnpm run eval:compare --a "$pair_dir/native.json" --b "$pair_dir/native-no-code.json"
+```
 
 The decision rule compares `native` with `native-no-code` only on tasks both
 arms can do. `NO_CODE_CAPABILITY_MISMATCHES` in
