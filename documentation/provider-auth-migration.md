@@ -27,20 +27,19 @@ In 0.31, import `stripe` from `@zackbart/connecta/providers/stripe`. Choose one 
 ```ts
 // OAuth: Stripe's hosted MCP. Authorize the connection with Stripe.
 stripe("billing", { purpose: "Payments", auth: { type: "oauth" } });
-stripe("billing", { purpose: "Revenue reports", auth: { type: "oauth" }, readOnly: true });
 
 // API key: Connecta's REST connector. Paste the key into this connection in the operator UI.
 stripe("billing", { purpose: "Payments", auth: { type: "apiKey" }, mode: "production" });
-stripe("billing", { purpose: "Revenue reports", auth: { type: "apiKey" }, mode: "production", readOnly: true });
 ```
 
 For an API key, set `mode` to `"production"` or `"sandbox"` to match the key.
 Use a secret (`sk_`) or restricted (`rk_`) key. For read-only access, prefer a
 restricted `rk_` key configured with only read permissions: Stripe enforces
-those permissions too. In 0.31, Connecta's `readOnly: true` omits non-read tools and
-refuses their calls on every endpoint. For current discovery behavior, see
-[Stripe setup](./providers.md#stripe). Omit it for the default writable connector;
-endpoint restrictions still apply. OAuth needs no `mode` and can reach both live
+those permissions too. Connector-level `readOnly: true` arrived in 0.34.1.
+Current releases refuse its writes, omit them from native tool listings, and
+expose them as `callable: false` in search and describe. See
+[writable and read-only endpoints](./auth.md#writable-and-read-only-endpoints)
+for current enforcement. OAuth needs no `mode` and can reach both live
 and sandbox accounts through Stripe's account selectors.
 
 Stripe's hosted MCP server stops accepting secret keys and untagged
@@ -176,8 +175,10 @@ connector beside the token connector.
 
 The 0.31 hosted connection lists `filter_project_envs`, `get_project_env`,
 `create_project_env`, and `edit_project_env`, which 0.29 hid. The two reads can
-return decrypted values, so they are reviewed as writes, and a `readOnly`
-endpoint refuses them. Vercel admits only reviewed and approved MCP clients to its
+return decrypted values, so they are reviewed as writes that a 0.31 read-only
+program cannot call. In-scope direct writes could still use the host's
+destructive route. For current policy, see [hosted MCP migration](./hosted-mcp-migration.md)
+and [endpoint access](./auth.md#writable-and-read-only-endpoints). Vercel admits only reviewed and approved MCP clients to its
 hosted server; if authorization is refused for that reason, the deployment
 needs Vercel's approval or a token connector. Read the connector runtime guide with `connecta.skill("connector:<id>")` in `execute_code` for its usage conventions.
 
@@ -237,9 +238,10 @@ hooks) and redacts stored secrets on every result. A pinned connector refuses
 operations that name no account or zone unless they are reviewed safe, such
 as `/certificates` and `/memberships/{id}`.
 
-In 0.31, on read-only endpoints, hosted `execute` is always a write, even for a program
-that only reads, so a `readOnly` endpoint on an OAuth connector reaches only
-`search`.
+In 0.31 hosted `execute` is a write even for a program that only reads, so a
+read-only program cannot call it. In-scope direct writes could still use the
+host's destructive route. For current policy, see [hosted MCP migration](./hosted-mcp-migration.md)
+and [endpoint access](./auth.md#writable-and-read-only-endpoints).
 Use an API-token connector for read-only API access.
 
 In 0.31, lost on each path: OAuth has no index validation, named tools, GraphQL tool,

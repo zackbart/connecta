@@ -367,7 +367,7 @@ pools: {
    token in the environment; provide separate Worker-level Access service
    credentials for `/health` when protected, as described in [Doctor](./deploying.md#verify-and-diagnose). Confirm
    the same token at `/mcp` is refused.
-4. Confirm allowed and denied access for a pool member: in 0.33 use `/mcp/team`;
+4. Confirm allowed and denied access for a pool member: in 0.33 use `/mcp/<pool>` (for example, `/mcp/team`);
    in 0.62.0 use plain `/mcp` with the person's one assigned pool. Follow the
    [reconnection instructions](./plain-mcp-upgrade.md) and verify connector
    membership, pool grants, and read-only/write rules.

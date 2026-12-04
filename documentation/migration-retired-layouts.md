@@ -18,19 +18,29 @@ Keep the existing database, connector ids, owner partitions, and vault key.
    metadata, and preserve the credential encryption key. Stop traffic and all
    background writers; drain OAuth callbacks and refreshes. Keep a recoverable
    0.37.1 deployment and its installed package until verification completes.
-2. For Workers KV, use the 0.37.1 `examples/worker/README.md#upgrading-from-028`
-   as the reference for stabilization and matching listing/hash passes. Its
-   script requires Wrangler resolvable from the script location and authorized
-   remote bindings for both resources. Deployments using a profiled `cf` CLI
-   can instead use the tagged README's guarded in-Worker `copyKvToD1` route,
-   with Cloudflare setup, backups and deployment through their approved CLI.
-   Under maintenance, run `copyKvToD1(kv, db, { source, cursor })` from
-   `@zackbart/connecta/d1` through every cursor, then run a fresh pass with
+2. For Workers KV, follow the 0.37.1 `examples/worker/README.md#upgrading-from-028`.
+   Its packaged `examples/worker/scripts/copy-kv-to-d1.mjs` and
+   `examples/worker/kv-to-d1.wrangler.jsonc` require Wrangler resolvable from
+   the script location and authorized remote bindings for both resources.
+   Under maintenance, run the script with `--maintenance`, then
+   `--maintenance --verify`. After exact verification, switch to D1 under
+   maintenance and perform controlled D1 and OAuth checks; run
+   `--maintenance --mark-live` before reopening traffic.
+
+   Deployments using a profiled `cf` CLI can instead use the tagged README's
+   guarded in-Worker `copyKvToD1` route, with Cloudflare setup, backups and
+   deployment through their approved CLI. Wait at least 60 seconds after the
+   last write or the longest configured KV cache TTL, whichever is greater.
+   Before API copy, require two matching listing/hash passes; if they differ,
+   wait longer and repeat. Run `copyKvToD1(kv, db, { source, cursor })` from
+   `@zackbart/connecta/d1` through every cursor. Again require two matching
+   listing/hash passes before a fresh verification pass with
    `{ source, verify: true, cursor }` through every cursor. Resolve all invalid,
-   conflict and mismatch counts before switching to D1. Perform controlled D1
-   and OAuth checks only after exact comparison, and call
+   conflict and mismatch counts before switching to D1. Keep traffic and
+   writers stopped through controlled D1 and OAuth checks, and call
    `markKvToD1Live(db, source)` before reopening traffic. Never copy stale KV
    over a database that has accepted new writes.
+
 3. For Node's pre-SQLite JSON state, stop the server and run the bridge CLI:
 
    ```sh

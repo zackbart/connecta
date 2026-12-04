@@ -5,7 +5,8 @@ For upgrades to current versions, use [deployment upgrades](./deploying.md#upgra
 and [hosted MCP migration](./hosted-mcp-migration.md); the hosted selectors below
 are historical and cannot be used in current configuration.
 
-For current Cloudflare API upgrades, use the [0.35 mappings](./provider-migration-0.35.md#cloudflare);
+For Cloudflare API upgrades, first use the [0.31 tool renames](./provider-auth-migration.md#cloudflare),
+then the [0.35 argument and result mappings](./provider-migration-0.35.md#cloudflare);
 for hosted connections use [hosted MCP migration](./hosted-mcp-migration.md).
 The Cloudflare lines below record the transition shipped in 0.29.0 only.
 
@@ -51,7 +52,8 @@ include `cf-r2-jurisdiction` only when the bucket needs it. This remains a write
 `execute` remains a write even when its program only calls GET.
 Writable endpoints may run `execute`; `readOnly` endpoints refuse it.
 
-For current Vercel API upgrades, use the [0.35 mappings](./provider-migration-0.35.md#vercel);
+For Vercel API upgrades, first use the [0.31 tool renames](./provider-auth-migration.md#vercel),
+then the [0.35 argument and result mappings](./provider-migration-0.35.md#vercel);
 for hosted connections use [hosted MCP migration](./hosted-mcp-migration.md).
 The Vercel guidance shipped in 0.29.0 follows for history. For Vercel, authorize the owning teams in hosted OAuth, migrate discovery/logs,
 domain listing/adding, deployment cancellation and file uploads to live MCP
