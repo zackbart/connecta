@@ -39,7 +39,7 @@ before saving those credentials or connecting accounts.
 - **The authentication method.** Ask how the AI app will receive the agent
   credential privately; keep it out of prompts and source files.
 - **The tools and accounts.** Know which actions are available, whose account
-  they use, and whether changes are allowed. In 0.35.0, a pool can offer
+  they use, and whether changes are allowed. A pool can offer
   [native tools](../documentation/meta-tools.md#tool-presentation) for apps
   with their own tool search or their own code mode.
 - **Settings for your AI app.** Some apps need a setting or a short

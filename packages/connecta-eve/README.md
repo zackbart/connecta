@@ -68,8 +68,10 @@ source.
 
 Auth is app-owned. The default token comes from `CONNECTA_ACCESS_TOKEN`. The
 helper reads it again for each guidance or skill request, and Eve asks for it
-on first use in each step and reuses it within that step, so rotation requires
-no process restart. A `getToken`
+on first use in each step and reuses it within that step. The helper reads the
+app's current value again as described above. Propagate each rotation to the
+running app. If the host injects environment only at startup, roll the app or
+supply `getToken` backed by a store that refreshes without restarting. A `getToken`
 callback can return a string or a promise of one; it overrides the environment.
 No user's identity is forwarded.
 
@@ -143,7 +145,7 @@ No Eve dynamic-value unwrapping is required.
 
 Update the app to `eve@^1.7.0`, reinstall to refresh its lockfile, then rebuild
 and test it before deploying. The helper's APIs and behavior are unchanged and
-need no authoring changes. From 1.0.2, apply the 1.6 notes below first.
+need no authoring changes. Apps going directly to 1.7 must complete the earlier world and session prerequisites before deploying it.
 
 What carries over depends on where sessions are stored. In a durable Workflow
 world (Vercel, Postgres, or the local world under `eve start`), sessions continue
@@ -203,7 +205,7 @@ app-owned code and deployments the helper does not manage:
 
 ## Upgrading to Eve 1.6
 
-Update the app to `eve@^1.6.0`, reinstall to refresh its lockfile, then rebuild
+Update the app to `eve@~1.6.0`, reinstall to refresh its lockfile, then rebuild
 and test it before deploying. The helper's APIs and behavior are unchanged and
 need no authoring changes. Review Eve's release notes for
 [1.1.0](https://github.com/vercel/eve/releases/tag/eve%401.1.0) through
@@ -259,7 +261,7 @@ app-owned code and deployments the helper does not manage:
 
 ## Upgrading to Eve 1.0
 
-Update the app to `eve@^1.0.2`, reinstall to refresh its lockfile, then rebuild
+Update the app to `eve@~1.0.2`, reinstall to refresh its lockfile, then rebuild
 and test it before deploying. The helper's connection, dynamic pool,
 instructions, skill and approval APIs use Eve's stable entry points and require
 no authoring changes. Eve's
@@ -371,7 +373,7 @@ Build and test the app on the new Eve before deploying it.
 ## Approval and writes
 
 The default policy is Eve's `never()`: authorized writes run unattended. Use a
-read-only Connecta pool when the agent must never write. For an interactive
+[read-only pool](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#writable-and-read-only-endpoints) with no `writes` grants when the agent must never write. For an interactive
 agent, add `gateWrites: true` to the connection to request user approval before
 any tool whose `readOnlyHint` is not `true`, including writable `execute_code`.
 On a writable meta pool, `call_tool` and `execute_read_code` stay read-only and
@@ -401,7 +403,7 @@ export default connectaConnection({
 });
 ```
 
-The gate uses the host's cached annotations. If a native tool becomes a write, its cached read name is refused before dispatch. Refresh `tools/list` and use the write's name; approval follows the host's policy. Read-only pools refuse writes.
+The gate uses the host's cached annotations. Once Connecta's catalog classifies a native tool as a write, its previous read name is refused before dispatch. Vendor changes take effect when Connecta refreshes its catalog. Refresh `tools/list` and use the write's name; approval follows the host's policy. See the [catalog freshness limit](https://github.com/zackbart/connecta/blob/main/documentation/meta-tools.md#tool-presentation).
 
 ## Endpoint instructions
 
@@ -418,16 +420,28 @@ helper places an Eve guide before it, built from the endpoint's
   `connecta__call_destructive_tool`. `eve__search` sees the routing tools and
   never a downstream operation, so its empty result does not mean a capability is
   missing. Reachable connectors are listed by id.
-- **Native pools:** a read is `connecta__<connector>__<tool>` and a write
-  `connecta__<connector>__WRITE__<tool>`. Scope a search with
-  `"connecta__<connector>__"`, use `execute_code` for several, dependent or reduced
-  calls (omitted when the pool has none), and when tools are missing get a link from
-  `connecta__authorize_connector` for the user or operator. Eve lists tools again on
-  each turn, so the repair needs no reconnect, unlike a host that keeps its first
-  list.
+- **Native pools:** The helper currently suggests constructing native names and
+  promises an authorization link. Supply the following corrected guidance in
+  your agent instructions until the helper is updated. Under a connection named `connecta`, names usually look like
+  `connecta__<connector>__<tool>` for reads and `connecta__<connector>__WRITE__<tool>`
+  for writes. Search for the operation and connector, scope to `connecta__`, and
+  use the exact Eve tool name and input schema returned by discovery. Use
+  `execute_code` for several, dependent or reduced calls when available. If all
+  tools for a granted connector are missing, call `connecta__authorize_connector`
+  with its ID unless `nextAction` already supplies a handoff. Follow the typed
+  result and relay its URL and instructions; for `unavailable`, relay the reason
+  without promising a link. Authorizing cannot add tools to the pool. Eve lists
+  tools again on each turn, so search again after repair.
 - **Older servers without facts:** only the naming rule.
 
-Your own agent instructions should route the same way. On a writable meta pool,
+For a single known read, instruct the agent to use `call_tool`. For discovery,
+multiple operations or reductions, use the program route. Search with
+`async () => await connecta.search({ query: 'list invoices', safety: 'readOnly', includeSchemas: 'compact' })`;
+choose a matching callable result and use its schema or `connecta.describe`
+before calling when arguments are unknown. The helper's current sample uses a
+first search result directly; provide this guidance until it is updated.
+
+On a writable meta pool,
 name `execute_read_code` for questions, lookups and reports, and `execute_code`
 only for programs that change something. Instructions that send every question
 to `execute_code` keep the agent on the write route for work that writes
@@ -499,6 +513,33 @@ dependency on it and never switches credential types automatically.
 Use the default workload audience: Connecta refuses tokens exchanged for a
 custom audience, even when Vercel signed them.
 
+## Deferred connector guide (opt-in)
+
+In `agent/skills/crm.ts`:
+
+```ts
+import { connectaSkill } from "@zackbart/connecta-eve";
+
+export default connectaSkill({
+  pool: "crm",
+  name: "connector:crm",
+  description: "Use when working with CRM person identifiers and conventions.",
+  when: (ctx) => ctx.session.auth.current?.principalId === "alice",
+});
+```
+
+This uses Eve 1.0's public `defineSkill` and `defineDynamic`
+APIs. Eve's deferred discovery searches the description; loading adds only
+instructions. It never installs tools. When this gate is part of your policy, import one shared caller predicate into
+the connection, instructions and skill modules. Use the same pool selector. A false or throwing predicate skips selection,
+token resolution and fetching. The public API accepts content rather than a
+load callback, so fetching happens once per endpoint/guide/turn through Eve's
+session memo; inclusion in model context is lazy. Failed responses omit the
+skill, including network, timeout and malformed-response failures; turn
+cancellation still propagates. A successful guide can be reused while the same
+endpoint/guide/turn memo is retained. A new turn fetches again; failure removes
+the skill rather than serving the prior turn's guide. The guide must already be visible through that endpoint's `skills` tool.
+
 ## Contributor validation
 
 In a source checkout with dependencies installed and both packages built, run
@@ -516,7 +557,7 @@ isolation, bounded-result paging, and process memory. Fresh child processes
 isolate each matrix cell; Eve startup is separate from turn latency. Each turn
 also checks what the helper's guide claims about Eve: every model call carries the
 guidance once in its system prompt, `eve__search` on a meta pool reaches only
-routing tools, native writes are named `connecta__<connector>__WRITE__<tool>`, and
+routing tools, native fixture writes use the listed `connecta__<connector>__WRITE__<tool>` names, and
 the turn lists tools. Reports retain actual Eve events and transport inputs. Token usage and model task
 quality remain unmeasured; these results establish local runtime contracts,
 not live Vercel workload admission or production model performance.
@@ -527,30 +568,3 @@ checkout. Its preparation command packs and installs the current core/helper,
 checks local signed controls and cancellation, and creates no live resources.
 Live execution requires separate owner authorization for the concrete account,
 project, bounds, cost ceiling and cleanup. Keep its evidence outside the checkout.
-
-### Deferred connector guide (opt-in)
-
-In `agent/skills/crm.ts`:
-
-```ts
-import { connectaSkill } from "@zackbart/connecta-eve";
-
-export default connectaSkill({
-  pool: "crm",
-  name: "connector:crm",
-  description: "Use when working with CRM person identifiers and conventions.",
-  when: (ctx) => ctx.session.auth !== null,
-});
-```
-
-This uses Eve 1.0's public `defineSkill` and `defineDynamic`
-APIs. Eve's deferred discovery searches the description; loading adds only
-instructions. It never installs tools. Use the same caller predicate and pool
-selector as the connection. A false or throwing predicate skips selection,
-token resolution and fetching. The public API accepts content rather than a
-load callback, so fetching happens once per endpoint/guide/turn through Eve's
-session memo; inclusion in model context is lazy. Failed responses omit the
-skill, including network, timeout and malformed-response failures; turn
-cancellation still propagates. A successful guide can be reused while the same
-endpoint/guide/turn memo is retained. A new turn fetches again; failure removes
-the skill rather than serving the prior turn's guide. The guide must already be visible through that endpoint's `skills` tool.

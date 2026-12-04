@@ -22,8 +22,7 @@ Measure candidate indexes without installing them in a product:
 pnpm exec tsx scripts/measure-google-index.mjs
 ```
 
-Pass a prepared base checkout directory to include like-for-like standalone
-and all-six bundle measurements. The synthetic index bundle is a measurement,
+Pass a prepared base checkout directory to include like-for-like standalone and combined bundle measurements for all providers in the manifest. The synthetic index bundle is a measurement,
 not shipped product code. `pnpm exec tsx eval/measure-google.ts` characterizes
 source imports and cold/warm fake-provider reads on the current Node runtime;
 it makes no model calls or real Google requests and changes no deadlines.

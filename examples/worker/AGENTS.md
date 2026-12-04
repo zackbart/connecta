@@ -46,9 +46,11 @@ tokens, upgrading, and diagnosis with `connecta doctor` to their procedures.
   `new DynamicWorkerExecutor()` construction throws at boot. Keep the
   `@cloudflare/codemode` optional peer installed.
 - Keep the required `readOnly` choice in `src/connecta.config.ts`; startup
-  fails without it. `true` omits write tools from search and describe and
-  refuses every write call; `false` lets them run with MCP host approval. Named
-  pools inherit it unless they set their own `readOnly`. Do not configure the
+  fails without it. Named pools inherit it unless they set their own `readOnly`. Meta search and
+  describe show in-scope refused writes as `callable: false`; native listings
+  omit them. A read-only pool may grant exact writes. Writable mode allows
+  in-scope writes; the MCP host decides whether to ask for approval. See the
+  [endpoint and grant contract](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#writable-and-read-only-endpoints). Do not configure the
   removed `trust`.
 - Deploy only with `npx alchemy deploy --stage production` from the folder
   holding `alchemy.run.ts`, passing the same `--stage` to every `plan`,
@@ -75,8 +77,8 @@ tokens, upgrading, and diagnosis with `connecta doctor` to their procedures.
   Do not copy or modify Connecta package internals here.
 - Prefer `api()` when the agent must see an exact reviewed capability set;
   `remoteMcp()` follows the downstream server's evolving tool catalog.
-- Agents (unattended clients) use `<PUBLIC_URL>/agent/<pool>` with a stored
-  `cta_` bearer as their only credential. That needs the self-hosted Access
+- Agents (unattended clients) use `<PUBLIC_URL>/agent/<pool>` with the shipped `ci` client's stored `cta_` bearer as its credential. Configured Vercel workloads can also
+  authenticate; see [workload credentials](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#vercel-workload-credentials). That needs the self-hosted Access
   application `ConnectaAgents` in `alchemy.run.ts`, one `<host>/agent/*`
   destination per agent hostname with a single Bypass policy, beside the
   Worker-level application (README.md § "Let agents through Access"). Never bypass any other path. `/mcp` refuses `cta_`.
@@ -111,7 +113,7 @@ tokens, upgrading, and diagnosis with `connecta doctor` to their procedures.
   rather than leaving the default. README "UI and encrypted credentials" shows
   the shape.
 - After configuration changes, typecheck: inside the connecta repository that
-  is `pnpm run check:examples`; a copied deployment runs its own `tsc --noEmit`.
+  is `pnpm run check:examples`; a copied deployment runs its own `npx tsc --noEmit`.
   After deployment, connect both Claude and ChatGPT to `<PUBLIC_URL>/mcp` and
   complete their browser authorization flows before calling setup complete.
 
