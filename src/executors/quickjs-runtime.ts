@@ -497,7 +497,7 @@ export async function executeQuickJs(
   }
   const encodeChunk = textEncoder.value;
   encodeTextChunk = encodeChunk;
-  const readText = (text: QuickJSHandle): { value: string } | { error: QuickJSHandle } => {
+  const readText = (text: QuickJSHandle): { value: string } | { error: QuickJSHandle } | { exhausted: true } => {
     const parts: string[] = [];
     for (let start = 0; ; start += TEXT_CHUNK_CHARS) {
       const startHandle = ctx.newNumber(start);
@@ -506,6 +506,7 @@ export async function executeQuickJs(
       if (encoded.error) return { error: encoded.error };
       const part = JSON.parse(ctx.getString(encoded.value)) as string;
       encoded.value.dispose();
+      if (cpuUsedMs >= cpuTimeMs) return { exhausted: true };
       parts.push(part);
       if (part.length < TEXT_CHUNK_CHARS) return { value: parts.join("") };
     }
@@ -554,6 +555,7 @@ export async function executeQuickJs(
         }
         const text = readText(state.value);
         state.value.dispose();
+        if ("exhausted" in text) return { result: undefined, error: cpuTimeoutError };
         if ("error" in text) {
           const rejection = rejected(text.error);
           text.error.dispose();

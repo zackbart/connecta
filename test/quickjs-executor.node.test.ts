@@ -114,6 +114,13 @@ describe("quickJsExecutor", () => {
     expect(lines.result).toBe("\n".repeat(2_621_440));
   });
 
+  it("refuses a string return whose transfer exceeds the guest CPU budget", async () => {
+    const tight = quickJsExecutor({ memoryLimitBytes: 4 * 1024 * 1024, cpuTimeMs: 50 });
+    onTestFinished(() => tight.close?.());
+    const out = await tight.execute(`async () => "\\u0000".repeat(819_200) + "b"`, []);
+    expect(out).toEqual({ result: undefined, error: "Execution exceeded the 50ms guest CPU budget." });
+  });
+
   it.each([
     ["a string address", `connecta.call("tickets.list")`, "tickets.list"],
     ["a request object", `connecta.call({ address: "tickets.list" })`, "tickets.list"],
