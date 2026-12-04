@@ -263,7 +263,7 @@ discovery for your deployment's catalog.
 <details>
 <summary>Intercom (12 tools)</summary>
 
-[Setup](#intercom). **API source:** [Reviewed HTML/documentation conversion](https://raw.githubusercontent.com/intercom/Intercom-OpenAPI/main/descriptions/2.18/api.intercom.io.yaml).
+[Setup](#intercom). **API source:** [Upstream OpenAPI](https://raw.githubusercontent.com/intercom/Intercom-OpenAPI/main/descriptions/2.18/api.intercom.io.yaml).
 
 - **Named reads:** None.
 - **Named writes:** `add_conversation_note`, `assign_conversation`, `close_conversation`, `open_conversation`, `reply_to_conversation`, `snooze_conversation`, `tag_conversation`, `unassign_conversation`, `untag_conversation`.
@@ -1764,7 +1764,10 @@ The 17 named workflows remain available. `drive_api_search` and
 and destructive `drive_api_write` execute only 13 reviewed JSON metadata methods.
 Refusals explain unreviewed methods. All grants use `share_file`, including
 `anyone` and domain grants. There is no hatch media upload/download, watch,
-permanent deletion or ownership transfer. Named content tools keep their bounded
+permanent deletion, or explicit ownership transfer through permission changes or
+ownership-transfer parameters. Moving an item into a shared drive can still
+transfer its ownership to that drive, through `move_file` or a hatch
+`PATCH /files/{fileId}` parent change. Named content tools keep their bounded
 export/download and the separately confined upload connection.
 
 Named lists return `{ items, page }`; terminal pages omit `nextCursor`.

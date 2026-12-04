@@ -115,7 +115,7 @@ function guard(call: RestCall): string | undefined {
   if (refused) return refused;
   for (const name of ["transferOwnership", "moveToNewOwnersRoot", "useDomainAdminAccess", "enforceSingleParent"])
     if (Object.hasOwn(call.query, name))
-      return `${name} is outside the Drive hatch; ownership and administrator authority cannot be changed.`;
+      return `${name} is outside the Drive hatch: explicit ownership transfer and administrator authority are unavailable. Moving an item into a shared drive can still transfer its ownership to that drive.`;
   if (call.method === "GET" || call.method === "DELETE") return undefined;
   const body =
     call.body && typeof call.body === "object" && !Array.isArray(call.body)
@@ -156,7 +156,7 @@ export function driveBinding(connection: Connection) {
   return googleHatchBinding(connection, {
     index: driveIndex,
     review:
-      "Thirteen reviewed JSON metadata methods on the confined delegated Drive connection; grants remain named-only, with no permanent deletion, ownership transfer, media, watches or credential minting.",
+      "Thirteen reviewed JSON metadata methods on the confined delegated Drive connection; grants remain named-only, with no permanent deletion, explicit ownership transfer, media, watches or credential minting. A parent change that moves an item into a shared drive can transfer its ownership to that drive.",
     refusal: (op) => DRIVE_REFUSALS[`${op.method} ${op.path}`],
     refuse: guard,
   });

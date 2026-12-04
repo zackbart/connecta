@@ -1406,8 +1406,10 @@ export const authenticate = Effect.gen(function* () {
     );
   return { "x-client-id": clientId, "x-api-key": apiKey };
 });
-const authWords = (status: number, method: string) => (detail: string) =>
-  `${detail} The client id and API key may be wrong, revoked, or issued for the other environment (staging and production credentials are not interchangeable); an operator must check them and ask the account administrator to grant resource access if they are valid.${method !== "GET" && status === 403 ? " Overflow also answers 403 when a donor profile owned by a donor account cannot be edited through the API; if reads succeed with this credential, that refusal is the cause and no credential change will fix it." : ""}`;
+const isDonorEdit = (operation: { method: string; template: string }) =>
+  operation.method === "PATCH" && operation.template === "/donors/{donorId}";
+const authWords = (status: number, operation: { method: string; template: string }) => (detail: string) =>
+  `${detail} The client id and API key may be wrong, revoked, or issued for the other environment (staging and production credentials are not interchangeable); an operator must check them and ask the account administrator to grant resource access if they are valid.${status === 403 && isDonorEdit(operation) ? " A donor profile owned by a donor account cannot be edited through the API, so donor ownership is a possible cause; successful reads do not rule out missing write permission." : ""}`;
 /** NestJS errors have no reviewed machine-readable facts; meaning comes from status alone. */
 export const errors: VendorErrors = {
   numericFacts: {
@@ -1436,8 +1438,8 @@ export const errors: VendorErrors = {
       words: (detail) =>
         `${detail} Overflow allows 120 requests per minute per API client in a fixed 60-second window, shared by every integration using this client id.`,
     }),
-    401: ({ operation }) => ({ code: "auth_required", words: authWords(401, operation.method) }),
-    403: ({ operation }) => ({ code: "provider_permission_denied", words: authWords(403, operation.method) }),
+    401: ({ operation }) => ({ code: "auth_required", words: authWords(401, operation) }),
+    403: ({ operation }) => ({ code: "provider_permission_denied", words: authWords(403, operation) }),
     404: () => ({
       code: "not_found",
       words: (detail) =>

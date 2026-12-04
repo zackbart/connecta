@@ -341,41 +341,45 @@ function freeBusyOf(id: string, calendars: JsonRecord): JsonRecord & { status: "
 
 type When = { readonly dateTime?: string; readonly date?: string; readonly timeZone?: string };
 
-function checkWhen(problems: ArgumentProblems, path: string, when: When | undefined): "timed" | "allDay" | undefined {
+function checkWhen(
+  problems: ArgumentProblems,
+  path: "/start" | "/end",
+  when: When | undefined,
+): "timed" | "allDay" | undefined {
   if (when === undefined) return undefined;
   if ((when.dateTime === undefined) === (when.date === undefined)) {
     problems.add(path, "exactly one of dateTime or date");
     return undefined;
   }
   if (when.timeZone !== undefined && (!when.timeZone.trim() || when.timeZone.length > 100))
-    problems.add(`${path}.timeZone`, "an IANA time zone name of 1–100 characters");
+    problems.add(`${path}/timeZone`, "an IANA time zone name of 1–100 characters");
   if (when.dateTime !== undefined) {
     if (DATE_TIME.test(when.dateTime) && Number.isFinite(Date.parse(when.dateTime))) return "timed";
-    problems.add(`${path}.dateTime`, "RFC 3339 date-time with an offset, such as 2026-11-20T09:00:00-05:00");
+    problems.add(`${path}/dateTime`, "RFC 3339 date-time with an offset, such as 2026-11-20T09:00:00-05:00");
     return undefined;
   }
   if (DATE.test(when.date!) && Number.isFinite(Date.parse(when.date!))) return "allDay";
-  problems.add(`${path}.date`, "a date as YYYY-MM-DD");
+  problems.add(`${path}/date`, "a date as YYYY-MM-DD");
   return undefined;
 }
 
 function checkTimes(problems: ArgumentProblems, start: When | undefined, end: When | undefined): void {
-  const first = checkWhen(problems, "start", start);
-  const last = checkWhen(problems, "end", end);
-  if (first && last && first !== last) problems.add("end", "the same kind as start: both dateTime or both date");
+  const first = checkWhen(problems, "/start", start);
+  const last = checkWhen(problems, "/end", end);
+  if (first && last && first !== last) problems.add("/end", "the same kind as start: both dateTime or both date");
   if (first === "allDay" && last === "allDay" && start!.date! >= end!.date!)
-    problems.add("end.date", "a date after start.date; an all-day end is exclusive");
+    problems.add("/end/date", "a date after start.date; an all-day end is exclusive");
   if (first === "timed" && last === "timed" && Date.parse(start!.dateTime!) >= Date.parse(end!.dateTime!))
-    problems.add("end.dateTime", "an instant after start.dateTime");
+    problems.add("/end/dateTime", "an instant after start.dateTime");
 }
 
 function checkEditable(problems: ArgumentProblems, args: JsonRecord): void {
   checkTimes(problems, args["start"], args["end"]);
   const reminders = args["reminders"];
   if (reminders?.useDefault === true && reminders.overrides?.length)
-    problems.add("reminders.overrides", "omitted when useDefault is true");
+    problems.add("/reminders/overrides", "omitted when useDefault is true");
   if (args["recurrence"]?.length && args["start"]?.dateTime !== undefined && args["start"]?.timeZone === undefined)
-    problems.add("start.timeZone", "an IANA time zone for a recurring timed event");
+    problems.add("/start/timeZone", "an IANA time zone for a recurring timed event");
 }
 
 function eventBody(args: JsonRecord): JsonRecord {
@@ -606,7 +610,7 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
       }),
       fields: true,
       check: (args, problems) => {
-        if (Date.parse(args.timeMin) >= Date.parse(args.timeMax)) problems.add("timeMax", "an instant after timeMin");
+        if (Date.parse(args.timeMin) >= Date.parse(args.timeMax)) problems.add("/timeMax", "an instant after timeMin");
       },
       run: (args) =>
         Effect.gen(function* () {
@@ -736,9 +740,9 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
       output: EventRecord,
       check: (args, problems) => {
         checkEditable(problems, args);
-        if ((args.start === undefined) !== (args.end === undefined)) problems.add("end", "start and end together");
+        if ((args.start === undefined) !== (args.end === undefined)) problems.add("/end", "start and end together");
         const { calendarId: _c, eventId: _e, sendUpdates: _s, ...changes } = args;
-        if (!Object.keys(changes).length) problems.add("summary", "at least one change");
+        if (!Object.keys(changes).length) problems.add("/", "at least one change");
       },
       run: (args) =>
         Effect.gen(function* () {

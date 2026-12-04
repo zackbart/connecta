@@ -47,6 +47,8 @@ const googleBindings = vi.hoisted(() => {
         "Google Slides",
         "Google Forms",
         "Google People",
+        "Google Calendar",
+        "Google Meet",
       ].includes(connection.provider)
     )
       return;
@@ -176,6 +178,8 @@ describe("the provider standard (decision 0011)", () => {
       { connection, index, binding: { send: binding.send } },
       { connection, index: other, binding },
       { connection: { provider: "Gmail" }, index, binding },
+      { connection: { provider: "Google Calendar" }, index },
+      { connection: { provider: "Google Meet" }, index },
     ])
       expect(() => googleBindings.check(options)).toThrow("googleHatchBinding");
   });

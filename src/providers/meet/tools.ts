@@ -488,7 +488,7 @@ export function meetTools({ connection }: { connection: Connection }): ApiTool[]
       idempotent: true,
       check: (args: JsonRecord, problems: ArgumentProblems) => {
         if (!SETTING_KEYS.some((key) => args[key] !== undefined))
-          problems.add("", `at least one setting: ${SETTING_KEYS.join(", ")}`);
+          problems.add("/", `at least one setting: ${SETTING_KEYS.join(", ")}`);
       },
       run: (args: JsonRecord) =>
         Effect.gen(function* () {

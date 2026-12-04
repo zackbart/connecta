@@ -122,7 +122,7 @@ export function quickbooksWrites(connection: Connection, realmId: string) {
       }),
       check: (args, problems) => {
         if (args.docNumber === "AUTO_GENERATE")
-          problems.add("docNumber", "an explicit document number other than AUTO_GENERATE");
+          problems.add("/docNumber", "an explicit document number other than AUTO_GENERATE");
       },
       output: NamedRecordShape,
       writeSteps: { company: "once", invoice: "once", write: "once" },

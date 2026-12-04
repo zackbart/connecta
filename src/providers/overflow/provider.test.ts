@@ -238,6 +238,21 @@ describe("overflow() standard surface", () => {
         ctx,
       ),
     ).toEqual({ status: 204, data: null });
+    const denied = async (args: Record<string, unknown>) => {
+      queue({ status: 403, body: { message: "Forbidden resource" } });
+      const error = await failure(call(connector, "overflow_api_write", args, ctx));
+      expect(error.code).toBe("provider_permission_denied");
+      expect(error.message).toContain("The client id and API key may be wrong");
+      return error.message;
+    };
+    for (const args of [
+      { method: "POST", path: `/contributions/${id}/initiate-refund` },
+      { method: "POST", path: "/donors", body: { firstName: "Ada", lastName: "Example" } },
+    ])
+      expect(await denied(args)).not.toContain("donor");
+    expect(await denied({ method: "PATCH", path: `/donors/${id}`, body: { phone: "new" } })).toContain(
+      "A donor profile owned by a donor account cannot be edited through the API, so donor ownership is a possible cause; successful reads do not rule out missing write permission.",
+    );
   });
 });
 

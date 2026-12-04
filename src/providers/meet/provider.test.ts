@@ -136,6 +136,7 @@ describe("spaces", () => {
     const connector = connection();
     await expect(call(connector, "update_space", { space: "spaces/s1" })).rejects.toMatchObject({
       code: "invalid_args",
+      validation: { issues: [{ path: "/", expected: expect.stringContaining("at least one setting") }] },
     });
     await expect(call(connector, "update_space", { space: "abc-mnop-xyz", accessType: "OPEN" })).rejects.toMatchObject({
       code: "invalid_args",

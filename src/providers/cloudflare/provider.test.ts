@@ -1029,7 +1029,28 @@ describe("cloudflare() over a key", () => {
       for (const [tool, args] of producers) {
         const error = await refusal(connector.callTool(tool, args, token()));
         expect(error.code, String(args["path"])).toBe("invalid_args");
-        expect(error.message).toMatch(/Connecta does not|grants access|client secret/);
+        expect(error.message).toMatch(/Connecta does not|signed URL or bearer token|client secret/);
+      }
+      expect(sent).toEqual([]);
+    });
+
+    it("sends signed-token refusals to Cloudflare and only direct uploads to the matching upload", async () => {
+      const connector = cloudflare("cf", TOKEN);
+      const managed = "This operation returns a signed URL or bearer token. Manage it in Cloudflare.";
+      const cases: Array<[string, string, string]> = [
+        ["POST", `/accounts/${ACCOUNT}/images/v2/direct_upload`, "POST /accounts/{account_id}/images/v1"],
+        ["POST", `/accounts/${ACCOUNT}/stream/direct_upload`, "POST /accounts/{account_id}/stream"],
+        ["POST", `/accounts/${ACCOUNT}/stream/video-1/token`, ""],
+        ["POST", `/accounts/${ACCOUNT}/workers/scripts/edge-worker/assets-upload-session`, ""],
+        ["POST", `/accounts/${ACCOUNT}/builds/workers/edge-worker/deploy_hooks`, ""],
+      ];
+      for (const [method, path, upload] of cases) {
+        const error = await refusal(connector.callTool("cloudflare_api_write", { method, path, body: {} }, token()));
+        expect(error.code, path).toBe("invalid_args");
+        expect(error.message, path).toContain(managed);
+        if (upload)
+          expect(error.message, path).toContain(`To upload the file itself, use cloudflare_api_upload with ${upload}.`);
+        else expect(error.message, path).not.toContain("cloudflare_api_upload");
       }
       expect(sent).toEqual([]);
     });

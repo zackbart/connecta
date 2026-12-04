@@ -114,7 +114,7 @@ const BOOLEAN_TERMS = /\b(?:OR|NOT|AND)\b/i;
 function selectorIssues(problems: ArgumentProblems, input: readonly unknown[] | undefined, policy: ScopePolicy) {
   input?.forEach((item, index) => {
     const value = row(item),
-      at = `/scopes/${index}`;
+      at = `/scopes/${index}` as const;
     if ((value.org === undefined) === (value.repo === undefined))
       return problems.add(
         at,

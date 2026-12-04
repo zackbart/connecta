@@ -50,8 +50,9 @@ const API_TOKENS =
   "Connecta does not create, roll, edit, or delete API tokens; an operator manages tokens in the Cloudflare dashboard.";
 const PAYMENT =
   "This starts a payment and returns its client secret; billing changes belong in the Cloudflare dashboard.";
-const BEARER =
-  "This returns a URL or upload token that grants access without Cloudflare authentication; Connecta does not hand those out. Upload through cloudflare_api_upload.";
+const BEARER = "This operation returns a signed URL or bearer token. Manage it in Cloudflare.";
+const directUpload = (operation: string) =>
+  `${BEARER} To upload the file itself, use cloudflare_api_upload with ${operation}.`;
 const ACTS = "This GET acts rather than reads (it completes a connection or an unsubscribe), so it is not a read.";
 const INTERNAL = "An internal Cloudflare test route; it is not part of the supported API.";
 const CAPTURE =
@@ -518,7 +519,7 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`PUT ${A}/images/v1/keys/{signing_key_name}`]: refuse(MINT),
   [`DELETE ${A}/images/v1/keys/{signing_key_name}`]: redact("keys.value"),
   [`GET ${A}/images/v2`]: safe("A pagination cursor.", "continuation_token"),
-  [`POST ${A}/images/v2/direct_upload`]: refuse(BEARER),
+  [`POST ${A}/images/v2/direct_upload`]: refuse(directUpload("POST /accounts/{account_id}/images/v1")),
   // Load Balancing monitors: probe headers often carry authorization.
   ...Object.fromEntries(
     [
@@ -627,7 +628,7 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`DELETE ${A}/secrets_store/stores/{store_id}/secrets`]: safe(REVOKES),
   [`DELETE ${A}/secrets_store/stores/{store_id}/secrets/{secret_id}`]: safe(REVOKES),
   // Stream
-  [`POST ${A}/stream/direct_upload`]: refuse(BEARER),
+  [`POST ${A}/stream/direct_upload`]: refuse(directUpload("POST /accounts/{account_id}/stream")),
   [`GET ${A}/stream/keys`]: safe(METADATA),
   [`POST ${A}/stream/keys`]: refuse(MINT),
   [`DELETE ${A}/stream/keys/{identifier}`]: safe(REVOKES),

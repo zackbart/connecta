@@ -645,7 +645,7 @@ export function peopleTools({
       destructive: false,
       check: (args, problems) => {
         if (Object.keys(contactBody(args)).length === 0)
-          problems.add("", "at least one of name, emailAddresses, phoneNumbers or organizations");
+          problems.add("/", "at least one of name, emailAddresses, phoneNumbers or organizations");
       },
       run: (args) =>
         Effect.gen(function* () {
@@ -675,7 +675,7 @@ export function peopleTools({
       destructive: true,
       check: (args, problems) => {
         if (Object.keys(contactBody(args)).length === 0)
-          problems.add("", "at least one of name, emailAddresses, phoneNumbers or organizations to replace");
+          problems.add("/", "at least one of name, emailAddresses, phoneNumbers or organizations to replace");
       },
       run: (args) =>
         Effect.gen(function* () {
@@ -877,9 +877,9 @@ export function peopleTools({
       }),
       destructive: true,
       check: (args, problems) => {
-        if (!args.add?.length && !args.remove?.length) problems.add("", "a nonempty add or remove list");
+        if (!args.add?.length && !args.remove?.length) problems.add("/", "a nonempty add or remove list");
         if ((args.add?.length ?? 0) + (args.remove?.length ?? 0) > MAX_MEMBER_CHANGES)
-          problems.add("", "at most 1000 contacts across add and remove");
+          problems.add("/", "at most 1000 contacts across add and remove");
       },
       run: (args) =>
         Effect.gen(function* () {

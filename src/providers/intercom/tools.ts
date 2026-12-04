@@ -154,7 +154,7 @@ export function intercomTools({
       }),
       check: (args, problems) => {
         const at = Date.parse(args.until);
-        if (!Number.isFinite(at) || at <= Date.now()) problems.add("until", "a future RFC 3339 time with an offset");
+        if (!Number.isFinite(at) || at <= Date.now()) problems.add("/until", "a future RFC 3339 time with an offset");
       },
       output: ConversationResult,
       run: (args) =>

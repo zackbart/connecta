@@ -184,7 +184,19 @@ describe("events", () => {
       recurrence: ["RRULE:FREQ=WEEKLY"],
     }).catch((error) => error);
     expect(refusal).toMatchObject({ code: "invalid_args" });
-    expect(refusal.message).toContain("start.dateTime");
+    expect(refusal.validation.issues.map((issue: { path: string }) => issue.path)).toEqual([
+      "/start/dateTime",
+      "/start/timeZone",
+    ]);
+    expect(refusal.message).toContain("/start/dateTime");
+    const reminders = await call(connector, "create_event", {
+      summary: "Reminders",
+      start: { dateTime: "2026-11-20T09:00:00Z" },
+      end: { dateTime: "2026-11-20T10:00:00Z" },
+      reminders: { useDefault: true, overrides: [{ method: "popup", minutes: 10 }] },
+    }).catch((error) => error);
+    expect(reminders.validation.issues.map((issue: { path: string }) => issue.path)).toEqual(["/reminders/overrides"]);
+    expect(reminders.message).toContain("/reminders/overrides");
     await expect(
       call(connector, "create_event", {
         summary: "Backwards",
