@@ -76,14 +76,14 @@ export default defineConfig((env: Env) => {
     // Always installed over the same D1 storage. An agent with no issued token
     // admits nothing.
     accessTokens: accessTokens(storage),
-    // Access proves identity. Maintainers get the full catalog at /mcp,
+    // Access proves identity. Maintainers use /mcp without a named pool,
     // manage shared credentials and agent tokens, and read activity. Other
     // people listed in a pool use that pool at the same /mcp URL and get their
-    // own connection-management view. Startup refuses an empty maintainer list.
+    // own connection-management view. Connector members narrow both. Startup refuses an empty maintainer list.
     maintainers: env.CONNECTA_MAINTAINERS.split(",")
       .map((id) => id.trim())
       .filter(Boolean),
-    // Everyone else uses a pool that lists them, which serves exactly its
+    // Everyone else uses a pool that lists them, which serves its
     // tools: people at plain /mcp (one pool per person, never a maintainer),
     // agents at /agent/<pool>. Members are
     // Access user ids or "agent:<agent>". The starter pool is the agent's base

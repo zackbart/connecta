@@ -90,9 +90,9 @@ export default defineConfig((env: Env) => {
     discovery: { catalogZeroTtlSeconds: 300 },
     auth: clerk ? [clerk] : [],
     // Required with Clerk: comma-separated Clerk user ids in CONNECTA_MAINTAINERS.
-    // Maintainers get the full catalog at /mcp, manage shared credentials and
+    // Maintainers use /mcp without a named pool, manage shared credentials and
     // agent tokens, and read activity. Other people listed in a pool use that
-    // pool at the same /mcp URL and get their own connection-management view.
+    // pool at the same /mcp URL and get their own connection-management view. Connector members narrow both.
     // Agents are never maintainers.
     maintainers: clerk
       ? (set("CONNECTA_MAINTAINERS") ?? "")
@@ -100,7 +100,7 @@ export default defineConfig((env: Env) => {
           .map((id) => id.trim())
           .filter(Boolean)
       : [],
-    // Each pool serves exactly its tools to its members: Clerk user ids at
+    // Each pool serves its tools to its members: Clerk user ids at
     // plain /mcp (one pool per person, never a maintainer), and "agent:<agent>"
     // for a declared agent at /agent/<pool>.
     // A member connects their own account on the pool's personal connectors.
