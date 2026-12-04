@@ -450,8 +450,8 @@ declared there, never the submitted path:
   Schema's default: an object is closed only where the schema says
   `additionalProperties: false`, and only such an object refuses an undeclared
   property. Paths through other objects, open values such as GitHub
-  `search_scoped` rows' `item`, and paths past a scalar are accepted; a miss
-  there is omitted from the selection.
+  `search_scoped` rows' `item`, and paths past a scalar are accepted. An absent
+  object property is omitted. A path that runs past a scalar keeps that scalar.
 - Hatch reads and writes check the first segment against the operation's
   declared response roots. An operation that declares no response properties
   refuses `fields`. The pinned index does not establish whether deeper levels
@@ -459,7 +459,7 @@ declared there, never the submitted path:
 
 **Declared but absent is not an error.** Optional values, empty lists and
 values that value safety or privacy filtering removed are ordinary. A declared
-path the current response lacks is never refused, and the selection omits it.
+property absent from the current response is omitted from the selection.
 
 **Hatch miss warnings.** A hatch answer adds `warnings: string[]` when a
 `fields` entry matched nothing anywhere in a nonempty response. Each warning
@@ -542,8 +542,9 @@ Write `fields` filters and reductions from it without a sampling read:
 - `anchor` is `data` when paths start at the read result's `data`, or `data[]`
   when the body is a list and each path applies to every item.
 - `fields` lists the declared paths a read can select, in the read and write
-  tools' `fields` coordinates; pass them unchanged, such as
-  `fields: ["data[].id"]`.
+  tools' `fields` coordinates. If `anchor` is `data[]` and `response.fields`
+  contains `id`, use `fields: ["id"]`. Use `fields: ["data[].id"]` when the
+  vendor body itself has a declared `data` list.
 - `withheld` is a best-effort, incomplete hint: the listed paths whose
   non-null values value safety always withholds or redacts, by a reviewed
   redaction path, a credential name, the deployment's sensitive-field choice
@@ -709,8 +710,10 @@ still establish that the key was accepted. Stored keys never reach agents.
 
 **Options.** `mode` is required: `"sandbox"` or `"production"`.
 `connectedAccount: "acct_example"` binds every call to that Connect account
-using Stripe-Account on v1 and Stripe-Context on v2. `readOnly: true` omits
-writes and refuses their calls on every endpoint. `authScope: "personal"`
+using Stripe-Account on v1 and Stripe-Context on v2. `readOnly: true`
+[makes this connection read-only](./integrating.md#make-one-connection-read-only):
+write calls are refused on every endpoint, native tool listings omit writes,
+and search and describe expose them as `callable: false`. `authScope: "personal"`
 partitions stored credentials by admitted owner instead of sharing a grant.
 `maxResultBytes` narrows this connector's inline result budget. There is no
 separate optional sensitive-field set: reviewed secret withholding applies to
@@ -915,8 +918,7 @@ The legacy hosted selector is unsupported; connect hosted MCP with generic
 `remoteMcp()` as described in [Hosted MCP migration](./hosted-mcp-migration.md).
 
 Without `pin`, `teamId` is a routing default, not a tenant restriction. On operations accepting
-team selectors, an explicit `teamId` or `slug` overrides it. `teamId: null` omits
-the default for personal-account calls. All named tools, hatch calls and uploads
+team selectors, an explicit `teamId` or `slug` overrides it. For personal scope, set `teamId: null` and omit `slug`. All named tools, hatch calls and uploads
 use the same routing. For example, a `hosting` call with
 `query: { slug: "studio" }` targets that team; it is not forced into team_example.
 Vercel token permissions enforce access. Set a suitably scoped token when access
@@ -988,8 +990,9 @@ read or read-write access. Exact repository grants can narrow their organization
 grant. Org grants require an organization installation with All repositories,
 including future repositories. Exact grants can use selected-repository installs.
 A grant binds repository IDs for the provider instance; reconfigure after reviewing
-a replacement repository or installation. Set readOnly:true for deployment-wide
-write refusal. Only deployment code can grant workflows:"write", and only on a
+a replacement repository or installation. Set `readOnly: true` on this GitHub
+connection to refuse its writes on every endpoint. For endpoint and pool policy,
+see [Writable and read-only endpoints](./auth.md#writable-and-read-only-endpoints). Only deployment code can grant workflows:"write", and only on a
 read-write scope. A merge requires this explicit grant because GitHub's head-SHA
 guard does not bind a concurrent base retarget.
 
@@ -1060,7 +1063,8 @@ const edge = cloudflare("edge", {
 
 **Credential.** Prefer a scoped user or account API token with only the required
 permissions and resources. Enter it in the operator UI. Verification first tests
-a user token; with `accountId`, it can test an account-owned token too. A legacy
+the user-token endpoint. If that returns `auth_required`, it tries the
+account-token endpoint using `accountId` or the only ID in `pin.accountIds`. A legacy
 `auth: { type: "globalApiKey" }` uses the key owner's email and API key fields;
 it requires `pin` unless `unpinned: true` explicitly accepts the whole estate.
 R2 accepts API tokens only. `authScope: "personal"` partitions human credentials;
@@ -1161,20 +1165,20 @@ import { googleAccount } from "@zackbart/connecta/google-account";
 
 const oauth = { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET };
 
-createConnecta({
-  connectors: [
-    ...googleAccount("google", {
-      purpose: "Staff mail, files and calendars",
-      oauth,
-      authScope: "personal",
-      accounts: { domain: "example.com" },
-    }),
-  ],
-  pools: { team: { tools: ["google_gmail", "google_calendar"], members: ["alice", "bob"] } },
+const google = googleAccount("google", {
+  purpose: "Staff mail, files and calendars",
+  oauth,
+  authScope: "personal",
+  accounts: { domain: "example.com" },
 });
 ```
 
-It returns an array; spread it into `connectors`.
+Add `...google` to the existing deployment's `connectors` and add
+`team: { tools: ["google_gmail", "google_calendar"], members: ["alice", "bob"] }`
+to its `pools`. See [Compose capabilities and access](./deploying.md#compose-capabilities-and-access)
+for required deployment settings, [Principals, visibility, and operators](./auth.md#principals-visibility-and-operators)
+for bare member IDs and personal grants, and [Downstream OAuth client registration](./auth.md#downstream-oauth-client-registration)
+for redirect registration.
 
 | Connector                                                                                                                        | What it is                                                                                                                                                                  |
 | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1291,7 +1295,12 @@ Security → Access and data control → API controls → Domain-wide delegation
 `https://www.googleapis.com/auth/gmail.settings.sharing`. Changes can take up
 to 24 hours. Full mailbox access is the only Gmail scope that permits permanent
 deletion; the settings scopes admit filters, vacation, IMAP/POP and language
-(`basic`) and forwarding, delegates and send-as aliases (`sharing`).
+(`basic`) and forwarding, delegates and send-as aliases (`sharing`). Google
+requires a Workspace service account with domain-wide delegation for
+administrative settings operations guarded by
+[`gmail.settings.sharing`](https://developers.google.com/workspace/gmail/api/auth/scopes#restricted_scopes),
+including forwarding-address changes, delegate management and send-as alias
+creation, deletion and verification.
 If key creation is blocked, an organization policy administrator must review
 `iam.disableServiceAccountKeyCreation` for that project.
 
@@ -1325,7 +1334,8 @@ offer less, set `readOnly: true` on the connection, or list only chosen tools
 `slides`, `forms`, `meet`, `people`,
 `calendar`) alternatively connects Google accounts through Connecta's
 downstream OAuth grant. It needs no Workspace administrator and also serves
-consumer Google accounts. To connect several products with one consent, use
+consumer Google accounts. Gmail administrative settings operations still require
+[domain-wide delegation](#gmail). To connect several products with one consent, use
 [`googleAccount()`](#google-account) instead:
 
 ```ts
@@ -1358,9 +1368,10 @@ grant per signed-in person: each connects their own account from the
 `authorize_connector` handoff or the member Connect page, and agents never see
 the connection. `"shared"` stores one grant a maintainer connects, such as a
 shared mailbox, for every caller of the pools that list the connector. `subject`
-mappings and pool owners do not apply. A read answered 401 renews once and is
-replayed once; a write answered 401 is never resent, its outcome is unknown, and
-it returns the authorization handoff unless the renewal succeeded. Disconnect
+mappings and pool owners do not apply. After a 401, only a read-classified GET
+or HEAD can replay after renewal. POSTs, including read-classified POSTs, get
+one attempt. See [Downstream OAuth on `api()`](./auth.md#downstream-oauth-on-api)
+for write reconciliation and authorization handoffs. Disconnect
 removes only Connecta's grant. No revocation endpoint is configured, because
 revoking at Google ends every grant the person gave the Google Cloud project,
 including its other OAuth clients and other connectors; a person removes access
@@ -1406,15 +1417,17 @@ connect. Construction refuses:
 - a repeated person;
 - a person map on a shared connection;
 - `accounts` in delegation mode;
-- at `createConnecta`, a bare id without exactly one interactive auth provider.
+- at `createConnecta`, a bare id unless exactly one interactive auth provider
+  declares a valid `activityActorNamespace`. Otherwise use the list form with
+  `person: { namespace, id }`.
 
 With `accounts` set, consent also requests `openid email` and sends
 `prompt=select_account consent`, so a person signed in to several Google
 accounts chooses one. Product scopes are unchanged. When the person returns,
 after the code exchange and before anything is stored, Connecta verifies the
-ID token in Google's token response: an RS256 signature by a key from Google's
-published JWKS, issuer `accounts.google.com`, this OAuth client as audience,
-and a current lifetime. An address rule matches the verified `email`, without
+ID token in Google's token response. Connecta verifies an RS256 signature against
+Google's published JWKS, an issuer of `https://accounts.google.com` or
+`accounts.google.com`, this OAuth client as audience, and a current lifetime. An address rule matches the verified `email`, without
 regard to case. A domain rule matches only Google's hosted-domain claim
 (`hd`), which only Google Workspace accounts carry. A consumer account with a
 verified address at that domain does not match. An account that does not match
@@ -1444,7 +1457,8 @@ unescaped; and Content-Type, Content-Transfer-Encoding
 and Content-Disposition values made of plain or quoted parameters. It refuses,
 sending nothing: comments in those headers, repeated or RFC 2231 extended
 parameters (`filename*=`; use an encoded word or an ASCII name), repeated
-headers, other charsets (ISO-2022-JP, Shift_JIS, EUC, GB, Big5, UTF-16/32,
+Content-Type, Content-Transfer-Encoding or Content-Disposition headers in the
+same MIME part, other charsets (ISO-2022-JP, Shift_JIS, EUC, GB, Big5, UTF-16/32,
 UTF-7), text that is invalid in its charset, a line that begins with a part
 boundary but is not an exact delimiter, header lines that are not fields, bare
 carriage returns, nesting over 8 levels or 256 parts, more than 4,096 encoded
@@ -1902,9 +1916,10 @@ field set: event details, guests and their responses are requested data. A
 conference entry point's `accessCode`, `passcode`, `password` and `pin` are
 permanently withheld on named tools and the hatch; the join link stays.
 `create_event` and `quick_add_event` are additive writes; updates, responses,
-moves and deletes are destructive. Invitation and change emails follow each
-write's `sendUpdates`; omitted, Google applies its own default. The hatch
-admits every indexed method behind its reviewed verdict, including sharing
+moves and deletes are destructive. `sendUpdates` requests Google's guest-notification
+policy; omission leaves the vendor default. For event creation, Google may still
+send some emails, and `none` can disrupt external-calendar sync. Discovery covers
+all 38 indexed methods. The hatch executes 33 reviewed methods, including sharing
 rules, calendar create/update/delete/clear, ownership transfer, the calendar
 list, settings, colors, instances and import. Push notification channels
 (every `watch` method and `channels.stop`) remain refused: they deliver to a
@@ -1965,7 +1980,7 @@ OAuth defaults to one shared grant; `authScope: "personal"` instead gives each
 owner a grant for the same fixed company. The requested
 `com.intuit.quickbooks.accounting` scope permits both reads and writes at Intuit.
 This provider defaults to `readOnly: true`. Set `readOnly: false` explicitly in
-deployment code to enable the three bounded named writes below. Connector,
+deployment code to enable the four bounded named writes below. Connector,
 endpoint and pool read-only policy still refuses writes before validation or
 dispatch. It reuses sealed grants, coordinated refresh,
 rotation and revocation. Access tokens last one hour; refresh authorization
@@ -2205,9 +2220,12 @@ in an admitted response, including subjects, translations and open
 attribute maps, has credential-bearing link queries withheld while ordinary
 links remain. Contact details are returned as customer data. GET lists that
 page with `starting_after` return `page.nextCursor`; search bodies carry
-their own `pagination.starting_after`. A conversation read without
-`query.page` returns only its 500 newest parts and says so in `warnings`;
-`query.page: 1` pages every part oldest first through `page.nextCursor`.
+their own `pagination.starting_after`. A conversation read without `query.page`
+returns up to 500 newest parts and emits a warning when it reaches that cap. For
+oldest-first paging, start with `query.page: 1`. For subsequent GET pages, pass
+`page.nextCursor` as top-level `cursor`, keeping the path and other query
+arguments including `per_page`, and omit `query.page` or `query.starting_after`
+respectively.
 Query arrays the contract declares `explode: false` are sent comma-joined.
 
 Intercom's default limit for private apps is 10,000 calls per minute per
