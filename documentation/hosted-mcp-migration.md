@@ -98,7 +98,7 @@ a static token is not an equivalent grant.
 This procedure applies to Stripe, Vercel, Cloudflare and GitHub. Keep the
 existing API connector and its ID. Add the generic hosted entry under a distinct
 ID, then grant only intended tool addresses. An independently configured hosted
-connection can retain its own ID and auth settings. For the former combined
+connection can retain its own ID and auth settings. If the old ID selected hosted OAuth on `stripe()`, `vercel()` or `cloudflare()`, keep that ID on the generic hosted `remoteMcp` entry and give the API connector a fresh ID, so existing grants keep naming hosted tools. Reusing the old ID for the API connector can move a grant to an API tool with the same name. For the former combined
 GitHub connector, keep its ID on `github()` so its App private-key slot and REST
 grants remain addressable. Give the generic hosted connection a fresh ID. Move
 only explicitly approved hosted addresses after checking their live names,
