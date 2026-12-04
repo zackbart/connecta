@@ -1509,7 +1509,7 @@ the notice whatever its threshold, since the notice is the first few hundred
 characters. One that rejects outright — Claude Code with
 `MAX_MCP_OUTPUT_TOKENS` set below 12,500 — needs a cap under twice its limit.
 
-For a lone text block without a separate read preview, the body is a prefix of what `connecta.result` pages, cut on a character boundary, so `nextOffset` continues exactly where it stops. A
+When a lone text block returns a byte-prefix preview and the notice includes a `resultId`, `nextOffset` is the byte immediately after the preview. A notice without a handle has no paging offset or action. A
 lone text block — including the one synthesized from `structuredContent` — is
 measured, stashed, previewed, and paged as its text: wrapping it in a content
 envelope added nothing but a second layer of JSON escaping, so a JSON payload
@@ -2003,7 +2003,7 @@ Connecta's confidentiality guarantee covers its own handling and persistence of
 depth; a downstream's deliberate disclosure of its own state is outside that
 guarantee. Binary blobs are not decoded to look for echoes.
 
-`input_required` means the downstream call is pending input. The handler may already have changed the target. Send the original opaque state and input responses through the sealed continuation. If continuation is unavailable, reconcile the target before making any fresh write.
+`input_required` means the downstream call is pending input. The handler may already have changed the target. Continue the same call with identical arguments, the sealed `requestState` Connecta returned, and the `inputResponses`. If continuation is unavailable, reconcile the target before making any fresh write.
 The sealed arguments digest prevents using that continuation for fresh write
 arguments. A timeout or other failure during a continuation leaves its nonce
 spent, so it cannot authorize a second attempt. Write continuations stop at an
@@ -2256,7 +2256,7 @@ unpadded base64url handoff token. If the link is invalid or expired, request a f
 `authorize_connector`. The URL expires after fifteen minutes and carries no browser authentication.
 A signing credential vault is required; deployments without either interactive provider return `unavailable`
 with a clear configuration message. Status reads stay passive and never expose
-a downstream authorization-server URL. These routes work without the UI. After OAuth consent or a credential update, retry a read or a write proven unapplied. If the failure reports an unknown write outcome or requires reconciliation, re-read the target before any fresh call. The next call reads a static credential update from the vault without a redeploy.
+a downstream authorization-server URL. These routes work without the UI. After OAuth consent or a credential update, check the original failure. If it has `reconciliationRequired: true`, `writeOutcome: "unknown"`, or `code: "write_outcome_unknown"`, re-read the affected target before deciding whether to make a fresh call. Otherwise follow the operation's recovery instructions. The next call reads a static credential update from the vault without a redeploy.
 
 ## Routing recovery
 
