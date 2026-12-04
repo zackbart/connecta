@@ -712,7 +712,7 @@ describe("meta-tool descriptions", () => {
         }
         const execute = surface.tools.find((tool) => tool.name === "execute_code")!.description as string;
         if (surface.tools.some((tool) => tool.name === "execute_read_code")) {
-          expect(execute).toContain("read-only programs belong in execute_read_code.");
+          expect(execute).toContain("Read programs: execute_read_code. Programs that write: execute_code.");
           expect(execute).not.toContain("Everything else");
         }
         if (name.startsWith("at a full inventory")) {
