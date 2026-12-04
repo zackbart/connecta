@@ -64,7 +64,17 @@ all diagnostic prose from metadata errors.
 
 The legacy `get_values` positional cursor uses a signed codec bound to read arguments, deployment, connection and caller. Modified and unsigned cursors fail before dispatch; this is content paging, not a vendor token or revision guarantee. Both named reads validate fields before sending, apply projections and retain `truncated`; cell reads also retain their content page. Named create, add and append operations retain `destructiveHint:false` annotations.
 
-[Sheets provider tests](../provider.test.ts) cover these assertions. The [step-2 evaluation notes](../../../../eval/baselines/notes-google-sheets-step2.md) record measurements, trials and historical verification.
+The [Sheets provider tests](../provider.test.ts) cover signed cursors and read projections. The [named tool declarations](../tools.ts) define the write annotations. The [step-2 evaluation notes](../../../../eval/baselines/notes-google-sheets-step2.md) record measurements, trials and historical verification.
+
+### Historical H9 timing samples
+
+H9 characterization on bigserv, Node 22.23.3, source imports through tsx,
+no deadline changes: at baseline 008251a8 import/factory were 3,784/51 ms,
+first call to first send/total 187/312 ms; warm reads 15–18/24–30 ms.
+The product sample was 2,969/94 ms, first send/total 137/235 ms,
+warm reads 13–17/24–25 ms, first operation search 80 ms. Heap delta
+including construction and three reads was 52.3 → 56.2 MB. These are
+single local samples under concurrent host load, not latency guarantees.
 
 ## OAuth mode (#1375)
 
