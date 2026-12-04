@@ -916,7 +916,7 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
           )) as { note?: string }
         ).note ?? "";
       const carried =
-        /At \d+ bytes this result is more than execute_code can carry \(262144\): call the tool directly and page it with connecta\.result\.$/;
+        /At \d+ bytes this result is more than execute_code can carry \(262144\)\. The batch already ran\. Do not call it again to recover these replies\. If a result handle is available, page it with connecta\.result\. Otherwise, re-read with get_presentation or get_page for deck changes, and list_comments for comments\.$/;
       expect(await note(routeNames("meta"))).toMatch(carried);
       expect(await note(routeNames("native-code"))).toMatch(carried);
       const native = await note(routeNames("native"));

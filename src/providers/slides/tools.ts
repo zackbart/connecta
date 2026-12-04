@@ -2283,7 +2283,7 @@ export function slidesTools({ connection }: { connection: Connection }): ApiTool
             if (!program) return result;
             return {
               ...result,
-              note: `${result.note ?? ""} At ${bytes} bytes this result is more than ${program} can carry (${BRIDGE_BYTES}): call the tool directly and page it with connecta.result.`.trim(),
+              note: `${result.note ?? ""} At ${bytes} bytes this result is more than ${program} can carry (${BRIDGE_BYTES}). The batch already ran. Do not call it again to recover these replies. If a result handle is available, page it with connecta.result. Otherwise, ${reread}.`.trim(),
             };
           }
           // Past any result: the save state and how to recover the ids stay;

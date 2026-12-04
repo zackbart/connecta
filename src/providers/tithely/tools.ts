@@ -134,7 +134,7 @@ export function tithelyTools({
   const limit = {
     default: pageSize,
     max: MAX_PAGE_SIZE,
-    description: `Rows per page. Tithe.ly allows 100; connecta asks for one extra to learn whether another page exists.`,
+    description: `Rows per page, at most 99.`,
   };
   const pageQuery = (args: { order?: "asc" | "desc" }, cursor: string | undefined, ask: number) => ({
     limit: ask,
@@ -285,14 +285,10 @@ export function tithelyTools({
     list(connection, {
       name: "list_payment_methods",
       description:
-        "List one donor's stored payment methods as type, brand, and last four, for the pm_ id a charge needs. Never card numbers or tokens.",
+        "List one donor's stored payment methods as type, brand, and last four, for the pm_ id a charge needs. Never card numbers or tokens. The provider returns stored payment methods in one response; this tool pages them locally, at most 99 per page.",
       filters: { accountId: AccountId },
       row: PaymentMethod,
-      limit: {
-        ...limit,
-        description:
-          "Stored payment methods per returned page, at most 99. The provider returns them in one response and this tool pages them locally.",
-      },
+      limit,
       cursor: "bound",
       page: (args, cursor) =>
         Effect.gen(function* () {

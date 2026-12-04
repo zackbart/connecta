@@ -41,9 +41,7 @@ const CONTRIBUTION_SCHEMA = Schema.Struct({
 
   "type": Schema.Literals(["CASH", "CRYPTO", "DAF", "MANUAL_CASH", "STOCK"]),
   "status": Schema.String,
-  "amount": Schema.Finite.annotate({
-    description: "Vendor contribution amount. Confirm its unit against a known gift before totaling.",
-  }),
+  "amount": Schema.Finite,
   "frequency": Schema.optionalKey(Schema.String),
   "contributionDate": Schema.optionalKey(Schema.String),
   "donor": Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
@@ -136,7 +134,7 @@ const SUBSCRIPTION_SCHEMA = Schema.Struct({
 
   "donorId": Schema.String,
   "status": Schema.String,
-  "amount": Schema.Finite.annotate({ description: "Subscription amount in dollars." }),
+  "amount": Schema.Finite,
   "frequency": Schema.String,
   "startDate": Schema.optionalKey(Schema.String),
   "nextPaymentDate": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
@@ -463,7 +461,7 @@ export function overflowTools({ connection, pageSize }: { connection: Connection
     list(connection, {
       name: "list_contributions",
       description:
-        "List gifts (cash, stock, crypto, DAF, manual) with status, amount, campaign, deposit, and donor name. Donor contact details stay in get_donor.",
+        "List gifts (cash, stock, crypto, DAF, manual) with status, amount, campaign, deposit, and donor name. Donor contact details stay in get_donor. Confirm the contribution amount unit against a known gift before totaling.",
       filters: {
         "minimumUpdatedDate": Schema.optionalKey(
           Schema.String.check(Schema.isPattern(new RegExp("^\\d{4}-\\d{2}-\\d{2}", "u"))).annotate({
@@ -543,7 +541,7 @@ export function overflowTools({ connection, pageSize }: { connection: Connection
     read(connection, {
       name: "get_contribution",
       description:
-        "Get one contribution by id with its status, amount, campaign, deposit, and donor name. Refunds and chargebacks are separate lists.",
+        "Get one contribution by id with its status, amount, campaign, deposit, and donor name. Refunds and chargebacks are separate lists. Confirm the contribution amount unit against a known gift before totaling.",
       input: Schema.Struct({
         "contributionId": Schema.String.check(Schema.isPattern(new RegExp("^[0-9a-fA-F]{24}$", "u"))).annotate({
           description: "24-hex id from list_contributions.",
@@ -839,7 +837,7 @@ export function overflowTools({ connection, pageSize }: { connection: Connection
     list(connection, {
       name: "list_subscriptions",
       description:
-        "List recurring gifts with status, amount, frequency, next payment date, and campaign — for the nonprofit or, given donorId, one donor.",
+        "List recurring gifts with status, amount, frequency, next payment date, and campaign — for the nonprofit or, given donorId, one donor. Subscription amounts are in dollars.",
       filters: {
         "donorId": Schema.optionalKey(
           Schema.String.check(Schema.isPattern(new RegExp("^[0-9a-fA-F]{24}$", "u"))).annotate({

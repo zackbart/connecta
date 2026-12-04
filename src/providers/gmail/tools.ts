@@ -1957,7 +1957,7 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       name: "forward_message",
       writeSteps: { original: "once", raw: "once", write: "once" },
       description:
-        "Forward a Gmail message now, in its thread, with the original attached as an .eml carrying all its attachments. In a reply, omission or an empty to list uses Reply-To or From even when cc or bcc is supplied. Irreversible: a sent message cannot be recalled.",
+        "Forward a Gmail message now, in its thread, with the original attached as an .eml carrying all its attachments. Irreversible: a sent message cannot be recalled.",
       annotations: { readOnlyHint: false, destructiveHint: true },
       run: (args) =>
         Effect.gen(function* () {
@@ -2031,7 +2031,7 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
     {
       name: "send_draft",
       description:
-        "Send a saved Gmail draft now by its stable draft id, exactly as saved; Gmail then removes the draft. In a reply, omission or an empty to list uses Reply-To or From even when cc or bcc is supplied. Irreversible: a sent message cannot be recalled.",
+        "Send a saved Gmail draft now by its stable draft id, exactly as saved; Gmail then removes the draft. Irreversible: a sent message cannot be recalled.",
       annotations: { readOnlyHint: false, destructiveHint: true },
       run: (args) =>
         Effect.gen(function* () {
