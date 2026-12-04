@@ -90,7 +90,7 @@ later calls before the host-call limit. Resume with nextOffset; reassemble the f
 \`\`\`js
 async () => {
   const page = await connecta.result("result-id", { offset: 0 });
-  return { text: page.text, nextOffset: page.nextOffset, hasMore: page.hasMore };
+  return { preview: page.text.slice(0, 2000), nextOffset: page.nextOffset, hasMore: page.hasMore };
 }
 \`\`\`
 

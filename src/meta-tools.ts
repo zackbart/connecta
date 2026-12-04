@@ -509,7 +509,7 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
       return {
         truncated: true,
         totalBytes,
-        hint: `${results.write ? WRITE_ALREADY_RAN + " Read its target to verify its state, or report unavailable output. " : "For a read, request the value as JSON to recover it. "}Paging is unavailable: text contains unpaired surrogates and cannot be paged as text.`,
+        hint: `${results.write ? WRITE_ALREADY_RAN + " Read its target to verify its state, or report unavailable output. " : "For a read, confirm the downstream operation is safe to repeat before requesting JSON output. Never repeat a write for output. "}Paging is unavailable: text contains unpaired surrogates and cannot be paged as text.`,
       };
     const id = crypto.randomUUID();
     try {
