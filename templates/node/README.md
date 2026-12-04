@@ -303,7 +303,7 @@ connector count, the executor, the tool count, the negotiated MCP version, and
 the package version:
 
 ```text
-Connecta doctor passed: 1 connector(s), QuickJS executed, prescribed 7-tool surface, MCP <version>, package <version>.
+Connecta doctor passed: 1 connector(s) reported by /health, QuickJS executed, prescribed 7-tool surface, MCP <version>, package <version>.
 ```
 
 The count is deployment health, not proof of connector reach; verify reach with

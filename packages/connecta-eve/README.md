@@ -425,11 +425,8 @@ helper places an Eve guide before it, built from the endpoint's
   or reductions, use the program route. Search with
   `async () => await connecta.search({ query: 'list invoices', safety: 'readOnly', includeSchemas: 'compact' })`;
   choose a matching callable result and use its schema or `connecta.describe`
-  before calling when arguments are unknown. The helper's current sample uses
-  a first search result directly; supply this guidance until it is updated.
-- **Native pools:** The helper currently suggests constructing native names and
-  promises an authorization link. Supply the following corrected guidance in
-  your agent instructions until the helper is updated. Under a connection named `connecta`, names usually look like
+  before calling when arguments are unknown.
+- **Native pools:** The helper's guide gives this routing; mirror it in your own agent instructions. Under a connection named `connecta`, names usually look like
   `connecta__<connector>__<tool>` for reads and `connecta__<connector>__WRITE__<tool>`
   for writes. Search for the operation and connector, scope to `connecta__`, and
   use the exact Eve tool name and input schema returned by discovery for a

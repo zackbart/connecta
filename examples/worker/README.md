@@ -613,8 +613,7 @@ Each shape moves to the one `CONNECTA_DB` binding:
   `database_id`, replace the copied `d1-storage.ts` / `d1-activity.ts` imports
   with `@zackbart/connecta/d1`, and delete those files. A deployment that
   called `pruneActivity` from a cron drops that call: retention is
-  `d1ActivityStore(db, { retentionDays })`. Remove its `scheduled()` export
-  and its Cron Trigger together using an owner-approved procedure. A configuration without a `triggers` key leaves the
+  `d1ActivityStore(db, { retentionDays })`. Remove its `scheduled()` export and delete its Cron Trigger in the Worker's dashboard settings in the same change; confirm the trigger is gone before continuing. A configuration without a `triggers` key leaves the
   deployed trigger in place, and every tick then fails with
   `Handler does not export a scheduled() function`. A binding rename
   changes only the name the Worker sees; the database and its rows stay. An
@@ -625,9 +624,7 @@ Each shape moves to the one `CONNECTA_DB` binding:
 - **Activity and storage in two databases** (`ACTIVITY_DB` and `STORAGE_DB`).
   Bind the storage database as `CONNECTA_DB`. Activity is history: either
   start it fresh in `CONNECTA_DB`, or copy it once before deploying 0.29,
-  while the target has no `tool_call_activity` table. Obtain an owner-approved
-  legacy exception or a verified, profile-scoped export and import procedure
-  before copying; then remove the `ACTIVITY_DB` binding.
+  while the target has no `tool_call_activity` table. To copy it, export the `tool_call_activity` table from the activity database and import it into the storage database as Cloudflare's [D1 import and export guide](https://developers.cloudflare.com/d1/best-practices/import-export-data/) describes, using the deployment's own account. Then remove the `ACTIVITY_DB` binding.
 - **Workers KV** (`CONNECTA_KV` and `cloudflare-kv.ts`). Workers KV is no longer
   supported: `createConnecta` refuses storage without `compareAndSet` at boot.
   Copy its state into D1 once, as described below, so OAuth grants, vault
