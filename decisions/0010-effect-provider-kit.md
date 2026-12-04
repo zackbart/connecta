@@ -85,7 +85,7 @@ costs. Prototype figures and baseline instructions are historical.
 
 [0009](./0009-effect-native-rewrite.md) chose to rebuild the HTTP layer on
 Effect and sequenced the work as B.1–B.5. This record fixed the design of
-B.1–B.4 and the gate B.5 had to pass before Phase C started. A prototype under
+B.1–B.4 and defined the B.5 migration gate. A prototype under
 `src/http/` ran three Tithe.ly tools from a side file
 (`src/providers/tithely/kit-prototype.ts`): the reads `get_charge` and
 `list_charges`, and the write `tithely_api_mutate`, with its credential, error
