@@ -5,7 +5,12 @@ For current versions, follow [deployment upgrades](./deploying.md#upgrade-an-exi
 and [hosted MCP migration](./hosted-mcp-migration.md); hosted selectors below
 are historical.
 
-A dual provider requires `auth`. `{ type: "oauth" }` connects the vendor's
+For a current upgrade, use [hosted MCP migration](./hosted-mcp-migration.md)
+and the maintained [Stripe](./providers.md#stripe), [Vercel](./providers.md#vercel),
+and [Cloudflare](./providers.md#cloudflare) setup sections. The factory examples
+and hosted behavior described below apply to 0.31, not current factory setup.
+
+In 0.31 a dual provider requires `auth`. `{ type: "oauth" }` connects the vendor's
 hosted MCP server, OAuth only. A key type connects Connecta's REST connector
 with an operator-managed credential. There is no default, and one connector id
 uses one implementation: configure two ids for both.
@@ -17,31 +22,31 @@ For the 0.35 argument and paging changes, use [Stripe surface migration](./provi
 
 ## Choose OAuth or an API key
 
-Import `stripe` from `@zackbart/connecta/providers/stripe`. Choose one of two setup paths:
+In 0.31, import `stripe` from `@zackbart/connecta/providers/stripe`. Choose one of two setup paths:
 
 ```ts
 // OAuth: Stripe's hosted MCP. Authorize the connection with Stripe.
 stripe("billing", { purpose: "Payments", auth: { type: "oauth" } });
-stripe("billing", { purpose: "Revenue reports", auth: { type: "oauth" }, readOnly: true });
 
 // API key: Connecta's REST connector. Paste the key into this connection in the operator UI.
 stripe("billing", { purpose: "Payments", auth: { type: "apiKey" }, mode: "production" });
-stripe("billing", { purpose: "Revenue reports", auth: { type: "apiKey" }, mode: "production", readOnly: true });
 ```
 
 For an API key, set `mode` to `"production"` or `"sandbox"` to match the key.
 Use a secret (`sk_`) or restricted (`rk_`) key. For read-only access, prefer a
 restricted `rk_` key configured with only read permissions: Stripe enforces
-those permissions too. Connecta's `readOnly: true` omits non-read tools and
-refuses their calls on every endpoint. Omit it for the default writable connector;
-endpoint restrictions still apply. OAuth needs no `mode` and can reach both live
+those permissions too. Connector-level `readOnly: true` arrived in 0.34.1.
+Current releases refuse its writes, omit them from native tool listings, and
+expose them as `callable: false` in search and describe. See
+[writable and read-only endpoints](./auth.md#writable-and-read-only-endpoints)
+for current enforcement. OAuth needs no `mode` and can reach both live
 and sandbox accounts through Stripe's account selectors.
 
 Stripe's hosted MCP server stops accepting secret keys and untagged
 restricted keys on 2026-10-31; Stripe still documents agent-tagged restricted
 keys for it. Connecta's hosted Stripe connection is OAuth only either way, and
-every key, tagged or not, uses the REST connector. Every `stripe()` call must
-now name `auth`:
+every key, tagged or not, uses the REST connector. In 0.31 every `stripe()` call must
+name `auth`:
 
 ```ts
 connectors: [
@@ -68,7 +73,7 @@ connectors: [
 ];
 ```
 
-| 0.30 configuration                               | Now                                                                                                                  |
+| 0.30 configuration                               | 0.31 configuration                                                                                                   |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | No `auth`, or `auth: { type: "oauth" }`          | `auth: { type: "oauth" }`. Same endpoint, reviewed catalog, guide conventions, and grant.                            |
 | `auth: { type: "headers", headers }` with `mode` | `auth: { type: "apiKey" }` with `mode`. Paste the key into the connection in the operator UI; literal keys are gone. |
@@ -109,7 +114,7 @@ and use generic `remoteMcp()` for the hosted server.
 
 ## Vercel
 
-Every `vercel()` call must now name `auth`. `surface` is gone, and so are the
+In 0.31 every `vercel()` call must name `auth`. `surface` is gone, and so are the
 0.29 ownership rules that made the REST complement refuse whatever the hosted
 server also covered: each implementation is complete on its own.
 
@@ -120,7 +125,7 @@ connectors: [
 ]
 ```
 
-| 0.30 configuration                                                    | Now                                                                                                                                                           |
+| 0.30 configuration                                                    | 0.31 configuration                                                                                                                                            |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | No `surface`, or `surface: "mcp"`                                     | `auth: { type: "oauth" }`. Same endpoint, reviewed catalog, and grant.                                                                                        |
 | `surface: "api"` with `teamId` or `baseUrl`                           | `auth: { type: "token" }` with the same options. A token stored for the same connector id carries over; run its Test action.                                  |
@@ -130,7 +135,7 @@ connectors: [
 | `verify_project_domain`, `remove_project_domain`, `delete_deployment` | `vercel_api_write` with the operation from `vercel_api_search`, such as `DELETE /v13/deployments/{id}`.                                                       |
 | `vercel_api_upload` with any path and headers                         | `vercel_api_upload` on octet-stream operations in the index (`POST /v2/files`, project avatars, Remote Cache artifacts); Connecta computes `x-vercel-digest`. |
 
-The token connector serves `vercel_api_search`, `vercel_api_details`,
+The 0.31 token connector serves `vercel_api_search`, `vercel_api_details`,
 `vercel_api_read`, and `vercel_api_write` over Vercel's OpenAPI document,
 pinned by content hash because Vercel does not version it. Every call is
 checked against the pinned index before it is sent, and results arrive as
@@ -139,7 +144,9 @@ variable tools (`list_project_env_vars`, `upsert_project_env_var`,
 `update_project_env_var`, `delete_project_env_var`),
 `get_deployment_build_logs` (build events, never following), `get_runtime_logs`
 (the runtime stream, stopped after `waitMs` or `maxRows`), and
-`vercel_api_upload`.
+`vercel_api_upload`. For current tools, including `list_projects`, see
+[Vercel setup](./providers.md#vercel). For environment deletion, `limit`, and
+signed paging, use the [0.35 Vercel mappings](./provider-migration-0.35.md#vercel).
 
 Value safety follows a reviewed table bundled with the connector.
 Every operation whose response schema in the pinned spec may carry a credential
@@ -166,16 +173,18 @@ purchases, `deploy_to_vercel`, and access grants for protected URLs exist only
 on the hosted OAuth connection. Programs calling those tools need an OAuth
 connector beside the token connector.
 
-The hosted connection now lists `filter_project_envs`, `get_project_env`,
+The 0.31 hosted connection lists `filter_project_envs`, `get_project_env`,
 `create_project_env`, and `edit_project_env`, which 0.29 hid. The two reads can
-return decrypted values, so they are reviewed as writes, and a `readOnly`
-endpoint refuses them. Vercel admits only reviewed and approved MCP clients to its
+return decrypted values, so they are reviewed as writes that a 0.31 read-only
+program cannot call. In-scope direct writes could still use the host's
+destructive route. For current policy, see [hosted MCP migration](./hosted-mcp-migration.md)
+and [endpoint access](./auth.md#writable-and-read-only-endpoints). Vercel admits only reviewed and approved MCP clients to its
 hosted server; if authorization is refused for that reason, the deployment
 needs Vercel's approval or a token connector. Read the connector runtime guide with `connecta.skill("connector:<id>")` in `execute_code` for its usage conventions.
 
 ## Cloudflare
 
-Every `cloudflare()` call must now name `auth`. 0.30 defaulted to hosted MCP
+In 0.31 every `cloudflare()` call must name `auth`. 0.30 defaulted to hosted MCP
 when `surface` was omitted; that default is gone with `surface` itself:
 
 ```ts
@@ -199,7 +208,7 @@ connectors: [
 ];
 ```
 
-| 0.30 configuration                                   | Now                                                                                                                                      |
+| 0.30 configuration                                   | 0.31 configuration                                                                                                                       |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | No `surface`, or `surface: "mcp"`, with OAuth        | `auth: { type: "oauth" }`. Same endpoint, catalog, and grant.                                                                            |
 | `surface: "mcp"` with `auth: { type: "credential" }` | `auth: { type: "apiToken" }`: bearer tokens no longer reach `mcp.cloudflare.com`. A token stored for the same connector id carries over. |
@@ -208,7 +217,7 @@ connectors: [
 | `credential` override                                | Removed; the credential slot's copy is fixed.                                                                                            |
 | `callAdmission` with hosted MCP                      | Unchanged under `auth: { type: "oauth" }`.                                                                                               |
 
-The key connector is complete on its own. JSON writes that 0.30 refused on an
+The 0.31 key connector is complete on its own. JSON writes that 0.30 refused on an
 API token (they belonged to hosted `execute`) go through
 `cloudflare_api_write`, checked against a pinned API index before they are
 sent. The 23 hand-written reads (`get_zone`, `list_dns_records`,
@@ -219,7 +228,8 @@ projections. `list_accounts`, `list_zones`, and `cloudflare_api_upload` keep
 their names (upload now takes `parts` for multipart); `verify_api_token` and
 `verify_global_api_key` become `verify_credential`; `cloudflare_api_get` and
 `cloudflare_api_mutate` become `cloudflare_api_read` and `cloudflare_api_write`.
-`graphql_query` is new.
+`graphql_query` is new in 0.31. For current `fields` and the `data.result`
+envelope, see the [0.35 Cloudflare mappings](./provider-migration-0.35.md#cloudflare).
 
 Credentials stay in the dashboard. The key connector refuses every operation
 that mints, rotates, or returns a credential (API tokens, Access service
@@ -228,12 +238,13 @@ hooks) and redacts stored secrets on every result. A pinned connector refuses
 operations that name no account or zone unless they are reviewed safe, such
 as `/certificates` and `/memberships/{id}`.
 
-Read-only endpoints: hosted `execute` is always a write, even for a program
-that only reads, so a `readOnly` endpoint on an OAuth connector reaches only
-`search`.
+In 0.31 hosted `execute` is a write even for a program that only reads, so a
+read-only program cannot call it. In-scope direct writes could still use the
+host's destructive route. For current policy, see [hosted MCP migration](./hosted-mcp-migration.md)
+and [endpoint access](./auth.md#writable-and-read-only-endpoints).
 Use an API-token connector for read-only API access.
 
-Lost on each path. OAuth has no index validation, named tools, GraphQL tool,
+In 0.31, lost on each path: OAuth has no index validation, named tools, GraphQL tool,
 upload tool, or pin; Cloudflare's OAuth grant is the only boundary. A key has
 no hosted `search` over Cloudflare's live OpenAPI document; the pinned index
 replaces it and `providers:check` reports when it falls behind. A Global API
@@ -271,8 +282,9 @@ one; read or rotate withheld secrets in the vendor's dashboard.
   param but not its message. Create client-side sessions and links from your
   own server code.
 
-- **Vercel** replaces environment values with `"[redacted]"` instead of
-  dropping the field, and withholds Vercel's error text for every reviewed
+- **Vercel**: Reviewed hatch replies can carry `"[redacted]"` at environment-value
+  paths. Named environment tools return metadata and omit the value field.
+  Vercel's error text is withheld for every reviewed
   operation and every operation whose request takes a credential-named
   field, not only secret families. Audit event invite codes, integration
   drain headers, and route header values are redacted too.

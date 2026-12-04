@@ -11,7 +11,10 @@ Review the following changes before updating the package pin.
 Maintainers now land on Overview at `/`. Endpoints is at `/endpoints`, and
 `/access` redirects to `/endpoints`. Update saved links and browser automation
 that expected Endpoints at `/`, including row links: `/#mcp/support` becomes
-`/endpoints#mcp/support`. Members still get their member page on every operator
+`/endpoints#mcp/support`. For a direct upgrade to a current version, use
+`/endpoints#pool:support`. The default endpoint uses `/endpoints#default`.
+See the [current bookmark mapping](./plain-mcp-upgrade.md) and test the
+destination for the target version. Members still get their member page on every operator
 page path. MCP client URLs (`/mcp`, `/mcp/<pool>` and `/agent/<pool>`) do not change
 in 0.34. Current versions serve people only at plain `/mcp`; see
 [Move people to plain `/mcp`](./plain-mcp-upgrade.md).
