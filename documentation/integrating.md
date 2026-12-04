@@ -292,7 +292,7 @@ single attempt. Workers use native fetch with manual redirects; failures after
 dispatch remain unknown and non-retryable.
 
 Every answer on the MCP transport is bounded as it streams, and nothing past a
-bound is read. The transport bound for a tool reply is the larger of `results.maxStashBytes` and 8 MiB. Each `*/list` reply uses the larger of that tool bound and 32 MiB. Other replies use the tool bound, with HTTP errors and 202 responses handled as described below. Result retention has a separate stash budget and can decline a result the transport accepted. A JSON body past its
+bound is read. For ordinary MCP transport replies, the tool bound is the larger of `results.maxStashBytes` and 8 MiB. Each listing page uses the larger of that tool bound and 32 MiB; other replies use the tool bound, with HTTP errors and 202 responses handled as described below. With downstream Skills enabled, `skills/list` and `resources/read` use their dedicated bounds. Result retention has a separate stash budget and can decline a result the transport accepted. A JSON body past its
 bound, declared by `Content-Length` or counted, fails; on an event stream each
 event is bounded, progress and other events still arrive as they complete, and
 an answer resumed with `Last-Event-ID` is bounded and answered as the request
@@ -306,8 +306,7 @@ A tool call answered past its bound fails as non-retryable
 call with the tool's filters, fields, pagination or range. A write answered past
 the bound was sent and answered, so it also reports `writeOutcome: "unknown"`
 and is never sent again. Raise `results.maxStashBytes` to accept larger answers;
-memory, especially a Worker isolate's, then bounds them. Downstream Skills
-listings and reads keep their own bounds.
+memory, especially a Worker isolate's, then bounds them.
 
 Remote catalogs evolve. Discovery, direct calls, and programs enforce the
 current annotations and `ConnectaConfig.classification` overrides. A leftover

@@ -130,7 +130,7 @@ ends or is canceled. TLS certificates for both proxy and destination use Node's
 normal trust configuration; TLS interception requires operator-configured trust.
 
 The sender ignores `NODE_USE_ENV_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` and global
-dispatchers. Ordinary remote MCP resource reads use native fetch and its proxy settings. The `listen({ proxy })` option controls owned sends, including OAuth discovery. Set the host's native-fetch proxy policy too if ordinary resource reads require proxy egress. CONNECT failure before destination dispatch is a known unsent failure;
+dispatchers. Ordinary remote MCP resource reads use native fetch and its proxy settings. The `proxy` option on `listen(connecta, { port, proxy })` controls owned sends, including OAuth discovery. Set the host's native-fetch proxy policy too if ordinary resource reads require proxy egress. CONNECT failure before destination dispatch is a known unsent failure;
 a connection failure after a write dispatch is unknown and non-retryable.
 Neither case automatically repeats the write. A credential POST is never
 replayed by the sender, including after HTTP 421, a reset or a 503. An uncertain
@@ -152,7 +152,7 @@ Worker, D1 database, Worker Loader, secrets, and Access applications.
 | Protect secrets and retain data      | [Secrets and state](../examples/worker/README.md#secrets-and-state) and [destroying and recovering](../examples/worker/README.md#destroying-and-recovering)                                                    |
 | Configure human and agent access     | [Cloudflare Access](../examples/worker/README.md#cloudflare-access), [agent bypass](../examples/worker/README.md#let-agents-through-access), and [machine tokens](../examples/worker/README.md#machine-tokens) |
 | Move an existing Wrangler deployment | [Take over existing resources](../examples/worker/README.md#moving-a-wrangler-deployed-worker-to-alchemy)                                                                                                      |
-| Run locally and verify a deploy      | [Local development](../examples/worker/README.md#local-development) and [verification](../examples/worker/README.md#verify-after-deploying)                                                                    |
+| Run locally and verify a deploy      | [Local development](../examples/worker/README.md#local-development), [edge checks](../examples/worker/README.md#verify-after-deploying), and [Worker doctor](#verify-a-worker-behind-access)                   |
 
 Retain the example's [compatibility flags and entrypoint wiring](../examples/worker/README.md#files).
 The [agent bypass notes](#agent-endpoints-behind-cloudflare-access) below record
@@ -186,7 +186,7 @@ The Worker example's `alchemy.run.ts` declares both applications:
 3. In the shipped Worker example, point each agent at `https://<host>/agent/<pool>` with
    `Authorization: Bearer cta_…` and drop its `CF-Access-Client-Id` and
    `CF-Access-Client-Secret` headers. The pool must list `"agent:<name>"`.
-4. Verify every host in use after the change has settled; repeat checks until they agree for several consecutive rounds. For a primary-only custom-domain move, verify the old host remains protected. An unauthenticated `/agent/<pool>` probe reaches Connecta when it yields 401 with bare `WWW-Authenticate: Bearer` and `error.code: "host_auth_required"`. Unauthenticated `/mcp` and `/` must receive Access's refusal, which can be a Managed OAuth 401 with `realm="OAuth"` and an `invalid_token` body. Follow [Verify after deploying](../examples/worker/README.md#verify-after-deploying), then run [the Worker doctor check](#verify-a-worker-behind-access) against this Worker origin and a pool that lists the agent.
+4. Verify every host in use after the change has settled; repeat checks until they agree for several consecutive rounds. For a primary-only custom-domain move, verify the old host remains protected. An unauthenticated `/agent/<pool>` probe reaches Connecta when it yields 401 with bare `WWW-Authenticate: Bearer` and `error.code: "host_auth_required"`. Unauthenticated `/mcp` and `/` must receive Access's refusal, which can be a Managed OAuth 401 with `realm="OAuth"` and an `invalid_token` body. For the remaining edge checks, use only the probes in [Verify after deploying](../examples/worker/README.md#verify-after-deploying). With Access service-token headers, `/health` must return 200 and `/ui/api/config` must return 403 `Cloudflare Access human identity required`; a 401 means the Worker did not receive `ctx.access`. Then run [the Worker doctor check](#verify-a-worker-behind-access) against this Worker origin and a pool that lists the agent.
 
 The bypass makes `/agent/*` reachable from the internet without Access. An agent presents a stored `cta_` token or a configured [Vercel workload bearer](./auth.md#vercel-workload-credentials) and must belong to the target pool. Connecta gives every other spelling of the agent namespace a 404 before auth because Access normalizes paths while the Worker sees the raw path. Connecta never reads `ctx.access` at `/agent/*`.
 
@@ -482,24 +482,31 @@ reproduce the request with a client you control.
 
 ### Verify a Worker behind Access
 
-For a Worker protected by Access, `/health` still needs edge admission even though `/agent/*` bypasses Access. Follow the [service-token policy procedure](../examples/worker/README.md#verify-after-deploying). Inject `CONNECTA_TOKEN`, `CF_ACCESS_CLIENT_ID`, and `CF_ACCESS_CLIENT_SECRET` from the deployment secret store, then run:
+For a Worker protected by Access, `/health` still needs edge admission even though `/agent/*` bypasses Access. The example's Worker-level `ConnectaAccess` application needs a service-token policy. Create a token in the deployment's Cloudflare profile:
 
 ```sh
-npx connecta doctor --url https://connecta.example.com --pool assistant
+cf zero-trust access service-tokens create --profile <deployment-profile> --name connecta-doctor
 ```
 
-Alternatively append `--dotenv .env.doctor` and keep that file Git-ignored and readable only by the operator.
+Capture the one-time client secret through a private operator session or non-logging importer and save it directly to the secret store, along with the client ID. Put only the service token's resource ID in the second `ConnectaAccess` policy in `alchemy.run.ts`, then redeploy the same stage. The service headers admit the health probe at the edge; only the `cta_` token authenticates the agent endpoint inside Connecta.
 
-The service headers admit the health probe at the edge; only the `cta_` token
-authenticates the agent endpoint inside Connecta. If the operator UI is enabled, maintainer-authenticated
-`connecta doctor --config --url <public-url>` (on Node, `CONNECTA_TOKEN` set to a
-maintainer's current Clerk session token issued for this deployment's origin;
-Clerk OAuth access tokens are refused here, and Access on Workers has no
-non-browser maintainer credential, so otherwise use the UI's Settings page) prints the caller-scoped
-configuration snapshot as JSON. It runs no diagnostic program and prints no
-raw HTTP failure body. [Operator UI](./operator-ui.md) describes the returned
-configuration, live facts, and permission rules. The config route is a human
-endpoint: an agent token cannot authenticate it.
+Inject `CONNECTA_TOKEN`, `CF_ACCESS_CLIENT_ID`, and `CF_ACCESS_CLIENT_SECRET` from the deployment secret store. Use the actual Worker origin and a pool that lists the agent; the shipped example's pool is `ci`:
+
+```sh
+npx connecta doctor --url https://connecta.example.com --pool ci
+```
+
+Alternatively append `--dotenv .env.doctor` and keep that file Git-ignored and readable only by the operator. On Workers, use the operator UI's Settings page for the configuration snapshot; Access has no non-browser maintainer credential.
+
+### Inspect Node configuration
+
+If the operator UI is enabled, run the config check in a fresh invocation environment with only the Node maintainer's current Clerk session bearer for this deployment's origin in `CONNECTA_TOKEN`. Ensure `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are absent from that environment:
+
+```sh
+npx connecta doctor --config --url http://localhost:8787
+```
+
+Use the actual Node origin. Clerk OAuth access tokens are refused here. The command prints the caller-scoped configuration snapshot as JSON, runs no diagnostic program, and prints no raw HTTP failure body. [Operator UI](./operator-ui.md) describes the returned configuration, live facts, and permission rules. The config route is a human endpoint: an agent token cannot authenticate it.
 
 Health success alone does not prove a client can authenticate or reach an
 integration. Check client connection and a bounded read through a chosen
