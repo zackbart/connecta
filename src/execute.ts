@@ -2682,7 +2682,7 @@ function connectorInventory(connectors: readonly InventoryConnector[], maxBytes:
  */
 const READ_PROGRAM_DESCRIPTION = (hostLimits: { maxHostCalls: number }, inventory: string) =>
   `Run a JavaScript program across connected services. The host sees this route as read-only.
-Same API as ${META_ROUTES.program}; ${hostLimits.maxHostCalls} host calls. Search and describe mark refused tools callable: false; refused calls remain unsent if caught. Follow recovery guidance. Read-repeatable tools can include source writes. Check search_tools for the exact address before ${META_ROUTES.write} or ${META_ROUTES.program}. Use async () => { ... }, connecta.search({ query }), connecta.describe({ address }), connecta.call(address, args), connecta.result(resultId, { offset }). Check await connecta.budget(); return partial results and nextOffset or provider cursor.
+Same API as ${META_ROUTES.program}; ${hostLimits.maxHostCalls} host calls. Search and describe mark refused tools callable: false; refused calls remain unsent if caught. Read-repeatable tools can write at source: check an unknown write's target first; never rerun for output. Check search_tools for the exact address before ${META_ROUTES.write} or ${META_ROUTES.program}. Use async () => { ... }, connecta.search({ query }), connecta.describe({ address }), connecta.call(address, args), connecta.result(resultId, { offset }). Check await connecta.budget(); return partial results and nextOffset or provider cursor.
 ${inventory}`;
 
 function programLead(routes: AgentRouteNames, readOnly: boolean, native: boolean, readRoute: boolean): string {
@@ -2711,13 +2711,13 @@ const executeDescription = (
 ${native || routes === routeNames("code") || readOnly ? "" : `Known read: ${routes.read}. Known write: ${routes.write}. `}${readOnly ? (native ? "Read-only: classified writes are refused; served reads can have source side effects." : "Read-only: classified writes are refused; served reads can have source side effects.") : "Permitted writes may need host approval."} Limits: ${hostLimits.maxHostCalls} host calls, ${readOnly ? "" : `${maxWrites} writes, `}${hostLimits.callTimeoutMs === hostLimits.hostCallTimeoutMs ? `${hostLimits.callTimeoutMs / 1_000}s default call/result/skill/read, discovery: catalog/run limits` : `${hostLimits.callTimeoutMs / 1_000}s default call, ${hostLimits.hostCallTimeoutMs / 1_000}s result/skill/read, discovery: catalog/run limits`}${hostLimits.runDeadlineMs === undefined ? "" : `, ${hostLimits.runDeadlineMs / 1_000}s/run`}.
 ${inventory}
 
-Use async () => { ... }; no imports, fetch, filesystem or timers. API:
+Use async () => { ... }. No imports, require, fetch, fs or timers. API:
 \`\`\`ts
 ${GUEST_API_DECLARATION}
 \`\`\`
 ${connectorGuides ? " Read guides for guideRequired rows." : ""} Search defaults to TypeScript; describe to JSON Schema. Page only with resultId; for missing write output read its target or report it unavailable. ${UNCOUNTED_GUEST_FUNCTIONS} spend no host call; over limit returns nothing. Check await connecta.budget(); return partial results with nextOffset or provider cursor.
 
-Never repeat writes for output. Reconcile unknown writes before a fresh write. Emit native content or text, base64 image/audio: ${emitBudgets.maxBlocks} blocks/${emitBudgets.maxBytes} bytes; text shares return cap. connecta.skill("usage"): repair.`;
+${readOnly ? "Never repeat writes for output. Reconcile unknown writes before a fresh write. " : "Never repeat writes for output. Reconcile unknown writes before a fresh write. "}Emit native content or text, base64 image/audio: ${emitBudgets.maxBlocks} blocks/${emitBudgets.maxBytes} bytes; text shares return cap. connecta.skill("usage"): repair.`;
 
 // Module scope, like the other five meta-tool inputs: its JSON Schema is
 // derived once per process. Budgets and connectors vary by deployment and
