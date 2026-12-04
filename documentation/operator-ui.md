@@ -570,8 +570,9 @@ server. A dependent sharing a personal OAuth grant has optional `grantOwner` nam
 the owner connector ID and `manage: { kind: "none" }`. When the pool grants only
 a dependent, the admitted owner also appears with no pool tools. A shared connector is always `{ kind: "none" }`. For a personal one,
 an interactive member with a stable principal can manage their own partition
-when the connector and its grant owner admit them and their pool serves either
-the connector itself or an admitted dependent of that grant owner. A credential slot offers `save` when a vault is
+on a connector that admits them and manages its own auth when their pool serves
+that connector. A personal OAuth grant owner can also offer actions when the pool
+serves an admitted dependent using its grant. A credential slot offers `save` when a vault is
 configured, `clear` when a value is stored in the member's partition, and
 `test` when one is stored in the declared shape and the connector has the
 matching test hook; an unreadable partition offers `save` alone, so the page
