@@ -1122,7 +1122,7 @@ describe("pools serve exactly their tools", () => {
         value.tools[0].error ? "absent" : value.tools[0].callable === false ? "not callable" : "shown",
       );
     const refusal = (error: unknown) =>
-      String(error).includes("this endpoint is read-only") ? "refused" : String(error);
+      String(error).includes("This endpoint refuses writes to this tool") ? "refused" : String(error);
     program = async (fns) => ({
       described: await described("crm.save", fns),
       refused: await described("crm.drop", fns),

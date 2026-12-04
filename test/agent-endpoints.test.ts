@@ -380,7 +380,7 @@ describe("agent endpoint admission", () => {
     const bot = await issueAgentToken(storage, "bot");
     const refused = await rpc(c, "/agent/readers", bot, "call_destructive_tool", { address: "notes.delete", args: {} });
     expect(JSON.stringify(refused)).toContain("read_only_endpoint");
-    expect(JSON.stringify(refused)).toContain("No write route exists on this endpoint");
+    expect(JSON.stringify(refused)).toContain("This endpoint refuses writes to this tool");
     const listed = await rpc(c, "/agent/readers", bot, "search_tools", { connector: "notes", query: "delete" });
     expect(listed.result.structuredContent.tools).toContainEqual(
       expect.objectContaining({ address: "notes.delete", classification: "write", callable: false }),

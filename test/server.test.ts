@@ -987,7 +987,7 @@ describe("execute_read_code registration", () => {
       return { instructions: init.result.instructions as string, tools };
     };
     const listed = await describedBy(makeDeployment({ readOnly: false }));
-    expect(listed.instructions).toContain("Other read work: one execute_read_code program");
+    expect(listed.instructions).toContain("Other reads: execute_read_code");
     expect(listed.instructions).toContain("search_tools finds a write's address");
     for (const name of ["call_tool", "search_tools", "execute_code"])
       expect(listed.tools.find((tool) => tool.name === name)?.description, name).toContain("execute_read_code");
@@ -1019,7 +1019,7 @@ describe("execute_read_code registration", () => {
         { token: TOKEN },
       ),
     );
-    expect(init.result.instructions).toContain("Other read work: one execute_read_code program");
+    expect(init.result.instructions).toContain("Other reads: execute_read_code");
     expect(init.result.instructions).toContain("can't perform writes");
     expect(init.result.instructions).not.toContain("Programs that write");
     expect(names(await list(connecta))).toContain("execute_read_code");

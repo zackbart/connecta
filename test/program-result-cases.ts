@@ -67,8 +67,9 @@ export async function checkProgramResultSurrogates(executor: Executor): Promise<
       const notice = (outcome.structuredContent!.result as { notice: Record<string, unknown> }).notice;
       expect(notice).not.toHaveProperty("resultId");
       expect(notice).not.toHaveProperty("data");
-      expect(notice.hint).toContain("text contains unpaired surrogates and can't be paged as text");
-      expect(notice.hint).toContain("request the value as JSON");
+      expect(notice.hint).toContain("unpaired surrogates and cannot be paged as text");
+      expect(notice.hint).toContain("Read the target to verify its state");
+      expect(notice.hint).not.toContain("request the value as JSON");
       expect(notice.hint).toContain("This write already ran");
     } else {
       const direct = createMetaTools(registry, BASE, { readOnly: false, activity: sink.activity });
@@ -78,8 +79,9 @@ export async function checkProgramResultSurrogates(executor: Executor): Promise<
       const notice = JSON.parse(line!);
       expect(notice).not.toHaveProperty("resultId");
       expect(notice).not.toHaveProperty("nextAction");
-      expect(notice.hint).toContain("text contains unpaired surrogates and can't be paged as text");
-      expect(notice.hint).toContain("request the value as JSON");
+      expect(notice.hint).toContain("unpaired surrogates and cannot be paged as text");
+      expect(notice.hint).toContain("Read the target to verify its state");
+      expect(notice.hint).not.toContain("request the value as JSON");
       expect(notice.hint).toContain("This write already ran");
       expect(preview).toBe("");
       const json = await direct.callTool({ address: "surrogates.json" });

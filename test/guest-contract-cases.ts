@@ -3272,7 +3272,7 @@ return fs;
       const result = record(outcome);
       for (const message of [result.shortcut, result.canonical]) {
         expect(String(message)).toContain("is a write");
-        expect(String(message)).toContain("this endpoint is read-only");
+        expect(String(message)).toContain("This endpoint refuses writes to this tool");
         expect(String(message)).not.toContain("call_destructive_tool");
       }
       expect(state.calls["reader.wipe"]).toBeUndefined();

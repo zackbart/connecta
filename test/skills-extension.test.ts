@@ -894,7 +894,7 @@ it("INV-4: accounts of one product share one guide built from the caller's own v
     expect(bob.all + alone).not.toMatch(/mail_alice|mail-alice|Alice|## Accounts/);
     expect([bob.ttl, both.ttl]).toEqual([[300_000], [0]]);
     expect(await bob.read("connector:mail_alice")).toContain(
-      "Available skills: usage, connector:mail_bob, investigate.",
+      "Built-in skills and connector guides: usage, connector:mail_bob, investigate.",
     );
     expect(await both.read("connector:mail_alice")).toBe(shared);
 
@@ -952,7 +952,7 @@ it("INV-4: every name and URI an account's own guide has reaches the guide it sh
   await new SkillsRegistry(root, BASE, { onRead: (connector) => void read.push(connector.id) }).text("mail_bob");
   expect([...new Set(read)]).toEqual(["mail_alice", "mail_bob"]);
   await expect(registry.text("absent")).rejects.toThrow(
-    "Available skills: usage, connector:mail_alice, connector:mail_bob, investigate.",
+    "Built-in skills and connector guides: usage, connector:mail_alice, connector:mail_bob, investigate.",
   );
   const unlisted = new Set(["mail_alice"]);
   expect(endpointExtension(root.listConnectors(), false, true, false, true, unlisted).connectors).toEqual([
@@ -1161,7 +1161,7 @@ it("reads source skills, their bodies and supporting files on the skills tool an
   });
   expect(toolText(listing)).toContain("- `team:review` — Review a pull request against the team checklist.");
   const body =
-    "# Review\r\n\nFollow [the checklist](references/checklist.md).\n\n\nSupporting files (pass one as file with this skill's name to read it): assets/logo.png, references/checklist.md.";
+    "# Review\r\n\nFollow [the checklist](references/checklist.md).\n\n\nSupporting paths (pass a UTF-8 path as file, or ask the host to read the file URI from the skill manifest): assets/logo.png, references/checklist.md. The full manifest is available through skills/get.";
   for (const name of ["team:review", "review", "skill://connecta/skills/team/review/SKILL.md"]) {
     expect(toolText(await tools.skills({ name }))).toBe(body);
     expect(((await guest.skill!(name)) as { text: string }).text).toBe(body);
@@ -1562,7 +1562,9 @@ it("refuses a supporting-file selector that more than one manifest entry decodes
   const tools = createMetaTools(makeRegistry([remote]), BASE);
   const name = downstreamSkillUri("remote", URI);
   const listing = toolText(await tools.skills({ name }));
-  expect(listing).toContain("Supporting files (pass one as file with this skill's name to read it): notes.md.");
+  expect(listing).toContain(
+    "Supporting paths (pass a UTF-8 path as file, or ask the host to read the file URI from the skill manifest): notes.md.",
+  );
   expect(listing).not.toContain("guide.md");
   expect((await tools.skills({ name, file: "guide.md" })).structuredContent).toMatchObject({
     error: { code: "not_found" },
