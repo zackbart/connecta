@@ -31,12 +31,7 @@ retain exactly the existing reviewed set, with one kind per request and a
 `writeControl.requiredRevisionId`, independently of schema compaction. The
 existing five comment request kinds are retained from the shipped surface;
 public comment documentation's preview wording does not authorize another
-method or kind. No comment capability was newly admitted. Successful deck and
-comment mutations save separately: the hatch preserves every vendor reply
-and id, reports a missing comment state as
-`COMMENT_UPDATE_STATE_UNSPECIFIED`, and adds reconciliation advice unless all
-requested comments are confirmed saved. Named workflows retain their bounded
-id-preserving projections and the same separate-save handling.
+method or kind. No comment capability was newly admitted. Deck and comment mutations save separately. The hatch preserves vendor replies and ids after safety and subject to `fields`. If comments were requested and Google supplies no save state, `warnings` says `commentUpdateState: not reported`. Other unsettled states also add reconciliation advice. Named workflows retain their bounded, id-preserving projections and use `COMMENT_UPDATE_STATE_UNSPECIFIED` when a requested comment update has no reported state.
 
 Google structured revision preconditions remain conflicts. HTTP 404 cannot
 prove absence, and revision ids are not replay keys. No
@@ -66,7 +61,7 @@ web-server authorization-code flow
 (https://developers.google.com/identity/protocols/oauth2/web-server): consent at
 `https://accounts.google.com/o/oauth2/v2/auth`, code exchange and refresh at
 `https://oauth2.googleapis.com/token` with the client credentials in the request
-body, S256 PKCE, and exactly the product's delegation scopes. The access token
+body, S256 PKCE, and the product's delegation scope, plus the identity scopes described below when `accounts` is configured. The access token
 is sent only to the product's API origin. No revocation endpoint is configured:
 Google's revocation ends every grant the person gave the Google Cloud project,
 including its other OAuth clients, so revoking one connector's token would also
@@ -88,6 +83,4 @@ token response, validated as
 https://developers.google.com/identity/openid-connect/openid-connect#validatinganidtoken
 describes: an RS256 signature by a key from `https://www.googleapis.com/oauth2/v3/certs`,
 issuer `https://accounts.google.com` or `accounts.google.com`, the client id as
-`aud`, and a current lifetime. Only a verified `email` matches an address rule.
-Only `hd` matches a domain rule, because a consumer account may carry a verified
-address at any domain. A refused account stores nothing and revokes nothing.
+`aud`, and a current lifetime. Both rule types require an ID token with a verified `email`. Address rules match that email. Domain rules match the `hd` claim because a consumer account may carry a verified address at any domain. A refused account stores nothing and revokes nothing.

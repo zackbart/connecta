@@ -1,7 +1,6 @@
 # GitHub REST review
 
-Step 2 exposes four standard operation hatches plus `list_scopes`,
-`search_scoped` and `merge_pull_request`. The immutable index describes 1,204
+The provider exposes four standard operation hatches plus `list_scopes`, `list_pull_requests`, `search_scoped` and `merge_pull_request`. The immutable index describes 1,204
 operations; discovery is not permission to dispatch. `lib/operations.ts` admits
 exactly 39 repository reads and three release writes. Raw merge, raw search,
 private App routes and every other indexed operation refuse before authentication.
@@ -109,8 +108,7 @@ are path ref/tag, contents query ref, commits query sha, PR query base, Actions
 query branch/head_sha, and release body target_commitish/tag_name. They also
 refuse colons and latent encoded aliases; names, bodies, labels and timestamps
 retain their documented colon semantics. No other admitted parameter selects
-another repository. The explicit 31-read and three-write permission tables stay
-unchanged. Configured App PEMs join the call's credential withholding set even
+another repository. Configured App PEMs join the call's credential withholding set even
 when an installation token is cached.
 
 A 401 or non-rate-limited 403 invalidates only its exact bearer, including failed
@@ -158,10 +156,7 @@ previous data result. Its body is withheld and it is nonretryable after dispatch
 The existing global outcome policy is unchanged. H9 is measurement only; no
 deadline or cold-path optimization is included.
 
-Contributor evidence includes the folded GitHub suite, shared hatch hook case,
-GitHub characterization goldens and cross-provider failure/unauthorized/write
-provenance/sent-secret suites. The separate hook is opt-in; other providers'
-catalog and result golden bytes must remain identical.
+The [GitHub provider suite](../provider.node.test.ts) verifies the hatch inventory, repository binding, protected responses and write outcomes.
 
 ## Immutable step-2 index pin (2026-10-24)
 

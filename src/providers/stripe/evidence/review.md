@@ -5,7 +5,7 @@ The API-only provider retains the v2555 OpenAPI pin and compact-index options.
 
 Refuse credential-minting operations and secret/card expansions before dispatch. Redact client secrets, signing secrets, stored secret payloads and bearer links before paging or projection, including expanded resources and events. Connected account routing uses Stripe-Account on v1 and Stripe-Context on v2; organization keys remain refused.
 
-The error-low-level manual check reviews the API v1 authentication-before-execution guarantee and Request-Id provenance. The live kit mapper retains the prototype's bounded facts, lock-timeout conflict rule and withheld error wording. Endpoint digests describe canonical vendor requests and full success responses, not compact or lenient kit declarations.
+Stripe's [API v1 content-error guidance](https://docs.stripe.com/error-low-level#content-errors) names ‘an invalid API key’ among errors that occur ‘before execution begins’. Its [request ID reference](https://docs.stripe.com/api/request_ids) places the request identifier in the `Request-Id` response header. Connecta treats a dispatched write's HTTP 401 as an authentication refusal only for a `/v1/` operation with a nonempty `Request-Id`. Other dispatched Stripe writes answered 401 keep the authentication handoff and have an unknown outcome. The live kit mapper retains the prototype's bounded facts, lock-timeout conflict rule and withheld error wording. Endpoint digests describe canonical vendor requests and full success responses, not compact or lenient kit declarations.
 
 ## Response-media hardening (#1000)
 

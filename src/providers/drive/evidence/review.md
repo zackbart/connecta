@@ -34,12 +34,7 @@ is continuation metadata requiring the same delegated grant. A token altered by
 safety cannot be restored to transport. Signed destinations in text cross the
 shared embedded URL defense. There is no sensitiveFields mode or raw escape.
 
-The shared safety review harness runs inside an existing Drive provider case;
-new hatch, literal-collision, field-root, owner-transfer, media, permanent-delete,
-watch, paging and safe-selection rows are folded into it. New hatch failures
-are folded into the existing catalog inventory test. Test collection does not
-grow. Drive's three characterization files change only for the approved standard
-surface and held-item changes; other provider fixtures remain byte-identical.
+The [Drive provider suite](../provider.test.ts) covers the hatch, path matching, field selection, paging and value safety.
 
 H2 makes the parents GET auxiliary and retains the PATCH as the call-owned
 move. Failed status, transport and body reads send no move and carry no unknown
@@ -80,9 +75,7 @@ body, S256 PKCE, and exactly the product's delegation scopes. The access token
 is sent only to the product's API origin. No revocation endpoint is configured:
 Google's revocation ends every grant the person gave the Google Cloud project,
 including its other OAuth clients, so revoking one connector's token would also
-end other connectors' and other clients' grants. A read
-answered 401 renews once and replays once; a write answered 401 is never resent
-and keeps the downstream authorization handoff. Google's granular consent lets
+end other connectors' and other clients' grants. `401` recovery follows the [shared Google OAuth contract](../../../../documentation/providers.md#gmail). An affected write is attempted once and its outcome remains unknown. Google's granular consent lets
 a person decline a requested scope; the resulting `insufficientPermissions`
 refusal tells them to reconnect and allow every requested permission. Tool
 classification, value safety, confinement and the operation index are the same

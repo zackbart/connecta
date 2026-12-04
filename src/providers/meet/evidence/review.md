@@ -37,14 +37,13 @@ maximum; Google coerces larger sizes per method), and a members batch to
 `meetings.space.created` and `meetings.space.readonly` are sensitive,
 `meetings.space.settings` non-sensitive
 (https://developers.google.com/workspace/meet/api/guides/authenticate-authorize).
-The Discovery scope lists, recorded in `drift.json`, show `created` accepted by
+The archived Discovery scope lists show `created` accepted by
 every method, `readonly` by every read, and `settings` by `spaces.get` and
 `spaces.patch` only. The page describes `created` as limited to spaces the app
 created, `readonly` as every space the user can access, and `settings` as the
 user's own spaces' settings, which is why all three are requested: reading
 conferences in Calendar-created spaces needs `readonly`, and changing their
-settings needs `settings`. The endpoint check's scope findings fire if a
-touched method stops accepting every requested scope.
+settings needs `settings`. The endpoint scope check flags a recorded method when it accepts none of the three product scopes. It checks the 18 named methods. The whole-document Discovery drift check covers changes to the six hatch-only scope lists, and the manual scope review checks scope reach and each method's accepted scopes.
 
 ## Gated capabilities
 
@@ -83,6 +82,4 @@ list spaces, so the user is asked before another link is made.
 
 ## OAuth mode
 
-OAuth mode and allowed accounts are the shared Google kit's
-(`../forms/evidence/review.md` records the reviewed Google web-server and
-OpenID Connect contracts); Meet requests exactly its three scopes.
+Meet uses the shared Google OAuth flow and account binding. The [Forms evidence review](../../forms/evidence/review.md) records the web-server and OpenID Connect contracts. OAuth requests the three Meet product scopes and adds `openid` and `email` when `accounts` is configured.

@@ -2,7 +2,7 @@
 
 The exact official Discovery snapshot is revision 20261019, SHA-256
 9f7c1120a3156c723bc1fc0b65332d00a22ae30dc516af131dbbb6b82b42e780.
-Its 3 method ids map in the normalized document's x-connecta-discovery mapping:
+The derived OpenAPI document's `x-google-discovery.mapping` contains these three method IDs:
 docs.documents.get → GET /documents/{documentId}; docs.documents.create →
 POST /documents; docs.documents.batchUpdate → POST /documents/{documentId}:batchUpdate.
 All three methods are indexed and admitted by a literal verdict table. There
@@ -65,9 +65,7 @@ body, S256 PKCE, and exactly the product's delegation scopes. The access token
 is sent only to the product's API origin. No revocation endpoint is configured:
 Google's revocation ends every grant the person gave the Google Cloud project,
 including its other OAuth clients, so revoking one connector's token would also
-end other connectors' and other clients' grants. A read
-answered 401 renews once and replays once; a write answered 401 is never resent
-and keeps the downstream authorization handoff. Google's granular consent lets
+end other connectors' and other clients' grants. `401` recovery follows the [shared Google OAuth contract](../../../../documentation/providers.md#gmail). An affected write is attempted once and its outcome remains unknown. Google's granular consent lets
 a person decline a requested scope; the resulting `insufficientPermissions`
 refusal tells them to reconnect and allow every requested permission. Tool
 classification, value safety, confinement and the operation index are the same

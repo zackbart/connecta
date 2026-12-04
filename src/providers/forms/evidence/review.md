@@ -43,8 +43,7 @@ There is no base64 or upload transport in this product.
 `nextPageToken` is continuation metadata, never authorization. It survives the
 safety pass and wire field masks until paging is computed, then a signed,
 connection/owner/delegated-caller/call-bound cursor carries it. Hatch pageSize
-is locally restricted to integers from 1 to 5000; the pin documents 5000 as
-the default response count, and omission retains that vendor default.
+is locally restricted to integers from 1 to 5000. Omitting `pageSize` lets Google return up to 5,000 responses per page.
 Empty pages with a token
 continue, malformed/withheld tokens fail closed, and terminal cursors are
 omitted. Named response pages retain their local response-id fingerprint and
@@ -76,9 +75,7 @@ body, S256 PKCE, and exactly the product's delegation scopes. The access token
 is sent only to the product's API origin. No revocation endpoint is configured:
 Google's revocation ends every grant the person gave the Google Cloud project,
 including its other OAuth clients, so revoking one connector's token would also
-end other connectors' and other clients' grants. A read
-answered 401 renews once and replays once; a write answered 401 is never resent
-and keeps the downstream authorization handoff. Google's granular consent lets
+end other connectors' and other clients' grants. `401` recovery follows the [shared Google OAuth contract](../../../../documentation/providers.md#gmail). An affected write is attempted once and its outcome remains unknown. Google's granular consent lets
 a person decline a requested scope; the resulting `insufficientPermissions`
 refusal tells them to reconnect and allow every requested permission. Tool
 classification, value safety, confinement and the operation index are the same

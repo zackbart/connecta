@@ -79,7 +79,7 @@ not_found` and `provesAbsence: true`; check person-merger metadata before
 concluding that a historical identity disappeared. This records the vendor
 contract, without inventing an authentication-before-execution guarantee.
 
-The [People pin](./people.json)'s `components.responses.409` references
+The [pinned People document](./people.document.json)'s `components.responses.409` references
 `NotUniqueError`, with title `Duplicate Record` and a detail about an existing
 record during create/update. Only People HTTP 409 changes to `conflict` in this
 step; other products keep their existing `invalid_args` meaning. Classification
@@ -145,84 +145,14 @@ The frozen seven-task BEFORE evaluation retained no proposed removal. Keep the
 every retired wrapper/argument. Named lists use standard signed offset cursors,
 limits and `items/page`; `get_plan` is one bounded three-read join with plan
 properties flattened and `truncated` paths for partial items/team members.
-Acknowledgement-only workflow actions return `{ok:true}`. Generic list totals
-follow the orchestrator-approved Overflow extension; total is omitted until it
-lands. The orchestrator approved stacking on Stripe #990 at
-49b21b02551134afd6a9f83b276ee9e71d4b8667. `pcoBinding` uses its unchanged shared
-binding seam for exact product-version headers and JSON framing. H5 opts into
-its unchanged `bodyFailures` extension with no status-only overrides: incomplete
-reads and malformed JSON have distinct fixed wording, and exception text never
-surfaces. No competing shared implementation is introduced. H9 measures import,
-construction and discovery without changing deadlines.
+Acknowledgement-only workflow actions return `{ok:true}`. Reviewed offset hatch lists expose a valid vendor total as described in [Totals and exclusion-aware discovery](#totals-and-exclusion-aware-discovery-1039). `pcoBinding` uses exact product-version headers and JSON framing. Incomplete reads and malformed JSON have distinct fixed wording; exception text never surfaces.
 
 The public drift check on 2026-10-24 found no contract or byte drift across the
 1,753 source operations. It reported a newer People publication, 2026-10-05,
 against the retained 2026-06-04 pin. This advisory is recorded, not accepted as
 a version update; reviewing that version is separate work.
 
-The orchestrator amended H9's scope after the full index exposed quadratic
-shared hatch membership scans and a golden-update timeout. The isolated
-main-based fix is `fb717c715db6cd9f9f3d396b67e5144b44890de3`: cache a first-match
-operation map per index, preserving errors and order. It was merged with
-Stripe's unchanged binding/page-adapter changes. Three fresh Node 22 processes
-on the same PCO index measured median construction 665.7 ms before the lookup
-fix and 316.5 ms after (shared-host characterization, not a benchmark guarantee).
-No test or request time budget changes.
-
-Round 1 merges Stripe's reviewed follow-up at
-`38de8fbf5f86ec7ac289f727a392617e3674ee66`. The shared hatch keeps other-server
-and body-type guards for bindings unless explicitly opted out. PCO sets neither
-opt-out: its duplicate other-server guard is removed, while its stricter
-JSON-only body rule and two credential-action refusals remain. The merge keeps
-the shared lookup cache unchanged; `hatch.ts` differs from Stripe only by that
-previously approved fix.
-
-After #990 squash-merged as `9e3fbbfb745b392dac506fff7a53cf4ae2d1529a`,
-#992 targets main. Merge `e5fc4d2b5189fef68ea818f601d921c06913223a`
-reconciles the old Stripe commits with the squash. The `hatch.ts` conflict
-retains main's binding guards and the previously approved lookup cache; its
-remaining diff is exactly 19 inserted/two replaced lines, plus nine assertions
-in an existing hatch test. All Stripe source, fake/task behavior and goldens,
-all other provider source, and every non-PCO stored golden match main.
-The remaining shared compiler/range, evidence, eval and contract changes support
-PCO's approved full-document index; no unrelated Stripe/Breeze change remains.
-The AFTER-only source snapshot stays `37faf86bd93f`: this reconciliation adds
-no Planning Center behavior or agent-facing text change.
-
-Post-main targeted suites, all-provider Node determinism and workerd goldens,
-`check:static`, `check:build`, browser and Node 24 Eve/package checks pass.
-PCO's final entry measures 638,026 B gzip with Node 22.23.3/system zlib,
-+288,473 B against the recorded 349,553 B before step 2. Provider entries remain
-report-only and no cap changes. The refreshed read-only public drift check finds
-no pinned drift and repeats the newer-People-publication advisory above.
-The evaluation notes retain the full validation/provenance details, including
-the earlier combined-run unit-test timeout and unchanged-budget isolated pass.
-
-Final review found five stale cross-provider fixtures: list GETs received an
-object, composed evidence was treated as one pin, and redaction/native replay
-controls called retired hatches. The fixtures now use the current surface,
-retain their INV-5/INV-9 assertions, require every named-tool request in the
-manifest and exact manifest/index equality, and verify child pin bytes.
-Local verification is a selected set of suites; the full unfiltered
-`pnpm run test:node` was not run locally.
-
-The reviewed workflow summaries now retain each generated CRUD/resource phrase
-without its product suffix. Four rows in the existing ranking case require
-the affected roots in the first two hits; previous natural phrases stay covered.
-The longest label is 126 characters, with no shared ranking change. The optional
-bare-person filter remains because the hatch reorders results after the local
-index. The final clean `30fb1f4b632d` AFTER follow-up scores Luna 11/14 and Sonnet
-14/14; all 140 trials remain retained. The lower Luna score includes a real count
-mistake, a source-label failure and numeric/string id mismatch, not a claimed
-improvement. Detailed provenance, costs and validation are in the eval notes.
-
-Final review verification passes all 16 selected Node files (880 cases), the
-three enrolled workerd files (77 native cases), Node golden determinism,
-`check:static`, `check:build`, browser 20/20, and Node 24 Eve 5/5 plus packed
-runtime/type smoke. The full local unfiltered Node suite is not claimed.
-The final PCO bundle is 638,120 B gzip, +288,567 B from the recorded pre-step-2
-entry and +94 B from R1. No case, deadline or cap increases; complete details
-and raw logs are referenced from the eval notes.
+[Planning Center provider tests](../provider.test.ts) cover paging, fields and refusal behavior. The [step-2 evaluation notes](../../../../eval/baselines/notes-planning-center-step2.md) record historical verification and measurements.
 
 ## Totals and exclusion-aware discovery (#1039)
 
@@ -262,6 +192,3 @@ counts, malformed resource filtering, projections, delegated credential owners,
 changed filters, each application exclusion, representative combinations and
 all excludable applications. Shared native tests exercise optional count
 validation, empty named-map override and unchanged adapter-absent schemas.
-Only Planning Center catalog/guide/result golden rows are deliberately updated;
-all other provider golden bytes remain fixed. Exact changed rows and execution
-results are recorded in the task handoff evidence.

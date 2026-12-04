@@ -5,11 +5,7 @@ rows and 41 distinct paths; its Tags List People row repeats `/people`.
 `openapi.json` records the 2026-10-23 HTML digest, and
 `openapi.document.json` is a reviewed conversion, not a vendor-published
 OpenAPI specification. The original pinned HTML bytes were not retained.
-The 2026-10-24 public capture and archived reference remain in the recorded
-step-2 scratch directory; the public digest has changed. The pin and endpoint
-conversion remain unchanged pending a separate drift review. Endpoint digests
-compare the local conversion, while the public index check and standing
-manual check report the unresolved HTML change and archival assumptions.
+The 2026-10-24 public capture was an out-of-tree comparison. The public HTML digest differed from the pin. See the [drift record](../drift.json) for the standing public-index and archival checks. Endpoint digests cover the checked-in conversion.
 
 ## GET writes and archival coverage
 

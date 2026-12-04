@@ -150,7 +150,7 @@ indexed for value safety and discovery refusal, never a write hatch.
   conversion encodes JSON numbers without multiplication, addition or cents
   conversion. Unsupported company/locale tax requirements fail at Intuit.
 
-### Invoice email safety and deferred updates
+### Invoice email safety
 
 The authoritative [basic invoicing implementation, Configure invoice autosend](https://developer.intuit.com/app/developer/qbo/docs/develop/basic-implementations/basic-invoicing-implementation#configure-invoice-autosend)
 was present in the current official feed. The official
@@ -178,13 +178,7 @@ solely from a sample response. None of these values is caller configurable. This
 of confirming an unsent creation. No claim is made about unrelated automations
 operated by other integrations.
 
-Invoice updates are deliberately deferred. The public REST/GraphQL comparison
-shows a sparse DueDate update, but it does not establish suppression of email
-when an existing invoice retains NeedToSend and enabled payment settings.
-Disabling those values would alter more than the intended date/number fields.
-Unblock update_invoice with authoritative update-specific no-email evidence
-that preserves existing payment/delivery settings, or an explicitly approved
-broader update contract. No update or arbitrary mutation hatch is exposed.
+The named `update_unsent_invoice` tool ships when `readOnly: false` and changes only DocNumber on invoices that pass the preflight below. DueDate and broader edits remain outside the reviewed surface. The API hatch admits only reviewed reads.
 
 ### Invoice update investigation (#1087)
 
@@ -219,20 +213,19 @@ absence of a synchronous send request does not establish absence of later
 delivery. A no-email contract must distinguish immediate autosend from these
 scheduled reminders.
 
-### Restricted invoice number updates (reviewed candidate, 2026-11-03)
+### Restricted invoice number updates (reviewed 2026-11-03)
 
 Rechecked the primary sources above through Intuit's
 [complete documentation feed](https://static.developer.intuit.com/v2/llms-full.txt).
 Sparse updates preserve omitted fields; the autosend guide identifies prerequisites.
 Neither establishes an update-specific no-email guarantee for send-ready invoices.
-The narrow candidate `update_unsent_invoice` edits only DocNumber after reading
+The named tool `update_unsent_invoice` edits only DocNumber after reading
 CompanyInfo (US) and the supplied invoice Id. It requires USD, exact caller
 SyncToken, explicit NotSet, no DeliveryInfo and all six payment flags explicitly
 false. Unknown values fail closed. No state is reset, no date or payment field
 is written, and only Id, SyncToken, sparse:true and DocNumber are dispatched.
 
-This is the narrower path for #1087, requiring owner approval of the PR's
-surface and inference. Removing documented autosend prerequisites is an
+Removing documented autosend prerequisites is an
 inference applied to updates, not a vendor guarantee. NotSet is writable and
 absence of DeliveryInfo cannot prove historical non-delivery. Scheduled reminder
 behavior and unobserved historical delivery remain outside the established
