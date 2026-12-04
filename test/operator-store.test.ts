@@ -13,7 +13,6 @@ import {
 import { operatorServicesLayer } from "../src/operator-ui/app/services/layer.js";
 import { countOperatorAct } from "../src/operator-ui/app/services/acts.js";
 import { FocusPendingTarget } from "../src/operator-ui/app/shell/commands.js";
-import { trackDialogOrigins } from "../src/operator-ui/app/shell/dialog-focus.js";
 import { issueNavigation, trackNavigation } from "../src/operator-ui/app/shell/navigation.js";
 import { OperatorRoute } from "../src/operator-ui/app/shell/routes.js";
 import {
@@ -27,7 +26,7 @@ import { OPERATOR_V2_MAINTAINER, OPERATOR_V2_MEMBER } from "./fixtures/operator-
 
 vi.mock("../src/operator-ui/app/config.js", () => ({ schemePinned: false }));
 
-const { OpenFromPalette, PALETTE_DIALOG, ReturnFocusIfLost } = await import("../src/operator-ui/app/shell/controls.js");
+const { OpenFromPalette, ReturnFocusIfLost } = await import("../src/operator-ui/app/shell/controls.js");
 
 const NOW = "2026-10-15T12:00:00.000Z";
 
@@ -967,6 +966,11 @@ describe("a navigation's heading request (#1540)", () => {
       mounted.set(id, created);
       return created;
     };
+    const unmount = (id: string) => {
+      const removed = mounted.get(id);
+      if (removed !== undefined) removed.isConnected = false;
+      mounted.delete(id);
+    };
     const focusOn = (target: FakeElement | null) => void (dom.activeElement = target ?? body);
     let popped = () => {};
     const browser = {
@@ -1002,12 +1006,12 @@ describe("a navigation's heading request (#1540)", () => {
         return { open: yield* OpenFromPalette, close: yield* ReturnFocusIfLost };
       }),
     );
-    const pick = (href: string) => {
+    const pick = (href: string, returnTo: string | null = null) => {
       const issuedAt = issueNavigation();
-      return () => runtime.runPromise(open({ href, issuedAt, returnTo: null }) as Effect.Effect<unknown>);
+      return () => runtime.runPromise(open({ href, issuedAt, returnTo }) as Effect.Effect<unknown>);
     };
-    const closeDialog = (dialog: string) =>
-      runtime.runPromise(close({ dialog, fallback: "searchTrigger" }) as Effect.Effect<unknown>);
+    const closeDialog = (fallback: string) =>
+      runtime.runPromise(close({ dialog: "searchDialog", fallback }) as Effect.Effect<unknown>);
     const flushFrames = async () => {
       for (let round = 0; round < 4; round++) {
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1032,6 +1036,7 @@ describe("a navigation's heading request (#1540)", () => {
       focused,
       pick,
       closeDialog,
+      unmount,
       flushFrames,
       land,
       back: () => history.go(-1),
@@ -1128,71 +1133,77 @@ describe("a navigation's heading request (#1540)", () => {
     expect(focused).toEqual(["endpointsHeading", "refreshActivity"]);
   });
 
-  it("a dialog's focus return is owned by the focus request current when it closed, not by navigations", async () => {
-    const { store, element, mount, focusOn, focused, pick, closeDialog, flushFrames, land, back, push } =
-      await navigationHarness();
-    const listeners: Array<(event: FocusEvent) => void> = [];
-    trackDialogOrigins(
-      {
-        addEventListener: (_type: string, listener: (event: FocusEvent) => void) => void listeners.push(listener),
-      } as unknown as Document,
-      [PALETTE_DIALOG],
-    );
-    mount("searchTrigger");
-    const link = mount("navLink-endpoints");
-    const dialog = {
-      id: PALETTE_DIALOG,
-      closest: () => dialog,
-      contains: (other: unknown) => other === dialog,
-    };
-    vi.stubGlobal("Element", Object);
-    const openedFrom = (origin: unknown) =>
-      listeners.forEach((listener) => listener({ target: dialog, relatedTarget: origin } as unknown as FocusEvent));
-    const returnFocus = async (between: () => Promise<void> | void = () => {}) => {
-      focusOn(null);
-      const returned = closeDialog(PALETTE_DIALOG);
-      await between();
-      await flushFrames();
-      await returned;
-    };
-
+  it("a tab-change pick or a closing dialog asks for its fallback once its own popup has left, only while focus is lost, unless a newer focus request or, for a tab, a navigation owns focus", async () => {
+    const { store, mount, unmount, focusOn, pick, closeDialog, flushFrames, land, back } = await navigationHarness();
     press();
     await pick("/connectors/github#tools")();
     await store.routeChanged("/connectors/github");
     mount("connectorHeading-github");
     await land();
-    openedFrom(link);
-    await returnFocus(() => push("/connectors/github#connection"));
-    expect(store.getState()).toMatchObject({ focusIfLost: "navLink-endpoints" });
+    mount("connectorTab-connection");
+    mount("connectorTab-tools");
+
+    focusOn(null);
+    const lost = pick("/connectors/github#connection", "connectorTab-connection")();
+    await flushFrames();
+    await lost;
+    expect(store.getState()).toMatchObject({ focusIfLost: "connectorTab-connection" });
     await land();
 
-    openedFrom(element(""));
-    await returnFocus();
-    expect(store.getState()).toMatchObject({ focusIfLost: "searchTrigger" });
-    await land();
-    expect(focused).toEqual(["connectorHeading-github", "navLink-endpoints", "searchTrigger"]);
+    mount("searchDialog");
+    focusOn(null);
+    const beforeBack = store.getState().focusRequestId;
+    const backed = pick("/connectors/github#tools", "connectorTab-tools")();
+    back();
+    unmount("searchDialog");
+    await flushFrames();
+    await backed;
+    expect(store.getState().focusRequestId).toBe(beforeBack);
+    await pick("/connectors/github#connection")();
 
-    openedFrom(link);
-    await returnFocus(async () => {
-      back();
-      back();
-      await store.routeChanged("/endpoints");
-    });
-    expect(store.getState()).toMatchObject({ pendingFocus: "endpointsHeading", focusIfLost: null });
-
-    press();
-    await pick("/activity")();
-    await store.routeChanged("/activity");
-    mount("activityHeading");
-    await land();
-    openedFrom(link);
-    await returnFocus();
-    expect(store.getState()).toMatchObject({ focusIfLost: "navLink-endpoints" });
+    focusOn(null);
+    const overtaken = pick("/connectors/github#tools", "connectorTab-tools")();
+    back();
     back();
     await store.routeChanged("/endpoints");
-    mount("endpointsHeading");
+    await flushFrames();
+    await overtaken;
+    expect(store.getState()).toMatchObject({ pendingFocus: "endpointsHeading", focusIfLost: null });
     await land();
-    expect(focused.at(-1)).toBe("endpointsHeading");
+
+    mount("searchTrigger");
+    mount("searchDialog");
+    focusOn(null);
+    const closed = closeDialog("searchTrigger");
+    await flushFrames();
+    await flushFrames();
+    expect(store.getState().focusIfLost).toBeNull();
+    unmount("searchDialog");
+    mount("searchDialog");
+    await flushFrames();
+    await closed;
+    unmount("searchDialog");
+    expect(store.getState()).toMatchObject({ focusIfLost: "searchTrigger" });
+    await land();
+
+    focusOn(mount("schemeTab-light"));
+    const before = store.getState().focusRequestId;
+    const held = closeDialog("searchTrigger");
+    await flushFrames();
+    await held;
+    expect(store.getState().focusRequestId).toBe(before);
+
+    press();
+    await pick("/connectors/github")();
+    await store.routeChanged("/connectors/github");
+    await land();
+    focusOn(null);
+    const closedDuringBack = closeDialog("searchTrigger");
+    back();
+    await store.routeChanged("/endpoints");
+    await flushFrames();
+    await closedDuringBack;
+    expect(store.getState()).toMatchObject({ pendingFocus: "endpointsHeading", focusIfLost: null });
   });
 });
 

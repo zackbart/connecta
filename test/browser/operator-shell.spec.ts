@@ -415,6 +415,39 @@ test("a same-path Search pick that removes the focused control lands on the newl
   expect(await focusins(page)).not.toContain("connectorHeading-github");
 });
 
+test("a same-path Search pick's tab fallback yields to Back taken while Search is reopened during its exit", async ({
+  page,
+}) => {
+  await page.route("**/ui/api/activity*", (route) => route.fulfill({ json: { events: [] } }));
+  await openShell(page);
+  await page.goto(origin + "/connectors/github#activity");
+  await expect(page.locator("#refreshActivity")).toBeVisible();
+  await page.evaluate("(document.activeElement ?? document.body).blur()");
+  await page.keyboard.press("ControlOrMeta+k");
+  const input = page.getByPlaceholder("Search pages, connectors, tools…");
+  await input.fill("GitHub");
+  await expect(page.getByRole("option", { name: "GitHub", exact: true })).toBeVisible();
+  await page.evaluate(`(async () => {
+    const press = (target, init) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    press(document.activeElement, { key: "Enter" });
+    await Promise.resolve();
+    press(document.activeElement ?? document.body, { key: "k", ctrlKey: true, metaKey: true });
+  })()`);
+  await expect(page).toHaveURL(origin + "/connectors/github#tools");
+  await expect(input).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors/github#activity");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.evaluate(
+    "new Promise((resolve) => { let n = 0; const tick = () => (++n < 20 ? requestAnimationFrame(tick) : resolve()); requestAnimationFrame(tick); })",
+  );
+  await expect(page).toHaveURL(origin + "/connectors/github#activity");
+  await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Tools" })).not.toBeFocused();
+});
+
 test("choosing the page already shown from Search closes only Search and returns focus as Escape does", async ({
   page,
 }) => {
@@ -458,7 +491,7 @@ test("a same-path Search pick that changes the tab closes Appearance too and lan
 
 const navLink = (href: string) => `document.querySelector('nav[aria-label="Operator pages"] a[href="${href}"]')`;
 
-test("a palette pick overtaken by a page link clicked in the same task is dropped, and the link decides", async ({
+test("a palette pick and a page link clicked after it in the same task each write in order, and the link decides", async ({
   page,
 }) => {
   await openShell(page);
@@ -474,14 +507,13 @@ test("a palette pick overtaken by a page link clicked in the same task is droppe
   await expect(page).toHaveURL(origin + "/endpoints");
   await expect(page.locator("#endpointsHeading")).toBeVisible();
   await page.goBack();
+  await expect(page).toHaveURL(origin + "/activity");
+  await page.goBack();
   await expect(page).toHaveURL(origin + "/connectors");
   await expect(page.locator("#connectionsHeading")).toBeVisible();
-  await page.goForward();
-  await expect(page).toHaveURL(origin + "/endpoints");
-  await expect(page.locator("#endpointsHeading")).toBeVisible();
 });
 
-test("a connector tab overtaken by a page link clicked in the same task is dropped, and the link decides", async ({
+test("a connector tab and a page link clicked after it in the same task each write in order, and the link decides", async ({
   page,
 }) => {
   await page.route("**/ui/api/activity*", (route) => route.fulfill({ json: { events: [] } }));
@@ -495,6 +527,8 @@ test("a connector tab overtaken by a page link clicked in the same task is dropp
   })()`);
   await expect(page).toHaveURL(origin + "/endpoints");
   await expect(page.locator("#endpointsHeading")).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors/github#activity");
   await page.goBack();
   await expect(page).toHaveURL(origin + "/connectors/github#connection");
   await expect(page.getByRole("tab", { name: "Connection" })).toHaveAttribute("aria-selected", "true");
@@ -594,6 +628,84 @@ test("closing Search opened from a focused top-bar link returns focus to that li
   await link.focus();
   await page.keyboard.press("ControlOrMeta+k");
   await expect(page.getByPlaceholder("Search pages, connectors, tools…")).toBeFocused();
-  await page.getByRole("button", { name: "Close dialog" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(link).toBeFocused();
+});
+
+const pressAfterLongTaskOpen = (page: Page, trigger: string, key: "Escape" | "Shift+Tab") =>
+  page.evaluate(`(async () => {
+    let frames = 0;
+    requestAnimationFrame(() => frames++);
+    const trigger = document.getElementById(${JSON.stringify(trigger)});
+    trigger.focus();
+    trigger.click();
+    const until = performance.now() + 40;
+    while (performance.now() < until);
+    await Promise.resolve();
+    const open = document.querySelectorAll('[role="dialog"]').length;
+    const tab = ${JSON.stringify(key)} === "Shift+Tab";
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key: tab ? "Tab" : "Escape", shiftKey: tab, bubbles: true, cancelable: true }),
+    );
+    return { open, frames };
+  })()`);
+const afterFrames = (page: Page) =>
+  page.evaluate("new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+
+test("Search and Appearance opened at the end of a long task take an Escape or Shift+Tab sent before their first frame, keep focus moved inside, and leave the page once closed", async ({
+  page,
+}) => {
+  await openShell(page);
+  const search = page.getByRole("button", { name: "Search" });
+  expect(await pressAfterLongTaskOpen(page, "searchTrigger", "Escape")).toEqual({ open: 1, frames: 0 });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  expect(await pressAfterLongTaskOpen(page, "searchTrigger", "Shift+Tab")).toEqual({ open: 1, frames: 0 });
+  const close = page.getByRole("button", { name: "Close dialog" });
+  await expect(close).toBeFocused();
+  await afterFrames(page);
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  const appearance = page.getByRole("button", { name: "Appearance" });
+  expect(await pressAfterLongTaskOpen(page, "appearanceTrigger", "Escape")).toEqual({ open: 1, frames: 0 });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(appearance).toBeFocused();
+});
+
+test("Search and Appearance opened with nothing focused return focus to their triggers when they close", async ({
+  page,
+}) => {
+  await openShell(page);
+  const blur = () => page.evaluate("(document.activeElement ?? document.body).blur()");
+  const search = page.getByRole("button", { name: "Search" });
+  const input = page.getByPlaceholder("Search pages, connectors, tools…");
+
+  await blur();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  await blur();
+  await page.keyboard.press("ControlOrMeta+k");
+  await input.fill("Endpoints");
+  await expect(page.getByRole("option", { name: "Endpoints", exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(search).toBeFocused();
+
+  await blur();
+  await page.keyboard.press("ControlOrMeta+k");
+  await input.fill("Appearance");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "Light", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("#searchTrigger:focus, #appearanceTrigger:focus")).toHaveCount(1);
 });

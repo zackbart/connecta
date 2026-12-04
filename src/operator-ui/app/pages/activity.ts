@@ -167,7 +167,7 @@ const ChipGroup = (
           .key(chip.value)
           .attr("type", "button")
           .class("filter-chip")
-          .attr("aria-pressed", String(options.value === chip.value))
+          .attr("aria-pressed", options.value === chip.value ? "true" : "false")
           .on(
             "click",
             ActivityMessage.ClickedFilter({
@@ -189,7 +189,7 @@ const Outcome = (h: H, value: string) =>
         h.button
           .key(option.value || "all")
           .attr("type", "button")
-          .attr("aria-pressed", String(value === option.value))
+          .attr("aria-pressed", value === option.value ? "true" : "false")
           .on("click", ActivityMessage.ClickedFilter({ filter: "outcome", value: option.value }))
           .children(option.label),
       ),
@@ -432,12 +432,9 @@ const compositionInputTypes = new Set([
   "deleteByComposition",
 ]);
 
-const pushSearch = (route: OperatorRoute, value: string) =>
-  Router.patchSearch(OperatorRoute, route, { q: value || undefined }, { history: "push" }).pipe(Command.asNoop);
-
 const isOperatorRoute = Schema.is(OperatorRoute);
 
-class PushComposedSearch extends Command.Service<PushComposedSearch>()("operator/PushComposedSearch", {
+export class PushSearch extends Command.Service<PushSearch>()("operator/PushSearch", {
   args: { route: OperatorRoute, value: Schema.String },
   success: Component.Noop,
 }) {
@@ -472,13 +469,11 @@ export const ActivityViewNoDeps = Html.component({
       const echoesComposition = compositionInputTypes.has(inputType) && value === $.model.composedValue;
       return $.model.composition === "superseded" || echoesComposition
         ? ended
-        : ended.run(pushSearch($.model.route, value));
+        : ended.run(PushSearch.make({ route: $.model.route, value }));
     },
     ComposedSearch: ($, { value }) => {
       const ended = $.evolve({ composition: "none", composedValue: value });
-      return $.model.composition === "superseded"
-        ? ended
-        : ended.run(PushComposedSearch.make({ route: $.model.route, value }));
+      return $.model.composition === "superseded" ? ended : ended.run(PushSearch.make({ route: $.model.route, value }));
     },
     ChangedRoute: ($, { route }) =>
       samePage(route, $.model.route)
@@ -538,5 +533,5 @@ export const ActivityViewNoDeps = Html.component({
 });
 
 export const ActivityView = ActivityViewNoDeps.pipe(
-  Component.provide([LoadActivity.layer, RetryCollection.layer, RetryLoad.layer, PushComposedSearch.layer]),
+  Component.provide([LoadActivity.layer, RetryCollection.layer, RetryLoad.layer, PushSearch.layer]),
 );

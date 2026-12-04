@@ -2414,8 +2414,8 @@ query change alone does not. A palette pick on the path already shown either
 changes nothing and closes only the palette, as Escape does, or changes a
 connector's tab: the palette then closes with its usual focus return (or with
 none when Appearance is open underneath, which closes too), and
-`OpenFromPalette` returns focus with the new tab's `connectorTab-<tab>` id as
-the fallback (see Dialog focus return below). The controller records
+`OpenFromPalette` asks for the new tab's `connectorTab-<tab>` id if focus is
+lost (see Dialog focus return below). The controller records
 the detail's connector (`detailConnector`) with the page, and the detail page
 and its heading id, `connectorHeading-<id>`, come from it rather than from
 the router location. The page, the connector and the heading request change
@@ -2429,30 +2429,36 @@ past its deadline, and no other read does.
 
 **Dialog focus return.** The kit's `Dialog` returns focus on close to its
 trigger or to what had focus before it opened, which its `TrackDialog` mount
-records when it starts. That mount can start after the commit that shows the
-dialog and moves focus inside it (see the contributor note on the pinned kit
-below), and then it records nothing to return to. `trackDialogOrigins`
-(`app/shell/dialog-focus.ts`, installed in `main.ts` for `searchDialog` and
-`appearanceDialog` only) records, from the first `focusin` into each opening
-of those two dialogs, the element focus came from, through `WeakRef`s to the
-dialog and the origin. The record is taken by that opening's focus return, or
-replaced by the next opening of the same dialog. The top-bar links
+records in the commit that shows the dialog, before focus moves inside. When
+nothing had focus, as when ⌘K opens Search on a fresh page, or the opener has
+gone, as when a Refresh button is replaced by Back, that return leaves focus
+on the body. Closing Search or Appearance with its focus return therefore
+also issues `ReturnFocusIfLost` with that dialog's trigger, `searchTrigger` or
+`appearanceTrigger`. The top-bar links
 (`navLink-<page>`), Search (`searchTrigger`), Appearance (`appearanceTrigger`)
 and Account (`accountTrigger`) carry ids, since a focus request names its
 target by id, as do the connector tabs (`connectorTab-<tab>`) and the
-Appearance scheme tabs. When `ShellControls` closes Search or Appearance with
-focus return on, `ReturnFocusIfLost` takes the origin and notes the current
-focus request id. Two frames later, after the kit's own return has run, and
-only if that id is still current, it asks the controller for a `focusIfLost`
-request: for the origin's id while that id still names the same element,
-connected and outside inert content, and otherwise for the dialog's trigger
-(`searchTrigger` or `appearanceTrigger`). A newer focus request, such as the
-heading of a page reached by Back before the return runs, takes precedence;
-a navigation that makes no focus request, such as a hash change, does not
-cancel the return. A heading requested after the return has run lands as
-usual. A same-path tab-change pick runs the same return inside
-`OpenFromPalette`, only if its write was applied, with the new tab's id
-instead of the trigger as the fallback. Each palette open is its own `Dialog` instance (keyed by an open
+Appearance scheme tabs. `ReturnFocusIfLost`, and a same-path tab-change pick
+in `OpenFromPalette` once its write is applied, note the current focus request
+id and the popups shown as it starts: Search's or Appearance's own, or both
+for a tab pick. Each waits until those popup elements have left the document,
+by element rather than id, so a palette reopened during the exit, which
+reuses `searchDialog`, does not hold it. After at most 60 frames each goes on
+even if one remains. Two frames later, after the kit's own return has run,
+and only if the request id is still current and focus is lost, each asks the
+controller for a `focusIfLost` request on its fallback: the trigger, or the
+new tab's `connectorTab-<tab>` id. The kit's return to a live opener stands.
+The wait matters because the page stays `inert` through a dialog's exit: a
+check made then counts focus the kit has already returned inside an inert
+subtree as lost, and its request, deferred behind the still-open dialog
+below, would later take focus from that dialog's own return. A tab pick also
+drops its fallback once any navigation follows its write, Back included,
+which leaves the focus request id unchanged when only the hash moves: the
+connector tabs activate on focus, so a stale request would write the tab
+again. A newer focus request, such as the heading of a page reached by Back
+before the return runs, takes precedence. The palette
+input carries `autofocus`, so the browser focuses it as the dialog's popover
+shows, in the commit, rather than in the kit's opening frame. Each palette open is its own `Dialog` instance (keyed by an open
 count), so reopening the palette while the previous one is still in its exit
 transition shows a new dialog whose commit focuses the input, instead of
 reusing the closing one before its input has rendered.
@@ -2461,8 +2467,9 @@ reusing the closing one before its input has rendered.
 the operator issued it. Section links, page links and connection-map nodes are
 plain anchors with no click handler: `BrowserRouter` follows each in the click
 event itself, before anything renders and whatever happens to the component
-that drew it, and Back and Forward are the browser's own. Every other write runs
-later, as a Command, behind one fence in `app/shell/navigation.ts`:
+that drew it, and Back and Forward are the browser's own. The shell's other
+writes run as Commands, which start in the task that issued them once their
+`update` is applied, behind one fence in `app/shell/navigation.ts`:
 `trackNavigation` counts every `pushState`, `replaceState` and `popstate`; a
 write the operator issues (a palette pick, a connector tab, the Connectors
 list or matrix switch) claims a fresh count when its `update` issues it, and
@@ -2470,9 +2477,16 @@ list or matrix switch) claims a fresh count when its `update` issues it, and
 compares the count and writes in one step that cannot yield, so any
 navigation or later-issued write in between drops it. An overtaken write is
 dropped, never reordered: the later action decides the page and the top of
-history. Activity's search writes are outside the fence: they are same-page
-search patches ordered by Activity's composition rules, and the Router refuses
-them once the page has changed. The controller only follows the Router:
+history. A pick or tab write and a link clicked after it in the same task both
+write, in that order, because the pick's Command has already written when the
+link's click arrives. Activity's search writes are outside the fence: they are
+same-page search patches ordered by Activity's composition rules, and the
+Router refuses them once the page has changed. A search edit and a
+composition's commit both go through `PushSearch`, one Command that starts in
+the issuing task, so they write in the order they were issued; the Router's
+own `PatchSearch` would run in the flush's deferred work instead, behind a
+commit issued after it. The outcome filters and Clear filters still use the
+Router's `PatchSearch`, in that deferred work. The controller only follows the Router:
 `ReportRoute` reads the current location in the same step that applies it.
 Pages live in `app/pages/`, and the parts they share (icons, marks, skeletons,
 contract states, dialogs, the copy button, the credential form, the connection
@@ -2518,22 +2532,14 @@ and confirm the lockfile still resolves one `effect` copy. Then run the full
 `check`, `test:browser` with unchanged visual snapshots, and the bundle caps.
 Switch to npm versions once both publish.
 
-At `fab0fba`, the kit's `TrackDialog` is a `beforeCommit` stream mount, but
-`Running.start` in `@effect/ui`'s `internal/mountRun.ts` forks its body onto
-the tree's time-sliced `HtmlScheduler`. When the task's 5-millisecond budget
-is already spent, that fiber yields and its body runs in a later task, after
-the commit has shown the dialog and moved focus inside. Until it runs, the
-dialog has no Escape or Tab handling and no focus tracking, and when it does
-it records no element to return focus to. Separately, on an open whose portal
-was not yet mounted, `shows()` runs `opening` again after the `ShowedPortal`
-round trip with the element that had focus when the mount started.
-`focusFirst` does place focus only while the dialog is open and topmost, and
-skips placement when that captured element is inside the popup, but the
-captured element is the stale one, outside, so focus the operator has since
-moved within the popup goes back to its first field. Rarely a dialog also
-stays in its ending state and never settles; the cause is unknown. The dialog
-focus return above covers the lost return target; an ignored early Escape or
-Tab, the second placement and the stuck exit are left for the kit.
+Since `9a74c82`, the kit's dialog is a manual popover around a `div` portal,
+with the `dialog` role on the popup, so the dialog's `id` is the popup's. A
+mount's start, its args and its release run in the committing task (the
+`TrackDialog` tracker starts before focus moves inside), a mount's `changes`
+reader cannot sleep through a published update, and focus moved inside a
+dialog before its opening frame stays where it was moved. Commands start in
+the task that issued them, except the Router's navigation Commands, which run
+in the flush's deferred work.
 
 ## Import-graph purity
 
