@@ -250,7 +250,7 @@ describe("a write answered 401", () => {
     });
     expect(error).not.toHaveProperty("writeOutcome");
     expect(error).not.toHaveProperty("reconciliationRequired");
-    expect(error.instructions).toContain("retry the original call");
+    expect(error.instructions).toContain("retry only a failed read or a write proven unapplied");
     expect(sent).toEqual(["GET /tickets/t-1"]);
   });
 
@@ -272,7 +272,7 @@ describe("a write answered 401", () => {
     if (state === "failed") {
       expect(error).not.toHaveProperty("writeOutcome");
       expect(error.message).toBe("Tickets rejected the configured token.");
-      expect(error.instructions).toContain("retry the original call");
+      expect(error.instructions).toContain("retry only a failed read or a write proven unapplied");
     } else {
       expect(error).toMatchObject({
         writeOutcome: "unknown",

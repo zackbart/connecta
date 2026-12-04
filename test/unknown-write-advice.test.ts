@@ -230,7 +230,7 @@ describe("authorization and credential handoffs after a write are outcome-aware"
       operatorUrl: `${BASE}/operator`,
     });
     expect(served.error.instructions).toMatch(
-      /^Have the appropriate person open operatorUrl and save the credential\. Test it if the connection offers a test, then re-read the target of the write that failed to check whether it took effect before any fresh call\. No redeploy is needed\./,
+      /^Have the appropriate person open operatorUrl and save the credential\. Test it if the connection offers a test\. Then re-read the target of the write that failed to check whether it took effect before any fresh call\. No redeploy is needed\./,
     );
     expect(resendWording(served.error)).toEqual([]);
   });

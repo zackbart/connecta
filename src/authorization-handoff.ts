@@ -142,8 +142,8 @@ const authorizationHandoffNative = /* @__PURE__ */ registerAuth(
           credential: { label, fields },
           operatorUrl,
           instructions:
-            "Have the appropriate person open operatorUrl and save the credential. Test it if the connection offers a test, " +
-            `then ${unknownWrite ? RECONCILE : "retry the original call"}. No redeploy is needed. ` +
+            "Have the appropriate person open operatorUrl and save the credential. Test it if the connection offers a test. " +
+            `${unknownWrite ? `Then ${RECONCILE}` : "If the original error requires reconciliation or the write outcome is unknown, re-read the target before any fresh call. Otherwise, retry only a failed read or a write proven unapplied"}. No redeploy is needed. ` +
             (connector.authScope === "personal"
               ? "Credential mutation requires the signed-in principal who owns this connection."
               : "A signed-in maintainer must update a shared credential."),

@@ -479,8 +479,9 @@ describe("authorize_connector", () => {
       },
       operatorUrl: `${BASE}/`,
       instructions:
-        "Have the appropriate person open operatorUrl and save the credential. Test it if the connection offers a test, " +
-        "then retry the original call. No redeploy is needed. A signed-in maintainer must update a shared credential.",
+        "Have the appropriate person open operatorUrl and save the credential. Test it if the connection offers a test. " +
+        "If the original error requires reconciliation or the write outcome is unknown, re-read the target before any fresh call. " +
+        "Otherwise, retry only a failed read or a write proven unapplied. No redeploy is needed. A signed-in maintainer must update a shared credential.",
     });
     expect(required(result.content[0]).text).not.toContain("do-not-return-this-secret");
     expect(required(result.content[0]).text).not.toContain("operator@example.com");
