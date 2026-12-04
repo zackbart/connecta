@@ -40,18 +40,18 @@ should call.
 Your team's own Agent Skills, such as how you review a pull request, can be
 served to every agent that connects, with their supporting files, and limited
 to the pools that should see them. Write them in deployment code, or keep them
-in a GitHub repository, where they stay reviewed and versioned and Connecta
-picks up each push. See
+reviewed and versioned in GitHub. Connecta checks for updates when an agent
+reads skills and the cached snapshot is due for a refresh. See
 [deployment skill sources](./documentation/meta-tools.md#deployment-skill-sources).
 
 ## What it protects
 
-| Boundary         | What Connecta does                                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Access           | A pool limits the tools its members can reach; it lists only people or only agents.                                       |
-| Writes           | For tools marked as writes, once a change is sent, Connecta won't automatically send it again.                            |
-| Secrets          | Known secrets are redacted from agent output. Enable the credential vault to encrypt stored credentials and OAuth tokens. |
-| Read-only access | Read-only endpoints show writes as not callable and refuse attempts to call them.                                         |
+| Boundary         | What Connecta does                                                                                                                             |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Access           | A pool limits the tools its members can reach; it lists only people or only agents.                                                            |
+| Writes           | For tools marked as writes, once a change is sent, Connecta won't automatically send it again.                                                 |
+| Secrets          | Known secrets are redacted from agent output. Enable the credential vault to encrypt stored credentials and OAuth tokens.                      |
+| Read-only access | Read-only access blocks tools marked as writes unless the pool names specific exceptions. A read-only connection blocks its writes everywhere. |
 
 Read-only protection and single-attempt writes depend on truthful tool labels.
 The AI app using Connecta decides when to ask for approval; a writable pool
@@ -64,7 +64,7 @@ You'll need somewhere to run Connecta and permission to connect the service
 accounts you choose. Creating the project is the start of setup; account
 connections and access rules still need configuring.
 
-1. **Create a deployment.** Start with the Node template:
+1. **Create a deployment.** Use Node 22.13 or later for the Node template:
 
    ```sh
    npx @zackbart/connecta init my-connecta
@@ -75,13 +75,14 @@ connections and access rules still need configuring.
 2. **Choose services and access.** Your operator—the person or team running
    Connecta—can use a coding assistant as a setup agent. Give that assistant
    the [operator documentation](./documentation/README.md). It configures
-   services, enables the credential vault, connects accounts, and starts
-   the server with the access rules you choose.
+   services, enables the credential vault, connects accounts, and configures
+   inbound sign-in before exposing the server. Without inbound authentication,
+   anyone who can reach plain `/mcp` can use its available tools.
 3. **Connect your AI app.** This app is the MCP client: it uses Connecta's
-   tools on your agent's behalf. People connect at the plain `/mcp` address;
-   their sign-in selects their one pool, or the whole tool list for a
-   maintainer. Agents use the pool address and token supplied by your
-   operator. [Connecting agents](./guides/connecting-agents.md)
+   tools on your agent's behalf. With sign-in configured, people connect at plain
+   `/mcp`. Sign-in selects their assigned pool. Maintainers can use the
+   connectors their memberships allow across the deployment. Agents use the pool
+   address and authentication method supplied by your operator. [Connecting agents](./guides/connecting-agents.md)
    explains what to ask for; the [deployment guide](./documentation/deploying.md)
    has runnable steps and [settings for common AI apps](./documentation/deploying.md#connect-an-mcp-host).
 

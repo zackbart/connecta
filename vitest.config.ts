@@ -11,7 +11,7 @@ const EDGE_AUTH_SOURCE = {
 const EXCLUDE = ["**/node_modules/**", "**/dist/**", "**/.claude/**", "**/worktrees/**"];
 
 // workerd runs only suites that need real Workers bindings or isolates: D1,
-// KV, the Worker Loader executor, and service-bound Workers. Every other
+// the Worker Loader executor, and service-bound Workers. Every other
 // suite runs once, on Node. Never list a *.node.test.ts suite.
 const WORKERS_SUITES = [
   "test/storage-sql-d1.test.ts",
