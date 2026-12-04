@@ -856,18 +856,18 @@ export function peopleTools({
     write(connection, {
       name: "update_contact_group_members",
       description:
-        "Add contacts to and remove contacts from one contact group (label). A contact cannot leave its last group; those return in notRemovedFromLastGroup.",
+        "Add contacts to and remove contacts from one contact group (label). A contact cannot leave its last group; those return in notRemovedFromLastGroup. Supply at least one contact, with at most 1,000 entries across add and remove combined.",
       input: Schema.Struct({
         resourceName: groupName,
         add: Schema.optionalKey(
           Schema.Array(contactName)
             .check(Schema.isMaxLength(MAX_MEMBER_CHANGES))
-            .annotate({ description: "Contacts to add, people/c… names; at most 1000." }),
+            .annotate({ description: "Contacts to add, by people/c… resource name." }),
         ),
         remove: Schema.optionalKey(
           Schema.Array(contactName)
             .check(Schema.isMaxLength(MAX_MEMBER_CHANGES))
-            .annotate({ description: "Contacts to remove, people/c… names; at most 1000." }),
+            .annotate({ description: "Contacts to remove, by people/c… resource name." }),
         ),
       }),
       output: optional({

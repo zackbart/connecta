@@ -165,7 +165,7 @@ export const people = defineApiProvider<PeopleOptions>({
     ...PEOPLE_HATCH,
     binding: ({ connection }) => peopleBinding(connection),
     notes: (options) => ({
-      read: `Paths are relative to /v1; resource names are paths, e.g. /people/me or /contactGroups/myContacts. Lists page with top-level cursor from page.nextCursor; never pass a raw pageToken. query.personFields or query.readMask is required by Google. ${
+      read: `Paths are relative to /v1; resource names are paths, e.g. /people/me or /contactGroups/myContacts. Lists page with top-level cursor from page.nextCursor; never pass a raw pageToken. Use the operation's mask as listed by people_api_details. Person reads use personFields or readMask where required. Contact group reads use groupFields. ${
         sensitiveFields(options) === "return"
           ? "Sensitive person fields are returned."
           : "Sensitive person fields are dropped."

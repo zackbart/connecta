@@ -23,8 +23,7 @@ export const get_presentation = {
     ),
     "cursor": Schema.optionalKey(
       Schema.String.check(isMinChars(1), isMaxChars(4096), matchesPattern(new RegExp("^[A-Za-z0-9_-]+$"))).annotate({
-        "description":
-          "Opaque page.nextCursor, or a textCursor-style cursor, this connection returned. Pass it back unchanged.",
+        "description": "Pass get_presentation's page.nextCursor unchanged for the same deck.",
       }),
     ),
     "maxCharsPerSlide": Schema.optionalKey(
@@ -127,7 +126,7 @@ export const get_page = {
     "cursor": Schema.optionalKey(
       Schema.String.check(isMinChars(1), isMaxChars(4096), matchesPattern(new RegExp("^[A-Za-z0-9_-]+$"))).annotate({
         "description":
-          "Opaque page.nextCursor, or a textCursor-style cursor, this connection returned. Pass it back unchanged.",
+          "Pass get_page's page.nextCursor unchanged, or use a slide's textCursor or elementsCursor with its slide id, or notesCursor with its notesPageId.",
       }),
     ),
   }),
@@ -188,7 +187,7 @@ export const list_layouts = {
     "cursor": Schema.optionalKey(
       Schema.String.check(isMinChars(1), isMaxChars(4096), matchesPattern(new RegExp("^[A-Za-z0-9_-]+$"))).annotate({
         "description":
-          "Opaque page.nextCursor, or a textCursor-style cursor, this connection returned. Pass it back unchanged.",
+          "Pass list_layouts' page.nextCursor or get_presentation's layoutsCursor unchanged for the same deck.",
       }),
     ),
   }),
@@ -238,7 +237,7 @@ export const list_comments = {
     "cursor": Schema.optionalKey(
       Schema.String.check(isMinChars(1), isMaxChars(4096), matchesPattern(new RegExp("^[A-Za-z0-9_-]+$"))).annotate({
         "description":
-          "Opaque page.nextCursor, or a textCursor-style cursor, this connection returned. Pass it back unchanged.",
+          "Pass list_comments' page.nextCursor unchanged with the same presentationId and pageObjectId, if supplied.",
       }),
     ),
   }),
@@ -395,7 +394,9 @@ export const create_slide = {
         isMinChars(1),
         isMaxChars(256),
         matchesPattern(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_:-]*$")),
-      ).annotate({ "description": "A layouts[].objectId from get_presentation, instead of layout." }),
+      ).annotate({
+        "description": "The objectId of a kind: layout row from list_layouts or get_presentation. Use this or layout.",
+      }),
     ),
     "insertionIndex": Schema.optionalKey(
       Integer.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100000)).annotate({

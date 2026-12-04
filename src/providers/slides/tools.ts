@@ -1697,7 +1697,7 @@ export function slidesTools({ connection }: { connection: Connection }): ApiTool
     {
       name: "list_layouts",
       description:
-        "List a deck's masters, each followed by its layouts, with the ids create_slide and get_page take. Names only; get_page reads a layout's placeholders.",
+        "List a deck's masters and layouts with their names and ids. Use a row with kind: layout for create_slide. Use get_page with either kind to inspect the page and its placeholders.",
       annotations: readOnly,
       input: contracts.list_layouts.input,
       output: contracts.list_layouts.output,
@@ -2219,7 +2219,7 @@ export function slidesTools({ connection }: { connection: Connection }): ApiTool
     {
       name: "batch_update_presentation",
       description:
-        "Send Slides batchUpdate at the read revision; insertComment and other comment kinds may share the batch but save apart. Always destructive. Returns every new id; past 256 KiB, only a direct call can page them.",
+        "Send Slides batchUpdate at the read revision. Comment requests can share the batch and save separately. Always destructive. Replies prioritize created ids. Page any retained result using its result handle. If replies were omitted, read the deck and any affected comment threads to recover ids.",
       // Destructive: a raw request can delete or overwrite anything in the deck.
       annotations: { readOnlyHint: false, destructiveHint: true },
       input: contracts.batch_update_presentation.input,
@@ -2283,7 +2283,7 @@ export function slidesTools({ connection }: { connection: Connection }): ApiTool
             if (!program) return result;
             return {
               ...result,
-              note: `${result.note ?? ""} At ${bytes} bytes this result is more than ${program} can carry (${BRIDGE_BYTES}): call the tool directly and page it with connecta.result.`.trim(),
+              note: `${result.note ?? ""} At ${bytes} bytes this result is more than ${program} can carry (${BRIDGE_BYTES}). The batch already ran. Do not call it again to recover these replies. If a result handle is available, page it with connecta.result. Otherwise, ${reread}.`.trim(),
             };
           }
           // Past any result: the save state and how to recover the ids stay;

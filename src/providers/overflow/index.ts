@@ -169,7 +169,7 @@ export const overflow = defineApiProvider<OverflowOptions>({
     notes: () => ({
       read: "Paths are relative to /api/v3. Array query filters use bracketed names and repeated values; GET /health returns text.",
       write:
-        "Refund acknowledgements can be JSON strings or plain text; empty write acknowledgements are valid. Resolve donor and payment-method ids first; money units differ by field.",
+        "A refund acknowledgement, including an empty success response, confirms initiation. Read the contribution or refund status before reporting settlement. Resolve donor and payment-method ids first; money units differ by field.",
     }),
   },
   defaultCallAdmission: OVERFLOW_ADMISSION,

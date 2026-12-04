@@ -86,7 +86,7 @@ export const GET_DOCUMENT_INPUT = Schema.Struct({
   "withIndexes": Schema.optionalKey(
     Schema.Boolean.annotate({
       description:
-        "Add each tab's elements: every paragraph, table, and table of contents with UTF-16 startIndex and endIndex, 64 KiB per page (connecta's cap); page with cursor.",
+        "Add body paragraph, table and table-of-contents rows with UTF-16 startIndex and endIndex. Index rows are paged at 64 KiB; page with cursor.",
     }),
   ),
   "cursor": Schema.optionalKey(
@@ -98,7 +98,7 @@ export const GET_DOCUMENT_INPUT = Schema.Struct({
   "suggestions": Schema.optionalKey(
     Schema.Literals(["inline", "accepted", "rejected"]).annotate({
       description:
-        "How suggested edits read: inline (editors' default; the indexes edits use), or a preview with all accepted or all rejected (indexes not valid for edits).",
+        "Omit to use Google's access-dependent view. Use inline for edit indexes. Accepted and rejected views are previews. Google may refuse inline if you lack access to suggestions.",
     }),
   ),
   fields: Schema.optionalKey(GET_DOCUMENT_FIELDS.input),
@@ -152,7 +152,7 @@ export const INSERT_TEXT_INPUT = Schema.Struct({
   }),
   "index": Integer.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(10000000)).annotate({
     description:
-      "UTF-16 index inside an existing paragraph, from get_document withIndexes; 1 is the body's start. Not a table's start index.",
+      "UTF-16 index inside an existing paragraph, from get_document with suggestions: inline and withIndexes: true; 1 is the body's start. Not a table's start index.",
   }),
   "text": Schema.String.check(isMinChars(1), isMaxChars(1000000)).annotate({
     description: "Plain text; \\n starts a new paragraph. Google caps a document near 1.02 million characters.",

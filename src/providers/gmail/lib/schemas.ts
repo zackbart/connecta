@@ -38,7 +38,9 @@ const recipients = (description: string) =>
       .annotate({ description }),
   );
 const compose = {
-  to: recipients("To recipients; replies default to Reply-To, else From."),
+  to: recipients(
+    "To recipients. For a new reply, omission or an empty list uses Reply-To or From, even when cc or bcc is supplied. When updating a draft, its existing To takes precedence over the reply default.",
+  ),
   cc: recipients("Cc recipients."),
   bcc: recipients("Bcc recipients."),
   subject: optional(
@@ -132,7 +134,9 @@ const filterCriteria = Schema.Struct({
   description: "What a message must match; state at least one criterion.",
 });
 const filterAction = Schema.Struct({
-  addLabelIds: labelIds("Label ids to add; TRASH deletes, STARRED stars, IMPORTANT marks important."),
+  addLabelIds: labelIds(
+    "Label IDs to add. TRASH moves matching mail to the trash, STARRED stars it, and IMPORTANT marks it important.",
+  ),
   removeLabelIds: labelIds("Label ids to remove: INBOX skips the inbox, UNREAD marks read."),
   forward: optional(
     string("Verified forwarding address to forward matches to.", 320, 3).check(pattern(/^[^\s@]+@[^\s@]+$/)),
@@ -394,7 +398,9 @@ export const inputs = {
   }),
   send_message: Schema.Struct({
     ...compose,
-    to: recipients("To recipients; required for a new message, replies default to Reply-To, else From."),
+    to: recipients(
+      "To recipients. A new message needs at least one recipient in to, cc or bcc. In a reply, omission or an empty list uses Reply-To or From even when cc or bcc is supplied.",
+    ),
   }),
   forward_message: Schema.Struct({
     messageId: id("Message to forward; it travels as an attached .eml with its attachments."),

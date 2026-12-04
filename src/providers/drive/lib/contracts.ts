@@ -573,7 +573,10 @@ export const copy_file = {
       isMinChars(1),
       isMaxChars(256),
       matchesPattern(new RegExp("^[A-Za-z0-9_-]+$")),
-    ).annotate({ "description": "File or folder id, from search_files, list_folder_items, or a Drive URL's /d/<id>." }),
+    ).annotate({
+      "description":
+        "File id from search_files, list_folder_items or a Drive URL's /d/<id>. Folder copies are unavailable.",
+    }),
     "name": Schema.optionalKey(
       Schema.String.check(isMinChars(1), isMaxChars(1000), matchesPattern(new RegExp("^[^\\r\\n]*$"))).annotate({
         "description": 'Name of the copy; defaults to Drive\'s "Copy of \u2026".',
@@ -581,7 +584,8 @@ export const copy_file = {
     ),
     "parentId": Schema.optionalKey(
       Schema.String.check(isMinChars(1), isMaxChars(256), matchesPattern(new RegExp("^[A-Za-z0-9_-]+$"))).annotate({
-        "description": "Folder for the copy; defaults to the original's.",
+        "description":
+          "Destination folder for the copy. If omitted, Drive inherits a discoverable parent of the source. Provide a folder id when the destination matters.",
       }),
     ),
   }),
@@ -676,7 +680,7 @@ export const share_file = {
     ).annotate({ "description": "File or folder id, from search_files, list_folder_items, or a Drive URL's /d/<id>." }),
     "type": Schema.Literals(["user", "group", "domain", "anyone"]).annotate({
       "description":
-        "Grantee kind: user or group needs emailAddress, domain needs domain, anyone means anyone with the link.",
+        "Grantee kind: user or group needs emailAddress, domain needs domain, anyone grants public access, link-only by default.",
     }),
     "role": Schema.Literals(["reader", "commenter", "writer", "fileOrganizer", "organizer"]).annotate({
       "description":

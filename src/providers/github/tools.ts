@@ -557,11 +557,16 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
         Schema.Array(
           Schema.Struct({
             org: Schema.optionalKey(text("Configured organization grant.")),
-            repo: Schema.optionalKey(text("Exact configured owner/repository.")),
+            repo: Schema.optionalKey(
+              text("Exact owner/repository covered by a configured repository grant or an organization grant."),
+            ),
           }),
         )
           .check(Schema.isMinLength(1), Schema.isMaxLength(100))
-          .annotate({ description: "Optional subset of the configured scopes." }),
+          .annotate({
+            description:
+              "Optional search targets. Each selector takes exactly one of org or repo. Omit to search all configured scopes.",
+          }),
       ),
       ...common,
       fields: Schema.optionalKey(SEARCH_FIELDS.input),
@@ -687,7 +692,7 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
   const mergeTool = write(connection, {
     name: "merge_pull_request",
     description:
-      "Merge a same-repository GitHub pull request once, guarded by expected head SHA and explicit workflow-write scope. A failed preflight sends no merge.",
+      "Attempt to merge a GitHub pull request with the expected head SHA, a same-repository head and base, and explicit workflow-write access. GitHub atomically checks the head SHA only. Confirm merged:true before reporting success. Inspect the current PR before a new attempt.",
     destructive: true,
     writeSteps: { pull: "once", write: "once" },
     input: Schema.Struct({

@@ -85,7 +85,7 @@ export function cloudflareTools({
     {
       name: "graphql_query",
       description:
-        "Run a read-only GraphQL Analytics API query (POST /graphql). Mutations and subscriptions are refused before sending; filter by zoneTag or accountTag.",
+        "Run a read-only GraphQL Analytics API query (POST /graphql). Mutations and subscriptions are refused before sending; filter by zoneTag or accountTag. On a pinned connection, filter every accounts or zones field by equality or an explicit set of pinned IDs.",
       annotations: { readOnlyHint: true },
       inputSchema: closed(
         {
@@ -95,7 +95,8 @@ export function cloudflareTools({
             type: "string",
             minLength: 1,
             maxLength: 200,
-            description: "Which query to run when the document has several.",
+            description:
+              "Query name. An unpinned connection can use it to select one of several queries. A pinned connection accepts one query per document and requires every declared fragment to be used.",
           },
         },
         ["query"],
@@ -357,8 +358,8 @@ export function cloudflareTools({
       const tool = list(connection, {
         name: `list_${noun}`,
         description: zone
-          ? "List Cloudflare zones (domains) by name, status or account; only pinned zones. Resolves domain names to zone/account ids for DNS, cache and analytics."
-          : "List Cloudflare accounts by name; only pinned accounts. Resolves account ids for zones, Workers, KV and R2.",
+          ? "List Cloudflare zones by name, status or account to resolve zone and account IDs. A pinned connection returns zones admitted by its zone or account pins."
+          : "List Cloudflare accounts by name to resolve account IDs for zones, Workers, KV and R2. A pinned connection returns only explicitly pinned accounts.",
         filters,
         row,
         limit: { default: 20, max: 50, description: "Results per page: 5 to 50; default 20." },

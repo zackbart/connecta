@@ -634,7 +634,7 @@ export function breezeTools({
     read(connection, {
       name: "list_events",
       description:
-        "List event instances between two dates with instance id, series id, calendar, and times. Breeze caches this list for up to 15 minutes.",
+        "List event instances between two dates with instance id, series id, calendar, and times. Breeze caches this list for up to 15 minutes. There is no continuation. If truncated includes items[], narrow the dates and rerun.",
       input: Schema.Struct({
         "start": Schema.optionalKey(
           Schema.String.check(matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")).annotate({
@@ -653,7 +653,7 @@ export function breezeTools({
         ),
         "limit": Schema.optionalKey(
           Integer.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1000)).annotate({
-            description: "Instances returned, 1 to Breeze's 1000. Defaults to 100.",
+            description: "Maximum instances returned, from 1 to 1,000. Defaults to 100.",
             default: 100,
           }),
         ),

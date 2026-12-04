@@ -27,7 +27,12 @@ const ConversationResult = Schema.Struct({
   adminAssigneeId: Schema.optionalKey(NullableText),
   teamAssigneeId: Schema.optionalKey(NullableText),
   snoozedUntil: Schema.optionalKey(Schema.Union([Schema.Number, Schema.Null])),
-  partId: Schema.optionalKey(NullableText.annotate({ description: "The conversation part this write added." })),
+  partId: Schema.optionalKey(
+    NullableText.annotate({
+      description:
+        "ID of the last conversation part returned by Intercom, if present. Read the conversation to verify which part the write created.",
+    }),
+  ),
 });
 const TagResult = Schema.Struct({
   conversationId: Schema.String,
@@ -100,7 +105,7 @@ export function intercomTools({
     write(connection, {
       name: "reply_to_conversation",
       description:
-        "Send a reply the customer sees in an Intercom conversation, as this connection's configured teammate. For a teammate-only message use add_conversation_note.",
+        "Send a customer-visible reply as the configured teammate. This reopens a closed conversation, and the message cannot be recalled. For a teammate-only message use add_conversation_note.",
       destructive: true,
       idempotent: false,
       input: Schema.Struct({ conversationId, body: messageBody("Reply text; Intercom accepts some HTML.") }),

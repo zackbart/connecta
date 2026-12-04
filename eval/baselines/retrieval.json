@@ -3,25 +3,25 @@
     "main": {
       "all": {
         "n": 143,
-        "r1": 0.7063,
+        "r1": 0.6923,
         "r5": 0.8951,
         "r8": 0.8951,
-        "mrr": 0.7825
+        "mrr": 0.7767
       },
       "readOnly": {
         "n": 127,
-        "r1": 0.7244,
-        "r5": 0.9055,
-        "r8": 0.9134,
-        "mrr": 0.8003
+        "r1": 0.7165,
+        "r5": 0.9134,
+        "r8": 0.9213,
+        "mrr": 0.7985
       },
       "types": {
         "intent": {
           "n": 54,
-          "r1": 0.5556,
+          "r1": 0.5185,
           "r5": 0.8148,
           "r8": 0.8148,
-          "mrr": 0.671
+          "mrr": 0.6525
         },
         "precise": {
           "n": 45,
@@ -35,14 +35,14 @@
           "r1": 0.6875,
           "r5": 0.875,
           "r8": 0.875,
-          "mrr": 0.7704
+          "mrr": 0.7708
         },
         "hatch": {
           "n": 12,
           "r1": 0.6667,
           "r5": 0.8333,
           "r8": 0.8333,
-          "mrr": 0.7236
+          "mrr": 0.7375
         },
         "vague": {
           "n": 8,
@@ -61,10 +61,10 @@
       },
       "certain": {
         "n": 135,
-        "r1": 0.7259,
+        "r1": 0.7111,
         "r5": 0.9111,
         "r8": 0.9111,
-        "mrr": 0.7999
+        "mrr": 0.7937
       }
     },
     "holdout": {
@@ -73,7 +73,7 @@
         "r1": 0.625,
         "r5": 0.7813,
         "r8": 0.7813,
-        "mrr": 0.6851
+        "mrr": 0.6853
       },
       "readOnly": {
         "n": 28,
@@ -88,7 +88,7 @@
           "r1": 0.4737,
           "r5": 0.6842,
           "r8": 0.6842,
-          "mrr": 0.56
+          "mrr": 0.5603
         },
         "precise": {
           "n": 3,
@@ -124,7 +124,7 @@
         "r1": 0.625,
         "r5": 0.7813,
         "r8": 0.7813,
-        "mrr": 0.6851
+        "mrr": 0.6853
       }
     }
   },
@@ -153,7 +153,7 @@
     "main:personal:calories this week": "3/3",
     "main:personal:find cheap flights to denver": "2/2",
     "main:personal:airport code for lisbon": "1/1",
-    "main:personal:posts about typescript": "1/2",
+    "main:personal:posts about typescript": "2/2",
     "main:personal:my social feed": "1/1",
     "main:personal:who follows me": "4/8",
     "main:personal:publish a post": "1/-",
@@ -171,8 +171,8 @@
     "main:personal:meeting transcript": "1/1",
     "main:personal:phone number for a contact": "1/1",
     "main:personal:share a file with someone": "1/-",
-    "main:personal:cancel a meeting on my calendar": "13/-",
-    "main:personal:form responses": "1/1",
+    "main:personal:cancel a meeting on my calendar": "12/-",
+    "main:personal:form responses": "2/2",
     "main:personal:text of a slide deck": "1/1",
     "main:personal:drive search files": "1/1",
     "main:personal:calendar list events": "1/1",
@@ -192,14 +192,14 @@
     "main:personal:stress level": "1/1",
     "main:personal:income vs expenses": "1/1",
     "main:personal:my workouts this week": "2/1",
-    "main:personal:find a document by name": "17/10",
+    "main:personal:find a document by name": "17/5",
     "main:personal:subscriptions I pay for": "0/0",
     "main:personal:who attended the meeting": "1/1",
     "main:studio:list projects": "1/1",
     "main:studio:vercel projects": "1/1",
     "main:studio:list vercel projects": "1/1",
     "main:studio:cloudflare zones": "1/1",
-    "main:studio:dns records for a domain": "3/3",
+    "main:studio:dns records for a domain": "2/2",
     "main:studio:why did the deploy fail": "1/1",
     "main:studio:environment variables": "1/1",
     "main:studio:my todos": "2/3",
@@ -281,7 +281,7 @@
     "holdout:personal:last bike ride": "1/1",
     "holdout:personal:what did I have for breakfast": "0/0",
     "holdout:personal:flights from sfo to nyc in december": "1/1",
-    "holdout:personal:my saved posts": "15/8",
+    "holdout:personal:my saved posts": "14/8",
     "holdout:personal:forward this email to my accountant": "1/-",
     "holdout:personal:put lunch with sam on my calendar friday": "1/-",
     "holdout:personal:get file content": "1/1",

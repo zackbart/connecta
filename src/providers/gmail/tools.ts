@@ -1673,7 +1673,7 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       name: "get_attachment",
       writeSteps: { message: "once", attachment: "once" },
       description:
-        "Read a Gmail attachment by immutable partId: text with its charset, or small binaries as standard base64 for Drive create_file. Refuses oversized downloads; text is capped by maxChars and the whole result by maxBytes.",
+        "Read a carried Gmail attachment by partId. Text is decoded and bounded by maxChars, and small binaries return standard base64. Oversized data returns format: unavailable with a reason. maxBytes bounds the result but cannot raise the 1 MiB download and inline cap.",
       annotations: readOnly,
       run: (args, ctx) =>
         Effect.gen(function* () {
@@ -1927,7 +1927,7 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       name: "send_message",
       writeSteps: { reply: "once", write: "once" },
       description:
-        "Send an email now, new or as a threaded reply (replyToMessageId sets threadId, In-Reply-To, References and Re: subject). Irreversible: a sent message cannot be recalled.",
+        "Send an email now, new or as a threaded reply (replyToMessageId sets threadId, In-Reply-To, References and Re: subject). In a reply, omission or an empty to list uses Reply-To or From even when cc or bcc is supplied. Irreversible: a sent message cannot be recalled.",
       // Destructive: the mail leaves the mailbox at once and cannot be unsent.
       annotations: { readOnlyHint: false, destructiveHint: true },
       check: (args, problems) =>
@@ -2227,7 +2227,7 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
     {
       name: "batch_delete_messages",
       description:
-        "Permanently delete up to 1,000 Gmail messages, skipping the trash. Irreversible and unrecoverable; trash_message keeps a message recoverable instead.",
+        "Permanently delete up to 1,000 Gmail messages, skipping the trash. Irreversible and unrecoverable; trash_message keeps a message recoverable instead. The deleted count is the number of distinct IDs submitted on a successful request. Gmail does not confirm that each message existed or was newly removed.",
       annotations: { readOnlyHint: false, destructiveHint: true },
       run: (args) =>
         Effect.gen(function* () {
