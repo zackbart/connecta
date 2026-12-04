@@ -593,15 +593,22 @@ with a configuration error. Use the origin clients reach, because tokens' `resou
 must match it exactly; see
 [Clerk OAuth tokens](./auth.md#clerk-oauth-tokens-and-operator-sessions).
 
+Upgrading past 0.61.0 moves Connecta to Effect 4.1.7. A deployment that
+installs Effect itself must install `effect@4.1.7` at an exact version, and
+`@effect/platform-node` and `@effect/sql-d1` at `4.1.7` wherever it installs
+them, such as the Alchemy Worker stack. Confirm `npm ls effect` shows one
+resolved copy. Alchemy `2.0.0-beta.87` accepts it unchanged.
+
 Upgrading to 0.57.0 moves Connecta to Effect 4.1.5. A deployment that installs
 Effect itself must install `effect@4.1.5`, `@effect/platform-node@4.1.5` and
 `@effect/sql-d1@4.1.5` at exact versions. An Alchemy Worker deployment must also
 move Alchemy in the same change, because earlier Alchemy betas import
 `effect/Crypto`, which Effect 4.1 removed: install `alchemy@2.0.0-beta.87` and
 `@alchemy.run/cloudflare@2.0.0-beta.87`, and change `alchemy/Cloudflare` imports
-to `@alchemy.run/cloudflare`. The exact command is in the
-[Worker example](../examples/worker/README.md); confirm `npm ls effect` shows one
-resolved copy. Code that calls `cloudflareAccessAuth({ assertion }).authorize()`
+to `@alchemy.run/cloudflare`. The
+[Worker example](../examples/worker/README.md)'s install command carries the
+current pin; for a release from 0.57.0 through 0.61.0, install the `4.1.5`
+versions above in its place. Confirm `npm ls effect` shows one resolved copy. Code that calls `cloudflareAccessAuth({ assertion }).authorize()`
 directly must redact the result's new `forwardable` credential before logging or
 serializing it.
 
