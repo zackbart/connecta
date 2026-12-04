@@ -1461,10 +1461,7 @@ out can't be read from this result, which is also true of the first-bytes route.
 hint states the fallback: narrow the read with its own arguments, or say what was not
 read. A view shows less of the result than first bytes would, the smaller sample against 24,000 bytes, so narrowing matters more on such a host.
 
-Previews need a program tool, not only a paging tool. Page-first reading failed when an
-agent read a 185 KB log in pages and missed the failing range, and a preview shows too
-little to read by hand, so a native pool with `executeCode: false` keeps its first
-bytes and its `read_result` notice. One value in `src/routes/mcp.ts` registers the
+Previews need a program tool, not only a paging tool. A preview shows too little to read by hand, so a native pool with `executeCode: false` keeps its first bytes and its `read_result` notice. One value in `src/routes/mcp.ts` registers the
 program tool for a request and names it in `nextAction` and the hint, so the text never
 offers a tool the surface does not list.
 
@@ -1480,20 +1477,9 @@ get a [preview](#previews-of-reads-over-the-cap) has the following framing. For 
 ```
 
 The notice leads because clients cut oversized results from the end, and a
-notice at the tail is the part they drop. Claude Code (measured on 2.1.280, from
-its bundled source and with `claude -p` against a probe server) passes an MCP
-result through untouched while its text blocks total at most 50,000 characters.
-One character more and it replaces the whole result with a pointer to a spill
-file plus the first 2,000 characters of `JSON.stringify(content, null, 2)`,
-whatever `MAX_MCP_OUTPUT_TOKENS` says. Once the characters exceed twice
-`MAX_MCP_OUTPUT_TOKENS` (25,000 by default, so again 50,000) it also counts real
-tokens against that limit, and a result over it arrives as an error carrying no
-content at all — no preview, no notice. The old layout — a
-50,000-byte preview, then the notice — crossed the first line every time, so an
-agent without file tools never saw the handle; in the eval's write task two of
-three models re-ran a billable export three times trying to read its result.
+notice at the tail is the part they drop.
 
-The default cap sits under both lines with room to spare. Preview plus notice
+The default cap sits under common host thresholds with room to spare. Preview plus notice
 stays under 25,000 bytes, which is under 50,000 characters for any text, because
 a character is at least one UTF-8 byte, and under 25,000 tokens for any text,
 because a token covers at least one byte. A `connecta.result` page is bounded by the same
@@ -1527,9 +1513,7 @@ becomes three. For an explicitly read-only call, the hint offers reduction first
 to find something specific, loop `connecta.result` over the retained result in
 one `execute_code` program, filter there and return the matches; to read
 on, run `nextAction`. A reduction must see the whole value at once, because
-page-by-page reading in the model misses things: when the hint named paging
-alone, the eval's weakest model read a 185 KB CI log in 24,000-byte pages, skipped
-the range holding the real failure, and named the flaky test near the top. The
+page-by-page reading in the model can miss the relevant range. The
 loop keeps that whole-value reduction without fetching from the downstream a
 second time. The hint names the result ID and that the result is retained for 15
 minutes.
@@ -2884,11 +2868,7 @@ Connector ids already appear in native tool names. The
 operator UI and `describeConfig()` show every pool's effective `surface` and
 `executeCode` as facts from deployment code. Change these settings in code.
 
-Keep native pools bounded. Local real-Eve validation uses seeded catalogs from
-40 through 1,000 downstream tools across meta, native and native-plus-code
-surfaces, with a deterministic model transport and no paid model calls. These
-checks establish local runtime contracts; model task quality and large
-production catalogs near the cap remain unmeasured.
+Keep native pools bounded.
 
 ### Eve agents
 
@@ -2942,6 +2922,31 @@ A client that does not recognize the extension ignores it. An older server omits
 it; treat the surface as unknown rather than assuming one.
 
 ## Contributor reference
+
+### Result and native surface evidence
+
+Claude Code (measured on 2.1.280, from
+its bundled source and with `claude -p` against a probe server) passes an MCP
+result through untouched while its text blocks total at most 50,000 characters.
+One character more and it replaces the whole result with a pointer to a spill
+file plus the first 2,000 characters of `JSON.stringify(content, null, 2)`,
+whatever `MAX_MCP_OUTPUT_TOKENS` says. Once the characters exceed twice
+`MAX_MCP_OUTPUT_TOKENS` (25,000 by default, so again 50,000) it also counts real
+tokens against that limit, and a result over it arrives as an error carrying no
+content at all — no preview, no notice. The old layout — a
+50,000-byte preview, then the notice — crossed the first line every time, so an
+agent without file tools never saw the handle; in the eval's write task two of
+three models re-ran a billable export three times trying to read its result.
+
+When the hint named paging
+alone, the eval's weakest model read a 185 KB CI log in 24,000-byte pages, skipped
+the range holding the real failure, and named the flaky test near the top.
+
+Local real-Eve validation uses seeded catalogs from
+40 through 1,000 downstream tools across meta, native and native-plus-code
+surfaces, with a deterministic model transport and no paid model calls. These
+checks establish local runtime contracts; model task quality and large
+production catalogs near the cap remain unmeasured.
 
 ### Source and tests
 
