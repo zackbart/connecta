@@ -47,11 +47,10 @@ export class SkillRequestError extends ConnectorCallError {}
 
 // The meta instructions and built-in guides use the meta names: built-in guides
 // are byte-identical across deployments, and the eval code arm replaces usage.
-const WRITE_POLICY = "Writes require endpoint and connector access. The host handles approval.";
+const WRITE_POLICY =
+  "Writes need endpoint and connector access; host handles approval. Never resend a write to see its output. If its outcome is unknown, reconcile its target after recovery before a fresh write. Never rerun writing programs.";
 const READ_ONLY_POLICY = "This endpoint can't perform writes; no write route exists here.";
 const RECOVERY = "Follow nextAction when present. Pass auth links to the user or operator.";
-const WRITE_RECOVERY =
-  "If a write's outcome is unknown, reconcile its target after recovery before any fresh write. Never rerun the writing program.";
 /** A guide can name a write step, so its notice says what happens to one. */
 const READ_ONLY_GUIDE_NOTICE =
   "This endpoint can't perform writes; guide steps that change data will be refused. No write route exists on this endpoint.";
@@ -88,19 +87,19 @@ export function endpointInstructions(
   connectorIds: readonly string[],
   readRoute = false,
 ): string {
-  const gateway = `Gateway to connected services: ${connectorList(connectorIds)}. One known read: ${META_ROUTES.read}. ${readOnly ? "" : `One known write: ${META_ROUTES.write}. `}`;
+  const gateway = `Gateway to services: ${connectorList(connectorIds)}. One known read: ${META_ROUTES.read}. ${readOnly ? "" : `One known write: ${META_ROUTES.write}. `}`;
   const instructions = native
     ? nativeInstructions(native.executeCode, readOnly)
     : readRoute
-      ? `${gateway}Other reads: ${READ_PROGRAM_SOURCE} calls without write approval. ${readOnly ? "" : `Programs that write: ${META_ROUTES.program}. ${META_ROUTES.search} finds a write's address. `}${policy(readOnly)} ${RECOVERY} ${readOnly ? "" : WRITE_RECOVERY}`
-      : `${gateway}Other work: ${META_ROUTES.program} searches and calls. ${policy(readOnly)} ${RECOVERY} ${readOnly ? "" : WRITE_RECOVERY}`;
+      ? `${gateway}Other reads: ${READ_PROGRAM_SOURCE} needs no write approval. ${readOnly ? "" : `Programs that write: ${META_ROUTES.program}. ${META_ROUTES.search} finds a write's address. `}${policy(readOnly)} ${RECOVERY}`
+      : `${gateway}Other work: ${META_ROUTES.program}. ${policy(readOnly)} ${RECOVERY}`;
   return description === undefined ? instructions : `${description} ${instructions}`;
 }
 
 /** Instructions for pools whose host searches the listed native tools. */
 export function nativeInstructions(executeCode: boolean, readOnly = false): string {
   const routes = routeNames(executeCode ? "native-code" : "native");
-  return `Call tools; ${executeCode ? `combine in ${routes.program} using Program addresses.` : "find others with host search."} ${policy(readOnly)} ${RECOVERY} ${readOnly ? "" : WRITE_RECOVERY} For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair.`;
+  return `Call tools; ${executeCode ? `combine in ${routes.program} using Program addresses.` : "find others with host search."} ${policy(readOnly)} ${RECOVERY} For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair; reconnect if it stays stale.`;
 }
 
 /** The `capabilities.extensions` key carrying {@link endpointExtension}. */

@@ -730,7 +730,7 @@ it("prefixes the server's text with the guide for each surface, from a real endp
   const [native, nativeServer] = await guide({ surface: "native" });
   // The guide comes first because it answers this server sentence for Eve, which refreshes its list.
   expect(nativeServer).toContain(
-    "For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair.",
+    "For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair; reconnect if it stays stale.",
   );
   expect(native).toBe(
     `Connecta tools are deferred. Search with eve__search for the operation and connector. Scope to this connection with "connecta__". Pass the search result's exact tool name to eve__tool and supply input matching its TypeScript signature. Writes have a WRITE marker in their names. Connecta tool names in nextAction omit "connecta__". For several, dependent or reduced calls, go straight to connecta__execute_code with { code: "async () => { ... }" }, using each tool's Program address. If all tools for a granted connector are missing, call connecta__authorize_connector with { connector: '<id>' } unless nextAction already supplies a handoff. Give the user or operator the returned URL and instructions. If recovery is unavailable, relay the instructions without promising a link. Search again after repair on the next turn. Eve lists tools again every turn, so a repair needs no reconnect. Connectors: crm, billing, tickets.`,

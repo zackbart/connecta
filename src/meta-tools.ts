@@ -509,7 +509,7 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
       return {
         truncated: true,
         totalBytes,
-        hint: `${results.write ? "This write already ran. Its output contains unpaired surrogates and cannot be paged as text. Read the target to verify its state, or report that the output is unavailable." : "Paging is unavailable: text contains unpaired surrogates and can't be paged as text; request the value as JSON (value mode or a JSON-returning call) to recover it."}`,
+        hint: `${results.write ? WRITE_ALREADY_RAN + " Read its target to verify its state, or report unavailable output. " : "For a read, request the value as JSON to recover it. "}Paging is unavailable: text contains unpaired surrogates and cannot be paged as text.`,
       };
     const id = crypto.randomUUID();
     try {
@@ -1850,7 +1850,9 @@ const NATIVE_GRANTED_MAX_BYTES = 1_024;
 /** Source ids and descriptions in the `skills` description; configuration only. */
 const SKILL_SOURCES_MAX_BYTES = 600;
 const SKILLS_DESC = (connectorGuides: boolean, sources: readonly { id: string; description: string | undefined }[]) =>
-  `Omit name to list. Pass a listed name to read it, and file for a UTF-8 supporting path. ${connectorGuides ? "Includes connector guides." : "Read usage for guidance."}` +
+  (connectorGuides
+    ? "Omit name to list. Pass a listed name to read it, and file for a UTF-8 path. Includes connector guides."
+    : "Omit name to list. Pass a listed name to read it, and file for a UTF-8 path. Read usage for guidance.") +
   (sources.length === 0
     ? ""
     : `\nDeployment skills are named <source>:<skill>. Sources: ${connectorList(

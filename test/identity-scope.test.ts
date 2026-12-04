@@ -322,7 +322,7 @@ describe("maintainers and plain /mcp", () => {
       expect(reply.error, `${method} ${path} ${user}`).toBeUndefined();
       return reply.result.instructions as string;
     };
-    const roster = (text: string) => /^Gateway to connected services: (.*?)\. /.exec(text)?.[1];
+    const roster = (text: string) => /^Gateway to services: (.*?)\. /.exec(text)?.[1];
     // A maintainer sees the catalog; a person at plain /mcp sees only their pool.
     expect(roster(await send("/mcp", "alice"))).toBe("notes, wiki, billing");
     const bob = await send("/mcp", "bob");

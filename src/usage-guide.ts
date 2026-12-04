@@ -85,14 +85,12 @@ or at the 1 MiB transfer ceiling. Follow the hint. Whole JSON can be read and pa
 with \`connecta.result(id, { all: true })\` when its ceiling permits; otherwise page.
 IDs last 15 minutes. Use zero-based \`{ page: 0 }\` or UTF-8 \`{ offset }\`, never both;
 keep maxBytes fixed. Check \`hostCallsLeft\` and carry the offset and partial work into
-later calls before the host-call limit. Reduce a page only when its boundary permits:
+later calls before the host-call limit. Resume with nextOffset; reassemble the full result and verify its format is JSON before parsing:
 
 \`\`\`js
 async () => {
   const page = await connecta.result("result-id", { offset: 0 });
-  if (page.hasMore) return { text: page.text, nextOffset: page.nextOffset, hasMore: page.hasMore };
-  const data = JSON.parse(page.text);
-  return Array.isArray(data) ? { count: data.length } : data;
+  return { text: page.text, nextOffset: page.nextOffset, hasMore: page.hasMore };
 }
 \`\`\`
 

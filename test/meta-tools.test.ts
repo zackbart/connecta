@@ -79,15 +79,15 @@ Prefer \`notes.search\` over listing databases.
       expect(reads).not.toContain("permits writes");
       expect(reads).not.toContain("resend a write");
       const writes = endpointInstructions(undefined, native, false, ["crm"]);
-      expect(writes).toContain("Writes require endpoint and connector access. The host handles approval.");
-      expect(writes).toContain("Never rerun the writing program.");
+      expect(writes).toContain("Writes need endpoint and connector access; host handles approval.");
+      expect(writes).toContain("Never rerun writing programs.");
       expect(writes).not.toContain("can't perform writes");
       if (native) expect(writes).not.toContain("call_destructive_tool");
       for (const text of [reads, writes]) {
         expect(text).toContain("Follow nextAction when present. Pass auth links to the user or operator.");
         if (native)
           expect(text).toContain(
-            "For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair.",
+            "For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair; reconnect if it stays stale.",
           );
       }
     }
@@ -96,7 +96,7 @@ Prefer \`notes.search\` over listing databases.
   it("names the admitted connectors on the meta surface, capped with an exact count", () => {
     const opening = (ids: string[]) =>
       endpointInstructions(undefined, undefined, false, ids).match(
-        /^Gateway to connected services: (.*?)\. One known read: call_tool\. One known write: call_destructive_tool\. Other work: execute_code/,
+        /^Gateway to services: (.*?)\. One known read: call_tool\. One known write: call_destructive_tool\. Other work: execute_code/,
       )?.[1];
     expect(opening([])).toBe("none");
     expect(opening(["crm", "tickets"])).toBe("crm, tickets");
@@ -108,7 +108,7 @@ Prefer \`notes.search\` over listing databases.
     expect(capped.endsWith(`, +${40 - shown.length} more`)).toBe(true);
     expect(opening(["x".repeat(200), "crm"])).toBe("+2 more");
     expect(endpointInstructions(undefined, undefined, true, ["crm"])).toMatch(
-      /^Gateway to connected services: crm\. One known read: call_tool\. Other work: /,
+      /^Gateway to services: crm\. One known read: call_tool\. Other work: /,
     );
     // Tool names already show them on a native pool.
     for (const executeCode of [false, true]) {

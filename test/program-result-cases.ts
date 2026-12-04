@@ -68,7 +68,7 @@ export async function checkProgramResultSurrogates(executor: Executor): Promise<
       expect(notice).not.toHaveProperty("resultId");
       expect(notice).not.toHaveProperty("data");
       expect(notice.hint).toContain("unpaired surrogates and cannot be paged as text");
-      expect(notice.hint).toContain("Read the target to verify its state");
+      expect(notice.hint).toContain("Read its target to verify its state");
       expect(notice.hint).not.toContain("request the value as JSON");
       expect(notice.hint).toContain("This write already ran");
     } else {
@@ -80,7 +80,7 @@ export async function checkProgramResultSurrogates(executor: Executor): Promise<
       expect(notice).not.toHaveProperty("resultId");
       expect(notice).not.toHaveProperty("nextAction");
       expect(notice.hint).toContain("unpaired surrogates and cannot be paged as text");
-      expect(notice.hint).toContain("Read the target to verify its state");
+      expect(notice.hint).toContain("Read its target to verify its state");
       expect(notice.hint).not.toContain("request the value as JSON");
       expect(notice.hint).toContain("This write already ran");
       expect(preview).toBe("");
