@@ -453,4 +453,11 @@ describe("list_responses resumes only on the page it was issued for", () => {
     expect(failure.message).toContain("Start again without cursor");
     expect(failure.message).toContain("submittedAfter");
   });
+
+  it("points a cut listed answer at get_response without promising it whole", async () => {
+    rows = ["r0"];
+    const listed = JSON.stringify(await call(connection(), "list_responses", { formId: "f" }));
+    expect(listed).toContain("more characters truncated; read it with get_response, using questionIds if needed]");
+    expect(listed).not.toContain("whole");
+  });
 });

@@ -17,7 +17,7 @@ export class ArgumentProblems {
    * (`<key>` for any other key), `expected` states the allowed shape or bound,
    * and `received` is a JSON type. Never a submitted string or key.
    */
-  add(path: string, expected: string, received?: string): void {
+  add(path: `/${string}`, expected: string, received?: string): void {
     this.#issues.push({ path, expected, ...(received === undefined ? {} : { received }) });
   }
 

@@ -58,8 +58,9 @@ maximum limit 50; other lists cap at 100. Both hatch adapters consume already
 safe bodies before `fields` and inherit root-store connection/owner/content
 binding and withheld-cursor refusal. Malformed or stalled metadata fails closed.
 
-401/403/404 retain the established provider meanings. The distinct 403
-non-editable donor-profile case remains in recovery wording. 404 remains
+401/403/404 retain the established provider meanings. Only a 403 on
+`PATCH /donors/{donorId}` names the non-editable donor profile, as a possible
+cause beside missing write permission. 404 remains
 `not_found`, with the declared absence meaning; no conflict is documented.
 400/422/409/default handling uses the shared table (422 deliberately changes
 from generic failure to `invalid_args`). The 429 rule preserves Retry-After,

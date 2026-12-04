@@ -237,6 +237,10 @@ describe("reading content", () => {
       const error = await call(connector, "drive_api_write", args).catch((e) => e);
       expect(error).toMatchObject({ code: "invalid_args" });
       if (args.path === "/files/f1/permissions") expect(error.message).toContain("share_file");
+      if (args.query?.transferOwnership)
+        expect(error.message).toContain(
+          "transferOwnership is outside the Drive hatch: explicit ownership transfer and administrator authority are unavailable. Moving an item into a shared drive can still transfer its ownership to that drive.",
+        );
       expect(calls).toEqual([]);
       expect(tokenCalls).toBe(before);
     }

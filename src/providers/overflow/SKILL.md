@@ -11,8 +11,9 @@ Donor ids join profiles, contributions, subscriptions and payment methods.
 Campaigns and subcampaigns allocate gifts; locations identify campuses.
 Resolve names to ids before editing a donor or moving money. There is no funds
 endpoint: fund and sub-fund identifiers occur only in payment authorization.
-A donor profile owned by a donor account cannot be edited through this API;
-when reads work but its edit is denied, changing the credential does not fix it.
+A donor profile owned by a donor account cannot be edited through this API.
+When a donor edit is denied, that ownership is a possible cause; successful
+reads do not rule out missing write permission.
 
 Tap groups contain devices and point to destinations. A tap is engagement,
 not a gift; use contributions to establish giving.

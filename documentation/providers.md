@@ -263,7 +263,7 @@ discovery for your deployment's catalog.
 <details>
 <summary>Intercom (12 tools)</summary>
 
-[Setup](#intercom). **API source:** [Reviewed HTML/documentation conversion](https://raw.githubusercontent.com/intercom/Intercom-OpenAPI/main/descriptions/2.18/api.intercom.io.yaml).
+[Setup](#intercom). **API source:** [Upstream OpenAPI](https://raw.githubusercontent.com/intercom/Intercom-OpenAPI/main/descriptions/2.18/api.intercom.io.yaml).
 
 - **Named reads:** None.
 - **Named writes:** `add_conversation_note`, `assign_conversation`, `close_conversation`, `open_conversation`, `reply_to_conversation`, `snooze_conversation`, `tag_conversation`, `unassign_conversation`, `untag_conversation`.

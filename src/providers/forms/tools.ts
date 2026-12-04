@@ -991,7 +991,7 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
             }
             start = at + 1;
           }
-          const remedy = "get_response reads it whole";
+          const remedy = "read it with get_response, using questionIds if needed";
           const responses: JsonRecord[] = [];
           let used =
             jsonBytes({ formId, responses: [], page: { hasMore: true, nextCursor: null } }) + PAGE_RESERVE_BYTES;

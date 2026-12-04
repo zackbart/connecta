@@ -315,6 +315,10 @@ describe("writing contacts", () => {
       { resourceName: "people/c1", etag: "%rev1", name: { givenName: "Bob" } },
     ])
       await expect(call(connector, "update_contact", args)).rejects.toMatchObject({ code: "invalid_args" });
+    await expect(call(connector, "create_contact", {})).rejects.toMatchObject({
+      code: "invalid_args",
+      validation: { issues: [{ path: "/", expected: expect.stringContaining("at least one of name") }] },
+    });
     expect(calls).toHaveLength(4);
   });
 

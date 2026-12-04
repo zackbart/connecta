@@ -420,6 +420,21 @@ describe("decision 0011 guides and drift records", () => {
     expect(run(root, true).status).toBe(1);
   });
 
+  it("labels a local conversion of a pinned OpenAPI file as upstream and of documentation as a conversion", async () => {
+    const { pinnedSourceKind } = await import(new URL("../scripts/generate-providers.mjs", import.meta.url).href);
+    const local = [{ url: "src/providers/alpha/evidence/openapi.document.json" }];
+    const kind = (url: string, specifications = local) => pinnedSourceKind({ url }, specifications);
+    expect(kind("https://vendor.example/api")).toBe("Reviewed HTML/documentation conversion");
+    expect(kind("https://raw.vendor.example/descriptions/api.yaml")).toBe("Upstream OpenAPI");
+    expect(kind("https://vendor.example/openapi.json?download=1")).toBe("Upstream OpenAPI");
+    expect(kind("https://vendor.example/api", [{ url: "https://vendor.example/openapi.json" }])).toBe(
+      "Upstream OpenAPI",
+    );
+    expect(pinnedSourceKind({ url: "https://vendor.example/$discovery/rest", discovery: {} }, local)).toBe(
+      "Google Discovery conversion",
+    );
+  });
+
   it.each([{ unknown: "services" }, { get_item: "unknown" }, { get_item: ["services", "groups"] }])(
     "refuses invalid convention tool ownership %j before writing",
     (toolBlocks) => {

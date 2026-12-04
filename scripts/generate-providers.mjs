@@ -100,6 +100,13 @@ function setupSkeleton(source, { name, factoryName, definition }, marker) {
   ].join("\n");
 }
 
+export function pinnedSourceKind(pin, specifications) {
+  if (pin.discovery) return "Google Discovery conversion";
+  const converted = specifications.some(({ url }) => url && !url.startsWith("https://"));
+  const openApiFile = /\.(?:json|ya?ml)$/i.test(new URL(pin.url).pathname);
+  return converted && !openApiFile ? "Reviewed HTML/documentation conversion" : "Upstream OpenAPI";
+}
+
 /** The installed inventory uses the same offline catalogs as generated conventions. */
 async function providerInventory(source, providers) {
   const start = "<!-- provider-inventory:start -->";
@@ -128,13 +135,7 @@ async function providerInventory(source, providers) {
       const documents = await Promise.all(pin.documents.map(({ pin: file }) => readPin(file)));
       provenance = `Composed upstream OpenAPI contracts: ${documents.map((record, i) => link(pin.documents[i].prefix, record)).join(", ")}.`;
     } else if (pin) {
-      const conversion = specifications.some(({ url }) => url && !url.startsWith("https://"));
-      const kind = pin.discovery
-        ? "Google Discovery conversion"
-        : conversion
-          ? "Reviewed HTML/documentation conversion"
-          : "Upstream OpenAPI";
-      provenance = `${link(kind, pin)}.`;
+      provenance = `${link(pinnedSourceKind(pin, specifications), pin)}.`;
     } else {
       const checks = specifications.map((record) => link("upstream endpoint checks", record)).join(", ");
       provenance = `Hand-authored endpoint contracts${checks ? `; ${checks}` : ""}. No vendored OpenAPI document.`;
