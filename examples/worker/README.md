@@ -96,7 +96,7 @@ See the [Notion MCP FAQ](https://developers.notion.com/guides/mcp/get-started-wi
 For interactive OAuth or another downstream, replace the static-header connector
 and update its Alchemy binding accordingly.
 
-The token needs Workers Scripts Write, D1 Write, Access: Apps and Policies
+The Cloudflare account API token (`CLOUDFLARE_API_TOKEN`) needs Workers Scripts Write, D1 Write, Access: Apps and Policies
 Write, and Access: Organizations, Identity Providers, and Groups Read on the
 account. Generate the encryption key as described in
 [UI and encrypted credentials](#ui-and-encrypted-credentials). Then, from the
@@ -316,9 +316,8 @@ applications keep their AUD and Managed OAuth client registrations:
 5. Remove any Cron Trigger the Worker still has, such as one that ran
    `pruneActivity`. Alchemy changes a Worker's crons only when the stack
    declares some or once did, so it never removes one that Wrangler or the
-   dashboard created. Pause here until the owner approves a legacy exception
-   or a verified, profile-scoped replacement that preserves the stack and state.
-   Confirm the old trigger is removed before continuing.
+   dashboard created. Delete it in the Worker's dashboard settings. Confirm the
+   old trigger is removed before continuing.
 6. In a copied deployment run `npx alchemy plan --stage production` (in the
    source checkout use `pnpm exec alchemy plan --stage production`), compare it with the live
    resources, then deploy and repeat
@@ -603,8 +602,8 @@ database's primary: two isolates claiming the same key cannot both win.
 ### Upgrading from 0.28
 
 0.28 shipped three storage shapes in this example, each deployed with
-Wrangler. Before the storage upgrade, obtain an owner-approved legacy exception
-or a verified, profile-scoped procedure for the existing deployment. Then
+Wrangler. Complete and verify the storage upgrade on the existing deployment
+using the approved procedure. Then
 [move it to Alchemy](#moving-a-wrangler-deployed-worker-to-alchemy).
 Each shape moves to the one `CONNECTA_DB` binding:
 
