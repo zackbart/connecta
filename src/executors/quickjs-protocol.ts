@@ -61,7 +61,10 @@ export interface ExecutionPayload {
 
 export function hostCallLabel(payload: { namespace: string; functionName: string; args: unknown[] }): string {
   if (payload.namespace === "connecta" && payload.functionName === "call") {
-    return String(payload.args[0]);
+    const [first] = payload.args;
+    if (typeof first === "string") return first;
+    const address = first !== null && typeof first === "object" ? (first as { address?: unknown }).address : undefined;
+    return typeof address === "string" ? address : "connecta.call";
   }
   return `${payload.namespace}.${payload.functionName}`;
 }

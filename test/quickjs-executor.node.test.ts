@@ -78,6 +78,35 @@ describe("quickJsExecutor", () => {
     15_000,
   );
 
+  it("keeps text after an embedded NUL in scalar, nested and log values", async () => {
+    const text = "a\u0000b";
+    const out = await executor.execute(
+      `async () => { console.log(${JSON.stringify(text)}); console.log("x", ${JSON.stringify(text)}); return ${JSON.stringify(text)}; }`,
+      [],
+    );
+    expect(out).toEqual({ result: text, logs: [text, `x ${text}`] });
+    const nested = await executor.execute(
+      `async () => ({ text: ${JSON.stringify(text)}, list: [${JSON.stringify(text)}] })`,
+      [],
+    );
+    expect(nested).toEqual({ result: { text, list: [text] } });
+    const bridged = await executor.execute("async () => host.get()", [
+      { name: "host", fns: { get: async () => text } },
+    ]);
+    expect(bridged).toEqual({ result: text });
+  });
+
+  it.each([
+    ["a string address", `connecta.call("tickets.list")`, "tickets.list"],
+    ["a request object", `connecta.call({ address: "tickets.list" })`, "tickets.list"],
+    ["no address", `connecta.call({})`, "connecta.call"],
+  ])("names the called address for an oversized host result from %s", async (_label, call, label) => {
+    const out = await executor.execute(`async () => ${call}`, [
+      { name: "connecta", fns: { call: async () => "x".repeat(300 * 1024) } },
+    ]);
+    expect(out.error).toBe(`Host result from ${label} exceeds the 262144-byte serialized bridge limit.`);
+  });
+
   it("measures the bridge limit in UTF-8 bytes, not UTF-16 code units", async () => {
     const payload = "😀".repeat(70_000);
     const ex = executor;

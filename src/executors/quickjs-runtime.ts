@@ -90,7 +90,7 @@ function setupScript(providers: ExecutorProvider[]): string {
   delete globalThis.__log;
   globalThis.console = (() => {
     const fmt = (x) => { if (typeof x === "string") return x; try { return stringify(x); } catch { return String(x); } };
-    const emit = (...a) => log(a.map(fmt).join(" "));
+    const emit = (...a) => log(stringify(a.map(fmt).join(" ")));
     return { log: emit, info: emit, warn: emit, error: emit, debug: emit };
   })();
   const invoke = async (ns, fn, args) => {
@@ -185,9 +185,9 @@ function installBridge(
       return;
     }
     if (logBudgetSpent) return;
-    // Cap the entry before retaining it: `getString` yields a transient copy,
+    // Cap the entry before retaining it: decoding yields a transient copy,
     // but slicing here keeps only a bounded string alive in `logs`.
-    let entry = ctx.getString(h);
+    let entry = JSON.parse(ctx.getString(h)) as string;
     if (entry.length > MAX_LOG_ENTRY_CHARS) {
       entry = `${tokenPrefix(entry, MAX_LOG_ENTRY_CHARS)}…[entry truncated]`;
     }
@@ -344,6 +344,9 @@ export async function executeQuickJs(
   });
 
   let describeError: QuickJSHandle | undefined;
+  const jsonHandle = ctx.getProp(ctx.global, "JSON");
+  const encodeText = ctx.getProp(jsonHandle, "stringify");
+  jsonHandle.dispose();
   const logs: string[] = [];
   const bridge = installBridge(ctx, providers, logs, onLog);
   // A failed free leaves this child's WASM module unusable, but the answer is already in host memory.
@@ -358,6 +361,7 @@ export async function executeQuickJs(
   const finish = <T extends ExecuteResult>(r: T): T & { tornDown: Promise<boolean> } => {
     bridge.aborted = true;
     describeError?.dispose();
+    encodeText.dispose();
     for (const failure of bridge.failures) failure.error.dispose();
     bridge.failures.length = 0;
     // Outstanding host calls still hold deferred-promise handles; their
@@ -515,8 +519,20 @@ export async function executeQuickJs(
       }
       const state = ctx.getPromiseState(promiseHandle);
       if (state.type === "fulfilled") {
-        const result: unknown = runGuest(() => ctx.dump(state.value));
+        if (ctx.typeof(state.value) !== "string") {
+          const result: unknown = runGuest(() => ctx.dump(state.value));
+          state.value.dispose();
+          return { result };
+        }
+        const encoded = runGuest(() => ctx.callFunction(encodeText, ctx.undefined, state.value));
         state.value.dispose();
+        if (encoded.error) {
+          const rejection = rejected(encoded.error);
+          encoded.error.dispose();
+          return rejection;
+        }
+        const result = JSON.parse(ctx.getString(encoded.value)) as string;
+        encoded.value.dispose();
         return { result };
       }
       if (state.type === "rejected") {
