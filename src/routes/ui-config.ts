@@ -42,6 +42,7 @@ import { uiProblemFor } from "../ui.js";
 import { workspaceSubjectOf } from "../workspace-subject.js";
 import {
   authorized,
+  operatorViewer,
   operatorViewerKey,
   refuse,
   scopeFor,
@@ -79,8 +80,10 @@ function grants(access: ConnectorAccess, ids: readonly string[]): OperatorGrant[
     });
 }
 
-const writeAddresses = (access: ConnectorAccess): string[] =>
-  [...(access.writes ?? [])].flatMap(([id, tools]) => [...tools].filter(validName).map((tool) => `${id}.${tool}`));
+const writeAddresses = (access: ConnectorAccess, ids: readonly string[]): string[] =>
+  [...(access.writes ?? [])].flatMap(([id, tools]) =>
+    ids.includes(id) ? [...tools].filter(validName).map((tool) => `${id}.${tool}`) : [],
+  );
 
 /** Whether a pool serves this connector at all. */
 const servesConnector = (pool: ResolvedPool, id: string) =>
@@ -581,7 +584,9 @@ function matrixFor(
 function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect<Response, Answer> {
   const { opts } = context;
   return Effect.gen(function* () {
-    const registry = opts.registry.scoped(scopeFor(authz, opts.config.auth.length > 0, "all", undefined, "management"));
+    const registry = opts.registry.scoped(
+      scopeFor(authz, opts.config.auth.length > 0, "all", undefined, operatorViewer(opts, authz)),
+    );
     const selected = context.url.searchParams.get("connector");
     const visible = registry.listConnectors().filter((connector) => selected === null || connector.id === selected);
     if (selected !== null && visible.length === 0) return yield* refuse("unknown connector", 404);
@@ -592,8 +597,9 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
     // in the config snapshot, its overlay and its matrix cells.
     config.connectors = config.connectors
       .filter((c) => ids.includes(c.id))
-      .map((c) => ({
+      .map(({ grantOwner, ...c }) => ({
         ...c,
+        ...(grantOwner !== undefined && allIds.includes(grantOwner) ? { grantOwner } : {}),
         ...(c.tools ? { tools: c.tools.filter((tool) => validName(tool.name)) } : {}),
       }));
     config.classification = Object.fromEntries(
@@ -611,6 +617,8 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
       tools: grants(opts.pools.get(pool.name)?.access ?? { connectorIds: [] }, ids).flatMap((grant) =>
         grant.tools === "all" ? [grant.connectorId] : grant.tools.map((tool) => `${grant.connectorId}.${tool.name}`),
       ),
+      writes: pool.writes.filter((address) => allIds.includes(address.split(".")[0]!)),
+      unlisted: pool.unlisted.filter((id) => allIds.includes(id)),
     }));
     const people = new Map<string, IdentityReference>();
     for (const person of [...opts.maintainers, ...[...opts.pools.values()].flatMap(humansOf)])
@@ -660,8 +668,8 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
       executeCode: pool.native?.executeCode !== false,
       owner: ownersVisible ? (pool.owner ?? null) : null,
       tools: grants(pool.access, allIds),
-      writes: writeAddresses(pool.access),
-      unlisted: [...(pool.unlisted ?? [])],
+      writes: writeAddresses(pool.access, allIds),
+      unlisted: [...(pool.unlisted ?? [])].filter((id) => allIds.includes(id)),
       members: pool.members.map((member) =>
         member.kind === "agent" ? { kind: "agent", name: member.name } : human(member),
       ),
@@ -842,6 +850,7 @@ function memberConnector(
       () => ({ connection: personal ? { state: "error", problem: "connector_unavailable" } : null, tools: [] }),
     );
     const owner = context.opts.registry.grantOwner(id);
+    const ownerShown = owner !== id && context.opts.registry.connectorAdmits(owner, authz.identity);
     const manage = owner === id ? yield* memberManage(context, authz, connector) : { kind: "none" as const };
     const addresses = new Set<string>();
     const tools = describedTools(seen.tools).flatMap((tool) => {
@@ -860,7 +869,7 @@ function memberConnector(
       tools,
       connection: personal ? seen.connection : null,
       manage: personal ? manage : { kind: "none" as const },
-      ...(owner === id ? {} : { grantOwner: owner }),
+      ...(ownerShown ? { grantOwner: owner } : {}),
     };
   });
 }
@@ -918,7 +927,7 @@ function memberRead(
         executeCode: pool.native?.executeCode !== false,
         owner: null,
         tools: grants(pool.access, allIds),
-        writes: writeAddresses(pool.access),
+        writes: writeAddresses(pool.access, allIds),
         unlisted: [],
         members: [],
       })),

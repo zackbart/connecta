@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { activityHistory, type ActivityListOptions, type ToolCallActivityEvent } from "../src/activity.js";
 import type { ConnectaConfigDescription } from "../src/describe-config.js";
+import { googleAccount } from "../src/google-account.js";
 import { createConnecta, customExecutor, type Connector, type InboundAuth } from "../src/index.js";
 import { operatorUi, type OperatorUiContract } from "../src/ui.js";
 import { SECRETS, VAULT_KEY, secretBearingDeployment } from "./fixtures/describe-config.js";
@@ -157,6 +158,78 @@ describe("operator config contract", () => {
       ["mine", "alice@example.com"],
       ["group", null],
     ]);
+  });
+
+  it("INV-4: an open deployment's anonymous catalog omits a connector whose members exclude it, everywhere", async () => {
+    let probes = 0;
+    const restricted = connector("journal", {
+      members: [{ namespace: "directory", id: "bob" }],
+      listTools: async () => {
+        probes++;
+        return tools;
+      },
+      status: async () => {
+        probes++;
+        return { state: "ok" };
+      },
+    });
+    const config = {
+      connectors: [connector("shared"), restricted],
+      executor,
+      ui: operatorUi(),
+      logger: "silent" as const,
+      readOnly: true,
+      pools: {
+        team: {
+          tools: ["shared", "journal"],
+          writes: ["shared.write", "journal.write"],
+          unlisted: ["shared", "journal"],
+          members: [{ namespace: "directory", id: "bob" }],
+        },
+      },
+    };
+    const open = deployment(config);
+    const anonymous = await read(open);
+    expect(anonymous.config.connectors.map((c) => c.id)).toEqual(["shared"]);
+    expect(anonymous.config.pools.map(({ tools, writes, unlisted }) => ({ tools, writes, unlisted }))).toEqual([
+      { tools: ["shared"], writes: ["shared.write"], unlisted: ["shared"] },
+    ]);
+    expect(anonymous.pools.map(({ tools, writes, unlisted }) => ({ tools, writes, unlisted }))).toEqual([
+      { tools: [{ connectorId: "shared", tools: "all" }], writes: ["shared.write"], unlisted: ["shared"] },
+    ]);
+    expect(anonymous.matrix.map((cell) => cell.connectorId)).not.toContain("journal");
+    expect(anonymous.live.connectors.map((row) => row.id)).toEqual(["shared"]);
+    expect(JSON.stringify(anonymous)).not.toContain("journal");
+    const filtered = await open.fetch(new Request(`${BASE}/ui/api/config?connector=journal`));
+    expect(filtered.status).toBe(404);
+    const data = await (await open.fetch(new Request(`${BASE}/ui/data`))).text();
+    expect(data).toContain("shared");
+    expect(data).not.toContain("journal");
+    const hidden = await open.fetch(new Request(`${BASE}/ui/connectors/journal`));
+    const absent = await open.fetch(new Request(`${BASE}/ui/connectors/ghost`));
+    expect(hidden.status).toBe(404);
+    expect(await hidden.text()).toBe(await absent.text());
+    expect(probes).toBe(0);
+
+    const [account, mail] = googleAccount("work", {
+      purpose: "Work",
+      oauth: { clientId: "client-1.apps.googleusercontent.com", clientSecret: "client-secret" },
+      authScope: "shared",
+      products: ["gmail"],
+    });
+    Object.assign(account!, { members: [{ namespace: "directory", id: "bob" }] });
+    const grouped = deployment({ ...config, connectors: [account!, mail!], pools: {} });
+    const sharing = (await (
+      await grouped.fetch(new Request(`${BASE}/ui/api/config?live=cached`))
+    ).json()) as MaintainerView;
+    expect(sharing.config.connectors.map((c) => [c.id, c.grantOwner])).toEqual([["work_gmail", undefined]]);
+    expect(JSON.stringify(sharing)).not.toContain('"work"');
+
+    const maintained = deployment({ ...config, auth: human, maintainers });
+    const maintainer = await read(maintained);
+    expect(maintainer.config.connectors.map((c) => c.id)).toEqual(["shared", "journal"]);
+    expect(maintainer.pools[0]?.writes).toEqual(["shared.write", "journal.write"]);
+    expect(maintainer.live.connectors.map((row) => row.id)).toEqual(["shared", "journal"]);
   });
 
   it("INV-1 INV-6: allows catalog descriptions and schemas, withholds invalid names, and uses registry classification", async () => {

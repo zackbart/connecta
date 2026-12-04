@@ -144,6 +144,13 @@ function rootGrants(contract: OperatorUiContractV2): OperatorGrant[] {
     }));
 }
 
+const refusesWrite = (
+  connectorReadOnly: boolean,
+  endpointReadOnly: boolean,
+  writes: readonly string[],
+  address: string,
+) => connectorReadOnly || (endpointReadOnly && !writes.includes(address));
+
 /** Intersect declared grants with final live verdicts, in config order. */
 function endpointGroups(
   contract: OperatorUiContractV2,
@@ -161,7 +168,7 @@ function endpointGroups(
     const tools = (live?.tools ?? []).filter((tool) => {
       if (
         tool.classification !== "read" &&
-        (config.readOnly || (readOnly && !writes.includes(`${config.id}.${tool.name}`)))
+        refusesWrite(config.readOnly === true, readOnly, writes, `${config.id}.${tool.name}`)
       )
         return false;
       return (
@@ -303,7 +310,7 @@ export type MatrixCell =
   | {
       kind: "all" | "some";
       /** Exactly the cell's tool names; "all" expands to the live catalog. */
-      tools: Array<{ name: string; classification: "read" | "write" | null }>;
+      tools: Array<{ name: string; classification: "read" | "write" | null; refused: boolean }>;
       runsAs: OperatorRunsAs;
       /** Live catalog intersection; null when no complete catalog is available. */
       coverage: { granted: number; total: number } | null;
@@ -319,10 +326,20 @@ export function matrixCell(
   if (!cell) return { kind: "none" };
   const overlay = contract.live.connectors.find((c) => c.id === connectorId);
   const live = overlay?.tools ?? [];
+  const pool = column.pool === null ? null : contract.pools.find((p) => p.name === column.pool);
+  const connectorReadOnly = contract.config?.connectors.find((c) => c.id === connectorId)?.readOnly === true;
+  const endpointReadOnly = pool ? pool.readOnly : contract.root?.readOnly === true;
+  const named = (name: string, classification: "read" | "write" | null) => ({
+    name,
+    classification,
+    refused:
+      classification !== "read" &&
+      refusesWrite(connectorReadOnly, endpointReadOnly, pool?.writes ?? [], `${connectorId}.${name}`),
+  });
   const tools =
     cell.tools === "all"
-      ? live.map(({ name, classification }) => ({ name, classification }))
-      : cell.tools.map((name) => ({ name, classification: live.find((t) => t.name === name)?.classification ?? null }));
+      ? live.map(({ name, classification }) => named(name, classification))
+      : cell.tools.map((name) => named(name, live.find((t) => t.name === name)?.classification ?? null));
   const known = overlay && (live.length > 0 || (overlay.status === "ok" && !overlay.problem));
   const granted = cell.tools === "all" ? live : live.filter((tool) => cell.tools.includes(tool.name));
   return {

@@ -161,8 +161,12 @@ export function visibleRegistry({ opts }: RouteContext, authz: Authorized): Effe
   // Operator catalogs describe the default endpoint's view, never a pool view.
   if (!admitsMaintainer(opts, authz)) return refuse("not found", 404);
   return Effect.succeed(
-    opts.registry.scoped(scopeFor(authz, opts.config.auth.length > 0, "all", undefined, "management")),
+    opts.registry.scoped(scopeFor(authz, opts.config.auth.length > 0, "all", undefined, operatorViewer(opts, authz))),
   );
+}
+
+export function operatorViewer(opts: RouteContext["opts"], authz: Authorized): NonNullable<RegistryScope["viewer"]> {
+  return isMaintainer(opts.maintainers, authz.identity) ? "management" : authz.identity;
 }
 
 /**

@@ -219,7 +219,7 @@ connector whose details are pending keeps its row in config order, marked
 "Checking…" in place of its status dot, with unknown cells. A cell
 with grants is a button named like "GitHub on support: 1 of 2 live
 tools, read-only"; it opens a popover of that cell's tools, each with a read
-or write pill (a write struck through on a read-only endpoint), and its
+or write pill (a write struck through where the endpoint refuses it, as Endpoints omits it), and its
 runs-as. Escape or Tab returns focus to the cell. CSS anchor positioning
 places the popover below the cell, or above when there is more room, and the
 page sets no inline styles. Without anchor support the same list opens as a
@@ -451,7 +451,7 @@ gives it; a maintainer, or a person listed in a pool's `members`, gets 200
 with `role` `"maintainer"` or `"member"`; anyone else gets the private JSON 404
 `{ "error": "not found" }`. An open deployment's anonymous caller gets
 `role: "maintainer"` but has no principal: activity is `"forbidden"`, the
-activity and access-token routes answer 404, and owners are `null`. Every response is private, `no-store` JSON, and only GET is
+activity and access-token routes answer 404, owners are `null`, and a connector whose `members` omit it is absent, as from its plain `/mcp`. Every response is private, `no-store` JSON, and only GET is
 allowed. One shape serves both roles; a field a role does not receive is
 `null` or empty, never omitted.
 
