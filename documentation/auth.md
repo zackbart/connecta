@@ -247,7 +247,8 @@ instead of assuming they still admit after an upgrade.
 Inbound auth decides who may reach the MCP endpoint. People use `clerkAuth`
 from `@zackbart/connecta/auth/clerk` or `cloudflareAccessAuth` from
 `/auth/cloudflare-access`. Machines use `accessTokens(storage)` from
-`/auth/access-tokens`, which installs the `cta_` adapter before human providers.
+`/auth/access-tokens`, which installs the `cta_` adapter before human providers,
+or configured [Vercel workload credentials](#vercel-workload-credentials).
 Access is Workers-only; Node uses Clerk.
 
 An `InboundAuth` provider recognizes credential syntax or trusted runtime
@@ -276,8 +277,9 @@ Agents reach pools only at [agent endpoints](#agent-endpoints). Applicable human
 auth gates on routes (`/mcp`, operator pages and APIs, `/connect`, OAuth
 starts and callbacks) refuse a `cta_` token before any recognition hook,
 token storage read, cookie, session, or Access context is consulted: 401 with
-the endpoint's challenge on MCP endpoints and operator data routes, and 403 on
-routes that require an interactive person. The built-in `cta_` adapter is
+the endpoint's challenge on MCP endpoints and operator data routes. Interactive
+authorization refuses with 403; a resolved OAuth callback maps that machine
+refusal to its generic 400 response. The built-in `cta_` adapter is
 never a candidate there, so a refused `cta_` token cannot fall back to an
 ambient identity. A bearer JWT whose header and claims decode with an `iss` of
 `https://oidc.vercel.com` or under it is reserved the same way, whatever its
@@ -687,7 +689,10 @@ outcome depends on cleanup or on undoing a write.
 Admission reads this state afresh on every request; successful token verdicts
 are never cached. D1 and SQLite read the lookup, record, and slot in one
 statement, with the same record and slot validation. Tokens have no built-in lifetime.
-Removing the agent, rotating its token, or revoking its slot ends future admission. Custom storage adapters
+Rotating its token or revoking its slot ends future admission with that token.
+Removing the agent blocks admission while its name is absent but leaves its issued
+slot in storage; redeclaring the name can restore admission. Revoke the token
+before removal when access must stay revoked if the name returns. Custom storage adapters
 retain the sequential reads. Rotation and revocation therefore retain their
 next-request refusal bound.
 
@@ -940,8 +945,10 @@ upgrades; fresh cached facts are classified against the current review on
 every read; downstreams can change behavior while keeping read-only
 annotations. For `api()`, the author owns declarations and handlers. Connecta
 enforces loaded declarations, not absence of side effects. Restricted
-downstream credentials do not replace pools; a `readOnly` pool refuses every
-write whatever the catalog says.
+downstream credentials do not replace pools. A `readOnly` pool refuses calls
+classified as writes except for exact `writes` grants; a connector's own
+`readOnly: true` still blocks its writes. See [writable and read-only
+endpoints](#writable-and-read-only-endpoints).
 
 Failed remote loads are errors, not empty catalogs. A transient first-page tool
 listing failure may serve complete facts in the same auth partition for five
@@ -954,8 +961,8 @@ approval.
 ### Connector members
 
 A connector may list who sees it. `members` takes the same references as a
-pool's `members`, and narrows every endpoint that serves the connector without
-ever widening one:
+pool's `members`, and narrows MCP endpoint access without ever widening it.
+The open operator catalog has a separate [management-view exception](#agent-endpoints):
 
 ```ts
 createConnecta({
@@ -1001,7 +1008,7 @@ one plain `/mcp`; only Alice also sees `notes_alice` and only Bob
 | People       | A person sees the connector only when listed, matched on the admitted, resolved `{ namespace, id }` exactly as pool membership is. Being in a pool that lists the connector is still required; `members` grants no pool.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Maintainers  | No bypass on MCP endpoints: a maintainer the list omits does not see the connector at plain `/mcp` or in any pool. Maintainers keep the operator catalog (`/ui/data`, `/ui/connectors/<id>`, the matrix) and shared credential and OAuth administration for every connector, so they can connect a shared account someone else uses. Their `permissions.use` reads `false` for a connector the list omits.                                                                                                                                                                                                                                                      |
 | Agents       | An agent sees the connector only when `"agent:<name>"` is listed, and still only in pools that list both. A list of people alone hides it from every agent. `authScope: "personal"` connectors never reach agents; listing an agent on one fails construction.                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Absence      | A caller the list omits meets a connector that does not exist, on every surface: `search_tools`, `connecta.search`, `connecta.describe`, `skills`, endpoint facts and instructions, `call_tool`, `call_destructive_tool`, `execute_code` and `execute_read_code` (a guessed address fails `unknown_address`), native pool tool lists and calls, `authorize_connector` ("Unknown connector"), and resource reads.                                                                                                                                                                                                                                                |
+| Absence      | A caller the list omits meets a connector that does not exist on MCP surfaces: `search_tools`, `connecta.search`, `connecta.describe`, `skills`, endpoint facts and instructions, `call_tool`, `call_destructive_tool`, `execute_code` and `execute_read_code` (a guessed address fails `unknown_address`), native pool tool lists and calls, `authorize_connector` ("Unknown connector"), and resource reads.                                                                                                                                                                                                                                                  |
 | Management   | A personal connector's own account is managed only by a person the list admits (maintainer or pool member), on their own partition. A pool member it omits gets the unknown-connector 404 from `/ui/oauth/<id>` and `/ui/credentials/<id>`; a maintainer it omits gets 403. Connect links and callbacks re-check the same rule.                                                                                                                                                                                                                                                                                                                                 |
 | Member page  | `/ui/api/config` for a pool member omits a connector the list omits, including from each pool's `tools`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Activity     | Activity is use, so a maintainer the list omits reads none of the connector's rows, timeline and last-call overlay alike, including operations that touched it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -1159,7 +1166,9 @@ cannot read a `/mcp` handle, and `/mcp` cannot read an agent pool's handle.
 With `ui` mounted and zero inbound adapters, requests with no Authorization
 header can read the operator catalog (`/ui/data`, `/ui/connectors/<id>`) and
 `GET /ui/api/config` returns `role: "maintainer"` with pool owners set to
-`null`. This role is a response shape; it confers no activity, shared credential,
+`null`. Anonymous reads use the management view and can disclose restricted
+shared connectors and their catalog facts even when plain `/mcp` withholds them.
+This role is a response shape; it confers no activity, shared credential,
 or token management authority. See the [operator contract](./operator-ui.md#operator-data-contract).
 
 With inbound auth, a maintainer receives the deployment management view. A
@@ -1750,10 +1759,10 @@ Whether a token is due is decided from the grant read the step already made: a
 grant not yet due costs no extra storage read. A due token costs one more grant
 read for the renewal's own flow, and then the refresh's own reads and writes.
 Status, listing (including the stored-catalog read without a connection),
-discovery, the operator UI, and `authorize_connector` never renew a token
-. Nothing renews in the background: renewal belongs to the call that
-found the token due, which owns its preparation until the claim CAS is
-submitted, as for a 401.
+discovery, the operator UI, and `authorize_connector` never renew a token.
+Nothing renews in the background: renewal belongs to the call that found the
+token due, which owns its preparation until the first durable coordinator write
+is submitted, as for a 401. See the [refresh cancellation rules](#refresh-failures).
 
 A grant without `expiresAt` keeps the earlier behavior: it is refreshed after a
 downstream 401. A write's 401 is never resent. A subsequent token write
@@ -2012,18 +2021,21 @@ for public cursors. Inspected URL-encoded OAuth forms register `client_secret`,
 inline form data. Custom
 `api()` handlers use `ctx.fetch` for this tracking; `ctx.oauth.fetch` and
 maintained-provider transports track the final request too. Credential-slot
-reads cover values sent in headers, queries, or bodies. Echoed sensitive
-header lines are also withheld, read before any echoed value in them is
-replaced: a private value that changes part of a header's name or takes a
+reads cover values sent in headers, queries, or bodies. For echoed header lines,
+whole-line withholding applies to Cookie, Set-Cookie, and names containing
+`key`, `token`, `secret`, `auth`, `signature`, or `session`. A password-only
+header name relies on ordinary tracking of its sent value, subject to the
+credential length floor. These header lines are read before any echoed value in
+them is replaced: a private value that changes part of a header's name or takes a
 credential prefix (such as `Authorization: Bearer`) still leaves the whole
 header value withheld, every cookie pair included. A line that is not a
 sensitive header keeps its text.
 
-Redaction removes every registered form whole and every run of eight
-consecutive code units (K) of a registered form of a value at least eight units
-long, wherever it starts, in the raw text and in each JSON-decoded layer. A cut,
-trim, or page can therefore leave at most seven units of a form outside the
-cases below. Text Connecta or a maintained provider shortens before returning
+Redaction matches whole registered forms and runs of eight consecutive UTF-16
+units (K) in fragment-indexed forms, within checked fields and supported views.
+Whole-only identifiers and public authentication framing follow the separate
+rules below. A cut, trim, or page can therefore leave at most seven units of a
+fragment-indexed form outside the cases below. Text Connecta or a maintained provider shortens before returning
 it, such as a long error message, a capped field, or one page of a long text, is
 redacted whole before any trimming, whitespace normalization, number parsing,
 extraction, or cut, so derived titles, previews, summaries, sizes, and raw
@@ -2109,8 +2121,9 @@ its own fields, then what its class answers for `stack`, `message`, `cause`,
 such as `retryAfterMs` or a plain object's `code`, is matched like any other
 value; a matching typed number on an error is dropped. Relay states and connect
 links Connecta minted are kept whole. The agent boundary around Connecta's own
-envelopes repeats every check except short private values, so envelope
-identifiers, counts, and JSON-RPC ids are never rewritten.
+envelopes repeats every check except short private values. Fixed protocol field
+names are preserved, but matching strings or numbers, including JSON-RPC
+response IDs, can change.
 
 Every base64 or base64url encoding Connecta itself returns, such as a Drive or
 Gmail download, a REST body's `base64`, or a page cursor, is produced by one
@@ -2963,15 +2976,20 @@ successful attempt. A link visited during the completion check continues the
 attempt that check is judging, and cannot reset it.
 
 MCP `/connect` links use a sealed handoff when the vault implements `seal` and
-`open`. A signing-only vault issues an encoded, readable handoff containing the
-initiating principal and cannot serve URL elicitation. Neither link contains a
-downstream credential or provides browser identity. See the signed and
-[short-link](#short-connect-links) details below.
-The same principal and management checks apply to OAuth and credential-slot
-links. A credential-slot visit consumes its link and redirects to the
-same-origin operator UI, where credential mutation requires its own identity
-and Origin checks. Vaults without sealing keep unsealed handoffs and cannot
-serve URL elicitation. See [authorization recovery](./meta-tools.md#authorization-recovery)
+`open`. On an eligible deployment without OAuth start hooks, a signing-only
+vault can issue a credential-slot handoff that is encoded and readable, including
+the initiating principal; it cannot serve URL elicitation. A configured vault
+without sealing fails construction when any connector has an OAuth start hook.
+Operator-issued OAuth links use signed `v3` handoffs even with a sealing vault.
+Neither form contains a downstream credential or provides browser identity. See
+the signed and [short-link](#short-connect-links) details below.
+
+Both OAuth and credential-slot links check the initiating principal and management
+permission. A credential-slot visit also requires a maintainer before consuming
+the link and redirecting to the same-origin operator UI, where credential
+mutation requires its own identity and Origin checks. Members should use the
+[member page](./operator-ui.md#use-the-member-page) for available personal
+credential actions. A member's personal OAuth link can start directly. See [authorization recovery](./meta-tools.md#authorization-recovery)
 for capability gating, retry termination, and dispatch restrictions.
 
 Downstream OAuth credential POSTs (code exchange, refresh, dynamic client
@@ -3033,9 +3051,9 @@ still serve configured credentials. Both routes accept only GET, otherwise retur
 
 The fifteen-minute signed handoff carries connector ownership, initiating principal, deployment origin, nonce,
 restart mode, and, for a forced flow's later links, the flow they share a reset with. New links use versioned, length-prefixed fields instead of
-JSON, with unpadded base64url payload and signature segments. Operator UI links, and MCP links from a vault
-without sealing, use an opaque wire encoding, not encryption; other MCP links also seal those fields and are
-issued as [short connect links](#short-connect-links). Copy the complete URL unchanged.
+JSON, with unpadded base64url payload and signature segments. Operator-issued OAuth links use signed `v3`
+encoding, not encryption. Eligible credential-slot MCP handoffs from a signing-only vault use that readable
+encoding too; sealed MCP handoffs can use [short connect links](#short-connect-links). Copy the complete URL unchanged.
 The signature authenticates the exact version and payload text. Tampered or re-encoded links return
 `Invalid or expired connection link. Request a new link from connecta.` Pre-upgrade signed JSON and sealed
 v2 links still verify against their original text and expire after their original fifteen minutes. A link from
@@ -3117,8 +3135,9 @@ lowercase base32 characters (`a`–`z`, `2`–`7`) encoding 128 random bits.
   itself (`h=v4.<sealed>.<signature>`, about 560 characters), which verifies the
   same way. Sealed links issued before short links also verify until they
   expire.
-- Operator UI links keep the signed `v3` form, since the UI hands them to the
-  browser directly; so do MCP links from a custom vault without sealing.
+- Operator-issued OAuth links use signed `v3` even with a sealing vault. On
+  eligible deployments without OAuth start hooks, credential-slot MCP links
+  from a signing-only vault also use `v3`.
 
 ## Downstream OAuth client registration
 
@@ -3143,13 +3162,12 @@ pre-registered `auth.client`. A `remoteMcp()` OAuth connector with `members`
 must declare `auth.client` or `auth.clientMetadataUrl`, even when `publicUrl`
 is unset; see [connector members](#connector-members).
 
-| Configuration and authorization server                                             | Registration path                             |
-| ---------------------------------------------------------------------------------- | --------------------------------------------- |
-| Pre-registered `auth.client`                                                       | `static`, restricted to its configured issuer |
-| Explicit `clientMetadataUrl`, server advertises CIMD support                       | `cimd`, using the external URL                |
-| Public HTTPS `publicUrl`, self-hosting allowed and reachable, server supports CIMD | `cimd`, using Connecta's document             |
-| Self-hosting allowed, server lacks CIMD but supports usable DCR                    | `dcr` fallback                                |
-| Unset, HTTP, loopback, or private `publicUrl`, with usable server DCR              | `dcr`, without a self-hosted document         |
+| Configuration and authorization server                                                        | Registration path                             |
+| --------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| Pre-registered `auth.client`                                                                  | `static`, restricted to its configured issuer |
+| Explicit `clientMetadataUrl`, server advertises CIMD support                                  | `cimd`, using the external URL                |
+| Public HTTPS `publicUrl`, self-hosting allowed and reachable, server supports CIMD            | `cimd`, using Connecta's document             |
+| No pre-registered or reusable client, CIMD cannot be selected, and server supports usable DCR | `dcr` fallback                                |
 
 `startAuth()` and operator connector status expose `registrationPath` after a
 client has been selected. The selected mechanism is stored alongside the client,
@@ -3157,7 +3175,8 @@ including across a restart that preserves DCR registration. Older grants without
 that field omit the path until a new client is selected. Reads neither register
 a client nor begin consent; static client information is persisted during explicit
 consent, not passive status.
-DCR requires usable server support. Advertised metadata without a
+This fallback includes an external `clientMetadataUrl` when the server does
+not advertise CIMD. DCR requires usable server support. Advertised metadata without a
 `registration_endpoint` prevents DCR. If neither usable CIMD nor DCR is
 available, configure a pre-registered `auth.client`. A rejected CIMD consent is
 not silently retried under another client identity.
@@ -3750,7 +3769,8 @@ whose keys can prove a token genuine:
 - With `ctx.access`: the `Cf-Access-Jwt-Assertion` header on the request, when
   its issuer is that team, its `sub` is the same `user_uuid` that `ctx.access`
   names, its `aud` includes `ctx.access.aud`, it is an application
-  (`type: "app"`) token and it is unexpired. Attaching a candidate credential checks these claims without I/O and never
+  (`type: "app"`) token and it satisfies the same [JWT time checks](#verify-the-assertion-when-access-context-is-missing)
+  as assertion fallback. Attaching a candidate credential checks these claims without I/O and never
   waits on the key set; the admission decision is independent of the assertion. The RS256 signature
   is checked against the team's key set
   (`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached as for
