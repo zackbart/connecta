@@ -339,7 +339,7 @@ byte-limited pages shrink instead, so a program that needs the complete result
 must follow `nextOffset` while `hasMore` is true. `invalid_args` covers a `limit` outside 1–100, an `offset` that is not a non-negative integer,
 a supplied `query` that is not a string, and a `connector` over 512 UTF-8 bytes
 — refused whole, since a clipped scope names a different connector. Omitted
-`offset` starts at 0; omitted `query` browses. Guest search fits its serialized flat page within 256,000 UTF-8 bytes. Top-level `search_tools` first fits a single compact page to 36,000 UTF-8 bytes and separately guards the complete MCP result at 256,000 UTF-8 bytes. A first row or fixed page metadata that cannot fit can produce `result_too_large`. See [search pagination](./meta-tools.md#lexical-discovery). Each error carries a correction
+`offset` starts at 0; omitted `query` browses. Guest search fits its serialized flat page within 256,000 UTF-8 bytes. Top-level `search_tools` uses 36,000 UTF-8 bytes to choose a compact page, keeping the first row whole even when it exceeds that budget if the complete MCP envelope fits within the separate 256,000-byte ceiling. A first row or fixed page metadata that cannot fit can produce `result_too_large`. See [search pagination](./meta-tools.md#lexical-discovery). Each error carries a correction
 hint and the stable `code`, `retryable`, and `details` fields (`E1`).
 
 ### connecta.describe
@@ -390,10 +390,7 @@ whole non-paged `Data`, and the paging options returning
 forwarded blocks are the native variants from `result.content`. It also
 states that search and describe return objects rather than arrays, that a row with
 `guideRequired` needs its connector guide first (only when a visible connector has
-a guide; advisory, since nothing blocks the call), that a call result over 1 MiB returns a paged handle to loop with
-`connecta.result` when a handle is retained. An oversized return includes `resultId` and `nextAction` only when retained (`R2`, `R4a`), and every public function except `budget` and `emit` spends a host call (`L4`) and
-that passing the limit ends the program with nothing returned, even under
-`Promise.allSettled` (`M7`). `GuestApi`'s `emit` takes no paged handle, which the
+a guide; advisory, since nothing blocks the call), and that a call result over 1 MiB returns a paged handle whose hint should be followed. A paged handle is readable through `connecta.result` when it carries a `resultId`. If the ID is absent, follow its guidance and read a write's target to verify the outcome. An oversized return includes `resultId` and `nextAction` only when retained (`R2`, `R4a`). Every public function except `budget` and `emit` spends a host call (`L4`); passing the limit ends the program with nothing returned, even under `Promise.allSettled` (`M7`). `GuestApi`'s `emit` takes no paged handle, which the
 host refuses. Programs still use plain JavaScript.
 
 ```js
@@ -469,8 +466,7 @@ and a 32 KiB bridge ceiling. `page` is zero-based and mutually exclusive with
 `offset`; keep `maxBytes` fixed while incrementing pages. Nominal page windows
 are at least four bytes wide and align both edges to UTF-8 boundaries.
 Follow `nextOffset`, reassemble inside the program, and return a reduced value.
-Before returning a page, the host rechecks current authentication, connector/tool
-grants, pool membership, and current endpoint and connector write policy, including exact grants, against both the retained and current tool classification. Binding
+Before returning a page, the host rechecks its binding and current authentication, grants and pool membership. For retained call output, a retained or current served-write classification requires current write access to the address, including any exact grant. Catalog-only dependencies require current visibility (`R4`). Binding
 mismatches, revoked access, and old entries without bindings are `not_found`, as
 are unknown or expired ids; a storage failure is `unavailable`. IDs are random UUIDs.
 The `get_result` meta-tool is removed.
@@ -698,7 +694,7 @@ direct calls; and `input_required_invalid`, `input_required_limit`,
 `unavailable`), a `nextAction` carrying the handoff as
 [authorization recovery](./meta-tools.md#authorization-recovery) describes, and a `retry`
 sentence. A program cannot recover credentials — only an operator can — so stop
-and let the failure reach the model. If the final error has `writes.unknown > 0` or `writeOutcome: "unknown"`, read the write's target and reconcile before acting. For an authorization handoff, call `authorize_connector` as directed and give the resulting URL and instructions to the operator. Never replay the program after recovery.
+and let the failure reach the model. If the final error has `writes.unknown > 0` or `writeOutcome: "unknown"`, read the write's target and reconcile before any fresh write. On meta endpoints, an unknown-write authorization handoff directs `authorize_connector`; give its resulting URL and instructions to the operator. Native programs instead instruct the operator to check connector authentication in deployment configuration. `authorize_connector` is a separate tool available to request a fresh handoff. Never replay a program with successful or unresolved writes. After recovery, an individual read may be retried when its guidance permits.
 
 **E4.** Endpoint and connector write policy is described in W12. A policy refusal uses `read_only_endpoint` before validation and dispatch and carries no next action for that write. Generated code cannot change the endpoint or mint capabilities; approval belongs to the client.
 
@@ -862,8 +858,7 @@ additional count. Scoped guides and summaries, absence rosters, and catalog
 errors retain their contributing connectors as well.
 Search counts, ranking, and term analysis retain every searched connector,
 including matches outside the returned page or beyond the requested offset.
-Each page rechecks current auth,
-grants, pool membership, and current endpoint and connector write policy, including exact grants, against both retained and current classifications. Reading a stash inside a program carries
+Each page rechecks its binding and current authentication, grants and pool membership. For retained call output, a retained or current served-write classification requires current write access to the address, including any exact grant. Catalog-only dependencies require current visibility. Reading a stash inside a program carries
 its dependencies forward to any new return stash. The page cap is the smallest
 of the deployment cap and contributing connectors' effective `maxResultBytes`.
 Fully read-only endpoints cannot page served-write results. A UUID is a handle, never a grant.
@@ -1286,7 +1281,8 @@ because connecta enforces them above the sandbox:
 | Host calls per execution, shared by every guest call but `emit`, `budget` and the `unawaited` notice | 20 by default, `execute.maxHostCalls`                                                                                                                                                                                                                                                                             |
 | Writes per run on a writable endpoint, on top of the host calls they also spend (`W10`)              | 10 by default, `execute.maxWrites`                                                                                                                                                                                                                                                                                |
 | Deadline per host call                                                                               | `connecta.call`: its `timeoutMs`, else `calls.defaultTimeoutMs`, else `execute.hostCallTimeoutMs` (15 s); `result`, `skill` and `read`: `execute.hostCallTimeoutMs`. One deadline covers catalog resolution, admission, the connector call, and result processing; discovery uses catalog probe and run deadlines |
-| Discovery page                                                                                       | ≤ 100 tools, ending before the row that would pass 256,000 serialized bytes                                                                                                                                                                                                                                       |
+| Guest search page                                                                                    | ≤ 100 tools, ending before the row that would pass 256,000 serialized bytes                                                                                                                                                                                                                                       |
+| `describe` response                                                                                  | ≤ 256,000 UTF-8 bytes for the whole response; the address batch is not shrunk to fit                                                                                                                                                                                                                              |
 | `describe` addresses                                                                                 | ≤ 100                                                                                                                                                                                                                                                                                                             |
 | `describe` nearby suggestions                                                                        | ≤ 3 canonical addresses per failed entry                                                                                                                                                                                                                                                                          |
 | Caller text echoed by `describe` recovery                                                            | ≤ 512 UTF-8 bytes per field, plus `…`                                                                                                                                                                                                                                                                             |
@@ -1591,7 +1587,7 @@ that reaches accounting after the program settles is not sent. A dispatched writ
 itself answered `isError`. `unknownWritesTruncated` marks a write left out or a
 message dropped. When a tool answered, the error's `message` leads with
 `<address> answered: <the tool's words>`, and that entry carries no second copy.
-An authorization verdict keeps its own code and lead, with the words in its entry. Its terminal `nextAction` directs `authorize_connector` and carries no URL; call it to obtain the handoff. The verdict has `retryable: false`, `reconciliationRequired: true`, and `writeOutcome: "unknown"`. The
+An authorization verdict keeps its own code and lead, with the words in its entry. On meta endpoints its terminal `nextAction` directs `authorize_connector` and carries no URL; call it to obtain the handoff. Native programs instead instruct the operator to check connector authentication in deployment configuration. `authorize_connector` is a separate tool available to request a fresh handoff. The verdict has `retryable: false`, `reconciliationRequired: true`, and `writeOutcome: "unknown"`. The
 words say why the tool answered as it did, not that nothing applied, so read them
 and check the target before acting. Give the user any approval link or request id
 they hold. Never rerun the program: writes it already sent would repeat. If the
@@ -1625,12 +1621,7 @@ than eight characters past a prefix pass it, and a program never receives what
 output redaction withheld.
 
 A failed program that already wrote carries those counts on its error. The
-write-budget refusal is `execute_code write budget exceeded (10 writes per run); <address> was not sent.`,
-followed by guidance to use call outcomes to identify unsent writes, verify unknown outcomes at their targets, and start a new program only for remaining writes without resending successful or unresolved writes (`R9`). No
-write is automatically retried, including an ambiguous timeout. A downstream
-refusal can establish failure only when it covers the whole call: a request
-connecta never sent, or an HTTP 4xx refusal (not 408) of the only request the
-call dispatched. A write's `isError`, a timeout, an unanswered transport
+write-budget refusal names the configured limit and confirms that the rejected address was not sent. Use call outcomes to identify unsent operations, reconcile any unknown write at its target, and start a fresh program only for operations that remain necessary (`R9`). No write is automatically retried, including an ambiguous timeout. Treat a write as unapplied only with positive evidence for the whole logical call: a recorded pre-dispatch refusal or a qualifying downstream refusal. A 401 requires reviewed vendor evidence that authentication precedes execution; a verdict mapped to timeout or unavailable does not establish refusal. Reconcile the target when the ledger cannot establish the outcome. A write's `isError`, a timeout, an unanswered transport
 failure, and a custom connector that composed several calls leave the outcome
 unknown.
 
@@ -1648,7 +1639,7 @@ reconciliation. Any new call must use the original arguments when its echo is
 partial or absent. A returned `writes` count cannot make a run safe to repeat.
 See [argument echo rules](./meta-tools.md#echo-budgets) for supported schema shapes.
 
-**W12.** See [read programs](./meta-tools.md#read-programs) and [refused writes](./meta-tools.md#refused-writes) for endpoint policy. Fully read-only endpoints refuse every served write; writable endpoints permit writes within their grants. A pool configured read-only with `writes` presents writable routes for those exact addresses only. Connector read-only always refuses a served write. Endpoint and connector policy refusals use `read_only_endpoint` before validation or dispatch (`E4`). Exact grants alone do not admit effective writes to `execute_read_code`. Writable meta endpoints list `execute_read_code` unless `execute.readRoute: false`; native surfaces have their own [listing rules](./meta-tools.md#native-tool-surface). `readOnly` grants no tool or connector access and cannot be set by guest code, request arguments, or a downstream catalog. Approval belongs to the client. `W1`–`W8` and `W11` remain retired.
+**W12.** See [read programs](./meta-tools.md#read-programs) and [refused writes](./meta-tools.md#refused-writes) for endpoint policy. Fully read-only endpoints refuse every served write; writable endpoints permit writes within their grants. A pool configured read-only with `writes` presents writable routes for those exact addresses only. Connector read-only always refuses a served write. Endpoint and connector policy refusals use `read_only_endpoint` before validation or dispatch (`E4`). Exact grants alone do not admit effective writes to `execute_read_code`. Writable meta endpoints list `execute_read_code` unless `execute.readRoute: false`; native surfaces have their own [listing rules](./meta-tools.md#native-tool-surface). `readOnly` grants no tool or connector access and cannot be set by guest code, request arguments, or a downstream catalog. Approval belongs to the client. `execute.approval`, `Connector.approval`, per-tool approval exemptions, and pool `trust` are removed. `W1`–`W8` and `W11` remain retired.
 
 ## Executor exceptions
 
