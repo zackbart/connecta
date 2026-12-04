@@ -850,6 +850,7 @@ function memberConnector(
       () => ({ connection: personal ? { state: "error", problem: "connector_unavailable" } : null, tools: [] }),
     );
     const owner = context.opts.registry.grantOwner(id);
+    const ownerShown = owner !== id && context.opts.registry.connectorAdmits(owner, authz.identity);
     const manage = owner === id ? yield* memberManage(context, authz, connector) : { kind: "none" as const };
     const addresses = new Set<string>();
     const tools = describedTools(seen.tools).flatMap((tool) => {
@@ -868,7 +869,7 @@ function memberConnector(
       tools,
       connection: personal ? seen.connection : null,
       manage: personal ? manage : { kind: "none" as const },
-      ...(owner === id ? {} : { grantOwner: owner }),
+      ...(ownerShown ? { grantOwner: owner } : {}),
     };
   });
 }

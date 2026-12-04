@@ -1,5 +1,6 @@
 {
   "notes": [
+    "2026-12-04: Marking each connector matrix write by the endpoint's actual refusal (#1590) adds the per-tool refused flag and the write-refusal rule the matrix now shares with Endpoints. CI at f42c7204 (run 47447208820, build (package)) measures operator-ui/assets at 1,140,739 B raw, past its 1,140,620 B cap, and 416,315 B gzip under its 416,460 B cap. The raw cap moves 1,140,620 to 1,141,090 B, about 350 B over CI.",
     "2026-12-04: The @effect/ui and @effect/ui-kit 9a74c82 snapshot (#1544) brings the popover dialog portal, the in-task mount start, the fixed changes reader and in-task Commands, and the operator UI drops its dialog-origin tracker for a trigger fallback that waits for the closing popup to leave. A build on the Effect 4.1.7 head at ea170b1e, measured with the official Node 22.23.5 binary, puts ./ui at 492,431 B gzip, examples/worker at 1,004,755 B and operator-ui/assets at 416,111 B gzip and 1,140,271 B raw, past their caps. The ./ui cap moves 483,000 to 492,780 B, examples/worker 996,590 to 1,005,110 B, the operator-ui/assets gzip cap 407,560 to 416,460 B and its raw cap 1,123,390 to 1,140,620 B, each about 350 B over those measurements.",
     "2026-12-04: Effect 4.1.7 (#1544) replaces the 4.1.5 pin, with @effect/platform-node and Alchemy's @effect/sql-d1 in lockstep, so the @effect/ui-kit snapshot that fixes the dialog tracker can accept the pin. A build rebased on #1559 at c1a6d34a, measured with the official Node 22.23.5 binary, puts the root at 479,419 B gzip, ./d1 at 90,390 B, ./ui at 482,654 B, examples/worker at 996,240 B and operator-ui/assets at 407,207 B, past their caps. The root cap moves 478,890 to 479,770 B, ./d1 90,000 to 90,740 B, ./ui 482,430 to 483,000 B, examples/worker 993,770 to 996,590 B and the operator-ui/assets gzip cap 407,040 to 407,560 B, each about 350 B over those measurements.",
     "2026-12-03: Listing expired catalogs at once in unscoped search (#1552) adds the not-asked reporting, the stale-refresh queue started at request close with its per-request cap and least-recently-tried order, the refresh lease flag and the lazy registry peek listing. CI at c6b13d48 (run 47216270725, build (package)) measures the root at 478,543 B and examples/worker at 993,422 B gzip, past their caps. The root cap moves 478,040 to 478,890 B and the examples/worker cap 992,910 to 993,770 B, each about 350 B over CI. ./ui measures 482,054 B and keeps its 482,430 B cap.",
@@ -254,7 +255,7 @@
     "operator-ui/assets": {
       "baselineGzip": 218702,
       "maxGzip": 416460,
-      "maxRaw": 1140620
+      "maxRaw": 1141090
     },
     "./google": {
       "baselineGzip": 62229,

@@ -3446,7 +3446,9 @@ connector in the group uses the owner's grant instead of its own:
   another grant than the one the connector was built for (connectors from two
   `googleAccount()` calls with one id), or has a different `authScope`.
 - `describeConfig()` and the member contract report `grantOwner` on every
-  connector that uses another's grant.
+  connector that uses another's grant. The member contract reports it only
+  when the owner's `members` admit that member. Otherwise the connector stays
+  listed without `grantOwner` and with `manage: { kind: "none" }`.
 
 Grant ownership is set at construction and cannot be chosen by any request.
 Moving a connector into or out of a group changes where its grant is stored,

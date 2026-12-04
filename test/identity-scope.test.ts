@@ -4,9 +4,12 @@ import { accessTokens } from "../src/access-tokens.js";
 import { api } from "../src/connectors/api.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
+import { googleAccount } from "../src/google-account.js";
 import { identityStorageKey } from "../src/identity.js";
 import { createConnecta, customExecutor, inlineSkills, type ConnectaConfig } from "../src/index.js";
 import type { ToolCallActivityEvent } from "../src/activity.js";
+import type { OperatorUiContractV2 } from "../src/operator-ui/contract.js";
+import { memberPage } from "../src/operator-ui/member-page.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { operatorUi } from "../src/ui.js";
 import type { Connector, InboundAuth, ToolDef } from "../src/types.js";
@@ -999,6 +1002,40 @@ describe("connector members narrow visibility (#1377)", () => {
     const connectors = activity.events.map((event: { connectorId: string }) => event.connectorId);
     expect(connectors).toContain("notes");
     expect(connectors).not.toContain("journal");
+    await c.close();
+  });
+
+  it("INV-4: a member page names a grant owner only to a member its members admit, and keeps the dependent", async () => {
+    const [account, mail] = googleAccount("work", {
+      purpose: "Work",
+      oauth: { clientId: "client-1.apps.googleusercontent.com", clientSecret: "client-secret" },
+      authScope: "personal",
+      products: ["gmail"],
+    });
+    Object.assign(account!, { members: ["bob"] });
+    const storage = memoryStorage();
+    const c = deployment({
+      connectors: [account!, mail!],
+      storage,
+      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      pools: { team: { tools: ["work_gmail"], members: ["bob", "carol"] } },
+    });
+    const page = async (user: User) =>
+      (await (
+        await c.fetch(request("/ui/api/config", user, { headers: { Origin: BASE } }))
+      ).json()) as OperatorUiContractV2;
+    const carol = await page("carol");
+    expect(carol.connectors.map(({ id, grantOwner, manage }) => [id, grantOwner, manage.kind])).toEqual([
+      ["work_gmail", undefined, "none"],
+    ]);
+    expect(JSON.stringify(carol)).not.toContain('"work"');
+    expect(memberPage(carol).accounts.map((row) => [row.id, row.controls])).toEqual([["work_gmail", []]]);
+    const bob = await page("bob");
+    expect(bob.connectors.map(({ id, grantOwner }) => [id, grantOwner])).toEqual([
+      ["work", undefined],
+      ["work_gmail", "work"],
+    ]);
+    expect(memberPage(bob).accounts.map((row) => row.id)).toEqual(["work"]);
     await c.close();
   });
 
