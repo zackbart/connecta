@@ -1644,6 +1644,8 @@ describe("program call log", () => {
       { address: "ledger.deny", outcome: "failure", durationMs: expect.any(Number) },
     ]);
     expect(note).toContain("calls[].resultId");
+    expect(note).toContain("check await connecta.budget() before each page");
+    expect(note).toContain("Resume with the same ID and offset in a new program while hasMore.");
     expect(JSON.stringify(calls)).not.toContain("secret-arg-7");
     const resultId = required(required(calls)[0]).resultId;
     const paged = await createExecuteTool(

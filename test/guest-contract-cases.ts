@@ -2056,7 +2056,7 @@ export const CONTRACT_CASES: ContractCase[] = [
         {
           code: "invalid_args",
           message: expect.stringContaining(
-            "This paged result has no inline content to emit. Follow the handle's hint.",
+            "For missing write output, read the target or report it unavailable. Never repeat the write for output.",
           ),
         },
       ]);
