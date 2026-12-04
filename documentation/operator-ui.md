@@ -569,8 +569,9 @@ address their grant is bound to) and `manage`. `manage` is derived on the
 server. A dependent sharing a personal OAuth grant has optional `grantOwner` naming
 the owner connector ID and `manage: { kind: "none" }`. When the pool grants only
 a dependent, the admitted owner also appears with no pool tools. A shared connector is always `{ kind: "none" }`. For a personal one,
-the member's own permission (an interactive person in a pool that holds it)
-gates every action. A credential slot offers `save` when a vault is
+an interactive member with a stable principal can manage their own partition
+when the connector and its grant owner admit them and their pool serves either
+the connector itself or an admitted dependent of that grant owner. A credential slot offers `save` when a vault is
 configured, `clear` when a value is stored in the member's partition, and
 `test` when one is stored in the declared shape and the connector has the
 matching test hook; an unreadable partition offers `save` alone, so the page
@@ -666,7 +667,7 @@ catalog listing reuses. It holds no tools, schemas, status prose or
 credential facts. It expires 120 seconds after it was observed, and lapses at
 once when a credential change, OAuth connect or disconnect, or invalidation
 rotates the generation. A read that ends at the row's own deadline, including
-a configured `discovery.probeTimeoutMs` shorter than 8 seconds, records
+a configured `discovery.probeTimeoutMs` shorter than 8 seconds, attempts to record
 `connector_timeout` before it answers if it has obtained the observation slot
 and the caller is still waiting. An observation is written only while
 the caller is still waiting: a request its caller has already left starts no
@@ -681,7 +682,7 @@ without probing the downstream. The row and overlay carry `observedAgeMs`, the
 stored `status`, `problem` and `toolCount`, and `tools: []`; the tools stay in
 the catalog cache. The credential card, drift, permissions and any
 authorization link are computed fresh on every request. Without a current
-observation the route does the live read and records it, with no
+observation the route does the live read and attempts to record it, with no
 `observedAgeMs`. Nothing is refreshed after the response: no deferred work and
 no `ctx.waitUntil`.
 
@@ -798,8 +799,9 @@ that [checks accounts](./auth.md#allowed-accounts-on-api-oauth) includes the
 bound address in `account` on its successful live detail row and overlay when
 observed. The browser populates its row from the detail response.
 
-A credential connector's detail row carries `verification: { outcome,
-observedAt }` when a verification record matches the stored credential revision
+A credential connector's detail row can carry `verification: { outcome,
+observedAt }` when the route reads a record for the current credential revision.
+Credential drift or an unreadable record can leave it absent
 (see [last verification](./auth.md#test-then-save-and-last-verification)). The
 auth facts show it as **Last verified** with its time. A maintainer's testable
 credential form offers **Test and save** and, after a failed test, **Save without
@@ -810,9 +812,9 @@ Unreadable credential metadata uses `configured: null`, including named fields,
 and renders as unavailable with a retry prompt. It does not claim that the slot
 is empty. Overview, Endpoints, Connectors, connector
 detail, Settings, and the member page consume the typed contract. The direct
-Activity shell requires a listable history store. The Activity link requires a
-maintainer with the summary capability and a contract whose history is either
-`available` or `unavailable`. If the store fails to answer, Activity can show a
+Activity shell requires a listable history store. The maintainer contract must allow Activity (history is either `available` or
+`unavailable`). Navigation normally uses the summary capability, falling back
+to a cached hint when no summary is available. If the store fails to answer, Activity can show a
 load error and Retry. Data routes still enforce the optional read gate. Connector detail
 reads auth permissions from its `/ui/data` connector. Activity retains
 its authenticated data routes. Connector detail tabs live

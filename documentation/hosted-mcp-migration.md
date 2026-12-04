@@ -16,6 +16,9 @@ on 0.37.1 before proceeding past that version.
 
 ## Replace a connection without expanding access
 
+These steps apply to the five standalone presets in the historical mapping
+table: Basecamp, Intercom, Linear, RevenueCat and Wispr Flow.
+
 1. Before upgrading, record each connector's id, selected URL/region/access,
    auth mode, ownership, OAuth client identity and scope, credential header
    framing, `readOnly`, pool grants, and deployment classification overrides.
@@ -207,6 +210,68 @@ const infrastructureHosted = remoteMcp("infrastructure_hosted", {
 The former reviewed `execute` verdict is gone. Check the live annotations and
 set an explicit deployment `"write"` or `"hidden"` override when required.
 
+### GitHub
+
+`github()` has no hosted selector. The REST connection keeps the configured App
+identity and repository scopes. See [GitHub](./providers.md#github) for its
+current tools and guards and [GitHub's 0.35 migration](./provider-migration-0.35.md#github)
+for changes to legacy calls. In the example, `source` is the existing ID.
+Remove retired hosted addresses from the old ID's pool grants, and review
+surviving names against the REST contract before retaining them. After checking
+the live hosted catalog, add only approved exact addresses to the fresh hosted ID.
+
+Former URL: `https://api.githubcopilot.com/mcp/`, shared request auth with
+`Authorization: Bearer <installation token>`, `requireHttps: true`, and
+`redirects: "none"`. The old headers were
+`X-MCP-Toolsets: repos,git,issues,pull_requests,actions,labels` and `X-MCP-Tools`
+containing the 26 reviewed names. These become generic top-level `headers` when
+needed. They select vendor tools; they do not confer repository permissions.
+No OAuth scopes or consent applied to this App-token path; each call minted a
+token narrowed to repository IDs and reviewed permissions.
+
+```ts
+import { github } from "@zackbart/connecta/providers/github";
+import { remoteMcp, type ConnectorContext } from "@zackbart/connecta";
+
+// The deployment supplies the request-bound token minter and its restrictions.
+function sourceConnections(token: (ctx: ConnectorContext) => Promise<string>) {
+  return [
+    github("source", {
+      purpose: "Repository administration", app: { appId: "12345" },
+      scopes: [{ repo: "alice/notes", access: "read" }],
+    }),
+    remoteMcp("source_hosted", {
+      url: "https://api.githubcopilot.com/mcp/", requireHttps: true,
+      redirects: "none", description: "Authorized repository tools", authScope: "shared",
+      auth: { type: "request", token },
+      headers: { "X-MCP-Toolsets": "repos,git,issues,pull_requests,actions,labels",
+        "X-MCP-Tools": "get_file_contents,list_commits" },
+    }),
+  ];
+}
+```
+
+For reference, the former complete `X-MCP-Tools` value was:
+
+```text
+get_file_contents,get_commit,list_commits,list_branches,get_tag,list_tags,get_latest_release,get_release_by_tag,list_releases,list_issues,issue_read,get_label,list_pull_requests,pull_request_read,actions_list,actions_get,issue_write,add_issue_comment,create_pull_request,update_pull_request,pull_request_review_write,create_branch,create_or_update_file,delete_file,push_files,actions_run_trigger
+```
+
+The example deliberately selects two tools; set the exact intended vendor
+selection and pool grants after checking the live catalog. A separately scoped static token can instead use generic
+`auth: { type: "credential", header: "Authorization", scheme: "Bearer" }`
+in its own vault slot. OAuth is a separate generic option
+only when supported by the chosen server/client; preserve its own scopes and
+registration rather than reusing App credentials.
+
+**GitHub App hosted routing does not carry over.** The generic connection does
+not reuse the vendored App's private-key vault, mint or narrow installation
+tokens, resolve installation/repository identity, validate owner/repo arguments,
+or enforce its workflow-file and method guards. `github().scopes` constrain only
+the maintained REST connection. Only generic `auth: { type: "request", token: async (ctx) =>
+… }` can supply an operator-minted App token per request; the deployment must own
+its minting, renewal, confinement and subject isolation. A static token does not restore the removed per-call App identity or restrictions.
+
 ## Replace the removed Notion and Mixpanel API connections
 
 Follow the [0.35 provider migration](./provider-migration-0.35.md#remove-infisical-notion-and-mixpanel)
@@ -278,65 +343,6 @@ Keep `Get-Experiment` non-read: its optional compute flags can persist refreshed
 result caches and auto-conclude an experiment. If live hints mark it read, set
 an exact `"write"` or `"hidden"` deployment override.
 
-### GitHub
-
-`github()` has no hosted selector. The REST connection keeps the configured App
-identity and repository scopes. See [GitHub](./providers.md#github) for its
-current tools and guards and [GitHub's 0.35 migration](./provider-migration-0.35.md#github)
-for changes to legacy calls. In the example, `source` is the existing ID.
-
-Former URL: `https://api.githubcopilot.com/mcp/`, shared request auth with
-`Authorization: Bearer <installation token>`, `requireHttps: true`, and
-`redirects: "none"`. The old headers were
-`X-MCP-Toolsets: repos,git,issues,pull_requests,actions,labels` and `X-MCP-Tools`
-containing the 26 reviewed names. These become generic top-level `headers` when
-needed. They select vendor tools; they do not confer repository permissions.
-No OAuth scopes or consent applied to this App-token path; each call minted a
-token narrowed to repository IDs and reviewed permissions.
-
-```ts
-import { github } from "@zackbart/connecta/providers/github";
-import { remoteMcp, type ConnectorContext } from "@zackbart/connecta";
-
-// The deployment supplies the request-bound token minter and its restrictions.
-function sourceConnections(token: (ctx: ConnectorContext) => Promise<string>) {
-  return [
-    github("source", {
-      purpose: "Repository administration", app: { appId: "12345" },
-      scopes: [{ repo: "alice/notes", access: "read" }],
-    }),
-    remoteMcp("source_hosted", {
-      url: "https://api.githubcopilot.com/mcp/", requireHttps: true,
-      redirects: "none", description: "Authorized repository tools", authScope: "shared",
-      auth: { type: "request", token },
-      headers: { "X-MCP-Toolsets": "repos,git,issues,pull_requests,actions,labels",
-        "X-MCP-Tools": "get_file_contents,list_commits" },
-    }),
-  ];
-}
-```
-
-For reference, the former complete `X-MCP-Tools` value was:
-
-```text
-get_file_contents,get_commit,list_commits,list_branches,get_tag,list_tags,get_latest_release,get_release_by_tag,list_releases,list_issues,issue_read,get_label,list_pull_requests,pull_request_read,actions_list,actions_get,issue_write,add_issue_comment,create_pull_request,update_pull_request,pull_request_review_write,create_branch,create_or_update_file,delete_file,push_files,actions_run_trigger
-```
-
-The example deliberately selects two tools; set the exact intended vendor
-selection and pool grants after checking the live catalog. A separately scoped static token can instead use generic
-`auth: { type: "credential", header: "Authorization", scheme: "Bearer" }`
-in its own vault slot. OAuth is a separate generic option
-only when supported by the chosen server/client; preserve its own scopes and
-registration rather than reusing App credentials.
-
-**GitHub App hosted routing does not carry over.** The generic connection does
-not reuse the vendored App's private-key vault, mint or narrow installation
-tokens, resolve installation/repository identity, validate owner/repo arguments,
-or enforce its workflow-file and method guards. `github().scopes` constrain only
-the maintained REST connection. Only generic `auth: { type: "request", token: async (ctx) =>
-… }` can supply an operator-minted App token per request; the deployment must own
-its minting, renewal, confinement and subject isolation. A static token does not restore the removed per-call App identity or restrictions.
-
 ## Preserve credentials and registration
 
 Intercom, Linear, and RevenueCat accepted the generic `oauth`, `credential`,
@@ -376,15 +382,13 @@ resource binding is unchanged. See [Downstream OAuth client registration](./auth
 for current registration and consent rules.
 
 Basecamp requires CIMD for public HTTPS callbacks because it restricts dynamic
-registration for those callbacks. Keep the deployment's public HTTPS
-`publicUrl` so Connecta can serve its self-hosted client metadata document, or
-preserve the old external `clientMetadataUrl` inside `auth`. The external
-HTTPS document must keep its URL as `client_id`, the exact callback URI, and
-public-client authentication. Do not turn that URL into `auth.client.clientId`
-or remove it merely to force DCR. Moving between external and self-hosted CIMD,
-DCR, or an operator client can require Disconnect and reconnect with new
-consent. See [downstream OAuth](./auth.md#downstream-oauth-client-registration) for the registration
-configuration and credential connection procedures, including the requirement that the authorization server can fetch self-hosted metadata without an interactive edge sign-in.
+registration for those callbacks. Keep the deployment's public HTTPS `publicUrl`
+to serve self-hosted client metadata only when the authorization server can fetch
+it without interactive edge sign-in. If an edge policy prevents that, configure an
+externally hosted HTTPS `auth.clientMetadataUrl` instead. A changed client ID can
+require Disconnect and reconnect with new consent. See [downstream OAuth](./auth.md#downstream-oauth-client-registration)
+for the document format and registration options. Do not turn the metadata URL
+into `auth.client.clientId` or remove it merely to force DCR.
 
 ## Recheck exposure and tool routes
 
