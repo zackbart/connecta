@@ -17,7 +17,7 @@ standard or [0013](./0013-rest-family-operation-index.md)'s index decision.
 
 ## Decision
 
-The [current hatch standard](../.claude/skills/add-provider/SKILL.md#the-agent-facing-surface-s) allows no hatch. A hatch exposes indexed search, details and read. Reviewed policy determines whether it includes write or upload. Discovery can describe an operation that indexed execution refuses or routes to a named tool.
+The [current hatch standard](../.claude/skills/add-provider/SKILL.md#the-agent-facing-surface-s) allows no hatch. A hatch exposes indexed search, details and read. Reviewed policy determines whether it includes write or upload. Discovery can describe operations the hatch refuses and can point callers to a separate named tool when one is declared.
 
 **B was the tested coverage hatch.** Every vendored API keeps indexed
 operation search, details, read and write over its reviewed pin:

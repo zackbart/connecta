@@ -533,7 +533,7 @@ redaction and the privacy projection, so it can only narrow. A first segment
 that is not an output property is `invalid_args`. The REST hatch's `select`
 is renamed `fields`.
 
-**Current S5 implementation:** Named reads reject unknown declared roots and unknown segments in nested closed objects before dispatch. Indexed hatches validate only roots before dispatch and refuse a nonempty selection when no response properties are declared. Deeper misses can produce bounded warnings in nonempty responses. See the [current surface rules](../.claude/skills/add-provider/SKILL.md#the-agent-facing-surface-s).
+**Current S5 implementation:** Before dispatch, named reads reject unknown segments wherever the validator can resolve a closed set of declared properties in the result or item schema. Indexed hatches validate only roots before dispatch and refuse a nonempty selection when no response properties are declared. Deeper misses can produce bounded warnings in nonempty responses. See the [current surface rules](../.claude/skills/add-provider/SKILL.md#the-agent-facing-surface-s).
 
 **S6. Privacy is deployment configuration.** No tool takes `raw`,
 `includeSensitive`, `sensitiveFields`, `unredacted`, or any argument that widens
