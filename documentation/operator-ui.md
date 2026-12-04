@@ -48,72 +48,26 @@ downstream's text.
 | `/endpoints`       | Endpoints; `#default` or `#pool:<name>` opens that row       | Maintainer |
 | `/connectors`      | Connectors list; `?view=matrix` for the matrix               | Maintainer |
 | `/connectors/<id>` | Connector detail; `#tools`, `#connection`, `#activity`       | Maintainer |
-| `/activity`        | Activity                                                     | Maintainer |
+| `/activity`        | Activity, when history is listable                           | Maintainer |
 | `/tokens`          | Tokens, when agents are declared or token management is open | Maintainer |
 | `/settings`        | Settings                                                     | Maintainer |
 
 `/access` redirects to `/endpoints`, `/tools` to `/connectors`, and `/config`
 to `/settings`, replacing the history entry. Connector hashes `#config`,
 `#auth` and `#diagnostics` redirect to `#connection` and keep query
-parameters such as signed handoffs. A pool member sees the
-[member page](#use-the-member-page) on every path.
+parameters such as signed handoffs. When a pool member opens a path that serves the operator UI shell, the shell renders [Your connections](#use-the-member-page). Use `/` as the direct member link.
 
-For a maintainer, moving to another page moves focus to its heading, by link, the ⌘K palette or
-browser Back and Forward. Moving from one connector's detail to another's
-counts as moving page, and focus moves onto the new connector's heading even
-when the previous connector's heading had it. Changing a connector's tab, or
-any other hash or query change on the same path, never moves focus to the
-heading, whatever makes the change: a tab, Back and Forward, a page link to the
-page already shown, or the palette.
-
-A palette pick for the path already shown leaves the operator where Escape
-would, unless the pick changes what the page shows:
-
-- **A pick that changes nothing** acts as Escape. A page entry for the page
-  already shown keeps its current view, filters and opened row, and a connector
-  or tool entry for the tab already shown changes nothing. Only the palette
-  closes; a dialog underneath, such as Appearance, stays open, and focus returns
-  to the element that had it.
-- **A pick that changes a connector's tab** (connector and tool entries open
-  Tools) closes the palette and selects that tab. Focus returns to the element
-  that had it while that element still exists; otherwise it lands on the newly
-  selected tab, never on the page body or the heading. A dialog underneath
-  closes too, and focus then lands on the newly selected tab, as it would after
-  closing the dialog and clicking the tab.
-- **A pick for a different path** goes to that page and focuses its heading,
-  closing any dialog underneath.
-
-When actions overlap, the last one the operator takes decides the page and
-the newest history entry. Links and Back and Forward take effect at once. A
-palette pick, a connector tab or the Connectors list or matrix switch that has
-not taken effect when a later action does is dropped, never applied on top of
-it, so Back returns through pages in the order they were shown.
-
-After a move to another page, the page's heading takes focus unless, since
-the move was made, the operator has pressed a key or pointer button and focus
-now rests on another control that is still on the page. A modifier key alone,
-a held key's repeat, or a press that leaves focus nowhere or where it was
-doesn't stop the heading. Pressing ⌘K or Ctrl+K while a palette pick is still
-closing or loading its page reopens the palette with its input focused, and
-the earlier pick's heading leaves it there: a following Enter picks from the
-palette, and each pick moves page exactly once. Tabbing onto a control that
-stays, such as Search, keeps focus there.
-
-Closing Search or Appearance (Escape, the close button, a pick that changes
-nothing, or ⌘K or Ctrl+K for Search) returns focus to the element that opened
-it. The dialog does this itself; when it doesn't, the operator UI returns focus
-to that element if it is one of the controls it can address (a top-bar link,
-the Search, Appearance or Account button, a connector tab, or an Appearance
-scheme tab) and is still on the page, and otherwise to the dialog's own button:
-Search, or Appearance. A pick that changes a connector's tab falls back to the
-new tab instead. Any newer request for focus, such as the heading of a page
-reached by Back, takes precedence. ⌘K or Ctrl+K with only Appearance open opens
-Search above it, and closing Search returns focus inside Appearance.
+For a maintainer, moving to another page focuses its heading unless a newer
+interaction owns focus. Same-path view changes keep focus when possible.
+Closing Search or Appearance restores prior focus; if focus is lost, the UI
+falls back to the Search or Appearance button. A same-path palette pick that
+changes a connector tab falls back to the selected tab.
 
 ### Overview
 
 - **Status pill.** "N need attention" (red when a connector is failing),
   "Checking" while a connector has no verdict yet and nothing needs attention,
+  "No attention needed" when results have settled with a neutral connector and nothing to address,
   or "All healthy". No pill without connectors.
 - **Stat tiles.** Connectors (healthy of total, a bar with one segment per
   connector in its health color), Endpoints (count, a bar split read-only and
@@ -124,13 +78,14 @@ Search above it, and closing Search returns focus inside Appearance.
   a neutral segment counted as "checking", never healthy, and the healthy count
   is a placeholder until the first verdict lands. At 760px and below the tiles
   sit two up, with People · Agents as one row across both.
-- **Needs attention.** One row per connector whose health is not ok, in
-  configuration order, then one per agent in a pool whose token is missing or revoked. A
+- **Needs attention.** One row per connector with an actionable warning or error verdict, in
+  configuration order, then one per agent in a pool with a missing or revoked
+  managed token and no Vercel OIDC credential. A
   row names the problem ("crm needs authorization"), the endpoints it
   affects ("Affects Default and team") or the agent URL it can't connect at,
   and links to the existing fix: Connect, Replace key or Inspect on
   the connector's Connection tab, or Issue token on Tokens. A row with a
-  problem code also has Copy fix prompt. A problem keeps its row and
+  problem code also has Copy fix prompt, except for caller-specific refusals. A problem keeps its row and
   prompt when the connector's detail read failed, prefixed "Details didn't
   load". Surviving connector rows retain their order as individual reads settle,
   even when their severity changes. While any connector has no verdict yet, a
@@ -178,8 +133,8 @@ code is on. These are read-only facts from deployment configuration; change
 `surface` and `executeCode` in deployment code.
 
 Plain `/mcp` is routed by sign-in: the `/mcp` row and matrix column show the
-whole catalog maintainers receive, and a people pool's row shows what its
-people receive at plain `/mcp`. A note above the rows says so. A connector with
+deployment-wide operator view of the default endpoint, and a people pool's row shows what its
+people receive at plain `/mcp`. An individual maintainer's MCP catalog can be narrower under connector visibility rules. A note above the rows describes the routing. A connector with
 [`members`](./auth.md#connector-members) still appears in every row that
 serves it; a personal cell counts only the people those members admit, and
 `permissions.use` is `false` for a maintainer they omit.
@@ -371,28 +326,13 @@ red when the calls span more than a minute.
 
 - **Filters.** One bar: search, All / Failed / Succeeded (`?outcome=failed`
   keeps errors and timeouts, `?outcome=succeeded` successes and approvals),
-  and chips for each loaded connector and source (`?connector=`, `?source=`).
-  Pressing a pressed chip clears it, and a selected value keeps its chip.
-  Another `?outcome=` value matches exactly and shows as a clearable Exact
-  outcome chip.
-  Each filter change, every search edit included, adds one history entry,
-  and Back and Forward restore the filters. The search field reads `?q=`
-  from the Router in the same update as each edit, so it keeps every
-  character however fast input arrives, and always shows what `?q=` holds
-  once input stops. Text an input method is composing reaches `?q=` only
-  when the composition ends. `?q=` then follows whatever the field holds:
-  one history entry when that differs from the query the URL holds, and
-  none when it is the same, however the URL spells it (`?q=%61bc` for
-  `abc`, or an empty `?q=`), so Forward is kept. A commit adds the
-  committed text, a cancellation at the caret adds nothing, and a
-  cancellation over a selection, which the browser leaves without the
-  selected text, adds that edit. Back, Forward or another
-  navigation during a composition discards it in favour of the URL. The
-  `input` some browsers send right after `compositionend`, such as
-  Firefox's, with a composition `inputType` (`insertCompositionText`,
-  `deleteCompositionText`, `insertFromComposition` or
-  `deleteByComposition`) and the same text, belongs to that composition and
-  adds nothing.
+  and connector and source chips (`?connector=`, `?source=`). Each group
+  appears when there are multiple choices or an active filter. A connector's
+  Activity tab omits connector chips. Source chips use recognized sources and
+  retain any selected value. Pressing a pressed chip clears it. Another
+  `?outcome=` value matches exactly and shows as a clearable Exact outcome chip.
+  Changing filters updates the URL; Back and Forward restore them. Composed
+  text affects search when composition ends unless superseded by navigation.
 - **Rows.** Grouped by recorded request id on a shared rail. Each shows a
   status dot, time, caller (a person by label or id with initials, an agent
   by name with its mark, anything else by kind), connector monogram and tool
@@ -463,12 +403,16 @@ an **Account** button with Sign out or Change token. It lists:
   checks accounts, one status badge in an aligned column, and only the
   controls its `manage.actions` lists. A saved credential that no longer fits
   or does not work adds a short note beside the tool count. An OAuth connector
-  offers Connect, Reconnect or Disconnect; Reconnect and Disconnect ask first.
-  A credential connector offers **Add credential** when only `save` is listed,
-  and Replace, Test and Clear once a value is stored; Clear asks first.
+  offers Connect, Reconnect or Disconnect. Disconnect and Reconnect on a healthy
+  OAuth connection ask for confirmation. Reconnect on a failed connection can
+  open the authorization flow directly. Connectors sharing an OAuth grant appear
+  under its owner, where the member manages the connection, with a combined tool
+  count and an optional “Covers …” note. A credential connector offers **Add
+  credential** when only `save` is listed, and Replace and Clear once a value is
+  stored; Test appears when `manage.actions` includes `test`. Clear asks first.
 - **Shared with you**: shared connectors by name and tool count, without status.
 
-Every browser path shows that same member page; it does not expose maintainer
+When a pool member opens a path that serves the operator UI shell, the shell renders Your connections; it does not expose maintainer
 connector-detail, activity, token, or settings pages, and it never sends a
 maintainer request. After an action, and when the tab regains focus while an
 authorization it started is still outstanding (up to ten minutes), it re-reads
@@ -622,9 +566,13 @@ its title, the member's pool that serves it, its auth scope, the tools that pool
 connector, `null` for a shared one, plus `account` when the state is `ok` and
 the connector [checks accounts](./auth.md#allowed-accounts-on-api-oauth): the
 address their grant is bound to) and `manage`. `manage` is derived on the
-server. A shared connector is always `{ kind: "none" }`. For a personal one,
-the member's own permission (an interactive person in a pool that holds it)
-gates every action. A credential slot offers `save` when a vault is
+server. A dependent sharing a personal OAuth grant has optional `grantOwner` naming
+the owner connector ID and `manage: { kind: "none" }`. When the pool grants only
+a dependent, the admitted owner also appears with no pool tools. A shared connector is always `{ kind: "none" }`. For a personal one,
+an interactive member with a stable principal can manage their own partition
+on a connector that admits them and manages its own auth when their pool serves
+that connector. A personal OAuth grant owner can also offer actions when the pool
+serves an admitted dependent using its grant. A credential slot offers `save` when a vault is
 configured, `clear` when a value is stored in the member's partition, and
 `test` when one is stored in the declared shape and the connector has the
 matching test hook; an unreadable partition offers `save` alone, so the page
@@ -652,8 +600,8 @@ the token slots.
 `/ui/data`, `/ui/connectors/:id`, activity reads and access-token routes
 require a maintainer and give anyone else the same private 404. The connector
 auth routes, `/ui/oauth/<id>` and `/ui/credentials/<id>`, also admit a pool
-member for a personal connector in their pool, in their own
-partition. `/ui/oauth/<id>` gates each verb on its own hooks: a connect needs
+member for a personal connector in their pool, or an admitted personal grant owner
+when the pool grants a connector using that grant, in their own partition. `/ui/oauth/<id>` gates each verb on its own hooks: a connect needs
 `startAuth`, `finishAuth` and `verifyState`, a disconnect only
 `disconnectAuth`. `/ui/credentials/<id>` refuses to clear an empty partition,
 the caller's own for a personal connector or the shared slot, with 409
@@ -698,15 +646,17 @@ A failed or timed-out connector releases its own scope; siblings finish independ
 The status and catalog observation has its own deadline: 8 seconds, or
 `discovery.probeTimeoutMs` when that is shorter, in which case the whole row
 uses that one deadline. The 8-second value is fixed, not configured; agent
-discovery keeps the full `discovery.probeTimeoutMs`. When the deadline ends
-first, the downstream read is aborted and the row returns `status: "error"`
-with `problem: "connector_timeout"` in the row and its overlay. The row still
-carries its credential card and auth permissions, so a slow connector's slot
-stays manageable. Any other failure keeps `connector_unavailable`. The
+discovery keeps the full `discovery.probeTimeoutMs`. When the inner 8-second observation ends first, the downstream read is aborted
+and the detail can still include an eligible credential card if the whole row
+finishes before its deadline. When the whole-row deadline expires, the fallback
+carries the `connector_timeout` problem and permissions, but omits the credential
+card. A configured probe timeout of 8 seconds or less uses only the whole-row deadline. Any other failure keeps `connector_unavailable`. The
 connector renders as **Not responding**, with fixed copy, a fix prompt and
 Refresh.
-**Stored status.** Each live `GET /ui/connectors/:id` records one status
-observation for that connector and viewer partition before it answers: its
+**Stored status.** A live `GET /ui/connectors/:id` attempts to record one status
+observation for that connector and viewer partition before answering once it has
+resolved the storage slot. Storage failures leave the response usable without a
+fresh stored observation. The observation contains its
 state, problem code, tool count and observation time. Authored static catalogs
 such as `api()` connectors are recorded too, since their status still checks
 auth. The record lives in the `connector-health:v1:` family under the same
@@ -718,8 +668,9 @@ catalog listing reuses. It holds no tools, schemas, status prose or
 credential facts. It expires 120 seconds after it was observed, and lapses at
 once when a credential change, OAuth connect or disconnect, or invalidation
 rotates the generation. A read that ends at the row's own deadline, including
-a configured `discovery.probeTimeoutMs` shorter than 8 seconds, records
-`connector_timeout` before it answers. An observation is written only while
+a configured `discovery.probeTimeoutMs` shorter than 8 seconds, attempts to record
+`connector_timeout` before it answers if it has obtained the observation slot
+and the caller is still waiting. An observation is written only while
 the caller is still waiting: a request its caller has already left starts no
 write. A write that has started is never raced against a deadline or
 detached, because a storage write cannot be withdrawn once sent. The request,
@@ -732,24 +683,16 @@ without probing the downstream. The row and overlay carry `observedAgeMs`, the
 stored `status`, `problem` and `toolCount`, and `tools: []`; the tools stay in
 the catalog cache. The credential card, drift, permissions and any
 authorization link are computed fresh on every request. Without a current
-observation the route does the live read and records it, with no
+observation the route does the live read and attempts to record it, with no
 `observedAgeMs`. Nothing is refreshed after the response: no deferred work and
 no `ctx.waitUntil`.
 
-The browser asks each connector for its stored observation on the page load
-that follows admission, and fixes the observation time once as each stored
-row lands. The list card and the connector page mark a stored row the same
-way: a quiet "Checking…" whose hover names the stored observation's time, and
-a tool bar that shows the stored tool count over an empty bar (a placeholder
-when the count is unknown, including every stored observation that is not
-`ok` or carries a problem), never "No tools". The browser then
-sends one plain live read per stored row, through the same queue of twelve
-detail reads; queued stored reads start before any queued live read. A stored
-`connector_timeout` row is not read again on its own; its mark reads "Stored
-status, checked … ago. Refresh to check again." with an age that keeps
-counting, and it waits for Refresh like a live timeout. On a card that mark
-stays on one line, truncated with its full text on hover, so a card keeps its
-height when its placeholder resolves.
+After admission, the browser queues one stored-first detail request per connector.
+A stored miss performs the live observation in that request; a stored hit
+normally queues a separate live read. A stored `connector_timeout` waits for
+Refresh. The shared queue admits at most 12 detail requests and chooses a waiting
+stored request before a waiting live request. Stored rows show their observation
+time and tool count while checking, without presenting an unknown count as zero.
 Refresh, a single connector's read, recovery retries and OAuth polls always
 read live.
 
@@ -763,9 +706,8 @@ viewer. Until then the page is still the previous viewer's: a read that began
 before the switch may still land in it, just as its earlier rows remain on
 screen. The first answer for the new viewer triggers readmission, which clears
 everything retained.
-Config observations never
-overwrite a completed detail row. Each connector opens at most one live observation
-per page load, after its stored read; the summary `/ui/data` performs no downstream probes.
+Config observations never overwrite a completed detail row. The summary
+`/ui/data` performs no downstream probes; detail reads follow the queue rule above.
 
 `GET /ui/api/config?connector=<id>` narrows the same contract to one connector
 before status and catalog probes. For a maintainer, config, provenance, live
@@ -779,27 +721,13 @@ says the snapshot is for maintainers. It requires the UI module and the
 existing doctor authentication environment variables; it runs no diagnostic
 program, follows no redirects, and prints no raw HTTP failure body.
 
-The operator UI is a browser app built on Effect UI (`@effect/ui` and
-`@effect/ui-kit`), bundled into the hashed script, so a deployment installs
-neither package. Esbuild bundles
-the authored CSS with an explicit browser reset; it generates no utility classes.
-Hanken Grotesk, JetBrains Mono, CSS, JavaScript and dependency notices are hashed assets
-under `/ui/assets/*`, served identically with immutable cache headers on Node
-and Workers. HTML contains only mount points and escaped inert configuration;
-it remains uncached. Ahead of the stylesheet, every operator page (sign-in
-gate, member page, maintainer pages) loads a blocking hashed scheme initializer
-of under 200 bytes, `src/operator-ui/app/scheme-init.ts`, with a plain
-`<script src>` and no inline code. When the server set no `html[data-scheme]`
-from a pinned `branding.theme.colorScheme`, it copies a saved `light` or `dark`
-from local storage key `connecta:scheme` onto that attribute, ignoring storage
-errors, so the first frame already has the viewer's scheme. The deferred bundle
-learns of a pin from `schemePinned` in the inert configuration; Appearance
-writes the key and moves the attribute live, and is read-only under a pin. Every
-local and session storage access in the UI tolerates storage that throws, as in
-private browsing: a read finds nothing stored and a write keeps nothing, so a
-bearer token is not remembered there. `generated.ts` is ignored and generated before build and
-test; `check:operator-ui` detects stale assets and shared page styles. The UI
-stays behind `./ui`, outside the root import graph. One part of the browser
+The optional UI serves hashed fonts, CSS, JavaScript and dependency notices
+under `/ui/assets/*` with immutable cache headers on Node and Workers. HTML is
+uncached. A scheme initializer applies the pinned branding scheme or the saved
+`connecta:scheme` preference before the first frame. Appearance is read-only
+when a scheme is pinned. Local and session storage failures are tolerated;
+a bearer token is not remembered when storage fails. The UI stays behind
+`./ui`, outside the root import graph. One part of the browser
 app sends every authenticated read and write. It attaches the current
 session's bearer or Clerk token itself (under Cloudflare Access the browser
 sends the Access cookie instead), refuses maintainer-only reads and connection
@@ -815,9 +743,7 @@ replays a write. A bearer token or credential being entered stays in its
 native input field until it is submitted, then only the request layer holds
 it. An issued agent token is written once into its dialog for the operator to
 copy and is otherwise held only by the request layer. None of these values
-enters the UI's page state or messages. Browser-only view models ship inside the hashed bundle, with
-no duplicate standalone server modules. The shared contract owns the unchanged
-`OperatorPage` union exported from `@zackbart/connecta/ui`. An Access-only shell selects
+enters the UI's page state or messages. The `OperatorPage` union is exported from `@zackbart/connecta/ui`. An Access-only shell selects
 Access even when the HTML request has no trusted context; only authenticated
 API responses establish the session. A gated Access session offers Retry.
 Focus, visibility and timer-driven admission recovery share a schedule with at
@@ -842,14 +768,9 @@ attempts coalesce even after the deadline. Automatic admission retries remain
 bounded at 2, 2, 4 and 8 seconds; a later focus return can try again after backoff.
 
 Connector Refresh, focus recovery and mutation follow-ups read only affected
-connectors. Focus probes unhealthy rows, never healthy siblings. All detail reads
-in one tab share a twelve-request limit and coalesce per connector, so a page of
-up to twelve connectors loads in one round. Queued stored reads start before
-queued live reads, so every card shows its stored verdict before any waits on
-a slow downstream. The limit is fixed, not configured; it keeps one tab's burst
-below the sixteen concurrent authentications an isolate admits before queueing.
-It bounds how many connectors one tab waits on at once; a tab still reads each
-connector once per load, so the limit adds no requests to any one connector.
+connectors. Focus probes unhealthy rows, never healthy siblings. All detail reads in one tab share the [stored-first queue](#operator-data-contract)
+and coalesce per connector. The fixed limit keeps one tab's burst below the
+sixteen concurrent authentications an isolate admits before queueing.
 Detail reads do not consume `admission.requests` permits, which govern `/mcp`
 only. They still share isolate CPU and memory, D1, and downstream account quotas
 with agent traffic; each tab adds up to twelve concurrent downstream reads, and
@@ -874,28 +795,28 @@ failed reads, disconnect, navigation, unmount and identity reset stop the matchi
 poll; a `connector_timeout` result does not. Recovery never starts authorization. A scoped result cannot confirm identity,
 role, token slots or any other deployment-wide admission fact.
 
-An OAuth connector that [checks accounts](./auth.md#allowed-accounts-on-api-oauth)
-adds `account`, the address its grant is bound to, to its `/ui/data` and
-`/ui/connectors/<id>` row (and to the row's overlay) while its status is `ok`;
-the Connection tab shows it as **Account**.
+`GET /ui/data` supplies provisional rows and permissions. An OAuth connector
+that [checks accounts](./auth.md#allowed-accounts-on-api-oauth) includes the
+bound address in `account` on its successful live detail row and overlay when
+observed. The browser populates its row from the detail response.
 
-A credential connector's `/ui/data` and `/ui/connectors/<id>` row carries
-`verification: { outcome, observedAt }` when a record of the stored save
-exists (see [last verification](./auth.md#test-then-save-and-last-verification)).
-The auth facts show it as **Last verified**: Verified, Saved without a test,
-Rejected, Missing permission, Service unreachable, Test timed out or Test
-failed, with its time. A maintainer's credential form on a testable connector
-saves through **Test and save** (`verify: "test"`). A failed test leaves the
-form open with fixed copy for its failure class, and adds **Save without
-testing**, a save without `verify`. Test shows the same per-class copy and reloads
-the connector so its last verification updates. The member page's
-credential form saves without a test and offers Test once a value is stored.
+A credential connector's detail row can carry `verification: { outcome,
+observedAt }` when the route reads a record for the current credential revision.
+Credential drift or an unreadable record can leave it absent
+(see [last verification](./auth.md#test-then-save-and-last-verification)). The
+auth facts show it as **Last verified** with its time. A maintainer's testable
+credential form offers **Test and save** and, after a failed test, **Save without
+testing**. The member form saves without a test and offers Test when
+`manage.actions` includes `test`.
 
 Unreadable credential metadata uses `configured: null`, including named fields,
 and renders as unavailable with a retry prompt. It does not claim that the slot
 is empty. Overview, Endpoints, Connectors, connector
-detail, Settings, and the member page consume the typed contract; Activity opens
-only to a maintainer whose contract reports readable history. Connector detail
+detail, Settings, and the member page consume the typed contract. The direct
+Activity shell requires a listable history store. The maintainer contract must allow Activity (history is either `available` or
+`unavailable`). Navigation normally uses the summary capability, falling back
+to a cached hint when no summary is available. If the store fails to answer, Activity can show a
+load error and Retry. Data routes still enforce the optional read gate. Connector detail
 reads auth permissions from its `/ui/data` connector. Activity retains
 its authenticated data routes. Connector detail tabs live
 in the URL hash; Activity filters live in the query string and apply to loaded
@@ -994,6 +915,8 @@ late answers after cancellation.
 ## Contributor reference
 
 ### Source and tests
+
+Navigation and Activity input event ordering is covered by `test/browser/operator-shell.spec.ts` and `test/browser/operator-pages.spec.ts`. Build and bundle details are in [Operator UI browser app](./architecture.md#operator-ui-browser-app-contributor).
 
 The browser reads only v2 and checks `role` before reading a
 maintainer-only field. `src/operator-ui/app/services/` holds the Effect

@@ -1,7 +1,8 @@
-# Move people to plain `/mcp`
+# 0.52 upgrade: move people to plain /mcp
 
-People now connect only at plain `/mcp`. A maintainer receives the whole
-catalog there and belongs to no pool. Every other person is listed in at most
+Use this procedure when upgrading from before 0.52 or removing an old client, bookmark or automation reference.
+
+People connect only at plain `/mcp`. Maintainers belong to no pool; the deployment-wide endpoint applies deployment `readOnly` and the connector visibility rules in [Auth](./auth.md#connector-members). Every other person is listed in at most
 one pool's `members`, and plain `/mcp` serves them that pool: its `tools`,
 `readOnly`, `surface`, `executeCode` and `description`. A person in no pool
 gets the 404. `/mcp/<anything>` answers the MCP 404 before auth, and Clerk
@@ -18,8 +19,7 @@ It also throws on a person listed in two pools, for example
 Before upgrading, inspect every people pool's `members`, including generated
 lists:
 
-1. **Remove maintainers from pools.** A maintainer already has the whole
-   catalog at plain `/mcp`, with the deployment's `readOnly`. A maintainer can
+1. **Remove maintainers from pools.** A maintainer uses the deployment-wide endpoint at plain `/mcp`, with the deployment's `readOnly` and connector visibility rules. A maintainer can
    no longer open a narrower or read-only view of a pool. A connector's
    [`members`](./auth.md#connector-members) can hide whole connectors from
    them; where a client needs a pool's narrower or read-only view, sign it in
