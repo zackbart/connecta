@@ -1,4 +1,4 @@
-# Split mixed pools
+# 0.39 upgrade: split mixed pools
 
 Every pool must list only people or only `agent:` references. A mixed pool
 throws `ConfigError` at construction naming the pool, for example
@@ -7,7 +7,7 @@ This also applies to personal pools with or without `owner`. Pool names and
 connector ids do not decide membership type. People-only pools may retain an
 `owner`; it never changes the account a person uses.
 
-Before upgrading, inspect every pool's `members`, including generated lists.
+When upgrading from before 0.39, inspect every pool's `members`, including generated lists, and split mixed lists.
 For each mixed team pool, define its tool list once and create two pools:
 
 ```ts
@@ -18,7 +18,7 @@ const pools = {
 };
 ```
 
-People reach the people pool at plain `/mcp`, whatever its name; see
+For a current upgrade, the additional 0.52 cutover moves people to plain `/mcp`, whatever the pool name; see
 [Move people to plain `/mcp`](./plain-mcp-upgrade.md). Point the agent harness at
 `/agent/assistant-team` and update its tier list to that name. Copy the
 original `readOnly`, `surface`, `executeCode` and `description` settings

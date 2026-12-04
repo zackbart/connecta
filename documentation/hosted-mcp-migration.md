@@ -1,4 +1,4 @@
-# Migrate hosted MCP presets
+# 0.35 upgrade: migrate hosted MCP presets
 
 Basecamp, Intercom, Linear, RevenueCat, and Wispr Flow no longer have hosted
 MCP presets. Replace their imports and factories with `remoteMcp` from
@@ -9,6 +9,10 @@ Stripe, Vercel, Cloudflare, and GitHub also lose their hosted halves.
 The vendored Notion and Mixpanel API providers are removed in 0.35.0; connect
 their hosted servers through the generic entries below. The mappings below describe the
 former settings as of 2026-10-23, not a promise about current vendor availability.
+
+If you are upgrading past 0.37.1 with layout-2 OAuth grants, Workers KV, or
+Node JSON state, complete the applicable [retired layout migrations](./migration-retired-layouts.md)
+on 0.37.1 before proceeding past that version.
 
 ## Replace a connection without expanding access
 
@@ -88,16 +92,16 @@ a static token is not an equivalent grant.
 
 ## Run a hosted connection beside its API connector
 
-The Notion and Mixpanel API providers are [removed in 0.35.0](./provider-migration-0.35.md#remove-infisical-notion-and-mixpanel);
-their generic hosted entries replace the removed connections.
-
-Keep the existing API connector and its id. Add the generic hosted entry under a
-**distinct id**, then add only intended tool addresses to its pools. If replacing
-an old hosted entry, keep that hosted id and put the API connector under another
-id. A new id does not inherit stored credentials or grants: connect it through
-the operator UI as the intended owner. Do not copy tokens between ids or owners.
-All examples below are deployment fragments to place in the existing
-`connectors` array; preserve the surrounding deployment configuration.
+This procedure applies to Stripe, Vercel, Cloudflare and GitHub. Keep the
+existing API connector and its ID. Add the generic hosted entry under a distinct
+ID, then grant only intended tool addresses. An independently configured hosted
+connection can retain its own ID and auth settings. For the former combined
+GitHub connector, keep its ID on `github()` so its App private-key slot and REST
+grants remain addressable. Give the generic hosted connection a fresh ID. Move
+only explicitly approved hosted addresses after checking their live names,
+classification and restrictions. A new ID does not inherit credentials or
+grants: connect it as the intended owner. Never copy tokens between IDs or owners.
+All examples are fragments for the existing `connectors` array.
 
 The old OAuth selections on Stripe, Vercel, and Cloudflare throw at
 construction. They never fall through to an API credential. `remoteMcp({ classify })`
@@ -203,6 +207,14 @@ const infrastructureHosted = remoteMcp("infrastructure_hosted", {
 The former reviewed `execute` verdict is gone. Check the live annotations and
 set an explicit deployment `"write"` or `"hidden"` override when required.
 
+## Replace the removed Notion and Mixpanel API connections
+
+Follow the [0.35 provider migration](./provider-migration-0.35.md#remove-infisical-notion-and-mixpanel)
+to remove imports, configuration, saved calls and grants. A separately configured
+hosted connection may retain its own ID and auth settings. Start a replacement
+for a removed API connection with no pool grants, verify auth and live tools,
+then grant only approved exact addresses.
+
 ### Notion
 
 Former URL: `https://mcp.notion.com/mcp`. Auth was OAuth only, shared unless
@@ -268,12 +280,10 @@ an exact `"write"` or `"hidden"` deployment override.
 
 ### GitHub
 
-`github()` has no hosted selector. Its REST connection keeps the configured
-App identity and repository scopes. From 0.35 it exposes the four github_api
-hatches, list_scopes, search_scoped and guarded merge_pull_request. The raw
-search and merge routes, secret/admin operations and downloads are refused.
-See [GitHub's 0.35 migration](./provider-migration-0.35.md#github) for removed
-release-tool names and paging/result changes.
+`github()` has no hosted selector. The REST connection keeps the configured App
+identity and repository scopes. See [GitHub](./providers.md#github) for its
+current tools and guards and [GitHub's 0.35 migration](./provider-migration-0.35.md#github)
+for changes to legacy calls. In the example, `source` is the existing ID.
 
 Former URL: `https://api.githubcopilot.com/mcp/`, shared request auth with
 `Authorization: Bearer <installation token>`, `requireHttps: true`, and
@@ -291,7 +301,7 @@ import { remoteMcp, type ConnectorContext } from "@zackbart/connecta";
 // The deployment supplies the request-bound token minter and its restrictions.
 function sourceConnections(token: (ctx: ConnectorContext) => Promise<string>) {
   return [
-    github("source_api", {
+    github("source", {
       purpose: "Repository administration", app: { appId: "12345" },
       scopes: [{ repo: "alice/notes", access: "read" }],
     }),
@@ -323,7 +333,7 @@ registration rather than reusing App credentials.
 not reuse the vendored App's private-key vault, mint or narrow installation
 tokens, resolve installation/repository identity, validate owner/repo arguments,
 or enforce its workflow-file and method guards. `github().scopes` constrain only
-the six REST tools. Only generic `auth: { type: "request", token: async (ctx) =>
+the maintained REST connection. Only generic `auth: { type: "request", token: async (ctx) =>
 … }` can supply an operator-minted App token per request; the deployment must own
 its minting, renewal, confinement and subject isolation. A static token does not restore the removed per-call App identity or restrictions.
 
@@ -361,14 +371,9 @@ identity, `redirects`, and `versionNegotiation` (including their old defaults),
 and retain the deployment's public URL and callback. Never transfer tokens or
 client secrets between issuers, regions, accounts, or owners.
 
-Existing CIMD grants keep working when their client and resource binding is
-unchanged. For new registrations without an explicit `auth.client`, Connecta
-uses CIMD when the authorization server advertises it, then advertised dynamic
-client registration (DCR). If neither is available, configure an
-operator-registered client with its exact issuer, client id, authentication
-method, and secret source. An explicit `auth.client` selects that registered
-client directly. A rejected CIMD consent is not silently retried as DCR under a
-different identity.
+Existing CIMD grants in layout-3 storage keep working when their client and
+resource binding is unchanged. See [Downstream OAuth client registration](./auth.md#downstream-oauth-client-registration)
+for current registration and consent rules.
 
 Basecamp requires CIMD for public HTTPS callbacks because it restricts dynamic
 registration for those callbacks. Keep the deployment's public HTTPS
@@ -379,7 +384,7 @@ public-client authentication. Do not turn that URL into `auth.client.clientId`
 or remove it merely to force DCR. Moving between external and self-hosted CIMD,
 DCR, or an operator client can require Disconnect and reconnect with new
 consent. See [downstream OAuth](./auth.md#downstream-oauth-client-registration) for the registration
-configuration and credential connection procedures in the installed package.
+configuration and credential connection procedures, including the requirement that the authorization server can fetch self-hosted metadata without an interactive edge sign-in.
 
 ## Recheck exposure and tool routes
 
@@ -403,35 +408,12 @@ classification: {
 },
 ```
 
-`"read"` sets the effective read class for tool routing and read-only exposure
-only when the server is silent about the tool, and asserts that the call is safe
-to repeat. It has no effect on a tool the server explicitly declares a write
-(`readOnlyHint: false`, `destructiveHint: true`, or contradictory hints); that tool
-stays a write and an operator warning names the override.
-`"read-repeatable"` serves such a tool as a read anyway, for a deployment that has
-checked it and accepts that hosts may repeat the call, so the vendor can receive it twice.
-`"write"` selects the host approval path. `"hidden"` omits the tool from search
-and describe and refuses guessed-name calls, including programs. An absent
-runtime tool leaves its override dormant, with one operator warning per change in
-that runtime; the override applies if that exact name returns. Use `"write"` or
-`"hidden"` to keep formerly reviewed writes and destructive tools non-read
-when live hints would expose them as reads. Never copy a retired review map
-wholesale or use it to broaden access or merely recover an old route.
-
-An override does not change replay safety. A call is write-like when either its
-effective class or its source class is write. The source class uses only the server's annotations: missing hints
-and declared writes count as write even when deployment policy serves them as reads. Write-like
-calls get one attempt across OAuth renewal, reconnect, authorization recovery
-and program re-runs. An ambiguous dispatched failure, including timeout or
-cancellation, reports an unknown outcome with no retry or wait advice. Approval,
-read-only gating and catalog presentation keep using the effective class. See
-[generic remote connections](./integrating.md#another-remote-mcp-server) for the configuration rules.
-
-Across the former hosted presets and hosted halves, about 290 of roughly 350 reviewed reads lacked retained evidence of
-`readOnlyHint: true`. The estimate for these five is up to 105 Basecamp, 53
-RevenueCat, 16 Wispr Flow, 11 Intercom, and 2 Linear tools. These are historical
-evidence gaps, not counts of the current live catalog. Check the live hints
-before concluding a tool is still a read. The six hosted halves now follow the same annotations-only rule.
+Recheck classifications before restoring routes. See [Another remote MCP server](./integrating.md#another-remote-mcp-server)
+for the current classification and replay rules. A formerly reviewed read can
+still be refused on `execute_read_code`. Use `"write"` or `"hidden"` to keep
+formerly reviewed writes and destructive tools non-read when live hints would
+expose them as reads. Never copy a retired review map wholesale or use it to
+broaden access or merely recover an old route.
 
 A formerly reviewed read can disappear from a read-only connector or endpoint.
 On a writable endpoint it can move from `call_tool` to
@@ -451,8 +433,7 @@ endpoint. Acknowledgment or reading a status page is not an access grant.
 ## Verify the upgrade
 
 Run the deployment's `npm run typecheck` (or its existing Worker typecheck),
-restart Node or redeploy the Worker, and run `npx connecta doctor` against the
-configured endpoint. These commands operate in the deployment project; no
+restart Node or redeploy the Worker, and run `npx connecta doctor --url https://connecta.example.com` with the deployment base URL and authentication environment from [Verify and diagnose](./deploying.md#verify-and-diagnose). A `cta_` token takes `--pool <name>`; human credentials omit it. These commands operate in the deployment project; no
 Connecta source checkout is required.
 
 Use the operator UI to verify shared ownership as a maintainer and personal
@@ -461,7 +442,10 @@ reconnect through explicit consent; passive discovery does not register a
 client or start authorization. Discover tools from the intended pool, inspect
 current descriptions and classifications, and perform a bounded read. Confirm
 that an excluded pool still cannot discover or call the connection and that
-writes remain refused on read-only endpoints. Update agent instructions that
+read-only endpoints refuse writes outside the pool's exact `writes` grants.
+Check each existing exact exception against the intended policy and confirm that
+read-only connectors still refuse every write. Use policy and tool metadata to
+verify granted writes without requiring a live mutation. Update agent instructions that
 name removed tool routes using the newly discovered catalog, without widening
 the pool's grant. Follow [Operating an endpoint](./operating.md) and
 [Verify and diagnose](./deploying.md#verify-and-diagnose) for the installed
