@@ -82,7 +82,7 @@ const nativeAuthorize = {
   authorizeAndFollow: () => "give this error's nextAction to the user or operator",
   authorizeFor: () => "Give this error's nextAction to the user or operator",
   authorizeCall: () => "Give this error's nextAction to the user or operator.",
-  authorizeAgain: "retry the original native call",
+  authorizeAgain: "retry only a failed read or a write proven unapplied",
 };
 
 /**

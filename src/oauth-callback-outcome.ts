@@ -86,7 +86,7 @@ const OUTCOMES: Readonly<Record<OAuthCallbackReason, OAuthCallbackOutcome>> = {
     fix: {
       problem: "A provider redirected back to the OAuth callback with an OAuth error instead of an authorization code.",
       steps: [
-        "Compare the provider's OAuth client registration with the connector's configuration: client id, requested scopes, and the redirect URI, which is the deployment's public URL followed by /oauth/callback/<connector id>.",
+        "Compare the provider's OAuth client registration with the connector's configuration: client id and requested scopes. Check the exact redirect URI the OAuth client uses. For a shared grant, use the grant owner's connector id in /oauth/callback/<id>. Check grantOwner in describeConfig() when troubleshooting a sibling connector.",
         "Check that the deployment's publicUrl is the origin the provider redirects to; a different origin yields a redirect URI the provider does not recognize.",
         "Retry once before changing code: a provider outage answers with the same kind of error.",
       ],
@@ -146,7 +146,9 @@ const OUTCOMES: Readonly<Record<OAuthCallbackReason, OAuthCallbackOutcome>> = {
     namesConnector: true,
     fix: {
       problem: "A consent signed in as an account the connector's allowed accounts do not list; nothing was stored.",
-      steps: ["Connect again as the expected account, or add this one to the connector's allowed accounts."],
+      steps: [
+        "Connect again as one of the allowed accounts shown on the callback page. If the allowed account needs to change, ask the deployment operator to verify and approve the intended account.",
+      ],
     },
   },
   account_unverified: {
@@ -168,7 +170,9 @@ const OUTCOMES: Readonly<Record<OAuthCallbackReason, OAuthCallbackOutcome>> = {
     namesConnector: true,
     fix: {
       problem: "The connector's allowed accounts list no account for this person; nothing was stored.",
-      steps: ["Add the person's principal id, or \"*\", to the connector's allowed accounts."],
+      steps: [
+        "Ask the deployment operator to approve the intended account and, if approved, add an account rule for this specific principal.",
+      ],
     },
   },
 };

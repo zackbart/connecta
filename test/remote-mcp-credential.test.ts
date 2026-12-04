@@ -545,7 +545,7 @@ describe("remoteMcp() credential auth — through the deployment", () => {
       recovery: "ready",
       message: expect.stringContaining("otherwise proceed with the call"),
       operatorUrl: `${BASE}/`,
-      instructions: expect.stringContaining("Have the operator"),
+      instructions: expect.stringContaining("Have the appropriate person"),
     });
     expect(JSON.stringify(ready)).not.toContain("do-not-return-this-secret");
     await vault.delete("down");

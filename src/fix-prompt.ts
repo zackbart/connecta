@@ -30,15 +30,15 @@ export function renderFixPrompt(spec: FixPromptSpec, connectorId?: string): stri
   const id = connectorId !== undefined && CONNECTOR_ID_RE.test(connectorId) ? connectorId : undefined;
   return [
     "Diagnose and fix a problem in this connecta deployment (the @zackbart/connecta package). " +
-      "It is configured as code: connectors, credential slots, OAuth clients, pools, and inbound auth " +
-      "are declared in the deployment's source and environment, so the fix belongs there and not in the operator page.",
+      "Connectors, OAuth clients, pools, and inbound authentication are configured in the deployment's source and environment. " +
+      "The connection page manages stored credentials and OAuth connections.",
     `Problem: ${spec.problem}` + (id ? `\nConnector id: ${id}` : ""),
     `Where to look:\n${spec.steps.map((step) => `- ${step}`).join("\n")}`,
     "This prompt deliberately carries no error text, tokens, or URLs. Find the underlying cause in the deployment's " +
       "own logs (lines prefixed [connecta]) or by reproducing the failure locally. Never put a secret in source, " +
       "a log line, or your reply: secrets belong in the deployment's environment or its credential vault.",
-    "Make the smallest change that fixes it, then verify it by redeploying and refreshing the connection on the " +
-      "operator Connectors page. If the fix needs a step you cannot do yourself, such as a provider console setting " +
-      "or a secret only the operator holds, name that exact step instead.",
+    "Verify the repair by refreshing the connection or rerunning the relevant check. " +
+      "If configuration changed, verify it locally and obtain the deployment owner's authorization before redeploying. " +
+      "If a provider setting or credential needs the operator, name the exact step.",
   ].join("\n\n");
 }

@@ -740,7 +740,7 @@ const PROBLEM_COPY: Readonly<Record<UiProblem, string>> = {
   caller_refused:
     "This connector could not authenticate as you. It accepts only configured callers and authenticates on their behalf.",
   credential_mismatch: "The stored credential doesn't match this connector's fields.",
-  catalog_failed: "Connected, but its catalog failed to load, so no tools are served.",
+  catalog_failed: "Connected. The operator page could not load its tool catalog.",
 };
 
 export function problemCopy(problem: UiProblem | undefined): string | null {

@@ -35,7 +35,7 @@ const CATALOGUE: Readonly<Record<FixPromptKind, FixPromptSpec>> = {
     steps: [
       "Confirm the connector's downstream URL or API base in the deployment config, and that the deployment can reach it from where it runs; an address that drops packets hangs rather than failing.",
       "Check whether the downstream is down or degraded on its own status page, and retry with Refresh once it recovers.",
-      "If the downstream is reachable but routinely slower than the page's deadline, agents still use it within discovery.probeTimeoutMs; the operator page's own deadline is fixed and shorter.",
+      "The operator page waits up to 8 seconds for the status and catalog observation, or less when discovery.probeTimeoutMs is shorter. Agent discovery uses its own probe deadline. Check whether it can load the connector before adjusting any timeout.",
     ],
   },
   oauth_required: {
@@ -44,7 +44,7 @@ const CATALOGUE: Readonly<Record<FixPromptKind, FixPromptSpec>> = {
     steps: [
       "Reauthorize from the connector's Connection tab (Connect or Reconnect) or with authorize_connector. A lapsed grant needs no code change.",
       "If it needs reauthorizing again soon after, check that the OAuth client requests offline access or a refresh token, and that the storage holding OAuth tokens persists across restarts and is shared by every instance.",
-      "If authorization cannot start at all, check the connector's OAuth client configuration and the deployment's publicUrl, which forms the /oauth/callback/<connector id> redirect URI.",
+      "If authorization cannot start at all, check the connector's OAuth client configuration. Check the exact redirect URI the OAuth client uses. For a shared grant, use the grant owner's connector id in /oauth/callback/<id>. Check grantOwner in describeConfig() when troubleshooting a sibling connector.",
     ],
   },
   credential_required: {
@@ -77,7 +77,7 @@ const CATALOGUE: Readonly<Record<FixPromptKind, FixPromptSpec>> = {
     steps: [
       "Check that the credential vault's encryption key in the deployment environment is the one the credential was stored with; a rotated or missing key makes every stored value unreadable.",
       "Check the storage adapter backing the vault is reachable from the deployment.",
-      "If the key was lost, remove and re-add the credential on the operator page; the old value cannot be recovered.",
+      "If you can restore the original vault key, verify the stored credential after restoring it. If the key is permanently unavailable, obtain a replacement provider credential, then save it over the stored value. Use Test and save where the connector supports it.",
     ],
   },
   credential_test_failed: {
@@ -97,11 +97,10 @@ const CATALOGUE: Readonly<Record<FixPromptKind, FixPromptSpec>> = {
     ],
   },
   catalog_failed: {
-    problem:
-      "A connector reports itself connected, but loading its tool catalog failed, so none of its tools are being served.",
+    problem: "The connector reported that it was connected, but the operator page could not load its tool catalog.",
     steps: [
       "Check that the downstream still serves a complete tools list; connecta refuses a partial catalog rather than serving part of it.",
-      "Check for tools the connector cannot accept: invalid schemas, missing descriptions, or names that collide.",
+      "Check for invalid tool schemas, duplicate tool names, or an incomplete paginated tools list.",
       "Pin or upgrade the @zackbart/connecta version if a maintained provider's catalog changed shape underneath it.",
     ],
   },
