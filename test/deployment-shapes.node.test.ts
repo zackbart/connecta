@@ -49,7 +49,6 @@ describe("deployment shapes", () => {
       "LOADER: Cloudflare.WorkerLoader()",
       "PUBLIC_URL: Cloudflare.Worker.URL",
       "CONNECTA_MAINTAINERS:",
-      'DOWNSTREAM_TOKEN: Config.Redacted("DOWNSTREAM_TOKEN")',
       'CREDENTIAL_ENCRYPTION_KEY: Config.Redacted("CREDENTIAL_ENCRYPTION_KEY")',
     ]) {
       expect(code).toContain(binding);
@@ -203,7 +202,6 @@ describe("deployment shapes", () => {
     const d1 = { prepare: () => ({ bind: () => ({}) }), batch: async () => [] };
     const base = {
       CONNECTA_DB: d1,
-      DOWNSTREAM_TOKEN: "downstream",
       PUBLIC_URL: "https://worker.example",
       CONNECTA_MAINTAINERS: "operator@example.com",
       LOADER: { get: () => ({}) },
@@ -227,6 +225,12 @@ describe("deployment shapes", () => {
       activity: { enabled: false },
     });
     expect(quiet.storage).toEqual({ configured: true, kind: "d1" });
+    expect(quiet.connectors.find((connector) => connector.id === "notion")).toMatchObject({
+      authScope: "shared",
+      endpoint: { origin: "https://mcp.notion.com", path: "/mcp" },
+      auth: { mode: "oauth" },
+      transport: { requireHttps: true },
+    });
     expect(quiet.limits.discovery).toMatchObject({ catalogZeroTtlSeconds: { source: "config", value: 300 } });
     await off.close();
     const on = createConnecta({
@@ -249,6 +253,30 @@ describe("deployment shapes", () => {
     expect(wrangler.match(/"binding":/g)).toHaveLength(2);
     expect(wrangler).toContain('"binding": "CONNECTA_DB"');
     expect(wrangler).toContain('"binding": "LOADER"');
+  });
+
+  it("serves the Worker example's local wrangler dev origin without redirecting it away", async () => {
+    const publicUrl = readWorker("wrangler.jsonc").match(/"PUBLIC_URL":\s*"([^"]+)"/)?.[1];
+    expect(publicUrl).toBe("http://localhost:8787");
+    const app = createConnecta({
+      ...workerConfig({
+        CONNECTA_DB: { prepare: () => ({ bind: () => ({}) }), batch: async () => [] },
+        PUBLIC_URL: publicUrl,
+        CONNECTA_MAINTAINERS: "operator@example.com",
+        LOADER: { get: () => ({}) },
+      } as unknown as Parameters<typeof workerConfig>[0]),
+      logger: "silent",
+    });
+    try {
+      for (const path of ["/mcp", "/"]) {
+        const response = await app.fetch(new Request(`${publicUrl}${path}`));
+        await response.body?.cancel();
+        expect(response.status, path).not.toBe(308);
+        expect(response.headers.get("location"), path).toBeNull();
+      }
+    } finally {
+      await app.close();
+    }
   });
 
   it("keeps empty storage fail-closed and admits only issued agent tokens (INV-4)", async () => {

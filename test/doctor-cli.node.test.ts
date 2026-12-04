@@ -1,11 +1,11 @@
 // Node-only: spawns the CLI against a Node HTTP deployment over real sockets.
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { accessTokens } from "../src/access-tokens.js";
@@ -1099,6 +1099,75 @@ describe("connecta --help", () => {
     expect(result.code).toBe(0);
     expect(result.entries).toEqual(["-h"]);
   });
+
+  it("refuses a destination that appears while init stages the project", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "connecta-init-race-"));
+    teardown.push(() => rm(cwd, { recursive: true, force: true }));
+    const hook = join(cwd, "..", `${basename(cwd)}-hook.mjs`);
+    teardown.push(() => rm(hook, { force: true }));
+    await writeFile(
+      hook,
+      [
+        'import fs from "node:fs";',
+        'import { syncBuiltinESMExports } from "node:module";',
+        "const cp = fs.promises.cp;",
+        "fs.promises.cp = async (...args) => {",
+        "  await cp(...args);",
+        '  fs.mkdirSync("taken");',
+        '  fs.writeFileSync("taken-marker", "");',
+        "};",
+        "syncBuiltinESMExports();",
+      ].join("\n"),
+    );
+    const result = await run(process.execPath, ["--import", pathToFileURL(hook).href, CLI, "init", "taken"], {
+      cwd,
+    }).then(
+      () => ({ code: 0, stderr: "" }),
+      (error: { code: number; stderr: string }) => error,
+    );
+    expect((await readdir(cwd)).sort()).toEqual(["taken", "taken-marker"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Refusing to overwrite existing path");
+    expect(await readdir(join(cwd, "taken"))).toEqual([]);
+  });
+
+  it.each(["staging", "publication"])(
+    "leaves init's destination absent or complete when terminated during %s",
+    async (phase) => {
+      const cwd = await mkdtemp(join(tmpdir(), "connecta-init-signal-"));
+      teardown.push(() => rm(cwd, { recursive: true, force: true }));
+      await run(process.execPath, [CLI, "init", "complete"], { cwd });
+      const complete = (await readdir(join(cwd, "complete"), { recursive: true })).sort();
+      const hook = join(cwd, "..", `${basename(cwd)}-hook.mjs`);
+      teardown.push(() => rm(hook, { force: true }));
+      await writeFile(
+        hook,
+        [
+          'import fs from "node:fs";',
+          'import { syncBuiltinESMExports } from "node:module";',
+          "const cp = fs.promises.cp;",
+          "const mkdirSync = fs.mkdirSync;",
+          phase === "staging"
+            ? 'fs.promises.cp = async (...args) => { await cp(...args); process.kill(process.pid, "SIGTERM"); };'
+            : 'fs.mkdirSync = (...args) => { const made = mkdirSync(...args); process.kill(process.pid, "SIGTERM"); return made; };',
+          "syncBuiltinESMExports();",
+        ].join("\n"),
+      );
+      const result = await run(process.execPath, ["--import", pathToFileURL(hook).href, CLI, "init", "project"], {
+        cwd,
+      }).then(
+        () => ({ signal: null }),
+        (error: { signal: string | null }) => error,
+      );
+      expect(result.signal).toBe("SIGTERM");
+      const entries = await readdir(cwd);
+      if (phase === "publication") expect(entries).toContain("project");
+      if (entries.includes("project")) {
+        expect((await readdir(join(cwd, "project"), { recursive: true })).sort()).toEqual(complete);
+        expect((await stat(join(cwd, "project"))).mode & 0o777).toBe(0o700);
+      }
+    },
+  );
 });
 
 describe("connecta doctor --dotenv", () => {

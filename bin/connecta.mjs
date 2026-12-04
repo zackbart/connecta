@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { copyFile, cp, lstat, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
+import { copyFile, cp, lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { CONNECTA_VERSION } from "./version.mjs";
 import { META_TOOL_NAMES, READ_PROGRAM_TOOL } from "./meta-tool-names.mjs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -229,6 +230,43 @@ function usage() {
   CF_ACCESS service variables for /health. It uses CONNECTA_TOKEN and --pool to check /agent/<pool>.`);
 }
 
+function errorCode(error) {
+  return error && typeof error === "object" && "code" in error ? String(error.code) : "";
+}
+
+function pathExists(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function publish(stage, target, refusal) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.once(signal, () => process.kill(process.pid, signal));
+  }
+  const renameReplacesEmptyDirectory = process.platform !== "win32";
+  if (renameReplacesEmptyDirectory) {
+    try {
+      mkdirSync(target);
+    } catch (error) {
+      throw errorCode(error) === "EEXIST" ? refusal : error;
+    }
+  }
+  try {
+    renameSync(stage, target);
+  } catch (error) {
+    if (renameReplacesEmptyDirectory) {
+      try {
+        rmdirSync(target);
+      } catch {}
+    }
+    throw pathExists(target) ? refusal : error;
+  }
+}
+
 async function init() {
   if (args.some(isHelp)) {
     usage();
@@ -242,17 +280,15 @@ async function init() {
   const destination = args[0] ?? "connecta-deployment";
   const target = resolve(process.cwd(), destination);
   const parent = dirname(target);
+  const refusal = new Error(`Refusing to overwrite existing path: ${target}`);
   try {
     await lstat(target);
-    throw new Error(`Refusing to overwrite existing path: ${target}`);
+    throw refusal;
   } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
-    if (code !== "ENOENT") throw error;
+    if (errorCode(error) !== "ENOENT") throw error;
   }
 
-  // Build beside the destination, then rename once complete. A failed copy or
-  // rewrite leaves no partial destination that blocks a clean retry.
-  let stage = await mkdtemp(join(parent, `.${basename(target)}.connecta-init-`));
+  const stage = await mkdtemp(join(parent, `.${basename(target)}.connecta-init-`));
   try {
     await cp(join(packageRoot, "templates", "node"), stage, {
       recursive: true,
@@ -276,10 +312,9 @@ async function init() {
     deploymentPackage.dependencies["@zackbart/connecta"] = rootPackage.version;
     await writeFile(deploymentPath, JSON.stringify(deploymentPackage, null, 2) + "\n");
 
-    await rename(stage, target);
-    stage = "";
+    publish(stage, target, refusal);
   } finally {
-    if (stage) await rm(stage, { recursive: true, force: true });
+    await rm(stage, { recursive: true, force: true });
   }
 
   console.log(`Created ${target}`);

@@ -521,7 +521,6 @@ async function worker(kind: "worker-example" | "worker-fakes"): Promise<SmokeTar
   const vars = [
     // The Access stand-in's user is the example's maintainer (#837).
     "CONNECTA_MAINTAINERS:eval-operator",
-    ...(kind === "worker-example" ? ["DOWNSTREAM_TOKEN:unused-in-smoke"] : []),
     ...(world
       ? [
           `TRACKER_URL:${world.service("tracker").url}`,
