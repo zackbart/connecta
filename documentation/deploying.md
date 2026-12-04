@@ -593,7 +593,7 @@ with a configuration error. Use the origin clients reach, because tokens' `resou
 must match it exactly; see
 [Clerk OAuth tokens](./auth.md#clerk-oauth-tokens-and-operator-sessions).
 
-Upgrading past 0.61.0 moves Connecta to Effect 4.1.7. A deployment that
+Upgrading to 0.62.0 moves Connecta to Effect 4.1.7. A deployment that
 installs Effect itself must install `effect@4.1.7` at an exact version, and
 `@effect/platform-node` and `@effect/sql-d1` at `4.1.7` wherever it installs
 them, such as the Alchemy Worker stack. Confirm `npm ls effect` shows one
