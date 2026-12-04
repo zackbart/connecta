@@ -22,7 +22,7 @@ const MAX_RETAINED_READS = 20;
 const RETAIN_BUDGET_MS = 1_000;
 const RETAIN_CONCURRENCY = 4;
 
-export const RETAINED_READS_NOTE = `Reads this run completed are retained for ${RESULT_TTL_SECONDS / 60} minutes: in a new program, read each calls[].resultId with connecta.result(resultId, { all: true }) instead of repeating that read.`;
+export const RETAINED_READS_NOTE = `calls[].resultId values are retained for ${RESULT_TTL_SECONDS / 60} minutes. In a new program, read each with connecta.result(id, { all: true }). If it reports result_too_large, page from offset 0 and continue at nextOffset while hasMore. Reduce the retained output without repeating the read.`;
 
 interface Entry {
   address: string;

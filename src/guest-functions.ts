@@ -14,14 +14,14 @@ export const GUEST_FUNCTIONS = [
     name: "search",
     budget: "hostCall",
     declaration:
-      "search(args?: { query?: string; connector?: string; limit?: number; offset?: number; includeSchemas?: Schemas; fullDescriptions?: boolean }): Promise<{ tools: Tool[]; catalogErrors: { connector: string; code: string; message: string; stale?: true }[]; absence?: { message: string }; readyCalls?: { address: string; args: { path: string } }[]; hasMore: boolean; nextOffset?: number }>;",
+      'search(args?: { query?: string; connector?: string; limit?: number; offset?: number; includeSchemas?: Schemas; fullDescriptions?: boolean; safety?: "readOnly" | "approvalRequired" | "all"; includeSchemaKeys?: boolean }): Promise<{ tools: (Tool & { classification?: "read" | "write" | undefined })[]; catalogErrors: { connector: string; code: string; message: string; stale?: true }[]; absence?: { message: string }; readyCalls?: { address: string; args: { path: string } }[]; hasMore: boolean; nextOffset?: number }>;',
   },
   /** Describes exact addresses, one entry per address in order. */
   {
     name: "describe",
     budget: "hostCall",
     declaration:
-      "describe(args?: { address?: string; addresses?: string[]; format?: Schemas }): Promise<{ tools: (Tool & { error?: string })[] }>;",
+      "describe(args?: { address?: string; addresses?: string[]; format?: Schemas; fullDescriptions?: boolean }): Promise<{ tools: (Tool & { error?: string })[] }>;",
   },
   /** Calls one tool and inlines transfer pages and native content. */
   {
@@ -144,9 +144,9 @@ export const GUEST_API_DECLARATION = `declare const connecta: {
 ${GUEST_FUNCTIONS.flatMap((fn) => ("declaration" in fn ? [fn.declaration] : [])).join("\n")}
 };
 type Schemas = "json" | "compact" | "typescript";
-type Tool = { address: string; name?: string; description?: string; inputSchema?: unknown; outputSchema?: unknown; signature?: string; guideRequired?: true };
+type Tool = { address: string; name?: string; description?: string; inputSchema?: unknown; outputSchema?: unknown; signature?: string; guideRequired?: true; callable?: false };
 type Paged = { format: "paged"; valueFormat: "json" | "text"; resultId?: string; totalBytes: number; truncated: true; hint: string };
-type Data = ({ format: "json"; data: unknown } | { format: "text"; data: string }) & { content?: Native[] };
-type Result = Data | Paged;
+type Data = { format: "json"; data: unknown } | { format: "text"; data: string };
+type Result = (Data & { content?: Native[]; contentResult?: Paged }) | Paged;
 type Block = { type: "text"; text: string } | { type: "image" | "audio"; data: string; mimeType: string };
 type Native = Block | { type: "resource"; resource: { uri: string } & ({ text: string } | { blob: string }) } | { type: "resource_link"; uri: string; name: string };`;

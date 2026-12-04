@@ -86,7 +86,7 @@ export function guardExecuteResultValue(
 /** Clamp text so its JSON string, escapes and truncation marker included, fits `max` characters. */
 export function truncateExecuteText(text: string, max: number): string {
   if (JSON.stringify(text).length <= max) return text;
-  const marker = `\n--- TRUNCATED (${text.length} chars total) — filter/map/slice data inside your code and return only what you need ---`;
+  const marker = `\n--- TRUNCATED (${text.length} chars total) — log fewer entries or log a shorter summary ---`;
   let low = 0;
   let high = Math.min(text.length, max);
   while (low < high) {

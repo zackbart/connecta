@@ -194,7 +194,7 @@ const DESCRIPTION_CUTOFF_CHARS = 4_096;
 export const EXECUTE_MAX_EMITTED_BYTES = CONFIG_DEFAULTS.execute.maxEmittedBytes;
 export const EXECUTE_MAX_EMITTED_BLOCKS = CONFIG_DEFAULTS.execute.maxEmittedBlocks;
 const CALL_SIGNATURE =
-  "Use connecta.call(address, args?, { timeoutMs? }) or connecta.call({ address, args?, timeoutMs? }). address must be a canonical connector.tool string.";
+  "Use connecta.call(address, args?, { timeoutMs? }) or connecta.call({ address, args?, timeoutMs? }). address must be a canonical connector.tool string. timeoutMs must be a positive whole number of milliseconds.";
 const diagnosticsEncoder = new TextEncoder();
 
 type ExecuteDiagnosticOperation = "search" | "describe" | "call" | "read";
@@ -327,7 +327,7 @@ function requireEmittedBlock(raw: unknown): GuestBlock {
     throw guestFailure(
       "invalid_args",
       (block.format === "paged"
-        ? "connecta.emit cannot forward a paged result: native content is not inline. Read it with connecta.result, reduce it first, then return the value or emit an authored block."
+        ? "This paged result has no inline content to emit. Follow the handle's hint. If it has a resultId, read it with connecta.result, then return a reduction or emit an authored block."
         : "connecta.emit cannot forward a { format, data } result with no native content. Return the value (or reduce it first); emit accepts native call content or an authored text, image, or audio block.") +
         recovery,
     );
@@ -1083,7 +1083,7 @@ function sandboxProvider(
             kind: "refuse",
             error: {
               code: "budget_exceeded",
-              message: `${route} write budget exceeded (${maxWrites} writes per run); ${target.connector.id}.${target.toolName} was not sent. Check the run's writes count, then send only the rest in a new program; do not resend those that succeeded.`,
+              message: `${route} write budget exceeded (${maxWrites} writes per run); ${target.connector.id}.${target.toolName} was not sent. Use the run's call outcomes to identify unsent writes. Verify any unknown outcomes at their targets. Start a new program for the remaining writes without resending successful or unresolved writes.`,
               retryable: false,
             },
           };
@@ -1493,7 +1493,7 @@ function sandboxProvider(
           if (block !== null && typeof block === "object" && "contentResult" in block) {
             throw guestFailure(
               "result_too_large",
-              "Native content is not inline; page result.contentResult with connecta.result and reduce it before emitting.",
+              "Native content is not inline. If result.contentResult has a resultId, read it with connecta.result and reduce it. Otherwise return the available data or report that native output is unavailable.",
             );
           }
           if (block !== null && typeof block === "object" && !Array.isArray(block) && "ref" in block) {
@@ -2291,8 +2291,10 @@ export function createExecuteTool(
 
 const RESULTS_REFUSED_NOTE =
   "A result this run retained was not kept for later runs, so paging its id from a new program may fail. Rerun the read for a fresh result.";
-const RESULTS_REFUSED_WRITE_NOTE = `${RESULTS_REFUSED_NOTE} A write's output among them may not be retrievable: that write already ran, so do not repeat it.`;
-const UNAWAITED_HINT = "connecta.* returns a Promise; await it: (await connecta.call(address, args)).data.";
+const RESULTS_REFUSED_WRITE_NOTE =
+  "Some retained output may be unavailable in a later run. For a write, read its target to verify the outcome. Repeat only confirmed reads for fresh output.";
+const UNAWAITED_HINT =
+  "Await the connecta call before reading its result fields, for example const result = await connecta.call(address, args).";
 const SENT_NOTE =
   "Its writes were already sent. Do not rerun it, even with a fix: read their targets in a new program.";
 
@@ -2679,8 +2681,8 @@ function connectorInventory(connectors: readonly InventoryConnector[], maxBytes:
  * program and tell similar connectors apart.
  */
 const READ_PROGRAM_DESCRIPTION = (hostLimits: { maxHostCalls: number }, inventory: string) =>
-  `Run a read-only JavaScript program across connected services, no write approval; programs that write: ${META_ROUTES.program}.
-Same sandbox and connecta API as ${META_ROUTES.program}, ${hostLimits.maxHostCalls} host calls. Use it for read work at an unknown address, joins, loops and reductions. Each call that can write is refused before dispatch with its next step, and catching the refusal leaves it unsent. search and describe list those tools with callable: false; ${META_ROUTES.write} and ${META_ROUTES.program} run them. Use async () => { ... } with connecta.search({ query }), connecta.describe({ address }), connecta.call(address, args), connecta.result(resultId, { page }), and return the answer.
+  `Run a JavaScript program across connected services. The host sees this route as read-only.
+Same API as ${META_ROUTES.program}; ${hostLimits.maxHostCalls} host calls. Search and describe mark refused tools callable: false; refused calls remain unsent if caught. Follow recovery guidance. Read-repeatable tools can include source writes. Check search_tools for the exact address before ${META_ROUTES.write} or ${META_ROUTES.program}. Use async () => { ... }, connecta.search({ query }), connecta.describe({ address }), connecta.call(address, args), connecta.result(resultId, { offset }). Check connecta.budget(); return partial results and nextOffset or provider cursor.
 ${inventory}`;
 
 function programLead(routes: AgentRouteNames, readOnly: boolean, native: boolean, readRoute: boolean): string {
@@ -2690,9 +2692,8 @@ function programLead(routes: AgentRouteNames, readOnly: boolean, native: boolean
     return `Run a JavaScript program for every operation: search, call and combine the connected services' tools.`;
   if (readOnly)
     return `Run a read-only JavaScript program to search, call and combine connected services' tools; one known read: ${routes.read}.`;
-  if (readRoute)
-    return `Run a JavaScript program that can write to connected services; read-only programs belong in ${READ_PROGRAM_SOURCE}.`;
-  return `Run a JavaScript program to search, call and combine connected services' tools; use it beyond one known call.`;
+  if (readRoute) return `Run a program that can write; read-only programs belong in ${READ_PROGRAM_SOURCE}.`;
+  return `Run a program to search, call and combine tools beyond one known call.`;
 }
 
 const executeDescription = (
@@ -2707,16 +2708,16 @@ const executeDescription = (
   readRoute = false,
 ) =>
   `${programLead(routes, readOnly, native, readRoute)}
-${native || routes === routeNames("code") || readOnly ? "" : `One known read: ${routes.read}. One known write: ${routes.write}. ${readRoute ? `Read programs: ${READ_PROGRAM_SOURCE}. Programs that write: ${routes.program}.` : `Everything else: ${routes.program}.`} `}${readOnly ? (native ? "Read-only endpoint: the tool list omits writes, search lists them with callable: false, and every write call is refused." : "Read-only endpoint: search and describe list writes with callable: false, and every write call is refused.") : "Writable endpoint: programs may write; the host approves."} Limits: ${hostLimits.maxHostCalls} host calls, ${readOnly ? "" : `${maxWrites} writes, `}${hostLimits.callTimeoutMs === hostLimits.hostCallTimeoutMs ? `${hostLimits.callTimeoutMs / 1_000}s/host call` : `${hostLimits.callTimeoutMs / 1_000}s/call (${hostLimits.hostCallTimeoutMs / 1_000}s result/skill/read)`}${hostLimits.runDeadlineMs === undefined ? "" : `, ${hostLimits.runDeadlineMs / 1_000}s/run`}.
+${native || routes === routeNames("code") || readOnly ? "" : `Known read: ${routes.read}. Known write: ${routes.write}. `}${readOnly ? (native ? "Read-only endpoint: the tool list omits writes, search lists them with callable: false, and every write call is refused." : "Read-only endpoint: search and describe list writes with callable: false, and every write call is refused.") : "Permitted writes may need host approval."} Limits: ${hostLimits.maxHostCalls} host calls, ${readOnly ? "" : `${maxWrites} writes, `}${hostLimits.callTimeoutMs === hostLimits.hostCallTimeoutMs ? `${hostLimits.callTimeoutMs / 1_000}s default call/result/skill/read, discovery: catalog/run limits` : `${hostLimits.callTimeoutMs / 1_000}s default call, ${hostLimits.hostCallTimeoutMs / 1_000}s result/skill/read, discovery: catalog/run limits`}${hostLimits.runDeadlineMs === undefined ? "" : `, ${hostLimits.runDeadlineMs / 1_000}s/run`}.
 ${inventory}
 
-Use async () => { ... }, no arguments. No imports, require, fetch, filesystem or timers. API:
+Use async () => { ... }. No imports, require, fetch, filesystem or timers. API:
 \`\`\`ts
 ${GUEST_API_DECLARATION}
 \`\`\`
-search/describe return { tools }.${connectorGuides ? " A row with guideRequired: read its connector guide first." : ""} Search shows TypeScript signatures; describe, JSON Schema. Over 1 MiB, call returns a paged handle; follow its hint. Except ${UNCOUNTED_GUEST_FUNCTIONS}, functions spend a host call; exceeding the limit returns nothing, even under Promise.allSettled. Near the host-call limit, return page.nextCursor to resume next program. An oversized return carries nextAction.
+search/describe return { tools }.${connectorGuides ? " Read guides for guideRequired rows." : ""} Search: TypeScript by default; describe: JSON Schema. Paged calls: check resultId; follow hint. ${UNCOUNTED_GUEST_FUNCTIONS} spend no host call; over limit returns nothing. Check connecta.budget(); return partial results with nextOffset or provider cursor.
 
-${readOnly ? "" : "Never repeat writes for output. "}emit(result) needs native content; author text or base64 image/audio blocks. Return data; page/reduce handles. Caps: ${emitBudgets.maxBlocks} blocks/${emitBudgets.maxBytes} bytes; text shares the return cap. connecta.skill("usage"): repair.`;
+${readOnly ? "" : "Never repeat writes for output. Reconcile unknown writes before a fresh write. "}Emit content or authored text, base64 image/audio. Emit: ${emitBudgets.maxBlocks} blocks/${emitBudgets.maxBytes} bytes; text shares return cap. connecta.skill("usage"): repair.`;
 
 // Module scope, like the other five meta-tool inputs: its JSON Schema is
 // derived once per process. Budgets and connectors vary by deployment and

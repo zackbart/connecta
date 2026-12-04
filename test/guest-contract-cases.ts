@@ -1941,7 +1941,7 @@ export const CONTRACT_CASES: ContractCase[] = [
     }`,
     check(outcome, state) {
       expect(outcome.isError).toBe(false);
-      expect(outcome.value.note).toContain("connecta.* returns a Promise; await it");
+      expect(outcome.value.note).toContain("Await the connecta call before reading its result fields");
       expect(outcome.value.note).toContain("Its writes were already sent. Do not rerun it");
       expect(state.calls["reader.wipe"]).toBe(1);
     },
@@ -1958,7 +1958,7 @@ export const CONTRACT_CASES: ContractCase[] = [
     check(outcome) {
       expect(outcome.isError).toBe(false);
       expect(outcome.value.note).toBe(
-        "connecta.* returns a Promise; await it: (await connecta.call(address, args)).data.",
+        "Await the connecta call before reading its result fields, for example const result = await connecta.call(address, args).",
       );
     },
   },
@@ -2001,7 +2001,7 @@ export const CONTRACT_CASES: ContractCase[] = [
         code: "program_error",
         details: {
           name: "TypeError",
-          hint: "If that value came from connecta: search and describe return { tools }; call returns { data, format }.",
+          hint: "Search and describe return { tools }. Check the call result's format before reading data. A paged result has a hint.",
         },
       });
     },
@@ -2056,7 +2056,7 @@ export const CONTRACT_CASES: ContractCase[] = [
         {
           code: "invalid_args",
           message: expect.stringContaining(
-            "paged result: native content is not inline. Read it with connecta.result, reduce it first",
+            "This paged result has no inline content to emit. Follow the handle's hint.",
           ),
         },
       ]);
@@ -2489,7 +2489,7 @@ export const CONTRACT_CASES: ContractCase[] = [
         code: "program_error",
         details: {
           name: "TypeError",
-          hint: "connecta.* returns a Promise; await it: (await connecta.call(address, args)).data.",
+          hint: "Await the connecta call before reading its result fields, for example const result = await connecta.call(address, args).",
         },
       });
       // The engine name appears once, and reporting the read spends no host call.
@@ -2500,7 +2500,7 @@ export const CONTRACT_CASES: ContractCase[] = [
   ...[
     [
       'let page = connecta.search({ query: "read" });\npage = await page;\nreturn page.tools.missing.field;',
-      "If that value came from connecta: search and describe return { tools }; call returns { data, format }.",
+      "Search and describe return { tools }. Check the call result's format before reading data. A paged result has a hint.",
     ],
     [
       "/* connecta.call().data */ return null.field;",
@@ -2508,7 +2508,7 @@ export const CONTRACT_CASES: ContractCase[] = [
     ],
     [
       'const result = await connecta.call("reader.read", { value: "x" });\nconst pending = connecta.search({ query: "read" });\nawait pending;\nreturn result.data.missing.field;',
-      "If that value came from connecta: search and describe return { tools }; call returns { data, format }.",
+      "Search and describe return { tools }. Check the call result's format before reading data. A paged result has a hint.",
     ],
   ].map(([source, hint]): ContractCase => ({
     clauses: "E6",
@@ -3890,7 +3890,7 @@ return fs;
         code: "program_error",
         details: {
           name: "TypeError",
-          hint: "connecta.* returns a Promise; await it: (await connecta.call(address, args)).data.",
+          hint: "Await the connecta call before reading its result fields, for example const result = await connecta.call(address, args).",
         },
       });
       expect(outcome.value.hostCalls).toEqual({ attempted: 0, admitted: 0, succeeded: 0, failed: 0 });

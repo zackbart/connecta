@@ -1107,7 +1107,7 @@ it.each([
         code: "program_error",
         details: {
           name: "TypeError",
-          hint: "If that value came from connecta: search and describe return { tools }; call returns { data, format }.",
+          hint: "Search and describe return { tools }. Check the call result's format before reading data. A paged result has a hint.",
         },
       },
     });
@@ -1349,7 +1349,9 @@ it.each([undefined, 30])(
     try {
       const listed = await readJsonRpc(await mcpRpc(app, "tools/list", {}, { token: "test-token-123" }));
       const advertised = listed.result.tools.find((tool: { name: string }) => tool.name === "execute_code");
-      expect(advertised.description).toContain("0.04s/call (0.01s result/skill/read).");
+      expect(advertised.description).toContain(
+        "0.04s default call, 0.01s result/skill/read, discovery: catalog/run limits.",
+      );
       const deadlineMs = requestedMs ?? 40;
       const invoke = async (name: string, args: object) => {
         downstream = new Promise<void>((resolve) => (started = resolve));
