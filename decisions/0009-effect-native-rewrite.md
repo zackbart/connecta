@@ -7,7 +7,11 @@ supersedes: []
 
 # Effect-native rewrite
 
-Connecta's core is half Effect, half hand-written Promise code. Only 35 of
+The original rewrite used characterization goldens. #1072 retired them on 2026-10-26. [Tests in AGENTS.md](../AGENTS.md#tests) describes the current outcome journeys and fault probes.
+
+## Original audit, 2026-10-20
+
+At the start of the rewrite, Connecta's core mixed Effect and hand-written Promise code. Only 35 of
 the 261 non-test TypeScript modules in `src/` import Effect (285 counting
 `.tsx`). The HTTP API layer (`api()`, `_shared/rest`, `_shared/google`, and 12
 hand-written provider `index.ts` files totalling 22,351 lines) builds its own
@@ -20,7 +24,7 @@ copy of every primitive. The counts below are audit estimates:
 - Output schemas written separately from the projections they describe.
 
 A four-lens audit on 2026-10-20 (provider author, runtime contracts, agent
-consumer, contrarian) found the duplication, plus defects that come from it:
+consumer, contrarian) found the duplication and attributed the following defects to it:
 
 - **Writes advertised as retryable.** Tithe.ly, Planning Center, CCB and Breeze
   map a 5xx on a write to retryable `unavailable`, which contradicts INV-9.
@@ -66,10 +70,12 @@ with one provider or subsystem per PR. A single cut-over rewrite is rejected.
 - **The MCP SDK is wrapped, not replaced.** Replacing either MCP edge, for
   example with `effect/ai` `McpServer` upward, needs proof of wire contracts and
   request lifetimes. That proof gets its own PR.
+
+  The [D.3 and D.7 follow-up](./0016-effect-core-compatibility-proof.md) approved public Effect HttpRouter dispatch and kept both MCP SDK protocol implementations after the legacy stateless proof failed. The upward orchestration moved to Effect around those SDK boundaries.
+
 - **The React operator UI is unchanged.** _Amended by
   [0012](./0012-hosted-mcp-runtime-discovery.md):_ C.0 may add display of
-  hosted classification, a copyable `classification` snippet and Re-index
-  now, never live capability policy.
+  hosted classification, a copyable `classification` snippet and an optional Re-index proposal, never live capability policy. [0029](./0029-operator-ui-effect-ui.md) replaced the React UI on 2026-11-27.
 
 Bundle size is not a constraint on this choice. Every deployment imports the
 root, which already carries the Effect core. Measured on effect 4.0.5
@@ -90,7 +96,7 @@ kit keeps its surface to providers small, so an upstream change is absorbed
 inside `src/http/` and the goldens catch any drift. Schemas use the stable
 `effect/Schema` module.
 
-### Target architecture
+### Target architecture (2026-10-20)
 
 | Layer             | Module                        | Role                                                                                                                                                                                                                                                                                                                              |
 | ----------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -104,6 +110,10 @@ inside `src/http/` and the goldens catch any drift. Schemas use the stable
 | Storage           | `src/storage/`                | Moves onto `effect/sql`, using `@effect/sql-d1` on Workers and node:sqlite on Node, only if atomic compare-and-set and batches survive: D1 supports `batch` but not ordinary transactions. The key families stay in `src/storage/keys.ts`.                                                                                        |
 | Routes            | `src/routes/`                 | Move onto `effect/http` `HttpRouter` only after a compatibility spike: fallthrough, JSON 405 responses, scheduler ownership and response lifetime (`documentation/architecture.md`), with the router's default logger disabled (INV-6). The public routes and wire shapes do not change.                                          |
 
+Storage shipped on Effect's public `SqlClient` with Connecta's structural D1 binding and `node:sqlite`. Atomic batches use native D1 `batch` with per-statement change counts and a synchronous SQLite transaction. See [the shipped storage architecture](../documentation/architecture.md#native-sql-storage-contributor).
+
+[0010](./0010-effect-provider-kit.md) records the implemented provider kit. Kit vendors use the guarded Effect client with kit-owned credential application and derive their manifests via `OpenApi.fromApi`. GitHub App auth and Google service-account token exchange still use `guarded-fetch.ts`.
+
 **Stays as code, not declarative:**
 
 - projections that carry meaning (joins, sensitive-field drops, fallbacks)
@@ -112,6 +122,8 @@ inside `src/http/` and the goldens catch any drift. Schemas use the stable
   comes from its annotations and the deployment's `classification` map (0012).
 - value-safety tables
 - MIME, Docs and Slides index math, binary and Range reads, and token exchange
+
+**Historical byte-equivalence gate.** The original requirement follows; #1072 retired the goldens.
 
 **Agent-facing output is unchanged.** It must match the characterization goldens
 byte for byte unless a PR records a deliberate change. 0012's C.0 items are
@@ -161,6 +173,8 @@ deploy drops bindings the stack does not declare, so secrets live in the stack.
 
 ## Plan
 
+This rewrite checklist, including the Tithe.ly golden transition, is historical. Current `pnpm run check` and change-fragment policy live in [AGENTS.md](../AGENTS.md).
+
 Each item is one PR. Each PR must pass `pnpm run check`, match the goldens, and
 include a `.changes/` fragment; the orchestrator squash-merges clean, green
 PRs. At the owner's direction (2026-10-20), this program departs from two
@@ -193,6 +207,8 @@ agent policy now decides who builds and who reviews, and
 5. Migrate Tithe.ly onto the kit and match its goldens.
 
 **C. Provider migrations (one PR each, by auth family)**
+
+This is the original migration sequence. The maintained roster later lost Infisical, Notion and Mixpanel in 0.35 and gained QuickBooks, Granola, Google Calendar, Meet and People, and a new Intercom REST provider. See [maintained providers](../documentation/providers.md) and the [0.35 removals](../documentation/provider-migration-0.35.md#remove-infisical-notion-and-mixpanel).
 
 _Scope amendment ([0012](./0012-hosted-mcp-runtime-discovery.md)):_ hosted MCP
 has no vendored provider code. Every hosted connection is a generic
@@ -242,12 +258,12 @@ C.0b's migration guide documents its options.
 
   Old hosted selectors throw at construction and name the generic
   replacement, and a leftover `classify` names `ConnectaConfig.classification`.
-  `github()` keeps its id and six REST tools. The migration guide gains the
+  `github()` keeps its id and six REST tools (the count at C.0c). The migration guide gains the
   hosted halves. This waits for B.5: B.4's `src/http/provider.ts` builds on
   `defineProvider`, and B.5 deletes `stripe/kit-prototype.ts`.
 
-- **C.0d, re-index. Optional, after C.0a.** A maintainer-only Re-index now
-  invalidates one connector's catalog across its partitions. The UI may show
+- **C.0d, re-index. Optional proposal, after C.0a.** Version 0.62.0 has no such operator action; see the [shipped catalog-change view](../documentation/operator-ui.md#read-catalog-changes). The proposal was that a maintainer-only Re-index
+  would invalidate one connector's catalog across its partitions. The UI may show
   "last indexed", the existing `catalog_changed` counts, raw hints beside the
   effective class, unmatched names and a copyable `classification` snippet.
   It adds no acknowledgment, scheduler or second store.
@@ -296,6 +312,6 @@ between `@effect/openapi-generator` and the pinned operation index.
   are sent-secret redaction, withheld handler text, value-safety ordering, and
   one attempt per write. A.2 and A.3 come first for that reason, and B.1 removes
   the side tables keyed on context identity rather than patching them.
-- **When to reconsider.** If a provider cannot match its goldens without
+- **Historical reconsideration criterion.** If a provider cannot match its goldens without
   contortions, that provider stays on the old path until the kit grows the
   missing primitive. If upward MCP proof fails, the SDK stays.

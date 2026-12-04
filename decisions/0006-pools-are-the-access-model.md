@@ -2,7 +2,8 @@
 status: accepted
 date: 2026-10-15
 issues: [837, 834, 821, 820]
-supersedes: [0003-inbound-auth.md]
+supersedes: []
+amends: [0003-inbound-auth.md]
 ---
 
 # Pools are the access model
@@ -24,8 +25,20 @@ plus `cta_` behind Access). 0003's human verification is unchanged.
 
 ## Decision
 
+2026-11-15, #1472. People now connect only at plain `/mcp`. A maintainer receives the deployment catalog subject to connector visibility and belongs to no pool. Every other admitted person reaches their one people-only pool. See the [plain /mcp upgrade](../documentation/plain-mcp-upgrade.md).
+
+2026-11-12, [0023](./0023-connector-members.md). Pool membership admits a person or agent to a surface; configured connector `members` can narrow exposure even for maintainers. See [Connector members](../documentation/auth.md#connector-members).
+
+2026-11-13, #1412. A read-only pool may declare exact `writes` exceptions. See [Writable and read-only endpoints](../documentation/auth.md#writable-and-read-only-endpoints).
+
+2026-10-23, [0015](./0015-native-tools-and-agent-identity.md). `/agent/<pool>` now admits the declared agent through a managed `cta_` token, a configured Vercel workload binding, or either when both are enabled. Revoking the token removes only that credential. See [Vercel workload credentials](../documentation/auth.md#vercel-workload-credentials).
+
+The following is the original route and membership design.
+
 Identities are assigned to pools, never to connectors. Access is read from one
 place: a pool's member list.
+
+The personal pool in this original 0.33 configuration sketch is invalid today. Use `members: ["agent:assistant"]` for this pool and keep Alice only in `maintainers`. See [split mixed pools](../documentation/pool-membership-upgrade.md) and the [plain /mcp upgrade](../documentation/plain-mcp-upgrade.md) for current configuration.
 
 ```ts
 createConnecta({
@@ -103,6 +116,8 @@ createConnecta({
   the connector is in, and pool owners do not apply. Keep fixed-subject
   connectors out of pools whose members must not share that account.
 
+The shipped scoped view omits mapping-subject Workspace connectors for an agent in an ownerless pool. The provider still refuses a missing owner if invoked outside that view. See [Pool owners for Google Workspace](../documentation/auth.md#pool-owners-for-google-workspace).
+
 Removed, each failing construction with a message naming its replacement:
 `identity.connectorAccess` (guarded `{ tool, requireReadOnly: true }` grants
 are dropped; use a `readOnly` pool), top-level `grant`, pool `grant`,
@@ -126,10 +141,9 @@ are dropped; use a `readOnly` pool), top-level `grant`, pool `grant`,
 - **Owner always sets the Google subject.** Adding a person to someone else's
   pool would quietly open that owner's mailbox.
 
-## Operator contract
+## Original operator contract (0.33)
 
-`OperatorUiContract` moves to `schemaVersion: 2`. The field names below are
-frozen so the UI can build against fixtures before the server ships them.
+The interface and surrounding prose below are a snapshot of the initial `schemaVersion: 2` design, whose fields were frozen for fixtures before the server shipped. Current v2 uses plain `/mcp` for people and can return a member's own verified downstream account label. See the [operator data contract](../documentation/operator-ui.md#operator-data-contract) and [the current type](../src/operator-ui/contract.ts).
 
 ```ts
 type OperatorRole = "maintainer" | "member";

@@ -22,6 +22,8 @@ connection.
 
 ## Decision
 
+The original single-tier layout below was extended by [0008](./0008-agent-pool-tiers.md). The base is now the lowest fallback tier. For shared replies and scheduled output, the harness uses the most capable tier that every recipient is cleared for. It uses the lowest tier if any recipient is unknown, the audience cannot be verified, or scheduled output has no audience. A personal pool starts from that user's highest cleared tier.
+
 Connecta has one standard layout for an agent's pools. The complete rules
 and an example live in the auth guide,
 [Organizing an agent's pools](../documentation/auth.md#organizing-an-agents-pools),
@@ -42,6 +44,8 @@ because decision records do not ship in the package. In short:
   account is a separate connector with shared auth that a maintainer connects
   once (`notes_alice`). Google Workspace is the exception: one connector, with
   each personal pool's `owner` choosing the account.
+  2026-10-29, #1195; 2026-11-15, #1472. An agent personal pool in this layout lists only `"agent:<agent>"`; a person reaches their own authorized catalog at plain `/mcp`. See [split mixed pools](../documentation/pool-membership-upgrade.md), the [plain /mcp upgrade](../documentation/plain-mcp-upgrade.md), and the [current layout](../documentation/auth.md#organizing-an-agents-pools). The following bullet records the original design.
+
 - **No other person in a personal pool.** Its only possible human member is
   that same user, and usually it has none. People act as themselves only
   through a Workspace mapping; a per-user connector such as `notes_alice` runs
@@ -59,6 +63,8 @@ talking, which is the same rule 0006 relies on: the harness, not the model,
 picks the pool. Because each turn uses one pool on one connection, the model
 always sees one set of meta-tools, and `execute_code` can join the base and
 the user's accounts in one program.
+
+[0015](./0015-native-tools-and-agent-identity.md) amended this rationale. One connection still presents the selected pool for the turn. Its configured surface controls discovery and tool names. A program can join tools from that pool when code mode is enabled.
 
 ### Alternatives rejected
 
