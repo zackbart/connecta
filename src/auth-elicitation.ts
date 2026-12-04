@@ -12,9 +12,14 @@ import {
   authOwnMethod,
 } from "./auth/native.js";
 import { registryProgram } from "./runtime/registry.js";
-import { authorizationHandoff, connectLinkFields, enableAuthorizationHandoffs } from "./authorization-handoff.js";
+import {
+  authorizationHandoff,
+  connectLinkFields,
+  enableAuthorizationHandoffs,
+  withReconciliationEffect,
+} from "./authorization-handoff.js";
 import type { AgentRouteNames } from "./types.js";
-import type { AuthorizationHandoff } from "./errors.js";
+import type { AuthorizationHandoff, CallErrorDetails } from "./errors.js";
 import {
   createRequestStateCodec,
   inputRequired,
@@ -395,13 +400,14 @@ export class AuthElicitation {
             if (authFailure && (facts.unsafeEntered || (tool !== "call_tool" && !facts.eligible))) {
               const structuredContent = {
                 ...result.structuredContent,
-                error: {
-                  ...error,
-                  retryable: false,
-                  reconciliationRequired: true,
-                  retry:
-                    "This call may have partially run. Reconcile its target before retrying after the operator completes recovery.",
-                },
+                error: yield* upwardStep(
+                  withReconciliationEffect(self.options.requestScope, {
+                    ...(error as unknown as CallErrorDetails),
+                    retryable: false,
+                    retry:
+                      "This call may have partially run. Reconcile its target before retrying after the operator completes recovery.",
+                  }),
+                ),
               };
               result = {
                 ...result,
@@ -415,12 +421,13 @@ export class AuthElicitation {
             if (!capable) return result;
             if (blocked || !vault?.requestStateKey || !vault.seal || !vault.open) {
               if (!authFailure) return result;
+              const current = result.structuredContent?.error as Record<string, unknown>;
               const structuredContent = {
                 ...result.structuredContent,
                 error: {
-                  ...(result.structuredContent?.error as Record<string, unknown>),
+                  ...current,
                   ...connectLinkFields(
-                    error,
+                    current,
                     id,
                     (error.authorizationUrl as string | undefined) ??
                       (yield* upwardStep(authInvoke<{ url: string; nonce: string }>(self.options, "connectLink", [id])))

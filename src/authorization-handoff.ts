@@ -37,7 +37,7 @@ function outcomeAware(build: (unknownWrite: boolean) => AuthorizationHandoff): A
  * After a write of unknown outcome the follow-up reconciles, never retries.
  */
 function handoffAction(
-  handoff: AuthorizationHandoff,
+  handoff: Pick<AuthorizationHandoff, "authorizationUrl" | "operatorUrl">,
   unknownWrite: boolean,
 ): NonNullable<CallErrorDetails["nextAction"]> {
   const then = unknownWrite
@@ -58,6 +58,18 @@ function handoffAction(
 const unknownWriteError = (error: { writeOutcome?: unknown; reconciliationRequired?: unknown }): boolean =>
   error.writeOutcome === "unknown" || error.reconciliationRequired === true;
 
+export function carriedLinkAction(
+  error: Record<string, unknown>,
+): NonNullable<CallErrorDetails["nextAction"]> | undefined {
+  const authorizationUrl = typeof error.authorizationUrl === "string" ? error.authorizationUrl : undefined;
+  const operatorUrl = typeof error.operatorUrl === "string" ? error.operatorUrl : undefined;
+  if (!authorizationUrl && !operatorUrl) return undefined;
+  return handoffAction(
+    { ...(authorizationUrl ? { authorizationUrl } : {}), ...(operatorUrl ? { operatorUrl } : {}) },
+    unknownWriteError(error),
+  );
+}
+
 /**
  * The fields for an auth error given only a connect link, where a capable host's
  * prompt could not carry it: the same direct step as a full handoff.
@@ -66,7 +78,7 @@ export function connectLinkFields(error: Record<string, unknown>, connector: str
   return {
     ...(typeof error.message === "string" ? { message: handoffInHand(error.message, connector) } : {}),
     authorizationUrl,
-    nextAction: handoffAction({ connector, recovery: "oauth", authorizationUrl }, unknownWriteError(error)),
+    nextAction: handoffAction({ authorizationUrl }, unknownWriteError(error)),
   };
 }
 
@@ -282,21 +294,38 @@ export function withAuthorizationHandoffEffect<T extends CallErrorDetails>(scope
       }),
     );
     return yield* handoff.pipe(
-      Effect.map((shared) => {
-        if (!owner.open) return error;
-        const value = (error.writeOutcome === "unknown" && afterUnknownWrite.get(shared)) || shared;
-        return {
-          ...error,
-          ...value,
-          message: handoffInHand(error.message, connector),
-          nextAction: handoffAction(value, unknownWriteError(error)),
-          ...(value.message ? { instructions: value.message } : {}),
-        };
-      }),
+      Effect.map((shared) => (owner.open ? attachHandoff(error, shared, connector) : error)),
       // A signing/configuration failure cannot replace the original failure.
       Effect.catch(() => Effect.succeed(error)),
     );
   });
+}
+
+function attachHandoff<T extends CallErrorDetails>(error: T, shared: AuthorizationHandoff, connector: string): T {
+  const unknownWrite = unknownWriteError(error);
+  const value = (unknownWrite && afterUnknownWrite.get(shared)) || shared;
+  return {
+    ...error,
+    ...value,
+    message: handoffInHand(error.message, connector),
+    nextAction: handoffAction(value, unknownWrite),
+    ...(value.message ? { instructions: value.message } : {}),
+  };
+}
+
+export function withReconciliationEffect<T extends CallErrorDetails>(
+  scope: object,
+  error: T,
+): Effect.Effect<T & { reconciliationRequired: true }> {
+  const marked = { ...error, reconciliationRequired: true as const };
+  const owner = requestOwner(scope);
+  const attached = owner.open && error.nextAction && !("tool" in error.nextAction) && error.connector !== undefined;
+  const shared = attached ? owner.retained.handoffs?.handoffs.get(error.connector!) : undefined;
+  if (!shared) return Effect.succeed(marked);
+  return shared.pipe(
+    Effect.map((handoff) => attachHandoff(marked, handoff, error.connector!)),
+    Effect.catch(() => Effect.succeed(marked)),
+  );
 }
 
 const withAuthorizationHandoffNative = /* @__PURE__ */ registerAuth(

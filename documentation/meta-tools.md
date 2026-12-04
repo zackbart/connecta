@@ -2841,7 +2841,8 @@ Discovery `nextAction` points to the host's tool search (`host: "search"`), with
 only a `query` argument. Retry actions and retry text name the native tool,
 never a meta wrapper; a program on a native pool sees the same native wording
 in a failure it catches. An unknown name is reported as sent. Auth actions carry the link as `nextAction.url`,
-beside `authorizationUrl` or `operatorUrl`; give it and the instructions to the user or operator. Capable modern
+beside `authorizationUrl` or `operatorUrl`; give it and the instructions to the user or operator. Without a link,
+`nextAction` stays `{ tool: "authorize_connector", arguments: { connector } }`. Capable modern
 clients may resume native auth and downstream form/URL input with the same
 wire name, arguments and returned `requestState`. Changed names, targets or
 arguments, expired state and spent retry nonces are refused. Never resend a

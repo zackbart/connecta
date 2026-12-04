@@ -141,7 +141,15 @@ function deployment(options: { classification?: Record<string, Record<string, "r
 type Fetcher = { fetch(request: Request): Promise<Response> };
 
 /** One JSON-RPC exchange, as a modern (2026-07-28) or legacy client sends it. */
-async function rpc(c: Fetcher, token: string, pool: string, method: string, params: object, modern = true) {
+async function rpc(
+  c: Fetcher,
+  token: string,
+  pool: string,
+  method: string,
+  params: object,
+  modern = true,
+  capabilities: object = {},
+) {
   const headers = new Headers({
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
@@ -159,7 +167,7 @@ async function rpc(c: Fetcher, token: string, pool: string, method: string, para
         ...params,
         _meta: {
           "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {},
+          "io.modelcontextprotocol/clientCapabilities": capabilities,
         },
       },
     };
@@ -982,6 +990,104 @@ describe("native tool surface", () => {
       ) as { content: Array<{ text: string }> };
       expect(envelope(recovery).error.retry).toBe(`Retry crm__${tool}.`);
     }
+  });
+
+  it("INV-9: keeps authorize_connector when no handoff link is attached, for a direct call and a program's result", async () => {
+    const storage = memoryStorage();
+    let applied = 0;
+    const tickets: Connector = {
+      id: "tickets",
+      kind: "api",
+      description: "Tickets",
+      async listTools() {
+        return [
+          { name: "create_item", annotations: { readOnlyHint: false }, inputSchema: { type: "object" } },
+          { name: "list_items", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } },
+        ];
+      },
+      async callTool(name) {
+        if (name === "create_item") applied++;
+        throw new ConnectorCallError("auth_required", "Needs authorization");
+      },
+    };
+    const connecta = createTestConnecta({
+      connectors: [tickets],
+      agents: ["assistant"],
+      pools: { native: { tools: ["tickets"], members: ["agent:assistant"], surface: "native" } },
+      executor: {
+        execute: async (_code, providers) => {
+          await providers.find((provider) => provider.name === "connecta")!.fns.call!("tickets.create_item", {});
+          return { result: null };
+        },
+      },
+      publicUrl: BASE,
+      logger: silentLogger,
+      storage,
+      accessTokens: accessTokens(storage),
+    });
+    const token = await issueAgentToken(storage, "assistant");
+    const authorize = {
+      tool: "authorize_connector",
+      arguments: { connector: "tickets" },
+      operatorHandoff: expect.any(String),
+    };
+    const direct = await rpc(
+      connecta,
+      token,
+      "native",
+      "tools/call",
+      { name: "tickets__list_items", arguments: {} },
+      true,
+      {
+        elicitation: { url: {} },
+      },
+    );
+    expect(envelope(direct.result).error).toMatchObject({ code: "auth_required", nextAction: authorize });
+    const program = await rpc(connecta, token, "native", "tools/call", {
+      name: "execute_code",
+      arguments: { code: "async () => null" },
+    });
+    expect(envelope(program.result).error).toMatchObject({
+      code: "auth_required",
+      writeOutcome: "unknown",
+      reconciliationRequired: true,
+      nextAction: authorize,
+    });
+    expect(program.result.structuredContent.error.nextAction).toEqual(envelope(program.result).error.nextAction);
+    expect(applied).toBe(1);
+    await connecta.close();
+  });
+
+  it("INV-9: a carried handoff link keeps its outcome-aware purpose", () => {
+    const url = "https://connecta.test/connect/tickets?h=signed";
+    const adapt = (error: Record<string, unknown>) =>
+      envelope(
+        nativeRecovery(
+          {
+            isError: true,
+            structuredContent: {
+              error: {
+                code: "downstream_oauth_required",
+                connector: "tickets",
+                authorizationUrl: url,
+                nextAction: { tool: "authorize_connector", arguments: { connector: "tickets" } },
+                ...error,
+              },
+            },
+          },
+          "tickets__WRITE__create_item",
+        ) as { content: Array<{ text: string }> },
+      ).error.nextAction;
+    expect(adapt({ writeOutcome: "unknown", reconciliationRequired: true })).toEqual({
+      url,
+      purpose:
+        "Give this link to the user, unchanged, then stop. After they confirm, re-read the write's target before any fresh call.",
+    });
+    expect(adapt({ reconciliationRequired: true }).purpose).toContain("re-read the write's target");
+    expect(adapt({})).toEqual({
+      url,
+      purpose: "Give this link to the user, unchanged, then stop. Retry after they confirm.",
+    });
   });
 
   it("drops a host's wait_for_previous unless the downstream tool may declare it", async () => {

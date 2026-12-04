@@ -47,6 +47,8 @@ function setup(
     invalidOutput?: boolean;
     authFirst?: boolean;
     programWrite?: boolean;
+    programArgs?: Record<string, unknown>;
+    programCatches?: boolean;
     failContinuationAuth?: boolean;
     opaque?: string;
     completeText?: string;
@@ -258,10 +260,11 @@ function setup(
         try {
           const result = await required(providers.find((p) => p.name === "connecta")).fns.call!(
             options.programWrite ? "service.write" : "service.read",
-            { id: 1 },
+            options.programArgs ?? { id: 1 },
           );
           return { result };
         } catch (error) {
+          if (options.programCatches) return { result: guestFailureFacts(error).call?.nextAction ?? null };
           return { result: undefined, error: guestErrorText(error), failure: guestFailureFacts(error) };
         }
       },
@@ -659,6 +662,32 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       expect(JSON.stringify(result)).not.toContain(OPAQUE);
       expect(JSON.stringify(result)).not.toContain("Pick a name");
     }
+  });
+
+  it("INV-4 INV-5: a native program's read keeps its direct call by native name, caught or not", async () => {
+    const purpose = "Use this direct call so the host can fulfill the downstream input request.";
+    for (const programCatches of [false, true]) {
+      const flow = setup({ native: true, programCatches });
+      const result = (await flow.rpc({ name: "execute_code", args: { code: "x" } })).result;
+      const action = programCatches ? result.structuredContent.result : result.structuredContent.error.nextAction;
+      expect(action).toEqual({ tool: "service__read", arguments: { id: 1 }, purpose });
+      expect(JSON.stringify(result)).not.toMatch(/call_tool|"host"/);
+    }
+    const flow = setup({
+      native: true,
+      catalogSchema: {
+        type: "object",
+        properties: { id: { type: "number" }, password: { type: "string", writeOnly: true } },
+      },
+      programArgs: { id: 1, password: PRIVATE_MARKER },
+    });
+    const result = (await flow.rpc({ name: "execute_code", args: { code: "x" } })).result;
+    expect(result.structuredContent.error.nextAction).toEqual({
+      tool: "service__read",
+      arguments: { id: 1 },
+      purpose: expect.stringContaining("sensitive fields"),
+    });
+    expect(JSON.stringify(result)).not.toContain(PRIVATE_MARKER);
   });
 
   it("INV-4: refuses undeclared kinds, malformed requests, and excessive payloads with typed errors", async () => {

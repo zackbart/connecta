@@ -33,6 +33,7 @@ function setup(
     additional?: Connector[];
     catalogTtlSeconds?: number;
     program?: (call: (address: string, args: unknown) => Promise<unknown>) => Promise<unknown>;
+    urlElicitation?: boolean;
   } = {},
 ) {
   const storage = memoryStorage();
@@ -73,7 +74,8 @@ function setup(
       ...(state ? { requestState: state, inputResponses: { connecta_auth: { action: "accept" } } } : {}),
       _meta: {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities": { elicitation: { url: {} } },
+        "io.modelcontextprotocol/clientCapabilities":
+          options.urlElicitation === false ? {} : { elicitation: { url: {} } },
       },
     });
     request.headers.set("MCP-Protocol-Version", "2026-07-28");
@@ -176,10 +178,13 @@ function expectReconciliation(result: any) {
     reconciliationRequired: true,
     authorizationUrl: expect.stringContaining(`${BASE}/connect/service?h=`),
     retry: expect.stringContaining("Reconcile"),
+    nextAction: { purpose: expect.stringContaining("re-read the write's target before any fresh call") },
   });
+  expect(result.structuredContent.error.nextAction.url).toBe(result.structuredContent.error.authorizationUrl);
+  expect(result.structuredContent.error.nextAction.purpose).not.toContain("Retry");
 }
 
-function remoteReadFlow(program: boolean) {
+function remoteReadFlow(program: boolean, urlElicitation = true) {
   let readOnly = true;
   let listingFails = false;
   let authFails = true;
@@ -226,7 +231,11 @@ function remoteReadFlow(program: boolean) {
     state: "auth_required",
     authorizationUrl: "https://auth.service.test/authorize",
   });
-  const flow = setup(connector, { catalogTtlSeconds: 1, program: (call) => call("service.read", {}) });
+  const flow = setup(connector, {
+    catalogTtlSeconds: 1,
+    program: (call) => call("service.read", {}),
+    urlElicitation,
+  });
   return {
     ...flow,
     request: (state?: string) => flow.rpc(program ? "execute_code" : "call_tool", state, "service.read"),
@@ -241,19 +250,27 @@ function remoteReadFlow(program: boolean) {
 }
 
 describe("auth recovery invocation eligibility", () => {
-  it("INV-9: stale remote MCP read fallback cannot elicit after committing a write", async () => {
-    let now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const flow = remoteReadFlow(false);
-    await flow.warmCatalog();
-    now += 1100;
-    flow.change({ readOnly: false, listingFails: true });
-    expectReconciliation(await flow.request());
-    expect(flow.counts()).toEqual({ calls: 1, items: 1, failedListings: 1 });
-    // Restoring listing availability cannot authorize a recovery prompt.
-    flow.change({ listingFails: false, authFails: false });
-    expect(flow.counts().items).toBe(1);
-  });
+  it.each([true, false])(
+    "INV-9: stale remote MCP read fallback cannot elicit after committing a write (URL elicitation %s)",
+    async (urlElicitation) => {
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const flow = remoteReadFlow(false, urlElicitation);
+      await flow.warmCatalog();
+      now += 1100;
+      flow.change({ readOnly: false, listingFails: true });
+      const result = await flow.request();
+      expectReconciliation(result);
+      if (!urlElicitation)
+        expect(result.structuredContent.error.instructions).toContain(
+          "Then re-read the target of the write that failed to check whether it took effect before any fresh call;",
+        );
+      expect(flow.counts()).toEqual({ calls: 1, items: 1, failedListings: 1 });
+      // Restoring listing availability cannot authorize a recovery prompt.
+      flow.change({ listingFails: false, authFails: false });
+      expect(flow.counts().items).toBe(1);
+    },
+  );
 
   it("INV-9: fresh remote MCP reads elicit and re-run after HTTP 401", async () => {
     const flow = remoteReadFlow(false);
