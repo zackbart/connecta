@@ -528,6 +528,35 @@ it("INV-3 INV-4: serves only advertised skill files and keeps all four readers i
   await c.close();
 });
 
+it("INV-4: leads every reader's guide with the endpoint's read-only notice on a read-only endpoint", async () => {
+  const endpointNotice =
+    "This endpoint can't perform writes; guide steps that change data will be refused. No write route exists on this endpoint.";
+  const writable = guided("writable");
+  const guarded = { ...guided("guarded"), readOnly: true };
+  const c = createTestConnecta({ connectors: [writable, guarded], logger: silentLogger, readOnly: true });
+  try {
+    const listed = (await rpc(c, "skills/list")).result.skills as any[];
+    for (const connector of [writable, guarded]) {
+      const uri = `skill://connecta/connectors/${connector.id}/SKILL.md`;
+      const expected = `${endpointNotice}\n\n${(connector.usageGuide as { content: string }).content}`;
+      const get = (await rpc(c, "skills/get", { uri })).result;
+      const read = (await rpc(c, "resources/read", { uri })).result.contents[0].text as string;
+      expect(get.skill.uri).toBe(uri);
+      expect(localBody(read)).toBe(expected);
+      const bytes = new TextEncoder().encode(read);
+      expect(listed.find((skill) => skill.uri === uri).resources).toEqual([
+        { uri, digest: await sha256(bytes), size: bytes.length },
+      ]);
+      const text = (await readJsonRpc(
+        await mcpRpc(c, "tools/call", { name: "skills", arguments: { name: `connector:${connector.id}` } }),
+      )) as any;
+      expect(toolText(text.result)).toBe(expected);
+    }
+  } finally {
+    await c.close();
+  }
+});
+
 const EXT_SKILLS_SCHEMA_ID = "https://modelcontextprotocol.io/ext-skills/beta/schema.json";
 function extSkillsValidator(definition: "ListSkillsResult" | "GetSkillResult") {
   expect(extSkillsSchema.$id).toBe(EXT_SKILLS_SCHEMA_ID);
