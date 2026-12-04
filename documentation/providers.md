@@ -711,7 +711,7 @@ still establish that the key was accepted. Stored keys never reach agents.
 **Options.** `mode` is required: `"sandbox"` or `"production"`.
 `connectedAccount: "acct_example"` binds every call to that Connect account
 using Stripe-Account on v1 and Stripe-Context on v2. `readOnly: true`
-[makes this connection read-only](./integrating.md#make-one-connection-read-only):
+[makes this connection read-only](./auth.md#writable-and-read-only-endpoints):
 write calls are refused on every endpoint, native tool listings omit writes,
 and search and describe expose them as `callable: false`. `authScope: "personal"`
 partitions stored credentials by admitted owner instead of sharing a grant.
@@ -1063,8 +1063,9 @@ const edge = cloudflare("edge", {
 
 **Credential.** Prefer a scoped user or account API token with only the required
 permissions and resources. Enter it in the operator UI. Verification first tests
-the user-token endpoint. If that returns `auth_required`, it tries the
-account-token endpoint using `accountId` or the only ID in `pin.accountIds`. A legacy
+the user-token endpoint. If Connecta maps the failure to `auth_required` and can
+resolve an account from `accountId` or a single entry in `pin.accountIds`, it
+tries the account-token endpoint. A legacy
 `auth: { type: "globalApiKey" }` uses the key owner's email and API key fields;
 it requires `pin` unless `unpinned: true` explicitly accepts the whole estate.
 R2 accepts API tokens only. `authScope: "personal"` partitions human credentials;
@@ -1370,7 +1371,8 @@ the connection. `"shared"` stores one grant a maintainer connects, such as a
 shared mailbox, for every caller of the pools that list the connector. `subject`
 mappings and pool owners do not apply. After a 401, only a read-classified GET
 or HEAD can replay after renewal. POSTs, including read-classified POSTs, get
-one attempt. See [Downstream OAuth on `api()`](./auth.md#downstream-oauth-on-api)
+one attempt. A write answered with 401 is never replayed. Its outcome is
+unknown, so reconcile the target before making a fresh call. See [Downstream OAuth on `api()`](./auth.md#downstream-oauth-on-api)
 for write reconciliation and authorization handoffs. Disconnect
 removes only Connecta's grant. No revocation endpoint is configured, because
 revoking at Google ends every grant the person gave the Google Cloud project,
