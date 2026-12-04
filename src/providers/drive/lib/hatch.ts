@@ -156,7 +156,7 @@ export function driveBinding(connection: Connection) {
   return googleHatchBinding(connection, {
     index: driveIndex,
     review:
-      "Thirteen reviewed JSON metadata methods on the confined delegated Drive connection; grants remain named-only, with no permanent deletion, ownership transfer, media, watches or credential minting.",
+      "Thirteen reviewed JSON metadata methods on the confined delegated Drive connection; grants remain named-only, with no permanent deletion, explicit ownership transfer, media, watches or credential minting. A parent change that moves an item into a shared drive can transfer its ownership to that drive.",
     refusal: (op) => DRIVE_REFUSALS[`${op.method} ${op.path}`],
     refuse: guard,
   });

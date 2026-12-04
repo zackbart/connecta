@@ -2405,8 +2405,8 @@ it or an ancestor is `writeOnly`; a named tool's input schema marks each request
 secret that way. API hatch findings name only the operation contract's
 properties and enum members, as `*_api_details` publishes them.
 
-- `path` is a JSON Pointer naming declared properties and array indices. The
-  first key the schema does not declare (a misspelled argument, a map key)
+- `path` is a JSON Pointer naming declared properties and array indices; `/`
+  denotes the whole value. The first key the schema does not declare (a misspelled argument, a map key)
   reads `<key>` and ends the path, e.g. `/headers/<key>`.
 - `expected` states the constraint that failed, then every other constraint
   the position declares: bounds, property and item counts, `multipleOf`,
