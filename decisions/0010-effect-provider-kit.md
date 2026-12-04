@@ -7,25 +7,91 @@ supersedes: []
 
 # The Effect provider kit
 
-Historical evidence note (#1072): migration parity tables and catalog/schema
-copies named below have been retired. Current executable evidence is owned by
-the architecture guide's provider/HTTP sections: stateful outcome tasks, real
-HTTP privacy/hostile acknowledgements, physical-send and native fault journeys,
-and focused algorithm probes. The old file names and counts describe the
-implementation sequence, not current required validation. The remaining
-catalog-wide failure argument/status matrix and test-only paging strategies
-(`token`, `offset`, `page`, `link`, `allRows`) are also retired; maintained
-providers use their live paging implementations and the bound cursor codec.
+## Status and supersession (2026-12-04)
+
+This accepted decision led to an implemented internal provider kit, with a
+Promise boundary at the published API. The design landed in #904, the kit in
+#936, and Tithe.ly's compatibility migration in #941; #970 made its separate
+surface change. Before the historical comparison, #902 and #917 aligned write
+settlement. The text below preserves the design and review history as it stood
+at the time, including prototypes, proposed gates, signatures, examples,
+measurements and test inventories. Those passages are not current instructions
+or evidence. In particular, #1072 retired the snapshot and byte-parity gates;
+use [provider verification](../.claude/skills/add-provider/SKILL.md#verification)
+and the [behavioral evidence map](../documentation/architecture.md#behavioral-evidence-contributor).
+
+The historical B.5 dependency applied to C.1–C.8 and C.0c; C.0a, C.0b and
+C.0d could start earlier. See [0011](./0011-provider-standard.md) for
+sequencing, [0012](./0012-hosted-mcp-runtime-discovery.md) for hosted scope,
+[0013](./0013-rest-family-operation-index.md) for pinned indexes, and
+[0014](./0014-api-tool-shape.md) for the later tool shape.
+
+Current construction, builders, paging and renewal are described in the
+[contributor provider kit](../documentation/architecture.md#contributor-provider-kit)
+and [provider definition guidance](../.claude/skills/add-provider/SKILL.md#definition-and-behavior).
+Builders return ordinary API tools; factory construction belongs to the
+deployment, probes use candidate credentials, and indexed hatches share
+admission and safety. See [the factory definition](../src/http/provider.ts),
+[the hatch declaration](../src/http/hatch.ts), and
+[hatch admission and paging](../.claude/skills/add-provider/SKILL.md#hatch-admission-and-paging).
+Operation facts come from vendor declarations or pinned indexes; the live
+[facts type](../src/provider.ts) and [Tithe.ly declaration](../src/providers/tithely/api.ts)
+replace the historical copied examples. One vendor idempotency key belongs to
+one request; the builder requires a single `once` step.
+
+Physical classification depends on the served verdict, wire method and final
+headers; an auxiliary label describes ownership and alone proves neither a
+read nor an exemption from write capacity. Core settles writes over complete
+ledger evidence, preserving auth recovery alongside an unknown outcome when
+appropriate. `authBeforeExecution` is reviewed evidence, and positive
+auxiliary-resource-read proof is required for the applicable settlement
+exceptions. See [provider classification](../documentation/architecture.md#providers-and-reviewed-classification)
+and [HTTP failures](../documentation/architecture.md#internal-provider-http-failures-contributor).
+A transport linkage supplies physical provenance for built-in delegation;
+custom or copied request initialization has its own boundary. Dispatch is
+recorded at the platform sender's designated boundary, which may follow
+preparation; a later transport failure or errno does not prove non-execution.
+See [owned Node transport dispatch](../documentation/architecture.md#contributor-reference-owned-node-transport-dispatch)
+and the [OAuth credential transport seam](../documentation/architecture.md#contributor-reference-oauth-credential-transport-seam).
+The original helper split protected the root import boundary; it is not a map
+of current transport routing.
+
+Writes never replay automatically; a proven read may replay once. Submitting a
+refresh claim transfers durable refresh ownership while the caller's wait stays
+revocable. Renewal modes and request lifetimes are detailed in
+[native auth programs](../documentation/architecture.md#native-auth-programs-contributor)
+and [the two lifetimes](../documentation/architecture.md#the-two-lifetimes).
+The public edge remains Promise-based; [native remote MCP programs](../documentation/architecture.md#native-remote-mcp-programs-contributor)
+now have a native entry. Infisical and Notion packaged providers were removed
+in #968.
+
+Classification uses constrained machine facts; wording, projection and paging
+receive redacted values. Current vendor-specific status and safety rules are in
+[HTTP failures](../documentation/architecture.md#internal-provider-http-failures-contributor),
+[value safety](../documentation/architecture.md#value-safety-for-rest-vendors),
+and [sent-secret text safety](../.claude/skills/add-provider/SKILL.md#sent-secret-text-safety-inv-5).
+The old builder, paging, cursor and vendor sketches below are historical, not
+implementable contracts. The historical migration sought to retain cursor
+bytes; the current authenticated continuation helper is in
+[`src/http/paging.ts`](../src/http/paging.ts), with provider-specific rules in
+[providers](../documentation/providers.md).
+
+Effect area imports remain confined because those modules are unstable; the
+current [purity guard](../test/purity.node.test.ts) and
+[exact-pin convention](../AGENTS.md#conventions) replace the retired stability
+suite and evidence inventory. The accepted #941 bundle measurements dated
+2026-10-23 appear below; standalone provider sizes are not additive deployment
+costs. Prototype figures and baseline instructions are historical.
 
 [0009](./0009-effect-native-rewrite.md) chose to rebuild the HTTP layer on
-Effect and sequenced the work as B.1–B.5. This record fixes the design of
-B.1–B.4 and the gate B.5 must pass before Phase C starts. A prototype under
-`src/http/` runs three Tithe.ly tools from a side file
+Effect and sequenced the work as B.1–B.5. This record fixed the design of
+B.1–B.4 and defined the B.5 migration gate. A prototype under
+`src/http/` ran three Tithe.ly tools from a side file
 (`src/providers/tithely/kit-prototype.ts`): the reads `get_charge` and
 `list_charges`, and the write `tithely_api_mutate`, with its credential, error
-and hatch paths. A second side file expresses Stripe's failure mapper on the
+and hatch paths. A second side file expressed Stripe's failure mapper on the
 kit's error contract (`src/providers/stripe/kit-prototype.ts`). Nothing live
-imports either, and the build does not emit them.
+imported either, and the build did not emit them.
 
 The prototype gives four kinds of evidence:
 
@@ -1611,13 +1677,17 @@ retried.
 | `link`                   | the cursor parameter of a confined `next` URL            | Stripe v2, Vercel                  |
 
 - `allRows(fetchPage)` is the `Stream` that programs and the hatch walk.
-- **One cursor codec, two modes.** `plain` hands the vendor's cursor through,
-  and every migrated list keeps it (Q5). `bound` is base64url of `{v, d, c}`,
-  where `d` is 128 bits of SHA-256 over the tool name and its arguments,
-  cursor and limit excluded; a cursor from another call is `invalid_args`.
-  When Drive, Gmail, Sheets, Forms and Slides migrate, `bound` replaces their
-  private codecs only if it reproduces their cursor bytes; otherwise each
-  keeps its codec until the contract phase.
+- **One cursor codec, two modes (historical design).** `plain` hands the
+  vendor's cursor through, and every migrated list keeps it (Q5). `bound` is
+  base64url of `{v, d, c}`, where `d` is 128 bits of SHA-256 over the tool
+  name and its arguments, cursor and limit excluded; a cursor from another
+  call is `invalid_args`. When Drive, Gmail, Sheets, Forms and Slides migrate,
+  `bound` replaces their private codecs only if it reproduces their cursor
+  bytes; otherwise each keeps its codec until the contract phase.
+  _Superseded:_ the unsigned `bound` sketch was replaced by the signed,
+  connection- and owner-bound continuation contract; see the
+  [contributor provider kit](../documentation/architecture.md#contributor-provider-kit)
+  and [`src/http/paging.ts`](../src/http/paging.ts).
 
 **Hatch (`src/http/hatch.ts`).** The hatch is `restTools` on the kit
 transport, with an explicit verdict per operation in place of "GET means read,
