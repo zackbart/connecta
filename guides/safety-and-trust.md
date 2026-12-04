@@ -75,11 +75,14 @@ or contradictory read hints count as writes, but a service can mislabel an
 action and an operator can override its label. Use restricted service
 credentials as another boundary where possible.
 
-The Eve helper defaults to unattended authorized writes. For interactive use,
-`gateWrites: true` asks before tools not marked read-only; an explicit Eve
-approval policy takes precedence. The AI app owns approvals. It may ask based
-on an earlier tool label. Once Connecta's catalog classifies a native tool as a write, its previous read name is refused before dispatch. Vendor changes take effect when Connecta refreshes its catalog. Refresh `tools/list` and use the write's name; approval follows the host's policy. See the [catalog freshness limit](../documentation/meta-tools.md#tool-presentation). `execute_read_code` is the exception an app need not ask about: it refuses anything that can change data. It can still read, so a page's text can try to talk an agent into sending data through a read action; see [read programs](../documentation/meta-tools.md#read-programs). Connecta does not pause a program to
-ask a person partway through.
+The AI app decides whether to prompt for approval; the Eve helper defaults to
+unattended authorized writes. Connecta enforces its current classifications,
+which may lag vendor changes or misstate an action. Read programs refuse calls
+Connecta classifies as writes, subject to the documented exceptions. They can
+still read, so a page's text can try to talk an agent into sending data through
+a read action. Connecta does not pause a program to ask a person partway through.
+See [tool presentation and catalog freshness](../documentation/meta-tools.md#tool-presentation)
+and [read programs](../documentation/meta-tools.md#read-programs).
 
 See [read-only setup](../documentation/integrating.md#make-one-connection-read-only)
 and the [write policy](../documentation/code-mode.md#writes) for exact rules.

@@ -18,12 +18,8 @@ npm install @zackbart/connecta-eve eve@^1.7.0
 The server must declare your agent, admit it to the named pool and issue its
 agent token. See Connecta's [agent token setup](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#issue-rotate-or-revoke-an-agent-token).
 
-Set these in the Eve app's environment:
-
-```sh
-CONNECTA_URL=https://connecta.example.com
-CONNECTA_ACCESS_TOKEN=cta_your_agent_token
-```
+Set the public `CONNECTA_URL` in the Eve app's environment, for example
+`https://connecta.example.com`. Inject `CONNECTA_ACCESS_TOKEN` from the app's secret store or supply it through `getToken`.
 
 Create `agent/connections/connecta.ts`:
 
@@ -77,7 +73,9 @@ No user's identity is forwarded.
 
 `headers` adds request headers beside the bearer, such as a service token for an
 edge in front of Connecta. Pass the same value to every factory. A function runs
-for each request, so a rotated secret needs no restart. On guidance and skill
+for each request, reading the app's current values. Propagate rotations to the
+running app; if its environment is injected only at startup, roll the app or
+read from a store that refreshes without restarting. On guidance and skill
 requests, the helper's own `Authorization` and MCP protocol headers always win.
 
 ```ts
@@ -373,12 +371,15 @@ Build and test the app on the new Eve before deploying it.
 ## Approval and writes
 
 The default policy is Eve's `never()`: authorized writes run unattended. Use a
-[read-only pool](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#writable-and-read-only-endpoints) with no `writes` grants when the agent must never write. For an interactive
+[read-only pool](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#writable-and-read-only-endpoints) with no `writes` grants to refuse calls Connecta classifies as writes.
+Classification can be stale or wrong, so restrict downstream permissions as an
+additional boundary. For an interactive
 agent, add `gateWrites: true` to the connection to request user approval before
 any tool whose `readOnlyHint` is not `true`, including writable `execute_code`.
 On a writable meta pool, `call_tool` and `execute_read_code` stay read-only and
-unprompted; Connecta refuses every write they attempt before dispatch, so writes
-reach the gate only through `execute_code` and `call_destructive_tool`.
+unprompted; Connecta refuses calls classified as writes before dispatch, subject
+to the documented classification and read-repeatable rules. Write routes reach
+the gate through `execute_code` and `call_destructive_tool`.
 `gateConnectaWrites` exports that policy for composition. An explicit Eve
 `approval`, either a policy or an approval configuration, takes precedence over
 `gateWrites`.
@@ -419,13 +420,20 @@ helper places an Eve guide before it, built from the endpoint's
   `execute_code`, and only changes go to `connecta__execute_code` or
   `connecta__call_destructive_tool`. `eve__search` sees the routing tools and
   never a downstream operation, so its empty result does not mean a capability is
-  missing. Reachable connectors are listed by id.
+  missing. Reachable connectors are listed by id. For a single known meta read,
+  use `eve__tool({ name: "connecta__call_tool", input })`. For discovery, multiple operations
+  or reductions, use the program route. Search with
+  `async () => await connecta.search({ query: 'list invoices', safety: 'readOnly', includeSchemas: 'compact' })`;
+  choose a matching callable result and use its schema or `connecta.describe`
+  before calling when arguments are unknown. The helper's current sample uses
+  a first search result directly; supply this guidance until it is updated.
 - **Native pools:** The helper currently suggests constructing native names and
   promises an authorization link. Supply the following corrected guidance in
   your agent instructions until the helper is updated. Under a connection named `connecta`, names usually look like
   `connecta__<connector>__<tool>` for reads and `connecta__<connector>__WRITE__<tool>`
   for writes. Search for the operation and connector, scope to `connecta__`, and
-  use the exact Eve tool name and input schema returned by discovery. Use
+  use the exact Eve tool name and input schema returned by discovery for a
+  native read. Use
   `execute_code` for several, dependent or reduced calls when available. If all
   tools for a granted connector are missing, call `connecta__authorize_connector`
   with its ID unless `nextAction` already supplies a handoff. Follow the typed
@@ -433,13 +441,6 @@ helper places an Eve guide before it, built from the endpoint's
   without promising a link. Authorizing cannot add tools to the pool. Eve lists
   tools again on each turn, so search again after repair.
 - **Older servers without facts:** only the naming rule.
-
-For a single known read, instruct the agent to use `call_tool`. For discovery,
-multiple operations or reductions, use the program route. Search with
-`async () => await connecta.search({ query: 'list invoices', safety: 'readOnly', includeSchemas: 'compact' })`;
-choose a matching callable result and use its schema or `connecta.describe`
-before calling when arguments are unknown. The helper's current sample uses a
-first search result directly; provide this guidance until it is updated.
 
 On a writable meta pool,
 name `execute_read_code` for questions, lookups and reports, and `execute_code`
