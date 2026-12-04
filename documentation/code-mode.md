@@ -966,7 +966,11 @@ classification are both read; a source write served as `read` or `read-repeatabl
 is treated as a write. The read's value is stashed under the read's own binding
 through the same store and 15-minute expiry as `R4`, and a fixed `note` says to
 read each `calls[].resultId` with `connecta.result(resultId, { all: true })` in a
-new program instead of repeating the read. If it exceeds the whole-read ceiling, page from offset 0 and follow `nextOffset` while `hasMore` (`S11`).
+new program instead of repeating the read. If that whole read fails
+`result_too_large`, the note says to page from offset 0 and follow `nextOffset`
+while `hasMore` (`S11`), checking `connecta.budget()` before each page. Before the
+budget or deadline runs out, return the partial reduction and `nextOffset`, then
+resume with the same ID and offset in a new program.
 
 For a read the program received whole from the run's memory (`L6`), this entry is
 the only storage it costs, written once. These recovery entries share one storage

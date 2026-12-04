@@ -536,6 +536,26 @@ describe("what a program's unknown writes report", () => {
     },
   );
 
+  it("INV-9: a tight cap keeps a tool's approval link before opt-in diagnostics and logs", async () => {
+    const url = "https://vendor.example/approve/apr_7Hq2";
+    const w = world({
+      readOnly: false,
+      trackerKind: "mcp",
+      maxResultChars: 4_000,
+      write: () => toolError(`${"before ".repeat(425)}${url}`),
+    });
+    const result = await w.run(async (connecta) => {
+      await connecta.emit!({ type: "text", text: "emitted" });
+      await attempt(() => connecta.call!("tracker.post", {}));
+      return "done";
+    }, true);
+    const body = value(result);
+    expect(body.error.code).toBe("write_outcome_unknown");
+    expect(body.error.message).toContain(url);
+    expect(body.emittedDiscarded).toBe(1);
+    expect(w.writes()).toHaveLength(1);
+  });
+
   it("marks what a limit too small for any report leaves out", async () => {
     const w = world({
       readOnly: false,

@@ -258,12 +258,12 @@ export class ProgramWrites {
       const advice = handoff
         ? `A write this program sent failed authorization after it left, so its outcome is unknown and the program's return was discarded. It will not be resent. ${CHECK_UNKNOWN_WRITE} Then give what nextAction returns to the operator to recover the connector. ${NO_PROGRAM_RERUN} ${UNKNOWN_WRITE_ARGS}`
         : `A write this program sent has an unknown outcome, and the program's return was discarded. It will not be resent. ${CHECK_UNKNOWN_WRITE} ${NO_PROGRAM_RERUN} ${UNKNOWN_WRITE_ARGS}`;
-      const { logs, ...kept } = runFacts(result.structuredContent);
+      const { logs, diagnostics, emittedDiscarded } = runFacts(result.structuredContent);
       const { entries, truncated } = this.report(
         secrets,
         Math.min(
           MAX_REPORT_BYTES,
-          maxResultChars - RESULT_RESERVE - serializedBytes({ ...kept, error: { ...facts, message: advice } }),
+          maxResultChars - RESULT_RESERVE - serializedBytes({ error: { ...facts, message: advice } }),
         ),
       );
       // The first tool's own words lead, once: they may be the only way forward. An
@@ -279,9 +279,16 @@ export class ProgramWrites {
         ...(truncated ? { unknownWritesTruncated: true } : {}),
         ...facts,
       };
-      const logsFit =
-        logs !== undefined && serializedBytes({ ...kept, logs, error }) <= maxResultChars - RESULT_RESERVE;
-      return toolError(error, logsFit ? { logs, ...kept } : kept);
+      const fields: Record<string, unknown> = emittedDiscarded !== undefined ? { emittedDiscarded } : {};
+      for (const [name, extra] of [
+        ["diagnostics", diagnostics],
+        ["logs", logs],
+      ] as const) {
+        if (extra === undefined) continue;
+        const grown = { ...fields, [name]: extra };
+        if (serializedBytes({ ...grown, error }) <= maxResultChars - RESULT_RESERVE) Object.assign(fields, grown);
+      }
+      return toolError(error, fields);
     }
     return result.isError ? withWrites(result, writes) : result;
   }
