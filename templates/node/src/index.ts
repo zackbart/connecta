@@ -11,4 +11,4 @@ const connecta = createConnecta(config);
 const port = Number(process.env.PORT || 8787);
 
 listen(connecta, port);
-console.log(`connecta listening on port ${port}; MCP at ${config.publicUrl}/mcp`);
+console.log(`connecta listening on port ${port}; deployment URL ${config.publicUrl}`);

@@ -115,7 +115,7 @@ function eveSession(definitions: {
 const url = "https://connecta.example.com";
 // What the helper prepends when a server advertises no endpoint facts.
 const guided = (text: string) =>
-  `Connecta guidance:\nConnecta tools are deferred: call eve__tool({ name: "connecta__<tool>", input }). Names in this guidance and in nextAction omit the "connecta__" prefix.\n${text}`;
+  `Connecta guidance:\nConnecta tools are deferred: call eve__tool({ name: "connecta__<tool>", input }). Connecta tool names in nextAction omit "connecta__".\n${text}`;
 
 it("evaluates the pool every model call and fences a parked call when its connection changes", async () => {
   let pool = "notes_alice";
@@ -256,7 +256,7 @@ it("gives each selected pool its own surface and roster under one named connecti
     }),
   });
   const alice = await session.evaluate();
-  expect(alice).toContain('name: "assistant_tools__<connector>__<tool>"');
+  expect(alice).toContain('Scope to this connection with "assistant_tools__"');
   expect(alice).toContain("Connectors: notes.");
   pool = "assistant";
   // Eve keeps each dynamic instruction in a section of its own.

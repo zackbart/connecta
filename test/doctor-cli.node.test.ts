@@ -107,7 +107,7 @@ describe("connecta doctor's executor line", () => {
   it("names the executor only when its name is a plain identifier", async () => {
     const named = await doctorAgainst({ name: "Custom.Sandbox-1", execute: async () => ({ result: 42 }) });
     expect(named).toBe(
-      `Connecta doctor passed: 1 connector(s), Custom.Sandbox-1 executed, prescribed 7-tool surface, MCP 2026-07-28, package ${CONNECTA_VERSION}.`,
+      `Connecta doctor passed: 1 connector(s) reported by /health, Custom.Sandbox-1 executed, prescribed 7-tool surface, MCP 2026-07-28, package ${CONNECTA_VERSION}.`,
     );
     const hostile: Executor = {
       name: "\u001b[31mEvil\nSandbox " + "x".repeat(80),
@@ -115,7 +115,7 @@ describe("connecta doctor's executor line", () => {
     };
     const line = await doctorAgainst(hostile);
     expect(line).toBe(
-      `Connecta doctor passed: 1 connector(s), code executed, prescribed 7-tool surface, MCP 2026-07-28, package ${CONNECTA_VERSION}.`,
+      `Connecta doctor passed: 1 connector(s) reported by /health, code executed, prescribed 7-tool surface, MCP 2026-07-28, package ${CONNECTA_VERSION}.`,
     );
   });
 
@@ -799,7 +799,9 @@ describe("connecta doctor prints facts, not server text", () => {
     const output = await doctorAgainstFake({
       health: (auth) => ({ status: "ok", connectors: auth, executor: { name: auth.slice("Bearer ".length) } }),
     });
-    expect(output.stdout).toMatch(/^Connecta doctor passed: <unprintable> connector\(s\), code executed, /);
+    expect(output.stdout).toMatch(
+      /^Connecta doctor passed: <unprintable> connector\(s\) reported by \/health, code executed, /,
+    );
     expectNoServerText(output);
   });
 

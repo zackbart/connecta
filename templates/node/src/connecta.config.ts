@@ -77,10 +77,9 @@ export default defineConfig((env: Env) => {
   return {
     storage,
     publicUrl,
-    // Required: can /mcp write? false lets call_destructive_tool and programs
-    // write, with the MCP client approving; true leaves write tools out of
-    // search and describe and refuses every write call. Pools inherit it
-    // unless they set their own readOnly. Startup fails without it.
+    // Required default for the maintainer endpoint and pools. Pools can override
+    // it. A read-only pool may allow exact writes via writes. Search and describe
+    // mark refused writes callable: false. The MCP host controls approval.
     readOnly: false,
     // Required: model-written programs run in a bounded QuickJS child.
     executor: quickJsExecutor(),
@@ -90,20 +89,20 @@ export default defineConfig((env: Env) => {
     // may go unseen until then. 0 relists on every request.
     discovery: { catalogZeroTtlSeconds: 300 },
     auth: clerk ? [clerk] : [],
-    // Required with Clerk: the Clerk user ids (comma-separated in
-    // CONNECTA_MAINTAINERS) who use plain /mcp, which serves every connector,
-    // and the operator UI. They alone administer shared credentials, manage
-    // agent tokens, and read activity. Everyone else uses a pool that lists
-    // them. Agents are never maintainers.
+    // Required with Clerk: comma-separated Clerk user ids in CONNECTA_MAINTAINERS.
+    // Maintainers use /mcp without a named pool, manage shared credentials and
+    // agent tokens, and read activity. Other people listed in a pool use that
+    // pool at the same /mcp URL and get their own connection-management view. Connector members narrow both.
+    // Agents are never maintainers.
     maintainers: clerk
       ? (set("CONNECTA_MAINTAINERS") ?? "")
           .split(",")
           .map((id) => id.trim())
           .filter(Boolean)
       : [],
-    // Each pool serves exactly its tools to its members: Clerk user ids at
-    // plain /mcp (one pool per person, never a maintainer), and "agent:<name>"
-    // for a declared agent at /agent/<name>.
+    // Each pool serves its tools to its members: Clerk user ids at
+    // plain /mcp (one pool per person, never a maintainer), and "agent:<agent>"
+    // for a declared agent at /agent/<pool>.
     // A member connects their own account on the pool's personal connectors.
     // `npm run doctor` checks /agent/local-machine with its token. The starter
     // pool is the agent's base pool, its lowest tier (shared connectors, no

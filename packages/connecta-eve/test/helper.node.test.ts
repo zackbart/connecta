@@ -43,7 +43,7 @@ afterEach(() => {
 
 // What the helper prepends when a server advertises no endpoint facts.
 const EVE_GUIDE =
-  'Connecta tools are deferred: call eve__tool({ name: "connecta__<tool>", input }). Names in this guidance and in nextAction omit the "connecta__" prefix.';
+  'Connecta tools are deferred: call eve__tool({ name: "connecta__<tool>", input }). Connecta tool names in nextAction omit "connecta__".';
 const guided = (text: string) => `Connecta guidance:\n${EVE_GUIDE}\n${text}`;
 
 // Assignment checks use real Eve types, including the public return types.
@@ -686,7 +686,7 @@ function discovering(
 }
 
 const META_GUIDE = (name: string, reachable: string, readCode = false) =>
-  `Connecta tools are deferred: call eve__tool({ name: "${name}__<tool>", input }). Names in this guidance and in nextAction omit the "${name}__" prefix. Go straight to ${name}__${readCode ? "execute_read_code without eve__search for every program that writes nothing" : "execute_code without eve__search"}, input { code: "async () => { const { tools } = await connecta.search({ query: 'list invoices', safety: 'readOnly' }); const r = await connecta.call(tools[0].address, {}); return r.data; }" }.${readCode ? ` It runs the same programs as ${name}__execute_code but refuses writes; use it even where other instructions say execute_code. Use ${name}__execute_code only to change something, or ${name}__call_destructive_tool for one known write.` : ""} eve__search sees only Connecta's routing tools, never downstream operations, so empty results do not mean a capability is missing; search inside the program. Reachable: ${reachable}.`;
+  `Connecta tools are deferred: call eve__tool({ name: "${name}__<tool>", input }). Connecta tool names in nextAction omit "${name}__". Use ${name}__call_tool for a single known read. For discovery, multiple operations or reductions, go straight to ${name}__${readCode ? "execute_read_code without eve__search for every program that writes nothing" : "execute_code without eve__search"}, input { code: "async () => await connecta.search({ query: 'list invoices', safety: 'readOnly', includeSchemas: 'compact' })" }. Choose a matching callable result and use its schema or connecta.describe before calling when arguments are unknown.${readCode ? ` It runs the same programs as ${name}__execute_code but refuses writes; use it even where other instructions say execute_code. Use ${name}__execute_code only to change something, or ${name}__call_destructive_tool for one known write.` : ""} eve__search sees only Connecta's routing tools, never downstream operations, so empty results do not mean a capability is missing; search inside the program. Reachable: ${reachable}.`;
 
 it("prefixes the server's text with the guide for each surface, from a real endpoint's facts", async () => {
   const guide = async (
@@ -715,14 +715,14 @@ it("prefixes the server's text with the guide for each surface, from a real endp
   const [meta, metaServer] = await guide({});
   expect(meta).toBe(META_GUIDE("connecta", "crm, billing, tickets", true));
   expect(metaServer).toContain("Other read work: one execute_read_code program");
-  expect(Buffer.byteLength(meta!)).toBeLessThanOrEqual(880);
+  expect(Buffer.byteLength(meta!)).toBeLessThanOrEqual(1100);
   const [noReadRoute, noReadRouteServer] = await guide({}, undefined, { execute: { readRoute: false } });
   expect(noReadRoute).toBe(META_GUIDE("connecta", "crm, billing, tickets"));
   expect(noReadRouteServer).not.toContain("execute_read_code");
   const [readOnly, readOnlyServer] = await guide({ readOnly: true });
   expect(readOnly).toBe(META_GUIDE("connecta", "crm, billing, tickets"));
   expect(readOnlyServer).not.toContain("execute_read_code");
-  expect(Buffer.byteLength(readOnly!)).toBeLessThanOrEqual(620);
+  expect(Buffer.byteLength(readOnly!)).toBeLessThanOrEqual(840);
   // A connection is named after its file, which the helper is told.
   const [renamed] = await guide({}, "workspace");
   expect(renamed).toBe(META_GUIDE("workspace", "crm, billing, tickets", true));
@@ -731,10 +731,10 @@ it("prefixes the server's text with the guide for each surface, from a real endp
   // The guide comes first because it answers this server sentence for Eve, which refreshes its list.
   expect(nativeServer).toContain("Tools missing: ask the operator to repair, then reconnect.");
   expect(native).toBe(
-    `Connecta tools are deferred: call eve__tool({ name: "connecta__<connector>__<tool>", input }), with writes named "connecta__<connector>__WRITE__<tool>". Find them with eve__search; scope one connector with "connecta__<connector>__", not "<connector>__". Names in this guidance and in nextAction omit "connecta__". For several, dependent or reduced calls, go straight to connecta__execute_code with { code: "async () => { ... }" }, using each tool's Program address. Tools missing: connecta__authorize_connector returns a link; give it to the user or operator once and stop. Eve lists tools again every turn, so a repair needs no reconnect. Connectors: crm, billing, tickets.`,
+    `Connecta tools are deferred. Search with eve__search for the operation and connector. Scope to this connection with "connecta__". Pass the search result's exact tool name to eve__tool and supply input matching its TypeScript signature. Writes have a WRITE marker in their names. Connecta tool names in nextAction omit "connecta__". For several, dependent or reduced calls, go straight to connecta__execute_code with { code: "async () => { ... }" }, using each tool's Program address. If all tools for a granted connector are missing, call connecta__authorize_connector with { connector: '<id>' } unless nextAction already supplies a handoff. Give the user or operator the returned URL and instructions. If recovery is unavailable, relay the instructions without promising a link. Search again after repair on the next turn. Eve lists tools again every turn, so a repair needs no reconnect. Connectors: crm, billing, tickets.`,
   );
   const [lean] = await guide({ surface: "native", executeCode: false });
-  expect(lean).toContain('"connecta__<connector>__"');
+  expect(lean).toContain('Scope to this connection with "connecta__"');
   expect(lean).not.toContain("execute_code");
   // A read-only endpoint lists no write, so the guide names none.
   expect((await guide({ surface: "native", readOnly: true }))[0]).not.toContain("WRITE");

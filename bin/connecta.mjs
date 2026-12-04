@@ -219,8 +219,14 @@ function headerCredential(name) {
 function usage() {
   console.log(`Usage:
   connecta init [directory]
-  CONNECTA_TOKEN=<bearer> connecta doctor [--config] [--url http://localhost:8787] [--pool <name>] [--dotenv <path>]
-  CF_ACCESS_CLIENT_ID=<id> CF_ACCESS_CLIENT_SECRET=<secret> connecta doctor --url https://worker.example`);
+  connecta doctor --pool <pool> [--url <base-url>] [--dotenv <path>]  (agent cta_ token)
+  connecta doctor [--url <base-url>] [--dotenv <path>]  (human MCP bearer on Node/Clerk)
+  connecta doctor --config [--url <base-url>] [--dotenv <path>]  (maintainer Clerk session bearer on Node)
+
+  --url is the deployment base URL (default http://localhost:8787).
+  Inject CONNECTA_TOKEN, CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET from a secret store,
+  or use a private, untracked dotenv file. For an Access-protected Worker, doctor uses both
+  CF_ACCESS service variables for /health. It uses CONNECTA_TOKEN and --pool to check /agent/<pool>.`);
 }
 
 async function init() {
@@ -280,10 +286,15 @@ async function init() {
   console.log("Next:");
   console.log(`  ${shellCd(target)}`);
   console.log("  npm install");
-  console.log("  # Choose readOnly in src/connecta.config.ts: false writes with client approval, true refuses writes.");
+  console.log(
+    "  # Review readOnly in src/connecta.config.ts. false permits writes, and the MCP host decides whether to prompt. Check pool overrides and writes grants separately.",
+  );
   console.log("  # Declare each machine client in agents in src/connecta.config.ts; local-machine is the first.");
   console.log("  npm run --silent rotate-token -- local-machine");
   console.log("  # Save the returned cta_ token privately for your MCP client and doctor.");
+  console.log(
+    "  # For the starter agent, use /agent/local-machine with the saved bearer. For another pool that lists this agent, use /agent/<pool>.",
+  );
   console.log("  npm start");
   console.log("  # README.md covers database paths and Docker provisioning.");
 }
@@ -436,7 +447,7 @@ async function doctor() {
   }
   if (!token && !accessClientId) {
     throw new Error(
-      "Set CONNECTA_TOKEN or a CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET pair so doctor can inspect the MCP surface.",
+      "Set CONNECTA_TOKEN for the MCP or config check. Cloudflare Access service credentials may also be required for the Worker health check.",
     );
   }
   const agent = Boolean(token?.startsWith("cta_"));
@@ -606,7 +617,7 @@ async function checkMcp({ health, executorName, agent, pool, token, authHeaders,
   }
 
   return (
-    `Connecta doctor passed: ${Number.isSafeInteger(health.connectors) ? health.connectors : UNPRINTABLE} connector(s), ` +
+    `Connecta doctor passed: ${Number.isSafeInteger(health.connectors) ? health.connectors : UNPRINTABLE} connector(s) reported by /health, ` +
     `${executeCode ? (executorName ? `${executorName} executed` : "code executed") : "code disabled"}, ` +
     `${native ? "native tool surface" : `prescribed ${toolCount}-tool surface`}, MCP ${printable(negotiatedVersion)}, package ${CONNECTA_VERSION}.`
   );
