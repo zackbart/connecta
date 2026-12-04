@@ -2,6 +2,7 @@
 status: accepted
 date: 2026-11-12
 issues: [1377]
+amends: [0006-pools-are-the-access-model.md]
 supersedes: []
 ---
 

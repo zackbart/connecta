@@ -2,6 +2,7 @@
 status: accepted
 date: 2026-11-27
 issues: [1510]
+amends: [0009-effect-native-rewrite.md]
 supersedes: []
 ---
 

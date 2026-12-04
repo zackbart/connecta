@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-13
 issues: [1416]
 supersedes: []
@@ -13,9 +13,9 @@ registered redirect URIs, and operators wired nine entries that had to agree.
 
 ## Decision
 
-`googleAccount(id, options)` returns an account connector `<id>` with no tools
+In OAuth mode, `googleAccount(id, options)` returns an account connector `<id>` with no tools
 that owns one grant for the union of the products' scopes, plus one product
-connector per product, `<id>_<product>`, each using that grant.
+connector per product, `<id>_<product>`, each using that grant. Delegation returns only the selected product connectors, each using delegated service-account credentials. See [Google account](../documentation/providers.md#google-account).
 
 - **Product connectors, not one merged connector.** A connector has one guide,
   and Gmail's is required. Merging nine would make an agent read every
@@ -46,6 +46,8 @@ reasons above. Referencing one grant from separate per-product factory calls
 was rejected because nine entries would still have to agree.
 
 ## Consequences
+
+Implemented in [#1418](https://github.com/zackbart/connecta/pull/1418).
 
 INV-5 partitions credentials by the connector that holds the grant. Moving to
 `googleAccount()` changes connector ids and grant storage, so people connect

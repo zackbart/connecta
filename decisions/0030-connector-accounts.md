@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-03
 issues: [1545]
 supersedes: []
@@ -16,8 +16,7 @@ choose the account.
 ## Decision
 
 A connector may declare `account: { product, label, address? }`. It is display
-metadata. Discovery groups by `product`, search shows the
-account a query names, and marks a row whose account is still to be chosen. No authorization, pool, classification,
+metadata. Discovery groups by `product`. A grouped search row prefers the named account’s matching address when it is in the group, with a whole-query exact address taking precedence. Search marks a row whose account is still to be chosen. No authorization, pool, classification,
 grant or routing check reads it, and grouping happens after the caller's view is
 applied, so a pool that sees one of two accounts sees an ordinary connector.
 
@@ -37,9 +36,9 @@ did name, so the usage guide tells the agent to use that one. A read row also ac
 a whole label, a whole address or an exact connector id, where a wrong match costs a
 repeated read. Text still picks the address a grouped row shows.
 
-A declared `product` stands in for a missing `title` in search, and is ignored there
-when the connector has a title, so declaring an account never reorders a titled
-connector's results.
+In 0.62.0, [#1559](https://github.com/zackbart/connecta/pull/1559) made a named account's non-stale catalog error take priority. Search marks sibling rows with `accountUnspecified` and `namedAccountUnavailable` and withholds ready calls on those siblings. A named account listed from its last complete catalog still participates in selection. See [Lexical discovery](../documentation/meta-tools.md#lexical-discovery).
+
+A declared `product` stands in for a missing `title` in lexical scoring. Connectors with a title keep that title for scoring. Account matching can still change the representative address of a grouped row.
 
 `googleAccount()` sets `address` only from a fixed delegation `subject`, which every
 call uses. In OAuth mode `accounts` is a consent rule: a grant bound before the rule
@@ -57,15 +56,15 @@ Labels are unique within a product whatever their case or Unicode form, because 
 "work" should match one account. Products are compared exactly, so two different
 products are never merged by accident.
 
-The tool-less connector `googleAccount()` returns holds the grant and nothing to
-call. Beside a visible product connector that declares `account` it takes no
+In OAuth mode, `googleAccount()` also returns the tool-less grant owner. It holds the grant and nothing to call. Beside a visible product connector that declares `account` it takes no
 inventory entry, and endpoint facts mark it `unlisted`, which existing clients
 already honor, unless the pool unlists every such product connector. `authorize_connector` accepts it as before.
 
 ## Consequences
 
-A deployment that declares no `account` serves the same descriptions, search
-pages and endpoint facts; only the built-in `usage` guide gains one line. Adding
+Implemented in [#1546](https://github.com/zackbart/connecta/pull/1546) and [#1547](https://github.com/zackbart/connecta/pull/1547).
+
+The account-specific descriptions, grouping and result attribution require account metadata. The built-in usage guide gained one line for all deployments. [#1547](https://github.com/zackbart/connecta/pull/1547) added [shared account guides](../documentation/meta-tools.md#shared-account-guides) and names the account on call results. It also changed the narrow stashed missing-file case documented in the [0.60.0 release notes](../CHANGELOG.md#0600--2026-12-03). Adding
 `account` changes the program tools' descriptions, so a host that remembers
 approval by description text may ask again.
 

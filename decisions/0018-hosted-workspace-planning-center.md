@@ -7,8 +7,7 @@ supersedes: []
 
 # Keep delegated Workspace and Planning Center API providers
 
-Phase 1 item 5e adopts no hosted capabilities. All seven providers keep their
-current `api()` tools, scopes, classifications, and credentials. Public catalog
+The 2026-10-08 Phase 1 item 5e evaluation adopted no hosted capabilities. All seven providers retained their existing REST tools, scopes, classifications, and credentials. Public catalog
 access proves an advertised contract, not successful operational authorization.
 
 ## Auth and scopes
@@ -19,16 +18,18 @@ It does not document domain-wide delegation or deployment-owned subject mapping.
 Connecta instead signs service-account JWTs for the subject deployment config
 maps from the admitted caller. Tool arguments cannot select that subject, and
 an unmapped caller gets `auth_required`. Neither a catalog response nor OAuth
-support proves this isolation survives a switch. No OAuth fallback is added.
+support proves this isolation survives a switch. The October evaluation added no OAuth fallback. [#1380](https://github.com/zackbart/connecta/pull/1380) later added explicit OAuth alongside delegation for the REST providers. [ADR 0024](./0024-oauth-account-restrictions.md) records the consent restrictions added afterward.
 
-| Provider | Current delegated scopes, under `https://www.googleapis.com/auth/` | Hosted setup scopes under that prefix                                     | Decision                                                                                    |
-| -------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Gmail    | `gmail.readonly`, `gmail.compose`                                  | Same                                                                      | Equal scope names do not prove delegated auth or the current draft-only behavior. Keep API. |
-| Drive    | `drive`                                                            | `drive.readonly`, `drive.file`                                            | Different grant coverage, especially existing files and sharing. Keep API.                  |
-| Docs     | `documents`                                                        | `documents.readonly`, `documents`, `drive.readonly`, `drive.file`         | Additional Drive grants and unproven delegated auth. Keep API.                              |
-| Sheets   | `spreadsheets`                                                     | `spreadsheets.readonly`, `spreadsheets`, `drive.readonly`, `drive.file`   | Additional Drive grants and unproven delegated auth. Keep API.                              |
-| Slides   | `presentations`                                                    | `presentations.readonly`, `presentations`, `drive.readonly`, `drive.file` | Additional Drive grants and unproven delegated auth. Keep API.                              |
-| Forms    | `forms.body`, `forms.responses.readonly`                           | No Forms server listed                                                    | Keep API.                                                                                   |
+| Provider | Delegated scopes at the October 2026 evaluation, under `https://www.googleapis.com/auth/` | Hosted setup scopes under that prefix                                     | Decision                                                                                        |
+| -------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Gmail    | `gmail.readonly`, `gmail.compose`                                                         | Same                                                                      | Equal scope names do not prove delegated auth or the draft-only behavior at the time. Keep API. |
+| Drive    | `drive`                                                                                   | `drive.readonly`, `drive.file`                                            | Different grant coverage, especially existing files and sharing. Keep API.                      |
+| Docs     | `documents`                                                                               | `documents.readonly`, `documents`, `drive.readonly`, `drive.file`         | Additional Drive grants and unproven delegated auth. Keep API.                                  |
+| Sheets   | `spreadsheets`                                                                            | `spreadsheets.readonly`, `spreadsheets`, `drive.readonly`, `drive.file`   | Additional Drive grants and unproven delegated auth. Keep API.                                  |
+| Slides   | `presentations`                                                                           | `presentations.readonly`, `presentations`, `drive.readonly`, `drive.file` | Additional Drive grants and unproven delegated auth. Keep API.                                  |
+| Forms    | `forms.body`, `forms.responses.readonly`                                                  | No Forms server listed                                                    | Keep API.                                                                                       |
+
+The Gmail comparison predates [#1402](https://github.com/zackbart/connecta/pull/1402), which made the REST provider full read-write by default. See the [Gmail provider contract](../documentation/providers.md#gmail) for current scopes and capabilities.
 
 [Planning Center's setup](https://help.planningcenter.com/en/151880-connect-ai-tools-to-planning-center.html)
 requires account sign-in and product authorization, subject to user permissions
@@ -38,9 +39,8 @@ There is no public evidence that the current PAT application ID/secret with
 HTTP Basic is accepted. Its [public resource metadata](https://mcp.planningcenteronline.com/.well-known/oauth-protected-resource)
 advertises `mcp:read`, `mcp:write`, product reads for People, Services, Groups,
 Registrations, Check-Ins, Calendar, Giving, Publishing, and `mcp:people:write`.
-The exact product scope strings are recorded in `planning-center/drift.json`.
-Current PAT auth does not request OAuth scopes; the provider's `apps` option
-confines paths rather than granting downstream permissions. Advertised OAuth
+The exact product scope strings are recorded in the [October drift evidence](https://github.com/zackbart/connecta/blob/d8fdce6dee6001bbb85ae25857efd800c3c5ebb7/src/providers/planning-center/drift.json#L427-L438).
+PAT auth requires no OAuth scopes. The October API's `apps` option confined paths without granting downstream permissions. The [current Planning Center provider](../documentation/providers.md#planning-center) uses `excludeApps` to remove product endpoints and named tools. Advertised OAuth
 scopes are not proof of equivalent PAT access. Tool annotations remain unverified.
 
 ## Capability evaluation
@@ -48,7 +48,7 @@ scopes are not proof of equivalent PAT access. Tool annotations remain unverifie
 On 2026-10-08, credential-free JSON-RPC `tools/list` returned complete catalogs
 from `https://{gmail,drive,docs,sheets,slides}mcp.googleapis.com/mcp/v1`.
 Their 43 names and four behavioral hints are reviewed in each provider's
-`drift.json`. No schema is vendored and no operational tool was called.
+[historical `drift.json`](https://github.com/zackbart/connecta/tree/d8fdce6dee6001bbb85ae25857efd800c3c5ebb7/src/providers). No schema is vendored and no operational tool was called.
 The local comparison uses `index.ts` at `e78f2556`, including its result bounds,
 pagination, projections, and write safeguards. Similar operations below are
 coverage candidates, not claims of equivalent argument/result contracts.
@@ -57,7 +57,7 @@ Every row keeps the API implementation. The auth gate above applies to every
 Google tool; the additional coverage and annotation findings explain why a
 future migration must also be selective.
 
-| Provider/capability              | Hosted tools or public claim                                                                                                                                                                                                                                                                                                               | Current API comparison and annotation evidence                                                                                                                                                                                                                                                                                                                                                          |
+| Provider/capability              | Hosted tools or public claim                                                                                                                                                                                                                                                                                                               | October 2026 API comparison and annotation evidence                                                                                                                                                                                                                                                                                                                                                     |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Gmail reads                      | `search_threads`, `get_thread`, `get_message`, `list_labels`, `list_drafts`, `get_draft`                                                                                                                                                                                                                                                   | Same six local names, all hosted `readOnlyHint: true`. Local thread cursors detect changes and bodies/results are bounded. Local `get_attachment` adds charset-aware text and bounded binary base64 using immutable partId, with inline-data support and declared-size refusals before downloads. The hosted catalog has no matching attachment read. Those guarantees need separate equivalence proof. |
 | Gmail draft creation             | `create_draft`                                                                                                                                                                                                                                                                                                                             | Local write; hosted read hint false and destructive hint false. Reply/header preservation and mailbox ownership need proof.                                                                                                                                                                                                                                                                             |
@@ -80,6 +80,8 @@ future migration must also be selective.
 | Planning Center People writes    | Vendor advertises profile notes and filling forms                                                                                                                                                                                                                                                                                          | `add_person_note` is a candidate; filling forms is additional to local form/submission reads. Annotation and PAT equivalence unproven. Keep API.                                                                                                                                                                                                                                                        |
 | Planning Center remaining writes | Vendor limits writes to People notes/forms                                                                                                                                                                                                                                                                                                 | Keep `create_person`, `update_person`, `add_person_email`, `add_person_phone_number`, `run_list`, `add_workflow_card`, `apply_workflow_card_action`, `add_workflow_card_note`, `schedule_plan_person`, `add_plan_item`, `add_group_member`, and the confined `pco_api_mutate` escape hatch. Scheduling, workflows, and group writes remain API-only.                                                    |
 
+The [Planning Center 0.35 migration](../documentation/provider-migration-0.35.md#planning-center) maps the retired names and the old mutation hatch in this evaluation to the indexed API.
+
 Planning Center coverage comes from its
 [official announcement](https://www.planningcenter.com/blog/2026/08/announcing-the-planning-center-mcp-connect-chatgpt-claude-and-other-ai-tools).
 Protected annotations are unknown, not inferred from product prose. A reviewed
@@ -91,13 +93,10 @@ change runtime classification.
 
 Adoption requires authenticated evidence for the deployed auth model, exact
 scope and capability coverage, and tests of subject isolation before changing
-Google defaults. Recheck preview enrollment, the draft-only Gmail boundary,
+Google defaults. Recheck preview enrollment, Gmail's then-draft-only boundary,
 Drive deletion/sharing, and API-only Planning Center writes. No deployment
 credentials belong in CI, and no baseline updates happen automatically.
 
-The separate Provider drift workflow runs on provider-path PRs and weekly.
-It compares current public REST contracts and Google catalog names/hints,
-retains explicit manual findings for Forms and protected Planning Center,
-and publishes a summary and artifacts. It has read-only repository permission,
-no secrets, no issue filing, and no dependency from the aggregate `check` gate.
-Its job is advisory even if setup, parsing, or networking fails.
+In October 2026, the separate Provider drift workflow ran on provider-path PRs and weekly. It compared public REST contracts and Google catalog names and hints, retained explicit manual findings for Forms and protected Planning Center, and published a summary and artifacts. It had read-only repository permission, no secrets, no issue filing, and no dependency from the aggregate `check` gate. Its job was advisory even if setup, parsing, or networking failed.
+
+On October 21, [#918](https://github.com/zackbart/connecta/pull/918) removed provider-PR triggers; on October 22, [#943](https://github.com/zackbart/connecta/pull/943) retired the hosted comparisons. The [current Provider drift workflow](../.github/workflows/provider-drift.yml) scans public REST contracts weekly and on demand, publishes advisory summaries and artifacts, and stays outside the aggregate check gate.
