@@ -13,7 +13,6 @@ identify individual messages. Join a message's label ids to label names with `li
 use fixed ids (`INBOX`, `UNREAD`, `STARRED`, `IMPORTANT`, `SPAM`, `TRASH`),
 user labels opaque ones such as `Label_12`.
 A draft has a stable draft id and a message id that changes on each update.
-See Draft recovery for how to reconcile a save.
 
 `search_threads.items` are threads with thread ids; read each thread to get its message ids.
 `get_thread` pages long threads.
@@ -63,6 +62,9 @@ read Reply-To, From, To and Cc with `gmail_api_read` at `/messages/<id>`. Build
 explicit To and Cc lists including the reply target and intended original To and
 Cc recipients; deduplicate across both lists and exclude the sending mailbox and
 its aliases. Original To and Cc recipients are included only when supplied.
+Provide a nonempty To list of intended recipients after excluding sending
+identities. If only intended Cc recipients remain, put one in To or ask who
+should be in To. Stop if no intended recipient remains.
 Keep the reply subject to retain the Gmail thread. A forward attaches the
 original as an .eml, with its files, in the same thread; only its Bcc headers
 are removed. Gmail
@@ -85,9 +87,9 @@ unstated setting keeps its current value.
 
 ## Draft recovery
 
-A reply draft inherits the message's thread, reply headers, subject and
-recipients unless restated. Apply the reply-all recipient rule above to new reply
-drafts. Keep the reply subject to retain the Gmail thread.
+A new reply draft uses the original thread and reply headers and follows the
+Sending section's subject and recipient defaults. Apply the same explicit
+reply-all recipient rule.
 Copied threading headers must remain intact ASCII. RFC message ids, comments
 and legacy threading phrases are accepted; damaged or withheld tokens cause
 a refusal before any draft write.

@@ -101,9 +101,9 @@ task asks for.
 <!-- when: webhooks -->
 ## Webhooks
 
-Signing keys, private destinations and event payloads stay withheld. Status and
-event metadata can be read when all products are available. A product-limited
-connection with Webhooks enabled can read subscriptions only.
+Signing keys, private destinations and event payloads stay withheld. When
+Webhooks is enabled, subscriptions and available event types are readable.
+Reading recorded webhook events and deliveries requires all products to be enabled.
 <!-- end -->
 
 <!-- when: api -->

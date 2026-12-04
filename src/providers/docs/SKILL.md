@@ -17,8 +17,10 @@ A missing document may be absent or inaccessible to the connection's Google acco
 
 The rendering follows document tabs, including nested tabs. Headers, footers,
 positioned objects and comments are not rendered; `notRendered` flags omitted
-document elements such as headers, footers and positioned objects. Read comments
-through Drive regardless of the Docs omission list. Suggested insertions and deletions can appear together without marks.
+document elements such as headers, footers and positioned objects. Where Google
+grants access, read preview comments using `docs_api_read` at `/documents/<id>`
+with `query: {includeTabsContent: true, suggestionsViewMode: "SUGGESTIONS_INLINE", commentsViewMode: "COMMENTS_VIEW_MODE_INCLUDED"}`.
+Suggested insertions and deletions can appear together without marks.
 An accepted or rejected suggestions preview cannot supply edit indexes.
 For indexes only, call `get_document` with `withIndexes: true` and `maxChars: 0`.
 Continue with `page.nextCursor` as `cursor` and the same arguments. Indexed body
@@ -53,9 +55,5 @@ it. Otherwise read that document and add only what is missing. Creating again
 would make another document. If the create reply lost its id, search Drive for
 the title before attempting a fresh create.
 
-The named rendering omits comments. Where Google grants access, read preview
-comments through `docs_api_read` with `query.includeTabsContent: true`,
-`query.suggestionsViewMode: SUGGESTIONS_INLINE` and
-`query.commentsViewMode: COMMENTS_VIEW_MODE_INCLUDED`. Comment and suggestion
-mutations are unavailable here. Copying a template or choosing a destination folder also belongs to
+Comment and suggestion mutations are unavailable here. Copying a template or choosing a destination folder also belongs to
 Drive; a Docs create starts in My Drive's root.
