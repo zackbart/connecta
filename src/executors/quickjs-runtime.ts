@@ -46,6 +46,7 @@ const MAX_LOG_MARKER_TRANSPORT_BYTES = Math.max(
 // Bounds what one host result puts in the guest. This still lets guest code
 // reduce data more than ten times larger than connecta's final response budget.
 const MAX_HOST_RESULT_BYTES = 256 * 1024;
+const TEXT_CHUNK_CHARS = 16_384;
 
 function logTransportBytes(entry: string): number {
   // The log is encoded into ExecutionPayload, then that payloadJson string is
@@ -83,6 +84,7 @@ function setupScript(providers: ExecutorProvider[]): string {
   const log = globalThis.__log;
   const parse = JSON.parse;
   const stringify = JSON.stringify;
+  const slice = Function.prototype.call.bind(String.prototype.slice);
   const freeze = Object.freeze;
   const ProxyConstructor = Proxy;
   const create = Object.create;
@@ -90,7 +92,7 @@ function setupScript(providers: ExecutorProvider[]): string {
   delete globalThis.__log;
   globalThis.console = (() => {
     const fmt = (x) => { if (typeof x === "string") return x; try { return stringify(x); } catch { return String(x); } };
-    const emit = (...a) => log(a.map(fmt).join(" "));
+    const emit = (...a) => log(stringify(slice(a.map(fmt).join(" "), 0, ${MAX_LOG_ENTRY_CHARS + 1})));
     return { log: emit, info: emit, warn: emit, error: emit, debug: emit };
   })();
   const invoke = async (ns, fn, args) => {
@@ -185,9 +187,9 @@ function installBridge(
       return;
     }
     if (logBudgetSpent) return;
-    // Cap the entry before retaining it: `getString` yields a transient copy,
+    // Cap the entry before retaining it: decoding yields a transient copy,
     // but slicing here keeps only a bounded string alive in `logs`.
-    let entry = ctx.getString(h);
+    let entry = JSON.parse(ctx.getString(h)) as string;
     if (entry.length > MAX_LOG_ENTRY_CHARS) {
       entry = `${tokenPrefix(entry, MAX_LOG_ENTRY_CHARS)}…[entry truncated]`;
     }
@@ -344,6 +346,7 @@ export async function executeQuickJs(
   });
 
   let describeError: QuickJSHandle | undefined;
+  let encodeTextChunk: QuickJSHandle | undefined;
   const logs: string[] = [];
   const bridge = installBridge(ctx, providers, logs, onLog);
   // A failed free leaves this child's WASM module unusable, but the answer is already in host memory.
@@ -358,6 +361,7 @@ export async function executeQuickJs(
   const finish = <T extends ExecuteResult>(r: T): T & { tornDown: Promise<boolean> } => {
     bridge.aborted = true;
     describeError?.dispose();
+    encodeTextChunk?.dispose();
     for (const failure of bridge.failures) failure.error.dispose();
     bridge.failures.length = 0;
     // Outstanding host calls still hold deferred-promise handles; their
@@ -479,6 +483,35 @@ export async function executeQuickJs(
   }
   describeError = described.value;
 
+  const textEncoder = runGuest(() =>
+    ctx.evalCode(`(() => {
+        const stringify = JSON.stringify;
+        const slice = Function.prototype.call.bind(String.prototype.slice);
+        return (text, start) => stringify(slice(text, start, start + ${TEXT_CHUNK_CHARS}));
+      })()`),
+  );
+  if (textEncoder.error) {
+    const rejection = rejected(textEncoder.error);
+    textEncoder.error.dispose();
+    return finish(rejection);
+  }
+  const encodeChunk = textEncoder.value;
+  encodeTextChunk = encodeChunk;
+  const readText = (text: QuickJSHandle): { value: string } | { error: QuickJSHandle } | { exhausted: true } => {
+    const parts: string[] = [];
+    for (let start = 0; ; start += TEXT_CHUNK_CHARS) {
+      const startHandle = ctx.newNumber(start);
+      const encoded = runGuest(() => ctx.callFunction(encodeChunk, ctx.undefined, text, startHandle));
+      startHandle.dispose();
+      if (encoded.error) return { error: encoded.error };
+      const part = JSON.parse(ctx.getString(encoded.value)) as string;
+      encoded.value.dispose();
+      if (cpuUsedMs >= cpuTimeMs) return { exhausted: true };
+      parts.push(part);
+      if (part.length < TEXT_CHUNK_CHARS) return { value: parts.join("") };
+    }
+  };
+
   const setup = runGuest(() => ctx.evalCode(setupScript(providers)));
   if (setup.error) {
     const rejection = rejected(setup.error);
@@ -515,9 +548,20 @@ export async function executeQuickJs(
       }
       const state = ctx.getPromiseState(promiseHandle);
       if (state.type === "fulfilled") {
-        const result: unknown = runGuest(() => ctx.dump(state.value));
+        if (ctx.typeof(state.value) !== "string") {
+          const result: unknown = runGuest(() => ctx.dump(state.value));
+          state.value.dispose();
+          return { result };
+        }
+        const text = readText(state.value);
         state.value.dispose();
-        return { result };
+        if ("exhausted" in text) return { result: undefined, error: cpuTimeoutError };
+        if ("error" in text) {
+          const rejection = rejected(text.error);
+          text.error.dispose();
+          return rejection;
+        }
+        return { result: text.value };
       }
       if (state.type === "rejected") {
         const rejection = rejected(state.error);

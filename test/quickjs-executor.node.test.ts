@@ -78,6 +78,60 @@ describe("quickJsExecutor", () => {
     15_000,
   );
 
+  it("keeps text after an embedded NUL in scalar, nested and log values", async () => {
+    const text = "a\u0000b";
+    const out = await executor.execute(
+      `async () => { console.log(${JSON.stringify(text)}); console.log("x", ${JSON.stringify(text)}); return ${JSON.stringify(text)}; }`,
+      [],
+    );
+    expect(out).toEqual({ result: text, logs: [text, `x ${text}`] });
+    const nested = await executor.execute(
+      `async () => ({ text: ${JSON.stringify(text)}, list: [${JSON.stringify(text)}] })`,
+      [],
+    );
+    expect(nested).toEqual({ result: { text, list: [text] } });
+    const bridged = await executor.execute("async () => host.get()", [
+      { name: "host", fns: { get: async () => text } },
+    ]);
+    expect(bridged).toEqual({ result: text });
+    const spanning = `${"x".repeat(16_383)}😀\u0000b\ud800`;
+    const chunked = await executor.execute(`async () => ${JSON.stringify(spanning)}`, []);
+    expect(chunked).toEqual({ result: spanning });
+  });
+
+  it("keeps long escaped text within a constrained guest heap", async () => {
+    const small = quickJsExecutor({ memoryLimitBytes: 4 * 1024 * 1024, cpuTimeMs: 5_000 });
+    onTestFinished(() => small.close?.());
+    const logged = await small.execute(`async () => { console.log("\\n ".repeat(1_310_720)); return 1; }`, []);
+    expect(logged.error).toBeUndefined();
+    expect(logged.result).toBe(1);
+    expect(logged.logs?.[0]).toMatch(/…\[entry truncated\]$/);
+    const returned = await small.execute(`async () => "\\u0000".repeat(819_200) + "b"`, []);
+    expect(returned.error).toBeUndefined();
+    expect(returned.result).toBe(`${"\u0000".repeat(819_200)}b`);
+    const lines = await small.execute(`async () => "\\n".repeat(2_621_440)`, []);
+    expect(lines.error).toBeUndefined();
+    expect(lines.result).toBe("\n".repeat(2_621_440));
+  });
+
+  it("refuses a string return whose transfer exceeds the guest CPU budget", async () => {
+    const tight = quickJsExecutor({ memoryLimitBytes: 4 * 1024 * 1024, cpuTimeMs: 50 });
+    onTestFinished(() => tight.close?.());
+    const out = await tight.execute(`async () => "\\u0000".repeat(819_200) + "b"`, []);
+    expect(out).toEqual({ result: undefined, error: "Execution exceeded the 50ms guest CPU budget." });
+  });
+
+  it.each([
+    ["a string address", `connecta.call("tickets.list")`, "tickets.list"],
+    ["a request object", `connecta.call({ address: "tickets.list" })`, "tickets.list"],
+    ["no address", `connecta.call({})`, "connecta.call"],
+  ])("names the called address for an oversized host result from %s", async (_label, call, label) => {
+    const out = await executor.execute(`async () => ${call}`, [
+      { name: "connecta", fns: { call: async () => "x".repeat(300 * 1024) } },
+    ]);
+    expect(out.error).toBe(`Host result from ${label} exceeds the 262144-byte serialized bridge limit.`);
+  });
+
   it("measures the bridge limit in UTF-8 bytes, not UTF-16 code units", async () => {
     const payload = "😀".repeat(70_000);
     const ex = executor;
