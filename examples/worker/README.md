@@ -603,7 +603,7 @@ database's primary: two isolates claiming the same key cannot both win.
 
 0.28 shipped three storage shapes in this example, each deployed with
 Wrangler. Complete and verify the storage upgrade on the existing deployment
-using the approved procedure. Then
+first. Then
 [move it to Alchemy](#moving-a-wrangler-deployed-worker-to-alchemy).
 Each shape moves to the one `CONNECTA_DB` binding:
 
