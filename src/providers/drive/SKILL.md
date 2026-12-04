@@ -25,7 +25,8 @@ may narrow and `maxBytes` may change between pages. Hatch paths omit `/drive/v3`
 ## Content and file decisions
 
 The content workflow exports Docs as Markdown, Sheets as CSV of the first
-sheet only, and Slides as text. Other text files retain their declared charset.
+sheet only, and Slides as text. Other text files are decoded using the response’s
+declared charset, with UTF-8 used when it is missing or unsupported.
 Small binary files can be returned as base64. A drawing, unsupported native
 file, folder, shortcut or oversized binary returns an unavailable explanation.
 For a shortcut, read its target id instead. Drive exports at most 10 MB.
@@ -40,7 +41,9 @@ through a safe source before trying the workflow again.
 A file or copy inherits its destination folder's access. Read permission holders
 before moving, copying or creating in a shared folder, and read them again after
 changing access. Inherited permissions name the parent folder or shared drive
-that must be changed instead. An owner cannot be removed or replaced here.
+that must be changed instead. An owner cannot be removed or replaced through
+permission changes here. Moving an item into a shared drive can transfer its
+ownership to that drive.
 
 All new grants use `share_file`, which sends no notification email by default.
 Confirm intent before granting `anyone` or domain access. Permission creation
@@ -49,6 +52,7 @@ owns grantee validation and notification behavior.
 
 Content updates replace the complete content. A create with an uncertain outcome
 needs a search for the intended file before another create. Recoverable trash
-can be restored for 30 days. Permanent deletion, ownership transfer, watch
+can be restored for 30 days. Permanent deletion, explicit ownership transfer via
+permission changes or ownership-transfer parameters, watch
 registration, credential minting and generic media transport are outside the
 hatch. Use the named content and upload workflows for bounded bytes.

@@ -16,13 +16,18 @@ A missing document may be absent or inaccessible to the connection's Google acco
 ## Read before editing
 
 The rendering follows document tabs, including nested tabs. Headers, footers,
-floating images and comments are not rendered; `notRendered` names omitted
-kinds. Suggested insertions and deletions can appear together without marks.
+positioned objects and comments are not rendered; `notRendered` flags omitted
+document elements such as headers, footers and positioned objects. Read comments
+through Drive regardless of the Docs omission list. Suggested insertions and deletions can appear together without marks.
 An accepted or rejected suggestions preview cannot supply edit indexes.
-Indexed rows page with `page.nextCursor`; keep the same arguments, starting
-with `maxChars: 0` when only indexes are needed.
+For indexes only, call `get_document` with `withIndexes: true` and `maxChars: 0`.
+Continue with `page.nextCursor` as `cursor` and the same arguments. Indexed body
+paragraph, table and table-of-contents rows page at 64 KiB.
 
-Use the inline view's UTF-16 start/end indexes and revision to plan edits.
+Call `get_document` with `suggestions: "inline"` and `withIndexes: true` to
+plan edits using UTF-16 start/end indexes and revision. Omission uses Google's
+access-dependent view; accepted and rejected views are previews. Google may
+refuse inline if access to suggestions is unavailable.
 Indexes shift after each edit, including earlier requests in the same atomic
 batch. Apply independent deletions from the end backwards. A revision is a
 precondition, never an idempotency key. Re-read and recompute after a revision
@@ -48,6 +53,9 @@ it. Otherwise read that document and add only what is missing. Creating again
 would make another document. If the create reply lost its id, search Drive for
 the title before attempting a fresh create.
 
-Preview comment and suggestion mutations are unavailable. Comments belong to
-Drive. Copying a template or choosing a destination folder also belongs to
+The named rendering omits comments. Where Google grants access, read preview
+comments through `docs_api_read` with `query.includeTabsContent: true`,
+`query.suggestionsViewMode: SUGGESTIONS_INLINE` and
+`query.commentsViewMode: COMMENTS_VIEW_MODE_INCLUDED`. Comment and suggestion
+mutations are unavailable here. Copying a template or choosing a destination folder also belongs to
 Drive; a Docs create starts in My Drive's root.

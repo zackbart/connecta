@@ -8,13 +8,9 @@
 ## Identity first
 
 The People person id joins products; names repeat, so join on `person_id`.
-Memberships, scheduled people and workflow cards have their own ids. `get_me`
-gives the organization's time zone: bare dates mean its local day, and exact
-boundaries need an offset. Name filters are exact unless the value ends in `%`.
-
-An old person id may be merged: read `/people/v2/person_mergers` with
-`where[person_to_remove_id]` and follow `person_to_keep_id`. An empty history
-does not prove no merge happened.
+Memberships, scheduled people and workflow cards have their own ids. Bare dates
+mean the organization’s local day. Use an explicit offset for exact boundaries
+and obtain its time zone before converting a date without one.
 
 Pastoral data: reduce inside `execute_code` and return aggregates unless the task
 needs named people. Named reads omit some fields; read the indexed record when the
@@ -22,6 +18,10 @@ task needs them.
 
 <!-- when: people -->
 ## People
+
+`get_me` gives the organization’s time zone. An old person id may be merged:
+read `/people/v2/person_mergers` with `where[person_to_remove_id]` and follow
+`person_to_keep_id`. An empty history does not prove no merge happened.
 
 Workflow cards join people to a workflow and its ordered steps. Custom values and
 form answers need their field records for names and types.
@@ -101,8 +101,9 @@ task asks for.
 <!-- when: webhooks -->
 ## Webhooks
 
-Signing keys, private destinations and event payloads stay withheld; status and
-event metadata remain available for audits.
+Signing keys, private destinations and event payloads stay withheld. Status and
+event metadata can be read when all products are available. A product-limited
+connection with Webhooks enabled can read subscriptions only.
 <!-- end -->
 
 <!-- when: api -->

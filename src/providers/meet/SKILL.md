@@ -20,15 +20,17 @@ nothing about the meeting.
 
 ## Joining Calendar, Drive and Docs
 
-A Calendar event's `conferenceData.conferenceId` is the meeting code, and its
-video entry point is the same `meet.google.com` link. Resolve it with
-`get_space`, then list that space's conference records; an event recurring in
-one space shares a space, so choose its conference by start time.
+Use a Calendar event’s `meetLink` only when its host is `meet.google.com`. If
+inspecting the indexed event, use `conferenceData.conferenceId` only when
+`conferenceData.conferenceSolution.key.type` is `hangoutsMeet`. Resolve it with
+`get_space`, then select the conference record by start time.
 
 A recording's `driveDestination.file` is a Drive file id (an MP4). A
 transcript's or smart note's `docsDestination.document` is a Google Docs
-document id. Read their content through a Drive or Docs connection; the
-`exportUri` links open only with the reader's own Google access. Artifacts are
+document id. Use `driveDestination.exportUri` for playback with the reader’s own
+Google access. `get_file_content` returns MP4 bytes only if the whole binary fits
+its 1 MiB cap and result budget. Use Docs for transcripts and smart notes, or
+`list_transcript_entries` for available transcript text. Artifacts are
 saved to the organizer's Drive, so another attendee may be unable to open them.
 `state` is `FILE_GENERATED` only once the file is ready; `STARTED` or `ENDED`
 means it is still being produced.

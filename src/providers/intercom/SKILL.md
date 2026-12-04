@@ -17,9 +17,10 @@ events. `part_type` says which; a `note` is teammate-only, and parts typed
 read the conversation for them.
 
 Reading a conversation without `page` returns only its 500 most recent parts.
-To read a whole thread, send `page` 1 (with `per_page` up to 500): parts then
-come oldest first, and the read's next cursor continues until no page
-remains. Part-type and `parts_created_after`/`parts_created_before` filters
+To read a whole thread, call `intercom_api_read` on `/conversations/<id>` with
+`query: {page: 1, per_page: 500}`. Parts come oldest first. On subsequent calls,
+pass `page.nextCursor` as top-level `cursor`, omit `query.page`, and keep
+`per_page` and part filters unchanged until no page remains. Part-type and `parts_created_after`/`parts_created_before` filters
 apply before paging. `conversation_parts.total_count` counts only the parts in
 that response, never the conversation's total.
 

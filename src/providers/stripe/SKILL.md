@@ -8,7 +8,9 @@
 ## Account and money
 
 Before investigating a payment or moving money, confirm the account and mode
-with `get_stripe_account_info`. A Connect account's objects belong to that
+with `get_stripe_account_info` when permitted. If refused, use the configured
+mode and connected-account ID when present. If identity still matters and is
+unclear, obtain it from the operator before attributing data or moving money. A Connect account's objects belong to that
 account, rather than the platform's account. Sandbox objects do not establish anything about live
 customers, revenue or payouts.
 
