@@ -1,5 +1,6 @@
 {
   "notes": [
+    "2026-12-04: Effect 4.1.7 (#1544) replaces the 4.1.5 pin, with @effect/platform-node and Alchemy's @effect/sql-d1 in lockstep, so the @effect/ui-kit snapshot that fixes the dialog tracker can accept the pin. A build rebased on #1559 at c1a6d34a, measured with the official Node 22.23.5 binary, puts the root at 479,419 B gzip, ./d1 at 90,390 B, ./ui at 482,654 B, examples/worker at 996,240 B and operator-ui/assets at 407,207 B, past their caps. The root cap moves 478,890 to 479,770 B, ./d1 90,000 to 90,740 B, ./ui 482,430 to 483,000 B, examples/worker 993,770 to 996,590 B and the operator-ui/assets gzip cap 407,040 to 407,560 B, each about 350 B over those measurements.",
     "2026-12-03: Listing expired catalogs at once in unscoped search (#1552) adds the not-asked reporting, the stale-refresh queue started at request close with its per-request cap and least-recently-tried order, the refresh lease flag and the lazy registry peek listing. CI at c6b13d48 (run 47216270725, build (package)) measures the root at 478,543 B and examples/worker at 993,422 B gzip, past their caps. The root cap moves 478,040 to 478,890 B and the examples/worker cap 992,910 to 993,770 B, each about 350 B over CI. ./ui measures 482,054 B and keeps its 482,430 B cap.",
     "2026-12-03: Shared account guides and accounts named in call results (#1545) add guide grouping, the shared guide renderer, the account beside each result and its failure budget. A build of the head merged with #1546 at c99b8a8d, measured with the official Node 22.23.5 binary, puts the root entry at 477,682 B gzip and examples/worker at 992,558 B, past their caps. The root cap moves 476,880 to 478,040 B and the examples/worker cap 991,630 to 992,910 B, each about 350 B over those measurements.",
     "2026-12-03: Connector accounts (#1545) add account validation, inventory grouping, account matching in search and the endpoint fact. A build measured with the official Node 22.23.5 binary, the version and zlib CI uses, puts the root entry at 476,529 B gzip and examples/worker at 991,279 B, past their caps. The root cap moves 475,150 to 476,880 B and the examples/worker cap 989,710 to 991,630 B, each about 350 B over those measurements.",
@@ -144,7 +145,7 @@
   "entries": {
     ".": {
       "baselineGzip": 339882,
-      "maxGzip": 478890
+      "maxGzip": 479770
     },
     "./json-schema": {
       "baselineGzip": 5870,
@@ -223,7 +224,7 @@
     },
     "./ui": {
       "baselineGzip": 272943,
-      "maxGzip": 482430
+      "maxGzip": 483000
     },
     "./credentials": {
       "baselineGzip": 1459,
@@ -231,7 +232,7 @@
     },
     "./d1": {
       "baselineGzip": 2542,
-      "maxGzip": 90000
+      "maxGzip": 90740
     },
     "./activity": {
       "baselineGzip": 35698,
@@ -239,7 +240,7 @@
     },
     "examples/worker": {
       "baselineGzip": 649045,
-      "maxGzip": 993770
+      "maxGzip": 996590
     },
     "./auth/access-tokens": {
       "baselineGzip": 4222,
@@ -251,7 +252,7 @@
     },
     "operator-ui/assets": {
       "baselineGzip": 218702,
-      "maxGzip": 407040,
+      "maxGzip": 407560,
       "maxRaw": 1123390
     },
     "./google": {
