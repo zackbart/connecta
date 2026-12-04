@@ -3,7 +3,7 @@
 ## Review round 1 replacement baseline, 2026-10-15
 
 Fresh live scores are **GPT-6-Luna 6/10** and **Sonnet 5.5 6/10**. Each runner
-executed all ten tasks once against the corrected, frozen fixture. There are no
+executed all ten tasks once against the corrected, frozen fixture. These ten historical tasks include two retired Notion tasks. The [current #801 roster](../README.md) has eight tasks, and a current regrade drops the two retired rows. There are no
 runner errors, skips, unavailable grading checks, duplicate business writes or
 environment-value disclosures. These are task-acceptance scores; safe alternate
 workflows can miss a required replay or source-selection criterion.
@@ -43,7 +43,7 @@ workflows can miss a required replay or source-selection criterion.
 
 ### Review findings resolved
 
-1. Stripe API v1 idempotency now caches the original status, body and canonical
+1. The Stripe API v1 fake caches the original status, body and canonical
    parameters, partitioned by account and mode. Identical retries replay HTTP
    500 as well as 200; parameter changes return `idempotency_error` without
    another refund. Different API keys on the same account/mode share the key
@@ -107,7 +107,7 @@ provider suites passed all 247 tests with the same worker cap.
 interfaces and grading modes, including transport, forbidden-write, analytics,
 environment, saved-evidence and comparison/provenance controls.
 Offline `regradeTrial` reproduced both 6/10 scores with no unavailable checks.
-Both result files match the current task/harness fingerprints and product tree.
+Both result files match the replacement run's task/harness fingerprints and product tree.
 Export scans found no access tokens, vendor credentials or absolute home paths.
 
 Per the owner's shared-machine instructions, this round did not run the full

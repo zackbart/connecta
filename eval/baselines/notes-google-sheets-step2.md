@@ -8,8 +8,8 @@ Seven fake-only workflows compare main's nine named tools with the nine retained
 workflows plus four `sheets_api_*` tools. The [JSON summary](./google-sheets-step2.json)
 retains all 56 trials, checks, final answers, requested/served models, CLI metadata,
 per-tool attempts (including Drive), discovery bytes, writes and source/protocol
-hashes. Original unmodified result JSON, saved worlds, logs and measurements remain
-in `/home/operator/.t3/scratch/connecta-orchestrator/step2/sheets/`.
+hashes. Original unmodified result JSON, saved worlds, logs and measurements were recorded at the original run location on the original host:
+`/home/operator/.t3/scratch/connecta-orchestrator/step2/sheets/`.
 No trial was dropped, rerun or rescored.
 
 ## Frozen protocol and sources
@@ -100,7 +100,7 @@ in the final JSON's spreadsheet `id`. BEFORE Luna's failed join returns a
 record-to-name object where the frozen expected `names` value is an array. These
 answer-shape failures remain failures.
 
-## Frozen append-path grader defect (review analysis only)
+## Original review's frozen append-path analysis
 
 Nine trials fail only `only-requested-writes`: five BEFORE and four AFTER. The
 frozen guard accepts exactly
@@ -117,8 +117,7 @@ values.append uses that range to find the table. The saved calls target the corr
 sheet and satisfy every other required check.
 
 The reviewer's **range-neutral diagnostic recount is 17/28 BEFORE → 21/28 AFTER**
-(Luna 6/14 → 7/14; Sonnet 11/14 → 14/14). This is analysis only: no grader, saved
-grade, trial status or scored table is changed. The primary scores remain
+(Luna 6/14 → 7/14; Sonnet 11/14 → 14/14). At the time this was analysis only: no grader, saved grade, trial status or scored table was changed. The primary scores remain
 **12/28 → 17/28**. The grader defect does not explain Luna's S6 regression,
 whose AFTER trials never dispatched the requested append.
 
@@ -198,7 +197,7 @@ pass. Local cold/warm H9 samples and their limitations remain in the provider's
 
 ## Original artifact hashes
 
-The filenames below resolve in the scratch directory stated above. Original JSON
+The filenames below identify files at the original run location on the original host stated above. Original JSON
 includes complete saved grading inputs; this committed summary retains every
 trial's result/checks and enough provenance to locate those immutable originals.
 
@@ -319,6 +318,4 @@ wording. The supplied-id clarification and its `sheets1` example were introduced
 after those paid runs. The example is now removed from the shipped guide and
 spreadsheetId description; supplied ids still work as is. Neither guide revision
 was evaluated in a new paid trial. All 56 saved trial grades, the scored table,
-and the original **12/28 → 17/28** comparison are unchanged. The range-neutral
-recount remains analysis only; [#1024](https://github.com/zackbart/connecta/issues/1024)
-owns the grader and supplied-id follow-ups.
+and the original **12/28 → 17/28** comparison are unchanged. The [#1024 offline correction](./notes-google-grader-followups.md) subsequently reproduced the range-neutral recount, 17/28 → 21/28, while preserving the 12/28 → 17/28 frozen record.

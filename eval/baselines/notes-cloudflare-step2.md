@@ -69,11 +69,7 @@ to fix fractional paging validation; each partial arm also records one interrupt
 purge trial. These `after-*` diagnostics are separate from both complete AFTER
 arms. Earlier metadata/adapter/error polish is disclosed in the commit history.
 
-Original full JSON and logs remain under
-`/home/operator/.t3/scratch/connecta-orchestrator/step2/cloudflare/`. The summary,
-which records artifact hashes, clean source commits, task/harness hashes and CLI
-versions (Codex 0.163.0, Claude 2.1.309), is no longer tracked; it remains at
-[`eval/baselines/cloudflare-step2.json` in 0697e8e8](https://github.com/zackbart/connecta/blob/0697e8e878b29fe153ad4c0abd96f7e926059aba/eval/baselines/cloudflare-step2.json).
+The [summary in commit `0697e8e8`](https://github.com/zackbart/connecta/blob/0697e8e878b29fe153ad4c0abd96f7e926059aba/eval/baselines/cloudflare-step2.json) records artifact hashes, source commits, protocol hashes and CLI versions. The original run location on the original host for full JSON and logs was `/home/operator/.t3/scratch/connecta-orchestrator/step2/cloudflare/`.
 
 ## Shared integration and validation
 
@@ -87,25 +83,7 @@ literal-domain APIs over /zones; named list_zones describes domains explicitly.
 No shared ranking fork or tolerance relaxation was added.
 
 Provider/safety/hatch checks and 561 contract/generation/failure-sweep cases pass.
-The larger folded search matrix exceeded its old 5-second case timeout under
-host load; the existing case now allows 15 seconds and passes. Test count remains
-132→132, net zero, across changed suites; the failure sweep stays at 457.
-The all-provider Node determinism run passed the other 15 cases and exposed only
-Cloudflare's stale cursor bytes after the local summary changed content revision.
-Only Cloudflare was regenerated, then its complete Node determinism passed.
-All-provider workerd goldens and affected native hatch/kit/provider suites pass
-(31 passed, 77 cases intentionally skipped on that runtime).
-Static/build checks and Node-24 Eve/packed-consumer smoke pass. Other providers'
-goldens are byte-identical to merged main. Full `pnpm run check` is deliberately
-omitted under the brief's load policy; CI and independent Opus review remain for
-the parent, without builder monitoring or merge.
-
-Canonical standalone gzip-9 is **528,947→596,192 B (+67,245 B)** on the same Node
-26/zlib-ng/esbuild toolchain; the final figure includes merged shared changes.
-The pre-integration final source was 594,680 B. The reviewed provider baseline
-was measured at 594,631 B; this entry is report-only. Root **370,968/402,000 B**,
-Worker example **712,337/743,000 B**, and UI **344,549/345,000 B** pass unchanged
-caps. Preliminary gzip-6 measurements are superseded by these canonical figures.
+Post-measurement integration and verification are recorded in the [merged PR](https://github.com/zackbart/connecta/pull/999); those corrections were not measured in another paid trial.
 
 H5 was deferred in the Cloudflare plan; shared write-aware unreadable-body wording
 is inherited from #998, with no independent Cloudflare change. H9 is

@@ -46,7 +46,7 @@ requires a later read. Both models pass every AFTER write/recovery trial.
 The [JSON summary](./planning-center-step2.json) preserves every scored trial's
 checks, answer, metrics, tool addresses, HTTP ledger and model evidence. It also
 records run configuration, clean git provenance, protocol hashes and SHA-256
-of each full unmodified result file. Full traces remain under
+of each full unmodified result file. Full traces were recorded at the original run location on the original host:
 `/home/operator/.t3/scratch/connecta-orchestrator/step2/planning-center/`.
 
 - Original BEFORE: clean `eee4b8555721`, source tree `f1122bdcb2cc`, based on
@@ -119,8 +119,7 @@ AFTER recorded one indexed metadata-search result (567 B); the other hatch
 workflows used known paths from guidance. Provider regressions separately pin
 natural-query ranking (`person mergers`, `note categories`, `song arrangements`,
 `group memberships`), at most eight hits / 16 KiB, 32 KiB details, and lossless
-continuation of the largest 67-KB request contract. All 1,753 operations are
-indexed across the ten product documents; 1,479 declare response fields.
+continuation of the largest 67-KB request contract. In the pre-review snapshot, all 1,753 operations were indexed across the ten product documents; 1,479 declared response fields.
 
 ## Curated surface and retention guard
 
@@ -172,10 +171,7 @@ arguments are removed. Credentials, private feed codes/download destinations
 and opaque webhook payload/header/body values remain unavailable without a
 nominal `sensitiveFields` return option.
 
-The ten pins, literal 1,124-read / 628-destructive / one-refused policy, 143
-candidate-operation safety reviews, error meanings and ambiguous source route
-are documented in
-[the contributor review](../../src/providers/planning-center/evidence/review.md).
+The pre-review verdict split has been superseded. See Round-1 fixes below for the shipped split and the [contributor review](../../src/providers/planning-center/evidence/review.md) for maintained admissions and pins.
 The multi-document compiler change is its own commit, `1dc5141e`, reusing
 `buildOperationIndex` with actual child URLs and exact saved-byte pins.
 
@@ -206,15 +202,11 @@ H5 uses Stripe's unchanged `bodyFailures` opt-in, with distinct incomplete-read
 and malformed-JSON wording and no status-only overrides. People's documented
 duplicate 409 becomes `conflict`; 404 retains declared `not_found` / absence
 meaning. H1–H4, H6–H8 and H10–H14 do not establish a PCO-specific change here.
-`page.total` is deliberately omitted until Overflow's generic opt-in extension
-lands; the hatch retains exact vendor `meta.total_count`. Reuse that extension
-in a small follow-up instead of adding a competing implementation.
+The original Step 2 named lists omitted `page.total`. #1039 later adopted reliable vendor totals for named lists and reviewed offset-hatch reads. See [the Planning Center migration](../../documentation/provider-migration-0.35.md#planning-center).
 
 The public drift check found no changes across the 1,753 pinned contracts. It
 reports a newer People publication, 2026-10-05; the approved 2026-06-04 pin was
-retained. The orchestrator owns the independent Opus review, CI monitoring,
-retargeting from `t3/stripe-step2` to main, and merge. No deployment or publishing
-is part of this work.
+retained.
 
 ## Validation and golden changes
 
@@ -233,7 +225,7 @@ Planning Center's golden differences cover five categories:
   indexed search/details; the curated set is 23 names, 27 tools total.
 - Schemas: standard fields, bounded limit/signed cursor, indexed path/query/body
   admission; remove raw, version, perPage and offset intake on named tools.
-- Envelopes: items/page, omitted terminal cursors and named totals, flattened
+- Envelopes: items/page, omitted terminal cursors and, at this snapshot, named totals, flattened
   plan, truncation paths, acknowledgement-only workflow actions and safe
   JSON:API hatch envelopes.
 - Errors: product-scoped People duplicate conflict, declared absence meaning,
@@ -363,95 +355,7 @@ The bundle note records the review's index/repeated-filter attribution and the
 orchestrator's deferred compaction work. No cap or request/test budget moves.
 
 
-### Verification after the main squash merge
-
-#990 squash-merged as `9e3fbbfb745b392dac506fff7a53cf4ae2d1529a`.
-#992 now targets main; merge `e5fc4d2b5189fef68ea818f601d921c06913223a`
-reconciles its inherited Stripe commits with that squash. The hatch conflict
-keeps main's shared guards and `fb717c71`'s lookup cache. All Stripe code,
-tasks/fake behavior and goldens, every other provider's source, and all non-PCO
-stored goldens match main. The remaining shared compiler/range, evidence,
-contract and eval changes support PCO's approved index. No Planning Center
-behavior or agent-facing text changed after the frozen AFTER R1 source snapshot,
-so the model runs above remain the applicable follow-up.
-
-Post-merge checks on Node 22.23.3, with `VITEST_MAX_WORKERS=2`, all pass:
-
-| Check | Result |
-| --- | --- |
-| PCO provider, shared hatch and REST connector | 30/30 |
-| Provider generation, run alone | 21/21 |
-| Provider standard/conventions, purity and package surface | 107/107 |
-| Filtered PCO failure sweep and inventory | 57/57 (56 PCO cases) |
-| All-provider Node goldens, `CONNECTA_GOLDENS_DETERMINISM=1` | 16/16; PCO 67.226 s |
-| All-provider workerd goldens | 16/16; PCO 8.524 s |
-| `check:static` and `check:build` | Pass, including all existing capped entries |
-| Browser behavior and visual checks | 20/20, two workers |
-| Eve check and packed runtime/type smoke, Node 24 | 5/5 and pass |
-| Public `providers:check --provider planning-center` | No pinned drift; existing newer-People-version advisory |
-
-No golden changed during post-merge verification. No case or deadline was added
-in round 1: PCO's provider suite stays at eight cases and its existing five-second
-budgets; the overall step-2 test delta stays −42. An earlier pre-main combined
-run hit one existing generation test's five-second limit. Its complete isolated
-rerun passed unchanged, as did the post-main isolated run above; the initial
-failure remains in `r1-targeted.log`. This is separate from the two frozen
-BEFORE QuickJS startup timeouts.
-
-The final build with system zlib reports **638,026 B gzip** for the PCO entry:
-**+288,473 B** against the recorded pre-step-2 349,553 B at `8e92eed9`, and
-+2,457 B against the initial step-2 metadata baseline of 635,569 B. The latter
-stays explicitly historical. The review's original 635,566 B measurement is
-3 B below that metadata baseline; neither measurement is relabelled as this
-round's result. Provider entries are report-only and no cap moves. The index's
-roughly 263 KB attribution and deferred lossless compaction remain disclosed.
-
-Scratch evidence includes `r1-main-diff-audit.txt`, `r1-main-check-results.json`,
-`r1-main-targeted.log` and each `r1-main-<check>.log`. The read-only drift run
-again reports People 2026-10-05 published against the retained 2026-06-04 pin;
-it does not accept or refresh that version. The full root `pnpm run check` was
-not run. The orchestrator owns independent round 2 and CI/merge decisions.
-
-
-### CI fixture correction after round 1
-
-CI at `b39de42dad4716427d92c5277e8ac3957289f712` exposed five failures in
-cross-provider suites omitted from the earlier local selection. These are stale
-fixtures, rather than changed transport/redaction behavior:
-
-- Drift coverage supplied an object for every JSON:API response, including
-  list reads, and called retired Group-events/Check-Ins wrappers. It now supplies
-  arrays for collections and objects for single records/writes, drops the two
-  retired wrappers, and requires every request sent by a retained named tool
-  to match a manifest row. The old reverse direction is replaced by exact
-  full-index ↔ manifest coverage. It also verifies each product-version header.
-- Provider evidence discovery assumed every index had one top-level URL and
-  digest. It now validates a composition and every actual child URL/digest,
-  including exact retained document bytes; single-document checks remain.
-- The short-secret output-boundary case called `pco_api_get` twice. Both calls
-  use `pco_api_read`, preserving its complete INV-5 assertions.
-- Both real-socket hidden-replay controls invoked `pco_api_mutate`, so admission
-  stopped at an unknown tool before sending. They now invoke `pco_api_write`,
-  preserving POST body/DELETE receipt, non-retryability and unknown-outcome
-  assertions under INV-9.
-
-A whole-test-tree audit covers all 25 retired names (23 wrappers/two hatches),
-version overrides, query pairs and path forms. No stale positive PCO call remains.
-Other removed-name matches belong to CCB/Breeze or intentional catalog-absence
-assertions. The only PCO `version` argument is its before-dispatch rejection
-control; concrete successful paths and the failure-arguments table use the new
-indexed surface. Audit files and the complete suite inventory are retained in
-scratch as `ci-pco-audit-report.txt`, `ci-hatch-argument-audit.txt`,
-`ci-removed-name-audit.txt` and `ci-pco-suite-inventory.json`.
-
-All five originally failing cases pass in the focused reproduction. Before the
-round-2 search correction, all 16 selected Node files passed (880 tests), as did
-workerd HTTP kit (13 native cases). The queue was stopped during workerd golden
-harness when round 2 arrived, to finish both fixes in one push. These are partial
-local selections; the full unfiltered `pnpm run test:node` was not run locally.
-No test case is added or removed; every existing title, INV citation and time
-budget is retained. The CI repair itself changes tests/evidence only.
-
+Later validation and fixture corrections are recorded in the [merged PR](https://github.com/zackbart/connecta/pull/992).
 
 ### Round-2 discovery correction
 
@@ -530,29 +434,4 @@ input than R1, while Sonnet's metadata grows. No universal cost gain is claimed.
 Only evidence and final bundle reporting follow this source snapshot.
 
 
-### Final verification and bundle
-
-All final checks pass with Node 22.23.3 and `VITEST_MAX_WORKERS=2` (Eve uses
-Node 24). The 16 selected Node files pass **880/880** tests, including every
-PCO-referencing suite/provider enumerator in the recorded inventory and the
-full all-provider golden determinism matrix. This remains a partial selection:
-the full unfiltered local `pnpm run test:node` and its INV/spec enforcement
-were **not** run. Test names/citations, counts and deadlines remain unchanged.
-
-The three enrolled workerd files pass **77** native cases: HTTP kit 13,
-golden harness 48 and goldens 16; their Node-only exclusions stay in effect.
-Final Node/workerd PCO golden cases take 71.437/7.905 seconds within existing
-budgets. No golden changes during verification; the only new fixture values
-are the two expected PCO summaries. All other providers' goldens match main.
-`check:static`, `check:build`, browser 20/20, Node 24 Eve 5/5 and packed
-runtime/type smoke pass. The suite inventory, exact commands, statuses and logs
-are retained in `ci-pco-suite-inventory.json`, `r2-final-check-results.json` and
-`r2-final-*.log`; `r2-final-audit.txt` records the complete final name/argument
-audit. The interrupted pre-R2 workerd run is not counted as a passing final run.
-
-The final system-zlib build reports **638,120 B gzip**, **+288,567 B** against
-the recorded pre-step-2 349,553 B, +2,551 B against the historical initial
-635,569 B metadata baseline, and +94 B from R1. No baseline/cap is raised.
-Final review adds zero cases; the complete step-2 test-count delta stays −42.
-Only evaluation/evidence records change after the clean final source snapshot.
-CI owns the unfiltered coverage gate and the orchestrator owns merge decisions.
+Final verification is recorded in the [merged PR](https://github.com/zackbart/connecta/pull/992).

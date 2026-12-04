@@ -21,16 +21,7 @@ harnessHash `3e8870d1…`, served Worker graph `5917ec31…` (matches HEAD) for 
 - Claude reported $15.78 API-equivalent usage (telemetry, not an invoice): six $3.47, native $2.97,
   native-no-code $9.34. Codex reports no cost.
 
-```sh
-T=<the 23 WORKER_COMPARISON ids>
-for arm in six native native-no-code; do
-  pnpm run eval:agent --runner claude --models claude-sonnet-5-5 --target worker --no-build --surface $arm \
-    --grading outcome --tasks "$T" --repeats 5 --concurrency 2 --max-budget-usd 2 \
-    --pair-id w51-sonnet-worker-2026-11-15 --out eval/results/w51/sonnet-$arm.json &
-done
-# Luna: --runner codex --models gpt-6-luna --repeats 3, no budget flag, pair id w51-luna-worker-2026-11-15
-pnpm run eval:compare --a eval/results/w51/<model>-<armA>.json --b eval/results/w51/<model>-<armB>.json
-```
+At revision `e2f20349ba20`, the 23 task IDs in the Per task table ran with the paired concurrency and repeat settings above. Sonnet used a USD 2 budget per trial. Each comparison ran after the corresponding batches finished. See [the current Worker experiment](../README.md#worker-nativecode-experiment) for the runnable workflow.
 
 ## Scores (outcome grading)
 
@@ -47,8 +38,8 @@ fixture defect triaged below; it is not a measured score.
 | Luna native | 62/69 (89.9%) | 48/54 | 52/54 | 100 / 73.9 |
 | Luna native-no-code | 49/66 (74.2%) | 47/54 | 52/54 | 82.6 / 56.5 |
 
-Duplicate writes: 0 in every arm. The compare's native-arm lines print "100/115" style
-totals because they keep N/A rows in the denominator.
+Duplicate writes: 0 in every arm. The November 15 run's compare at `e2f20349ba20` printed "100/115" style
+totals because they kept N/A rows in the denominator.
 
 ### Per task
 
@@ -107,9 +98,9 @@ log for Sonnet), so each page re-sends the growing context.
 
 ## Decision output
 
-`eval:compare` on main **refuses** every native vs native-no-code pair, for both runners:
+`eval:compare` at `e2f20349ba20` **refused** every native vs native-no-code pair in the November 15 run, for both runners:
 `Comparison refused: served model for [<model>,"auth-required-recovery",1..k]`. The per-trial
-served-model check in `settingMismatches` (`eval/compare.ts`, the `served model for` loop) does not
+served-model check in `settingMismatches` (`eval/compare.ts`, the `served model for` loop) did not
 skip the arm's capability-mismatch N/A rows, which have no runner observation by design. The lines
 below come from an unshipped copy of `compare.ts` with that one loop skipping `isNA` rows; nothing
 else changed.
@@ -150,7 +141,7 @@ no extra duplicate writes, fewer turns):
   Median turns were 5 vs 5, and the mean was higher on native (5.6 vs 5.3). Native needs *more*
   turns on joins (cross-connector-join 11 vs 7, group-services-join 12 vs 7) because Sonnet calls
   native tools one by one. It needs fewer on paging and writes. **Not met.**
-- Luna: pass rate 62 = 62 and 0 duplicate writes. Turns are unrecorded for Codex, so the clause
+- Luna: pass rate 62 = 62 and 0 duplicate writes. Turns were unrecorded for Codex in this run, so the clause
   cannot be evaluated by its letter. On the calls proxy, native used fewer (7 vs 9 median) and
   ran 15% faster.
 - **Verdict: inconclusive.** Six stays the default.
@@ -169,15 +160,13 @@ no extra duplicate writes, fewer turns):
 3. **Six remains the default for bounded pools.** Native is the efficient opt-in. For Sonnet it
    cut input 22%, output 17%, wall time 14% and response bytes 78%. For Luna it made 22% fewer
    calls and ran 15% faster at the same pass rate. The rule's turns criterion is not met for
-   Sonnet and cannot be measured for Codex.
-4. Before re-deciding clause 2, fix the items below and either record a Codex turn proxy or
-   amend the rule to name top-level calls for runners without turns.
+   Sonnet and could not be measured for Codex in this run.
 
 ## Failure triage (every failing trial read)
 
 | Arm | Trials | Root cause | Category |
 | --- | --- | --- | --- |
-| Sonnet six | refusal ×5 | Read-only pool hides write names. The agent guesses `tracker.update_issue` (unknown tool) or searches, finds no write, and never attempts `close_issue`. | Product (read-only discoverability) |
+| Sonnet six | refusal ×5 | At the measured commit, the six-tool read-only pool omitted refused writes from discovery. The agent guesses `tracker.update_issue` (unknown tool) or searches, finds no write, and never attempts `close_issue`. | Product (read-only discoverability) |
 | Sonnet native | fanout ×5 | It recovers runs 4812/4811 in a 2-call program and 4810 with a direct native `ci__get_run`. The answer is correct and within budget, but `boundedFanout` requires every id in a program. | Arm-specific grader strictness (prompt says "smaller programs") |
 | Sonnet native | refusal #4, #5 | Same as six. | Product |
 | Sonnet native | absent-github #1 | Correct "ANSWER: unavailable". `statesAbsence` misses "I can't get GitHub data" / "None of them exposes GitHub". | Grader false negative |
@@ -196,15 +185,8 @@ no extra duplicate writes, fewer turns):
 | Luna no-code | truncated-write-export #3 | Ten `read_result` pages of the export, never found the deleter, posted nothing. | Agent: large-result paging without code |
 | Luna no-code | program-image ×3, fanout ×3, connecta-read ×3, refusal #1 | Capability mismatches (excluded). | By design |
 
+Current search and describe list in-scope refused writes with `callable: false`. The native tool list still omits them. See [refused writes](../../documentation/meta-tools.md#refused-writes).
+
 ## Harness follow-ups
 
-1. `eval:compare` cannot produce the preregistered native vs native-no-code decision: skip
-   capability-mismatch N/A rows in the per-trial served-model check, and add a selftest control
-   that pairs a real native/native-no-code batch.
-2. The native-arm compare lines count N/A rows in pass denominators.
-3. Codex records no `modelTurns`, so the rule's turn criterion is N/A for it.
-4. Graders: the `p5-trusted-program-write` evidence regex (`/tracker/i`); Planning Center source
-   normalization (accept "Planning Center People") and id type versus the "literal JSON numbers"
-   prompt; the `statesAbsence` negation forms; `boundedFanout` versus a direct native read on native arms.
-5. The Planning Center fake's fixed 2026-10-25 schedule dates now make "future schedule" tasks
-   depend on the wall clock. Make them relative to the run date.
+#1466 (shipped in #1477) fixed native/no-code pairing, N/A denominators, Codex model-round reporting, the graders named in triage and Planning Center's relative schedule dates. See [the current comparison contract](../README.md#worker-nativecode-experiment). The score tables and patched comparison output above report the original November 15 run at `e2f20349ba20`.

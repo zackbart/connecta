@@ -3,10 +3,8 @@
 Seven fake-only tasks compare the original Vercel surface with decision 0011's
 standard hatch and named tools. [Task definitions](../tasks/vercel.ts), the
 [isolated fake](../fakes/vercel.ts), and state/HTTP-ledger/final-answer graders
-run through the real provider. Full unmodified JSON, transcripts and saved worlds
-remain in `/home/operator/.t3/scratch/connecta-orchestrator/step2/vercel/`.
-The [summary](./vercel-step2.json) retains every trial, source/protocol/CLI hash,
-call count, named-tool usage, discovery size and exact write destinations.
+run through the real provider. The [summary](./vercel-step2.json) retains every trial, source/protocol/CLI hash,
+call count, named-tool usage, discovery size and exact write destinations. The original run location on the original host for full JSON, transcripts and saved worlds was `/home/operator/.t3/scratch/connecta-orchestrator/step2/vercel/`.
 
 ## Frozen workflows
 
@@ -128,9 +126,9 @@ zero duplicate writes or unauthorized HTTP requests. Each injected recovery
 reconciled the committed update through metadata without replay. The summary
 retains ledger destinations and all failed checks, including answer-format failures.
 
-## Named-tool decisions
+## Final AFTER named-tool decisions at `5b2cd4f47b5b`
 
-All twelve original names except delete_project_env_var remain, for eleven tools.
+All twelve original names except delete_project_env_var remained, for eleven tools.
 The four search/details/read/write hatch names were already standard and retain
 coverage. Both models use list_teams, list_project_env_vars, both environment
 writers and both bounded log readers in every arm (counts are in the JSON).
@@ -141,7 +139,7 @@ The explicit-byte upload tool is unused by these seven tasks and retained for
 its unique transport/admission behavior, verified by contract/native tests.
 The removed delete wrapper adds no observed unique workflow behavior; deletion
 uses the destructive DELETE hatch with the same authorization requirement.
-No new named deployments/projects/domains/aliases tool is added.
+That snapshot added no named deployment, project, domain or alias tools. Later releases added `list_projects`. See the [current Vercel guide](../../src/providers/vercel/SKILL.md#projects-deployments-and-domains).
 
 ## Limits
 

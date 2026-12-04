@@ -50,9 +50,4 @@ the real task functions with offline world/trace evidence, including wrong
 state, unverified appends and duplicate writes. Original prompts, expected
 canonical answers, fakes, reference programs and all product source stay fixed.
 
-To replay an individual raw artifact with the corrected grader, use the existing
-`pnpm run eval:regrade --grading outcome --in <original.json> --out <new.json>`
-from an installed checkout. Output must differ from input. The raw-artifact paths
-and hashes in the companion JSON identify all ten source files. The complete
-batch/hash/baseline-verification script and logs are retained under
-`/home/operator/.t3/scratch/connecta-effect-core-20261025/evidence/eval-graders/`.
+For an exact #1024 replay, use an installed checkout of `1ab92695f`. Retrieve an original `connecta-eval/agent` result file and verify its SHA-256 against `runs[].rawSha256` in the companion JSON. Set `raw_json` and `regraded_json` to distinct file paths, then run `pnpm run eval:regrade --grading outcome --in "$raw_json" --out "$regraded_json"`. The raw paths record the original run location. With only this checkout, use the companion JSON's published verdicts.
