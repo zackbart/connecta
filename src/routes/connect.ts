@@ -136,12 +136,8 @@ async function connect(context: RouteContext): Promise<Response> {
   if (authz.principalKey !== handoff.principal || !mayManageConnector(opts, authz, connector)) {
     return refuse("Sign in as the user who requested this connection and has permission to manage it.");
   }
-  // The operator UI serves maintainers only until member views ship.
-  // A member's OAuth link starts here directly, as it does without a UI.
-  const viaUi = Boolean(opts.config.ui) && admitsMaintainer(opts, authz);
   if (!connector.startAuth) {
     if (!connector.credential || !opts.config.ui || !opts.config.vault) return refuse("unknown OAuth connector", 404);
-    if (!viaUi) return refuse("Credential entry is in the operator UI, which only maintainers can use for now.");
     let target: URL;
     try {
       target = new URL(opts.config.ui.credentialHandoffUrl(baseUrl), baseUrl);
@@ -165,6 +161,7 @@ async function connect(context: RouteContext): Promise<Response> {
       authz.sessionCookies,
     );
   }
+  const viaUi = Boolean(opts.config.ui) && admitsMaintainer(opts, authz);
   if (viaUi && context.url.searchParams.get("start") !== "1")
     return withSessionCookies(authPage(), authz.sessionCookies);
   const registry = opts.registry.scoped({

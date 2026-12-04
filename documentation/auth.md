@@ -2400,8 +2400,9 @@ private 404 every operator route gives. A maintainer also manages their own
 personal connectors, which plain `/mcp` includes, in their own partition.
 Connector `members` narrow both: a person the list omits manages no
 personal account on that connector. A
-maintainer's link continues in the operator UI; a member's link starts the
-authorization directly, as it does on a deployment without the UI. A member's
+maintainer's OAuth link continues in the operator UI; a member's starts the
+authorization directly, as it does on a deployment without the UI. Either
+person's credential-slot link opens the operator UI. A member's
 operator contract names, per personal connector, the actions their permission,
 the deployment and the connector's hooks support: credential `save` with a
 vault, `clear` once their own partition holds a value, and `test` only when that
