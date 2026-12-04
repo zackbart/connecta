@@ -4,9 +4,9 @@ Connecta helps limit tool access. It does not approve every action or
 guarantee that returned business data is safe to share. Your operator—the
 person or team running the server—chooses accounts, access, and approval rules.
 
-With authentication configured, Connecta checks who is calling and which
-tools they can use. Without configured authentication, the main `/mcp`
-endpoint serves its whole tool list to anyone who can reach it.
+Connecta checks who is calling and which tools they can use. Only deployments
+with no inbound authentication of any kind admit anonymous callers at `/mcp`;
+they receive the tool list permitted for anonymous callers.
 
 The [operator documentation](../documentation/README.md) owns exact setup
 and behavior. This guide explains the boundaries and their limits.
@@ -49,7 +49,8 @@ explain how to check the service or retrieve retained output.
 
 ## Read-only blocks actions that change data
 
-A read-only pool shows tools marked as writes as not callable, so an agent can
+When using Connecta's search tools, a read-only pool shows refused writes as
+not callable; the app's direct native tool list omits them. An agent can
 tell you the change exists but is not allowed here, and refuses attempts to call
 them before sending anything. Guessing a tool name or asking from a program
 does not bypass it. A read-only pool can still name a few exact write actions
@@ -74,11 +75,14 @@ or contradictory read hints count as writes, but a service can mislabel an
 action and an operator can override its label. Use restricted service
 credentials as another boundary where possible.
 
-The Eve helper defaults to unattended authorized writes. For interactive use,
-`gateWrites: true` asks before tools not marked read-only; an explicit Eve
-approval policy takes precedence. The AI app owns approvals. It may ask based
-on an earlier tool label. If a native tool becomes a write, its cached read name is refused before dispatch. Refresh `tools/list` and use the write's name; approval follows the host's policy. Read-only pools refuse writes. `execute_read_code` is the exception an app need not ask about: it refuses anything that can change data. It can still read, so a page's text can try to talk an agent into sending data through a read action; see [read programs](../documentation/meta-tools.md#read-programs). Connecta does not pause a program to
-ask a person partway through.
+The AI app decides whether to prompt for approval; the Eve helper defaults to
+unattended authorized writes. Connecta enforces its current classifications,
+which may lag vendor changes or misstate an action. Read programs refuse calls
+Connecta classifies as writes, subject to the documented exceptions. They can
+still read, so a page's text can try to talk an agent into sending data through
+a read action. Connecta does not pause a program to ask a person partway through.
+See [tool presentation and catalog freshness](../documentation/meta-tools.md#tool-presentation)
+and [read programs](../documentation/meta-tools.md#read-programs).
 
 See [read-only setup](../documentation/integrating.md#make-one-connection-read-only)
 and the [write policy](../documentation/code-mode.md#writes) for exact rules.
@@ -175,18 +179,18 @@ owns the configuration, the downstream verification and the security rules.
 
 ## What the operator remains responsible for
 
-| Decision                       | Why it matters                                                                                       |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| Inbound authentication         | Without configured `auth`, plain `/mcp` serves the whole catalog to anyone who can reach it.         |
-| Enable the credential vault    | Encrypt stored credentials and OAuth tokens before connecting accounts.                              |
-| Pool membership and tools      | Each member can use every action that pool grants.                                                   |
-| Service permissions            | A shared credential uses the same account for every member.                                          |
-| Forwarded identity             | A service that trusts a forwarded person must accept it only from this deployment.                   |
-| Approval policy                | A writable pool can run unattended; the Eve helper defaults to that behavior.                        |
-| Tool classification            | Labels must match the service's actual behavior.                                                     |
-| Deployment and secret handling | Enable the credential vault; protect storage, encryption keys, backups, ingress, and the agent host. |
-| Conversation routing           | Keep private results out of broader chats.                                                           |
-| Uncertain changes              | Check the service before requesting another change.                                                  |
+| Decision                       | Why it matters                                                                                                                                                                                                                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Inbound authentication         | Only deployments with no inbound authentication of any kind admit anonymous callers at `/mcp`, with the tool list permitted to them. Agent credentials count as inbound authentication; see [identity and visibility](../documentation/auth.md#principals-visibility-and-operators). |
+| Enable the credential vault    | Encrypt stored credentials and OAuth tokens before connecting accounts.                                                                                                                                                                                                              |
+| Pool membership and tools      | Each member can use every action that pool grants.                                                                                                                                                                                                                                   |
+| Service permissions            | A shared credential uses the same account for every member.                                                                                                                                                                                                                          |
+| Forwarded identity             | A service that trusts a forwarded person must accept it only from this deployment.                                                                                                                                                                                                   |
+| Approval policy                | A writable pool can run unattended; the Eve helper defaults to that behavior.                                                                                                                                                                                                        |
+| Tool classification            | Labels must match the service's actual behavior.                                                                                                                                                                                                                                     |
+| Deployment and secret handling | Enable the credential vault; protect storage, encryption keys, backups, ingress, and the agent host.                                                                                                                                                                                 |
+| Conversation routing           | Keep private results out of broader chats.                                                                                                                                                                                                                                           |
+| Uncertain changes              | Check the service before requesting another change.                                                                                                                                                                                                                                  |
 
 For concrete steps, use [deployment operations](../documentation/deploying.md),
 [agent pool layout](../documentation/auth.md#organizing-an-agents-pools), and

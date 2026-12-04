@@ -13,8 +13,10 @@ tokens, upgrading, and diagnosis with `connecta doctor` to their procedures.
 - Keep `executor: quickJsExecutor()` for the prescribed code-first
   meta-tool surface. Keep the required `readOnly` choice in the config: `false` lets
   `call_destructive_tool` and programs write and annotates `execute_code` as
-  a write, with `execute_read_code` listed for read-only programs at `/mcp`; `true` omits write tools from search and describe and refuses every
-  write call. Named pools inherit it unless they set their own `readOnly`.
+  a write, with `execute_read_code` listed for read-only programs at `/mcp`. Named pools inherit it unless they set their own `readOnly`. Meta search and
+  describe show in-scope refused writes as `callable: false`; native listings
+  omit them. Read-only pools may grant exact writes. See the
+  [endpoint and grant contract](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#writable-and-read-only-endpoints).
   Approval belongs to the MCP host. Do not configure the removed `trust` or
   `execute.approval`.
 - Keep credentials in environment variables or an external secret store.
@@ -30,11 +32,11 @@ tokens, upgrading, and diagnosis with `connecta doctor` to their procedures.
   account on a personal connector in their pool; visibility alone never grants it. Clerk supplies human identity; machine clients are the
   `agents` declared by name in `src/connecta.config.ts`, each with one `cta_` token.
   Keep `accessTokens(storage)` installed even before the first token exists.
-  Issue or rotate an agent's token with `npm run --silent rotate-token -- <agent>`
+  Follow the [private token handoff](./README.md#agent-tokens) to issue or rotate a token with `npm run --silent rotate-token -- <agent>`
   against the same configuration and database the server uses; bind a token
   from before agents once with `npm run adopt-token -- <token-id> <agent>`.
-  Plain `/mcp` serves `maintainers` the whole catalog and each other person
-  their one pool; maintainers belong to no pool, and a person belongs to at
+  Plain `/mcp` gives maintainers the connectors their membership permits without a pool filter.
+  A pool defines the upper access bound for its members, subject to connector membership, identity and write policy; maintainers belong to no pool, and a person belongs to at
   most one, so construction throws on a maintainer in `members` or a person
   in two pools. Agents reach `/agent/<pool>` for each pool listing them in
   `members` (`npm run doctor` checks `/agent/local-machine`). Human endpoints refuse `cta_` tokens. `CONNECTA_TOKEN` is only for clients and doctor; never add a configured
@@ -63,7 +65,7 @@ tokens, upgrading, and diagnosis with `connecta doctor` to their procedures.
   rather than leaving the default. README "Select optional modules" shows the
   shape.
 - Run `npm run typecheck` after configuration changes. With the server running,
-  run `CONNECTA_TOKEN=... npm run doctor` before calling setup complete.
+  follow [verification](./README.md#deployment-contract) before calling setup complete.
 - `Dockerfile` and `docker-compose.yml` containerize _this_ source; they are
   the same deployment, not a second one. Configuration belongs in `.env` and
   `src/connecta.config.ts`, never in a divergent container entrypoint.

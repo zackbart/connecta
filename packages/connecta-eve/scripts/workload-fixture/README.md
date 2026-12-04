@@ -11,9 +11,6 @@ On Node 24, after installing dependencies and building the core and helper:
 
 ```sh
 node packages/connecta-eve/scripts/prepare-workload.mjs --output /absolute/path/outside/checkout/assistant-proof
-cd /absolute/path/outside/checkout/assistant-proof
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm run check
 ```
 
 The output directory must not exist. The command packs the built packages,
@@ -27,6 +24,10 @@ After a package or source change, prepare a new directory; never overwrite old
 evidence. The separate catalog probe owns real-Eve turns and catalog measurements.
 This fixture evaluates the helper with Eve's public interfaces; its local HTTP
 and issuance are substituted and do not prove Vercel behavior.
+
+To replay the local check, copy the generated directory to a separate location,
+then run `pnpm install --frozen-lockfile --ignore-scripts` and `pnpm run check`
+in that copy. The check writes a new `local-results.json`.
 
 ## Review the live plan before authorization
 

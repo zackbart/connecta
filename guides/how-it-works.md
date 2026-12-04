@@ -65,7 +65,7 @@ agent can belong to several pools; its software must choose the right one
 for the conversation. The model does not choose its own access level.
 
 Every person connects at the same address, `/mcp`. Maintainers run the
-deployment, belong to no pool, and reach its whole tool list there. For
+deployment, belong to no pool, and reach the connectors their membership permits there. For
 everyone else, their sign-in selects their pool, and they get only its
 tools.
 Agents use shared accounts selected by the operator. They do not inherit
@@ -91,7 +91,7 @@ the conversation.
 | `authorize_connector`   | Request the permitted account-connection handoff.                            |
 | `skills`                | Read guidance for using a connection.                                        |
 
-In 0.35.0, **native tools** let apps with their own tool search find service
+**Native tools** let apps with their own tool search find service
 actions directly. The operator chooses the pool's presentation.
 
 ```mermaid
@@ -139,8 +139,8 @@ sequenceDiagram
 ```
 
 These checks also apply to calls inside programs. Guessing a tool name does
-not bypass them. Read-only rules refuse tools marked as writes before they
-are sent.
+not bypass them. Connecta refuses disallowed writes before dispatch; see
+[write grants](./safety-and-trust.md#read-only-blocks-actions-that-change-data).
 
 For tools marked as writes, Connecta does not automatically repeat a sent
 change after an uncertain failure. Truthful tool classification matters;

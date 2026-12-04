@@ -44,7 +44,7 @@ Keep `enable_weak_ref` in `alchemy.run.ts` and `wrangler.jsonc`. Before the
 2025-05-05 compatibility date it exposes `FinalizationRegistry`, which lets
 connecta eventually release an authentication slot whose work workerd cancelled
 and which therefore can never settle
-([Authentication capacity](../../documentation/auth.md#authentication-capacity-and-ingress-limiting)).
+([Authentication capacity](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#authentication-capacity-and-ingress-limiting)).
 
 Keep `unhandled_rejection_after_microtask_checkpoint` in both `alchemy.run.ts`
 and `wrangler.jsonc`: it defers unhandled-rejection reporting until the microtask
@@ -59,6 +59,9 @@ the same database.
 See [Storage](#storage).
 
 ## Deploy
+
+Operators using profiles should check `cf auth whoami --profile <deployment-profile>`
+against the intended account and use that profile for every account command.
 
 [Alchemy](https://alchemy.run) deploys this Worker. `alchemy.run.ts` declares
 the Worker script and every binding, the one D1 database, the Worker Loader,
@@ -83,30 +86,32 @@ Before the first deploy, edit `alchemy.run.ts`:
   account has that name: the first deploy takes over a database with the same
   name without asking.
 
-Give Alchemy an account API token and the two secrets through the environment
-or a `.env` file beside `alchemy.run.ts`, which Alchemy loads by default:
+Supply `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `DOWNSTREAM_TOKEN` and
+`CREDENTIAL_ENCRYPTION_KEY` to Alchemy through an approved secret store or a
+private, untracked `.env` file beside `alchemy.run.ts`, which Alchemy loads.
 
-```sh
-CLOUDFLARE_ACCOUNT_ID=<account id>
-CLOUDFLARE_API_TOKEN=<account API token>
-DOWNSTREAM_TOKEN=<the example remote MCP connector's token>
-CREDENTIAL_ENCRYPTION_KEY=<base64 32-byte AES key>
-```
+For the hosted Notion example, a Business or Enterprise workspace owner creates
+an MCP token in Notion's Developer portal and injects it as `DOWNSTREAM_TOKEN`.
+See the [Notion MCP FAQ](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs).
+For interactive OAuth or another downstream, replace the static-header connector
+and update its Alchemy binding accordingly.
 
-The token needs Workers Scripts Write, D1 Write, Access: Apps and Policies
+The Cloudflare account API token (`CLOUDFLARE_API_TOKEN`) needs Workers Scripts Write, D1 Write, Access: Apps and Policies
 Write, and Access: Organizations, Identity Providers, and Groups Read on the
-account. Generate the encryption key with the command in
+account. Generate the encryption key as described in
 [UI and encrypted credentials](#ui-and-encrypted-credentials). Then, from the
-folder holding `alchemy.run.ts`:
+folder holding `alchemy.run.ts`. In a copied deployment, run:
 
 ```sh
 npx alchemy deploy --stage production
 ```
 
+In the source checkout, use `pnpm exec alchemy deploy --stage production`.
+
 Pass the same `--stage` to every `deploy`, `plan`, and `destroy`. Alchemy keys
 its state by stage and otherwise picks a per-user stage that does not own the
-deployment's resources. `npx alchemy plan --stage production`
-shows the changes without applying them. Code and configuration updates use
+deployment's resources. For a copied deployment, `npx alchemy plan --stage production` shows the changes
+without applying them; in the source checkout use `pnpm exec alchemy plan --stage production`. Code and configuration updates use
 the same deploy command. The Worker keeps its script tag across deploys, so the
 Worker-level Access application keeps covering it and `ctx.access` keeps
 arriving.
@@ -145,19 +150,20 @@ refusal.
 
 ### Destroying and recovering
 
-The D1 database is declared with `Alchemy.RemovalPolicy.retain()`. `npx alchemy
-destroy --stage production` deletes the Worker and both Access applications
+The D1 database is declared with `Alchemy.RemovalPolicy.retain()`. In a copied
+deployment, `npx alchemy destroy --stage production` deletes the Worker and both Access applications
 but only forgets the database, so its grants, sealed credentials, tokens, and
-activity remain. The next deploy adopts it again by name, with its data. Delete
-a retained database deliberately, after a backup, with
-`cf d1 delete <database-id>`. Keep the policy on any R2 bucket you add for the
+activity remain. In the source checkout use `pnpm exec alchemy destroy --stage production`.
+The next deploy adopts it again by name, with its data. Delete
+a retained database deliberately, after a backup and identifying its ID in that
+account, with `cf d1 delete --profile <deployment-profile> <database-id>`. Keep the policy on any R2 bucket you add for the
 same reason.
 
 If local state is lost, the next deploy adopts the database by name and reuses
 the Worker and its script tag through Alchemy's ownership tags, but cannot find
 either Access application. Set `applicationId` on each
 `Cloudflare.Access.Application` to its existing id (listed with
-`cf zero-trust access applications list`) and deploy. That takes the
+`cf zero-trust access applications list --profile <deployment-profile>`) and deploy. That takes the
 application over and keeps its AUD; a new application would change the AUD,
 and Cloudflare refuses a second application for the Worker destination. Then
 remove both `applicationId` values and deploy again; that updates the
@@ -185,9 +191,11 @@ agree for several consecutive rounds:
 
 Service-token checks and `connecta doctor` need a service token that the
 Worker-level application admits. Create one with
-`cf zero-trust access service-tokens create`, keep its client secret out of
-the repository, and add its id to `ConnectaAccess` as a second policy, as the
-comment in `alchemy.run.ts` shows. connecta still refuses that service
+`cf zero-trust access service-tokens create --profile <deployment-profile> --name connecta-doctor`.
+Capture the one-time response privately and save the secret directly in the
+deployment secret store. Keep the raw response out of recorded tools, logs and
+the repository. Copy only the resource ID into `ConnectaAccess` as a second
+policy, as the comment in `alchemy.run.ts` shows. connecta still refuses that service
 identity on every MCP and operator route.
 
 Then sign in as a maintainer, issue the `ci` token, and run
@@ -198,12 +206,15 @@ Then sign in as a maintainer, issue the `ci` token, and run
 `wrangler.jsonc` exists only for `wrangler dev`, which runs the Worker locally
 with local D1 and needs no Cloudflare login. Its `access.dev` block gives every
 local request a simulated operator identity; it requires Wrangler 4.123.0 or
-later, and earlier versions ignore it with an unexpected-field warning. Remove
-the block to test the missing-Access refusal. Keep its vars, compatibility
-flags, and bindings in step with `alchemy.run.ts`, and never deploy with it:
+later, and earlier versions ignore it with an unexpected-field warning. Before
+testing the simulated identity or missing-Access refusal, set `PUBLIC_URL` in
+the local `wrangler.jsonc` to the local HTTP origin, for example
+`http://localhost:8787`; the shipped HTTPS placeholder otherwise redirects
+these requests. Remove the block to test the missing-Access refusal. Keep its other vars,
+compatibility flags, and bindings in step with `alchemy.run.ts`, and never deploy with it:
 a Wrangler deploy would leave Alchemy's state behind, and Alchemy would replace
-it on the next deploy. `alchemy dev` does not supply `ctx.access` to this
-Worker, so every request is refused there.
+it on the next deploy. `alchemy dev` does not supply `ctx.access` to this Worker. Without `ctx.access`
+or a forwarded assertion, human routes requiring Access authentication return 401. Health and agent-token checks use separate paths.
 
 ### Cloudflare Access
 
@@ -234,8 +245,8 @@ origin.
 
 Access then serves OAuth discovery and turns the client's opaque token into the
 trusted human `ctx.access` identity connecta reads. A cron job or CI client is
-an agent: it uses `/agent/<pool>` with a stored `cta_` bearer as its only
-credential, once [the agent bypass](#let-agents-through-access) exists. An
+an agent: the shipped `ci` client uses `/agent/<pool>` with its stored `cta_` bearer
+as its single credential, once [the agent bypass](#let-agents-through-access) exists. An
 Access service identity alone is refused. See [Machine tokens](#machine-tokens).
 
 In the stack these are `oauthConfiguration.dynamicClientRegistration.allowedUris`.
@@ -258,7 +269,9 @@ Through the Access API, the relevant part of the application is:
 ```
 
 Cloudflare can omit `ctx.access` from the first request on a fresh isolate.
-That request then gets a retryable 503 unless `cloudflareAccessAuth` is given
+If Access forwards an assertion but omits `ctx.access`, the adapter returns a
+retryable 503 unless the configured assertion verifier accepts the JWT. With
+neither, it returns 401. Configure `cloudflareAccessAuth` with
 `assertion: { teamDomain, audience }`, which makes connecta verify the
 assertion Access forwarded instead. Set it to the team domain and
 `ConnectaAccess`'s AUD tag as described in
@@ -274,7 +287,12 @@ the Access policy or application.
 
 ### Let agents through Access
 
-`ConnectaAgents` in `alchemy.run.ts` declares the agent bypass. Follow
+`ConnectaAgents` in `alchemy.run.ts` declares the primary-host agent bypass.
+For additional agent ingress hosts managed by this stack, add public
+`<host>/agent/*` destinations to `ConnectaAgents` and redeploy the same stage.
+Keep its single Everyone Bypass policy and path boundary. Verify every host in
+use; after a primary-only custom-domain move verify the old host remains protected.
+Follow
 [Agent endpoints behind Cloudflare Access](https://github.com/zackbart/connecta/blob/main/documentation/deploying.md#agent-endpoints-behind-cloudflare-access)
 for the hostname-and-path application, API JSON, matching rules and controls.
 Repeat [Verify after deploying](#verify-after-deploying) after Access changes.
@@ -292,16 +310,16 @@ applications keep their AUD and Managed OAuth client registrations:
    taking over a Worker without Alchemy's ownership tags.
 3. Set `applicationId` on `ConnectaAccess` and `ConnectaAgents` to the existing
    Worker-level and `/agent/*` application ids
-   (`cf zero-trust access applications list`).
+   (`cf zero-trust access applications list --profile <deployment-profile>`).
 4. Declare every existing secret and var in `env`, with the same values. The
    first Alchemy deploy deletes any binding the stack does not declare.
 5. Remove any Cron Trigger the Worker still has, such as one that ran
    `pruneActivity`. Alchemy changes a Worker's crons only when the stack
    declares some or once did, so it never removes one that Wrangler or the
-   dashboard created. Delete it in the Worker's dashboard settings, or deploy
-   once more with Wrangler and `"triggers": { "crons": [] }` in
-   `wrangler.jsonc`.
-6. Run `npx alchemy plan --stage production`, compare it with the live
+   dashboard created. Delete it in the Worker's dashboard settings. Confirm the
+   old trigger is removed before continuing.
+6. In a copied deployment run `npx alchemy plan --stage production` (in the
+   source checkout use `pnpm exec alchemy plan --stage production`), compare it with the live
    resources, then deploy and repeat
    [Verify after deploying](#verify-after-deploying).
 7. Remove the `adopt(true)` pipe and both `applicationId` values afterwards;
@@ -315,7 +333,7 @@ first with a D1 export.
 ### Copied into its own repository
 
 Inside the connecta repository, `pnpm install` at the root provides every
-dependency this example imports, and `npx alchemy` run from `examples/worker`
+dependency this example imports, and `pnpm exec alchemy` run from `examples/worker`
 resolves the root's Alchemy. A separate deployment starts from the example in
 the published package. npm strips `.gitignore` files from packages, so the
 example ships its ignore rules as `gitignore`; rename it before the first
@@ -356,7 +374,7 @@ it reports, run Alchemy and Wrangler only on a trusted machine, keep
 only the four permissions in [Deploy](#deploy) and a short expiry.
 
 `wrangler` serves local `wrangler dev`. A
-`tsconfig.json` like the following lets `tsc --noEmit`
+`tsconfig.json` like the following lets `npx tsc --noEmit`
 resolve `D1Database`, `WorkerLoader`, and `ExecutionContext`, and checks the
 stack:
 
@@ -416,7 +434,7 @@ and OAuth grants, issue, rotate, and revoke agent tokens, and read activity.
 A pool member connects their own account only on connectors configured with
 `authScope: "personal"` in their pools. Static headers remain deployment
 configuration.
-See [inbound identity](../../documentation/auth.md#principals-visibility-and-operators).
+See [inbound identity](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#principals-visibility-and-operators).
 
 ### Machine tokens
 
@@ -480,12 +498,17 @@ Import `encryptedCredentialVault` from `@zackbart/connecta/credentials` and set
 `vault: encryptedCredentialVault(storage, env.CREDENTIAL_ENCRYPTION_KEY)` when
 the secret is configured. Keep this base64 32-byte key in Worker secrets:
 
-```sh
-node -e "console.log(crypto.randomBytes(32).toString('base64'))"
-```
+Generate 32 cryptographically random bytes, encode them as base64, and capture
+the result directly in the approved secret store as `CREDENTIAL_ENCRYPTION_KEY`.
 
-Reuse the same key and D1 database during upgrades. Without the secret, omit
-the vault; declared credential slots remain unmanageable. Keep the key outside
+Reuse the same key and D1 database during upgrades. For a deployment that does
+not use OAuth, to deploy without the vault,
+remove the `CREDENTIAL_ENCRYPTION_KEY` binding from `alchemy.run.ts` as well as
+its environment value. Preserve the existing key securely if you may need to
+read credentials already sealed in D1. Previously sealed OAuth grants require
+restoring their original vault key; OAuth grants saved without the vault are
+plaintext. See [downstream OAuth storage](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#downstream-oauth-state-at-rest).
+Credential slots are unmanageable while the vault is off. Keep the key outside
 D1 because it protects a copied database. Credential replacement takes effect
 on the next call without redeploying; no liveness probe runs in the background.
 With this vault, 0.25.0 seals existing downstream OAuth state on first read.
@@ -500,8 +523,8 @@ does not create credentials or permissions by itself.
 
 ### Client authentication and activity
 
-Interactive MCP clients use Access Managed OAuth. Agents send only a declared
-agent's `cta_` bearer to `/agent/<pool>`, issued as described in
+Interactive MCP clients use Access Managed OAuth. The shipped `ci` client sends
+its declared agent's `cta_` bearer to `/agent/<pool>`, issued as described in
 [Machine tokens](#machine-tokens). `accessTokens(storage)` is always
 enabled, and every signed-in maintainer manages agent tokens.
 Keep maintainers, pools, and their members in deployment code. An agent reaches
@@ -514,14 +537,14 @@ from `@zackbart/connecta/d1`. See [Activity history](#activity-history-optional)
 Omit the module and store wiring to record no history and show no Activity tab. Diagnostics remain independent; `logger: "silent"` suppresses
 them explicitly.
 
+Inject `CONNECTA_TOKEN`, `CF_ACCESS_CLIENT_ID`, and `CF_ACCESS_CLIENT_SECRET`
+from an approved secret store, or use `--dotenv <ignored-file>` with a private,
+Git-ignored file readable only by the operator. See [verification and diagnosis](https://github.com/zackbart/connecta/blob/main/documentation/deploying.md#verify-and-diagnose).
 Verify MCP health and the exact tool list with the following. Doctor reads
 `/health` through Access with the service credentials, then checks `/agent/ci`
 with the `cta_` token alone:
 
 ```sh
-CF_ACCESS_CLIENT_ID='REPLACE_WITH_ACCESS_CLIENT_ID' \
-CF_ACCESS_CLIENT_SECRET='REPLACE_WITH_ACCESS_CLIENT_SECRET' \
-CONNECTA_TOKEN='cta_REPLACE_WITH_STORED_SECRET' \
 npx connecta doctor --url https://connecta.example.workers.dev --pool ci
 ```
 
@@ -550,7 +573,7 @@ run's loader and RPC handles when its lease ends, even if the guest has not
 settled. It serves the meta-tool surface. Its admission pool is per isolate:
 two runs, eight queued for up to 60 seconds, then a retryable
 `executor_overloaded`. Pass `admission` to `workerExecutor()` to change it; see
-[code mode](../../documentation/code-mode.md#deploy-time-capability). Do not
+[code mode](https://github.com/zackbart/connecta/blob/main/documentation/code-mode.md#deploy-time-capability). Do not
 add `bindings`, `modules`, or
 `globalOutbound`; they grant guest code ambient authority. A copied deployment
 owns the package install — see
@@ -576,25 +599,12 @@ result paging, OAuth handoffs, access tokens, and activity.
 apply. Every compare-and-set is one SQL statement, which D1 serializes on the
 database's primary: two isolates claiming the same key cannot both win.
 
-For reference, the tables connecta creates:
-
-```sql
-CREATE TABLE IF NOT EXISTS connecta_kv (
-  key           TEXT PRIMARY KEY,
-  value         TEXT NOT NULL,
-  expires_at_ms INTEGER
-);
-CREATE INDEX IF NOT EXISTS connecta_kv_expiry ON connecta_kv (expires_at_ms);
--- tool_call_activity: one row per completed call, keyset-paged on
--- (occurred_at_ms, id); see
--- https://github.com/zackbart/connecta/blob/main/src/storage/sql.ts
-```
-
 ### Upgrading from 0.28
 
 0.28 shipped three storage shapes in this example, each deployed with
-Wrangler. Finish the storage upgrade on the deployment's existing Wrangler
-configuration, then [move it to Alchemy](#moving-a-wrangler-deployed-worker-to-alchemy).
+Wrangler. Complete and verify the storage upgrade on the existing deployment
+first. Then
+[move it to Alchemy](#moving-a-wrangler-deployed-worker-to-alchemy).
 Each shape moves to the one `CONNECTA_DB` binding:
 
 - **Already on `d1-storage.ts`** (one D1 database, possibly also holding
@@ -603,9 +613,7 @@ Each shape moves to the one `CONNECTA_DB` binding:
   `database_id`, replace the copied `d1-storage.ts` / `d1-activity.ts` imports
   with `@zackbart/connecta/d1`, and delete those files. A deployment that
   called `pruneActivity` from a cron drops that call: retention is
-  `d1ActivityStore(db, { retentionDays })`. Remove its `scheduled()` export
-  and its Cron Trigger together: set `"triggers": { "crons": [] }` in
-  `wrangler.jsonc`. A configuration without a `triggers` key leaves the
+  `d1ActivityStore(db, { retentionDays })`. Remove its `scheduled()` export and delete its Cron Trigger in the Worker's dashboard settings in the same change; confirm the trigger is gone before continuing. A configuration without a `triggers` key leaves the
   deployed trigger in place, and every tick then fails with
   `Handler does not export a scheduled() function`. A binding rename
   changes only the name the Worker sees; the database and its rows stay. An
@@ -615,11 +623,8 @@ Each shape moves to the one `CONNECTA_DB` binding:
   new rows record the actual package version and validated request client facts.
 - **Activity and storage in two databases** (`ACTIVITY_DB` and `STORAGE_DB`).
   Bind the storage database as `CONNECTA_DB`. Activity is history: either
-  start it fresh in `CONNECTA_DB`, or copy it once, before deploying 0.29 (so
-  the target has no `tool_call_activity` table yet), with
-  `wrangler d1 export connecta-activity --remote --table tool_call_activity --output activity.sql`
-  and `wrangler d1 execute connecta-storage --remote --file activity.sql`. Then
-  remove the `ACTIVITY_DB` binding.
+  start it fresh in `CONNECTA_DB`, or copy it once before deploying 0.29,
+  while the target has no `tool_call_activity` table. To copy it, export the `tool_call_activity` table from the activity database and import it into the storage database as Cloudflare's [D1 import and export guide](https://developers.cloudflare.com/d1/best-practices/import-export-data/) describes, using the deployment's own account. Then remove the `ACTIVITY_DB` binding.
 - **Workers KV** (`CONNECTA_KV` and `cloudflare-kv.ts`). Workers KV is no longer
   supported: `createConnecta` refuses storage without `compareAndSet` at boot.
   Copy its state into D1 once, as described below, so OAuth grants, vault
@@ -633,7 +638,7 @@ that removes migrations. The current `/d1` subpath provides `d1Storage` and
 migration types, and this example no longer includes the copy script/config.
 Use the 0.37.1 package's Worker example under maintenance, verify the copy,
 mark cutover, and open every owner's OAuth grant on that bridge release.
-Follow [Retired layout migrations](../../documentation/migration-retired-layouts.md)
+Follow [Retired layout migrations](https://github.com/zackbart/connecta/blob/main/documentation/migration-retired-layouts.md)
 for the required order and recovery. Never copy stale KV into a live database.
 
 ## Activity history (optional)

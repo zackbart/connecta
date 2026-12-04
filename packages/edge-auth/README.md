@@ -21,7 +21,7 @@ npm install @zackbart/edge-auth
 | `fetchJwks(url, options?)`, `importJwks(body)`                                    | One bounded JWKS read, and the key rules, for a caller that keeps its own cache                |
 | `accessCertsUrl`, `normalizeEmail`, `decodeJwt`, `looksLikeJwt`, `clearJwksCache` | Helpers (`clearJwksCache` is for tests)                                                        |
 
-Nothing throws or rejects: every call resolves to `{ ok: true, … }` or
+Token-verification calls resolve to `{ ok: true, … }` or
 `{ ok: false, reason, message }`. **`reason: "keys_unavailable"` is a 503**
 (the signing keys could not be fetched: retry); every other reason is a 401.
 `message` is for logs.
@@ -135,8 +135,7 @@ returned `key` verifies only if it is a public `RSASSA-PKCS1-v1_5` key with hash
 read and resolves the imported keys or `undefined`. It answers at its deadline
 even while a `fetch` that ignores the abort is still pending; `waitUntil`
 receives a promise that settles only once that fetch and any body cancellation
-have, so a Worker can pass `ctx.waitUntil` or a caller can keep the work
-counted until it really ends. Whatever `waitUntil` returns or throws is
+have, so a Worker can pass `waitUntil: (promise) => ctx.waitUntil(promise)`, or another runtime can keep that work counted until it settles. Whatever `waitUntil` returns or throws is
 ignored, a rejected promise included.
 
 ## The JWKS cache

@@ -9,12 +9,12 @@ runnable steps for a copied Node deployment.
 
 This is the prescribed Node deployment. It runs locally from source and as
 a container. Install, issue the declared `local-machine` agent's token, then
-start it:
+start it. Follow the [private token handoff](#agent-tokens) when rotating:
 
 ```sh
 npm install
 npm run --silent rotate-token -- local-machine
-# Save the returned cta_ token privately. It is shown only once.
+# Send the one-time token directly to the client secret store.
 npm start
 ```
 
@@ -45,7 +45,9 @@ fallback.
 
 Machine clients are agents, declared by name in `agents` in
 `src/connecta.config.ts`; the template declares `local-machine`. Each agent
-has one token. Run `npm run --silent rotate-token -- <agent>` from this
+has one token. Rotation stdout is the raw one-time bearer: send it directly to
+the client secret store through a private operator session or non-logging
+importer. Keep it out of logs and recordings. Run `npm run --silent rotate-token -- <agent>` from this
 project on a trusted machine to issue it, or to rotate it: the previous secret
 stops working on its next request. `src/rotate-token.ts` loads the same
 configuration the server does, so it uses the same database and refuses an
@@ -61,7 +63,7 @@ npm start
 `npm start`, `npm run rotate-token`, `npm run adopt-token` and `npm run doctor`
 read `.env` from this directory when it exists and run unchanged without it.
 A variable already set in the process environment wins over the same name in
-`.env`, so `CONNECTA_TOKEN=... npm run doctor` overrides a value saved there.
+`.env`.
 Running `npx tsx src/...` or `node` directly skips `.env`, and so does
 `npx connecta doctor` without `--dotenv .env`; use the npm scripts.
 Compose reads `.env` for the container commands below. Keep the returned
@@ -88,16 +90,21 @@ be adopted and stay refused; issue the agent a new token instead.
 
 ## Run it in Docker
 
-Same source, same configuration, one long-lived service:
+Same source, same configuration, one long-lived service. Follow the [private
+token handoff](#agent-tokens) for the rotation command:
 
 ```sh
 cp .env.example .env
-# edit .env for the database path and any optional modules
+# Configure any optional modules in .env
 docker compose build
 docker compose run --rm --no-deps connecta npm run --silent rotate-token -- local-machine
 # Save the returned cta_ token privately for clients and doctor.
 docker compose up -d
 ```
+
+For Compose, keep the default `/data/connecta.sqlite` or choose another path
+under `/data`. Apply the same rule to an exported `CONNECTA_DATABASE`, which
+overrides `.env`.
 
 The rotation container writes through the installed package API into the
 same named volume and `CONNECTA_DATABASE` as the service. An empty volume
@@ -116,8 +123,10 @@ Every piece of state lives in one SQLite file, `CONNECTA_DATABASE`
 downstream OAuth grants, sealed vault credentials, catalogs, result paging,
 access tokens and activity. `@zackbart/connecta/sqlite` uses
 Node's built-in `node:sqlite` (Node 22.13 or later), creates its tables on
-first use, and commits one row per write. Back it up as one file, together
-with its `-wal` file while the server runs. Node 22 and 23 print an
+first use, and commits one row per write. Use SQLite's online backup API or
+`VACUUM INTO` to back up a running deployment. For a filesystem backup, stop
+every process that uses the database before copying it and retain any existing
+`-wal` with its matching database file. Node 22 and 23 print an
 experimental-feature warning for `node:sqlite` once at startup.
 
 Upgrading from the pre-SQLite JSON state format requires importing it with
@@ -148,8 +157,9 @@ server. OAuth callbacks remain in core even with no UI.
 
 The page labels each tool as a read or write and each endpoint as writable or
 read-only. `src/connecta.config.ts` must set `readOnly`: a read-only endpoint
-refuses every write call and leaves write tools out of search, and the host
-controls approval on a writable one. For
+marks in-scope refused writes `callable: false` in meta search and describe;
+native listings omit them. A read-only pool can grant exact writes. The host
+controls approval on a writable one. See the [endpoint contract](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#writable-and-read-only-endpoints). For
 classified connection failures it offers a fixed repair prompt, and its
 endpoint section has client setup commands for `/mcp` and any pool available
 to the signed-in identity. Those commands contain no bearer token.
@@ -166,9 +176,10 @@ never authorizes browser credential mutations. `@clerk/backend`
 ships as a dependency of this template. To enable Clerk, set both
 `CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` (one without the other refuses to
 start), set `PUBLIC_URL`, and list your Clerk user id in `CONNECTA_MAINTAINERS`
-(comma-separated; startup refuses Clerk without a maintainer). Maintainers
-alone use plain `/mcp` and the operator UI; add other people to a pool's
-`members` in `src/connecta.config.ts`.
+(comma-separated; startup refuses Clerk without a maintainer). Maintainers and people listed in one pool both use plain `/mcp`. Pool members
+receive that pool's permitted tools and Connections UI. Add people to the
+pool's `members` in `src/connecta.config.ts`, and use `maintainers` for
+deployment-wide administration.
 Enable `aud_claim_enabled: true` in Clerk's instance OAuth application settings
 (`PATCH /v1/instance/oauth_application_settings` in Clerk's Backend API), then
 read the setting back. Both JWT and opaque OAuth tokens are supported.
@@ -199,11 +210,13 @@ configures on the database. A signed-in maintainer issues, rotates, and
 revokes them from the operator UI. Trusted local rotation above works without
 Clerk and never requires opening the server.
 
-Set who uses what in code: `maintainers` for the whole catalog at plain `/mcp`
-and the operator UI, and each pool's `members`, which serve exactly that
-pool's `tools` to its people at plain `/mcp` and its agents at `/agent/<pool>`.
-Maintainers belong to no pool, and a person belongs to at most one. Agent endpoints publish no
-protected-resource metadata and accept only `cta_` tokens. Maintainers alone
+Set who uses what in code: maintainers reach plain `/mcp` without a pool filter
+and can use connectors their membership permits. The operator UI is the
+deployment management view. A pool's `tools` and `writes` set an upper access
+bound, subject to connector membership, identity and write policy. Maintainers
+belong to no pool, and a person belongs to at most one. Agent endpoints publish
+no protected-resource metadata. This starter uses a `cta_` bearer. To admit a
+configured Vercel workload, follow [Vercel workload credentials](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#vercel-workload-credentials). Maintainers alone
 administer shared credentials and OAuth grants, manage agent tokens, and read
 activity. Use `authScope: "personal"` for a connector where each person should
 connect their own downstream account: a member connects their own account on
@@ -215,9 +228,8 @@ Set `CONNECTA_CREDENTIAL_KEY` to a base64 32-byte AES key and
 `src/connecta.config.ts` passes `encryptedCredentialVault(storage, key)` over the
 same database:
 
-```sh
-node -e "console.log(crypto.randomBytes(32).toString('base64'))"
-```
+Generate 32 cryptographically random bytes, encode them as base64, and capture
+the result directly in the approved secret store as `CONNECTA_CREDENTIAL_KEY`.
 
 Keep this key outside the database. Losing it makes saved values unreadable;
 upgrades must reuse it. The shipped `time` connector declares no credential
@@ -267,26 +279,37 @@ requires a signed-in Clerk maintainer. There is no team roster or policy editor.
 - Do not copy Connecta package internals into this deployment.
 - `AGENTS.md` is the canonical convention file; `CLAUDE.md` points to it.
 
-Verify a change with:
+Verify a change with `npm run typecheck`. With the server running, inject
+`CONNECTA_TOKEN` from an approved secret store or use a private, Git-ignored
+dotenv file; the npm shortcut reads `.env`. For the default localhost setup:
 
 ```sh
-npm run typecheck
-# In another terminal, while the server is running (npm start or compose):
-CONNECTA_TOKEN='cta_REPLACE_WITH_RETURNED_SECRET' npm run doctor
+npm run doctor
 ```
+
+For a custom local port use `npm run doctor -- --url http://localhost:9000`;
+when HTTPS is configured pass its public origin, for example `npm run doctor --
+--url https://connecta.example.com`. The shortcut always selects `local-machine`.
+For another pool, run `npx connecta doctor --dotenv .env --url <base-url> --pool <pool>`
+from the installed deployment. See [verification and diagnosis](https://github.com/zackbart/connecta/blob/main/documentation/deploying.md#verify-and-diagnose).
 
 Doctor checks health, the executor, and the exact prescribed meta-tool
 model-facing surface by running a harmless sandbox program. It reads the bearer
 from `CONNECTA_TOKEN`; it never accepts the secret as a command-line argument.
 Remote URLs must use HTTPS.
 
-A fully-wired deployment reports exactly the same line as a bare one —
+The unmodified starter reports a line like this —
 connector count, the executor, the tool count, the negotiated MCP version, and
 the package version:
 
 ```text
-Connecta doctor passed: 1 connector(s), QuickJS executed, prescribed 6-tool surface, MCP <version>, package <version>.
+Connecta doctor passed: 1 connector(s) reported by /health, QuickJS executed, prescribed 7-tool surface, MCP <version>, package <version>.
 ```
+
+The count is deployment health, not proof of connector reach; verify reach with
+a bounded read through the chosen pool. A read-only meta pool without write
+grants omits `execute_read_code`. Doctor labels a native pool `native tool
+surface` without a tool count.
 
 `QuickJS` is this deployment's sandbox, reported by the deployment itself —
 swap the executor and doctor names the one that actually ran the program.
