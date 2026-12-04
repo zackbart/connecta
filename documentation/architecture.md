@@ -119,7 +119,7 @@ request that created them. INV-7 requires this lifetime: a client retained
 across requests on Workers is a cross-request capability leak, and a promise awaited after the response is
 work the runtime may already have torn down. Deferred work has one sanctioned
 channel, `ctx.waitUntil`, threaded through `fetch(request, env, ctx)` — activity
-writes, OAuth renewals after the first coordinator write is submitted, and deferred catalog refresh use it. Foreground catalog listing and cache publication finish in the requesting scope. The operator surface's Promise
+writes and deferred catalog refresh use it. The OAuth redemption coordinator registers its settlement through the defer hook when it starts and remains cancellable by the caller until submitting its first durable write. Foreground catalog listing and cache publication finish in the requesting scope. The operator surface's Promise
 edge (`ui.handle`) owns the request's signal and is awaited to its end even
 when the caller leaves, so a storage write it has started, such as a stored
 status observation, settles before the request does. A fresh
@@ -217,7 +217,7 @@ An admitted non-preflight `/mcp` request then takes five steps in
    challenge from the actual protected-resource metadata owner. No providers
    means open development and warns at construction.
 3. **Admit to the endpoint.** Connector and tool grants define the maximum view. Maintainers and anonymous callers in open deployments start with all connector IDs; admitted pool members start with their pool grants. Plain `/mcp` admits maintainers or people matched by principal in a pool. `/agent/<pool>` admits agent members matched by `identity.agent` (`src/membership.ts`, `admitsMaintainer`, `personPool`, and `agentPool` in `src/routes/shared.ts`). Endpoint admission refusals return a private 404 naming no pool.
-   [Writable and read-only endpoints](./auth.md#writable-and-read-only-endpoints) owns the policy. The maintainer surface uses the deployment policy and a pool surface uses `presentsReadOnly`. A pool configured read-only with exact `writes` presents as writable and carries the exact grants in its scoped registry. Connector `readOnly` vetoes all writes on that connector. Meta search and describe mark visible, refused writes `callable: false` when the query includes writes. Native tool listing omits refused writes. Invocation combines the endpoint flag, scoped write grant, connector policy and calling surface.
+   [Writable and read-only endpoints](./auth.md#writable-and-read-only-endpoints) owns the policy. The maintainer surface uses the deployment policy and a pool surface uses `presentsReadOnly`. A pool configured read-only with exact `writes` presents as writable and carries the exact grants in its scoped registry. Connector `readOnly` vetoes all writes on that connector. Meta search marks visible, refused writes `callable: false` when the safety filter includes them. Meta describe marks a visible, refused write `callable: false` when its address is requested. Native tool listing omits refused writes. Invocation combines the endpoint flag, scoped write grant, connector policy and calling surface.
 4. **Derive the registry view.** One `registry.scoped(...)` call takes the connector IDs, exact `connector.tool` addresses when a pool declares a narrower slice, and subject and principal keys. All views, including maintainers', are narrowed by connector `members`; personal connectors require a principal-backed registry, and mapping-subject Workspace connectors are omitted for agents without a valid pool owner. Personal connectors use the principal partition and result paging the subject partition with principal, endpoint/pool, origin, connector, and tool bindings. Paging re-admits the caller and rechecks endpoint and connector policy and scoped exact grants; no caller parameter selects a partition (`test/identity-scope.test.ts`).
 5. **Serve.** Refuse `?toolkit=` with a 404 — the toolkits are gone ([#178](https://github.com/zackbart/connecta/issues/178)) but their URLs were handed out. Build a fresh `McpServer` for the exchange. By default it serves the meta-tool surface. A pool configured with `surface: "native"` registers the native built-ins and downstream tools as needed for the request. See [Native tool surface](./meta-tools.md#native-tool-surface).
 
@@ -338,7 +338,7 @@ Changes made through another process/isolate or directly in storage need not be
 observed mid-request; the next request uses the durable generation and auth checks.
 Custom vault mutations must also invalidate the registry's catalog.
 Authored static catalogs remain independent of credential reads.
-Registry catalog views and lexical indexes are request-local. The remote cache can reuse detached, deeply frozen JSON facts across requests after the current request's storage and acceptance checks. Search and describe clone only
+Registry catalog views and their tool definitions are request-local. The bounded token index can be reused across requests; see [Lexical token reuse](#lexical-token-reuse-contributor). The remote cache can reuse detached, deeply frozen JSON facts across requests after the current request's storage and acceptance checks. Search and describe clone only
 selected definitions before returning schemas or annotations; `loadConnector()`
 and native catalog listings still return independent copies. Observed output
 schemas are resolved when rendering each page rather than retained in the index.
@@ -952,7 +952,7 @@ lease stands. A claim replaces a record of an older catalog generation with a
 lease of the current one. Scoped search, describe and a native listing still
 probe; a native listing asks even past another request's refresh lease, and
 neither claims nor settles that lease. When this fast path is unavailable, discovery applies the ordinary health, probe and stale rules. The first search after a revocation
-the downstream has not yet reported can therefore list the revoked caller's catalog stale without asking. A later live refusal fences any stale catalog that survived revocation.
+the downstream has not yet reported can therefore list the revoked caller's catalog stale without asking. A later live listing or handshake that observes the authorization or permission refusal can fence the affected catalog under the rules below.
 
 **Refusal fences.** `auth_required`, `downstream_oauth_required` or
 `provider_permission_denied` from a listing or its handshake writes one key
@@ -2772,7 +2772,7 @@ Classification receives only parsed numbers, never their original text or
 undeclared fields. These facts may select a code, retryability and bounded delay;
 they never supply wording or records. Only after the verdict is fixed does wording
 receive numbers read separately from the redacted response, facts extracted
-separately from the redacted body (up to eight entries per list by default; a reviewed `displayFacts` entry sets that field’s fixed `maxItems`)
+separately from the redacted body (up to eight entries per list by default; a `displayFacts` override supplies a positive safe integer `maxItems` and a nonempty `review` reason)
 and, where the operation's value-safety review permits it, that redacted body.
 Pre-redaction facts never supply message text, logs, or operator records. Vendors can review exact body paths for structural string or text presence. Classification and wording receive `present` and `nonBlank` from the redacted body without the original text. Presence rules and display limits are snapshotted at connection construction and leave the operation’s error-withholding policy intact. The display limit applies to wording.
 Non-2xx responses always take this capture path. A connection opts in with
