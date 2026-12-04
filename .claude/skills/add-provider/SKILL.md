@@ -376,9 +376,11 @@ one placed raw withholds the cursor; keep Connecta's own counts as numbers.
 The output boundary matches whole forms and every eight-unit run across adjacent
 leaves, so it cannot see a value split into pieces shorter than eight with other
 fields between them, as rich-text runs or styled text runs are. Match such a
-lane with `requestSentSecrets(ctx).parts(pieces)` before copying and write each
-returned piece back. If the read stopped inside the lane, join its original
-text and apply `redactBoundedRead(ctx, joinedText)` before deriving output. Return binary content as
+lane by completeness. For a complete lane, call
+`requestSentSecrets(ctx).parts(pieces)` before copying and write each returned
+piece back. If the read stopped inside the lane, join the original pieces, apply
+`redactBoundedRead(ctx, joinedText)`, and derive every returned representation
+of the lane from that sanitized text. Return binary content as
 `{ format: "base64", content }` (or MCP `blob`/`data`) so the boundary decodes it;
 never base64-encode bytes into another field.
 
@@ -588,8 +590,8 @@ and the contract in `eval/support/provider-eval.ts` define each export
 (`evalFake`, `evalTasks`, `evalDeploy`). `providers:generate` registers them
 with the world, saved grading inputs, Node and workerd compositions, the task
 index, grading, `eval:outcomes`, the gateway control and, for provider-local smoke enrollment, a `node-<name>`
-smoke target. A `worker-<name>` target is added only when both `smoke.worker`
-and `eval/worker.ts` exist. Do not edit those shared eval files for a new
+smoke target. For provider-local smoke enrollment, a `worker-<name>` target is
+added only when both `smoke.worker` and `eval/worker.ts` exist. Do not edit those shared eval files for a new
 provider. The fake routes its own credentials through
 `eval/fakes/transport.ts` (`routeFakeVendor`) and records ledger calls under
 `service: "<name>"`. Granola is the reference; providers whose eval wiring
@@ -619,9 +621,10 @@ registry, purity and package-boundary suites on Node. Reuse the existing
 stateful fake vendors, deployment adapters and outcome tasks for affected
 behavior; `pnpm run eval:outcomes` checks representative real workflows, and
 `pnpm run eval:smoke --targets node-<name>` runs a configured Node smoke
-journey. A `worker-<name>` target exists only when both `smoke.worker` and
-`eval/worker.ts` exist. For providers without a dedicated target, use the
-applicable shared journey in [eval/README.md](../../../eval/README.md).
+journey. A provider-local `worker-<name>` target exists only when both
+`smoke.worker` and `eval/worker.ts` exist. Hand-wired targets such as
+`worker-quickbooks` and the shared journeys are listed in
+[eval/README.md](../../../eval/README.md).
 Follow [AGENTS.md](../../../AGENTS.md#tests) for Node/workerd selection and
 focused-probe conventions.
 
