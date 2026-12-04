@@ -42,16 +42,16 @@ can push to the configured ref, which can be a wider group than the
 deployment's maintainers. Operators choose the ref, and the repository's own
 protections, with that in mind.
 
+0.61.0 added shared snapshots for rotating GitHub tokens in [#1555](https://github.com/zackbart/connecta/pull/1555). A stored snapshot can outlive a failed access check. See [GitHub skill source](../documentation/meta-tools.md#github-skill-source) for the `tokenIdentity` access and revocation rules.
+
 The always-loaded surface stays configuration only. The `skills` tool's
-description names each visible source's id and configured description, never a
+description prints visible source ids and configured descriptions within a 600-byte roster, with a count of any omitted sources, never a
 skill name, revision or other fetched value, so one configuration serves
 identical bytes on every request whatever a source's content does.
 
 ## Consequences
 
 Deployments gain a `skills` slot and pool `skills`; a pool that omits it sees
-no source, so adding a source exposes nothing to existing pools. Frontmatter
-is parsed with a strict YAML subset in core rather than a YAML library, which
-keeps the root bundle small and refuses what it cannot read exactly. Evidence
+no source, so adding a source exposes nothing to existing pools. Inline skills use core's strict YAML subset to keep the root bundle small. The separate [GitHub skill source](../documentation/meta-tools.md#github-skill-source) uses a YAML 1.2 parser from the optional `yaml` peer. Evidence
 that teams need per-skill grants, or skills from somewhere other than code and
 GitHub, would reopen the opaque source type and pool grant shape.

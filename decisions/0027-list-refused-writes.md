@@ -38,18 +38,15 @@ covers a read-only endpoint, a connector's `readOnly`, and a read-only pool
 whose `writes` omit a tool from a connector it grants. `search_tools`,
 `describe`, `connecta.search` and `connecta.describe` return each such write
 with `classification: "write"` and `callable: false`, the marker from 0022. The
-row's identity for collapsing includes it. Search shows these writes with a
-summary, like reads, rather than the full description: no route here can run
-them, so they don't use the write-description budget. Search and route
+row's identity for collapsing includes it. Search summarizes these writes by default and spends no write-description budget on them. `fullDescriptions: true` returns the full text. Search and route
 descriptions tell agents that writes marked this way are refused. A call is
 then refused with `read_only_endpoint`, which tells the agent to tell the
 user.
 
 These stay the same:
 
-- **Calls.** `read_only_endpoint` before validation or dispatch, on every path.
-- **Native pools' `tools/list`.** Writes stay out of a read-only native pool's
-  tool list. A listed tool is an invitation to call it, and on hosts that
+- **Calls.** A write this scope refuses gets `read_only_endpoint` before validation or dispatch.
+- **Native pools' `tools/list`.** Only callable writes appear, including an exact pool write grant when the connector allows it. A listed tool is an invitation to call it, and on hosts that
   prompt, a tool the endpoint always refuses still costs the person an
   approval. Programs on that pool still find writes through `connecta.search`.
 - **Scope boundary.** A tool outside the scope stays undiscoverable: an
@@ -58,7 +55,7 @@ These stay the same:
   connector or tool outside the scope becomes visible.
 - **The `unknown_tool` note** on a scope that refuses writes now says search
   lists them with `callable: false`. Its suggestions come from the same view
-  search shows. It reads the same for every unknown name.
+  search shows. The note follows the configured write policy for the requested address, regardless of whether the vendor ever listed it.
 
 Rejected:
 
@@ -72,7 +69,7 @@ Rejected:
 
 ## Consequences
 
-Agents on read-only scopes see each in-scope write's name, summary and schema.
+Agents on read-only scopes can find each in-scope write's name and summary in search and request its schema.
 A deployment that relied on the omission to keep a write's existence private
 from the scope's members has to remove the write from the scope with `"hidden"`
 or a narrower grant. `readOnly` never hid anything a grant didn't. Reconsider

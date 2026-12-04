@@ -103,9 +103,7 @@ has called a `__WRITE__` name; Eve's name handling was read from its source.
 This is breaking for anything hardcoding a native write's name. Hosts must refresh
 their list before calling a write, and the refusal says so.
 
-A deployment override of a source write to read is out of scope and unchanged: it
-has a read's name, a host may replay it, and the same holds for `call_tool` on the
-meta surface. An owner decision is pending. Connecta's verdict is also only as
+This decision originally deferred deployment overrides. [#1343](https://github.com/zackbart/connecta/pull/1343) kept source-declared writes on the write route under plain `"read"`. [#1352](https://github.com/zackbart/connecta/pull/1352) added explicit `"read-repeatable"` for deployments that accept a host resend. Connecta still uses write-like replay policy for the source write. Connecta's verdict is also only as
 fresh as its catalog, so a downstream flip is enforced once Connecta loads it.
 
 Reconsider if a supported host case-folds or rewrites tool names, or adds its own
