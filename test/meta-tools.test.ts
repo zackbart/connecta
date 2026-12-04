@@ -131,9 +131,7 @@ Prefer \`notes.search\` over listing databases.
   it("lists the built-in usage guide plus one entry per guided connector", async () => {
     const mt = createMetaTools(makeRegistry([guided("notes", NOTES_GUIDE), guided("plain")]), BASE);
     const listed = textFrom(await mt.skills({}));
-    expect(listed).toContain(
-      "`usage` — Choose the endpoint's call and result routes, and recover programs where available.",
-    );
+    expect(listed).toContain("`usage` — Choose call and result routes; recover programs where available.");
     expect(listed).toContain("`connector:notes` — Prefer `notes.search` over listing databases.");
     expect(listed).not.toContain("connector:plain");
   });

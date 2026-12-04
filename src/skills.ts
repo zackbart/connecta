@@ -296,7 +296,7 @@ Return the answer first, then the evidence and any unresolved gap. Include the a
 const AVAILABLE_SKILLS = [
   {
     name: "usage",
-    description: "Choose the endpoint's call and result routes, and recover programs where available.",
+    description: "Choose call and result routes; recover programs where available.",
     content: usageSkill,
   },
   {
