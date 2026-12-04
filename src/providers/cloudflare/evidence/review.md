@@ -149,4 +149,4 @@ refuses nothing, while a pin still refuses every unresolved tag.
 
 ## Public identifier header
 
-The Global API Key scheme sends the account email in `X-Auth-Email` and proves it with `X-Auth-Key`. The provider declares only `x-auth-email` a public identifier: the whole email stays matched in output, and fragments of it, such as the account's domain, stay usable. The key stays fully matched.
+The Global API Key scheme sends the account email in `X-Auth-Email` and proves it with `X-Auth-Key` ([Cloudflare List Accounts API](https://developers.cloudflare.com/api/resources/accounts/methods/list/)). The provider declares only `x-auth-email` a public identifier: the whole email stays matched in output, and fragments of it, such as the account's domain, stay usable. The key stays fully matched.

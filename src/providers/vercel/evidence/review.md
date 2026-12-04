@@ -53,8 +53,7 @@ Eight common compiled request contracts change:
 
 There are no common operation-id/summary changes or server changes in the
 compiled re-pin comparison. The exact old compiled pin's raw bytes remain
-unavailable, but the endpoint baseline has a separate recoverable raw document:
-`vercel-c6/vercel-live.json`, fetched 2026-10-23, SHA-256
+unavailable. The historical scratch capture of the October 23 endpoint baseline, `vercel-c6/vercel-live.json`, is not retained in the checkout. It was fetched 2026-10-23, SHA-256
 `99958249a01e672140f49551a218414d7ce0b0cdb6c6e59f55f9083fa2872645`.
 It reproduces all 466 endpoint digests at the reviewed head (462 original rows
 plus the four newly recorded additions). This is newer
@@ -89,7 +88,7 @@ is not inferred from a sample.
 
 The complete raw-pin success-media audit follows local response references and
 examines every 2xx response of all 472 operations (including six deprecated ones).
-Reproduce it with `node scripts/audit-vercel-media.mjs <retained-openapi.json>`;
+Recover a local copy of the approved October 24 bytes before running `node scripts/audit-vercel-media.mjs <retained-openapi.json>`;
 the script verifies the exact approved SHA-256 first. `application/stream+json`
 is framed JSON, so it is counted alongside non-JSON media rather than mistaken
 for an ordinary `+json` document. There are exactly seven operations:
@@ -160,7 +159,7 @@ also bounds validation/preparation and body reads. No deadline is changed.
 
 All 21 findings are response-side additions, with no request parameter/body,
 write privilege, secret value or decrypt-semantic changes. Review against the
-recoverable October 23 raw endpoint baseline explains each one:
+historical October 23 endpoint capture explains each one:
 
 | Reviewed endpoint                                | Exact drift and safety verdict                                                                                          |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
@@ -226,7 +225,7 @@ write-outcome classification (#1032).
 
 ## Deployment team pin review (#1003)
 
-The immutable 2026-10-24 pin above supplies all 466 rows below. `pin` is an
+The immutable 2026-10-24 pin above supplies all 466 indexed operations. `pin` is an
 additional deployment boundary; absent preserves original routing exactly.
 No global/account exception is admitted. `list_teams` and the credential probe
 read only `GET /v2/teams/{teamId}`, verify the returned id and slug, and never
@@ -267,489 +266,14 @@ including path-team paging and discovery continuations; credential-owner,
 method/path/query/body/fields/index binding remains. Undefined policy retains
 the previous bytes. Pin options are copied/frozen during construction.
 
-The following complete matrix states the additional pin admission; an existing
-value-safety/media/refusal verdict still wins. Q means the documented teamId
-request-owner selector plus resource preflights; P means exact path team id;
-D means denied with no global exception. Counts: {"query-team":368,"path-team":17,"denied":81}.
-
-| Operation                                                                                                                                                                          | Pin policy | Existing verdict |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---------------- |
-| PUT /ai-gateway/budgets                                                                                                                                                            | Q          | destructive      |
-| DELETE /ai-gateway/budgets                                                                                                                                                         | Q          | destructive      |
-| PUT /ai-gateway/budgets/defaults                                                                                                                                                   | Q          | destructive      |
-| DELETE /ai-gateway/budgets/defaults                                                                                                                                                | Q          | destructive      |
-| GET /ai-gateway/budgets/defaults/list                                                                                                                                              | Q          | read             |
-| GET /ai-gateway/budgets/list                                                                                                                                                       | Q          | read             |
-| GET /ai-gateway/rules                                                                                                                                                              | Q          | read             |
-| POST /ai-gateway/rules                                                                                                                                                             | Q          | destructive      |
-| PATCH /ai-gateway/rules                                                                                                                                                            | Q          | destructive      |
-| DELETE /ai-gateway/rules                                                                                                                                                           | Q          | destructive      |
-| GET /ai-gateway/virtual-model-configs                                                                                                                                              | Q          | read             |
-| POST /ai-gateway/virtual-model-configs                                                                                                                                             | Q          | destructive      |
-| PATCH /ai-gateway/virtual-model-configs                                                                                                                                            | Q          | destructive      |
-| DELETE /ai-gateway/virtual-model-configs                                                                                                                                           | Q          | destructive      |
-| GET /ai-gateway/virtual-model-configs/list                                                                                                                                         | Q          | read             |
-| GET /ai-gateway/virtual-model-configs/{vmcSlug}                                                                                                                                    | Q          | read             |
-| PATCH /ai-gateway/virtual-model-configs/{vmcSlug}                                                                                                                                  | Q          | destructive      |
-| DELETE /ai-gateway/virtual-model-configs/{vmcSlug}                                                                                                                                 | Q          | destructive      |
-| PATCH /aliases/{id}/protection-bypass                                                                                                                                              | Q          | refuse           |
-| POST /api-keys                                                                                                                                                                     | D          | refuse           |
-| PATCH /api-keys/{apiKeyID}/quota                                                                                                                                                   | D          | destructive      |
-| GET /domains/records/{recordId}                                                                                                                                                    | D          | read             |
-| PUT /domains/{domain}/records                                                                                                                                                      | D          | destructive      |
-| PUT /projects/transfer-request/{code}                                                                                                                                              | D          | destructive      |
-| POST /projects/{idOrName}/transfer-request                                                                                                                                         | D          | refuse           |
-| POST /speed-insights/toggle                                                                                                                                                        | D          | destructive      |
-| POST /storage/stores/blob                                                                                                                                                          | D          | destructive      |
-| DELETE /storage/stores/blob/{id}                                                                                                                                                   | D          | destructive      |
-| GET /storage/stores/{id}                                                                                                                                                           | D          | read             |
-| GET /v1/access-groups                                                                                                                                                              | Q          | read             |
-| POST /v1/access-groups                                                                                                                                                             | Q          | destructive      |
-| POST /v1/access-groups/{accessGroupIdOrName}/projects                                                                                                                              | Q          | destructive      |
-| GET /v1/access-groups/{accessGroupIdOrName}/projects/{projectId}                                                                                                                   | Q          | read             |
-| PATCH /v1/access-groups/{accessGroupIdOrName}/projects/{projectId}                                                                                                                 | Q          | destructive      |
-| DELETE /v1/access-groups/{accessGroupIdOrName}/projects/{projectId}                                                                                                                | Q          | destructive      |
-| GET /v1/access-groups/{idOrName}                                                                                                                                                   | Q          | read             |
-| POST /v1/access-groups/{idOrName}                                                                                                                                                  | Q          | destructive      |
-| DELETE /v1/access-groups/{idOrName}                                                                                                                                                | Q          | destructive      |
-| GET /v1/access-groups/{idOrName}/members                                                                                                                                           | Q          | read             |
-| GET /v1/access-groups/{idOrName}/projects                                                                                                                                          | Q          | read             |
-| GET /v1/ai-gateway/routers                                                                                                                                                         | Q          | read             |
-| POST /v1/billing/buy                                                                                                                                                               | Q          | destructive      |
-| GET /v1/billing/charges                                                                                                                                                            | Q          | read             |
-| GET /v1/billing/contract-commitments                                                                                                                                               | Q          | read             |
-| GET /v1/bulk-redirects                                                                                                                                                             | Q          | read             |
-| PUT /v1/bulk-redirects                                                                                                                                                             | Q          | destructive      |
-| PATCH /v1/bulk-redirects                                                                                                                                                           | Q          | destructive      |
-| DELETE /v1/bulk-redirects                                                                                                                                                          | Q          | destructive      |
-| POST /v1/bulk-redirects/restore                                                                                                                                                    | Q          | destructive      |
-| GET /v1/bulk-redirects/versions                                                                                                                                                    | Q          | read             |
-| POST /v1/bulk-redirects/versions                                                                                                                                                   | Q          | destructive      |
-| POST /v1/connect/authorize/{connector}                                                                                                                                             | D          | refuse           |
-| POST /v1/connect/connectors                                                                                                                                                        | Q          | destructive      |
-| GET /v1/connect/connectors/{connector}                                                                                                                                             | Q          | read             |
-| DELETE /v1/connect/connectors/{connector}                                                                                                                                          | Q          | destructive      |
-| POST /v1/connect/connectors/{connector}/managed/eject                                                                                                                              | D          | destructive      |
-| GET /v1/connect/connectors/{connector}/projects/{projectId}                                                                                                                        | Q          | read             |
-| POST /v1/connect/connectors/{connector}/projects/{projectId}                                                                                                                       | Q          | destructive      |
-| DELETE /v1/connect/connectors/{connector}/projects/{projectId}                                                                                                                     | Q          | destructive      |
-| PATCH /v1/connect/connectors/{connector}/trigger-destinations                                                                                                                      | Q          | destructive      |
-| GET /v1/connect/networks                                                                                                                                                           | Q          | read             |
-| POST /v1/connect/networks                                                                                                                                                          | Q          | destructive      |
-| GET /v1/connect/networks/{networkId}                                                                                                                                               | Q          | read             |
-| PATCH /v1/connect/networks/{networkId}                                                                                                                                             | Q          | destructive      |
-| DELETE /v1/connect/networks/{networkId}                                                                                                                                            | Q          | destructive      |
-| POST /v1/connect/token/{connector}                                                                                                                                                 | D          | refuse           |
-| GET /v1/deployments/{deploymentId}/feature-flags                                                                                                                                   | Q          | read             |
-| PATCH /v1/deployments/{deploymentId}/integrations/{integrationConfigurationId}/resources/{resourceId}/actions/{action}                                                             | D          | destructive      |
-| PATCH /v1/domains/records/{recordId}                                                                                                                                               | Q          | destructive      |
-| GET /v1/domains/{domain}/project-domains                                                                                                                                           | Q          | read             |
-| GET /v1/drains                                                                                                                                                                     | Q          | read             |
-| POST /v1/drains                                                                                                                                                                    | Q          | destructive      |
-| POST /v1/drains/test                                                                                                                                                               | Q          | destructive      |
-| GET /v1/drains/{id}                                                                                                                                                                | Q          | read             |
-| PATCH /v1/drains/{id}                                                                                                                                                              | Q          | destructive      |
-| DELETE /v1/drains/{id}                                                                                                                                                             | Q          | destructive      |
-| POST /v1/edge-cache/dangerously-delete-by-src-images                                                                                                                               | Q          | destructive      |
-| POST /v1/edge-cache/dangerously-delete-by-tags                                                                                                                                     | Q          | destructive      |
-| POST /v1/edge-cache/invalidate-by-src-images                                                                                                                                       | Q          | destructive      |
-| POST /v1/edge-cache/invalidate-by-tags                                                                                                                                             | Q          | destructive      |
-| GET /v1/env                                                                                                                                                                        | Q          | read             |
-| POST /v1/env                                                                                                                                                                       | Q          | destructive      |
-| PATCH /v1/env                                                                                                                                                                      | Q          | destructive      |
-| DELETE /v1/env                                                                                                                                                                     | Q          | destructive      |
-| GET /v1/env/{id}                                                                                                                                                                   | Q          | refuse           |
-| PATCH /v1/env/{id}/unlink/{projectId}                                                                                                                                              | Q          | destructive      |
-| GET /v1/events/types                                                                                                                                                               | Q          | read             |
-| GET /v1/global-config                                                                                                                                                              | Q          | read             |
-| POST /v1/global-config                                                                                                                                                             | Q          | destructive      |
-| GET /v1/global-config/{edgeConfigId}                                                                                                                                               | Q          | read             |
-| PUT /v1/global-config/{edgeConfigId}                                                                                                                                               | Q          | destructive      |
-| DELETE /v1/global-config/{edgeConfigId}                                                                                                                                            | Q          | destructive      |
-| GET /v1/global-config/{edgeConfigId}/backups                                                                                                                                       | Q          | read             |
-| GET /v1/global-config/{edgeConfigId}/backups/{edgeConfigBackupVersionId}                                                                                                           | Q          | refuse           |
-| POST /v1/global-config/{edgeConfigId}/backups/{edgeConfigBackupVersionId}/restore                                                                                                  | Q          | destructive      |
-| GET /v1/global-config/{edgeConfigId}/item/{edgeConfigItemKey}                                                                                                                      | Q          | refuse           |
-| GET /v1/global-config/{edgeConfigId}/items                                                                                                                                         | Q          | refuse           |
-| PATCH /v1/global-config/{edgeConfigId}/items                                                                                                                                       | Q          | destructive      |
-| GET /v1/global-config/{edgeConfigId}/schema                                                                                                                                        | Q          | read             |
-| POST /v1/global-config/{edgeConfigId}/schema                                                                                                                                       | Q          | destructive      |
-| DELETE /v1/global-config/{edgeConfigId}/schema                                                                                                                                     | Q          | destructive      |
-| POST /v1/global-config/{edgeConfigId}/token                                                                                                                                        | Q          | refuse           |
-| GET /v1/global-config/{edgeConfigId}/token/{token}                                                                                                                                 | Q          | refuse           |
-| GET /v1/global-config/{edgeConfigId}/tokens                                                                                                                                        | Q          | refuse           |
-| DELETE /v1/global-config/{edgeConfigId}/tokens                                                                                                                                     | Q          | destructive      |
-| PATCH /v1/installations/{integrationConfigurationId}                                                                                                                               | D          | destructive      |
-| GET /v1/installations/{integrationConfigurationId}/account                                                                                                                         | D          | read             |
-| POST /v1/installations/{integrationConfigurationId}/billing                                                                                                                        | D          | destructive      |
-| POST /v1/installations/{integrationConfigurationId}/billing/balance                                                                                                                | D          | destructive      |
-| POST /v1/installations/{integrationConfigurationId}/billing/finalize                                                                                                               | D          | destructive      |
-| POST /v1/installations/{integrationConfigurationId}/billing/invoices                                                                                                               | D          | destructive      |
-| GET /v1/installations/{integrationConfigurationId}/billing/invoices/{invoiceId}                                                                                                    | D          | read             |
-| POST /v1/installations/{integrationConfigurationId}/billing/invoices/{invoiceId}/actions                                                                                           | D          | destructive      |
-| POST /v1/installations/{integrationConfigurationId}/credentials/revoke                                                                                                             | D          | destructive      |
-| POST /v1/installations/{integrationConfigurationId}/credentials/rotate                                                                                                             | D          | refuse           |
-| POST /v1/installations/{integrationConfigurationId}/events                                                                                                                         | D          | destructive      |
-| GET /v1/installations/{integrationConfigurationId}/member/{memberId}                                                                                                               | D          | read             |
-| GET /v1/installations/{integrationConfigurationId}/resources                                                                                                                       | D          | read             |
-| GET /v1/installations/{integrationConfigurationId}/resources/{resourceId}                                                                                                          | D          | read             |
-| PUT /v1/installations/{integrationConfigurationId}/resources/{resourceId}                                                                                                          | D          | destructive      |
-| PATCH /v1/installations/{integrationConfigurationId}/resources/{resourceId}                                                                                                        | D          | destructive      |
-| DELETE /v1/installations/{integrationConfigurationId}/resources/{resourceId}                                                                                                       | D          | destructive      |
-| GET /v1/installations/{integrationConfigurationId}/resources/{resourceId}/experimentation/global-config                                                                            | D          | refuse           |
-| HEAD /v1/installations/{integrationConfigurationId}/resources/{resourceId}/experimentation/global-config                                                                           | D          | read             |
-| PUT /v1/installations/{integrationConfigurationId}/resources/{resourceId}/experimentation/global-config                                                                            | D          | destructive      |
-| POST /v1/installations/{integrationConfigurationId}/resources/{resourceId}/experimentation/items                                                                                   | D          | destructive      |
-| PATCH /v1/installations/{integrationConfigurationId}/resources/{resourceId}/experimentation/items/{itemId}                                                                         | D          | destructive      |
-| DELETE /v1/installations/{integrationConfigurationId}/resources/{resourceId}/experimentation/items/{itemId}                                                                        | D          | destructive      |
-| PUT /v1/installations/{integrationConfigurationId}/resources/{resourceId}/secrets                                                                                                  | D          | destructive      |
-| GET /v1/integrations/configuration/{id}                                                                                                                                            | Q          | read             |
-| DELETE /v1/integrations/configuration/{id}                                                                                                                                         | Q          | destructive      |
-| GET /v1/integrations/configuration/{id}/products                                                                                                                                   | Q          | read             |
-| GET /v1/integrations/configurations                                                                                                                                                | Q          | read             |
-| GET /v1/integrations/git-namespaces                                                                                                                                                | D          | read             |
-| POST /v1/integrations/installations/{integrationConfigurationId}/resources/{resourceId}/connections                                                                                | Q          | destructive      |
-| GET /v1/integrations/integration/{integrationIdOrSlug}/products/{productIdOrSlug}/plans                                                                                            | Q          | read             |
-| DELETE /v1/integrations/log-drains/{id}                                                                                                                                            | Q          | destructive      |
-| GET /v1/integrations/search-repo                                                                                                                                                   | Q          | read             |
-| POST /v1/integrations/sso/token                                                                                                                                                    | D          | refuse           |
-| GET /v1/kms/issuers                                                                                                                                                                | Q          | read             |
-| POST /v1/kms/issuers                                                                                                                                                               | Q          | destructive      |
-| GET /v1/kms/issuers/{issuerId}                                                                                                                                                     | Q          | read             |
-| PATCH /v1/kms/issuers/{issuerId}                                                                                                                                                   | Q          | destructive      |
-| DELETE /v1/kms/issuers/{issuerId}                                                                                                                                                  | Q          | destructive      |
-| POST /v1/kms/issuers/{issuerId}/keys                                                                                                                                               | Q          | destructive      |
-| POST /v1/kms/issuers/{issuerId}/keys/{keyId}/activate                                                                                                                              | Q          | destructive      |
-| POST /v1/kms/issuers/{issuerId}/keys/{keyId}/revoke                                                                                                                                | Q          | destructive      |
-| POST /v1/kms/issuers/{issuerId}/policies                                                                                                                                           | Q          | destructive      |
-| PATCH /v1/kms/issuers/{issuerId}/policies/{kind}/{policyKey}                                                                                                                       | Q          | destructive      |
-| DELETE /v1/kms/issuers/{issuerId}/policies/{kind}/{policyKey}                                                                                                                      | Q          | destructive      |
-| POST /v1/kms/issuers/{issuerId}/sign/message                                                                                                                                       | D          | refuse           |
-| POST /v1/kms/issuers/{issuerId}/sign/token                                                                                                                                         | D          | refuse           |
-| GET /v1/log-drains                                                                                                                                                                 | Q          | read             |
-| POST /v1/log-drains                                                                                                                                                                | Q          | destructive      |
-| GET /v1/log-drains/{id}                                                                                                                                                            | Q          | read             |
-| DELETE /v1/log-drains/{id}                                                                                                                                                         | Q          | destructive      |
-| POST /v1/microfrontends/group                                                                                                                                                      | Q          | destructive      |
-| GET /v1/microfrontends/groups                                                                                                                                                      | Q          | read             |
-| GET /v1/microfrontends/groups/{groupId}/projects                                                                                                                                   | Q          | read             |
-| GET /v1/microfrontends/projects/{projectIdOrName}/production-mfe-config                                                                                                            | Q          | read             |
-| GET /v1/microfrontends/{deploymentId}/config                                                                                                                                       | Q          | read             |
-| GET /v1/networking/privatelink/endpoints                                                                                                                                           | Q          | read             |
-| POST /v1/networking/privatelink/endpoints                                                                                                                                          | Q          | destructive      |
-| GET /v1/networking/privatelink/endpoints/{endpointId}                                                                                                                              | Q          | read             |
-| PATCH /v1/networking/privatelink/endpoints/{endpointId}                                                                                                                            | Q          | destructive      |
-| DELETE /v1/networking/privatelink/endpoints/{endpointId}                                                                                                                           | Q          | destructive      |
-| GET /v1/observability/manage/configuration/projects                                                                                                                                | Q          | read             |
-| PUT /v1/observability/manage/configuration/projects/{projectIdOrName}                                                                                                              | Q          | destructive      |
-| GET /v1/organizations                                                                                                                                                              | D          | read             |
-| POST /v1/organizations                                                                                                                                                             | D          | destructive      |
-| GET /v1/organizations/{organizationId}                                                                                                                                             | D          | read             |
-| PATCH /v1/organizations/{organizationId}                                                                                                                                           | D          | destructive      |
-| GET /v1/organizations/{organizationId}/teams                                                                                                                                       | D          | read             |
-| POST /v1/organizations/{organizationId}/teams                                                                                                                                      | D          | destructive      |
-| DELETE /v1/organizations/{organizationId}/teams/{targetTeamId}                                                                                                                     | D          | destructive      |
-| GET /v1/projects/traces                                                                                                                                                            | Q          | read             |
-| POST /v1/projects/traces/session                                                                                                                                                   | Q          | refuse           |
-| POST /v1/projects/{idOrName}/avatar                                                                                                                                                | Q          | refuse           |
-| DELETE /v1/projects/{idOrName}/avatar                                                                                                                                              | Q          | destructive      |
-| GET /v1/projects/{idOrName}/daemons                                                                                                                                                | Q          | read             |
-| PUT /v1/projects/{idOrName}/daemons/{daemonName}/instances                                                                                                                         | Q          | destructive      |
-| POST /v1/projects/{idOrName}/daemons/{daemonName}/instances/{instanceId}/restart                                                                                                   | Q          | destructive      |
-| POST /v1/projects/{idOrName}/domains/{domain}/move                                                                                                                                 | Q          | destructive      |
-| DELETE /v1/projects/{idOrName}/env                                                                                                                                                 | Q          | destructive      |
-| GET /v1/projects/{idOrName}/env/{id}                                                                                                                                               | Q          | refuse           |
-| GET /v1/projects/{idOrName}/members                                                                                                                                                | Q          | read             |
-| POST /v1/projects/{idOrName}/members                                                                                                                                               | Q          | destructive      |
-| DELETE /v1/projects/{idOrName}/members/{uid}                                                                                                                                       | Q          | destructive      |
-| PATCH /v1/projects/{idOrName}/protection-bypass                                                                                                                                    | Q          | refuse           |
-| GET /v1/projects/{idOrName}/rolling-release                                                                                                                                        | Q          | read             |
-| POST /v1/projects/{idOrName}/rolling-release/approve-stage                                                                                                                         | Q          | destructive      |
-| GET /v1/projects/{idOrName}/rolling-release/billing                                                                                                                                | Q          | read             |
-| POST /v1/projects/{idOrName}/rolling-release/complete                                                                                                                              | Q          | destructive      |
-| GET /v1/projects/{idOrName}/rolling-release/config                                                                                                                                 | Q          | read             |
-| PATCH /v1/projects/{idOrName}/rolling-release/config                                                                                                                               | Q          | destructive      |
-| DELETE /v1/projects/{idOrName}/rolling-release/config                                                                                                                              | Q          | destructive      |
-| POST /v1/projects/{idOrName}/rolling-release/start                                                                                                                                 | Q          | destructive      |
-| PATCH /v1/projects/{idOrName}/shared-connect-links                                                                                                                                 | Q          | destructive      |
-| POST /v1/projects/{idOrName}/token                                                                                                                                                 | Q          | refuse           |
-| GET /v1/projects/{projectIdOrName}/feature-flags/flags                                                                                                                             | Q          | read             |
-| PUT /v1/projects/{projectIdOrName}/feature-flags/flags                                                                                                                             | Q          | destructive      |
-| GET /v1/projects/{projectIdOrName}/feature-flags/flags/{flagIdOrSlug}                                                                                                              | Q          | read             |
-| PATCH /v1/projects/{projectIdOrName}/feature-flags/flags/{flagIdOrSlug}                                                                                                            | Q          | destructive      |
-| DELETE /v1/projects/{projectIdOrName}/feature-flags/flags/{flagIdOrSlug}                                                                                                           | Q          | destructive      |
-| GET /v1/projects/{projectIdOrName}/feature-flags/flags/{flagIdOrSlug}/versions                                                                                                     | Q          | read             |
-| GET /v1/projects/{projectIdOrName}/feature-flags/labels                                                                                                                            | Q          | read             |
-| GET /v1/projects/{projectIdOrName}/feature-flags/labels/counts                                                                                                                     | Q          | read             |
-| POST /v1/projects/{projectIdOrName}/feature-flags/labels/lookup                                                                                                                    | Q          | destructive      |
-| GET /v1/projects/{projectIdOrName}/feature-flags/sdk-keys                                                                                                                          | Q          | read             |
-| PUT /v1/projects/{projectIdOrName}/feature-flags/sdk-keys                                                                                                                          | Q          | refuse           |
-| DELETE /v1/projects/{projectIdOrName}/feature-flags/sdk-keys/{hashKey}                                                                                                             | Q          | destructive      |
-| GET /v1/projects/{projectIdOrName}/feature-flags/segments                                                                                                                          | Q          | read             |
-| PUT /v1/projects/{projectIdOrName}/feature-flags/segments                                                                                                                          | Q          | destructive      |
-| GET /v1/projects/{projectIdOrName}/feature-flags/segments/{segmentIdOrSlug}                                                                                                        | Q          | read             |
-| PATCH /v1/projects/{projectIdOrName}/feature-flags/segments/{segmentIdOrSlug}                                                                                                      | Q          | destructive      |
-| DELETE /v1/projects/{projectIdOrName}/feature-flags/segments/{segmentIdOrSlug}                                                                                                     | Q          | destructive      |
-| GET /v1/projects/{projectIdOrName}/feature-flags/settings                                                                                                                          | Q          | read             |
-| PATCH /v1/projects/{projectIdOrName}/feature-flags/settings                                                                                                                        | Q          | destructive      |
-| GET /v1/projects/{projectId}/deployments/{deploymentId}/runtime-logs                                                                                                               | Q          | read             |
-| PATCH /v1/projects/{projectId}/microfrontends                                                                                                                                      | Q          | destructive      |
-| POST /v1/projects/{projectId}/pause                                                                                                                                                | Q          | destructive      |
-| GET /v1/projects/{projectId}/promote/aliases                                                                                                                                       | Q          | read             |
-| POST /v1/projects/{projectId}/rollback/{deploymentId}                                                                                                                              | Q          | destructive      |
-| PATCH /v1/projects/{projectId}/rollback/{deploymentId}/update-description                                                                                                          | D          | destructive      |
-| GET /v1/projects/{projectId}/routes                                                                                                                                                | Q          | read             |
-| POST /v1/projects/{projectId}/routes                                                                                                                                               | Q          | destructive      |
-| PUT /v1/projects/{projectId}/routes                                                                                                                                                | Q          | destructive      |
-| DELETE /v1/projects/{projectId}/routes                                                                                                                                             | Q          | destructive      |
-| POST /v1/projects/{projectId}/routes/generate                                                                                                                                      | Q          | destructive      |
-| GET /v1/projects/{projectId}/routes/versions                                                                                                                                       | Q          | read             |
-| POST /v1/projects/{projectId}/routes/versions                                                                                                                                      | Q          | destructive      |
-| PATCH /v1/projects/{projectId}/routes/{routeId}                                                                                                                                    | Q          | destructive      |
-| POST /v1/projects/{projectId}/unpause                                                                                                                                              | Q          | destructive      |
-| GET /v1/query/web-analytics/events/aggregate                                                                                                                                       | Q          | read             |
-| GET /v1/query/web-analytics/events/count                                                                                                                                           | Q          | read             |
-| GET /v1/query/web-analytics/visits/aggregate                                                                                                                                       | Q          | read             |
-| GET /v1/query/web-analytics/visits/count                                                                                                                                           | Q          | read             |
-| POST /v1/registrar/domains/availability                                                                                                                                            | Q          | read             |
-| POST /v1/registrar/domains/buy                                                                                                                                                     | Q          | destructive      |
-| POST /v1/registrar/domains/price                                                                                                                                                   | Q          | read             |
-| POST /v1/registrar/domains/search                                                                                                                                                  | Q          | read             |
-| GET /v1/registrar/domains/{domain}/auth-code                                                                                                                                       | Q          | refuse           |
-| PATCH /v1/registrar/domains/{domain}/auto-renew                                                                                                                                    | Q          | destructive      |
-| GET /v1/registrar/domains/{domain}/availability                                                                                                                                    | Q          | read             |
-| POST /v1/registrar/domains/{domain}/buy                                                                                                                                            | Q          | destructive      |
-| GET /v1/registrar/domains/{domain}/contact-info/schema                                                                                                                             | Q          | read             |
-| GET /v1/registrar/domains/{domain}/contact-verification                                                                                                                            | Q          | read             |
-| PATCH /v1/registrar/domains/{domain}/nameservers                                                                                                                                   | Q          | destructive      |
-| GET /v1/registrar/domains/{domain}/price                                                                                                                                           | Q          | read             |
-| POST /v1/registrar/domains/{domain}/renew                                                                                                                                          | Q          | destructive      |
-| GET /v1/registrar/domains/{domain}/transfer                                                                                                                                        | Q          | read             |
-| POST /v1/registrar/domains/{domain}/transfer                                                                                                                                       | Q          | destructive      |
-| GET /v1/registrar/orders/{orderId}                                                                                                                                                 | Q          | read             |
-| GET /v1/registrar/tlds/supported                                                                                                                                                   | Q          | read             |
-| GET /v1/registrar/tlds/{tld}                                                                                                                                                       | Q          | read             |
-| GET /v1/registrar/tlds/{tld}/price                                                                                                                                                 | Q          | read             |
-| POST /v1/security/attack-mode                                                                                                                                                      | Q          | destructive      |
-| GET /v1/security/firewall/attack-status                                                                                                                                            | Q          | read             |
-| GET /v1/security/firewall/bypass                                                                                                                                                   | Q          | read             |
-| POST /v1/security/firewall/bypass                                                                                                                                                  | Q          | destructive      |
-| DELETE /v1/security/firewall/bypass                                                                                                                                                | Q          | destructive      |
-| GET /v1/security/firewall/bypass/rules                                                                                                                                             | Q          | read             |
-| POST /v1/security/firewall/bypass/rules                                                                                                                                            | Q          | destructive      |
-| DELETE /v1/security/firewall/bypass/rules                                                                                                                                          | Q          | destructive      |
-| GET /v1/security/firewall/config                                                                                                                                                   | D          | read             |
-| PUT /v1/security/firewall/config                                                                                                                                                   | Q          | destructive      |
-| PATCH /v1/security/firewall/config                                                                                                                                                 | Q          | destructive      |
-| POST /v1/security/firewall/config/generate-rule                                                                                                                                    | Q          | destructive      |
-| GET /v1/security/firewall/config/{configVersion}                                                                                                                                   | Q          | read             |
-| DELETE /v1/security/firewall/config/{configVersion}                                                                                                                                | D          | destructive      |
-| POST /v1/security/firewall/config/{configVersion}/activate                                                                                                                         | D          | destructive      |
-| GET /v1/security/firewall/events                                                                                                                                                   | Q          | read             |
-| GET /v1/security/firewall/events/summary                                                                                                                                           | Q          | read             |
-| POST /v1/storage/stores/integration/direct                                                                                                                                         | Q          | destructive      |
-| POST /v1/teams                                                                                                                                                                     | D          | destructive      |
-| DELETE /v1/teams/{teamId}                                                                                                                                                          | P          | destructive      |
-| POST /v1/teams/{teamId}/dsync-roles                                                                                                                                                | P          | destructive      |
-| GET /v1/teams/{teamId}/feature-flags/flags                                                                                                                                         | P          | read             |
-| GET /v1/teams/{teamId}/feature-flags/settings                                                                                                                                      | P          | read             |
-| DELETE /v1/teams/{teamId}/invites/{inviteId}                                                                                                                                       | P          | destructive      |
-| POST /v1/teams/{teamId}/members/teams/join                                                                                                                                         | P          | destructive      |
-| PATCH /v1/teams/{teamId}/members/{uid}                                                                                                                                             | P          | destructive      |
-| DELETE /v1/teams/{teamId}/members/{uid}                                                                                                                                            | P          | destructive      |
-| PATCH /v1/teams/{teamId}/microfrontends/{groupId}                                                                                                                                  | P          | destructive      |
-| DELETE /v1/teams/{teamId}/microfrontends/{groupId}                                                                                                                                 | P          | destructive      |
-| POST /v1/teams/{teamId}/request                                                                                                                                                    | P          | destructive      |
-| GET /v1/teams/{teamId}/request/{userId}                                                                                                                                            | P          | read             |
-| DELETE /v1/user                                                                                                                                                                    | D          | destructive      |
-| GET /v1/vcr/repository                                                                                                                                                             | Q          | read             |
-| POST /v1/vcr/repository                                                                                                                                                            | Q          | destructive      |
-| GET /v1/vcr/repository/{idOrName}                                                                                                                                                  | Q          | read             |
-| DELETE /v1/vcr/repository/{idOrName}                                                                                                                                               | Q          | destructive      |
-| GET /v1/vcr/repository/{idOrName}/images                                                                                                                                           | Q          | read             |
-| GET /v1/vcr/repository/{idOrName}/images/{imageIdOrDigest}                                                                                                                         | Q          | read             |
-| DELETE /v1/vcr/repository/{idOrName}/images/{imageId}                                                                                                                              | Q          | destructive      |
-| GET /v1/vcr/repository/{idOrName}/permissions                                                                                                                                      | Q          | read             |
-| POST /v1/vcr/repository/{idOrName}/permissions                                                                                                                                     | D          | destructive      |
-| DELETE /v1/vcr/repository/{idOrName}/permissions                                                                                                                                   | D          | destructive      |
-| DELETE /v1/vcr/repository/{idOrName}/permissions/all                                                                                                                               | D          | destructive      |
-| GET /v1/vcr/repository/{idOrName}/tags                                                                                                                                             | Q          | read             |
-| GET /v1/vcr/repository/{idOrName}/tags/{tag}                                                                                                                                       | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts                                                                                                                              | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}                                                                                                                    | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/job-definitions                                                                                                    | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/job-definitions/{jobDefinitionId}                                                                                  | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/job-definitions/{jobDefinitionId}/runs                                                                             | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/job-definitions/{jobDefinitionId}/runs/{runAttempt}                                                                | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/job-definitions/{jobDefinitionId}/runs/{runAttempt}/logs                                                           | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/job-definitions/{jobDefinitionId}/runs/{runAttempt}/task-definitions                                               | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/job-definitions/{jobDefinitionId}/runs/{runAttempt}/task-definitions/{taskDefinitionId}/runs/{taskRunAttempt}/logs | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/job-definitions/{jobDefinitionId}/runs/{runAttempt}/task-runs                                                      | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/logs                                                                                                               | Q          | read             |
-| POST /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/retry                                                                                                             | Q          | destructive      |
-| GET /v1/vercel-ci/invocations/{invocationId}/attempts/{attempt}/task-logs                                                                                                          | Q          | read             |
-| GET /v1/vercel-ci/invocations/{invocationId}/tree                                                                                                                                  | Q          | read             |
-| GET /v1/vercel-ci/log-search                                                                                                                                                       | Q          | read             |
-| GET /v1/vercel-ci/repository-settings                                                                                                                                              | Q          | read             |
-| PATCH /v1/vercel-ci/repository-settings                                                                                                                                            | Q          | destructive      |
-| POST /v1/vercel-ci/task-analyses                                                                                                                                                   | Q          | destructive      |
-| GET /v1/vercel-ci/task-analyses/{analysisId}                                                                                                                                       | Q          | read             |
-| POST /v1/vercel-ci/task-analyses/{analysisId}/pull-request                                                                                                                         | Q          | destructive      |
-| GET /v1/vercel-ci/task-analyses/{analysisId}/tasks                                                                                                                                 | Q          | read             |
-| GET /v1/webhooks                                                                                                                                                                   | Q          | read             |
-| POST /v1/webhooks                                                                                                                                                                  | Q          | destructive      |
-| GET /v1/webhooks/{id}                                                                                                                                                              | Q          | read             |
-| DELETE /v1/webhooks/{id}                                                                                                                                                           | Q          | destructive      |
-| GET /v10/projects                                                                                                                                                                  | Q          | read             |
-| POST /v10/projects/{idOrName}/domains                                                                                                                                              | Q          | destructive      |
-| GET /v10/projects/{idOrName}/env                                                                                                                                                   | Q          | refuse           |
-| POST /v10/projects/{idOrName}/env                                                                                                                                                  | Q          | destructive      |
-| POST /v10/projects/{projectId}/promote/{deploymentId}                                                                                                                              | Q          | destructive      |
-| POST /v11/projects                                                                                                                                                                 | Q          | destructive      |
-| PATCH /v12/deployments/{id}/cancel                                                                                                                                                 | Q          | destructive      |
-| POST /v13/deployments                                                                                                                                                              | Q          | destructive      |
-| GET /v13/deployments/{idOrUrl}                                                                                                                                                     | Q          | read             |
-| DELETE /v13/deployments/{id}                                                                                                                                                       | Q          | destructive      |
-| GET /v2/                                                                                                                                                                           | D          | read             |
-| DELETE /v2/aliases/{aliasId}                                                                                                                                                       | Q          | destructive      |
-| GET /v2/connect/connectors                                                                                                                                                         | Q          | read             |
-| PATCH /v2/connect/connectors/{connector}                                                                                                                                           | Q          | destructive      |
-| GET /v2/connect/connectors/{connector}/projects                                                                                                                                    | Q          | read             |
-| GET /v2/connect/projects/{projectId}/connectors                                                                                                                                    | Q          | read             |
-| GET /v2/deployments/{deploymentId}/check-runs                                                                                                                                      | Q          | read             |
-| POST /v2/deployments/{deploymentId}/check-runs                                                                                                                                     | Q          | destructive      |
-| GET /v2/deployments/{deploymentId}/check-runs/{checkRunId}                                                                                                                         | Q          | read             |
-| PATCH /v2/deployments/{deploymentId}/check-runs/{checkRunId}                                                                                                                       | Q          | destructive      |
-| GET /v2/deployments/{id}/aliases                                                                                                                                                   | Q          | read             |
-| POST /v2/deployments/{id}/aliases                                                                                                                                                  | Q          | destructive      |
-| POST /v2/domains/{domain}/records                                                                                                                                                  | Q          | destructive      |
-| DELETE /v2/domains/{domain}/records/{recordId}                                                                                                                                     | Q          | destructive      |
-| POST /v2/files                                                                                                                                                                     | Q          | refuse           |
-| GET /v2/integrations/log-drains                                                                                                                                                    | Q          | read             |
-| POST /v2/integrations/log-drains                                                                                                                                                   | Q          | destructive      |
-| POST /v2/observability/query                                                                                                                                                       | D          | read             |
-| GET /v2/observability/schema                                                                                                                                                       | D          | read             |
-| GET /v2/observability/schema/{metricId}                                                                                                                                            | D          | read             |
-| GET /v2/projects/{projectIdOrName}/checks                                                                                                                                          | Q          | read             |
-| POST /v2/projects/{projectIdOrName}/checks                                                                                                                                         | Q          | destructive      |
-| GET /v2/projects/{projectIdOrName}/checks/{checkId}                                                                                                                                | Q          | read             |
-| PATCH /v2/projects/{projectIdOrName}/checks/{checkId}                                                                                                                              | Q          | destructive      |
-| DELETE /v2/projects/{projectIdOrName}/checks/{checkId}                                                                                                                             | Q          | destructive      |
-| GET /v2/projects/{projectIdOrName}/checks/{checkId}/runs                                                                                                                           | Q          | read             |
-| GET /v2/projects/{projectIdOrName}/feature-flags/flags                                                                                                                             | Q          | read             |
-| GET /v2/sandboxes                                                                                                                                                                  | Q          | read             |
-| POST /v2/sandboxes                                                                                                                                                                 | Q          | destructive      |
-| GET /v2/sandboxes/drives                                                                                                                                                           | Q          | read             |
-| GET /v2/sandboxes/drives/{nameOrId}                                                                                                                                                | Q          | read             |
-| POST /v2/sandboxes/drives/{name}                                                                                                                                                   | Q          | destructive      |
-| DELETE /v2/sandboxes/drives/{name}                                                                                                                                                 | Q          | destructive      |
-| POST /v2/sandboxes/drives/{name}/fork                                                                                                                                              | Q          | destructive      |
-| GET /v2/sandboxes/sessions                                                                                                                                                         | Q          | read             |
-| GET /v2/sandboxes/sessions/{sessionId}                                                                                                                                             | Q          | read             |
-| GET /v2/sandboxes/sessions/{sessionId}/cmd                                                                                                                                         | Q          | read             |
-| POST /v2/sandboxes/sessions/{sessionId}/cmd                                                                                                                                        | Q          | destructive      |
-| GET /v2/sandboxes/sessions/{sessionId}/cmd/{cmdId}                                                                                                                                 | Q          | read             |
-| POST /v2/sandboxes/sessions/{sessionId}/cmd/{cmdId}/kill                                                                                                                           | Q          | destructive      |
-| GET /v2/sandboxes/sessions/{sessionId}/cmd/{cmdId}/logs                                                                                                                            | Q          | read             |
-| POST /v2/sandboxes/sessions/{sessionId}/cmd/{cmdId}/stdin                                                                                                                          | Q          | destructive      |
-| POST /v2/sandboxes/sessions/{sessionId}/extend-timeout                                                                                                                             | Q          | destructive      |
-| POST /v2/sandboxes/sessions/{sessionId}/fs/mkdir                                                                                                                                   | Q          | destructive      |
-| POST /v2/sandboxes/sessions/{sessionId}/fs/read                                                                                                                                    | Q          | destructive      |
-| POST /v2/sandboxes/sessions/{sessionId}/fs/write                                                                                                                                   | Q          | destructive      |
-| POST /v2/sandboxes/sessions/{sessionId}/network-policy                                                                                                                             | Q          | destructive      |
-| POST /v2/sandboxes/sessions/{sessionId}/snapshot                                                                                                                                   | Q          | destructive      |
-| POST /v2/sandboxes/sessions/{sessionId}/stop                                                                                                                                       | Q          | destructive      |
-| GET /v2/sandboxes/snapshots                                                                                                                                                        | Q          | read             |
-| GET /v2/sandboxes/snapshots/{snapshotId}                                                                                                                                           | Q          | read             |
-| DELETE /v2/sandboxes/snapshots/{snapshotId}                                                                                                                                        | Q          | destructive      |
-| GET /v2/sandboxes/{name}                                                                                                                                                           | Q          | read             |
-| PATCH /v2/sandboxes/{name}                                                                                                                                                         | Q          | destructive      |
-| DELETE /v2/sandboxes/{name}                                                                                                                                                        | Q          | destructive      |
-| POST /v2/sandboxes/{name}/fork                                                                                                                                                     | Q          | destructive      |
-| GET /v2/teams                                                                                                                                                                      | D          | read             |
-| GET /v2/teams/{teamId}                                                                                                                                                             | P          | read             |
-| PATCH /v2/teams/{teamId}                                                                                                                                                           | P          | destructive      |
-| GET /v2/teams/{teamId}/feature-flags/flags                                                                                                                                         | P          | read             |
-| POST /v2/teams/{teamId}/members                                                                                                                                                    | P          | destructive      |
-| GET /v2/user                                                                                                                                                                       | D          | read             |
-| GET /v2/vercel-ci/branches                                                                                                                                                         | Q          | read             |
-| GET /v2/vercel-ci/invocations                                                                                                                                                      | Q          | read             |
-| POST /v2/{teamSlug}/{projectSlug}/{repositoryName}/blobs/uploads/                                                                                                                  | D          | destructive      |
-| GET /v2/{teamSlug}/{projectSlug}/{repositoryName}/blobs/uploads/{uuid}                                                                                                             | D          | read             |
-| PUT /v2/{teamSlug}/{projectSlug}/{repositoryName}/blobs/uploads/{uuid}                                                                                                             | D          | destructive      |
-| PATCH /v2/{teamSlug}/{projectSlug}/{repositoryName}/blobs/uploads/{uuid}                                                                                                           | D          | destructive      |
-| DELETE /v2/{teamSlug}/{projectSlug}/{repositoryName}/blobs/uploads/{uuid}                                                                                                          | D          | destructive      |
-| GET /v2/{teamSlug}/{projectSlug}/{repositoryName}/blobs/{digest}                                                                                                                   | D          | read             |
-| HEAD /v2/{teamSlug}/{projectSlug}/{repositoryName}/blobs/{digest}                                                                                                                  | D          | read             |
-| DELETE /v2/{teamSlug}/{projectSlug}/{repositoryName}/blobs/{digest}                                                                                                                | D          | destructive      |
-| GET /v2/{teamSlug}/{projectSlug}/{repositoryName}/manifests/{reference}                                                                                                            | D          | read             |
-| HEAD /v2/{teamSlug}/{projectSlug}/{repositoryName}/manifests/{reference}                                                                                                           | D          | read             |
-| PUT /v2/{teamSlug}/{projectSlug}/{repositoryName}/manifests/{reference}                                                                                                            | D          | destructive      |
-| DELETE /v2/{teamSlug}/{projectSlug}/{repositoryName}/manifests/{reference}                                                                                                         | D          | destructive      |
-| GET /v2/{teamSlug}/{projectSlug}/{repositoryName}/tags/list                                                                                                                        | D          | read             |
-| GET /v3/deployments/{idOrUrl}/events                                                                                                                                               | Q          | read             |
-| PATCH /v3/domains/{domain}                                                                                                                                                         | Q          | destructive      |
-| GET /v3/events                                                                                                                                                                     | Q          | read             |
-| POST /v3/sandboxes                                                                                                                                                                 | Q          | destructive      |
-| POST /v3/sandboxes/sessions/{sessionId}/snapshot                                                                                                                                   | Q          | destructive      |
-| POST /v3/sandboxes/{name}/fork                                                                                                                                                     | Q          | destructive      |
-| GET /v3/teams/{teamId}/members                                                                                                                                                     | P          | read             |
-| POST /v3/user/tokens                                                                                                                                                               | Q          | refuse           |
-| DELETE /v3/user/tokens/{tokenId}                                                                                                                                                   | D          | destructive      |
-| GET /v4/aliases                                                                                                                                                                    | Q          | read             |
-| GET /v4/aliases/{idOrAlias}                                                                                                                                                        | Q          | read             |
-| POST /v4/sandboxes                                                                                                                                                                 | Q          | destructive      |
-| GET /v5/domains                                                                                                                                                                    | Q          | read             |
-| GET /v5/domains/{domain}                                                                                                                                                           | Q          | read             |
-| GET /v5/domains/{domain}/records                                                                                                                                                   | Q          | read             |
-| GET /v5/user/tokens/{tokenId}                                                                                                                                                      | D          | read             |
-| GET /v6/deployments/{id}/files                                                                                                                                                     | Q          | read             |
-| DELETE /v6/domains/{domain}                                                                                                                                                        | Q          | destructive      |
-| GET /v6/domains/{domain}/config                                                                                                                                                    | Q          | read             |
-| GET /v6/user/tokens                                                                                                                                                                | D          | read             |
-| GET /v7/deployments                                                                                                                                                                | Q          | read             |
-| POST /v7/domains                                                                                                                                                                   | Q          | destructive      |
-| POST /v8/artifacts                                                                                                                                                                 | Q          | read             |
-| DELETE /v8/artifacts                                                                                                                                                               | Q          | destructive      |
-| POST /v8/artifacts/events                                                                                                                                                          | Q          | destructive      |
-| GET /v8/artifacts/status                                                                                                                                                           | Q          | read             |
-| GET /v8/artifacts/{hash}                                                                                                                                                           | Q          | refuse           |
-| HEAD /v8/artifacts/{hash}                                                                                                                                                          | Q          | read             |
-| PUT /v8/artifacts/{hash}                                                                                                                                                           | Q          | refuse           |
-| GET /v8/certs                                                                                                                                                                      | Q          | read             |
-| POST /v8/certs                                                                                                                                                                     | Q          | destructive      |
-| PUT /v8/certs                                                                                                                                                                      | Q          | destructive      |
-| GET /v8/certs/{id}                                                                                                                                                                 | Q          | read             |
-| DELETE /v8/certs/{id}                                                                                                                                                              | Q          | destructive      |
-| GET /v8/deployments/{id}/files/{fileId}                                                                                                                                            | Q          | read             |
-| POST /v9/domains/{domain}/claim                                                                                                                                                    | Q          | destructive      |
-| GET /v9/domains/{domain}/verification                                                                                                                                              | Q          | read             |
-| GET /v9/projects/{idOrName}                                                                                                                                                        | Q          | read             |
-| PATCH /v9/projects/{idOrName}                                                                                                                                                      | Q          | destructive      |
-| DELETE /v9/projects/{idOrName}                                                                                                                                                     | Q          | destructive      |
-| GET /v9/projects/{idOrName}/custom-environments                                                                                                                                    | Q          | read             |
-| POST /v9/projects/{idOrName}/custom-environments                                                                                                                                   | Q          | destructive      |
-| GET /v9/projects/{idOrName}/custom-environments/{environmentSlugOrId}                                                                                                              | Q          | read             |
-| PATCH /v9/projects/{idOrName}/custom-environments/{environmentSlugOrId}                                                                                                            | Q          | destructive      |
-| DELETE /v9/projects/{idOrName}/custom-environments/{environmentSlugOrId}                                                                                                           | Q          | destructive      |
-| GET /v9/projects/{idOrName}/domains                                                                                                                                                | Q          | read             |
-| GET /v9/projects/{idOrName}/domains/{domain}                                                                                                                                       | Q          | read             |
-| PATCH /v9/projects/{idOrName}/domains/{domain}                                                                                                                                     | Q          | destructive      |
-| DELETE /v9/projects/{idOrName}/domains/{domain}                                                                                                                                    | Q          | destructive      |
-| POST /v9/projects/{idOrName}/domains/{domain}/verify                                                                                                                               | Q          | destructive      |
-| PATCH /v9/projects/{idOrName}/env/{id}                                                                                                                                             | Q          | destructive      |
-| DELETE /v9/projects/{idOrName}/env/{id}                                                                                                                                            | Q          | destructive      |
-| POST /web/insights/toggle                                                                                                                                                          | D          | destructive      |
+The [pin route classifier](../lib/pin.ts) derives the route for each indexed operation from its documented team selector and the reviewed cross-team and alternate-server refusals. The October 24 pin yields 368 query-team routes, 17 path-team routes and 81 denials. The [base dispatch verdicts](../api.ts) still apply independently.
 
 ### Pinned discovery correction (review N1, #1003)
 
-Construction snapshots a discovery refusal for every `D` operation from the
-same route policy above. Search routing/ranking and details use that effective
+Construction snapshots a discovery refusal for each operation denied by that route policy. Search routing/ranking and details use that effective
 discovery verdict; dispatch verdicts, method schemas, paging admission and every
 ownership guard retain their reviewed behavior. Vendor summaries remain intact
-for the additional pin-only refusals. The generic refusal renderer is owned by
-#1033; its separate refusal field and operation vocabulary consume this policy
-when the parent integrates the stacks.
+for the additional pin-only refusals. The shared [hatch](../../../../src/http/hatch.ts) applies the [binding](../api.ts) overlay in search and details and displays the reason in a separate `refusal` field.
 
 The fully rendered pinned guide changes only the precisely identified generated
 Hatch sentence's count: the union of static refusals and route-policy denials,
@@ -767,7 +291,7 @@ isolation, allowed routes, construction snapshots and full-renderer ordering.
 the `until` timestamp continuation. It sends the same teamId/slug routing as the
 other named reads, `search` (Vercel's name search) and `limit` (1–100), and
 reads `pagination.next` through the shared Vercel adapter into a signed cursor
-bound to those filters and to the team pin or, unpinned, the configured routing default (absent counts as personal scope), so a changed default refuses an old cursor before dispatch. `list_teams` needs no such binding: `GET /v2/teams` takes no team selector. Rows project only `id`,
+bound to those filters and to the team pin or, unpinned, the configured routing default (absent counts as personal scope), so a changed default refuses an old cursor before dispatch. Unpinned `list_teams` pages through `GET /v2/teams`, which takes no team-routing selector. Pinned `list_teams` reads `GET /v2/teams/{teamId}` and returns one terminal row. Rows project only `id`,
 `name`, `accountId`, `framework`, `createdAt`, `updatedAt` and the linked
 repository's `type`, owner (`org`, `projectNamespace` or `owner`), name (`repo`,
 `projectName` or `slug`) and `productionBranch`. Environment values, deploy hook

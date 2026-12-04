@@ -23,8 +23,7 @@ calendarList list/get, acl list/get, settings list/get and colors get, plus
 the read-only POST `freeBusy`. Additive writes (`write`): calendars insert,
 calendarList insert, events insert/import/quickAdd. Every other mutation is
 `destructive`, including acl insert, because sharing a calendar discloses
-its events, `calendars.clear` and `calendars.transferOwnership`. Host
-approval gates every write.
+its events, `calendars.clear` and `calendars.transferOwnership`. Every mutation requires a Connecta [write route](../../../../documentation/meta-tools.md#read-programs). The host controls whether to ask for confirmation.
 
 Five methods are refused before authentication: events/acl/calendarList/
 settings `watch` and `channels.stop`. A push channel delivers to a webhook
@@ -35,11 +34,10 @@ natural vocabulary for each method live in each summary's first sentence.
 ## Named tools
 
 The vendor declaration names the nine methods the authored tools send;
-the manifest and drift records cover the full index. `update_event` and
-`respond_to_event` read the event first as an auxiliary read (no write step).
+the manifest and drift records cover the full index. `update_event` first reads the event for nonempty attendee additions or removals. `respond_to_event` always reads it first to find the user's attendee entry. Both reads are auxiliary.
 Calendar's patch replaces the whole attendee array, so `update_event`'s guest
 change keeps every other guest's entry and response from the read, sends the
-read `etag` as `If-Match`, and refuses when Google reports `attendeesOmitted`.
+read `etag` as `If-Match`, and refuses when the ETag is missing or Google reports `attendeesOmitted`.
 Per the version-resources guide, a stale ETag is HTTP 412; the shared Google
 table maps it to `conflict` only for an ETag-guarded request, and nothing is
 replayed. `respond_to_event` instead uses the Event resource's documented
@@ -100,8 +98,7 @@ page-token adapter.
 
 Standard Google errors keep reviewed reason facts, numeric Retry-After and
 an ambiguous 404 (Calendar answers alike for an unknown id and one the user
-cannot see). No revision-guarded conflict applies: Calendar writes are not
-revision checked here. No auth-before-execution assertion is claimed.
+cannot see). HTTP 412 on the ETag-guarded guest-list edit maps to `conflict`. See [Calendar's attendee-edit recovery](../../../../documentation/providers.md#google-calendar). No auth-before-execution assertion is claimed.
 
 ## OAuth mode
 
@@ -109,7 +106,7 @@ As for every Google product (#1375, #1381), OAuth mode follows Google's
 web-server authorization-code flow
 (https://developers.google.com/identity/protocols/oauth2/web-server) with
 S256 PKCE, body client authentication and exactly the product scope; the
-token is sent only to `https://www.googleapis.com`. No revocation endpoint is
+token is confined to the Calendar API origin selected by the deployment's `baseUrl`, which defaults to `https://www.googleapis.com/calendar/v3`. No revocation endpoint is
 configured, because Google's revocation ends every grant the person gave the
 Google Cloud project. `accounts` restrictions add `openid` and `email` and
 read the ID token as

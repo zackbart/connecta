@@ -7,7 +7,7 @@ The document includes audit, webhook and legal-hold operations; these have
 explicit refuse verdicts and no callable write surface.
 
 The five reviewed reads match the pinned path/query contracts, including
-case-insensitive 14-character API identifiers (provider-owned regex guards,
+case-insensitive API identifiers with the resource prefix (`not_`, `fol_` or `spa_`) followed by 14 ASCII alphanumeric characters (provider-owned regex guards,
 because the compact index omits patterns), date/date-time filters, note
 page sizes 1–30, transcript sizes 1–100, and nullable vendor cursors. Paging
 uses hasMore and cursor, never row count. Inconsistent metadata fails closed;

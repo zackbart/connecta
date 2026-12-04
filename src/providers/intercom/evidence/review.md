@@ -17,8 +17,7 @@ result serialized with two-space indentation and a trailing newline. Examples
 are illustrative only and carry no contract; dropping them halves the
 document (2.8 MB to 1.5 MB). Nothing else changes. To move the pin, fetch the
 new YAML at a commit, repeat the same conversion, update `digest`, `revision`
-and `url`, then run `providers:spec`, `providers:generate` and
-`providers:check --record --provider intercom`.
+and `url`, then run `pnpm run providers:spec --provider intercom`, `pnpm run providers:generate` and `pnpm run providers:check --record --provider intercom` from the repository root.
 
 The document has 277 operations. Three servers are listed; the index keeps
 the first, and the provider's `region` option selects the host.
@@ -47,7 +46,7 @@ the first, and the provider's `region` option selects the host.
 
 ## Acting teammate
 
-Every conversation write Intercom documents takes a required `admin_id`:
+The four conversation routes used by the named writes require `admin_id` for the actions below.
 
 - [Reply to a conversation](https://developers.intercom.com/docs/references/rest-api/api.intercom.io/conversations/replyconversation)
   (`admin_reply_conversation_request`): `admin_id` "The id of the admin who is
@@ -90,8 +89,7 @@ non-numeric answer.
   only state changes besides close whose contract declares the flag; snooze
   has none. Assigning or unassigning a closed conversation reopens it
   (`skip_reopen` defaults to false), and the descriptions say so.
-- Close sends no body. Assignment and close bodies, quick replies,
-  attachments and `skip_reopen` are not exposed.
+- Close sends a JSON management request with `message_type`, `type`, `admin_id` and `skip_notifications`. Assignment and close omit the optional message-text field `body`. The named tools also omit quick replies, attachments and `skip_reopen`.
 - Reviewed read-only POSTs: conversation, contact, company, ticket and call
   search, and `POST /companies/list`.
 
@@ -134,19 +132,7 @@ type and state labels), 30 in `contact` (including the open
 rule covers each one and any field added later. The global signing-parameter
 defense applies everywhere as well.
 
-The policy withholds a link only when a query parameter name is a credential
-as a whole token. Before #1408's round-2 fix, the shared matcher tested
-`key`, `code` and `auth` as substrings (and `key` as a name suffix), so
-`keyword`, `country_code`, `postcode`, `monkey` and `author` matched, and
-whole-response scanning withheld ordinary customer links such as a contact's
-`https://help.example/search?keyword=refund&country_code=US`. Words that
-never occur in ordinary names (`token`, `secret`, `password`, `signature`,
-`jwt`, `credential`, `authorization`, `bypass`) still match anywhere. `key`,
-`code`, `auth` and `sig` match only as the whole name, after credential
-qualifiers (`api_key`, `auth_code`, `x-api-key`) or compacted with them
-(`apikey`). Opaque fragments without `name=value` pairs keep the previous
-conservative substring rule. Vendor error prose stays withheld; codes
-and statuses pass.
+The [shared URL matcher](../../_shared/rest/value-safety.ts) checks strong credential substrings and conservatively matches `key`, `auth`, `code` and a terminal `sig` in normalized parameter names, with reviewed ordinary-word exceptions such as `keyword` and `country_code`. Opaque fragments use a separate substring check. Vendor error prose is withheld. Codes and statuses pass.
 
 ## Query encoding
 

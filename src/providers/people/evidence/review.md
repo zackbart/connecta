@@ -30,10 +30,9 @@ admitted send. Hatch `pageSize` is checked against Google's documented ranges:
 1–1000 for connections, contact groups, other contacts and the directory list,
 1–500 for directory search and 1–30 for both searches.
 
-Every method accepts at least one requested scope, and the drift check's scope
-rule keeps that true. `contacts` covers contacts and groups;
+All 24 methods in the archived Discovery document accept at least one product scope. The endpoint scope check flags a recorded method accepting none of those scopes and covers the 18 named methods. For the six hatch-only methods, scope-list changes surface through the whole-document Discovery drift check. `contacts` covers contacts and groups;
 `contacts.other.readonly` covers other contacts (copying one needs both);
-`directory.readonly` covers the directory; the five `user.*`/`userinfo` scopes
+`directory.readonly` covers the directory; the five `user.*.read` scopes plus `userinfo.profile`
 let `people/me` return the signed-in user's own emails, phones, addresses,
 birthday, organizations and profile. `contacts.readonly`, `user.gender.read`
 and `userinfo.email` are not requested: `contacts` supersedes the first, and
@@ -81,16 +80,12 @@ special category.
 - `deleted` is a sync boolean.
 - Page and sync tokens are continuations usable only with the same grant.
 
-`photos[].url` and `coverPhotos[].url` are Google-minted image destinations.
-They are fetchable without the grant once known, so they are permanently
-redacted wherever a Person appears: get, search, list, batch, create, update,
-copy, photo replies and directory results. User-entered `urls`,
+The review treats `photos[].url` and `coverPhotos[].url` as potentially shareable destinations. Connecta redacts them at reviewed Person response paths, including get, search, list, batch, create, update, copy, photo replies and directory results. User-entered `urls`,
 `calendarUrls` and IM handles are ordinary user references. No generic
 credential URL-name rule is applied to them; global signing-name defense
 still covers free text and error bodies. No credential, secret-value or binary
 response is admitted. Every reviewed operation keeps Google's redacted error
-text (`vendorErrors`), as the other Google products do. Google's errors echo
-request fields, never stored secrets.
+text (`vendorErrors`), as the other Google products do. The shared HTTP kit redacts request secrets before the Google mapper displays bounded vendor error text. That redaction covers recognized sent values and does not establish what Google includes in an error.
 
 Named writes and hatch paths, query and body use the kit's withheld-value and
 withheld-link admission before dispatch.
@@ -131,8 +126,6 @@ look before creating again.
 OAuth mode follows the shared Google web-server flow recorded for the other
 products (#1375): consent at `https://accounts.google.com/o/oauth2/v2/auth`;
 code exchange and refresh at `https://oauth2.googleapis.com/token` with body
-client credentials; S256 PKCE; and exactly the nine scopes above. No
-revocation endpoint is configured. `accounts` (#1381) adds `openid` and
-`email` and checks the ID token's verified email or `hd` claim before storing
-a grant. Classification, value safety, the sensitive-field choice and the
+client credentials; S256 PKCE; and the nine product scopes above. No
+revocation endpoint is configured. Configuring `accounts` adds `openid` and `email`. Before storing a grant, both rule types require a valid ID token with a verified email. An address rule matches that email and a Workspace-domain rule matches the token's `hd` claim. Classification, value safety, the sensitive-field choice and the
 index are the same in both modes.
