@@ -94,6 +94,7 @@ links the executable checks.
   arguments, results, code, or raw downstream error text. A failure reaches
   them only as typed facts the sink itself checks.
 - **INV-7: Nothing request-bound outlives its request.** Close request-owned transports, streams, signals, and waits with their request.
+  Request state that must span requests lives in storage with a TTL.
   An OAuth refresh whose durable claim has been submitted belongs to its bounded
   coordinator, which can finish the rotation after the caller leaves. The closed
   caller cannot resume or dispatch. See [the two lifetimes](./documentation/architecture.md#the-two-lifetimes).
