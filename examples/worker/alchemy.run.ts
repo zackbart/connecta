@@ -7,8 +7,8 @@
  *
  * Deploy, update, and plan with an explicit stage, from this folder:
  *   npx alchemy deploy --stage production
- * Alchemy reads CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and the two
- * secrets below from the environment or `.env`. Never commit `.env` or
+ * Alchemy reads CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and the
+ * secret below from the environment or `.env`. Never commit `.env` or
  * `.alchemy/`: local state records secret values in plaintext.
  */
 import * as Alchemy from "alchemy";
@@ -92,7 +92,6 @@ export default Alchemy.Stack(
         // CONNECTA_ACTIVITY: "on",
         // Declare every secret here. Each deploy replaces the Worker's whole
         // binding set, deleting secrets set any other way.
-        DOWNSTREAM_TOKEN: Config.Redacted("DOWNSTREAM_TOKEN"),
         CREDENTIAL_ENCRYPTION_KEY: Config.Redacted("CREDENTIAL_ENCRYPTION_KEY"),
       },
     });

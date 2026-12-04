@@ -4,9 +4,9 @@
  * One MCP endpoint aggregating a downstream remote MCP and an HTTP API, guarded
  * by Cloudflare Access. It needs three resources and nothing else: one D1
  * database (CONNECTA_DB) holding every piece of state, the Worker Loader
- * binding (LOADER) behind execute_code, and two secrets: DOWNSTREAM_TOKEN for
- * the example Notion connector and CREDENTIAL_ENCRYPTION_KEY sealing
- * credentials in that database. Access
+ * binding (LOADER) behind execute_code, and one secret:
+ * CREDENTIAL_ENCRYPTION_KEY sealing credentials and downstream OAuth grants in
+ * that database. Access
  * admits the request before this Worker runs and supplies trusted human
  * identity through ctx.access. Machines use stored cta_ tokens inside connecta.
  *
@@ -35,7 +35,6 @@ export interface Env {
    * plaintext. Never put the key in D1, since it protects D1.
    */
   CREDENTIAL_ENCRYPTION_KEY?: string;
-  DOWNSTREAM_TOKEN: string;
   PUBLIC_URL: string;
   /** Comma-separated Access user ids (user_uuid, else email) of the maintainers. */
   CONNECTA_MAINTAINERS: string;
@@ -111,19 +110,9 @@ export default defineConfig((env: Env) => {
     connectors: [
       remoteMcp("notion", {
         url: "https://mcp.notion.com/mcp",
-        description: "Notion — pages, databases, comments (static token)",
-        auth: {
-          type: "headers",
-          headers: { Authorization: `Bearer ${env.DOWNSTREAM_TOKEN}` },
-          // The vault-backed alternative for a downstream that authenticates
-          // with a static key: the operator manages it inside its connection
-          // in the operator UI, so no Worker secret holds it.
-          //   type: "credential",
-          //   credential: { label: "Downstream token accepted by the hosted server" },
-        },
-        // Use `authScope: "personal"` with OAuth or credential auth when each
-        // Access user connects their own downstream account. Literal headers
-        // are deployment-owned and cannot be personal.
+        requireHttps: true,
+        description: "Notion — pages, databases, comments",
+        auth: { type: "oauth" },
       }),
       api("echo", {
         description: "Echo — text transforms",

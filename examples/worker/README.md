@@ -11,8 +11,10 @@ A deployable Worker that aggregates a downstream remote MCP and an in-code HTTP
 API connector, guarded by Cloudflare Access. It uses three Cloudflare resources
 and nothing else: one D1 database (`CONNECTA_DB`) for every piece of state, the
 Worker Loader binding (`LOADER`) behind the meta-tool surface, which requires
-the Workers Paid plan, and two secrets: `DOWNSTREAM_TOKEN` (the example remote
-MCP connector's token) and `CREDENTIAL_ENCRYPTION_KEY` (the credential vault).
+the Workers Paid plan, and one secret: `CREDENTIAL_ENCRYPTION_KEY` (the
+credential vault, which also seals downstream OAuth grants). A maintainer
+connects the example's hosted Notion connector through OAuth in the operator UI
+after deploying.
 
 This is also the **starting template for a deployment**: a real deployment
 should be its own repository that pins an exact `@zackbart/connecta` version and
@@ -86,15 +88,14 @@ Before the first deploy, edit `alchemy.run.ts`:
   account has that name: the first deploy takes over a database with the same
   name without asking.
 
-Supply `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `DOWNSTREAM_TOKEN` and
+Supply `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` and
 `CREDENTIAL_ENCRYPTION_KEY` to Alchemy through an approved secret store or a
 private, untracked `.env` file beside `alchemy.run.ts`, which Alchemy loads.
 
-For the hosted Notion example, a Business or Enterprise workspace owner creates
-an MCP token in Notion's Developer portal and injects it as `DOWNSTREAM_TOKEN`.
-See the [Notion MCP FAQ](https://developers.notion.com/guides/mcp/get-started-with-mcp#faqs).
-For interactive OAuth or another downstream, replace the static-header connector
-and update its Alchemy binding accordingly.
+The hosted Notion example uses shared OAuth and needs no deployment secret.
+After deploying, a maintainer connects one Notion account in the operator UI,
+and every caller of that connector acts as it. Set `authScope: "personal"` on
+the connector when each Access user should connect their own Notion account.
 
 The Cloudflare account API token (`CLOUDFLARE_API_TOKEN`) needs Workers Scripts Write, D1 Write, Access: Apps and Policies
 Write, and Access: Organizations, Identity Providers, and Groups Read on the
@@ -206,11 +207,11 @@ Then sign in as a maintainer, issue the `ci` token, and run
 `wrangler.jsonc` exists only for `wrangler dev`, which runs the Worker locally
 with local D1 and needs no Cloudflare login. Its `access.dev` block gives every
 local request a simulated operator identity; it requires Wrangler 4.123.0 or
-later, and earlier versions ignore it with an unexpected-field warning. Before
-testing the simulated identity or missing-Access refusal, set `PUBLIC_URL` in
-the local `wrangler.jsonc` to the local HTTP origin, for example
-`http://localhost:8787`; the shipped HTTPS placeholder otherwise redirects
-these requests. Remove the block to test the missing-Access refusal. Keep its other vars,
+later, and earlier versions ignore it with an unexpected-field warning. Its
+`PUBLIC_URL` is the local `http://localhost:8787` origin, so local requests
+reach Access admission and the operator UI instead of redirecting to HTTPS;
+Alchemy sets the deployed URL. Remove the block to test the missing-Access
+refusal. Keep its other vars,
 compatibility flags, and bindings in step with `alchemy.run.ts`, and never deploy with it:
 a Wrangler deploy would leave Alchemy's state behind, and Alchemy would replace
 it on the next deploy. `alchemy dev` does not supply `ctx.access` to this Worker. Without `ctx.access`
@@ -514,8 +515,8 @@ on the next call without redeploying; no liveness probe runs in the background.
 With this vault, 0.25.0 seals existing downstream OAuth state on first read.
 Rolling back to 0.24.x then requires reauthorizing those OAuth connectors.
 
-The example's hosted Notion `remoteMcp()` entry uses a deployment-owned static header and echo
-needs no secret. To exercise vault controls, declare a `credential` slot on an
+The example's hosted Notion `remoteMcp()` entry uses shared OAuth, which the
+vault seals, and echo needs no secret. To exercise vault controls, declare a `credential` slot on an
 `api()` connector or use a Stripe connector with `auth: { type: "apiKey" }`,
 which declares its own slot.
 Authorized users manage that slot inside the connection. Configuring a vault

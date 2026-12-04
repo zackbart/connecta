@@ -14,14 +14,15 @@
   ],
   "observability": { "enabled": true },
 
-  // Plain vars. Local secrets (CREDENTIAL_ENCRYPTION_KEY, DOWNSTREAM_TOKEN) go
-  // in an uncommitted .dev.vars file; deployed ones are declared in
-  // alchemy.run.ts.
+  // Plain vars. The local CREDENTIAL_ENCRYPTION_KEY secret goes in an
+  // uncommitted .dev.vars file; deployed secrets are declared in
+  // alchemy.run.ts. PUBLIC_URL is the local `wrangler dev` origin; Alchemy
+  // sets the deployed one.
   // CONNECTA_ACTIVITY switches on activity history in src/connecta.config.ts
   // when "on"; its data stays in CONNECTA_DB.
   "vars": {
     // "CONNECTA_ACTIVITY": "on",
-    "PUBLIC_URL": "https://connecta.example.workers.dev",
+    "PUBLIC_URL": "http://localhost:8787",
     // Comma-separated Access user ids (user_uuid, else email) of the
     // maintainers. This one matches the local dev identity below.
     "CONNECTA_MAINTAINERS": "operator@example.com",
