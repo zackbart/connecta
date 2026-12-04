@@ -24,7 +24,7 @@ copy of every primitive. The counts below are audit estimates:
 - Output schemas written separately from the projections they describe.
 
 A four-lens audit on 2026-10-20 (provider author, runtime contracts, agent
-consumer, contrarian) observed the duplication and the following defects on that checkout:
+consumer, contrarian) found the duplication and attributed the following defects to it:
 
 - **Writes advertised as retryable.** Tithe.ly, Planning Center, CCB and Breeze
   map a 5xx on a write to retryable `unavailable`, which contradicts INV-9.

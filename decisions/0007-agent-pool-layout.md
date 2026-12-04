@@ -22,7 +22,7 @@ connection.
 
 ## Decision
 
-The original single-tier layout below was extended by [0008](./0008-agent-pool-tiers.md). The base is now the lowest fallback tier. The harness uses the most capable tier cleared for every verified recipient, including scheduled output, and starts a personal pool from that user's highest cleared tier.
+The original single-tier layout below was extended by [0008](./0008-agent-pool-tiers.md). The base is now the lowest fallback tier. For shared replies and scheduled output, the harness uses the most capable tier that every recipient is cleared for. It uses the lowest tier if any recipient is unknown, the audience cannot be verified, or scheduled output has no audience. A personal pool starts from that user's highest cleared tier.
 
 Connecta has one standard layout for an agent's pools. The complete rules
 and an example live in the auth guide,

@@ -27,7 +27,9 @@ plus `cta_` behind Access). 0003's human verification is unchanged.
 
 2026-11-15, #1472. People now connect only at plain `/mcp`. A maintainer receives the deployment catalog subject to connector visibility and belongs to no pool. Every other admitted person reaches their one people-only pool. See the [plain /mcp upgrade](../documentation/plain-mcp-upgrade.md).
 
-2026-11-12, [0023](./0023-connector-members.md). Pool membership admits a person or agent to a surface; configured connector `members` can narrow exposure even for maintainers. A read-only pool may declare exact `writes` exceptions. See [Connector members](../documentation/auth.md#connector-members) and [Writable and read-only endpoints](../documentation/auth.md#writable-and-read-only-endpoints).
+2026-11-12, [0023](./0023-connector-members.md). Pool membership admits a person or agent to a surface; configured connector `members` can narrow exposure even for maintainers. See [Connector members](../documentation/auth.md#connector-members).
+
+2026-11-13, #1412. A read-only pool may declare exact `writes` exceptions. See [Writable and read-only endpoints](../documentation/auth.md#writable-and-read-only-endpoints).
 
 2026-10-23, [0015](./0015-native-tools-and-agent-identity.md). `/agent/<pool>` now admits the declared agent through a managed `cta_` token, a configured Vercel workload binding, or either when both are enabled. Revoking the token removes only that credential. See [Vercel workload credentials](../documentation/auth.md#vercel-workload-credentials).
 
