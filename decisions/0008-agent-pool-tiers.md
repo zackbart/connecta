@@ -3,6 +3,7 @@ status: accepted
 date: 2026-10-16
 issues: [874]
 supersedes: []
+amends: [0007-agent-pool-layout.md]
 ---
 
 # Group tiers in the agent pool layout
@@ -24,6 +25,10 @@ Extend the layout with nested tiers; the complete rules live in
 - **The harness enforces clearance.** It already picks the pool per turn from
   its verified view of the chat. Connecta only checks that the agent is a pool
   member, and the agent's one token opens every pool that lists it.
+  [0015](./0015-native-tools-and-agent-identity.md) added Vercel workload credentials: either a managed token or a configured workload binding admits the same pool memberships.
+
+2026-10-29, #1195. Every tier is agent-only. People with the same reach use a separate people pool that can share the tier's tool-list constant. Spread tool lists across tiers and personal pools. See [split mixed pools](../documentation/pool-membership-upgrade.md) and the [current layout](../documentation/auth.md#organizing-an-agents-pools). The following mixed-tier bullets describe the original design.
+
 - **Tiers are pools.** Recommended names are `<agent>` for the lowest tier
   and `<agent>-<tier>` above it; any named pool can be a tier. Each tier's tool
   list spreads the one below, and a personal pool spreads its person's highest

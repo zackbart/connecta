@@ -1,11 +1,13 @@
 ---
-status: accepted
+status: superseded
 date: 2026-10-09
 issues: [801, 703]
 supersedes: []
 ---
 
 # Auth selects the provider implementation
+
+This record describes the #801 conversion. [0012](./0012-hosted-mcp-runtime-discovery.md) removed hosted provider branches. [Configure hosted MCP separately](../documentation/hosted-mcp-migration.md#run-a-hosted-connection-beside-its-api-connector) and see the [0.35 provider removals](../documentation/provider-migration-0.35.md#remove-infisical-notion-and-mixpanel) for Notion.
 
 Vercel, Cloudflare and Notion choose between a hosted MCP connector and a REST
 connector with `surface: "api" | "mcp"`. The #703 reconciliation then made the
@@ -209,6 +211,8 @@ The Vercel conversion (#801) settled these facts:
   with `surface`, and `test/fixtures/provider-reconciliation.ts` is deleted.
 
 ### Amendment: one value-safety mechanism for every REST vendor
+
+The filenames and format below describe the #801 layout. The [current value-safety workflow](../.claude/skills/add-provider/SKILL.md#value-safety) uses the `evidence/openapi.json` pin, `evidence/value-safety.json` candidates, and `absent` acknowledgments in `safety.ts`.
 
 The value-safety PR (#801) closed the consolidation the Vercel amendment
 tracked, and applied the bar to Stripe and Notion:

@@ -1,11 +1,13 @@
 ---
-status: accepted
+status: superseded
 date: 2026-10-07
 issues: [703, 705, 721]
 supersedes: []
 ---
 
 # GitHub App with mixed org and repository scopes
+
+The hybrid design below is historical. [0012](./0012-hosted-mcp-runtime-discovery.md) removed the hosted half. The maintained `github()` connector applies App scope rules to its REST tools. A generic hosted connection needs its own credential and repository restrictions. See [GitHub setup](../documentation/providers.md#github) and the [hosted migration](../documentation/hosted-mcp-migration.md#github).
 
 One deployment must reach every repository in one organization and exact
 repositories under other owners. Fine-grained PATs have one resource owner.

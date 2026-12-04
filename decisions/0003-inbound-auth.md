@@ -2,7 +2,8 @@
 status: accepted
 date: 2026-10-08
 issues: [703, 707, 506, 714, 709]
-supersedes: [0001-ethos-verdict-table.md]
+supersedes: []
+amends: [0001-ethos-verdict-table.md]
 ---
 
 # Inbound humans and machines
@@ -13,10 +14,14 @@ Worker Access row in 0001. Worker Access is supported within this boundary.
 
 [0006](./0006-pools-are-the-access-model.md) supersedes this record's machine
 rules: Access service credentials plus `cta_` behind Access, and human-bound
-`cta_` tokens. Agents now use `cta_` alone on `/agent/<pool>`. The human
+`cta_` tokens. Agents use managed `cta_` tokens on `/agent/<pool>`;
+[0015](./0015-native-tools-and-agent-identity.md) also permits configured Vercel
+workload credentials there. The human
 verification decisions below stand.
 
 ## Decision
+
+2026-11-12, #1371. A Worker deployment can opt in to [verified Access assertions when context is missing](../documentation/auth.md#verify-the-assertion-when-access-context-is-missing). Present Worker context still determines admission. The context-only discussion below is the original decision.
 
 Access remains Workers-only. Trust the direct invocation's `ctx.access` and
 its application AUD, validated by the Access edge, then require a human from
