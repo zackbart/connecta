@@ -27,6 +27,9 @@ export default Alchemy.Stack(
     // The one database. Retained on destroy: `alchemy destroy` forgets it
     // instead of deleting every grant, credential, and token in it, and the
     // next deploy adopts it again by name. connecta creates its tables.
+    // For a fresh deployment, choose an unused D1 name in this account. Alchemy
+    // adopts an existing database with the same name, even when the stage differs.
+    // Reuse a name only to adopt this deployment's own database.
     const database = yield* Cloudflare.D1.Database("ConnectaDB", { name: "connecta" }).pipe(
       Alchemy.RemovalPolicy.retain(),
     );

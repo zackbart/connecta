@@ -256,7 +256,7 @@ it("gives each selected pool its own surface and roster under one named connecti
     }),
   });
   const alice = await session.evaluate();
-  expect(alice).toContain('name: "assistant_tools__<connector>__<tool>"');
+  expect(alice).toContain('Scope to this connection with "assistant_tools__"');
   expect(alice).toContain("Connectors: notes.");
   pool = "assistant";
   // Eve keeps each dynamic instruction in a section of its own.

@@ -22,7 +22,9 @@ services:
       # Downstream OAuth calls back to this origin. Unset is fine until this
       # deployment is reachable from somewhere other than this machine.
       PUBLIC_URL: ${PUBLIC_URL:-}
-      # Keep the database under /data so it lands on the volume below.
+      # Unset any exported local CONNECTA_DATABASE before running Compose, or
+      # explicitly choose an absolute container path under /data for both
+      # provisioning and startup so the database lands on the volume below.
       CONNECTA_DATABASE: ${CONNECTA_DATABASE:-/data/connecta.sqlite}
       # Optional modules. Each switches its module in src/connecta.config.ts
       # on when set and off when empty.
