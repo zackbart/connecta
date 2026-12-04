@@ -49,10 +49,10 @@ is annotated `readOnlyHint: true, destructiveHint: false` on a read-only
 endpoint, and `readOnlyHint: false, destructiveHint: true` on a writable one.
 Approval belongs to the client. A read-only endpoint keeps all six tools, lists
 write tools in `search_tools` results and describe with `callable: false`
-([refused writes](#refused-writes)), and refuses every write call. Connector `readOnly` applies the same restriction on every endpoint; effective read-only is endpoint OR connector. Neither setting changes connector visibility or read grants. Guides
+([refused writes](#refused-writes)), and refuses calls classified as writes by the deployment. [Classification overrides](./integrating.md#another-remote-mcp-server) can serve a source write as a read. Connector `readOnly` applies the same restriction on every endpoint; effective read-only is endpoint OR connector. Neither setting changes connector visibility or read grants. Guides
 (`queryAnalysis.guideSummary`, `skills`, `connecta.skill`, skill
-`resources/read`) are documentation and may name tools the endpoint refuses. The three tools with structured-only success results
-(`execute_code`, `search_tools`, `authorize_connector`) advertise an open
+`resources/read`) are documentation and may name tools the endpoint refuses. The tools with structured success envelopes
+(`execute_code`, `execute_read_code` where listed, `search_tools`, and `authorize_connector`) advertise an open
 `outputSchema`: required keys and top-level types, with every other field open.
 The schemas declare no `$schema`, and validators for drafts 4, 7, 2019-09 and
 2020-12 accept the same results. The server checks each successful result against
@@ -76,32 +76,25 @@ mode returns native `content`. Default-mode successes declare
 `data` and declares `format` in its complete result envelope. Both also
 [name the connector's declared account](#result-representation).
 
-| Tool                    | Arguments                                                                                                                           | Returns                                                                                                                                                                                                                                                                                         |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `execute_code`          | `code`, `diagnostics?`                                                                                                              | `{ result?, error?, hostCalls }`, plus `calls` when the program called tools, `logs`, `emitted`, and `emittedDiscarded` when present and diagnostics when asked                                                                                                                                 |
-| `execute_read_code`     | the same                                                                                                                            | the same; [read programs](#read-programs) lists where it appears and what it refuses                                                                                                                                                                                                            |
-| `search_tools`          | `query?`, `connector?`, `safety?`, `limit?`, `offset?`, `fullDescriptions?`, `includeSchemas?: "compact" \| "json" \| "typescript"` | `{ catalogErrors, tools, total, offset, limit, hasMore }`, plus `nextOffset` when more remain, `absence` when an explicit `connector` scope or an unscoped query names a service with no configured connector, and `queryAnalysis` on a partial, failed, unsearchable, or absent-service search |
-| `call_tool`             | `address`, `args?`, `resultMode?: "mcp" \| "value"`, `timeoutMs?`, `diagnostics?`                                                   | the downstream result, bounded as [result representation](#result-representation) describes                                                                                                                                                                                                     |
-| `call_destructive_tool` | the same, plus `reason?`                                                                                                            | the same                                                                                                                                                                                                                                                                                        |
-| `authorize_connector`   | `connector`, `force?`                                                                                                               | the class-specific handoff in [authorization recovery](#authorization-recovery)                                                                                                                                                                                                                 |
-| `skills`                | `name?`, `file?`                                                                                                                    | the listing when `name` is absent, that skill's markdown when it is present, one supporting file's text with `file` ([skill sources](#deployment-skill-sources))                                                                                                                                |
+| Tool                    | Arguments                                                                                                                           | Returns                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `execute_code`          | `code`, `diagnostics?`                                                                                                              | `{ result?, error?, hostCalls }`, plus `calls` when the program called tools, `logs`, `emitted`, and `emittedDiscarded` when present and diagnostics when asked                                                                                                                                                                                                                                                |
+| `execute_read_code`     | the same                                                                                                                            | the same; [read programs](#read-programs) lists where it appears and what it refuses                                                                                                                                                                                                                                                                                                                           |
+| `search_tools`          | `query?`, `connector?`, `safety?`, `limit?`, `offset?`, `fullDescriptions?`, `includeSchemas?: "compact" \| "json" \| "typescript"` | `{ catalogErrors, tools, total, offset, limit, hasMore }`, plus `nextOffset` when more remain, `absence` for a missing connector scope or a recognized service absent from the caller's view, and optional `queryAnalysis`; inspect `catalogErrors` on every page independently. See [lexical discovery](#lexical-discovery) for partial and unsearchable queries, stale entries and `namedAccountUnavailable` |
+| `call_tool`             | `address`, `args?`, `resultMode?: "mcp" \| "value"`, `timeoutMs?`, `diagnostics?`                                                   | the downstream result, bounded as [result representation](#result-representation) describes                                                                                                                                                                                                                                                                                                                    |
+| `call_destructive_tool` | the same, plus `reason?`                                                                                                            | the same                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `authorize_connector`   | `connector`, `force?`                                                                                                               | the class-specific handoff in [authorization recovery](#authorization-recovery)                                                                                                                                                                                                                                                                                                                                |
+| `skills`                | `name?`, `file?`                                                                                                                    | the listing when `name` is absent, that skill's markdown when it is present, one supporting file's text with `file` ([skill sources](#deployment-skill-sources))                                                                                                                                                                                                                                               |
 
-`limit` defaults to 8 and is capped at 100, as is one `connecta.describe` batch.
-`connecta.result`'s `offset` is a whole number of bytes ≥ 0 defaulting to 0 and
-`maxBytes` a whole number ≥ 1 that defaults to, and is clamped to, the inline
-cap of the call that stashed the result — 24,000 bytes unless
-`calls.maxResultBytes` or a per-connector override says otherwise
-([why 24,000](#truncated-direct-call-results)). A value outside those domains is
-an input error; a valid `maxBytes` above the cap is an upper bound, not an
-error ([why](#paging-with-connectaresult)). `reason` is at most 500 characters of context for the host's human
+`limit` is an integer from 1 through 100, default 8. One `connecta.describe` batch accepts up to 100 addresses.
+For `connecta.result`, `page` and `offset` are mutually exclusive nonnegative safe integers; `maxBytes` is a positive safe integer. Program pages default and clamp to the smaller of the stashed call cap and 32 KiB. Native `read_result` uses the stashed cap. See [paging](#paging-with-connectaresult) for byte boundaries and the separate executor-bounded `{ all: true }` option. `reason` is at most 500 characters of context for the host's human
 approval view; Connecta neither treats it as authority nor sends it downstream,
 and an empty or whitespace-only one reads as no reason rather than as grounds to
 refuse a consequential call.
 
 `diagnostics: true` adds compact request-local timing and serialized-size
 aggregates for a caller measuring a workflow: a `diagnostics` block from
-`execute_code`, a `timing` block on every structured call response: value-mode successes
-and every `{ ok: false }` failure. Normal calls pay nothing for it,
+the program routes and timing on invocation envelopes for value-mode successes and invocation failures when requested. Normal calls pay nothing for it,
 and the measurements never contain program source, arguments, values, addresses,
 credentials, logs, or raw error text.
 
@@ -116,10 +109,7 @@ anything runs.
 
 **Host-injected keys.** Some hosts add their own control keys to every tool
 call's arguments, outside the advertised schema. Gemini CLI adds
-`wait_for_previous`, a boolean that orders its own scheduling. Every meta-tool
-and native-surface tool drops these keys from the top level of its arguments
-before input validation: they are never advertised in an `inputSchema`, never
-reach a handler, and never go downstream. The list is exactly
+`wait_for_previous`, a boolean that orders its own scheduling. Connecta-owned tools omit it from their schemas and strip it from top-level arguments before validation. Native downstream tools expose the downstream schema and strip it only when no schema exists or it is provably undeclared. A downstream declaration can advertise and receive it. The list is exactly
 `wait_for_previous`. Other undeclared keys keep their existing handling:
 `call_tool`, `call_destructive_tool` and `read_result` refuse them with an
 `Unrecognized key` error that names them, and the other meta-tools ignore them.
@@ -157,8 +147,7 @@ loads upfront. The person configuring the server can still override the hint.
 
 `anthropic/maxResultSizeChars` raises the host's inline result threshold, which
 otherwise moves any text result over 50,000 characters to a file. Each value is
-an upper bound on the tool's result text, so a capped result arrives inline
-whenever that bound is at most the host's 500,000-character ceiling. A cap
+an estimate of the host threshold needed for a capped payload and its envelope. Required recovery metadata can exceed the ordinary estimate. A cap
 whose bound exceeds 500,000 is advertised as 500,000, and a result longer than
 that still moves to a file:
 
@@ -177,11 +166,9 @@ that still moves to a file:
 The 8,192 extra characters cover those notices, headers, facts and counts. The defaults (24,000) stay under the host's line without the key
 ([why](#truncated-direct-call-results)), so a default deployment sends no
 size hint. `search_tools` carries none because its pages end within the
-36,000-byte [inline page budget](#lexical-discovery), under every surveyed host's
-line; a lone row past that budget is the exception and may move to a file.
+36,000-byte [row-fitting target](#lexical-discovery) measured on the complete JSON text copy. The minimum page, including a row if available and all applicable metadata, can exceed it. The complete serialized response is subject to the 256,000-byte ceiling.
 `skills` and `authorize_connector` return results no configured cap bounds and
-carry no size hint; a read-only endpoint's
-`call_destructive_tool` only refuses, so it carries none either.
+carry no size hint; the read-only endpoint's `call_destructive_tool` omits the hint. It still serves reads.
 
 ## Read programs
 
@@ -283,8 +270,7 @@ paging costs no write approval and cannot resend the write.
 (`execute_read_code host-call budget exceeded (20 calls maximum); …`), the source-size
 limit, response-ceiling and sandbox timeouts with `details.operation: "execute_read_code"`,
 including timeouts the executor reports, and the truncation fallback's
-filter/map/slice instruction. Its host-call stop omits the warning against resending
-writes, since the run sent none. Only the write refusal above names the write routes.
+filter/map/slice instruction. Its host-call stop omits the warning against resending writes. Only the write refusal above names the write routes.
 `execute_code` messages keep their existing text.
 
 **Off switch.** `execute: { readRoute: false }` in deployment code stops listing it
@@ -323,16 +309,15 @@ inside the program can still discard the answer.
 
 On a writable endpoint the same program discovers and dispatches writes, capped
 by `execute.maxWrites`, and `call_destructive_tool` sends one known write. On a
-read-only endpoint nothing writes: `search_tools`, `connecta.search`, and
+read-only endpoint the scope blocks tools served as writes: `search_tools`, `connecta.search`, and
 `connecta.describe` list write tools with `callable: false`
 ([refused writes](#refused-writes)), and every write call through `call_tool`, `call_destructive_tool`, or a program is
 refused before validation or dispatch with `read_only_endpoint`,
 `retryable: false`, and an explicit statement that no write route exists here.
 Bootstrap instructions state the serving endpoint’s actual write policy. Connector
 guides preserve their authored Markdown and prepend the effective read-only
-endpoint or connection restriction: steps that change data will be refused.
-The agent reports the limitation and can ask the operator for a writable connection. Connecta
-never pauses, replays, or approves a program.
+endpoint or connection restriction: tools classified as writes by the deployment will be refused. [Classification overrides](./integrating.md#another-remote-mcp-server) can serve source writes as reads.
+The agent reports the limitation and can ask the operator for a writable connection. The client owns approval. Eligible OAuth recovery can return `input_required` and restart the program from the beginning after the client continues and Connecta rechecks any prior reads. An entered write blocks this restart. See [authorization recovery](#authorization-recovery).
 
 Both search routes return the flat page specified under
 [lexical discovery](#lexical-discovery), which the server validates against one
@@ -342,7 +327,7 @@ is omitted in this example:
 
 ```js
 // connecta.describe defaults to JSON
-{ tools: [{ name: "get_run", address: "ci.get_run", schemaFormat: "json", inputSchema: { type: "object" } }] }
+{ tools: [{ name: "get_run", address: "ci.get_run", schemaFormat: "json", classification: "read", inputSchema: { type: "object" } }] }
 ```
 
 Live connector probing is not a fourth: the operator pages and `/health` own it.
@@ -357,7 +342,7 @@ such as `Google Calendar` for `google_calendar`, is dropped. It then adds the
 connector's configured description as a one-line purpose, without leading words
 that repeat the start of the title (or of the id when untitled), unless what
 remains only respells the id and title. Titles and purposes normalize
-whitespace; titles cap at 48 UTF-8 bytes and purposes at 60, clipping on a whole
+whitespace; titles cap at 48 UTF-8 bytes and purposes at 60, including any ellipsis; their pre-ellipsis budgets are 45 and 57 bytes respectively, clipping on a whole
 token, before any parenthesis the cut would leave open, and without trailing
 punctuation or joining words; text with nothing that fits is omitted. A connector whose guide is required
 carries a `*`, and one legend follows when an entry shown has the mark. Optional
@@ -376,8 +361,7 @@ A product with one visible account is an ordinary entry. The tool-less connector
 visible product connector on its grant declares `account`; `authorize_connector`
 still accepts its id.
 
-Write each description so its first 60 bytes tell the connector apart from its
-neighbours. Purposes stay in this inventory, never in the instructions, which
+Put the distinguishing words early in the normalized, non-repeating purpose so they fit within 57 bytes. Purposes stay in this inventory, never in the instructions, which
 some hosts repeat on every tool.
 
 The complete line, legend included, is capped at 1,024 UTF-8 bytes, which names
@@ -392,14 +376,13 @@ account labels, then product headings. Only
 when bare ids still exceed it do whole entries give way, in registry order, to an
 exact `+N more` count. The inventory reads only the configured registry: no
 catalog load, no credential probe, no live status, no capability, and no
-replacement for canonical discovery or addressing. Search pages carry the same
-bounded title once per connector in `connectors[<id>].title`, beside its declared
+replacement for canonical discovery or addressing. Search pages carry an independently normalized title, up to 117 bytes before a clipping ellipsis, once per connector in `connectors[<id>].title`, beside its declared
 `connectors[<id>].account`, so choosing an
 account or environment costs no provider read.
 
 Read-only lookup belongs in `connecta.search` inside the program; top-level
 `search_tools` stays for explicit catalog inspection and approval-required
-discovery. Both take the same arguments.
+discovery. They share the following arguments.
 
 | Argument           | What it does                                                                                                                                                                                                                                                                                                           |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -410,6 +393,8 @@ discovery. Both take the same arguments.
 | `includeSchemas`   | `"compact"` for the rendered routing view, `"json"` for the exact schema, `"typescript"` for a function signature ([below](#typescript-signatures))                                                                                                                                                                    |
 | `fullDescriptions` | unabridged tool purposes instead of the one-sentence summary, at the obvious cost; write rows are always full, except a write this scope refuses                                                                                                                                                                       |
 
+`search_tools` omits schemas unless requested. `connecta.search` defaults to `includeSchemas: "typescript"` and also accepts `includeSchemaKeys: false` to omit schema-key metadata. See [lexical discovery](#lexical-discovery) for page budgets.
+
 Neither `connector` nor `safety` grants authority or changes invocation
 admission; they select what discovery shows and nothing else.
 
@@ -417,8 +402,7 @@ Main search also consults a standard hatch's construction-authored operation
 vocabulary (path, operation id, vendor summary and tag), without calling a tool
 or reading account data. A match returns the owning `_api_search` tool; call it
 with the original query to retrieve operations. Exact tool/address and complete
-authored-tool matches retain precedence, and a vocabulary match never suppresses
-lexical partial matches: both stay on the page, the hatch above partial tools.
+authored-tool matches retain precedence. A vocabulary match ranks above ordinary partial matches in the same connector-relevance tier. Rows that cover the query and name its subject share that vocabulary tier. When a complete match exists, weak partials can be dropped.
 A vocabulary match requires every term in one operation, and the operation's
 hatch route must be visible and match the read/write filter. On `approvalRequired` searches the returned discovery tool
 is still a read. Hidden tools, missing grants and read-only restrictions remain
@@ -472,7 +456,7 @@ resource first, then the fewest resource words the query did not ask for, then
 the shortest path. A connector offers at most one ready call and a page at most
 three, in connector order. Later pages carry none. A ready
 call keeps its read tool's `guideRequired` and `guideRequiredReasons`, and its
-connector appears in `connectors`.
+connector's available title, guide and account are included under `connectors[<id>]` when there is metadata to show.
 
 Vocabulary is bounded: queries at most 200 characters and eight terms; each
 hatch caches at most 8,192 rows and 2,097,152 characters, with at most 1,024
@@ -495,9 +479,7 @@ That filter suppresses pointers on read-only endpoints and for read-only
 connectors. Required connector guides and catalog failures still apply.
 Catalog search itself performs no API index lookup.
 
-`includeSchemas: "compact"` adds each match's input and any provider-declared
-output shape, plus `inputKeys`, `requiredInputKeys`, and `outputKeys` for
-bounded plain objects. Where the provider declared no output shape but an
+Search with schemas in any format may include `inputKeys`, `requiredInputKeys`, and nonempty `outputKeys` for supported object schemas, including observed output. Each side is omitted if its schema rendering was truncated. Programs can set `includeSchemaKeys: false`; describe has no key arrays. `includeSchemas: "compact"` adds each match's input and available output shape. Where the provider declared no output shape but an
 earlier successful call learned one, the same field carries that open observed
 schema beside `outputSchemaSource: "observed"`. The marker is load-bearing:
 observed names and broad types are routing evidence, never a provider contract,
@@ -538,24 +520,21 @@ The index never crosses request or caller/pool boundaries.
 
 A scope that refuses writes it can otherwise see lists them instead of omitting
 them: a read-only endpoint, a `readOnly` connector, and a read-only pool's write
-that its `writes` does not grant. `search_tools`, `describe`, `connecta.search`
-and `connecta.describe` return each such write with `classification: "write"`
-and `callable: false`, the marker `execute_read_code` uses for the writes it
-refuses ([read programs](#read-programs)). Omitting them read as absence: an
+that its `writes` does not grant. `search_tools`, `connecta.search` and `connecta.describe` return each scope-blocked write with `classification: "write"` and `callable: false`. `execute_read_code` marks additional refused rows `callable: false` without changing their served classification; calls to them return `destructive_tool_requires_approval` ([read programs](#read-programs)). Omitting them read as absence: an
 agent asked to change something guessed a name, got `unknown_tool`, and told the
 person the tool did not exist instead of that this endpoint is read-only.
 
-- Calling a listed write is refused with `read_only_endpoint` before validation
-  or dispatch on every path, and the message tells the agent to tell the user.
+- Calling a scope-blocked write is refused with `read_only_endpoint` before downstream validation
+  or dispatch on direct address and program routes, and the message tells the agent to tell the user.
 - Search shows these rows with a one-sentence summary, as it does reads, and
   spends no write-description budget on them, because no route here runs them.
-  `fullDescriptions: true` and describe still return the full text.
-- Ranking is unchanged: reads precede writes unless the query states a write.
+  Use `fullDescriptions: true` on search or describe for full prose; describe without it shares a batch description budget.
+- See [lexical discovery](#lexical-discovery) for ranking. Read preference breaks ties after exactness, connector relevance and match tier.
 - A native pool's `tools/list` still omits them; a program there finds them
   through `connecta.search`.
 - Only the scope's own catalog is listed. A tool the pool does not grant, a
   tool on a connector outside the pool, and a tool classified `"hidden"` stay
-  undiscoverable and fail as `unknown_tool`.
+  undiscoverable. A qualified address outside the admitted connector view returns `unknown_address`; an absent, hidden or ungranted tool on an admitted connector returns `unknown_tool`.
 
 The search, `call_destructive_tool` and `execute_code` descriptions and the
 usage guide say that writes carry `callable: false` on a read-only endpoint.
@@ -605,8 +584,7 @@ original `usageGuide: string` configuration, or as
 shared runtime template. The skills catalog prepends Agent Skills frontmatter to
 `content` for native `skills/get` and `resources/read`, and preserves the guide
 body, including its whitespace. The `skills` tool and `connecta.skill` return that
-body without the frontmatter; a downstream skill's file keeps its exact bytes on
-every reader. One read-only notice leads a guide: the endpoint's on a read-only
+local guide and deployment-source bodies without frontmatter by default. A downstream skill's default text fetch keeps frontmatter and adds an origin prefix and any supporting-files note. Explicit `file: "SKILL.md"` reads the main file with frontmatter, including for dynamic skills, and adds the prefix for downstream files. See [Native Skills extension](#native-skills-extension) for native file fidelity and credential redaction. One read-only notice leads a guide: the endpoint's on a read-only
 endpoint, otherwise the connection's on a read-only connector.
 `summary` is normalized and refuses construction over 120 characters; absent,
 Connecta derives the same bounded fallback the skills listing uses from the
@@ -656,8 +634,7 @@ even when a connector has that id, whose guide stays at `connector:usage` or
 `connector:investigate`. A bare id naming a connector without a guide fails with
 `Connector "<id>" has no usage guide.`; any other unknown name fails as an
 unknown skill. Names containing `:`, including URIs, never fall back to a bare
-id. MCP `skills/get` resolves names the same way; `resources/read` accepts only
-document URIs. Canonical names and document/root URIs take priority over compatibility aliases. An alias shared by multiple guides fails as ambiguous; use the canonical URI.
+id. Call native `skills/get` with `{ uri }` using the skill URI returned by `skills/list`. Call native `resources/read` with `{ uri }` using the main or supporting file URI advertised in the manifest. Local connector guide root URIs also resolve. Both methods require a `skill://` URI of at most 32,768 characters. An unknown skill or file returns JSON-RPC `-32602`; an unavailable source returns `-32603`. Canonical names and document/root URIs take priority over compatibility aliases. An alias shared by multiple guides fails as ambiguous; use the canonical URI.
 
 A connector-scoped lexical miss keeps that connector's guide metadata under
 `queryAnalysis`. This matters for generic wrappers whose broad tool name
@@ -675,8 +652,7 @@ client that never fetches a skill can still write a valid first program.
 
 The server instructions state the complete routing rule once. Some clients
 drop server instructions, and some show a tool only by its description's first
-line, cut at 120 characters. So every description Connecta writes, on the meta
-and native surfaces, opens with a first line of at most 120 characters: one
+line, cut at 120 characters. Connecta-authored meta and utility descriptions open with a first line of at most 120 characters: one
 sentence saying what the tool is for and when to use it instead of its
 siblings. Deeper rules follow on later lines. For example, `call_tool` opens with
 `Call one read-only tool whose connector.tool address you already know; other read work: execute_read_code.`
@@ -687,13 +663,13 @@ call_destructive_tool. Everything else: execute_code.`). Where
 `execute_read_code` is listed, that lead splits programs instead:
 `Read programs: execute_read_code. Programs that write: execute_code.` On a
 read-only endpoint `execute_code`'s first line names `call_tool` for one known
-read. Each description
+read. Each program description
 stays within 4,096 characters, where some hosts cut descriptions and stop
 matching search terms: the [inventory](#discovery-context) gives way before the
 description would pass that cut-off. The `usage` skill points to those two sources instead
 of repeating them.
 
-Tool descriptions and output schemas carry deployment configuration only: the
+Connecta-owned descriptions, schemas and instructions carry deployment configuration only: the
 connector inventory, budgets, the endpoint's read-only setting, whether any
 visible connector has a guide, and the ids and configured descriptions of the
 [skill sources](#deployment-skill-sources) the caller sees. No catalog outcome, call, authorization state,
@@ -705,7 +681,7 @@ that key a remembered "always allow" approval on description text. Changing
 the configured roster (adding, removing, reordering or retitling a connector,
 or editing its description or `account`) or a budget changes the `execute_code` and
 `execute_read_code` descriptions, so such hosts may ask again for approval of
-those tools.
+those tools. A native downstream entry uses catalog descriptions and schemas, can report staleness, and follows the cache policy in [Native tool surface](#native-tool-surface).
 Instructions reflect the surface and endpoint write policy, subject to connector
 restrictions. When all admitted connectors are read-only, instructions state that
 writes are unavailable. On the meta surface they open by saying what the endpoint
@@ -831,8 +807,7 @@ with or without a guide: `skills({ name: "crm" })` still answers that connector
 `crm` has no usage guide when a source also serves a skill named `crm`, which
 stays reachable as `<source-id>:crm`.
 
-Readers. One registry serves all readers. Native `skills/list` and `skills/get`
-return a complete manifest: every file's URI, SHA-256 digest and byte size.
+Readers. One registry serves all readers. Native `skills/list` and `skills/get` return complete manifests for deployment sources and other complete manifests: every file's URI, SHA-256 digest and byte size. Dynamic downstream entries advertise and serve only the main document; see [downstream skills](#native-skills-extension).
 `resources/read` serves each file byte-exact, valid UTF-8 as `text` (with
 `mimeType: "text/markdown"` for a `.md` file) and anything else as a base64
 `blob`; `resources/list` lists the document and supporting files as it does for
@@ -919,7 +894,7 @@ createConnecta({
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `repo`          | `owner/name` on github.com. GitHub Enterprise hosts are not supported.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `path`          | A directory, `/`-separated with no leading or trailing `/`, `.` or `..` segment, empty segment or backslash; `""` for the repository root.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `ref`           | Required: a branch, tag or commit SHA, as GitHub's `GET /repos/{owner}/{repo}/commits/{ref}` accepts it. Pinning a commit SHA makes every later check one request that never changes the snapshot.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `ref`           | Required: a branch, tag or commit SHA, as GitHub's `GET /repos/{owner}/{repo}/commits/{ref}` accepts it. Pinning a commit SHA fixes the source revision. An unchanged check costs one request when the stored snapshot needs neither repair nor row refresh.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `token`         | Optional: a string, or a function `({ signal }) => string \| Promise<string>` called only when this process has no fresh snapshot for the partition it last resolved to, under the check's deadline, with `signal` aborting when that deadline passes. A function that throws, misses the deadline, or yields anything but a non-empty string is `token_unavailable`, and no request is sent. Without a token the source reads a public repository at GitHub's unauthenticated limit of 60 requests an hour per IP address. A token requires a credential vault. A fine-grained personal access token needs only **Contents: Read** on the repository; a classic token needs `repo` for a private repository. |
 | `tokenIdentity` | Optional, with a token function only: 1 to 128 printable ASCII characters without spaces naming what every token the function returns can read, for tokens that rotate, such as GitHub App installation tokens. Snapshots are stored under it instead of under each token; see Token changes.                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `description`   | Optional: one line, 1 to 120 characters after trimming, with no control characters, shown with the id in the `skills` tool's description.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -972,9 +947,7 @@ it.
 
 Repair. When a skills read finds a file or manifest chunk the stored snapshot
 names missing or not matching its digest, it marks the record for repair. That
-read, or the next one if it cannot finish in time, checks regardless of
-`freshFor` and resyncs even an unchanged revision, fetching only the rows that
-were missing or corrupt, and the snapshot serves again; nothing is deleted. Repair restores a missing row, and a
+read, or the next one if it cannot finish in time, bypasses snapshot freshness and observes outstanding holds. It normally fetches marked blobs plus blobs missing or too old for reuse. A bad manifest triggers all manifest chunks to be rewritten, and more than 64 marked blobs triggers full repair with no reuse. It resyncs even an unchanged revision, and the snapshot serves again; nothing is deleted. Repair restores a missing row, and a
 row that fails its digest when a read reaches it; it does not re-validate rows
 it reuses, so two faults at once (a missing chunk beside a corrupt sibling, or
 a missing file beside a corrupt `SKILL.md`) can take more than one read, or one
@@ -982,25 +955,24 @@ wait of up to `freshFor`, to clear. A push therefore appears on the first skills
 more than `freshFor` seconds after the previous check, five minutes at most by
 default, unless the request's time or the platform's operation budget cuts the
 sync short; then later reads resume it. A sync cut short publishes nothing; the
-files it stored remain, and the next skills read that checks resumes without
-fetching them again: at once after a deadline, once the lease lapses (at most
+eligible stored blobs remain reusable outside full repair, and the next skills read that checks resumes: at once after a deadline, once the lease lapses (at most
 30 seconds) after a refused store operation, and after the wait a failed
 request sets.
 
-Requests. Every request goes to `https://api.github.com` with
+Requests. Counts below assume successful requests without redirects, retries or repair. Every request goes to `https://api.github.com` with
 `Accept`, `X-GitHub-Api-Version: 2026-03-10` and a generic `User-Agent`.
 
-| Step                                 | GitHub requests                                                                            |
-| ------------------------------------ | ------------------------------------------------------------------------------------------ |
-| Read within `freshFor`               | 0                                                                                          |
-| Check, ref unchanged                 | 1: the ref's commit SHA                                                                    |
-| Check, commit changed but not `path` | 2 + the number of `path` segments: the commit's tree, then one tree per segment            |
-| Sync of a changed directory          | the check above + 1 recursive tree of `path` + 1 per file not already stored               |
-| First sync                           | 3 + the number of `path` segments + 1 per file                                             |
-| Re-store, every 15 days              | the changed-commit check above + 1 recursive tree of `path` + 1 per row older than 15 days |
+| Step                                                                          | GitHub requests                                                                            |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Read within `freshFor`                                                        | 0                                                                                          |
+| Check, ref unchanged and healthy                                              | 1: the ref's commit SHA                                                                    |
+| Check, commit changed but not `path`                                          | 2 + the number of `path` segments: the commit's tree, then one tree per segment            |
+| Sync of a changed directory                                                   | the check above + 1 recursive tree of `path` + 1 per missing or out-of-date unique blob    |
+| First sync                                                                    | 3 + the number of `path` segments + 1 per distinct blob on a cold sync                     |
+| Row refresh at the first check after 15 days, even if the commit is unchanged | the changed-commit check above + 1 recursive tree of `path` + 1 per row older than 15 days |
 
-`plugins/team/skills` with 20 skill files makes 26 requests on its first sync.
-No request lists the repository root recursively, so a large monorepo works.
+`plugins/team/skills` with 20 distinct blobs makes 26 requests on a cold first sync.
+With a nonempty `path`, Connecta walks the path one nonrecursive tree at a time and recursively lists that directory only. `path: ""` recursively lists the repository root during sync. For a large monorepo, select a subtree small enough for GitHub to return its complete tree.
 Storage work is bounded. These are upper bounds for one skills read that
 checks, not typical counts:
 
@@ -1080,12 +1052,7 @@ snapshot in service and logs one payload-free warning,
 | `snapshot_unreadable`  | The stored snapshot could not be read back.                                                                            |
 | `manifest_too_large`   | The snapshot's manifest exceeds 8 MiB.                                                                                 |
 
-After a failed check while a snapshot is in service, the next check waits the
-later of `freshFor` seconds and any hold GitHub set: after a rate limit, the
-later of its `retry-after` and `x-ratelimit-reset` times, or a minute when
-neither is given; after a 403 without rate-limit headers, a minute. A
-`deadline` failure sets no wait, so an interrupted sync resumes on the next
-read. The wait can delay recovery from a transient failure by up to
+The next check observes the later of any recorded GitHub hold and a `freshFor` hold when a snapshot remains available. Deadline failures add no `freshFor` hold. A storage failure adds none when the request already has the snapshot in memory. GitHub holds honor integer-second `retry-after`; `x-ratelimit-reset` is used only when remaining is zero. A 429 without a usable time or an unusable zero-remaining reset defaults to one minute; rate-limit holds are capped at one day. An ordinary 403 holds for one minute. The wait can delay recovery from a transient failure by up to
 `freshFor`. The hold is stored before the checking request releases its lease, so no other
 process sends a request in between; it is honored across processes once its
 write succeeds, so a hold whose write is still pending when the lease expires,
@@ -1126,9 +1093,7 @@ usable value, the process serves its remembered partition's snapshot with
 and the source is unavailable for that request. No request reaches GitHub
 without a usable token when one is configured.
 
-When a token changes, the first check runs a full sync in the new partition,
-fetching every file again, unless that partition already holds a fresh
-snapshot (for example, after a change back to an earlier token). Until it publishes, the source is unavailable to
+A new token partition requires a sync. A previously used partition can serve its fresh snapshot or reuse its eligible stored blobs. Until it publishes, the source is unavailable to
 requests that resolved the new token, and if GitHub fails at that moment it
 stays unavailable until a sync succeeds. Use a long-lived token: a function
 that returns a new value often downloads the directory again each time.
@@ -1177,7 +1142,7 @@ unknown semantics. Upward handlers remain Connecta-owned to preserve caller view
 Connecta declares `resources: {}` and `io.modelcontextprotocol/skills`, then
 serves `skills/list`, `skills/get`, `resources/list` and `resources/read` from
 the same registry as `skills` and `connecta.skill`. These methods return
-`resultType: "complete"` and `cacheScope: "private"`. Local-only caller views
+`resultType: "complete"` and `cacheScope: "private"`. This response-level result type does not mean that a downstream entry with `resources: "dynamic"` has a complete file manifest; Connecta advertises and serves only its main document. Local-only caller views
 advertise `ttlMs: 300000` (five minutes), except a response with a
 [shared account guide](#shared-account-guides), which is `ttlMs: 0`; any visible downstream skill source
 keeps `ttlMs: 0`, including reads of local guides on that view. A visible
@@ -1215,8 +1180,7 @@ document a valid Agent Skills file; the roots `skill://connecta/usage` and
 built from maintained provider guides with the existing
 connection context and deployment instructions. Local manifests contain a
 SHA-256 digest and UTF-8 byte size of the complete document. `usage` and
-`investigate` remain compatibility names; `connector:<id>` remains a
-one-release alias for its canonical document.
+`investigate` remain compatibility names. `connector:<id>` is the discovery pointer and a text-reader lookup name. Native readers use the skill's canonical `skill://` URI.
 
 Set `remoteMcp(id, { url, skills: true })` to opt into downstream skills.
 Each downstream URI maps under `skill://downstream/<connector-id>/` with an
@@ -1262,9 +1226,7 @@ exception to byte-exactness: digests remain the downstream's originals, so a hos
 content. Refreshing a manifest cannot make credential-bearing content safe to
 load. URI and digest fields containing a sent credential are refused rather
 than repaired, including credentials sent by later catalog or read operations.
-Skill content never reaches operator logs, activity or status. Upward
-`resources/read` is skill-only; downstream general resource reads are the
-separate Phase 3 item 7 program API.
+Skill content never reaches operator logs, activity or status. Upward `resources/read` serves skill files. Programs read general downstream resources with [`connecta.read`](./code-mode.md#connectaread).
 
 The wire contract follows the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
 and [2026-07-28 Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources).
@@ -1272,12 +1234,9 @@ and [2026-07-28 Resources](https://modelcontextprotocol.io/specification/2026-07
 ## Result representation
 
 For structured envelopes, `structuredContent` is the canonical full-fidelity value and
-`content` carries the same complete value as compact JSON for clients that only
-consume text. Keeping both follows MCP's backwards-compatibility guidance;
+`content` usually mirrors it as compact JSON for clients that only consume text. Exceptions include the skills listing's Markdown text, native `read_result`'s JSON header and raw page text, and the failure account omission described below. Keeping both follows MCP's backwards-compatibility guidance;
 dropping the text copy waits on host-forwarding measurements showing supported
-clients do not need it. Direct-call failures set `isError: true` and carry the
-same `{ ok: false, error, durationMs, attempts }` envelope in both forms, whether
-`resultMode` is omitted, `"mcp"`, or `"value"`. Plain-text guidance stays
+clients do not need it. Direct-call invocation failures set `isError: true` and carry the `{ ok: false, error, durationMs, attempts }` envelope in both forms, subject to the account-copy exception, whether `resultMode` is omitted, `"mcp"`, or `"value"`. Other responses are described under [authorization recovery](#authorization-recovery) and [argument recovery](#argument-recovery). Plain-text guidance stays
 text-only: a `skills` fetch returns the guide once, in `content`, and the tool
 advertises no `outputSchema`, while its listing and errors keep `structuredContent`.
 A program's `connecta.skill` returns its own `{ name, format, text }` value. Successful direct calls with `resultMode` omitted or `"mcp"` return
@@ -1330,7 +1289,7 @@ totals describe exactly that text.
 | Program reads held in run memory   | 4 MiB at once per run, then the stash |
 | Downstream MCP tool answer         | larger of `maxStashBytes` and 8 MiB   |
 | Top-level discovery result ceiling | 256,000 UTF-8 bytes                   |
-| `search_tools` inline page budget  | 36,000 UTF-8 bytes of the text copy   |
+| `search_tools` row-fitting target  | 36,000 UTF-8 bytes of the text copy   |
 | Downstream MCP `isError` text      | 512 UTF-8 bytes plus an `…` marker    |
 
 A remote MCP tool answer past its bound is not read further and fails the call
@@ -1339,9 +1298,7 @@ describes; it is never stashed or previewed.
 
 The discovery ceiling counts text, `structuredContent`, and JSON escaping
 together, because measuring one copy would advertise half the bytes the adapter
-actually returns. The inline page budget counts one copy, the compact JSON text,
-because each host reads one: [search pagination](#lexical-discovery) describes
-how a page ends within it. Error framing may shorten a bounded `isError` reason further to
+actually returns. The row-fitting target measures the entire compact JSON text copy. The minimum page can exceed it; the full response remains subject to the separate ceiling. See [search pagination](#lexical-discovery). Error framing may shorten a bounded `isError` reason further to
 fit the call's result cap on the same arithmetic. Both stash options accept
 non-negative safe integers, zero disabling stashing, and are shared across all
 subjects and pools; they count the stored ASCII paging envelope, base64 overhead
@@ -1409,9 +1366,7 @@ Decoding preserves every payload code point, including U+FEFF at the start of
 the result or any page, so joining pages reproduces the original UTF-8 text.
 Oversized raw text containing unpaired UTF-16 surrogates cannot use this UTF-8
 page/offset contract. It returns a successful truncation notice explaining that
-the text cannot be paged and suggesting a JSON value request for recovery,
-without a stash id, paging action, or altered preview.
-Completed writes remain successful and must not be repeated. JSON values still
+the text cannot be paged, without a stash id, paging action, or altered preview. For reads, a JSON value request may recover the output. Completed writes remain successful and must not be repeated; read the target to verify its state or report that the output is unavailable. JSON values still
 round-trip such strings through their escaped JSON representation.
 
 A per-call `timeoutMs` covers catalog resolution, admission, and connector
@@ -1427,9 +1382,7 @@ check that is the last step before its connector, and again from `remoteMcp()` a
 refresh, when the call's ledger proves nothing left (`L3`). Each refusal records a
 `cancelled` activity event with `attempts: 0` and `errorCode: "timeout"`, since
 nothing downstream timed out. See [`L3`](./code-mode.md#cancellation-and-limits). The admission queue's own timeout may expire
-sooner but cannot extend the call deadline. Result processing happens after that
-deadline ends, because a completed downstream call must not turn into a
-retryable timeout while Connecta prepares its response.
+sooner but cannot extend the call deadline. Result processing starts after dispatch and uses the remaining call deadline, with a 1 ms minimum, and the request's cancellation signal. A completed downstream call whose result cannot be processed returns non-retryable `result_processing_failed`. Any completed write must not be repeated to recover its output.
 
 ### Previews of reads over the cap
 
@@ -1453,12 +1406,12 @@ for API values and for a lone MCP text block.
 - every number in the result keeps its exact value through `JSON.parse`.
 
 ```text
-{"truncated":true,"resultId":"…","totalBytes":48210,"rows":{"path":"items","count":200,"shown":18,"keys":["id","email","status"]},"hint":"Sample only: rows 1-18 of 200 at items follow, in the result's own shape, with every value outside the list; the other 182 are not shown. All of it is retained for 15 minutes: run nextAction in execute_code, editing its last line to filter, join or count the rows, instead of reading pages by hand. If execute_code is refused or unavailable, the rest can't be read here: narrow this read with its own filter, limit or fields arguments, or say what was not read.","nextOffset":0,"nextAction":{"tool":"execute_code","arguments":{"code":"async () => { let text = \"\", offset = 0, page; do { page = await connecta.result(\"…\", { offset }); text += page.text; offset = page.nextOffset; } while (page.hasMore); const rows = JSON.parse(text).items; return { count: rows.length, rows: rows.slice(0, 5) }; }"}}}
-{"items":[{"id":"t_1","email":"alice@example.com","status":"open"},…],"has_more":true,"next_cursor":"c2"}
+{"truncated":true,"resultId":"…","totalBytes":48210,"rows":{"path":"items","count":200,"shown":1,"keys":["id","email","status"]},"hint":"Sample only: row 1 of 200 at items follow, in the result's own shape, with every value outside the list; the other 199 are not shown. All of it is retained for 15 minutes: run nextAction in execute_code, editing its last line to filter, join or count the rows, instead of reading pages by hand. If execute_code is refused or unavailable, the rest can't be read here: narrow this read with its own filter, limit or fields arguments, or say what was not read.","nextOffset":0,"nextAction":{"tool":"execute_code","arguments":{"code":"async () => { let text = \"\", offset = 0, page; do { page = await connecta.result(\"…\", { offset }); text += page.text; offset = page.nextOffset; } while (page.hasMore); const rows = JSON.parse(text).items; return { count: rows.length, rows: rows.slice(0, 5) }; }"}}}
+{"items":[{"id":"t_1","email":"alice@example.com","status":"open"}],"has_more":true,"next_cursor":"c2"}
 ```
 
 The body after the first newline is valid JSON in the result's own shape: whole
-rows from the start of the list up to 1,500 bytes, and every value outside it.
+a one-row sample allows up to 3,000 bytes for that row, including separator allowance. A multi-row sample allows 1,500 bytes for its rows. The preview also includes the rest of the value. The call cap bounds the complete preview body.
 `rows.path` names the list as JavaScript would, so a key a dotted path cannot
 spell reads `["a.b"].items`, and a root array reads `(root)`. `rows.keys` samples
 up to 40 keys of at most 64 characters from the first 50 rows; `rows.count` and
@@ -1506,8 +1459,7 @@ programs, and a host may prompt for or refuse `execute_code`, which is annotated
 write on a writable endpoint. A refused program means the rows or text the preview left
 out can't be read from this result, which is also true of the first-bytes route. So the
 hint states the fallback: narrow the read with its own arguments, or say what was not
-read. A view shows less of the result than first bytes would, 1,500 bytes of rows
-against 24,000, so narrowing matters more on such a host.
+read. A view shows less of the result than first bytes would, the smaller sample against 24,000 bytes, so narrowing matters more on such a host.
 
 Previews need a program tool, not only a paging tool. Page-first reading failed when an
 agent read a 185 KB log in pages and missed the failing range, and a preview shows too
@@ -1520,12 +1472,10 @@ offers a tool the surface does not list.
 
 A `call_tool` or `call_destructive_tool` result over its cap — the connector's
 `maxResultBytes`, else `calls.maxResultBytes`, else 24,000 bytes — that does not
-get a [preview](#previews-of-reads-over-the-cap) comes back as one text block. Its first line is the truncation notice, one line of compact
-JSON; everything after the first newline is the preview. `structuredContent`
-is absent, so the notice cannot hide the preview in clients that prefer it:
+get a [preview](#previews-of-reads-over-the-cap) has the following framing. For a successful direct call over its cap in default MCP mode, the single text block begins with a compact JSON truncation notice. Parse the substring before the first newline, or the entire block if there is no newline. Any body follows the newline. `structuredContent` is absent. In value mode, read the notice in `structuredContent.data` or in the JSON text copy's `data`:
 
 ```text
-{"truncated":true,"resultId":"…","totalBytes":161420,"hint":"This write already ran: do not call it again to see its result. Bytes 0-24000 of 161420 follow; page the rest with connecta.result using nextAction.","nextOffset":24000,"nextAction":{"tool":"execute_code","arguments":{"code":"async () => await connecta.result(\"…\", { offset: 24000, maxBytes: 3829 })"}}}
+{"truncated":true,"resultId":"…","totalBytes":161420,"hint":"This write already ran: do not call it again to see its result. Bytes 0-24000 of 161420 follow; page the rest with connecta.result using nextAction.","nextOffset":24000,"nextAction":{"tool":"execute_read_code","arguments":{"code":"async () => await connecta.result(\"…\", { offset: 24000, maxBytes: 3829 })"}}}
 {"ts":"2026-09-16T21:31:11.759Z","actor":"sam.ortiz@example.com",…
 ```
 
@@ -1559,8 +1509,7 @@ the notice whatever its threshold, since the notice is the first few hundred
 characters. One that rejects outright — Claude Code with
 `MAX_MCP_OUTPUT_TOKENS` set below 12,500 — needs a cap under twice its limit.
 
-The preview is the head of what `connecta.result` pages, cut on a character
-boundary, so the `offset` in `nextAction.arguments.code` continues exactly where it stops. A
+For a lone text block without a separate read preview, the body is a prefix of what `connecta.result` pages, cut on a character boundary, so `nextOffset` continues exactly where it stops. A
 lone text block — including the one synthesized from `structuredContent` — is
 measured, stashed, previewed, and paged as its text: wrapping it in a content
 envelope added nothing but a second layer of JSON escaping, so a JSON payload
@@ -1569,10 +1518,9 @@ the escaping twice. Several text blocks keep the serialized envelope as the one
 string measured, stashed, and paged, because their boundaries live there; they
 preview as their text joined by newlines, and their next action starts at
 offset 0. A content array carrying non-text blocks returns the notice alone,
-because the head of a half-written base64 image helps nobody. In value mode the
-notice is `data` itself, with no preview and a next action at offset 0.
+because the head of a half-written base64 image helps nobody. In value mode, `data` is the notice. When paging is available, the action starts at offset 0 and the notice has no preview. If stashing fails, `data` can carry a bounded preview without a handle or recovery action.
 
-The hint says what to do next. For a call not explicitly annotated read-only it
+The hint says what to do next. For a call subject to effective write-like policy it
 opens with “This write already ran: do not call it again to see its result.”
 The approved write happened; repeating it to look again is how one export
 becomes three. For an explicitly read-only call, the hint offers reduction first:
@@ -1621,9 +1569,7 @@ A write's handle says the write already ran and not to repeat it.
 `connecta.result(handle, { page: 0 })` accepts those handles alongside direct
 result IDs. Numbered pages are zero-based and mutually exclusive with offset.
 Keep maxBytes fixed while incrementing pages. A direct call's
-notice carries a `resultId`, `nextOffset`, and an executable `execute_code`
-recovery action. When the hint offers the loop, read and reduce the result in one
-program. Leave `maxBytes` unset, because a smaller page spends more host calls:
+notice carries a `resultId`, `nextOffset`, and an executable `nextAction` when paging is available. Call its `tool` with its `arguments`: it uses `execute_read_code` when listed, `execute_code` on other code-enabled surfaces, and `read_result` with `{ id, offset }` on a no-code native pool. On code-enabled surfaces, when the hint offers the loop, read and reduce the result in one program. Leave `maxBytes` unset, because a smaller page spends more host calls:
 
 ```js
 async () => {
@@ -1644,18 +1590,14 @@ returning pages unchanged can hit the program result cap. The admitted subject
 and principal, endpoint/pool, request origin, connector, and tool bindings must
 match. The host rechecks current access and whether the endpoint is read-only
 before returning each page; a read-only endpoint or connector cannot read a write stash.
-Caller arguments select no partition. A read-only endpoint never runs a write,
-so every write result it could page came from a writable endpoint.
+Caller arguments select no partition. A read-only endpoint blocks tools served as writes; classification overrides can serve source writes as reads.
 
 A refused stash write cannot undo a downstream success. Direct calls and program returns produce
 a paging-unavailable notice, without a handle or recovery action. A write's
 notice still says it already ran. Activity records success; operator logs receive
 a fixed warning without storage error prose. Never repeat a write to recover output.
 
-A result a program retained is readable from later requests only once it has passed
-that run's final secret set. Otherwise it stays unreadable: paging answers
-`result_not_retained` with `retryable: false`, telling a read to rerun and a write
-not to repeat ([code mode `R4a`](./code-mode.md#results-and-projection)).
+A later request can read a program's retained result only after the producing run checks it against its final secret set and publishes it. Paging an unpublished result returns `result_not_retained` with `retryable: false` when a refusal marker is available, or `not_found` when no marker was stored. Never repeat a write to recover output. See [code mode R4a](./code-mode.md#results-and-projection).
 A direct call's stash passes its own request's set when stored; a later direct call
 in another request shares no set with it.
 
@@ -1663,8 +1605,7 @@ in another request shares no set with it.
 
 `search_tools` and in-program `connecta.search` return the same flat discovery
 page. Select tool rows from `page.tools`.
-With the same schema format, schema-key option, and scoped registry, both paths
-return identical data. Top-level search omits schemas unless requested; programs
+Both routes use the same flat page shape. Route policy, including read-program callability and ranking, and the 36,000-byte top-level or 256,000-byte program page budget can change rows and page boundaries even with the same schema options and registry. Top-level search omits schemas unless requested; programs
 default to TypeScript signatures and schema-key metadata.
 
 ```json
@@ -1676,6 +1617,8 @@ default to TypeScript signatures and schema-key metadata.
       "address": "tickets.get_ticket",
       "classification": "read",
       "schemaFormat": "json",
+      "inputKeys": ["id"],
+      "requiredInputKeys": ["id"],
       "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
     }
   ],
@@ -1689,20 +1632,16 @@ default to TypeScript signatures and schema-key metadata.
 
 `catalogErrors` is always present and serialized before tools. It contains
 bounded typed failures from visible catalogs, including on an unscoped search
-with healthy matches. Credential and permission failures appear first. OAuth
+with healthy matches. Failed named accounts come first, followed by credential and permission failures, then other failures. OAuth
 and operator credential failures carry the codes and `recovery`, `nextAction`,
 and retry instructions described below. `provider_permission_denied` asks the
 resource owner to grant access and carries no reconnect action. Discovery never
 starts recovery. Failure messages use fixed text derived from the error code
-and connector id, never connector-supplied error text. Other failures retain
-`code`, `message`, `retryable`, and any
-`retryAfterMs`. A scoped search also keeps its bounded failure subset under
+and connector id, never connector-supplied error text. Non-auth failures retain `code`, `message`, `retryable` and any `retryAfterMs`. Provider permission failures add retry guidance. `unavailable`, `catalog_lookup_failed` and `unsupported_capability` may include a utility `nextAction`. A scoped search also keeps its bounded failure subset under
 `queryAnalysis.catalogError` for clients that already use it.
 
 An unscoped search gives each connector at most 5 seconds (or
-`discovery.probeTimeoutMs` when shorter) and ends within a 9-second discovery
-budget. A connector that recently timed out or failed slowly is skipped for up
-to 60 seconds: its entry keeps the recorded code with `retryable: true`,
+`discovery.probeTimeoutMs` when shorter) under a nine-second probe-start and probe-deadline budget. Started health storage and a post-probe cache read can extend the response. A connector that recently timed out or failed slowly may be skipped for up to 60 seconds. A current health skip does not prevent serving a fresh peek; without one, an unscoped search suppresses the live probe and reports the recorded code and wait, or `not_asked` for a refresh lease. A usable stale catalog is served with that diagnostic. Native listing can probe when a skip would leave a connector absent, and probes past a refresh lease. When skipped: its entry keeps the recorded code with `retryable: true`,
 `retryAfterMs`, and the message `Connector "X" was skipped because its catalog
 lookup failed recently (CODE). Search with connector "X" to try it now.` A
 connector the search never asked, because the budget ran out while it waited for
@@ -1712,21 +1651,19 @@ discovery budget ran out first. Search with connector "X" to try it now.`, and
 no health is recorded for it, so the next search asks it. A connector another
 search is refreshing (see [Stale listings](#lexical-discovery)) is reported the
 same way, `Connector "X" was not asked: another search is refreshing its
-catalog.`, with `retryAfterMs`. A scoped search always probes. Records are kept
+catalog.`, with `retryAfterMs`. A scoped search bypasses search backoff and uses ordinary catalog resolution. Records are kept
 per owner, admitted endpoint and described connector configuration. A healthy
 connector whose catalog always takes more than 5 seconds and has no earlier
 complete catalog can stay out of unscoped search; search it with `connector`,
 or let any longer-deadline operation warm its complete catalog. See
 [Discovery health](./architecture.md#storage-credentials-and-connectors).
 
-**Stale listings.** When a connector's last complete catalog has expired, an
-unscoped search lists it at once, without asking the connector, and refreshes it
-after the search has answered (below). Its `catalogErrors` entry has code
+**Stale listings.** An eligible unscoped search with a runtime tail, a usable expired peek, a live request and an acquired health slot can list the expired catalog at once. On owning scope close, it schedules at most four refresh attempts, bounded by discovery concurrency. An own-deadline timeout is eligible for deferred refresh only if its failure was recorded and the tail has time to claim and run it. Its `catalogErrors` entry has code
 `not_asked`, `retryable: true`, `stale: true`, `ageMs`, and the message
 `Connector "X" was not asked in this search, so its tools are listed from its
 last complete catalog. Calls still check the live catalog. Search with connector
 "X" to try it now.` A scoped search, `connecta.describe` and a native
-`tools/list` still ask the connector.
+`tools/list` skip this immediate expired-catalog shortcut.
 
 When a connector does not answer an unscoped search, because
 of a timeout, a skip after a recent one, the discovery budget, `unavailable`,
@@ -1750,9 +1687,7 @@ message then says to wait rather than to search again. A skipped connector's
 }
 ```
 
-A stale listing grants nothing. A call, `connecta.describe` and a search with
-`connector` read the live catalog, so a tool the downstream removed fails with
-`unknown_tool` and a reclassified one runs under its current verdict. Deployment
+A stale listing grants no dispatch authority. Calls, scoped search and describe use ordinary catalog resolution, which may use a current cache entry or a five-minute fallback after an eligible transient failure. The sample's “Calls still check the live catalog” means this separate ordinary lookup. A removal or reclassification takes effect once the refreshed catalog is accepted. Deployment
 classification, hidden tools, pool grants and read-only endpoints apply to a
 stale listing as they do to a live one. Authorization and permission failures,
 refusals and malformed catalogs never list a stale catalog, and a partial catalog
@@ -1837,17 +1772,7 @@ compact schema strings and TypeScript signatures. Compact schemas are text;
 `inputSchema.properties` is meaningful only in JSON mode. Pagination counts
 rows across connectors: `nextOffset` is present only when another page remains.
 
-A `search_tools` page also ends within an inline budget of 36,000 UTF-8 bytes of
-its compact JSON text, so it arrives inline on every surveyed host: under the
-40,000-character cut past which one host keeps only the head and tail, with room
-for that host's own framing, and under the 50,000-character line past which
-others move a result to a file. `structuredContent` repeats the same JSON, and a
-host reads one copy or merges the two, so the budget counts one. When the next
-row would pass the budget, the page ends before it with `hasMore: true` and a
-`nextOffset` that starts at that row; `limit` stays as requested. A page always
-holds its first row: a row past the budget alone is returned alone, complete,
-within the 256,000-byte ceiling. A page within the budget, such as the default
-eight rows without schemas, is unchanged. The budget is fixed, not configurable.
+A `search_tools` page uses a 36,000-byte row-fitting target measured on its entire compact JSON text copy. When the next row would pass the target, the page ends before it with `hasMore: true` and a `nextOffset` that starts at that row; `limit` stays as requested. The minimum page retains one row if available, along with all applicable metadata, and can exceed the target. The complete serialized response, including the structured copy and escaping, must fit the 256,000-byte ceiling. If the first row and metadata cannot fit, the route returns `result_too_large`; request compact schemas or fewer schema details, or omit `fullDescriptions` where supported. The target is fixed, not configurable.
 A program's `connecta.search` page ends the same way at the 256,000-byte
 ceiling instead, because its result reaches the sandbox, not the host.
 
@@ -1914,8 +1839,7 @@ list such as `create`, `send`, `update`, `delete`, `add`, `archive`, `reply`,
 today") and never counts. Write detection is English-only; a word in another
 language never counts as a write. A query whose first word outside connector
 names is `list`, `get`, `find`, `search`, `show`, `read`, `fetch`, or `count`
-still ranks reads first. In `execute_read_code`, rows the route can call rank
-before `callable: false` rows whatever the query says. Writes stay on the page
+still ranks reads first. In `execute_read_code`, after exact matches, connector rank and match tier, the sort favors tools that pass the read-program classification check, even when the query asks for a write. Check `callable: false` separately for scope restrictions. Writes stay on the page
 either way. Score and catalog order break the remaining ties.
 
 A searched tool that several connectors offer identically (same name,
@@ -1925,7 +1849,7 @@ whether its connector has a guide and requires it, whether
 fact a row shows is part of that identity. Output schemas observed from earlier
 results are local to one process, so they never affect grouping, and a grouped
 row shows no observed schema. The row's `alsoOn` lists the other
-addresses in rank order; each is callable as its own address, and `connectors`
+addresses in rank order. Each is an independent address and shares the row's callable status, and `connectors`
 carries its connector's title, account and guide. The row shown is the one whose exact
 address is the whole query. Otherwise it is the group member whose connector ID and
 title words the query names most, then the best-ranked, so
@@ -1949,12 +1873,11 @@ Three things clear it:
 
 Nothing else in a query clears a write row, because free text mixes sender,
 recipient and content. An account named in the text is still the address a grouped
-row shows. A connector whose catalog did not load, listed in `catalogErrors`, is
-not counted. A browse marks its rows the same way.
+row shows. A connector with no usable catalog is excluded. A connector listed from a stale catalog still counts, even though its `catalogErrors` entry carries `stale: true`. A browse marks its rows the same way.
 
 When the query names an account that way but that account's catalog did not
 answer (an entry without `stale` in `catalogErrors`), no row is that account's.
-Its `catalogErrors` entry comes first, and every row of the same product carries
+Selected named-account errors lead `catalogErrors` together, and every row of the same product carries
 `accountUnspecified: true` and `namedAccountUnavailable: { connector, code,
 retryAfterMs? }`, the named connector and its entry's code and wait. Those rows
 never share a group with another product's identical tool, so the warning stays
@@ -2080,10 +2003,7 @@ Connecta's confidentiality guarantee covers its own handling and persistence of
 depth; a downstream's deliberate disclosure of its own state is outside that
 guarantee. Binary blobs are not decoded to look for echoes.
 
-A write returning `input_required` has not completed its operation: the
-[MRTR spec](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
-defines that result as awaiting input before completion. Sending the original
-opaque state and input responses is a continuation, not an automatic replay.
+`input_required` means the downstream call is pending input. The handler may already have changed the target. Send the original opaque state and input responses through the sealed continuation. If continuation is unavailable, reconcile the target before making any fresh write.
 The sealed arguments digest prevents using that continuation for fresh write
 arguments. A timeout or other failure during a continuation leaves its nonce
 spent, so it cannot authorize a second attempt. Write continuations stop at an
@@ -2101,7 +2021,7 @@ most 16 inputs and 256 characters per downstream key. The combined private
 state history is also capped at 64 KiB. Sealed wire state is
 capped at 128 KiB. `input_required_invalid`, `input_required_limit`,
 and `input_required_unsupported` are non-retryable typed failures;
-`input_required_round_limit` is an untyped failure with `retryable: false`.
+A round-limit refusal returns `error.code: "input_required_round_limit"` with `retryable: false`. For a suspended write it also carries `writeOutcome: "unknown"`.
 
 For a read, programs and in-process meta-tools return
 `input_required_unsupported`, with a `nextAction` naming the equivalent direct
@@ -2122,7 +2042,7 @@ Every native pool lists `authorize_connector`, including pools without code.
 If a connector’s tools are missing, use its id from that tool’s granted-connector
 list to request a typed handoff. Give the URL and instructions to the operator;
 after repair the host must refresh its tool list before it can call the repaired
-tools (the cache hint is 300 seconds). A host that keeps its first list needs a
+tools (degraded lists carry a 60-second cache hint, as described under [Native tool surface](#native-tool-surface)). A host that keeps its first list needs a
 reconnect or a new conversation; on a pool with `execute_code`, a program can call
 them by address without one.
 Listing never creates a handoff. Authorization accepts only connectors already
@@ -2162,9 +2082,7 @@ model until then. Two settings return the handoff instead:
   forges it only loses its own prompt.
 
 Either way, the handoff links keep the identity binding described above and,
-like every `/connect` link an MCP endpoint issues from a sealing vault, are
-short links whose stored handoff is sealed, so the agent sees no principal in
-them (see [connect links](./auth.md#short-connect-links)). Pending prompt state
+use sealed short links when possible, with a sealed inline fallback if short-link storage fails. A signing-only vault instead issues a readable encoded handoff containing the initiating principal and cannot serve URL elicitation. Neither link contains a downstream credential or authenticates the browser; see [connect links](./auth.md#short-connect-links). Pending prompt state
 from an earlier request still verifies and resolves as usual.
 
 For an operator-managed credential, an explicit `authorize_connector` returns
@@ -2338,9 +2256,7 @@ unpadded base64url handoff token. If the link is invalid or expired, request a f
 `authorize_connector`. The URL expires after fifteen minutes and carries no browser authentication.
 A signing credential vault is required; deployments without either interactive provider return `unavailable`
 with a clear configuration message. Status reads stay passive and never expose
-a downstream authorization-server URL. These routes work without the UI. After OAuth
-consent or a human update, retry the original operation; a static update is read
-from the vault on the next call and needs no redeploy.
+a downstream authorization-server URL. These routes work without the UI. After OAuth consent or a credential update, retry a read or a write proven unapplied. If the failure reports an unknown write outcome or requires reconciliation, re-read the target before any fresh call. The next call reads a static credential update from the vault without a redeploy.
 
 ## Routing recovery
 
@@ -2360,14 +2276,7 @@ read-only endpoint every write path returns `read_only_endpoint` with no
 to tell the user, and that only the operator can provide a writable connection.
 Nothing is executed by these records.
 
-`connecta.describe` keeps its failures inline instead, so one miss cannot
-discard the other schemas; each failed entry carries a human `error`, typed
-`errorDetails`, the same route-aware discovery action, and — on a close
-tool-name miss against a known connector — at most three deterministically
-ranked canonical `suggestions` with no scores and no descriptions. A
-catalog-load failure carries only `code`, bounded `message`, `retryable`, and
-any `retryAfterMs`: discovery does not inherit later additions to the
-call-failure envelope. The per-entry rules are
+`connecta.describe` keeps failures inline, so one miss cannot discard the other schemas. Lookup misses get route-aware discovery actions, and close tool-name misses can add up to three suggestions. Catalog failures have the same authorization handoff exception as search; other catalog failures carry bounded code, message, retryability and any retry delay. The per-entry rules are
 [code mode](./code-mode.md#connectadescribe)'s `S4`.
 
 ### Echo budgets
@@ -2502,8 +2411,7 @@ operation and carries one recovery envelope, `validation`:
 }
 ```
 
-Every finding is listed, and the message repeats them, so one corrected call
-fixes them all.
+Use `validation.issues` to correct the reported arguments and check `validation.truncated` for omitted or clipped details. The human-readable message is a bounded summary and may omit findings independently.
 
 A refusal contains only names and literals the published schema declares at
 non-sensitive positions, numbers allowed by the bound rule below, and fixed
@@ -2580,10 +2488,7 @@ Where this scope refuses the connector's writes (a read-only endpoint, a
 `readOnly` connector, or a write a read-only pool's `writes` does not grant),
 the `unknown_tool` message adds: `Writes refused here are listed by search with
 callable: false.` A write that exists in the scope's catalog is refused with
-`read_only_endpoint` before validation or dispatch; a guessed name that does not
-exist, a hidden tool, and a tool outside the pool all return this same
-`unknown_tool`, so the note depends only on the scope's configuration and never
-on what the catalog holds.
+`read_only_endpoint` before validation or dispatch. A missing or hidden tool on a visible connector returns `unknown_tool`. That note depends on write policy for the requested address. An address on a connector outside the endpoint's visible scope returns `unknown_address` with the scoped roster.
 
 A direct call whose arguments do not match `call_tool` or `call_destructive_tool`
 fails input validation before anything is resolved. The message names the shape:
@@ -2768,15 +2673,10 @@ link or request id. A program's `write_outcome_unknown` leads its `message` with
 those words instead of repeating them in the entry. A later call the tool's words
 ask for, such as one carrying a provider's approval token, is a new deliberate call.
 
-The classification served for the call decides this advice, including deployment
-`classification` overrides. For example, `classification: { crm: { get_person:
+Connecta applies write failure and replay rules when either the served classification or the source classification is write. Missing source safety hints count as write for this purpose, even if a deployment override serves the tool as read. For example, `classification: { crm: { get_person:
 "write" } }` makes a dispatched `crm.get_person` that receives HTTP 503 report
 `retryable: false` and `writeOutcome: "unknown"`, even if its request uses GET.
-A served read keeps the provider's read retry advice even if its request uses
-POST. Tool defaults and HTTP methods supply a fallback only when no served
-classification exists. A vendor idempotency key does not change an uncertain
-served write into retry advice; its recovery facts still help reconcile the
-target before any fresh call. An operation hint (a whole-resource `PUT`,
+A tool classified read by both its source and its served catalog keeps the provider's read retry advice even when its request uses POST. An idempotency key never makes an uncertain served write automatically retryable. The `retry` field may describe a deliberate retry only under the single-dispatch key proof above. Preserve the separate no-reuse rule for an uncertain HTTP 401. An operation hint (a whole-resource `PUT`,
 fixed spreadsheet cells, a content-addressed upload) grants no retry credit on
 any call, direct or served: only an idempotency key the vendor honors, which is
 Stripe's today, keeps a direct write's retry advice.
@@ -2808,13 +2708,13 @@ refuses it otherwise, and refuses any `surface` other than `"meta"` or
 `"native"`. A people pool's members at plain `/mcp` and an agent pool's agents
 at `/agent/<pool>` receive the pool's surface.
 
-| A native pool lists          | Shape                                                                                                                                                                                                                                                      |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Each visible downstream tool | A read is `<connector>__<tool>`, a write `<connector>__WRITE__<tool>`; object input constraints and local references preserved; no `outputSchema`; `_meta["dev.connecta/address"]` is its address, beside any [host result-size hint](#host-tool-metadata) |
-| `execute_code`               | Unless `executeCode: false`. Each downstream tool's description then ends with `Program address: <connector>.<tool>`, the address `connecta.call` takes                                                                                                    |
-| `read_result`                | Only with `executeCode: false`: `{ id, offset?, page?, maxBytes? }` pages a stashed result exactly as `connecta.result` does, with the same bindings and rechecks                                                                                          |
-| `authorize_connector`        | Always; requests the existing typed authorization handoff for a granted connector                                                                                                                                                                          |
-| `skills`                     | Always                                                                                                                                                                                                                                                     |
+| A native pool lists          | Shape                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Each visible downstream tool | A read is `<connector>__<tool>`, a write `<connector>__WRITE__<tool>`; object input constraints and local references preserved; no `outputSchema`; `_meta["dev.connecta/address"]` is its address, beside any [host result-size hint](#host-tool-metadata)                                                               |
+| `execute_code`               | Unless `executeCode: false`. Each downstream tool's description includes `Program address: <connector>.<tool>`, the address `connecta.call` takes                                                                                                                                                                        |
+| `read_result`                | Only with `executeCode: false`. Pass `{ id, offset?, page?, maxBytes? }`. It uses the same stash bindings and access checks as `connecta.result`. The default page limit is the original call's cap, and `maxBytes` can lower it. The 32 KiB program bridge ceiling and `{ all: true }` apply only to `connecta.result`. |
+| `authorize_connector`        | Always; requests the existing typed authorization handoff for a granted connector                                                                                                                                                                                                                                        |
+| `skills`                     | Always                                                                                                                                                                                                                                                                                                                   |
 
 `search_tools`, `call_tool`, and `call_destructive_tool` are not listed. Auth failures still carry their handoff in the error envelope.
 
@@ -2877,9 +2777,7 @@ is why no `outputSchema` is advertised. A truncated result's notice pages with
 `connecta.result` inside `execute_code`, or with `read_result` on a pool without
 `execute_code`.
 
-A native downstream tool's arguments lose a [host-injected key](#the-meta-tools)
-only when its input schema provably cannot accept that key as an argument;
-otherwise the downstream tool receives it unchanged. The proof walks every
+A native call drops a [host-injected key](#the-meta-tools) when the input schema is absent or Connecta can establish that the schema does not declare the key. An open object alone does not preserve the key. A downstream tool that uses the key should declare it in its input schema. The proof walks every
 schema reachable from the root through local `$ref`, `allOf`, `anyOf` and
 `oneOf`, visiting each at most once and at most 256 in all. It understands only
 `properties`, `required`, boolean `additionalProperties`, those four, and the
@@ -2911,10 +2809,7 @@ that omits a connector or lists one stale carries 60 seconds instead, about when
 that connector is next asked.
 
 The verdict is Connecta's current catalog: a downstream change takes effect when
-Connecta's catalog next loads it. A tool whose source declares a write and whose
-deployment classification overrides it to read has a read's name and takes the
-`call_tool` route, and a host may resend it; do not override a write to read unless
-repeating it is harmless. This also applies to `call_tool` on the meta surface.
+Connecta's catalog next loads it. Only the [`read-repeatable` override](./integrating.md#another-remote-mcp-server) gives an explicitly declared source write a read's name and route. A host may resend this call. Use it only when repetition is harmless. This also applies to `call_tool` on the meta surface.
 
 **Known limit: a change Connecta has not seen.** Connecta enforces the catalog it
 holds. A vendor can change a tool from read to write before Connecta's catalog
@@ -2925,7 +2820,7 @@ receive it more than once. The catalog refresh closes this window, and nothing
 closes it sooner.
 
 **Listing.** `tools/list` is one page with no cursor (Eve's MCP client reads only the
-first page). A pool listing more than 1,000 tools fails `tools/list` with a
+first page). A pool listing more than 1,000 downstream tools after visibility and listing filters fails `tools/list` with a
 JSON-RPC error asking the operator to narrow the pool; nothing is silently
 dropped. A connector that does not answer in time, is `unavailable` or
 `rate_limited`, or hits a retryable downstream failure stays listed from its last
@@ -2935,9 +2830,8 @@ complete catalog, under the same limit and partitioning as
 a failure; one with nothing to fall back on keeps the full deadline. Each of its
 tools carries `_meta["dev.connecta/stale"]` with `code`, `ageMs` and any
 `retryAfterMs`, and `readOnlyHint: false, destructiveHint: true` whatever its stored
-classification, because an old catalog cannot vouch for a read (INV-1). The `skills`
-tool's `dev.connecta/surface` metadata names these connectors in `staleCatalogs`. A
-`tools/call` always resolves a live catalog, under the verdict it finds.
+classification, because an old catalog cannot vouch for a read. The `skills`
+tool's `dev.connecta/surface` metadata names these connectors in `staleCatalogs`. A `tools/call` uses the ordinary catalog lookup rules described under [stale listings](#lexical-discovery).
 
 A connector whose catalog cannot load and has no stale catalog, or that fails
 for authorization, permission or a malformed catalog, is left out of that listing
