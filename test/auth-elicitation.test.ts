@@ -1113,4 +1113,36 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
       }
     }
   });
+
+  it("INV-4 INV-5: a pool member's personal credential link opens the member page once, for that member only", async () => {
+    const flow = setup({ credential: true, member: true });
+    const args = { connector: "service" };
+    const first = (await flow.rpc("authorize_connector", args)).result;
+    const url: string = first.inputRequests.connecta_auth.params.url;
+    const stranger = await flow.app.fetch(new Request(url, { headers: { Cookie: "__session=bob" } }));
+    expect(stranger.status).toBe(403);
+    expect(stranger.headers.get("Location")).toBeNull();
+    const opened = await flow.browser(url);
+    expect(opened.status).toBe(302);
+    expect(opened.headers.get("Location")).toBe(`${BASE}/`);
+    expect((await flow.browser(url)).status).toBe(400);
+    const owner = await identityStorageKey({ namespace: "https://clerk.example.test", id: MEMBER });
+    await flow.vault.set("service", "member-token", MEMBER, owner);
+    flow.connect();
+    const completed = (await flow.rpc("authorize_connector", args, { state: first.requestState, action: "accept" }))
+      .result;
+    expect(completed.structuredContent).toEqual({ connector: "service", status: "ok" });
+  });
+
+  it("INV-4 INV-5: a shared credential link stays maintainer-only after its requester becomes a pool member", async () => {
+    const storage = memoryStorage();
+    const maintainer = setup({ credential: true, storage });
+    const first = (await maintainer.rpc("authorize_connector", { connector: "service" })).result;
+    const url: string = first.inputRequests.connecta_auth.params.url;
+    const demoted = setup({ credential: true, storage, members: ["alice"] });
+    const refused = await demoted.browser(url);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get("Location")).toBeNull();
+    expect((await maintainer.browser(url)).headers.get("Location")).toBe(`${BASE}/`);
+  });
 });
