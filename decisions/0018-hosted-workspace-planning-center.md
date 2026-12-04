@@ -7,7 +7,7 @@ supersedes: []
 
 # Keep delegated Workspace and Planning Center API providers
 
-The 2026-10-08 Phase 1 item 5e evaluation adopted no hosted capabilities. All seven providers retained their REST implementations. Public catalog
+The 2026-10-08 Phase 1 item 5e evaluation adopted no hosted capabilities. All seven providers retained their existing REST tools, scopes, classifications, and credentials. Public catalog
 access proves an advertised contract, not successful operational authorization.
 
 ## Auth and scopes
@@ -20,14 +20,14 @@ maps from the admitted caller. Tool arguments cannot select that subject, and
 an unmapped caller gets `auth_required`. Neither a catalog response nor OAuth
 support proves this isolation survives a switch. The October evaluation added no OAuth fallback. [#1380](https://github.com/zackbart/connecta/pull/1380) later added explicit OAuth alongside delegation for the REST providers. [ADR 0024](./0024-oauth-account-restrictions.md) records the consent restrictions added afterward.
 
-| Provider | Delegated scopes at the October 2026 evaluation, under `https://www.googleapis.com/auth/` | Hosted setup scopes under that prefix                                     | Decision                                                                                    |
-| -------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Gmail    | `gmail.readonly`, `gmail.compose`                                                         | Same                                                                      | Equal scope names do not prove delegated auth or the current draft-only behavior. Keep API. |
-| Drive    | `drive`                                                                                   | `drive.readonly`, `drive.file`                                            | Different grant coverage, especially existing files and sharing. Keep API.                  |
-| Docs     | `documents`                                                                               | `documents.readonly`, `documents`, `drive.readonly`, `drive.file`         | Additional Drive grants and unproven delegated auth. Keep API.                              |
-| Sheets   | `spreadsheets`                                                                            | `spreadsheets.readonly`, `spreadsheets`, `drive.readonly`, `drive.file`   | Additional Drive grants and unproven delegated auth. Keep API.                              |
-| Slides   | `presentations`                                                                           | `presentations.readonly`, `presentations`, `drive.readonly`, `drive.file` | Additional Drive grants and unproven delegated auth. Keep API.                              |
-| Forms    | `forms.body`, `forms.responses.readonly`                                                  | No Forms server listed                                                    | Keep API.                                                                                   |
+| Provider | Delegated scopes at the October 2026 evaluation, under `https://www.googleapis.com/auth/` | Hosted setup scopes under that prefix                                     | Decision                                                                                        |
+| -------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Gmail    | `gmail.readonly`, `gmail.compose`                                                         | Same                                                                      | Equal scope names do not prove delegated auth or the draft-only behavior at the time. Keep API. |
+| Drive    | `drive`                                                                                   | `drive.readonly`, `drive.file`                                            | Different grant coverage, especially existing files and sharing. Keep API.                      |
+| Docs     | `documents`                                                                               | `documents.readonly`, `documents`, `drive.readonly`, `drive.file`         | Additional Drive grants and unproven delegated auth. Keep API.                                  |
+| Sheets   | `spreadsheets`                                                                            | `spreadsheets.readonly`, `spreadsheets`, `drive.readonly`, `drive.file`   | Additional Drive grants and unproven delegated auth. Keep API.                                  |
+| Slides   | `presentations`                                                                           | `presentations.readonly`, `presentations`, `drive.readonly`, `drive.file` | Additional Drive grants and unproven delegated auth. Keep API.                                  |
+| Forms    | `forms.body`, `forms.responses.readonly`                                                  | No Forms server listed                                                    | Keep API.                                                                                       |
 
 The Gmail comparison predates [#1402](https://github.com/zackbart/connecta/pull/1402), which made the REST provider full read-write by default. See the [Gmail provider contract](../documentation/providers.md#gmail) for current scopes and capabilities.
 
@@ -40,7 +40,7 @@ HTTP Basic is accepted. Its [public resource metadata](https://mcp.planningcente
 advertises `mcp:read`, `mcp:write`, product reads for People, Services, Groups,
 Registrations, Check-Ins, Calendar, Giving, Publishing, and `mcp:people:write`.
 The exact product scope strings are recorded in the [October drift evidence](https://github.com/zackbart/connecta/blob/d8fdce6dee6001bbb85ae25857efd800c3c5ebb7/src/providers/planning-center/drift.json#L427-L438).
-PAT auth requires no OAuth scopes. The October API's `apps` option confined paths. The [current Planning Center provider](../documentation/providers.md#planning-center) uses `excludeApps` to remove product endpoints and named tools. Advertised OAuth
+PAT auth requires no OAuth scopes. The October API's `apps` option confined paths without granting downstream permissions. The [current Planning Center provider](../documentation/providers.md#planning-center) uses `excludeApps` to remove product endpoints and named tools. Advertised OAuth
 scopes are not proof of equivalent PAT access. Tool annotations remain unverified.
 
 ## Capability evaluation
@@ -97,4 +97,6 @@ Google defaults. Recheck preview enrollment, Gmail's then-draft-only boundary,
 Drive deletion/sharing, and API-only Planning Center writes. No deployment
 credentials belong in CI, and no baseline updates happen automatically.
 
-The original drift workflow watched provider PRs and checked hosted catalogs. [#943](https://github.com/zackbart/connecta/pull/943) retired the hosted comparisons. The [current Provider drift workflow](../.github/workflows/provider-drift.yml) scans public REST contracts weekly and on demand, publishes advisory summaries and artifacts, and stays outside the aggregate check gate.
+In October 2026, the separate Provider drift workflow ran on provider-path PRs and weekly. It compared public REST contracts and Google catalog names and hints, retained explicit manual findings for Forms and protected Planning Center, and published a summary and artifacts. It had read-only repository permission, no secrets, no issue filing, and no dependency from the aggregate `check` gate. Its job was advisory even if setup, parsing, or networking failed.
+
+On October 21, [#918](https://github.com/zackbart/connecta/pull/918) removed provider-PR triggers; on October 22, [#943](https://github.com/zackbart/connecta/pull/943) retired the hosted comparisons. The [current Provider drift workflow](../.github/workflows/provider-drift.yml) scans public REST contracts weekly and on demand, publishes advisory summaries and artifacts, and stays outside the aggregate check gate.

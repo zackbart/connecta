@@ -16,8 +16,7 @@ choose the account.
 ## Decision
 
 A connector may declare `account: { product, label, address? }`. It is display
-metadata. Discovery groups by `product`, search shows the
-account a query names when that account has a listed matching tool, and marks a row whose account is still to be chosen. No authorization, pool, classification,
+metadata. Discovery groups by `product`. A grouped search row prefers the named account’s matching address when it is in the group, with a whole-query exact address taking precedence. Search marks a row whose account is still to be chosen. No authorization, pool, classification,
 grant or routing check reads it, and grouping happens after the caller's view is
 applied, so a pool that sees one of two accounts sees an ordinary connector.
 
