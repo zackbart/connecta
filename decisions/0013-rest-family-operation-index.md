@@ -9,6 +9,8 @@ supersedes: []
 
 ## Decision
 
+**Original C.6 cohort, October 2026.** #968 later removed Notion and Mixpanel; Stripe, Vercel and Cloudflare remain. See [current API sources and tool inventory](../documentation/providers.md#api-sources-and-tool-inventory).
+
 Stripe, Vercel, Cloudflare, Notion and Mixpanel retain their pinned, compact
 operation indexes during C.6. Adapt dispatch, errors, value safety and tool
 construction to the Effect provider kit. Typed operations serve probes and
@@ -22,7 +24,7 @@ with canonical vendor parameter names and no second operation list.
 Do not adopt `@effect/openapi-generator` as the family's contract compiler.
 Keep the existing shrink settings, full-document pins, response-based safety
 candidate generation and endpoint contract digests. Value-safety reviews remain
-independent of the schema compiler. Step 1 preserves the existing catalog,
+independent of the schema compiler. #1072 later retired characterization goldens; see the [add-provider workflow](../.claude/skills/add-provider/SKILL.md#workflow). The original acceptance condition for step 1 preserved the existing catalog,
 wire and result bytes; surface changes belong to step 2.
 
 ## Evidence
@@ -53,7 +55,7 @@ The shared bridge must preserve index search, repair hints, ordering, framing,
 cursors and redaction before projection. Check manifest/index operation-set
 equality and keep bulk declaration construction lazy; measure full Cloudflare
 catalog and first-call costs before its migration merges. Existing provider
-goldens and an independent edge matrix remain the migration evidence.
+goldens and an independent edge matrix were the original migration evidence.
 
 Reconsider generation for a smaller new API, or when the generator can consume
 the pinned contracts and preserve their behavior without another compatibility

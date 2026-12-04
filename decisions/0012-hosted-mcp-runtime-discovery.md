@@ -2,7 +2,7 @@
 status: accepted
 date: 2026-10-22
 issues: [703]
-supersedes: []
+supersedes: [0002-github-app-scopes.md, 0005-auth-selects-implementation.md]
 amends: [0011-provider-standard.md, 0009-effect-native-rewrite.md]
 ---
 
@@ -22,6 +22,8 @@ API migrations.
 
 ## Decision
 
+#1072 later retired characterization goldens; see the [add-provider workflow](../.claude/skills/add-provider/SKILL.md#workflow) for current verification.
+
 **Two integration kinds.** Connecta keeps vendoring the APIs it wraps, along
 with their contracts, goldens and API drift. Each hosted MCP server is a
 generic `remoteMcp()` entry. Connecta discovers its catalog at runtime on the
@@ -29,6 +31,8 @@ authenticated deployment, indexes it, and serves it as the server presents
 it. No vendored MCP code remains: no presets, catalogs, classification maps,
 hosted drift or per-tool guides. The Basecamp, Intercom, Linear, RevenueCat
 and Wispr Flow folders are deleted.
+
+This original removal roster is historical; see the [current inventory](../documentation/providers.md#api-sources-and-tool-inventory). The later REST Intercom provider is separate from the deleted MCP preset. This decision supersedes [0002](./0002-github-app-scopes.md) and the hosted selector decision in [0005](./0005-auth-selects-implementation.md).
 
 Stripe, Vercel, Cloudflare, Notion, Mixpanel and GitHub lose their hosted
 halves. The old hosted selectors (Mixpanel without `via: "api"`, OAuth on the
@@ -39,12 +43,16 @@ vendor.
 
 **Connection options.** Every generic auth mode stays:
 
+The following list describes the original rollout. Explicit `auth.client` selects static registration. Without it Connecta uses supported CIMD with a suitable document or DCR. See [current registration selection](../documentation/auth.md#downstream-oauth-client-registration) and [supported remote auth modes](../documentation/integrating.md#another-remote-mcp-server), including caller credential forwarding.
+
 - OAuth: CIMD registration when the server advertises it, then dynamic
   client registration, then an operator-supplied client;
 - a `credential` slot;
 - inline `headers` auth, as in the shipped Worker example;
 - per-request `request` auth;
 - no auth, for a public server.
+
+Superseded by [0017](./0017-resource-headers-are-not-secrets.md). Use top-level headers only for non-secret resource context. The downstream can echo their values. See [current resource header rules](../documentation/integrating.md#another-remote-mcp-server). The following sent-secret rule and denylist are historical.
 
 The only new option is an optional top-level `headers` map of non-secret
 extra headers, such as a toolset selector. Connecta cannot enforce
@@ -72,6 +80,8 @@ annotations?.readOnlyHint === true && annotations?.destructiveHint !== true;
 
 Everything else is a write. This is `classifyTool()`'s existing branch for
 tools without a review.
+
+**2026 update (#1352):** For current overrides, use [Another remote MCP server](../documentation/integrating.md#another-remote-mcp-server). A plain `"read"` override supplies a read verdict for a silent source. A declared write requires `"read-repeatable"` to serve as read, which explicitly accepts possible host repeats. Connecta still uses source and served verdicts for its own replay and outcome decisions.
 
 Overrides live in code, in the existing `ConnectaConfig.classification` map.
 Its values widen to `"read" | "write" | "hidden"`, and requiring approval is
@@ -110,7 +120,9 @@ code remain as compatibility until C.0c removes them. After that, a leftover
 `classify` throws at construction and names the map, its verdicts move into
 the map, and its schema digests, `optional` and `unlisted: "hide"` go.
 
-**Indexing.** A catalog is indexed on first authenticated use and again when
+The original Re-index proposal below was cross-partition. Version 0.62.0 has no such operator action. The shipped [Refresh catalog](../documentation/operator-ui.md#read-catalog-changes) reads one connector and updates its live observation for the admitted view. Credential changes have separate cache invalidation.
+
+**Indexing (original proposal).** A catalog is indexed on first authenticated use and again when
 its cache entry expires, through the existing caches, partitions and
 invalidation. There is no scheduler and no second store. An optional
 maintainer-only Re-index now invalidates one connector across its partitions,
@@ -131,7 +143,7 @@ viewer's own partition.
 - provider `classify`, `owners` and `ProviderKind`;
 - hosted `SKILL.md` blocks.
 
-API code, evidence and goldens stay. 0009 sequences the work as C.0a–C.0d.
+The original acceptance conditions kept API code, evidence and goldens. 0009 sequences the work as C.0a–C.0d.
 
 ## Consequences
 
@@ -155,11 +167,11 @@ The owner explicitly accepts these risks:
   `instructions` and grants that name removed tools. A generic GitHub
   connection beside `github()` needs its own id.
 
-The review found that about 290 of the roughly 350 tools granted as reads
+The October 2026 review estimated that about 290 of the roughly 350 tools granted as reads
 today have no evidence of `readOnlyHint: true`. Until live catalogs are
 checked, the true number is unknown. These tools may disappear from
 read-only connections or start requiring approval. An operator restores a
-read with a `"read"` entry.
+read with a `"read"` entry when the source has no declared write hint; see the #1352 note above.
 
 Operators now own the old K1 assessments: credential, scopes, subject
 isolation and result privacy. C.0b ships the dated operator migration guide,
