@@ -46,6 +46,7 @@ const MAX_LOG_MARKER_TRANSPORT_BYTES = Math.max(
 // Bounds what one host result puts in the guest. This still lets guest code
 // reduce data more than ten times larger than connecta's final response budget.
 const MAX_HOST_RESULT_BYTES = 256 * 1024;
+const TEXT_CHUNK_CHARS = 16_384;
 
 function logTransportBytes(entry: string): number {
   // The log is encoded into ExecutionPayload, then that payloadJson string is
@@ -83,6 +84,7 @@ function setupScript(providers: ExecutorProvider[]): string {
   const log = globalThis.__log;
   const parse = JSON.parse;
   const stringify = JSON.stringify;
+  const slice = Function.prototype.call.bind(String.prototype.slice);
   const freeze = Object.freeze;
   const ProxyConstructor = Proxy;
   const create = Object.create;
@@ -90,7 +92,7 @@ function setupScript(providers: ExecutorProvider[]): string {
   delete globalThis.__log;
   globalThis.console = (() => {
     const fmt = (x) => { if (typeof x === "string") return x; try { return stringify(x); } catch { return String(x); } };
-    const emit = (...a) => log(stringify(a.map(fmt).join(" ")));
+    const emit = (...a) => log(stringify(slice(a.map(fmt).join(" "), 0, ${MAX_LOG_ENTRY_CHARS + 1})));
     return { log: emit, info: emit, warn: emit, error: emit, debug: emit };
   })();
   const invoke = async (ns, fn, args) => {
@@ -344,9 +346,7 @@ export async function executeQuickJs(
   });
 
   let describeError: QuickJSHandle | undefined;
-  const jsonHandle = ctx.getProp(ctx.global, "JSON");
-  const encodeText = ctx.getProp(jsonHandle, "stringify");
-  jsonHandle.dispose();
+  let encodeTextChunk: QuickJSHandle | undefined;
   const logs: string[] = [];
   const bridge = installBridge(ctx, providers, logs, onLog);
   // A failed free leaves this child's WASM module unusable, but the answer is already in host memory.
@@ -361,7 +361,7 @@ export async function executeQuickJs(
   const finish = <T extends ExecuteResult>(r: T): T & { tornDown: Promise<boolean> } => {
     bridge.aborted = true;
     describeError?.dispose();
-    encodeText.dispose();
+    encodeTextChunk?.dispose();
     for (const failure of bridge.failures) failure.error.dispose();
     bridge.failures.length = 0;
     // Outstanding host calls still hold deferred-promise handles; their
@@ -483,6 +483,34 @@ export async function executeQuickJs(
   }
   describeError = described.value;
 
+  const textEncoder = runGuest(() =>
+    ctx.evalCode(`(() => {
+        const stringify = JSON.stringify;
+        const slice = Function.prototype.call.bind(String.prototype.slice);
+        return (text, start) => stringify(slice(text, start, start + ${TEXT_CHUNK_CHARS}));
+      })()`),
+  );
+  if (textEncoder.error) {
+    const rejection = rejected(textEncoder.error);
+    textEncoder.error.dispose();
+    return finish(rejection);
+  }
+  const encodeChunk = textEncoder.value;
+  encodeTextChunk = encodeChunk;
+  const readText = (text: QuickJSHandle): { value: string } | { error: QuickJSHandle } => {
+    const parts: string[] = [];
+    for (let start = 0; ; start += TEXT_CHUNK_CHARS) {
+      const startHandle = ctx.newNumber(start);
+      const encoded = runGuest(() => ctx.callFunction(encodeChunk, ctx.undefined, text, startHandle));
+      startHandle.dispose();
+      if (encoded.error) return { error: encoded.error };
+      const part = JSON.parse(ctx.getString(encoded.value)) as string;
+      encoded.value.dispose();
+      parts.push(part);
+      if (part.length < TEXT_CHUNK_CHARS) return { value: parts.join("") };
+    }
+  };
+
   const setup = runGuest(() => ctx.evalCode(setupScript(providers)));
   if (setup.error) {
     const rejection = rejected(setup.error);
@@ -524,16 +552,14 @@ export async function executeQuickJs(
           state.value.dispose();
           return { result };
         }
-        const encoded = runGuest(() => ctx.callFunction(encodeText, ctx.undefined, state.value));
+        const text = readText(state.value);
         state.value.dispose();
-        if (encoded.error) {
-          const rejection = rejected(encoded.error);
-          encoded.error.dispose();
+        if ("error" in text) {
+          const rejection = rejected(text.error);
+          text.error.dispose();
           return rejection;
         }
-        const result = JSON.parse(ctx.getString(encoded.value)) as string;
-        encoded.value.dispose();
-        return { result };
+        return { result: text.value };
       }
       if (state.type === "rejected") {
         const rejection = rejected(state.error);

@@ -94,6 +94,24 @@ describe("quickJsExecutor", () => {
       { name: "host", fns: { get: async () => text } },
     ]);
     expect(bridged).toEqual({ result: text });
+    const spanning = `${"x".repeat(16_383)}😀\u0000b\ud800`;
+    const chunked = await executor.execute(`async () => ${JSON.stringify(spanning)}`, []);
+    expect(chunked).toEqual({ result: spanning });
+  });
+
+  it("keeps long escaped text within a constrained guest heap", async () => {
+    const small = quickJsExecutor({ memoryLimitBytes: 4 * 1024 * 1024, cpuTimeMs: 5_000 });
+    onTestFinished(() => small.close?.());
+    const logged = await small.execute(`async () => { console.log("\\n ".repeat(1_310_720)); return 1; }`, []);
+    expect(logged.error).toBeUndefined();
+    expect(logged.result).toBe(1);
+    expect(logged.logs?.[0]).toMatch(/…\[entry truncated\]$/);
+    const returned = await small.execute(`async () => "\\u0000".repeat(819_200) + "b"`, []);
+    expect(returned.error).toBeUndefined();
+    expect(returned.result).toBe(`${"\u0000".repeat(819_200)}b`);
+    const lines = await small.execute(`async () => "\\n".repeat(2_621_440)`, []);
+    expect(lines.error).toBeUndefined();
+    expect(lines.result).toBe("\n".repeat(2_621_440));
   });
 
   it.each([
