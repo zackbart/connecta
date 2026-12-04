@@ -2021,9 +2021,11 @@ for public cursors. Inspected URL-encoded OAuth forms register `client_secret`,
 inline form data. Custom
 `api()` handlers use `ctx.fetch` for this tracking; `ctx.oauth.fetch` and
 maintained-provider transports track the final request too. Credential-slot
-reads cover values sent in headers, queries, or bodies. For echoed header lines,
-whole-line withholding applies to Cookie, Set-Cookie, and names containing
-`key`, `token`, `secret`, `auth`, `signature`, or `session`. A password-only
+reads cover values sent in headers, queries, or bodies. When a text part is
+scrubbed for a match, Connecta also withholds the full value of echoed header
+lines named `Cookie`, `Set-Cookie`, or a name made of ASCII letters, digits, and
+hyphens that contains `key`, `token`, `secret`, `auth`, `signature`, or
+`session`. A password-only
 header name relies on ordinary tracking of its sent value, subject to the
 credential length floor. These header lines are read before any echoed value in
 them is replaced: a private value that changes part of a header's name or takes a
