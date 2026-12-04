@@ -1,8 +1,9 @@
 # Connecta principles
 
 The goals describe the direction. The invariants describe the contracts tests
-must defend. The [#703 rework](https://github.com/zackbart/connecta/issues/703)
-records the work still needed; a goal is not a claim that it has shipped.
+must defend. The [0.35.0 rework #703](https://github.com/zackbart/connecta/issues/703) is
+completed. [Open issues](https://github.com/zackbart/connecta/issues?q=is%3Aissue+is%3Aopen)
+describe planned work; a goal is not a claim that it has shipped.
 
 ## Goals
 
@@ -13,8 +14,7 @@ records the work still needed; a goal is not a claim that it has shipped.
    extensions. [Coverage](./spec/coverage.json) records what exists and what
    does not. Older-protocol shims live only while a supported host needs them.
 3. **Classify, don't approve.** Connecta knows which tools read and which
-   write, and tells the host truthfully. Approval belongs to the host. Each
-   endpoint answers one question, set in deployment code: can it write.
+   write, and tells the host truthfully. Approval belongs to the host. Deployment code decides which tools a caller may write through.
 4. **Configuration is code.** Deployment source defines connectors, skill
    sources, maintainers, agents, and pools with their members. The operator UI shows configuration and
    manages auth material, never capability.
@@ -55,19 +55,28 @@ links the executable checks.
   write, and a host's resend can reach the vendor twice. Connecta still sends it once.
   Effective or source write forbids Connecta's own replay and makes an ambiguous
   dispatched failure non-retryable. Missing or contradictory hints fail closed.
-- **INV-2: Writes respect the endpoint.** Each endpoint scope (plain `/mcp`,
-  which serves a maintainer the whole catalog and another person their one
-  pool, and an agent pool at `/agent/<pool>`) is writable or read-only. A `readOnly` endpoint lists write
-  tools in search and describe as not callable, omits them from a native pool's tool list, and refuses
-  every write call on every path before validation or dispatch. A connector's `readOnly` applies the same restriction on every endpoint and composes with endpoint policy by OR. A writable endpoint sends writes only through
+- **INV-2: Writes respect the endpoint.** Each endpoint scope is writable or read-only. With authentication, plain `/mcp`
+  serves a maintainer all connectors their memberships allow and another person
+  their assigned pool; agents use `/agent/<pool>`. See [Pools](./documentation/auth.md#pools)
+  for open deployments. A `readOnly` endpoint lists tools classified as writes
+  in search and describe as not callable, omits them from a native pool's tool
+  list, and refuses their calls before validation or dispatch. A read-only pool
+  can grant exact write addresses through [`writes`](./documentation/auth.md#writable-and-read-only-endpoints).
+  It presents as writable, runs its granted writes on the ordinary write routes,
+  and still refuses every other write before validation or dispatch. A read-only
+  connector refuses its own writes even when the pool grants them. A writable endpoint sends writes only through
   `call_destructive_tool`, programs, and on a native pool the write's own
   tool, annotated destructive and run on the `call_destructive_tool` route;
   a native name is bound to its classification, so a name a host holds for a
-  read cannot run a write, however often it is resent. A writable endpoint
-  annotates `execute_code` as a write. Writable `/mcp` and `/agent/<pool>`
-  also list `execute_read_code`, annotated read-only: below the sandbox it refuses every
-  call whose effective or source class is write, before dispatch. Approval belongs
-  to the host.
+  read cannot run a write, however often it is resent. On a writable endpoint, `execute_code` carries a write annotation when listed.
+  Writable meta endpoints, including pools with exact write grants, list the
+  read-only [`execute_read_code`](./documentation/meta-tools.md#read-programs)
+  by default. A deployment can disable it with `execute.readRoute: false`. Native
+  pools never list it and can omit `execute_code` as well. Below the sandbox,
+  the read program refuses effective or source writes before dispatch, except
+  for the explicit `read-repeatable` override in INV-1. A host may resend that
+  program and reach the vendor again. Connecta does not replay a dispatched
+  source write. Approval belongs to the host.
 - **INV-3: Generated code mints nothing.** No connectors, grants, downstream
   subject choice, client-dereferenceable URIs, or credentials. Enforcement
   lives below the sandbox.
@@ -77,15 +86,18 @@ links the executable checks.
 - **INV-5: Credentials stay home.** Encrypt stored downstream credentials,
   partition them by the connector that holds them and by owner, and render
   them nowhere. A connector sharing another's OAuth grant reads it in that
-  connector's partition, never its own. A configured
-  vault must seal downstream OAuth state. A deployment with no vault opts out of
-  encryption at rest and stores the least a pending flow needs.
+  connector's partition, never its own. A configured vault must seal downstream OAuth state. Without a vault, the
+  durable OAuth grant body, including tokens, is plaintext. The separate pending
+  flow record is minimized and its PKCE verifier is plaintext. See
+  [OAuth state at rest](./documentation/auth.md#downstream-oauth-state-at-rest).
 - **INV-6: Payload-free records.** Activity, logs, and status carry no
   arguments, results, code, or raw downstream error text. A failure reaches
   them only as typed facts the sink itself checks.
-- **INV-7: Nothing request-bound outlives its request.** No transport,
-  stream, signal, or awaited promise survives it. Request state that must
-  span requests lives in storage with a TTL.
+- **INV-7: Nothing request-bound outlives its request.** Close request-owned transports, streams, signals, and waits with their request.
+  Request state that must span requests lives in storage with a TTL.
+  An OAuth refresh whose durable claim has been submitted belongs to its bounded
+  coordinator, which can finish the rotation after the caller leaves. The closed
+  caller cannot resume or dispatch. See [the two lifetimes](./documentation/architecture.md#the-two-lifetimes).
 - **INV-8: Partial catalog is failure.** Never cache, persist, or serve a
   partial downstream catalog.
 - **INV-9: One attempt per write.** Never automatically replay a dispatched

@@ -16,8 +16,8 @@ contracts, and runnable deployment setup in agent docs. This file owns
 repository policy; scoped skills and provider guides own their task-specific
 detail. Update the owning contract when changing behavior, and keep the README
 and explanatory guides consistent without adding a configuration reference.
-The completed [rework plan of record #703](https://github.com/zackbart/connecta/issues/703)
-records owner decisions that supersede older guidance wherever they conflict.
+The [0.35.0 rework plan of record #703](https://github.com/zackbart/connecta/issues/703)
+records decisions and authorizations for that completed rework.
 [decisions/](./decisions/) explains past choices without binding later PRs.
 [spec/coverage.json](./spec/coverage.json) records current MCP support, gaps,
 and test evidence. Describe planned work as planned, not shipped behavior.
@@ -46,9 +46,11 @@ Maintained provider product names remain valid.
 
 ## Setup
 
-This repository uses pnpm (`packageManager` in `package.json`). Run
-`pnpm install` in every fresh checkout or worktree; it hardlinks from the
-shared store instead of copying ~490 MB into each worktree. Never run
+Use the pnpm version in `package.json`. Pick Node 24 or later for `pnpm install`
+of the full workspace, or use Node 22.13 or later and
+`pnpm --filter @zackbart/connecta install --frozen-lockfile` for core only.
+The build and full check require `flock` on PATH. On macOS, install it with
+`brew install flock`. Never run
 `npm install` or `npm ci` here, and never commit a `package-lock.json`.
 Pass script flags straight after the name, `pnpm run <script> --flag`:
 pnpm hands a `--` separator to the script literally.
@@ -99,28 +101,28 @@ every PR, main push, nightly and manual run:
 - `node` is a `fail-fast: false` matrix of two `test:node --shard=N/2`
   legs through `vitest.config.node.ts`, each with four workers and file isolation.
   `check:node-shards` discovers the full Node suite and uses Vitest's configured
-  sequencer to require every file in exactly one shard; `vitest list --shard`
-  does not filter membership in Vitest 5.0.4.
+  sequencer to require every Node file in exactly one of the two configured shards.
   `workers` runs the binding-backed `WORKERS_SUITES` in `vitest.config.ts`
   with four Vitest workers on the four-core CI runner.
-- `behavior` runs `eval:retrieval`, `eval:outcomes`, `eval:smoke`,
+- `behavior` first builds the operator UI and verifies native workerd isolation
+  with `eval:selftest --workerd-isolation-only`. It runs `eval:retrieval`, `eval:outcomes`, `eval:smoke`,
   `eval:perf --samples 1` and `eval:selftest --native-only`, retaining
   `eval/results/` on failure.
 - `browser` runs Playwright. Visual comparisons never retry; behavior tests
-  keep two CI retries. Any failed attempt retains the HTML report, diffs and
-  traces as `playwright-report`.
+  keep two CI retries. Unless the run is cancelled, CI uploads available Playwright report and result
+  artifacts as `playwright-report` on failure or when test results exist. Visual
+  failures retain a trace and screenshot comparisons can produce actual, expected
+  and diff images. Behavior tests record traces on the first retry.
 - `audit` checks core's production lockfile graph and the helper's full graph
   without installing dependencies, then reports core's full graph
-  (`check:security:dev`, development tooling included) as a non-blocking step
-  that raises a warning annotation. The step runs only in the time the job
+  (`check:security:dev`, development tooling included) as a non-blocking step. The step runs only in the time the job
   has left, two minutes at most, and is skipped when the required audits leave
   it under fifteen seconds, so it cannot run out the job's deadline.
   Development-graph advisories do not fail `check`: most
   arrive in transitive Cloudflare and deployment tooling that a change here
   can sometimes patch only after upstream releases, and blocking every PR on
-  them would stall unrelated work. The annotation on every PR and nightly run
-  keeps them visible, and says whether an advisory was found or the audit
-  timed out, was skipped or could not complete; file an issue and clear one by moving the lockfile, then the
+  them would stall unrelated work. The advisory step warns on an advisory, a timeout, a time-budget skip, or
+  another audit error; file an issue and clear one by moving the lockfile, then the
   smallest tool release that fixes it, then a scoped `overrides` entry in
   `pnpm-workspace.yaml` naming the dependent (`miniflare>ws`). Drop an override
   once the dependent's own release resolves a patched version.
@@ -138,9 +140,9 @@ also covers cancellation after a leg's last successful step. It rereads the jobs
 push retains a full run. Branch protection should require `check` and an
 up-to-date branch. Repository settings are managed separately.
 
-Installs use frozen lockfiles and the shared pnpm store cache. Core jobs install
-only `@zackbart/connecta`; Eve installs both workspaces. Separate lockfiles keep
-the helper's framework and peers out of core's dependency graph. Mixed boundary
+Installs use frozen lockfiles and the shared pnpm store cache. Core jobs filter installation to `@zackbart/connecta`, which links its workspace
+dependency `@zackbart/edge-auth`. Eve CI installs the full workspace. Separate
+lockfiles keep Eve's framework and peers out of the core dependency graph. Mixed boundary
 suites use Vitest tags: `workers` marks native cases; workerd skips `node` cases,
 and Node runs both. Portable filenames alone do not enroll a suite in workerd.
 Focused `.only` tests are refused by Vitest.
@@ -152,8 +154,11 @@ assertions and focused fault probes. The contributor behavioral evidence map in
 [spec/coverage.json](./spec/coverage.json) links executable evidence files for
 current protocol claims.
 
-`release:check:core` runs the full core check, browser tests, example typechecks,
-production audit and package/generated-deployment/Docker smoke on Node 22.
+`release:check:core` runs the full core check, browser tests, example checks,
+production audit, and packed-consumer and generated-deployment smoke tests,
+including the separate edge-auth smoke. CI runs it on Node 22. The Docker smoke
+skips an unavailable Docker engine locally. Use
+`CONNECTA_REQUIRE_DOCKER=1 pnpm run release:check:core` to require it.
 `release:check:eve` runs the helper's own check, packed-consumer runtime/type
 smoke and complete dependency audit on Node 24. `release:check` composes both and
 requires Node 24. Use the release checks for packaging, dependencies, exports
@@ -191,7 +196,9 @@ before publishing.
   `src/provider.ts` owns their definition and construction path; run
   `providers:generate` for lists and `check:providers-generated` for freshness.
   `src/auth/` owns auth adapters and downstream OAuth.
-- `src/runtime/` is the Effect core. Only `src/runtime/run.ts` starts fibers.
+- `src/runtime/` is the Effect core. `src/runtime/run.ts` owns core entry into
+  Effect. The [operator UI browser app](./documentation/architecture.md#operator-ui-browser-app-contributor)
+  uses its own boundary in `src/operator-ui/app/run.ts`.
 - `src/node.ts`, `src/sqlite.ts`, and `src/executors/quickjs*` are
   Node-only. They must remain unreachable from `src/index.ts`.
 - Storage is one SQL key-value store (`src/storage/sql.ts`) with two drivers:
@@ -212,8 +219,8 @@ modules use explicit subpaths and optional peers. Effect is a core dependency.
 
 There are two: [templates/node/](./templates/node/) and
 [examples/worker/](./examples/worker/). `connecta init [directory]` copies the
-Node template, pins the exact CLI package version, restores `.gitignore` and
-the `CLAUDE.md` symlink, and refuses an existing path. Its Docker files
+Node template, pins the exact CLI package version, restores `.gitignore` and creates `CLAUDE.md` as a symlink to `AGENTS.md` or
+as a copy when symlinking fails. It refuses an existing destination. Its Docker files
 containerize that same project. Keep setup changes aligned with the
 [deployment guide](./documentation/deploying.md), template and container files,
 and `scripts/check-package.mjs`; reflect product-facing changes in README. `connecta doctor`
@@ -227,13 +234,13 @@ write counts and request lifetimes through the existing outcome journeys and
 focused fault probes. Do not require provider snapshot enrollment or byte
 equivalence. See architecture's contributor behavioral evidence map.
 
-Core suites live in `test/` and `src/providers/<name>/`; root Node runs every
-`*.test.ts` in those locations. The separate `packages/connecta-eve/test/` suites
+Core suites live in `test/`, `src/providers/`, and `packages/edge-auth/test/`;
+root Node runs every `*.test.ts` in those locations. The separate `packages/connecta-eve/test/` suites
 run against real Eve on Node 24 through
 `pnpm --filter @zackbart/connecta-eve run check`. Run that check and
 `pnpm run check:eve-package` on Node 24 when changing the helper or the
 agent-endpoint contract. The helper's suites run separately. workerd runs only the suites listed in `WORKERS_SUITES` in `vitest.config.ts`:
-those that need real Workers bindings or isolates (D1, KV, the Worker Loader
+those that need real Workers bindings or isolates (D1, the Worker Loader
 executor, service-bound Workers). Each workerd file costs a fresh Miniflare and
 a cold module graph, so do not enroll a suite for fetch, stream, timer or Web
 Crypto parity; everything else runs once, on Node. A suite that needs Node APIs is named

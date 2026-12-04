@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { createVitest } from "vitest/node";
 
-// Use the runner's discovered specifications and configured sequencer. CLI
-// `list --shard` returns the full list on Vitest 5.0.4.
 const vitest = await createVitest({ config: "vitest.config.node.ts", watch: false });
 try {
   const files = await vitest.globTestSpecifications();
