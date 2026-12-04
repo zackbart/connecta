@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut a connecta release - assemble .changes/ fragments into CHANGELOG.md, run release:check, tag, and publish a GitHub Release. Use when asked to release, bump the version, or assemble the changelog.
+description: Prepare a version bump or changelog, or cut an authorized connecta release by assembling fragments, running release:check, tagging, and publishing a GitHub Release.
 ---
 
 # Release connecta
@@ -29,8 +29,9 @@ core depends on its exact version, so it must be on npm before core.
 
 All three packages need npm trusted publishing configured for `zackbart/connecta`,
 workflow `publish.yml`. Confirm that configuration when preparing a release;
-initial package creation and the first-publish bootstrap are complete for core
-and the Eve helper. If a publish reports a trusted-publisher configuration
+initial package creation and the first-publish bootstrap are complete for all
+three current package names. Any version the workflow still needs to publish
+requires trusted publishing with direct publish allowed. If a publish reports a trusted-publisher configuration
 problem, the owner must repair that account setting before retrying the same
 release. Do not create a placeholder version or bump any package to work
 around a failed publish.
@@ -38,8 +39,8 @@ around a failed publish.
 ## First publish of a new package name
 
 Mandatory, and the owner's to do, before tagging any release that publishes a
-package name npm does not have yet (`npm view <name> version` reports E404),
-currently `@zackbart/edge-auth`. publish.yml authenticates only through trusted
+package name npm does not have yet (`npm view <name> version` reports E404).
+publish.yml authenticates only through trusted
 publishing, and npm attaches a trusted publisher only to an existing package,
 so the workflow cannot create one. Stop at this step and ask the owner to:
 
@@ -61,6 +62,9 @@ step and, for edge-auth, before core, which pins it.
 
 ## Steps
 
+For a version-only or changelog-only request, do only the applicable preparation.
+Tagging and publishing follow only on the authorized release path.
+
 1. Branch from current `origin/main`. Bump the version in `package.json` with
    `pnpm version <version> --no-git-tag-version`. Set the same version in
    `packages/connecta-eve/package.json` with
@@ -77,7 +81,10 @@ step and, for edge-auth, before core, which pins it.
    `packages/edge-auth/package.json` and core's exact `@zackbart/edge-auth`
    dependency together in that release, and record the change in its README's
    History section. Never ship different contents under a published edge-auth
-   version: publish.yml skips a version npm already has.
+   version: publish.yml skips a version npm already has. When core’s edge-auth
+   pin changes, regenerate and commit `pnpm-lock.yaml`. When the helper’s Eve
+   dependency changes, regenerate and commit `packages/connecta-eve/pnpm-lock.yaml`.
+   Verify the affected filtered install with `--frozen-lockfile`.
 2. Review release-status wording in `README.md`, `guides/`, `documentation/`,
    `packages/connecta-eve/README.md` and `packages/edge-auth/README.md` before publishing. Search for
    `pending`, `coming in`, `planned`, and `awaiting publication`; check each
@@ -91,7 +98,11 @@ step and, for edge-auth, before core, which pins it.
    It inserts `## <version> — <date>`, groups Added/Changed/Fixed/Removed/Security,
    marks breaking entries, and deletes the consumed fragments. Released
    sections stay untouched.
-5. On failure or interruption: `git restore --source=HEAD --staged --worktree -- CHANGELOG.md .changes`.
+5. If assembly stops before writing, resolve the reported input error and keep
+   your tracked edits. If it fails or is interrupted after printing its recovery
+   command, inspect staged and unstaged changes for `CHANGELOG.md` and `.changes/`.
+   On a still-uncommitted attempt, use the printed command only if those changes
+   all came from the interrupted assembly.
 6. Review the assembled section, commit it with the deletions, and complete
    the release checks and PR review required by [AGENTS.md](../../../AGENTS.md#verification).
 7. Before tagging, confirm every package publish.yml publishes exists on npm;
