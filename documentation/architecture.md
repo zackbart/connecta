@@ -52,13 +52,13 @@ runtime-local refresh completion gate in
 Joined scopes share the outcome while keeping their own request I/O and
 cancellation. Grant use and the caller's wait belong to the call. Renewal
 preparation is call-owned only until the first durable coordinator write
-(the claim CAS) is submitted. Closing the call or request before
+(such as a claim CAS or a recovery CAS that records or discards a refused grant) is submitted. Closing the call or request before
 submission promptly refuses with "This call has ended…": no CAS, no token
 request and no state change. Late read results cannot restart preparation.
-Claim submission transfers renewal synchronously to the storage coordinator,
+That first write submission transfers renewal synchronously to the storage coordinator,
 before CAS completion or token dispatch. The coordinator retains its own
 35-second preparation deadline and then a 20-second deadline for the token
-request and response body, followed by the fenced rotation commit. Neither
+request and response body, followed by a separate 20-second commit and cleanup deadline. See [refresh failures](./auth.md#refresh-failures) for deadline details. Neither
 the call nor request signal controls this work after submission. A winning
 claim proceeds to token exchange and commit; a losing claim follows existing
 contention/adoption rules. The runtime passes completion to Workers
@@ -119,8 +119,7 @@ request that created them. INV-7 requires this lifetime: a client retained
 across requests on Workers is a cross-request capability leak, and a promise awaited after the response is
 work the runtime may already have torn down. Deferred work has one sanctioned
 channel, `ctx.waitUntil`, threaded through `fetch(request, env, ctx)` — activity
-writes and OAuth renewals from claim submission use it. Catalog listing and SQL cache
-publication finish in the requesting scope. The operator surface's Promise
+writes, OAuth renewals after the first coordinator write is submitted, and deferred catalog refresh use it. Foreground catalog listing and cache publication finish in the requesting scope. The operator surface's Promise
 edge (`ui.handle`) owns the request's signal and is awaited to its end even
 when the caller leaves, so a storage write it has started, such as a stored
 status observation, settles before the request does. A fresh
@@ -134,21 +133,21 @@ table, security headers. Route _order_ is the contract — several routes would
 behave differently if they were reachable in another order — so read the table
 top to bottom.
 
-| Order | Route                                                     | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | MCP Origin check                                          | A disallowed `Origin` on `/mcp*` is a fixed 403 before redirects, admission, auth, or preflight — costing no permit and no auth lookup. Originless requests are admitted.                                                                                                                                                                                                                                                                                                                     |
-| 0     | HTTPS upgrade                                             | 308 to an HTTPS `publicUrl`, with path and query _assigned_ onto it rather than resolved against it, so a `//host` pathname cannot replace the origin. `/health` is exempt: a loopback probe must not need public DNS.                                                                                                                                                                                                                                                                        |
-| 0     | Cloudflare Access (Worker, when enabled)                  | Edge admission ahead of this table; an admitted invocation carries trusted identity in `ctx.access`.                                                                                                                                                                                                                                                                                                                                                                                          |
-| 1     | Agent namespace, any path starting `/agent` once decoded  | First, so no path Access bypasses reaches a human route. Exactly `/agent/<pool>`: admission, then the `cta_` adapter alone, then pool membership; every other spelling is the pool 404 before admission or auth. See [agent endpoints](./auth.md#agent-endpoints).                                                                                                                                                                                                                            |
-| 1     | `/oauth/client-metadata/<connectorId>`                    | Public GET-only CIMD for configured self-hosted OAuth connectors; fixed `publicUrl`, no auth or storage.                                                                                                                                                                                                                                                                                                                                                                                      |
-| 1     | Mounted UI routes                                         | Before wildcard OPTIONS, so mutation routes refuse preflight rather than inheriting MCP CORS. No UI module, no routes.                                                                                                                                                                                                                                                                                                                                                                        |
-| 1     | `/connect/<connectorId>`, `/oauth/callback/<connectorId>` | GET-only browser OAuth routes, before wildcard OPTIONS. Both verify the initiating user and management permission, independent of the UI.                                                                                                                                                                                                                                                                                                                                                     |
-| 2     | MCP preflight                                             | Allowed `OPTIONS` on `/mcp*`: 204 without admission or auth.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 2     | Other `OPTIONS`                                           | Auth metadata first, otherwise compatibility CORS preflight.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 3     | `/.well-known/*`                                          | Public auth metadata, or 404. Protected-resource discovery does not authenticate callers or evaluate endpoint grants.                                                                                                                                                                                                                                                                                                                                                                         |
-| 4     | `/health`                                                 | Open and payload-free: health, executor, admission, and deployment metadata. Connectors with `members` are left out of its connector count and call-admission aggregate.                                                                                                                                                                                                                                                                                                                      |
-| 6     | `/mcp`                                                    | Admission, then auth, then a request-local MCP server. No body is read before auth and endpoint admission. A request naming `subscriptions/listen` takes its permit only after a bounded classification read (413 past 64 KiB); a body-confirmed modern listen takes none and is refused after SDK validation. A person who is neither a maintainer nor in a pool gets the private 404; see [pools](./auth.md#pools). Every `/mcp/<anything>` path gets the MCP 404 before admission or auth. |
-| 7     | Other paths                                               | 404. Custom HTTP routes belong to the deployment.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Order | Route                                                         | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | MCP Origin check                                              | A disallowed `Origin` on exact `/mcp`, `/mcp/` descendants, or the reserved agent namespace is a fixed 403 before redirects, admission, auth, or preflight. A missing Origin passes this check.                                                                                                                                                                                                                                                                                               |
+| 0     | HTTPS upgrade                                                 | 308 to an HTTPS `publicUrl`, with path and query _assigned_ onto it rather than resolved against it, so a `//host` pathname cannot replace the origin. `/health` is exempt: a loopback probe must not need public DNS.                                                                                                                                                                                                                                                                        |
+| 0     | Cloudflare Access (Worker, when enabled)                      | Edge admission ahead of this table; an admitted invocation carries trusted identity in `ctx.access`.                                                                                                                                                                                                                                                                                                                                                                                          |
+| 1     | Reserved agent namespace (see Production Access bypass below) | First, so no path Access bypasses reaches a human route. Exactly `/agent/<pool>`: admission, then a configured agent verifier, then pool membership; syntactically invalid paths get the pool 404 before admission or auth. See [agent endpoints](./auth.md#agent-endpoints).                                                                                                                                                                                                                 |
+| 1     | `/oauth/client-metadata/<connectorId>`                        | Public GET-only CIMD for configured self-hosted OAuth connectors; fixed `publicUrl`, no auth or storage.                                                                                                                                                                                                                                                                                                                                                                                      |
+| 1     | Mounted UI routes                                             | Before wildcard OPTIONS, so mutation routes refuse preflight rather than inheriting MCP CORS. No UI module, no routes.                                                                                                                                                                                                                                                                                                                                                                        |
+| 1     | `/connect/<connectorId>`, `/oauth/callback/<connectorId>`     | GET-only browser OAuth routes, before wildcard OPTIONS. Both verify the initiating user and management permission, independent of the UI.                                                                                                                                                                                                                                                                                                                                                     |
+| 2     | MCP preflight                                                 | Allowed `OPTIONS` on exact `/mcp` or a syntactically valid `/agent/<pool>` returns 204 before admission, auth or pool lookup. Other paths in the MCP or agent namespace return the endpoint 404.                                                                                                                                                                                                                                                                                              |
+| 2     | Other `OPTIONS`                                               | Auth metadata first, otherwise compatibility CORS preflight.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| 3     | `/.well-known/*`                                              | Public auth metadata, or 404. Protected-resource discovery does not authenticate callers or evaluate endpoint grants.                                                                                                                                                                                                                                                                                                                                                                         |
+| 4     | `/health`                                                     | Open and payload-free: health, executor, admission, and deployment metadata. Connectors with `members` are left out of its connector count and call-admission aggregate.                                                                                                                                                                                                                                                                                                                      |
+| 6     | `/mcp`                                                        | Admission, then auth, then a request-local MCP server. No body is read before auth and endpoint admission. A request naming `subscriptions/listen` takes its permit only after a bounded classification read (413 past 64 KiB); a body-confirmed modern listen takes none and is refused after SDK validation. A person who is neither a maintainer nor in a pool gets the private 404; see [pools](./auth.md#pools). Every `/mcp/<anything>` path gets the MCP 404 before admission or auth. |
+| 7     | Other paths                                                   | 404. Custom HTTP routes belong to the deployment.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Every response leaves through `withSecurityHeaders`. HTML uses one common
 security-header helper, including status and error pages. Operator shells
@@ -211,41 +210,16 @@ An admitted non-preflight `/mcp` request then takes five steps in
    and makes no JWKS retries; no live response escapes to an SDK clone. No current adapter exposes a cheap,
    fully authenticated cache hit, so the entire adapter invocation counts.
    [Authentication capacity](./auth.md#authentication-capacity-and-ingress-limiting)
-   lists exemptions and ingress requirements. `/agent/<pool>` consults only the built-in `cta_` adapter
-   (`authorizeAgent`), never with the runtime context that carries
-   `ctx.access`. Human endpoints refuse a `cta_` token before recognition or
-   storage, and never ask the `cta_` adapter. A provider's
+   lists exemptions and ingress requirements. `/agent/<pool>` uses a configured agent verifier for managed `cta_` tokens or Vercel workload OIDC credentials, without the runtime context carrying `ctx.access`. Human endpoints reject both credential kinds before verification. A provider's
    synchronous credential recognition selects the sole verifier for an explicit
    credential; a refusal never falls back to another identity. With no recognized
    credential, configured providers are tried in order. A 401 takes its
    challenge from the actual protected-resource metadata owner. No providers
    means open development and warns at construction.
-3. **Admit to the endpoint.** Plain `/mcp` admits a principal listed in
-   `maintainers` and serves the whole catalog (with no resolved inbound adapter
-   it admits the anonymous caller instead, and connector `members` still narrow
-   what that caller is served), or a person listed in one pool's `members`, matched by
-   principal, and serves exactly that pool's tools. `/agent/<pool>` admits its
-   agent members, matched by `identity.agent`, and serves exactly the pool's
-   tools (`src/membership.ts`, `admitsMaintainer`, `personPool`, and `agentPool`
-   in `src/routes/shared.ts`). Nothing intersects or widens either view; every
-   refusal is one 404 naming no pool.
-   Connector `readOnly` is enforced by catalog discovery and invocation before dispatch: effective read-only is endpoint OR connector, including on plain `/mcp`. Maintained provider construction carries the policy through the shared factory.
-   The endpoint's `readOnly` is the pool's own value, else the deployment's;
-   plain `/mcp` uses the deployment's. It travels to the meta-tools and the
-   program as one boolean that drops writes from `CatalogService` search and
-   describe and makes `writeRefusal` (`src/tool-safety.ts`) refuse every write
-   call. Guides and skills are not filtered.
-4. **Derive the registry view.** One `registry.scoped(...)` call with those
-   connector ids, exact `connector.tool` addresses when the pool declares a
-   narrower slice, and the subject and principal keys. Personal connectors use
-   the principal partition and result paging the subject partition with principal,
-   endpoint/pool, origin, connector, and tool bindings. Paging re-admits the
-   caller at its endpoint and rechecks endpoint OR connector `readOnly`; no caller parameter selects a partition (`test/identity-scope.test.ts`).
-5. **Serve.** Refuse `?toolkit=` with a 404 — the toolkits are gone
-   ([#178](https://github.com/zackbart/connecta/issues/178)) but their URLs were
-   handed out, and retiring a scoping boundary into fail-open is worse than any
-   404 — then register the meta-tools on a fresh `McpServer`
-   (`test/server.test.ts`).
+3. **Admit to the endpoint.** Connector and tool grants define the maximum view. Maintainers and anonymous callers in open deployments start with all connector IDs; admitted pool members start with their pool grants. Plain `/mcp` admits maintainers or people matched by principal in a pool. `/agent/<pool>` admits agent members matched by `identity.agent` (`src/membership.ts`, `admitsMaintainer`, `personPool`, and `agentPool` in `src/routes/shared.ts`). Endpoint admission refusals return a private 404 naming no pool.
+   [Writable and read-only endpoints](./auth.md#writable-and-read-only-endpoints) owns the policy. The maintainer surface uses the deployment policy and a pool surface uses `presentsReadOnly`. A pool configured read-only with exact `writes` presents as writable and carries the exact grants in its scoped registry. Connector `readOnly` vetoes all writes on that connector. Meta search and describe mark visible, refused writes `callable: false` when the query includes writes. Native tool listing omits refused writes. Invocation combines the endpoint flag, scoped write grant, connector policy and calling surface.
+4. **Derive the registry view.** One `registry.scoped(...)` call takes the connector IDs, exact `connector.tool` addresses when a pool declares a narrower slice, and subject and principal keys. All views, including maintainers', are narrowed by connector `members`; personal connectors require a principal-backed registry, and mapping-subject Workspace connectors are omitted for agents without a valid pool owner. Personal connectors use the principal partition and result paging the subject partition with principal, endpoint/pool, origin, connector, and tool bindings. Paging re-admits the caller and rechecks endpoint and connector policy and scoped exact grants; no caller parameter selects a partition (`test/identity-scope.test.ts`).
+5. **Serve.** Refuse `?toolkit=` with a 404 — the toolkits are gone ([#178](https://github.com/zackbart/connecta/issues/178)) but their URLs were handed out. Build a fresh `McpServer` for the exchange. By default it serves the meta-tool surface. A pool configured with `surface: "native"` registers the native built-ins and downstream tools as needed for the request. See [Native tool surface](./meta-tools.md#native-tool-surface).
 
 ### Modern request metadata and transport refusals
 
@@ -298,7 +272,7 @@ Connecta's own admission, deadline, pool, and access refusals use JSON-RPC error
 bodies with `Cache-Control: no-store` and the HTTP statuses below. They omit the
 unknown RPC id because the route refuses before decoding the RPC body. An aborted
 request releases its resources without cancelling a newly created deadline
-error body. Auth adapters continue to own their challenges and refusal bodies.
+error body. MCP preserves an adapter's 401 or 403 status and challenge and adds `Connecta-Error-Code`, `Connecta-Recovery` and `Connecta-Next-Action`. A response whose Content-Type includes `application/json` receives Connecta's fixed `host_auth_required` body. Other 401 or 403 bodies are preserved, and other statuses pass through with MCP CORS handling.
 Admission and Connecta-owned refusal bodies share the MCP exchange's
 request-scoped sent-credential set and pass through `redactAgentOutput` before
 serialization. The SDK's `server/discover` response and registered meta-tool
@@ -318,20 +292,19 @@ MCP's `-32020..-32099` range. The prior admission codes were also outside those
 ranges; the migration changes the application allocation, not a reserved-code
 violation. See the [2026-07-28 error-code policy](https://modelcontextprotocol.io/specification/2026-07-28/basic#error-codes).
 
-`connecta doctor` uses SDK auto negotiation, checks the exported
-`META_TOOL_NAMES` set, and reports the negotiated revision. It closes its client
+Doctor uses SDK auto negotiation and reports the negotiated revision. For a meta endpoint it checks `META_TOOL_NAMES` and includes `execute_read_code` when advertised. For a native endpoint it reads the `skills` tool’s `dev.connecta/surface` metadata, validates the native built-ins and absence of incompatible meta tools, and refuses listings with catalog errors or stale catalogs. It closes its client
 on success or failure and refuses credential-bearing redirects during discovery,
 legacy initialization, and tool calls.
 
 ## Layers below the meta-tools
 
-The meta-tool handlers are thin. The work sits in six modules the registry owns
+The meta-tool handlers are thin. The work sits in modules the registry owns
 or hands out, and a change usually belongs in exactly one of them:
 
 | Module                   | Owns                                                                                                                                                                                                                             |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/registry.ts`        | The connector set, identity-scoped views, personal storage partitions, address resolution, request-local complete-catalog reads, connector health, per-connector call limiters, and drift. Construction-time refusals live here. |
-| `src/catalog-cache.ts`   | SQL-backed SDK tools/resource/template listing cache, intake redaction, TTL bounds, host auth partitions, invalidation generations, and completed-refresh observations.                                                          |
+| `src/catalog-cache.ts`   | Configured KV-backed SDK tools/resource/template listing cache, intake redaction, TTL bounds, host auth partitions, invalidation generations, and completed-refresh observations.                                                |
 | `src/catalog-service.ts` | Request-local listing, search, and describe. Caches catalogs inside one request and fans discovery probes out under deadlines.                                                                                                   |
 | `src/invocation.ts`      | One tool call: argument validation, call admission, one-attempt timeout, provider retry hints, result unwrapping, size capping, and the activity record.                                                                         |
 | `src/catalog.ts`         | Ranking, description summarizing, and the compact and TypeScript schema renderers discovery shows.                                                                                                                               |
@@ -345,7 +318,7 @@ program's `connecta.call` and a top-level `call_tool` reach
 `InvocationService.invoke` by different routes and get the same admission, the
 same credential resolution, and the same fail-closed read-only check: one
 `writeRefusal` decision per call, from the stored classification, the calling
-surface, and the endpoint's `readOnly`.
+surface, the endpoint's `readOnly`, and the scoped exact grant.
 `test/execute.test.ts` asserts the parity directly, because a sandbox path that
 quietly diverges is how generated code would mint a capability.
 
@@ -365,7 +338,7 @@ Changes made through another process/isolate or directly in storage need not be
 observed mid-request; the next request uses the durable generation and auth checks.
 Custom vault mutations must also invalidate the registry's catalog.
 Authored static catalogs remain independent of credential reads.
-No snapshot or index is shared across requests. Search and describe clone only
+Registry catalog views and lexical indexes are request-local. The remote cache can reuse detached, deeply frozen JSON facts across requests after the current request's storage and acceptance checks. Search and describe clone only
 selected definitions before returning schemas or annotations; `loadConnector()`
 and native catalog listings still return independent copies. Observed output
 schemas are resolved when rendering each page rather than retained in the index.
@@ -538,16 +511,12 @@ escapes, and slashes untouched, except that dot segments arrive resolved:
 `/mcp/../agent/x` arrives as `/agent/x`. Every path that
 resolves outside `/agent/*`, including every `/mcp` form, remains protected. The
 inverse is the risk: Access bypasses paths
-that connecta must not treat as an agent pool. Connecta's router compares raw
-pathnames without decoding, case folding, or slash collapsing, so an `/agent/`
-route keeps that property. It accepts exactly
-`/agent/<pool>`, with `<pool>` byte-equal to a declared pool name. It refuses
+that connecta must not treat as an agent pool. Connecta reserves the agent namespace using bounded decoding, case folding, and slash and backslash normalization. Endpoint matching uses the exact pathname `/agent/<pool>`. For valid non-preflight paths, declared pool lookup and membership follow credential verification. It refuses
 an empty segment, a trailing slash, any extra segment, `%`, uppercase
 variants, and a leading `//`, all with the same 404. It ignores
 `ctx.access` entirely, since a bypassed request still carries an AUD.
 [Agent endpoints](./auth.md#agent-endpoints) implement exactly this in
-`src/routes/agent-path.ts`, and `test/agent-endpoints.test.ts` replays every
-row of the table above. The hyphenated row stands for any two-part pool name
+`src/routes/agent-path.ts`, and `test/agent-endpoints.test.ts` replays the bypassed rows received by core. The hyphenated row stands for any two-part pool name
 such as `<agent>-<user>`.
 
 For the operator procedure and Access application JSON, see
@@ -628,7 +597,7 @@ with the 0.28 schema. Storage writes no log lines. JSON state-file import is
 retired; deployments needing it must use the 0.37.1 bridge release before
 upgrading. See [Retired layout migrations](./migration-retired-layouts.md).
 
-Remote MCP catalogs use the SDK `ResponseCacheStore` over this same SQL KV.
+Remote MCP catalogs use the SDK `ResponseCacheStore` over the configured KV store: memory by default, D1 or SQLite in recommended persistent setups, or a compatible custom store.
 The `response-cache:v1:` family binds connector id, a hash of its configured
 endpoint/auth/protocol settings and TTL policy, an invalidation generation,
 and a hash of the listing method and host-computed auth partition. Later pages
@@ -663,7 +632,7 @@ read. Its key binds the stored entry, current private owner/deployment partition
 redaction and TTL intake still run every time; within one request, a peek and
 the listing that takes what it read share one frozen catalog, so a pass over it
 is not repeated ([Errors and records](#errors-and-records)). Eviction affects performance
-only; SQL remains authoritative.
+only; the configured KV store remains authoritative.
 
 A warm isolate also remembers, for at most 256 catalog slots, the revision and
 chunk count of the last catalog it verified or published there. The slot key
@@ -818,7 +787,7 @@ without `connector`) probes each connector for at most 5,000 ms, or
 `discovery.probeTimeoutMs` when that is shorter, and its probes end within a
 9,000 ms discovery budget. A tenth of the budget, at most 500 ms, is kept for
 recording outcomes: a probe that starts late gets only what remains before
-that slice, and one that cannot start reports `timeout`. Health reads, claims
+that slice, and a connector whose probe cannot start before that slice is reported as `not_asked`. Health reads, claims
 and writes start only while budget remains and the caller is still waiting;
 health is otherwise unknown. Once started, each is awaited to its end before
 the search returns, never raced or detached, since a storage write cannot be
@@ -841,11 +810,7 @@ configuration, whose endpoint keeps its path, and the package version. One owner
 or endpoint's record never skips another's search. A change `describe()`
 cannot see, such as a static header rotated in deployment code, takes effect
 on redeploy; a record written before it keeps skipping for at most its retry
-time, about 60 seconds. Until its retry time an unscoped search skips that connector
-and reports it in `catalogErrors` with the recorded code, `retryable: true`,
-`retryAfterMs`, and a fixed message that names the scoped search to try it
-now; no tools from the failed walk are ever served. A scoped search still
-probes and settles the record. A record whose generation no longer matches
+time, about 60 seconds. A current health skip does not prevent serving a fresh peek. An unscoped search without a fresh peek suppresses the live probe and reports the recorded code and wait, or `not_asked` for a refresh lease. When a usable stale catalog exists, the same diagnostic accompanies its tools. A scoped search still probes and settles health. Native listing can still probe when a skip would leave a connector absent, and probes past a refresh lease. A record whose generation no longer matches
 lapses, so a vault credential change, OAuth connect or disconnect, or operator
 invalidation clears every partition at once. A success, or an auth or
 permission failure that shows the connector answers, clears the record this
@@ -859,9 +824,7 @@ that request's discovery budget plus two seconds, so a slow claim write cannot
 shorten it; the others keep skipping until it settles or the lease lapses. A
 refresh of an expired catalog (below) claims an absent record the same way,
 creating one marked `refresh`: a search that reads it reports the connector
-`not_asked`, listing its catalog stale, since no failure was seen. Health reads are one `getMany` per unscoped search, made
-once per request; a health storage failure is logged and never fails
-discovery.
+`not_asked`, listing its catalog stale, since no failure was seen. A read pass batches unknown connector health and generation keys per backing store. A later search can read new IDs or reread a lapsed skip so it can claim it. A health read failure is logged and does not fail discovery.
 
 A healthy connector whose complete catalog always takes longer than 5 seconds
 to list can therefore stay out of unscoped discovery: each unscoped probe
@@ -875,7 +838,7 @@ listings without `ttlMs`. Positive hints are bounded by
 `catalogMinTtlSeconds` (0) and `catalogMaxTtlSeconds` (86400, also the SDK
 ceiling). Both bounds are nonnegative finite seconds (fractions round down to
 milliseconds), with min <= max <= 86400. `persistCatalog` and `staleCatalogSeconds`
-have been removed. SQL storage is always used for remote catalogs; dynamic
+have been removed. Remote catalogs use the configured KV store: memory by default, D1 or SQLite in recommended persistent setups, or a compatible custom store; dynamic
 custom connectors are listed anew in each request; authenticated callers may
 retain a complete private fallback, and static catalogs remain
 in configuration. After a transient first-page tool listing failure, ordinary calls
@@ -961,10 +924,7 @@ provenance (`markCatalogStale`). It stays out of the request's retained catalogs
 so `resolve` and every call read the live one. A probe that exhausts its own
 deadline hands one refresh to `defer`: a listing in a new request scope, with its
 own signal and transport, closed in that scope and settling the health record it
-leased. Nothing of the original request reaches it (INV-7). One clock, started as
-it is scheduled, bounds its whole tail at 20 seconds, inside Workers' `waitUntil`:
-queueing and the claim spend it, the listing gets what remains less a second for
-settlement and two for cleanup, and a claim that spends it all dispatches nothing.
+leased. Nothing of the original request reaches it (INV-7). This path requires a defer hook, remaining listing budget greater than the initial probe's allotted duration, and an own-deadline timeout whose failure this request recorded. The tail is bounded by `min(discovery.probeTimeoutMs, 20_000)` inside Workers' `waitUntil`. Queueing and claiming spend it; cleanup reserves up to two seconds and settlement up to one second, each also capped at one quarter of the tail rounded down. A claim that uses the remaining listing budget sends no listing.
 Only the request whose settlement wrote the health record takes that refresh;
 settlement and the claim are compare-and-set against the record the request read,
 including creating an absent one, so concurrent failures start one refresh.
@@ -973,11 +933,10 @@ A peek read before a wait is not served after it. Once a probe or a slot has kep
 the request waiting, the entry is read again through every fence, so an invalidation
 or a refusal in the meantime retires it, in this isolate or another.
 
-An unscoped search with a runtime tail asks no connector whose peek is complete but
-expired: it lists that peek at once, marked stale with code `not_asked`, so probe
+An unscoped search with a usable expired peek, defer hook, closing request scope, acquired health slot and live request asks no such connector: it lists that peek at once, marked stale with code `not_asked`, so probe
 slots and live-intake CPU go only to connectors with nothing stored, and no stale
 re-read races a busy isolate. The request queues those catalogs and, when it
-closes (the MCP response handed off, or the program ended), hands some of them to
+closes (on MCP response completion or cancellation, including requests that run a program), hands some of them to
 the same deferred refresh, which claims the health record before it lists and
 settles it after. Nothing the request still waits on therefore shares its
 connections with a refresh, and no refresh can retire a catalog a later search
@@ -992,11 +951,8 @@ closes. A connector with a current health record is not refreshed: its skip or
 lease stands. A claim replaces a record of an older catalog generation with a
 lease of the current one. Scoped search, describe and a native listing still
 probe; a native listing asks even past another request's refresh lease, and
-neither claims nor settles that lease. Without `defer` an unscoped search probes
-as before. The first search after a revocation
-the downstream has not yet reported can therefore list the revoked caller's
-catalog stale without asking; the refresh behind it sees the refusal and fences
-the catalog, within the 24-hour limit above.
+neither claims nor settles that lease. When this fast path is unavailable, discovery applies the ordinary health, probe and stale rules. The first search after a revocation
+the downstream has not yet reported can therefore list the revoked caller's catalog stale without asking. A later live refusal fences any stale catalog that survived revocation.
 
 **Refusal fences.** `auth_required`, `downstream_oauth_required` or
 `provider_permission_denied` from a listing or its handshake writes one key
@@ -1350,8 +1306,7 @@ a wrapper around one, or a part of one is walked: a part's text read alone can
 decode differently, as when a neighbour's trailing backslash no longer pairs
 with it.
 
-K = 8 equals the credential floor, so exactly the short private values are
-whole-only. It keeps ordinary words, dates and counts out of the index: a public
+K = 8 is the credential floor and the fragment width. The field-only and substring rules for shorter private values are described above. It keeps ordinary words, dates and counts out of the index: a public
 run must repeat eight consecutive units of one form to match, so high-entropy
 credentials and private values produce no measured false positives (a 200 KB
 corpus of documents, logs, JSON and URLs is unchanged). Values that embed
@@ -1552,12 +1507,7 @@ owns limits, reserved names, and reconnect requirements.
 `src/config-schema.ts`). The same value produces the TypeScript type a
 deployment writes, the unknown-key walk createConnecta runs before reading any
 value, every default (`src/config-defaults.ts`, which the enforcing modules
-read too), and one validation policy: a present value that is wrong throws
-with its path at construction (INV-11). Nothing warns and falls back. The walk
-reads property descriptors, never properties, and builds the plain copy that
-is resolved in place of the caller's object, so no getter or Proxy trap runs;
-an accessor on a config object or array is refused by path, as is an object
-that cannot be inspected. A closed object or record slot takes a plain object
+read too), and one validation policy: a present value that fails schema validation throws with its path at construction (INV-11). Rendering applies a separate gate to branding URLs, theme tokens and browser auth URLs. Startup warns when these gates drop a configured value, and pages use their defaults where available. The walk builds a plain copy. Resolution uses this plain copy. The walk reads descriptors without invoking getters or a Proxy's `get` trap. Reflective inspection can invoke `getPrototypeOf`, `ownKeys` and `getOwnPropertyDescriptor` traps. An inspection failure or a config accessor is refused by path. A closed object or record slot takes a plain object
 only: an array or a class instance there is refused by path, unread. String
 maps (static `headers`, remote MCP and `api()` OAuth `authorizationParams`,
 and `api()` OAuth `tokenRequestHeaders`) are copied the same way and each value must be a
@@ -1676,17 +1626,15 @@ public documents independently; it never fetches a synthetic combined URL.
 
 The indexed hatch (`src/http/hatch.ts`) serves
 `<vendor>_api_search`, `_api_details`, `_api_read`, and `_api_write` over an
-`OperationIndex` that `pnpm run providers:spec` compiles offline from the
-provider's pin (`evidence/openapi.json`)
-into `openapi.generated.ts`. A `vendored: true` pin compiles offline from
+`OperationIndex` that `pnpm run providers:spec` compiles from the
+provider's pin (`evidence/openapi.json`) into `openapi.generated.ts`. An ordinary pin fetches its source URL by default. Use `pnpm run providers:spec --provider <name> --file <path>` with matching pinned bytes to compile it locally. Composed and vendored pins compile from their checked-in evidence. Use `pnpm run check:providers-generated` for offline freshness checks. A `vendored: true` pin compiles offline from
 the reviewed conversion in `evidence/openapi.document.json`, or derives a
 deterministic Discovery conversion from its pinned original as described below.
 The generated header records the converted document's digest beside the pin's,
 so offline freshness sees a changed conversion.
 Each call is matched to an operation and checked against its parameters before
 transport. Resolved path parameters are validated before authentication or dispatch,
-including pinned enums and numeric bounds. Number path values must decode to canonical finite ASCII decimals without
-exponents, hexadecimal, a leading plus or whitespace. Integer path values must decode to
+including pinned enums and numeric bounds. Number and integer path values must decode to canonical finite ASCII decimals with magnitude at most `Number.MAX_SAFE_INTEGER` and cannot be negative zero. Number parameters allow a decimal point followed by at least one digit, with the same leading-zero rules as integers; exponents, hexadecimal, a leading plus and whitespace are refused. Integer path values must decode to
 canonical ASCII decimal safe integers: `0`, positive decimals without leading
 zeros, or negative decimals without leading zeros. `-0`, leading `+`, whitespace,
 exponents, decimal points and non-ASCII digits are refused. Negative integers
@@ -1709,8 +1657,7 @@ CCB routing, Planning Center product exclusions and deployment pins. Native
 HTTP framing, cursor and request-lifetime fault probes remain in the HTTP suites.
 Provider workflows belong in the existing shared outcomes.
 No legacy REST tool adapter remains.
-Large documents opt into generator options that drop restated operation ids
-and plain path parameters and cap one operation's details (`opBudget`).
+Large documents can drop restated operation ids and, with `pathParams: "typed"`, omit bare-string path parameters that would have no rendered description. `opBudget` is a best-effort target for the operation row’s serialized character count. The compiler reduces schema depth toward the target and may still return an oversized depth-zero row.
 `numericBounds: true` preserves documented numeric minimum/maximum constraints
 in request schemas and enforces them before dispatch, including numeric query
 strings. Existing indexes without those optional constraints are unchanged.
@@ -1775,8 +1722,7 @@ no REST tool response, success or error, returns a credential that grants
 access to the vendor or a third party, or a stored secret value, unless a
 reviewed named tool exists to return it. The threat model assumes an honest server; secrets people type into free
 text are out of scope. Field-by-field redaction over a whole vendor API does not converge, so
-every vendor ships one reviewed table through one mechanism
-(`src/providers/_shared/rest/value-safety.ts`):
+providers using the pinned-schema candidate workflow ship one reviewed table through one mechanism (`src/providers/_shared/rest/value-safety.ts`). Other providers declare canonical indexed safety and focused behavioral probes, with a global review only where unindexed paths are permitted; see [reviewed path calls](#contributor-provider-kit):
 
 1. **Candidates from the pinned spec.** `scripts/value-safety.mjs` flags every
    operation whose success response names or describes a credential, keyed
@@ -1878,9 +1824,7 @@ every vendor ships one reviewed table through one mechanism
    or fragment contains the exact `[redacted]` placeholder, plain or up to four
    layers encoded. A second reading can only add refusals: it reads numeric
    character references with any number of leading zeros, decodes the WHATWG
-   named references that decode to ASCII (`&lbrack;`, `&rsqb;`, `&Tab;`,
-   `&NewLine;`; every other named reference decodes to a non-ASCII character,
-   which cannot spell the marker or a URL delimiter), and treats any
+   ASCII-valued named references in `RECIPIENT_NAMED`, including `&lbrack;`, `&rsqb;`, `&Tab;` and `&NewLine;`, and treats any
    contiguous mix of ASCII tabs, line breaks and references to them as one
    run. Inside a link's path, query or fragment, that reading crosses a run,
    or a tab or line break that appears only once decoded (`%09`), as the
@@ -2139,9 +2083,7 @@ compatibility.
 
 Add a compact fault journey only for a meaningful outcome those suites cannot
 observe. Reuse their fixtures and adapters; do not reintroduce a snapshot
-format, module loader or virtual scheduler. Workerd enrollment is for native
-fetch, streams, Web Crypto, lifetime and request-byte behavior, as listed in
-`vitest.config.ts`; pure logic runs on Node.
+format, module loader or virtual scheduler. Use Node for portable tests. Enroll a suite in `WORKERS_SUITES` only if it needs real Workers bindings or isolates, such as D1, KV, Worker Loader or service bindings. See [repository test policy](https://github.com/zackbart/connecta/blob/main/AGENTS.md#tests).
 
 ## Optional deployment modules
 
@@ -2224,16 +2166,14 @@ The operator UI — `src/ui.ts` (data-free shell and `/ui/data` payload),
 `src/routes/ui.ts`, `src/operator-ui/` (the Effect UI shell and pages over Effect services, and its pure rules) —
 shows a human what a deployment exposes and manages only the authentication
 material code explicitly permitted; it never edits the connector set, catalog,
-annotations, scopes, or permission rules. Two invariants shape it: a status read
-never starts authorization, since OAuth begins with an explicit authorized POST,
-and each lazy details request owns a bounded downstream scope, so one failing
+annotations, scopes, or permission rules. A status read never starts authorization. Consent starts when the authorized browser follows the signed connection handoff. For a maintainer using the mounted UI, the explicit POST issues a link with `start=1`; a pool member or operator without the UI can follow the original link directly. See [the browser connection routes](./auth.md#starting-restarting-and-disconnecting). Each lazy details request owns a bounded downstream scope, so one failing
 provider leaves the other connections usable. A connector's status message
 never reaches the page: it can quote a downstream error body, and that body can
 quote the secret it rejected, so the details payload carries only a classified
 `problem`, which picks fixed on-screen copy and a fixed fix prompt. Server
 logs contain only checked failure records, with no raw text. OAuth and
 credential Test notices keep the same rule: those routes answer failures in
-fixed words (a Test answers only `{ ok }`), log checked facts, and let the page
+fixed words (Test returns `{ ok: true }` or `{ ok: false, failure }` with a fixed failure class; missing or mismatched stored credentials return 409 with `credential_required` or `credential_mismatch`), log checked facts, and let the page
 pick a sentence by outcome. Credential handoff URLs exist only while the UI is
 mounted; OAuth callbacks never need it.
 
@@ -2340,7 +2280,7 @@ Request lifetimes follow four paths:
   Activity reads run on fibers the controller starts from its own service
   context (`starterIn`). The caller only joins them, so an interrupted Command
   or an unmounted page never cancels the read or leaves a collection loading.
-  Activity's filters live in the URL, written with `Router.patchSearch`.
+  Activity's filters live in the URL. Search text and its composition commit use `PushSearch`. Outcome filters and Clear use the Router's deferred search-patch command.
 - **Connection writes.** The controller's `mutate` awaits the request inline.
   These writes are owned by the content root's Commands through `PageWrite`
   (below), so they survive navigation away from the page that asked, but
@@ -2396,10 +2336,7 @@ issued when a palette pick, connector tab or view switch's `update` calls
 a link, Back, Forward or any other write, at its `pushState`, `replaceState`
 or `popstate`. The heading request keeps that record, and `focusWanted`, which
 `FocusPendingTarget`, `TakeRequestedFocus` and `TakeLandingFocus` ask before
-focusing, drops it when the rule says it yields. A bare modifier, a held
-key's repeat, a press that leaves focus on `body` or on the element that
-issued the navigation, and the kit's own focus returns (no press) leave the
-heading to land. Reopening Search during a pick is covered in either order:
+focusing, drops it when the rule says it yields. Modifier and repeat keydowns count as presses. The heading still lands when the press leaves focus on `body` or on the original element. A kit focus return without an intervening press leaves the heading request intact. Reopening Search during a pick is covered in either order:
 if the heading mounts after the new palette input has focus, a press happened
 and focus rests on a new element, so it yields; if it mounts first, it lands
 and is spent, and the palette's open then moves focus into the input, which
@@ -2587,20 +2524,17 @@ declarations; elsewhere it lives in an unexported function or in
 callers and tests check `instanceof`, `name`, and `message`.
 
 Effect callers skip the Promise and take the program: `admit` for executor
-admission (`src/runtime/admission.ts`), `admitCall` and `acquireCallScoped` for
-call admission, `closeScope` and `closeScopeOnExit`
+admission (`src/runtime/admission.ts`), `closeScope` and `closeScopeOnExit`
 for a connector scope, `withDeadlineEffect` where Promise code has
-`withDeadline`. The build prunes every declaration no `exports` target reaches,
+`withDeadline`. The call-admission controller shell uses `startCallAdmission` in `src/runtime/call-admission.ts`. Invocation’s scoped `admitted` helper deliberately awaits `registry.admitCall` so a queued call resumes in its own Worker request. The build prunes every declaration no `exports` target reaches,
 and `pnpm run check:declarations` fails if what remains names an Effect type.
 
 ### One runner
 
-`src/runtime/run.ts` is the only place a fiber starts, and
-`test/purity.node.test.ts` fails if any other file calls `Effect.run*`, `runFork`,
-`forkDaemon`, or `ManagedRuntime.make`. It exports two ways out:
+Server-side Effect entry points go through `src/runtime/run.ts`. The [operator browser app](#operator-ui-browser-app-contributor) has a separate runner at `src/operator-ui/app/run.ts`. The purity test exempts those two files and generated browser assets from its fiber-starter checks and keeps the browser runner outside the root import graph. The core runner exports two ways out:
 
-- **`runEdge(effect, { signal, runtime? })`** runs an effect at a Promise
-  boundary. It rethrows the original failure or defect, never a wrapper. It
+- **`runEdge(effect, options?)`** runs an effect at a Promise
+  boundary. The optional `options.signal` ties the fiber to the caller. It rethrows the original failure or defect, never a wrapper. It
   turns an interrupt into the caller's `signal.reason` rather than Effect's
   "All fibers interrupted without error". And it runs every fiber on a
   scheduler that yields through microtasks: Effect's default yields through
@@ -2629,25 +2563,24 @@ storage is the root's namespaced to its principal.
 
 ### What runs on Effect
 
-| Area                                                                   | Shape                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Requests (`src/server.ts`, `src/routes/mcp.ts`, `src/routes/oauth.ts`) | One fiber per `fetch`, tied to `request.signal`. An `/mcp` request's admission permit and every `McpServer` it builds live in a Scope the response carries out, closed when the body ends, fails, or is cancelled, when the signal aborts, when its admitted-request lifetime ends in that request, or at once if the handler fails first. If workerd runs none of those callbacks, the next request reclaims only the expired admission record; it cannot close another request's Scope. The OAuth callback is uninterruptible: a single-use code's exchange and catalog invalidation are one commitment.                                        |
-| Admission (`executor-admission.ts`, `call-admission.ts`)               | Queued waiters are Deferreds settled by whoever removes them from the queue; a wait is one flat race of grant, Clock timeout, and signal. The uncontended path stays synchronous. Two controllers, as [#453](https://github.com/zackbart/connecta/issues/453) requires.                                                                                                                                                                                                                                                                                                                                                                           |
-| One tool call (`invocation.ts`)                                        | One fiber: resolution, the read-only and schema refusals, admission, and the downstream attempt sit under a single `withDeadlineEffect`, whose expiry interrupts the call wherever it is. The permit is an `acquireRelease`; the connector call is `Effect.tryPromise` over the unchanged `Connector`.                                                                                                                                                                                                                                                                                                                                            |
-| `execute_code` (`execute.ts`)                                          | One fiber whose Scope owns the run's signal and executor lease, so a result, a throw, the watchdog, and cancellation all release the lease and abort the signal the same way. Public executor methods stay Promise-shaped; registered built-in execution composes directly as an Effect under the signal and `execute.watchdogMs`. Queued acquisition retains its Promise request handoff. Each guest host call is a fiber of its own.                                                                                                                                                                                                            |
-| Discovery (`catalog-service.ts`)                                       | A request-scoped cache: one shared read per connector (`runtime/shared-read.ts`), settled by the read itself and carrying its own signal and the probe timeout whichever asker starts it. Each asker waits under its own deadline and signal, so one that times out or is cancelled fails alone, and the read is cancelled only once every asker has gone. Fan-out is `Effect.forEach` under the discovery concurrency, which an unscoped search or native listing applies only to connectors it must ask; those add a cached-catalog peek and stale listing, and unscoped search the discovery budget and health record (`discovery-health.ts`). |
-| Registry (`registry.ts`)                                               | The result stash is a program over `Storage`. Same-request catalog loads share one read the way discovery's do. Remote MCP caching uses the SDK ResponseCacheStore adapter over SQL-backed KV, with no cross-request catalog flight.                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Remote MCP (`connectors/remote-mcp.ts`, `connectors/remote-mcp/`)      | Each request scope's state holds a Scope, each connection is a lease forked from it, and a connect in flight is a Deferred carrying the client it connected. Closing a session and the transport are each bounded to a second.                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Downstream OAuth (`auth/downstream-oauth*`, `auth/static-oauth.ts`)    | A refresh flight is a Deferred. Before the first durable coordinator write (claim CAS) is submitted, call/request closure stops preparation without a CAS, token request or state change. Submission transfers renewal to the storage coordinator under its own 35-second preparation deadline and 20-second token-request/body deadline, followed by the fenced rotation commit through the runtime deferred-work hook. A closed caller promptly fails without consuming the result, marking its ledger renewed or sending/resending a resource request.                                                                                         |
-| Operator and activity data (`routes/operator.ts`)                      | Each JSON route is one program run by `serveOperator` behind the Promise `handle()`. Reads run under the request's signal; writes do not, so a vault write or OAuth disconnect that started reaches its cache invalidation.                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| QuickJS pool (`executors/quickjs.ts`, Node only)                       | Each child is a scoped resource whose release sends SIGTERM, then SIGKILL after a second; crash respawn backoff is a `Schedule`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Area                                                                   | Shape                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Requests (`src/server.ts`, `src/routes/mcp.ts`, `src/routes/oauth.ts`) | One fiber per `fetch`, tied to `request.signal`. An `/mcp` request's admission permit, when acquired, and every `McpServer` it builds live in a Scope the response carries out, closed when the body ends, fails, or is cancelled, when the signal aborts, when its admitted-request lifetime ends in that request, or at once if the handler fails first. If workerd runs none of those callbacks, the next request reclaims only the expired admission record; it cannot close another request's Scope. The OAuth callback is uninterruptible: a single-use code's exchange and catalog invalidation are one commitment.                                                                                         |
+| Admission (`executor-admission.ts`, `call-admission.ts`)               | Queued waiters use a `Settlement` that resumes the waiting request in its own continuation. The party that removes a waiter from the queue decides its outcome. Each wait races the outcome, timeout and applicable signal. The uncontended path stays synchronous. See [Across requests](#across-requests). Two controllers, as [#453](https://github.com/zackbart/connecta/issues/453) requires.                                                                                                                                                                                                                                                                                                                 |
+| One tool call (`invocation.ts`)                                        | One fiber: resolution, the read-only and schema refusals, admission, and the downstream attempt sit under a single `withDeadlineEffect`, whose expiry interrupts the call wherever it is. The permit is an `acquireRelease`; invocation composes a registered native program when the current connector method matches its registration. Custom or replaced methods are called through the Promise-shaped `Connector` interface.                                                                                                                                                                                                                                                                                   |
+| `execute_code` (`execute.ts`)                                          | One fiber whose Scope owns the run's signal and executor lease, so a result, a throw, the watchdog, and cancellation all release the lease and abort the signal the same way. Public executor methods stay Promise-shaped; registered built-in execution composes directly as an Effect under the signal and `execute.watchdogMs`. Queued acquisition retains its Promise request handoff. Each guest host call is a fiber of its own.                                                                                                                                                                                                                                                                             |
+| Discovery (`catalog-service.ts`)                                       | A request-scoped cache: one shared read per connector (`runtime/shared-read.ts`), settled by the read itself and carrying its own signal and the probe timeout whichever asker starts it. Each asker waits under its own deadline and signal, so one that times out or is cancelled fails alone, and the read is cancelled only once every asker has gone. Fan-out is `Effect.forEach` under the discovery concurrency, which an unscoped search or native listing applies only to connectors it must ask; those add a cached-catalog peek and stale listing, and unscoped search the discovery budget and health record (`discovery-health.ts`).                                                                  |
+| Registry (`registry.ts`)                                               | The result stash is a program over `Storage`. Same-request catalog loads share one read the way discovery's do. Remote MCP caching uses the SDK `ResponseCacheStore` adapter over the configured KV store. Built-in SQL stores support native batching and snapshot reads. There is no cross-request catalog flight.                                                                                                                                                                                                                                                                                                                                                                                               |
+| Remote MCP (`connectors/remote-mcp.ts`, `connectors/remote-mcp/`)      | Each request scope's state holds a Scope, each connection is a lease forked from it, and a connect in flight is a Deferred carrying the client it connected. Closing a session and the transport are each bounded to a second.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Downstream OAuth (`auth/downstream-oauth*`, `auth/static-oauth.ts`)    | Refresh waiters join a `Settlement` through their own request continuation. See [Across requests](#across-requests). Before the first durable coordinator write (such as a claim CAS or a recovery CAS recording or discarding a refused grant) is submitted, call/request closure stops preparation without a CAS, token request or state change. Submission transfers renewal to the storage coordinator under its own 35-second preparation deadline and 20-second token-request/body deadline, followed by the fenced rotation commit through the runtime deferred-work hook. A closed caller promptly fails without consuming the result, marking its ledger renewed or sending/resending a resource request. |
+| Operator and activity data (`routes/operator.ts`)                      | Each JSON route is one program run by `serveOperator` behind the Promise `handle()`. Reads run under the request's signal; writes do not, so a vault write or OAuth disconnect that started reaches its cache invalidation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| QuickJS pool (`executors/quickjs.ts`, Node only)                       | Each child is a scoped resource whose release sends SIGTERM, then SIGKILL after a second; crash respawn backoff is a `Schedule`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 ### Native registry and request services (contributor)
 
 Registry catalog loading, classification, OAuth handoffs, status, invalidation,
-credential readiness, and result stashing have private Effect programs in
-`src/runtime/registry.ts`. Static class blocks install those programs while
-preserving the published Registry declaration, including its private member
+credential readiness, and result stashing have private Effect programs. The `Registry` and `ScopedRegistryView` static blocks in `src/registry.ts` install the native programs. `src/runtime/registry.ts` owns the registration map and dispatch. These preserve
+the published Registry declaration, including its private member
 names. `registryProgram(view, method, ...args)` checks the installed method's
 identity; a custom or replaced method remains a Promise leaf. A Promise shell
 selects its original class implementation through `registryEdgeProgram`, so a
@@ -2801,8 +2734,7 @@ value, matching that fallback. Interruption remains interruption. The lookup
 module imports no SQL or platform implementation and does not change the
 published storage interfaces.
 
-`NativeStorage.getMany` reads several keys in one statement, answering by
-position exactly as one `get` per key would; the SQL drivers share it, a
+`NativeStorage.getMany` returns values by input position. Built-in SQL stores execute one data statement per batch of up to 64 keys, after any required schema initialization. A
 replaced `get` answers each key itself, and other stores fall back to one `get`
 at a time. Catalog reads fetch up to eight chunks per round trip with it.
 `catalogSnapshot` locates at most four keys and eleven generation-derived
@@ -2840,9 +2772,9 @@ Classification receives only parsed numbers, never their original text or
 undeclared fields. These facts may select a code, retryability and bounded delay;
 they never supply wording or records. Only after the verdict is fixed does wording
 receive numbers read separately from the redacted response, facts extracted
-separately from the redacted body (eight list entries)
+separately from the redacted body (up to eight entries per list by default; a reviewed `displayFacts` entry sets that field’s fixed `maxItems`)
 and, where the operation's value-safety review permits it, that redacted body.
-Pre-redaction facts never supply message text, logs, or operator records.
+Pre-redaction facts never supply message text, logs, or operator records. Vendors can review exact body paths for structural string or text presence. Classification and wording receive `present` and `nonBlank` from the redacted body without the original text. Presence rules and display limits are snapshotted at connection construction and leave the operation’s error-withholding policy intact. The display limit applies to wording.
 Non-2xx responses always take this capture path. A connection opts in with
 `inBandRefusals: true` only when its result hook reports in-band refusals on
 successful statuses; their declared facts come from the whole response.
@@ -2865,8 +2797,7 @@ only the code and retryability. A physical write retains its existing failure
 mapping.
 
 The mapping records each request's own served provenance and raw 401 facts.
-`api()` and invocation retain the sole write-outcome decision in the core's
-`providerCallFailure`/`settleWrite`. A blocked resend reports the first
+See [A write leaves once](#sharp-edges) for whole-call settlement. A blocked resend reports the first
 reservation's answer even for a read-classified tool issuing a physical write.
 An accepted write's blocked retry retains its original HTTP status; a slot
 occupied by an auxiliary read instead names the separate write step needed.
@@ -2884,8 +2815,7 @@ declarations expose Promises.
 
 - **Everything a deployment writes against.** The `Connector` contract,
   `api()`, the providers, custom connectors, storage adapters, and the vault
-  are Promises. A connector is called with `Effect.tryPromise`, never asked to
-  return an Effect.
+  are Promises. Invocation composes a registered native program when the current connector method matches its registration. Custom or replaced methods are called through the Promise-shaped `Connector` interface.
 - **Inbound authorization.** `authorize` in `src/routes/shared.ts` ships in
   the declarations and in the `./activity` bundle.
 - **Pure synchronous code.** Ranking, schema rendering, classification,
@@ -2896,8 +2826,7 @@ declarations expose Promises.
   downstream; Effect's own `McpServer` is not used.
 - **The Node and browser leaves.** `node.ts`, `sqlite.ts`, the QuickJS
   child, runtime, and protocol, and the operator UI's browser app.
-- **Token verification.** `@zackbart/edge-auth` decodes and verifies JWTs
-  as Promises that never reject; see
+- **Token verification.** `@zackbart/edge-auth` decodes JWTs synchronously and verifies them through Promise-based APIs that report verification failures as results; see
   [The edge-auth package](#the-edge-auth-package-contributor).
 
 ### The edge-auth package (contributor)
@@ -2912,14 +2841,12 @@ and its README is its contract. Core uses it for the Access assertion
 Clerk OAuth JWT the Clerk SDK has already verified (`src/auth/clerk.ts`).
 Edge-auth owns token decoding, header and key rules, the bounded JWKS read,
 the signature, `exp`/`nbf` and Access's claim and identity checks. Core adds
-its `iat` rule (`validJwtTime` in `src/auth/jwks-keys.ts`), the claim checks
-that run before any key read, and the mapping of each outcome to its response.
+its `iat` rule (`validJwtTime` in `src/auth/jwks-keys.ts`) and maps each outcome to its response. Access and Vercel screen adapter-specific claims before requesting keys and pass the inbound request’s `AuthenticationWork` through `keyResolver`. Google’s OAuth account check shares one Google JWKS cache across connections in an isolate, uses the key lookup directly under the callback signal, and checks issuer, audience, token time and verified email after signature verification.
 
 Core keeps its own key cache, `jwksKeys` in `src/auth/jwks-keys.ts`, and hands
 it to edge-auth through the `keys` option (`keyResolver`): one read per adapter
 at a time, joined by every waiter, five-minute keys, a one-second retry, no
-stale keys, and each read charged to its starter's `AuthenticationWork`, as
-documentation/auth.md states. Edge-auth's own isolate cache has each caller
+stale keys. Access and Vercel charge each read to its starter's `AuthenticationWork`, as documentation/auth.md states. Edge-auth's own isolate cache has each caller
 fetch for itself, with longer lifetimes; core never uses it. Each read is
 edge-auth's `fetchJwks` under core's four-second deadline. The resolver
 captures the caller's `AuthenticationWork` before it crosses edge-auth's
@@ -2961,8 +2888,7 @@ Workspace and lockfile layout:
 ### Across requests
 
 Organization-mode Clerk Backend API reads share only plain membership verdicts,
-start times and sequences, active-call counters (16 per isolate, two per
-identity), and a bounded 429 backoff timestamp. They never share a promise,
+start times and sequences, active-call counters for membership and extra opaque verification (16 per organization-mode `clerkAuth` instance per isolate, two per identity within the instance), and a bounded 429 backoff timestamp. They never share a promise,
 queue, signal, controller, or body across requests. A refused busy lookup is
 not cached. Each admitted read owns its ten-second deadline and cleanup;
 `finally` releases its counters after ending its upstream I/O, and the owning
@@ -3019,7 +2945,7 @@ alive and bounded, so no wait may lose its timer.
 
 **Catalog I/O belongs to its request.** Listings share work only within one
 request and authorization partition. Independent requests may read the same
-complete SQL cache entry, but never await another request's listing, retain
+complete catalog cache entry in their configured store, but never await another request's listing, retain
 its client, or inherit its sent-secret set. A rotated cache generation makes
 late publication from an invalidated request unreachable. Missing chunks,
 expired entries, storage errors, or a failed page trigger a fresh complete
@@ -3235,8 +3161,7 @@ restoring [decision 0014](https://github.com/zackbart/connecta/blob/main/decisio
 noun-phrase preference. Person/people and mail/email aliases, s/es/ies plurals and hyphenated list
 roots share the collection keys. Sort keys are computed once per operation
 per query; lexical relevance and index order resolve remaining ties.
-Operations found only through a request or response field follow primary
-matches, and search names an authored tool whenever one serves an operation.
+Field-only hits follow primary matches and omit the named-tool suggestion. Use the hit’s reviewed hatch route when present, since an authored tool may omit the matched field.
 A refused method outside a read/write tool's input schema is inspected through
 `_api_details` with its indexed method and path. Call validation remains closed:
 Forms' refused DELETE remains outside its write enum. GitHub's refused raw PUT merge
@@ -3245,8 +3170,7 @@ Such schema refusals happen
 before authentication or I/O; details exposes the same reviewed reason as search.
 Every schema-reachable refused operation still fails with that reason before
 authentication or dispatch. This is policy inspection, never execution admission.
-`_api_read` omits
-`method` only when GET is its one reviewed read method.
+`_api_read` omits `method` when GET is the only reviewed read method or when the index has no reviewed read method. With an empty read set, the operation verdict check still prevents execution.
 A standard list can declare `limit.values` for a vendor's discrete page sizes.
 The values must be unique positive integers within `max` and contain the default.
 The catalog declares the enum and decoding refuses other sizes before dispatch.
@@ -3423,11 +3347,9 @@ comes from the bounded, sent-secret-redacted body instead of `rejected`.
 no token request is sent, nothing is recorded as renewed, the write's 401 is
 answered, and `settleWrite` decides its outcome and handoff. Neither mode
 resends a write, and the defaults are unchanged. Google Workspace uses both,
-because its delegated tokens are minted per call and a refused write only
-needs the next call to mint again.
+because delegated token lookup is bound per call and discarding a refused token lets the next eligible call mint a replacement.
 
-All Google Workspace products use `src/providers/_shared/google/kit.ts`, which
-puts the delegated service account on a machine grant. `workspace.ts` owns
+Google Workspace products use `src/providers/_shared/google/kit.ts`. Delegated connections use a per-call resolved subject and a machine grant with cached service-account tokens. OAuth connections use the core downstream grant for the connected account, scoped to its configured shared or personal owner. `workspace.ts` owns
 shared options, connection parsing and subject resolution; `service-account.ts`
 owns token exchange and caching. JSON requests use `googleClient`, and
 Drive's `driveClient` adds binary and charset-aware text projections over
@@ -3442,10 +3364,7 @@ hatches. Fixed write steps are snapshotted at construction. Docs declares a
 create and its optional initial-text edit as separate steps, each sent at most
 once.
 
-Every Google product (Gmail, Drive, Docs, Sheets, Slides, Forms, People and
-Calendar) uses the shared standard-surface support. The frozen measurement
-manifest covers the original six; People and Calendar are not part of that
-historical measurement.
+Gmail, Drive, Docs, Sheets, Slides, Forms, Meet, People and Calendar use the shared standard surface. The frozen Discovery measurement manifest covers Gmail, Drive, Docs, Sheets, Slides, Forms and Meet.
 `scripts/google-discovery.mjs` converts
 archived exact-byte official Discovery documents into deterministic OpenAPI.
 The primary vendored pin retains the official URL, revision and source digest;
@@ -3535,7 +3454,7 @@ separate declaration. `googleClient` preserves failure phase
 metadata for partial-create recovery while leaving settlement and wording to
 the kit. Its incomplete-body wording covers JSON and binary reads without
 claiming that binary success was expected to be JSON. `googleGrant` still uses
-the nonstandard `googleErrors(product)` mapping for delegated-token rejection;
+the nonstandard `googleErrors(product)` mapping for delegated-token rejection in delegation mode;
 that grant contract is separate from resource-request settlement.
 
 Drive's two-request reads also declare fixed steps: `get_file_content` uses
@@ -3553,8 +3472,7 @@ and a construction-declared step: the guarded client's early reservation uses
 that named slot, while the ledger marks the request auxiliary. A failed lookup
 keeps its read verdict and cannot make an unsent draft write unknown.
 
-Sheets declares its seven API methods in `src/providers/sheets/api.ts`; its
-kit tools retain the private digest-bound cell cursor, legacy A1 path encoding,
+`src/providers/sheets/api.ts` declares all 17 pinned Sheets v4 methods, seven of which are reviewed reads. Its kit tools retain the private digest-bound cell cursor, legacy A1 path encoding,
 and create/append recovery advice. Its projections and the Google failure
 classifier read fields by the names Google gave them, which the kit's parse pass
 keeps.
@@ -3805,9 +3723,7 @@ edge fiber builds both fixed tables with public `make`, `addAll` and
 `Scheduler.PreventSchedulerYield` and an uninterruptible region. The cache
 check is inside that region, so even concurrent first requests with a 16-operation
 yield budget publish only two routers. Normal scheduling and interruption are
-restored before any application callback or I/O. Cached route effects capture
-only deployment programs; they read the private current `RouteContext` service
-when executed. No request, body, signal, Promise, client, Scope or request
+restored before any application callback or I/O. Cached route effects capture only deployment programs. Each execution reads the private `CurrentRoute` service, which carries that request’s `RouteContext` and handler-entry state. No request, body, signal, Promise, client, Scope or request
 services are retained in the tables. The canonical request/call ownership in
 the MCP program remains unchanged.
 
@@ -3888,7 +3804,7 @@ Where each text gets its wording:
 | Static provider schema descriptions                             | `routeDescription(build)`: the declared meta text; each request's catalog sets them on its own copy of each `api()` tool, which keeps the tool's source classification, built for its serving surface. Description paths are cached per connector and tool name, and rendered text per declared description and surface. Downstream catalogs are never touched |
 | Meta instructions, meta-only tool descriptions, built-in guides | Meta names, built once; built-in guides keep one digest across deployments                                                                                                                                                                                                                                                                                     |
 | Native instructions, the `execute_code` description             | Built per surface                                                                                                                                                                                                                                                                                                                                              |
-| Program-return and program-call paging notes                    | Meta names; they name only `execute_code`, which every surface running programs lists                                                                                                                                                                                                                                                                          |
+| Program-return and program-call paging notes                    | Paging notes use `execute_read_code` when the endpoint lists it and `execute_code` otherwise.                                                                                                                                                                                                                                                                  |
 | The OAuth adapter's `UnauthorizedError`                         | Meta names; only its class reaches callers, which word their own error from the call                                                                                                                                                                                                                                                                           |
 
 The provider standard's S7 check refuses a spelled-out meta-tool name in
@@ -3967,7 +3883,7 @@ compiling and configuring the real thing.
   row cannot revoke a sibling that is still running.
   Shared MCP sessions bind renewal preparation to the challenged call's signal,
   rather than the connection's longer lifetime. OAuth renewal
-  is call-owned until its first durable claim CAS is submitted. Submission
+  is call-owned until its first durable coordinator write is submitted, including a claim CAS or a recovery CAS. Submission
   transfers preparation, token exchange and fenced rotation commit to the
   storage coordinator under its own deadlines and deferred-work hook; only
   the caller's wait still closes with the call. That completion
@@ -4007,8 +3923,7 @@ compiling and configuring the real thing.
   always gives the SDK a tool definition, so `callTool` never relists and
   resends it after a `HeaderMismatch` answer. `api()` OAuth
   (`src/auth/static-oauth.ts`), the Google Workspace client
-  apply the same one-send rule to credential recovery. All maintained API
-  provider failure mappers run inside `guardedFetch`. Each `api()` entry owns
+  apply the same one-send rule to credential recovery. The provider kit dispatches through its guarded HTTP client and maps typed failures with `toConnectorCallError` at tool and probe boundaries. Private transports such as GitHub App authentication also use the legacy `guardedFetch` helper. Each `api()` entry owns
   a fresh request ledger (`src/provider-call.ts`) on its derived handler context;
   further `deriveContext` copies share that ledger without sharing it with
   concurrent calls. Every guarded request records dispatch, response status,
@@ -4023,36 +3938,28 @@ compiling and configuring the real thing.
   HTTP/2 `REFUSED_STREAM`, both of which servers define as not processed, and
   an operator-installed dispatcher such as undici's `RetryAgent` can retry
   further. A refusal on the last attempt says nothing about the earlier ones.
-  Remote MCP writes on Node use the owned runtime sender installed by
-  `listen` from `/node`, selected before recording dispatch. Without it they
-  are refused before sending. Remote MCP reads retain native fetch; Workers uses native
-  fetch with manual redirects. The owned Node sender bypasses the global
+  On Node, built-in remote MCP writes select the owned sender installed by `listen` before recording dispatch; a configured custom transport owns its sends within the configured origin. Without either sender, Node refuses the write before dispatch. Ordinary reads use configured or native fetch; reads to marked learned destinations go through `guardedTransport(false)` and use the owned sender if installed. Workers’ guarded fallback uses native fetch with manual redirects. The owned Node sender bypasses the global
   dispatcher and fetch's 421 replay, preserving the SDK's JSON/SSE bodies and
   abort signals. A reset or unconfirmed server failure remains unknown.
   Connecta never reports a transport-failed write as known failed. A write
   is a known failure only on refusal provenance recorded where the evidence is
   observed, never inferred from an error code: (a) the ledger proves it never
   left, or (b) the downstream served an HTTP refusal, a 4xx other than 408
-  (`refusedStatus` and `vendorRefusal` in `src/provider-call.ts`); for
-  `remoteMcp()` only when that 4xx carries a JSON-RPC error body, since a bare
-  one may be a gateway's answer after the server acted (`ambiguous` on the
-  call's dispatch in `src/connectors/remote-mcp/transport.ts`), under the
+  (`refusedStatus` and `vendorRefusal` in `src/provider-call.ts`); for `remoteMcp()`, a JSON-RPC error body is required on an otherwise qualifying 4xx outside 401, 403 and 429. A 408 is a timeout, and a 401 follows the write-401 settlement rule below. A 403 or 429 can retain its refusal meaning without that body, subject to the usual provenance checks, under the
   provider's existing served classification (a write's HTTP 409 is a `conflict`). One helper, `servedRefusal` in `src/write-outcome.ts`, decides
   (b) for the ledger and for a transport outside one: a refusing status the
   provider reads as `unavailable` or a timeout (Stripe's 424) is not proof, so
   only a genuine idempotency key keeps such a direct write's retry. Nor is a
   401, since a server may act on a request before it rejects the credential,
   unless the transport declares reviewed `authBeforeExecution` evidence
-  (`GuardedFetchOptions`: the vendor's cited guarantee and a narrow predicate
+  (`VendorErrors.authBeforeExecution` for the kit, or `GuardedFetchOptions.authBeforeExecution` for legacy guarded fetch: the vendor's cited guarantee and a narrow predicate
   over the raw status and headers and the request's method and path, checked
   at construction) and the predicate matched, which the ledger records on the
   request. Only Stripe declares it (`src/providers/stripe/api.ts`, reviewed
   as a `manual` check in its `drift.json`): an API v1 answer carrying Stripe's
   `Request-Id`. The real HTTP hostile-response journey checks this refusal
   against an ambiguous committed write; there is no copied declaration list.
-  Write outcomes are decided in one place, `settleWrite` in
-  `src/write-outcome.ts`, once per logical call and over every request it
-  recorded. The invocation calls it for every failure of a served write: a
+  `providerCallFailure` normalizes boundary failures from dispatch and refusal evidence. `settleWrite` and `settleWriteResult` settle write 401s once across the recorded requests for the logical call: invocation does this for served calls, and the outermost boundary does it for direct calls. Invocation applies the final served-call classification, timeout and advice rules. Invocation applies 401 settlement for failures of a served write: a
   thrown or mapped error, a custom connector's, a program's call, and its
   own deadline or the caller's cancellation, when no connector failure
   arrives at all. It reads the logical call's requests
@@ -4143,7 +4050,7 @@ compiling and configuring the real thing.
   Refusal evidence holds only for its whole logical call. The invocation
   opens one per dispatch (`openLogicalCall` in `src/provider-call.ts`), and
   every `api()` and `remoteMcp()` `callTool` entered beneath it joins it
-  (`enterProviderBoundary`). A served write's mark stands
+  (`enterProviderBoundary`). A served write's mark from 401 settlement stands
   (`knownForLogicalCall`) only when at most one boundary was entered and the
   invocation invoked that boundary object with its own `callTool`, or a
   maintained connector object declared to delegate each call to one boundary
@@ -4255,9 +4162,7 @@ compiling and configuring the real thing.
   and one in flight already counts as dispatched.
   `providerCallFailure` in `src/write-outcome.ts` finalizes the call once at the
   `api()` boundary, including handler-thrown typed errors. For a served write,
-  no resource dispatch keeps the failure's own advice. A vendor's own 4xx
-  refusal (a 4xx other than 408) is a known failure only when no other
-  resource request was dispatched. Refusal provenance travels with the error independently of its
+  no resource dispatch keeps the failure's own advice. A ledger-backed downstream refusal counts as known only when exactly one request counted for write settlement was dispatched by that boundary, no such request was dispatched by a nested boundary, and the failure carries the sole request’s qualifying refusal. A complete empty ledger is separate pre-dispatch evidence. Refusal provenance travels with the error independently of its
   code or wording, so a generic `connector_call_failed` refusal still counts
   as failed in program write accounting. Every other possibly executing
   failure is non-retryable with `writeOutcome: "unknown"`; authorization codes
@@ -4269,8 +4174,7 @@ compiling and configuring the real thing.
   Provider recovery wrappers change wording through helpers that preserve
   verdicts and provenance; Google also retains its response phases and reasons.
   No operation hint (a whole-resource `PUT`, fixed cells, a content address)
-  grants retry credit, direct or served. A served write requires
-  reconciliation even with an idempotency key; direct transport calls
+  grants retry credit, direct or served. A served write with unknown outcome stays non-retryable and is never replayed automatically. Outside settled 401s, invocation can provide deliberate same-key recovery advice when it proves that the key protects the whole logical call. See [the direct-call error contract](./meta-tools.md#argument-recovery). Direct transport calls
   without a served verdict can still prove repeatability, but only with a
   genuine key sent to a vendor that honors it (Stripe today, through
   `hatch.idempotency`): the REST write tool refuses an `idempotencyKey` that fetch
@@ -4278,8 +4182,7 @@ compiling and configuring the real thing.
   other control character but tab, DEL, or a code point past Latin-1), as
   `invalid_args` before recovery is recorded, and the guarded transport marks a request
   repeatable only for a key fetch sends as given.
-  `providerCallFailure` (`src/write-outcome.ts`) is the one finalizer for a
-  direct write's failure: the `api()` handler boundary, a guarded transport
+  `providerCallFailure` (`src/write-outcome.ts`) normalizes boundary failures; see the 401 settlement rule above. For a direct write: the `api()` handler boundary, a guarded transport
   outside a call ledger, and every `remoteMcp().callTool()` write, direct or
   served (with its `tools/call` dispatch record as the ledger and the
   endpoint's HTTP status as the served verdict) all hand it every write
@@ -4344,18 +4247,6 @@ including configuration provenance, live facts, activity disclosure, doctor,
 and the browser implementation. [Optional deployment modules](#optional-deployment-modules)
 keeps the module composition and request-lifetime rules here.
 
-Vendor error declarations may review structural text presence at fixed body
-paths. The error boundary exposes only `present` and `nonBlank`, after
-sent-secret redaction, and never the text. Reviewed recovery-token lists can
-set a fixed `displayFacts` bound with a reason; other lists display eight
-entries. Both reviews are snapshotted at connection construction and never
-change classification or the operation's error-withholding policy.
-
-Reviewed numeric error-body paths expose finite, nonnegative numbers only.
-Nonblank numeric strings may be converted; empty or blank strings are absent.
-The original text never reaches classification. These paths are also captured
-at construction and cannot change error-withholding policy.
-
 Native pools resolve names through a shared claimant index for listing and
 calling, then use the existing invocation routes. Native recovery adapts only
 Connecta error envelopes in `src/native-recovery.ts`; provider dispatch and
@@ -4393,7 +4284,7 @@ exchange and coordinator-owned refresh after claim submission. The existing
 spent-token algorithm intentionally remains conservative after a submitted claim,
 even if a later CONNECT fails before destination dispatch. Remote MCP preserves the
 SDK JSON-RPC envelope distinction at the leaf: protocol POSTs are not credential
-POSTs; forms and registration JSON are. Discovery GETs remain native fetch.
+POSTs; forms and registration JSON are. See [OAuth transport policy](./auth.md#urls-a-downstream-advertises) for discovery and proxy behavior.
 
 ### Contributor reference: Node response drain
 
@@ -4415,8 +4306,7 @@ covers SSE whose headers were sent before close and pipelined responses waiting
 behind an inflight response. Until close, idle sockets close after
 `keepAliveTimeoutMs` (default 100 s). Node's `close()` closes idle sockets; the
 listener destroys accepted sockets without a first request and refuses new ones.
-The configured shutdown deadline still forces exit 1 for work that never
-completes.
+With `gracefulShutdown` enabled, the SIGTERM/SIGINT handler also closes Connecta, waits for pending deferred work, and forces process exit 1 if `shutdownTimeoutMs` elapses. Calling `server.close()` directly starts the listener drain.
 
 ### Native auth programs (contributor)
 
@@ -4433,8 +4323,7 @@ adapters and overridden methods retain their Promise boundary and original error
 existing call view. Native grant preparation and storage reads execute inside
 that Context and refuse a closed owner; no second request-identity table is
 introduced. Keeping that call-only module separate also keeps downstream call
-services out of metadata and operator UI imports. Native storage uses D2's
-registered storage programs; custom stores remain one-operation Promise leaves.
+services out of metadata and operator UI imports. Auth storage selects native operations through `getNativeStorage` in `src/runtime/native-storage.ts`. Built-in SQL stores register their implementations there, and custom stores retain one-operation Promise leaves.
 
 `authFlow` composes yielded Effects while delivering original typed failures to
 local auth policy catches. Interruption remains interruption, runs yielded
@@ -4480,17 +4369,10 @@ Intentional leaves are the Clerk and MCP SDKs (including their callback methods)
 platform fetch/body readers and Web Crypto, custom identity/gate/sealer/storage
 hooks, and the reset-settlement observer required by the callback route. Native
 programs compose around those leaves directly. Public Promise APIs, SDK method
-signatures and published private class declarations remain unchanged; only
-`runtime/run.ts` starts fibers. SDK telemetry remains disabled, and raw SDK,
+signatures and published private class declarations remain unchanged; server-side Effect entry remains in `runtime/run.ts`. SDK telemetry remains disabled, and raw SDK,
 body, storage or Cause diagnostics never reach operator records.
 
-The declaration comparison retains 86 of 88 reachable files byte for byte.
-The two exact exceptions swap only adjacent `title` / `instructions` members
-in the inferred provider and Google Workspace schema declarations; both keep
-the same `Field<unknown, unknown, true>` type. Both owning source files are
-unchanged. A narrow machine check restores only those two exact adjacent
-pairs and requires byte equality, with no other type, export or reference
-change. All 88 declarations still exclude Effect and have complete references.
+`pnpm run check:declarations` walks the current package export graph, checks that referenced declarations exist, and excludes Effect types.
 
 ### Native remote MCP programs (contributor)
 
@@ -4546,7 +4428,7 @@ listing releases its turn only after its predecessor, so it cannot unlock a
 listing still using the SDK cache binding. Cancellation after entry ends that
 listing's publication without starving a live sibling. Teardown starts native
 finalizers before checking caller ownership and joins their bounded independent
-settlement. Only `runtime/run.ts` starts fibers.
+settlement. The core runner owns server-side Effect entry.
 
 Physical sender Promise observers retain response status, write refusal and
 redirect facts even when a native waiter closes first. The call's abort path
@@ -4590,7 +4472,7 @@ remain the protocol implementations. Effect 4.0.5's public MCP adapters could no
 serve the required fresh legacy contract; this implementation does not adopt
 Effect McpServer. Each inbound request constructs fresh servers and keeps its
 admission scope until its response body ends, fails, is cancelled or reaches its
-existing deadline. Authentication and endpoint admission precede body dispatch.
+existing deadline. Authentication and endpoint authorization precede body dispatch. A body-confirmed modern listen takes the unsupported-feature path without a request permit.
 The declared-agent observation stays after successful endpoint admission and
 before listen classification or body dispatch.
 
@@ -4622,7 +4504,7 @@ The existing `forkRequest` seam starts that producer under the request Scope;
 its Context contains only the canonical request owner and scheduler. A waiting
 call's budget, credentials and cancellation do not own the producer. Closing the
 request revokes it, and a closed request cannot consume or restart its handoff.
-Only `runtime/run.ts` starts fibers. Admission and downstream refresh/connection
+The core runner owns server-side Effect entry. Admission and downstream refresh/connection
 waits retain their deliberate Promise handoffs for workerd's waiting-request I/O
 context.
 
@@ -4676,9 +4558,7 @@ including key text, token strings, postings, structural slots and a fixed
 1,024 bytes per index for its empty maps. A reuse makes
 an index the most recently used; the least recently used indexes are evicted
 first, and no entry count applies beyond the byte budget.
-Identity includes complete served content (including schemas, classification and
-order), connector, physical store, owner partition/revisions and the downstream catalog
-generation observed by the current successful listing. The generation marker
+The reusable index is keyed by ordered tool names, descriptions, titles and bounded top-level input-property text. The partition includes physical store, connector, owner, URLs, catalog and credential revision stamps, and observed downstream generation. The request-local search view uses the current definitions for schemas, classification and visibility. The generation marker
 is request-local primitive evidence; it grants no cache acceptance or authority. Only immutable
 strings and numeric positions cross requests. Search views map positions to the
 current request's definitions after owner visibility, classification, redaction
