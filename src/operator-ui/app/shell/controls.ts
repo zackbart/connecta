@@ -10,7 +10,7 @@ import { focusLost } from "../components/focus.js";
 import { Icon, type IconName } from "../components/icons.js";
 import { opaque } from "../components/projection.js";
 import { OperatorController, type OperatorControllerShape } from "../services/controller.js";
-import { issueNavigation, tryWrite } from "./navigation.js";
+import { issueNavigation, navigationGeneration, tryWrite } from "./navigation.js";
 
 export const Scheme = Schema.Literals(["light", "dark", "system"]);
 export type Scheme = typeof Scheme.Type;
@@ -319,22 +319,29 @@ const nextFrame = Effect.promise(() => new Promise<void>((resolve) => requestAni
 
 const DIALOG_EXIT_FRAMES = 60;
 
-const afterDialogsLeave = (dialogs: ReadonlyArray<string>) =>
+const shownDialogs = (ids: ReadonlyArray<string>) =>
+  ids.flatMap((id) => {
+    const popup = document.getElementById(id);
+    return popup === null ? [] : [popup];
+  });
+
+const afterDialogsLeave = (popups: ReadonlyArray<Element>) =>
   Effect.gen(function* () {
-    for (let frame = 0; frame < DIALOG_EXIT_FRAMES && dialogs.some((id) => document.getElementById(id)); frame++)
+    for (let frame = 0; frame < DIALOG_EXIT_FRAMES && popups.some((popup) => popup.isConnected); frame++)
       yield* nextFrame;
   });
 
 const returnFocusIfLost = (
   controller: OperatorControllerShape,
-  dialogs: ReadonlyArray<string>,
+  closing: ReadonlyArray<Element>,
   fallback: string,
   request: number,
+  current: () => boolean = () => true,
 ) =>
   Effect.andThen(
-    Effect.andThen(afterDialogsLeave(dialogs), afterFocusReturn),
+    Effect.andThen(afterDialogsLeave(closing), afterFocusReturn),
     Effect.suspend(() =>
-      controller.state().focusRequestId === request && focusLost()
+      controller.state().focusRequestId === request && current() && focusLost()
         ? controller.requestFocusIfLost(fallback)
         : Effect.void,
     ),
@@ -350,13 +357,15 @@ export class OpenFromPalette extends Command.Service<OpenFromPalette>()("operato
       const controller = yield* OperatorController;
       return ({ href, issuedAt, returnTo }) =>
         Effect.gen(function* () {
+          const closing = returnTo === null ? [] : shownDialogs([PALETTE_DIALOG, APPEARANCE_DIALOG]);
           const written = yield* tryWrite(issuedAt, () => router.navigate(href));
           if (written !== null && returnTo !== null)
             yield* returnFocusIfLost(
               controller,
-              [PALETTE_DIALOG, APPEARANCE_DIALOG],
+              closing,
               returnTo,
               controller.state().focusRequestId,
+              () => navigationGeneration() === written,
             );
           return Component.noop;
         });
@@ -374,7 +383,7 @@ export class ReturnFocusIfLost extends Command.Service<ReturnFocusIfLost>()("ope
         ({ dialog, fallback }) =>
           Effect.suspend(() =>
             Effect.as(
-              returnFocusIfLost(controller, [dialog], fallback, controller.state().focusRequestId),
+              returnFocusIfLost(controller, shownDialogs([dialog]), fallback, controller.state().focusRequestId),
               Component.noop,
             ),
           ),

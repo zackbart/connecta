@@ -415,6 +415,39 @@ test("a same-path Search pick that removes the focused control lands on the newl
   expect(await focusins(page)).not.toContain("connectorHeading-github");
 });
 
+test("a same-path Search pick's tab fallback yields to Back taken while Search is reopened during its exit", async ({
+  page,
+}) => {
+  await page.route("**/ui/api/activity*", (route) => route.fulfill({ json: { events: [] } }));
+  await openShell(page);
+  await page.goto(origin + "/connectors/github#activity");
+  await expect(page.locator("#refreshActivity")).toBeVisible();
+  await page.evaluate("(document.activeElement ?? document.body).blur()");
+  await page.keyboard.press("ControlOrMeta+k");
+  const input = page.getByPlaceholder("Search pages, connectors, tools…");
+  await input.fill("GitHub");
+  await expect(page.getByRole("option", { name: "GitHub", exact: true })).toBeVisible();
+  await page.evaluate(`(async () => {
+    const press = (target, init) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    press(document.activeElement, { key: "Enter" });
+    await Promise.resolve();
+    press(document.activeElement ?? document.body, { key: "k", ctrlKey: true, metaKey: true });
+  })()`);
+  await expect(page).toHaveURL(origin + "/connectors/github#tools");
+  await expect(input).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "/connectors/github#activity");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.evaluate(
+    "new Promise((resolve) => { let n = 0; const tick = () => (++n < 20 ? requestAnimationFrame(tick) : resolve()); requestAnimationFrame(tick); })",
+  );
+  await expect(page).toHaveURL(origin + "/connectors/github#activity");
+  await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Tools" })).not.toBeFocused();
+});
+
 test("choosing the page already shown from Search closes only Search and returns focus as Escape does", async ({
   page,
 }) => {

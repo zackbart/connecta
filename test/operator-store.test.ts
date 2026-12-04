@@ -966,7 +966,11 @@ describe("a navigation's heading request (#1540)", () => {
       mounted.set(id, created);
       return created;
     };
-    const unmount = (id: string) => void mounted.delete(id);
+    const unmount = (id: string) => {
+      const removed = mounted.get(id);
+      if (removed !== undefined) removed.isConnected = false;
+      mounted.delete(id);
+    };
     const focusOn = (target: FakeElement | null) => void (dom.activeElement = target ?? body);
     let popped = () => {};
     const browser = {
@@ -1129,7 +1133,7 @@ describe("a navigation's heading request (#1540)", () => {
     expect(focused).toEqual(["endpointsHeading", "refreshActivity"]);
   });
 
-  it("a tab-change pick or a closing dialog asks for its fallback once its dialog has left, only while focus is lost, unless a newer focus request owns focus", async () => {
+  it("a tab-change pick or a closing dialog asks for its fallback once its own popup has left, only while focus is lost, unless a newer focus request or, for a tab, a navigation owns focus", async () => {
     const { store, mount, unmount, focusOn, pick, closeDialog, flushFrames, land, back } = await navigationHarness();
     press();
     await pick("/connectors/github#tools")();
@@ -1145,6 +1149,17 @@ describe("a navigation's heading request (#1540)", () => {
     await lost;
     expect(store.getState()).toMatchObject({ focusIfLost: "connectorTab-connection" });
     await land();
+
+    mount("searchDialog");
+    focusOn(null);
+    const beforeBack = store.getState().focusRequestId;
+    const backed = pick("/connectors/github#tools", "connectorTab-tools")();
+    back();
+    unmount("searchDialog");
+    await flushFrames();
+    await backed;
+    expect(store.getState().focusRequestId).toBe(beforeBack);
+    await pick("/connectors/github#connection")();
 
     focusOn(null);
     const overtaken = pick("/connectors/github#tools", "connectorTab-tools")();
@@ -1164,8 +1179,10 @@ describe("a navigation's heading request (#1540)", () => {
     await flushFrames();
     expect(store.getState().focusIfLost).toBeNull();
     unmount("searchDialog");
+    mount("searchDialog");
     await flushFrames();
     await closed;
+    unmount("searchDialog");
     expect(store.getState()).toMatchObject({ focusIfLost: "searchTrigger" });
     await land();
 

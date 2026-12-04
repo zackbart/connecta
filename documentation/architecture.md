@@ -2440,16 +2440,22 @@ and Account (`accountTrigger`) carry ids, since a focus request names its
 target by id, as do the connector tabs (`connectorTab-<tab>`) and the
 Appearance scheme tabs. `ReturnFocusIfLost`, and a same-path tab-change pick
 in `OpenFromPalette` once its write is applied, note the current focus request
-id. Once the closing dialog's popup has left the document (`searchDialog` or
-`appearanceDialog`, both for a tab pick; at most 60 frames), and two frames
-later, after the kit's own return has run, and only if that id is still
-current, each asks the controller for a `focusIfLost` request on its
-fallback: the trigger, or the new tab's `connectorTab-<tab>` id. It asks only
-while focus is lost, so the kit's return to a live opener stands. Waiting for
-the popup matters because the page stays `inert` through a dialog's exit: a
+id and the popups shown as it starts: Search's or Appearance's own, or both
+for a tab pick. Each waits until those popup elements have left the document,
+by element rather than id, so a palette reopened during the exit, which
+reuses `searchDialog`, does not hold it. After at most 60 frames each goes on
+even if one remains. Two frames later, after the kit's own return has run,
+and only if the request id is still current and focus is lost, each asks the
+controller for a `focusIfLost` request on its fallback: the trigger, or the
+new tab's `connectorTab-<tab>` id. The kit's return to a live opener stands.
+The wait matters because the page stays `inert` through a dialog's exit: a
 check made then counts focus the kit has already returned inside an inert
 subtree as lost, and its request, deferred behind the still-open dialog
-below, would later take focus from that dialog's own return. A newer focus request, such as the heading of a page reached by Back
+below, would later take focus from that dialog's own return. A tab pick also
+drops its fallback once any navigation follows its write, Back included,
+which leaves the focus request id unchanged when only the hash moves: the
+connector tabs activate on focus, so a stale request would write the tab
+again. A newer focus request, such as the heading of a page reached by Back
 before the return runs, takes precedence. The palette
 input carries `autofocus`, so the browser focuses it as the dialog's popover
 shows, in the commit, rather than in the kit's opening frame. Each palette open is its own `Dialog` instance (keyed by an open
