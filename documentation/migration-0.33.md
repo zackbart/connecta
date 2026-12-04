@@ -14,7 +14,7 @@ the sections in order, then [verify](#verify).
 | 0.32                                                                                  | 0.33                                                                                                                                    |
 | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `identity.connectorAccess`                                                            | A pool per audience, with `tools` and `members`. A guarded `{ tool, requireReadOnly: true }` grant becomes a pool with `readOnly: true` |
-| Top-level `grant`                                                                     | `maintainers`                                                                                                                           |
+| Top-level `grant`                                                                     | `maintainers` for actual administrators                                                                                                 |
 | Pool `grant`                                                                          | Pool `members`                                                                                                                          |
 | `describeConfig().hasGrant` (root and pools)                                          | `describeConfig().maintainers` and each pool's `members`                                                                                |
 | `identity.credentialAdministration`                                                   | `maintainers` (interactive)                                                                                                             |
@@ -49,6 +49,8 @@ historical, so follow [Move people to plain `/mcp`](./plain-mcp-upgrade.md).
 
 ## Maintainers and pool members
 
+The following describes the 0.33 layout.
+
 0.32 combined an identity resolver, a top-level `grant`, and pool `grant`
 callbacks. 0.33 reads access from two static lists in code:
 
@@ -56,8 +58,7 @@ callbacks. 0.33 reads access from two static lists in code:
   whole catalog, and every operator route. It is required whenever an inbound
   provider that admits people is configured.
 - Each pool's `members` names who reaches it: people at `/mcp/<pool>`, agents
-  as `"agent:<name>"` at `/agent/<pool>`. A pool serves exactly its `tools`,
-  intersected with nothing. A maintainer opens no pool implicitly.
+  as `"agent:<name>"` at `/agent/<pool>`. A pool serves its `tools`. The legacy `identity.connectorAccess` intersection was removed. A maintainer opens no pool implicitly.
 
 ```ts
 // 0.32
@@ -96,9 +97,11 @@ actually use: its endpoint's tools intersected with that identity's old
 connector permissions, including read-only guards. Write that effective set
 into the new pool. Copying an old pool's broader `tools` verbatim would widen
 access because 0.33 has no second intersection. A person previously admitted
-to plain `/mcp` with restricted connector permissions needs a pool and a new
-`/mcp/<pool>` client URL, not a maintainer entry. Maintainers have the whole
-root catalog and administrative authority.
+to plain `/mcp` with restricted connector permissions belongs in a people pool.
+A maintainer entry confers administrative authority. Connector `members` can
+narrow the catalog for maintainers and pool members. Verify each caller’s
+effective access under [connector membership](./auth.md#connector-members),
+pool tool grants, and the applicable read-only and write rules.
 
 For example, suppose Alice administered the deployment, while Bob's old team
 pool listed `crm` and `tickets` but his `connectorAccess` allowed only
@@ -109,13 +112,20 @@ maintainers: ["user_alice"],
 pools: {
   team: { tools: ["tickets.search"], members: ["user_bob"], readOnly: true },
 },
-// Delete identity and all grant callbacks; Bob connects at /mcp/team.
+// Delete identity and grant callbacks. In 0.33 Bob uses /mcp/team; in 0.62.0 he uses /mcp with his one assigned pool.
 ```
 
-A read-only guard applies to the whole new endpoint. If an audience previously
-had both writable tools and guarded reads, separate those into explicit pools
-with the appropriate `readOnly` choice rather than dropping the guard. Then
-update clients to the intended endpoints.
+In 0.33, a read-only guard applies to the whole endpoint; separate writable
+tools and guarded reads into explicit pools. In current versions, use one
+people pool with exact write exceptions instead:
+
+```ts
+team: { members: ["user_bob"], tools: ["tickets.search", "crm.update_contact"], readOnly: true, writes: ["crm.update_contact"] },
+```
+
+Put only previously allowed write addresses in `writes`, and the guarded read
+in `tools`. See [pools](./auth.md#pools) to verify refused writes and
+[plain MCP membership and reconnection](./plain-mcp-upgrade.md) for current clients.
 
 ## Management
 
@@ -205,8 +215,10 @@ holds its tools.
    [deploying guide](./deploying.md#agent-endpoints-behind-cloudflare-access)
    has the steps and the checks to repeat until the change settles. Never
    bypass any other path.
-4. Run `connecta doctor --pool <pool>` with the agent's token; doctor checks
-   `/agent/<pool>` for a `cta_` token and requires `--pool`.
+4. Run `connecta doctor --url <deployment-url> --pool <pool>` with the agent's
+   token in the environment. Doctor also probes `/health`, which needs separate
+   Worker-level Access service credentials when protected. See
+   [Doctor credentials](./deploying.md#verify-and-diagnose).
 
 [Agent endpoints](./auth.md#agent-endpoints) owns the path, auth, and
 membership contract.
@@ -216,8 +228,9 @@ membership contract.
 In 0.32 a `cta_` token reached a Workspace connector's `subject` mapping,
 which usually answered nothing for a caller without a principal. In 0.33 an
 agent never reaches the mapping. It acts as the `owner` of the pool it came
-through; in a pool without one the connector is absent for it, as a personal
-connector is. People always act
+through. In 0.33 an owner-less agent pool still lists a mapping-subject
+Workspace connector, and its calls fail `auth_required`. Starting in 0.34 the
+connector is absent and a call by address fails `unknown_address`. People always act
 as themselves through the mapping, in any pool. A fixed `subject` address
 still applies to every caller.
 
@@ -270,17 +283,19 @@ The bundled operator UI needs no change.
 
 ## Security fix: pre-auth listen buffering
 
-Versions 0.29.0 through 0.32.0 buffered the whole body of an unauthenticated
+In the fetch core, versions 0.29.0 through 0.32.0 buffered the whole body of an unauthenticated
 `POST` carrying `Mcp-Method: subscriptions/listen` to `/mcp` or `/mcp/<pool>`,
 with no byte cap, before authentication and request admission. An anonymous
 client could hold unbounded memory per request without taking an admission
 permit. No credential or data was exposed; the risk is memory exhaustion.
 
-0.33 authenticates first, then checks endpoint admission, before reading any
+The 0.33 fetch core authenticates first, then checks endpoint admission, before reading any
 body on `/mcp`, `/mcp/<pool>`, and `/agent/<pool>`. A pre-dispatch read takes
 at most 64 KiB; past that, connecta answers 413 with JSON-RPC code `-33006`
 and stops reading. The new `/agent/*` Access bypass therefore does not reopen
-the issue.
+the issue. The 0.33 Node adapter already read up to its own configured cap
+before core authorization, defaulting to 10 MiB. See [Node startup](./deploying.md#start-on-node)
+for current Node body and aggregate limits.
 
 What operators should know:
 
@@ -348,12 +363,16 @@ pools: {
    replacement. Releases after 0.37.1 use generic unknown-option errors;
    use this guide for replacements.
 2. Sign in as a maintainer and confirm plain `/mcp` and the operator UI work.
-3. Run `connecta doctor --pool <pool>` with each agent's token, and confirm
+3. Run `connecta doctor --url <deployment-url> --pool <pool>` with each agent's
+   token in the environment; provide separate Worker-level Access service
+   credentials for `/health` when protected, as described in [Doctor](./deploying.md#verify-and-diagnose). Confirm
    the same token at `/mcp` is refused.
-4. Confirm a pool member sees exactly that pool's tools at `/mcp/<pool>`.
+4. Confirm allowed and denied access for a pool member: in 0.33 use `/mcp/team`;
+   in 0.62.0 use plain `/mcp` with the person's one assigned pool. Follow the
+   [reconnection instructions](./plain-mcp-upgrade.md) and verify connector
+   membership, pool grants, and read-only/write rules.
 5. For Workspace, call a read in an agent's personal pool and confirm it acts
-   as the pool's owner. In the base pool, confirm Workspace connectors are
-   absent: search finds none of their tools and a call fails
-   `unknown_address`. The same holds in any pool without an owner, even one
-   that lists a Workspace connector with a subject mapping.
+   as the pool's owner. For a mapping-subject connector in an owner-less agent pool, confirm 0.33
+   lists it but calls fail `auth_required`; starting in 0.34 search omits it
+   and calls fail `unknown_address`.
 6. Confirm each `<agent>-<user>` pool lists only the agent in `members` (the current construction rule).

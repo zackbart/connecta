@@ -13,28 +13,9 @@ For hosted MCP removals, follow [Migrate hosted MCP presets](./hosted-mcp-migrat
 
 ## Node transport and egress
 
-On Node, serve with `listen()` from `@zackbart/connecta/node` and install the
-exact `undici@6.29.1` peer. `listen()` installs the owned sender for every
-maintained-provider request, including reads, remote MCP writes, and downstream
-OAuth token, registration and revocation POSTs. It connects directly by default
-or through an explicit HTTP(S) CONNECT `proxy` option on `listen()`. Ambient
-`NODE_USE_ENV_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` and host proxy dispatchers do
-not configure the owned sender. Remote MCP reads and OAuth discovery GETs retain
-native fetch and need their own host proxy policy.
-
-A Node host serving `connecta.fetch` without `listen()` has no owned sender.
-Every maintained-provider write, every reviewed POST read and every remote MCP
-write is refused before sending; each worked in 0.34.1. Downstream OAuth
-credential POSTs also require the owned sender. For example, the reviewed
-`vercel_api_read` POST to `/v1/registrar/domains/availability` requires `listen()`
-even on a read-only endpoint.
-
-Before upgrading a deployment that needs a proxy, configure
-`listen(connecta, { port: 3000, proxy: "http://proxy.example.com:8080" })` for
-owned sends and retain the host's separate native-fetch proxy policy for reads
-and discovery. An uncertain OAuth refresh requires fresh authorization rather
-than replaying the spent token. Follow [Node startup](./deploying.md#start-on-node)
-for proxy credentials, TLS trust and startup requirements.
+Starting in 0.35, Node deployments need the owned sender for maintained-provider
+writes, reviewed POST reads, remote MCP writes and downstream OAuth credential
+POSTs. Start through `listen()` and follow [Node startup and proxy requirements](./deploying.md#start-on-node).
 
 ## Provider response media and path hardening
 
@@ -171,7 +152,8 @@ programs that name an old tool or argument must be updated before upgrading.
 A hatch call now names an operation in Tithe.ly's documented v1 reference and
 is checked against its parameters before anything is sent; an unknown path or
 parameter is refused with the nearest match. Every write goes through
-`tithely_api_write`, which always requires approval. `sensitiveFields:
+`tithely_api_write`, a destructive-write route. The host determines whether
+and when to prompt, including approval for a whole program. `sensitiveFields:
 "return"` now widens only the hatch; the named reads never carry an
 organization's bank or legal details. A 429 or 5xx answer keeps its code but
 no longer carries Tithe.ly-specific wording.
@@ -201,7 +183,8 @@ admit only indexed operations with the matching read/write verdict. The former
 mutate hatch's arbitrary paths, unreviewed parameters and use for reads retire.
 Every write uses GET at Breeze but still follows Connecta's write route.
 `assign_tag` and `record_check_in` formerly used the non-destructive write
-route; their hatch replacements now require write approval on every call.
+route; their hatch replacements use a destructive-write route. The host
+determines whether and when to prompt, including approval for a whole program.
 Trailing-slash paths formerly accepted by the legacy hatch, such as
 `/people/`, are refused; use the indexed path without its trailing slash.
 
@@ -327,7 +310,7 @@ entries that name the old tools or arguments before upgrading.
 | Before                                                        | After                                                                                                                                |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `pco_api_get`                                                 | `pco_api_read`                                                                                                                       |
-| `pco_api_mutate`                                              | `pco_api_write` (always destructive and approval-gated)                                                                              |
+| `pco_api_mutate`                                              | `pco_api_write` (destructive-write route)                                                                                            |
 | No operation discovery                                        | `pco_api_search` and `pco_api_details` (no account-data reads)                                                                       |
 | Hatch `query: [{name,value}]`                                 | `query: { name: value }`; repeated names use the indexed array form where declared                                                   |
 | Per-call `version`                                            | Removed; request a reviewed product-pin update for another version                                                                   |
@@ -396,7 +379,8 @@ rotation through the provider's own credential-management workflow.
 | `list_webhook_subscriptions`    | GET `/webhooks/v2/webhook_subscriptions`                                    | Use `data` attributes for event name, URL and active state; signing keys remain absent.                                                                                                                                               |
 
 Moving an additive named write to `pco_api_write` changes its annotation to
-destructive: every hatch write requires host approval. Paths remain concrete
+destructive. The host determines whether and when to prompt, including approval
+for a whole program. Paths remain concrete
 `/<app>/v2/...` paths. Metadata-only search/details are reads; a guessed write
 on a read-only endpoint remains refused.
 
@@ -506,9 +490,10 @@ deployment tokens and integration secrets remain withheld in every reply shape.
 
 The reviewed public OpenAPI pin adds four nondeprecated operations and changes
 eight request contracts; six new deprecated operations, including an integration
-secrets PUT, remain uncallable. Configured teamId remains default routing with
-intentional teamId/slug/null overrides, consistently across hatches, named tools
-and uploads. This does not restrict a token's team access. See [Vercel setup](./providers.md#vercel).
+secrets PUT, remain uncallable. Without `pin`, configured `teamId` is a
+routing default and supported call selectors can override it within the token's
+permissions. With `pin: { teamId }`, the selector must resolve to the pinned team.
+See [Vercel setup](./providers.md#vercel) for selectors, pins and the tools covered.
 
 Numeric hatch `query.until` remains a first-page time-window anchor; continuation
 uses the signed token. Raw opaque vendor tokens cannot replace signed tokens.
@@ -535,13 +520,14 @@ continuation, rather than failing the read.
 
 ## GitHub
 
-GitHub now exposes seven tools: four `github_api_search`, `github_api_details`,
+In 0.35 GitHub exposes seven tools: four `github_api_search`, `github_api_details`,
 `github_api_read`, `github_api_write` hatches plus `list_scopes`, `search_scoped`
 and `merge_pull_request`. Update deployment instructions and programs using
 removed names. The hatch indexes an immutable official API description, with
 reviewed repository reads and the existing release writes. Every operation outside
 that allowlist is refused. The generic hosted MCP connection is still separate.
-[GitHub setup](./providers.md#github) owns App credentials and permissions.
+[GitHub setup](./providers.md#github) owns the current inventory, including
+`list_pull_requests`, and App credentials and permissions.
 
 | Removed tool     | Replacement through `github_api_write`               | Argument mapping                                                                                 |
 | ---------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -669,7 +655,13 @@ argument can widen pin scope or reveal a stored secret. Operator setup is in
 
 ## Gmail
 
-Gmail is the approved exception to decision 0014's four-hatch default:
+Gmail 0.47 and later exposes `gmail_api_write` and named tools that send,
+delete, and change settings. An existing OAuth compose grant can already authorize
+sending. Before upgrading, review the [scope and access changes](./deploying.md#upgrade-an-existing-deployment)
+and restrict each pool to its intended Gmail tools. To retain draft-only writes,
+grant only the intended draft tools and omit `gmail_api_write`.
+
+In 0.35 Gmail is the approved exception to decision 0014's four-hatch default:
 `gmail_api_search`, `gmail_api_details` and `gmail_api_read` are added;
 there is no `gmail_api_write`. Draft writes remain exclusively in
 `create_draft` and `update_draft`; sending is never available. All nine named
@@ -716,7 +708,7 @@ release makes Gmail full read-write and adds `gmail_api_write`; see
   distinguished from malformed complete JSON. A dispatched draft write is
   never replayed and an unknown outcome requires reconciliation.
 
-No new privacy-widening argument or scope is introduced. MIME decoding,
+In 0.35 no new privacy-widening argument or scope is introduced. MIME decoding,
 attachment-id rotation, size provenance, one-MiB download limits and refusal
 to replace drafts with carried content remain enforced. The read hatch uses
 paths relative to `/gmail/v1/users/me` and cannot select another subject,
@@ -741,8 +733,9 @@ The revision and 1–100 supported GA request kinds are mandatory. Preview
 comments/suggestions remain refused. Generic create sends only Google's title
 payload; use `create_document` for create plus initial text and partial recovery.
 
-Unsigned `e:` index cursors no longer work; start an indexed read without a
-cursor, then pass `page.nextCursor` with the same arguments. Cursors bind the
+Discard unsigned `e:` cursors. Start with `get_document({ documentId, withIndexes: true })`.
+Pass its `page.nextCursor` as `cursor` on the next `get_document` call with
+`withIndexes: true` and the same read arguments. Cursors bind the
 connection, owner, read arguments and document content/revision. Terminal
 pages omit `nextCursor` instead of returning null. There is no vendor pageToken
 protocol for Docs. Fields may narrow between named pages.

@@ -18,16 +18,19 @@ Keep the existing database, connector ids, owner partitions, and vault key.
    metadata, and preserve the credential encryption key. Stop traffic and all
    background writers; drain OAuth callbacks and refreshes. Keep a recoverable
    0.37.1 deployment and its installed package until verification completes.
-2. For Workers KV, use 0.37.1's installed
-   `examples/worker/scripts/copy-kv-to-d1.mjs` and `kv-to-d1.wrangler.jsonc`.
-   Follow that version's `examples/worker/README.md#upgrading-from-028`:
-   wait for stable KV, run `--maintenance`, resolve invalid entries and
-   conflicts, run `--maintenance --verify`, switch to D1 under maintenance,
-   verify, then run `--maintenance --mark-live` before reopening traffic.
-   The underlying API is `copyKvToD1(kv, db, { source })` from
-   `@zackbart/connecta/d1`; finish every returned cursor, verify hashes and
-   expiries, and call `markKvToD1Live(db, source)` before cutover. Never copy
-   stale KV over a database that has accepted new writes.
+2. For Workers KV, use the 0.37.1 `examples/worker/README.md#upgrading-from-028`
+   as the reference for stabilization and matching listing/hash passes. Its
+   script requires Wrangler resolvable from the script location and authorized
+   remote bindings for both resources. Deployments using a profiled `cf` CLI
+   can instead use the tagged README's guarded in-Worker `copyKvToD1` route,
+   with Cloudflare setup, backups and deployment through their approved CLI.
+   Under maintenance, run `copyKvToD1(kv, db, { source, cursor })` from
+   `@zackbart/connecta/d1` through every cursor, then run a fresh pass with
+   `{ source, verify: true, cursor }` through every cursor. Resolve all invalid,
+   conflict and mismatch counts before switching to D1. Perform controlled D1
+   and OAuth checks only after exact comparison, and call
+   `markKvToD1Live(db, source)` before reopening traffic. Never copy stale KV
+   over a database that has accepted new writes.
 3. For Node's pre-SQLite JSON state, stop the server and run the bridge CLI:
 
    ```sh
@@ -67,7 +70,11 @@ SQL deployment; revoke superseded credentials at their providers.
 
 ## Verify
 
-Run `connecta doctor --pool <pool>` with each agent's token. Open each shared
+Run `connecta doctor --url <deployment-url> --pool <pool>` with each agent's
+token in the process environment. The 0.37.1 Doctor takes its credentials through
+that environment. Doctor also probes `/health`, which needs separate Worker-level
+Access service credentials when protected; see [Doctor](./deploying.md#verify-and-diagnose).
+Keep any agent bypass scoped to `/agent/*`. Open each shared
 and personal OAuth connection and make a controlled read. Confirm authorization
 works without an unsupported-layout warning, the intended SQL database is used,
 and the operator UI shows expected credentials and activity. Remove one-shot

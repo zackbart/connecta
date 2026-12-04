@@ -5,12 +5,11 @@ For upgrades to current versions, use [deployment upgrades](./deploying.md#upgra
 and [hosted MCP migration](./hosted-mcp-migration.md); the hosted selectors below
 are historical and cannot be used in current configuration.
 
-Cloudflare's part of this guide is superseded: `cloudflare()` now selects its
-implementation by `auth` and its key connector is complete on its own. Follow
-the [provider auth migration](./provider-auth-migration.md#cloudflare) for
-Cloudflare; the Cloudflare lines below record the transition shipped in 0.29.0 only.
+For current Cloudflare API upgrades, use the [0.35 mappings](./provider-migration-0.35.md#cloudflare);
+for hosted connections use [hosted MCP migration](./hosted-mcp-migration.md).
+The Cloudflare lines below record the transition shipped in 0.29.0 only.
 
-All three providers now default to hosted MCP. `surface: "api"` explicitly
+In 0.29 all three providers default to hosted MCP. `surface: "api"` explicitly
 selects a REST complement and accepts only its API-specific options. The old
 Vercel/Cloudflare API modes are no longer complete alternatives; Notion retains
 all operations required by its distinct integration identity. Adding `surface: "api"` keeps
@@ -26,11 +25,9 @@ connectors: [
 ]
 ```
 
-Notion has since moved to auth-selected implementations: `surface` is gone,
-and `auth: { type: "oauth" }` or `{ type: "token" }` selects hosted MCP or the
-REST connector. Upgrade with the
-[provider auth migration](./provider-auth-migration.md#notion); the rest of
-this paragraph records the rules shipped in 0.29.0.
+The maintained Notion provider was removed; follow the
+[0.35 removal migration](./provider-migration-0.35.md#remove-infisical-notion-and-mixpanel).
+The rest of this paragraph records the rules shipped in 0.29.0.
 Notion preserves headless/internal-integration capabilities. Add explicit
 `surface: "api"` to retain that identity and migrate old REST names to
 `integration_*`, for example `search` to `integration_search`, `create_page`
@@ -54,8 +51,8 @@ include `cf-r2-jurisdiction` only when the bucket needs it. This remains a write
 `execute` remains a write even when its program only calls GET.
 Writable endpoints may run `execute`; `readOnly` endpoints refuse it.
 
-Vercel's `surface` and ownership rules were later replaced: `auth` now selects
-the implementation. See the [provider auth migration](./provider-auth-migration.md#vercel).
+For current Vercel API upgrades, use the [0.35 mappings](./provider-migration-0.35.md#vercel);
+for hosted connections use [hosted MCP migration](./hosted-mcp-migration.md).
 The Vercel guidance shipped in 0.29.0 follows for history. For Vercel, authorize the owning teams in hosted OAuth, migrate discovery/logs,
 domain listing/adding, deployment cancellation and file uploads to live MCP
 schemas, and keep the independently authorized REST complement for value-safe
@@ -65,7 +62,5 @@ category. Raw hatches refuse all published REST counterparts, including project
 creation/update. Do not copy REST argument
 shapes into vendor tools, even when a tool name is unchanged.
 
-Every provider's table is retired with `surface`; the provider auth migration
-maps their names ([Notion](./provider-auth-migration.md#notion),
-[Cloudflare](./provider-auth-migration.md#cloudflare),
-[Vercel](./provider-auth-migration.md#vercel)).
+The historical reconciliation tables were retired with `surface`; use the
+current migration links above.
