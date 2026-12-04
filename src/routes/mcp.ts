@@ -522,6 +522,7 @@ function serveMcp(
       if (activity) bindActivityRequest(requestScope, activity);
       const client: McpClientContext = {};
       registerSkills(server, registry, baseUrl, {
+        readOnly,
         requestScope,
         requestSignal,
         probeTimeoutMs: opts.config.discovery.probeTimeoutMs,
