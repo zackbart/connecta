@@ -22,15 +22,13 @@ from the contract reference.
 
 ## Start on Node
 
-Create a new deployment directory with the CLI. `init` refuses an existing
-path and pins the generated project's Connecta dependency to the CLI version:
+Create a new deployment directory with the CLI. `init` refuses an existing path and pins the generated project's Connecta dependency to the CLI version. Token rotation prints the raw one-time bearer to stdout; send it directly to the client's secret store through a private operator session or non-logging importer. See the [token handoff rule](../templates/node/README.md) before rotating:
 
 ```sh
 npx @zackbart/connecta init my-connecta
 cd my-connecta
 npm install
 npm run --silent rotate-token -- local-machine
-# Save the returned cta_ token privately. It is shown only once.
 npm start
 ```
 
@@ -132,10 +130,7 @@ ends or is canceled. TLS certificates for both proxy and destination use Node's
 normal trust configuration; TLS interception requires operator-configured trust.
 
 The sender ignores `NODE_USE_ENV_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` and global
-dispatchers. Remote MCP reads retain native fetch and its proxy settings; the
-explicit `proxy` option controls only owned sends. Set the host's native-fetch
-proxy policy too if the remote server requires proxy egress for discovery and
-reads. CONNECT failure before destination dispatch is a known unsent failure;
+dispatchers. Ordinary remote MCP resource reads use native fetch and its proxy settings. The `listen({ proxy })` option controls owned sends, including OAuth discovery. Set the host's native-fetch proxy policy too if ordinary resource reads require proxy egress. CONNECT failure before destination dispatch is a known unsent failure;
 a connection failure after a write dispatch is unknown and non-retryable.
 Neither case automatically repeats the write. A credential POST is never
 replayed by the sender, including after HTTP 421, a reset or a 503. An uncertain
@@ -165,8 +160,7 @@ verified ingress behavior and the cases that still require verification.
 
 ## Agent endpoints behind Cloudflare Access
 
-Agents use `/agent/<pool>`, which connecta authenticates with the `cta_` token
-alone and which ignores Access context entirely
+In the shipped Worker example, agents use `/agent/<pool>` with a stored `cta_` token; this endpoint ignores Access context entirely
 ([agent endpoints](./auth.md#agent-endpoints)). Behind Access, the edge must
 let those requests through without an Access login or service token.
 The Worker example's `alchemy.run.ts` declares both applications:
@@ -176,11 +170,7 @@ The Worker example's `alchemy.run.ts` declares both applications:
    [Cloudflare Access on Workers](./auth.md#cloudflare-access-on-workers)
    describes. It still protects every other path and supplies `ctx.access` to
    human routes.
-2. For each hostname agents use (the `workers.dev` hostname, each Custom
-   Domain, each route host), add one more **self-hosted** Access application.
-   In the dashboard, set the domain to that hostname and the path to
-   `agent/*`. Give it a single policy whose action is **Bypass** and whose
-   include rule is **Everyone**. Through the API:
+2. The example already creates the primary-host bypass in `ConnectaAgents`. For additional agent ingress hosts managed by this stack, add public `<host>/agent/*` destinations to `ConnectaAgents` in `alchemy.run.ts` and redeploy the same stage. Keep the single Everyone Bypass policy. For a deployment whose control plane does not already manage the Access application, create a self-hosted application through its dashboard or API with a public destination for each host's `agent/*` path and one Everyone Bypass policy:
 
    ```json
    {
@@ -191,30 +181,16 @@ The Worker example's `alchemy.run.ts` declares both applications:
    }
    ```
 
-   The more specific hostname-and-path application takes precedence over the
-   Worker-level one on matching paths only. Do not use a Worker destination
-   for it: a Worker destination belongs to one application, and a second one
-   is refused with 409 `destination belongs to another application`. For the
-   same reason a second hostname without Access is not an alternative.
+   The more specific hostname-and-path application takes precedence only on matching paths. Do not use a Worker destination for it: a second Worker destination is refused with 409. A second hostname without Access is not an alternative.
 
-3. Point each agent at `https://<host>/agent/<pool>` with
+3. In the shipped Worker example, point each agent at `https://<host>/agent/<pool>` with
    `Authorization: Bearer cta_…` and drop its `CF-Access-Client-Id` and
    `CF-Access-Client-Secret` headers. The pool must list `"agent:<name>"`.
-4. Verify after the change has settled. Do not rely on a fixed wait: repeat
-   these checks until they agree for several consecutive rounds. Without
-   credentials, `/agent/<pool>`
-   reaches connecta (its 401 carries `WWW-Authenticate: Bearer`, not Access's
-   403 page), while `/mcp` and `/` still get Access's refusal. Then run
-   `connecta doctor --pool <pool>` with the agent's token.
+4. Verify every host in use after the change has settled; repeat checks until they agree for several consecutive rounds. For a primary-only custom-domain move, verify the old host remains protected. An unauthenticated `/agent/<pool>` probe reaches Connecta when it yields 401 with bare `WWW-Authenticate: Bearer` and `error.code: "host_auth_required"`. Unauthenticated `/mcp` and `/` must receive Access's refusal, which can be a Managed OAuth 401 with `realm="OAuth"` and an `invalid_token` body. Follow [Verify after deploying](../examples/worker/README.md#verify-after-deploying), then run [the Worker doctor check](#verify-a-worker-behind-access) against this Worker origin and a pool that lists the agent.
 
-The bypass makes `/agent/*` reachable from the internet without Access.
-Connecta answers there only an issued token of an agent listed in the pool,
-and gives every other spelling of the agent namespace a 404 before auth,
-because Access matches `/agent/*` after resolving dot segments, folding case,
-decoding unreserved escapes, and collapsing a leading `//`, while the Worker
-sees the raw path. Connecta never reads `ctx.access` at `/agent/*`.
-Pinning the Worker-level application's AUD on human routes is
-recommended hardening that connecta does not yet do.
+The bypass makes `/agent/*` reachable from the internet without Access. An agent presents a stored `cta_` token or a configured [Vercel workload bearer](./auth.md#vercel-workload-credentials) and must belong to the target pool. Connecta gives every other spelling of the agent namespace a 404 before auth because Access normalizes paths while the Worker sees the raw path. Connecta never reads `ctx.access` at `/agent/*`.
+
+Human routes use the audience Cloudflare validates at the Worker edge. For requests that arrive with an Access assertion and without `ctx.access`, [configure the assertion verifier with the Worker application's AUD](./auth.md#verify-the-assertion-when-access-context-is-missing). The verifier's configured AUD applies to fallback admission. Native `ctx.access` admission continues to trust the edge.
 
 ## Compose capabilities and access
 
@@ -247,7 +223,7 @@ existing-record migration.
 
 One deployment serves one tenant and may admit several people. Node uses Clerk
 for human auth; Access is Workers-only. With inbound auth, `maintainers` is
-required: they receive the whole catalog at plain `/mcp` and the operator UI.
+required: maintainers reach plain `/mcp` without pool restrictions and can use connectors that admit them. Their operator UI is the deployment management view.
 Maintainers belong to no pool. Every other person is listed in at most one
 pool's `members` and reaches it at plain `/mcp` too, so one client URL serves
 every person; a person in no pool gets the 404 there. Agents reach each pool
@@ -286,30 +262,13 @@ Every deployment must set `readOnly` in its configuration; startup fails without
 it, and the template and Worker example set `readOnly: false`. Each named pool
 inherits that value unless it sets its own. A writable endpoint (`false`) allows
 writes through `call_destructive_tool` and programs and marks `execute_code` as
-a write; the client decides what to approve. A read-only endpoint (`true`) omits
-write tools from search and describe and refuses every write call; provider
-guides may still name those tools. A pool serves exactly its `tools` to its
-`members`. See [pools](./auth.md#pools) before changing `readOnly`.
+a write; the client decides what to approve. Search and describe mark visible refused writes `callable: false`; native tool listings omit them. A read-only pool may allow exact writes through `writes`, subject to connector policy. A pool's `tools` and `writes` define its upper access bound, subject to connector members, identity and owner rules, and write policy. See [connector members](./auth.md#connector-members), [pools](./auth.md#pools), and the [endpoint and grant contract](./auth.md#writable-and-read-only-endpoints).
 
-The template and Worker example set `discovery: { catalogZeroTtlSeconds: 300 }`;
-the library default is 0. A remote MCP server built on the MCP TypeScript SDK
-answers `tools/list` with `ttlMs: 0` unless its author sets another value, which
-marks the list stale at once. With the default of 0, Connecta lists such a
-server again on every request. A value of one second or more reuses that list
-for that long, raised to `discovery.catalogMinTtlSeconds`; a value above
-`discovery.catalogMaxTtlSeconds` fails at construction. While a list is reused,
-calls use its tools and classifications, so a tool the downstream adds, or
-reclassifies from read to write, may go unseen until the window lapses and a
-listing succeeds. That is the bound already accepted for a server that omits
-`ttlMs`, through `discovery.catalogTtlSeconds` (default 300). A server that
-cannot be listed once the window lapses is handled as any expired catalog is.
-Set it to 0 only when every downstream change must be seen on the next request.
-[Read programs](./meta-tools.md#read-programs) owns the reclassification bound.
+The template and Worker example set `discovery: { catalogZeroTtlSeconds: 300 }`; the library default is 0. Zero leaves zero-TTL tool catalogs ineligible for cache reuse. A positive value allows a complete eligible listing to be reused while fresh, raised to `discovery.catalogMinTtlSeconds`; a value above `discovery.catalogMaxTtlSeconds` fails at construction. Calls use the cached classifications while fresh, so downstream changes may go unseen. An unscoped search may show expired entries while refreshing in the background, or report a connector it could not ask. For an immediate attempt, scope search to the connector and check catalog status. See [stale listings](./meta-tools.md#lexical-discovery) and [read programs](./meta-tools.md#read-programs).
 
 ## Connect an MCP host
 
-Every host gets the pool's endpoint URL and one credential: an agent token at
-`/agent/<pool>`, or the host's own OAuth sign-in at plain `/mcp`.
+Every host gets the pool's endpoint URL and one credential: a stored `cta_` token or configured [Vercel workload bearer](./auth.md#vercel-workload-credentials) for an agent listed in the pool at `/agent/<pool>`, or the host's own OAuth sign-in at plain `/mcp`.
 The rules below cover what differs between hosts. The examples name the
 host's server entry `crm`.
 
@@ -340,21 +299,7 @@ plain `/mcp`, so every host they use gets that pool's surface; give an agent's
 code-mode harness its own native agent pool if other harnesses share the meta
 pool.
 
-A paired Worker evaluation compared the three surfaces on the same 23 tasks
-with two models: Claude Sonnet 5.5 at five repeats and GPT-6-Luna at three
-([notes](https://github.com/zackbart/connecta/blob/main/eval/baselines/notes-surface-decision-w5-1.md)).
-Treat its results as guidance from that run, not a guarantee for other models:
-
-- **Keep `execute_code` on native pools.** Sonnet runs in a host without its
-  own code mode. With code off, its result paging took about twice the turns
-  and about 14 times the input tokens (a median of about 280,000 against
-  20,000), and it passed no more tasks.
-- **`executeCode: false` is a reasonable opt-in for hosts with their own code
-  mode.** Under Codex code mode it matched native's pass rate. It used fewer
-  tokens on joins and more on paging.
-- **The meta surface remains the default.** Native is the token-efficient
-  opt-in. It used fewer input tokens and less wall time at a similar pass
-  rate, but it did not take fewer turns.
+The meta surface is the default. Native pools keep `execute_code` by default; hosts that run their own programs can use `executeCode: false`.
 
 **opencode (v2).** Every tool runs unprompted by default, because the default
 permission rule allows everything. Add `ask` rules for the tools that can
@@ -493,17 +438,13 @@ Rely on the pool's `readOnly` and `writes` for protection.
 
 ## Verify and diagnose
 
-With the deployment running, replace the placeholder with its saved agent
-token and run doctor against a pool that lists the agent:
+With the deployment running, inject `CONNECTA_TOKEN` from the deployment secret store or use a private, Git-ignored dotenv file readable only by the operator. In the Node deployment, run:
 
 ```sh
-CONNECTA_TOKEN='<stored-cta-token>' npx connecta doctor --url http://localhost:8787 --pool local-machine
+npm run doctor
 ```
 
-Doctor checks health, the required executor, and the current meta-tool set, running a harmless program on each listed program route. A
-`cta_` token is checked at `/agent/<pool>` and needs `--pool`. `--pool` is for
-agent tokens only: with a person's credential doctor always checks plain
-`/mcp` and refuses `--pool`.
+Doctor checks health and the serving tool surface. It checks the meta-tool set on meta endpoints, and checks control tools and reports unavailable or stale catalogs on native endpoints. It runs a harmless program on each available program route. Native pools with code disabled skip execution. `--pool` requires a `cta_` token for an agent listed in that pool. With a person's credential doctor checks plain `/mcp` and refuses `--pool`.
 `--dotenv <path>` reads `CONNECTA_TOKEN`, `CF_ACCESS_CLIENT_ID` and
 `CF_ACCESS_CLIENT_SECRET` from that file when it exists; a variable already set
 in the process environment wins, and a missing file changes nothing. An
@@ -538,13 +479,16 @@ only the raw value. A server that deliberately re-encodes a credential it was
 sent into short identifier-shaped pieces is out of scope, because it already
 holds the credential. To see a failing response body or tool result,
 reproduce the request with a client you control.
-For a Worker protected by Access, `/health` still needs edge admission even
-though `/agent/*` bypasses Access. Use an Access service token admitted by the
-Worker-level policy for that check, alongside the agent token:
+
+### Verify a Worker behind Access
+
+For a Worker protected by Access, `/health` still needs edge admission even though `/agent/*` bypasses Access. Follow the [service-token policy procedure](../examples/worker/README.md#verify-after-deploying). Inject `CONNECTA_TOKEN`, `CF_ACCESS_CLIENT_ID`, and `CF_ACCESS_CLIENT_SECRET` from the deployment secret store, then run:
 
 ```sh
-CF_ACCESS_CLIENT_ID='<access-service-id>' CF_ACCESS_CLIENT_SECRET='<access-service-secret>' CONNECTA_TOKEN='<stored-cta-token>' npx connecta doctor --url https://connecta.example.com --pool assistant
+npx connecta doctor --url https://connecta.example.com --pool assistant
 ```
+
+Alternatively append `--dotenv .env.doctor` and keep that file Git-ignored and readable only by the operator.
 
 The service headers admit the health probe at the edge; only the `cta_` token
 authenticates the agent endpoint inside Connecta. If the operator UI is enabled, maintainer-authenticated
@@ -571,6 +515,7 @@ Use the failed check to choose the next step:
 | MCP 401                             | Check the saved token, declared agent, and slot state; rotated/revoked tokens refuse. Use `/agent/<pool>` with `--pool`.                                                                                                                                   |
 | MCP 404                             | Check the pool name and `members: ["agent:assistant"]`; an existing but inaccessible pool is deliberately indistinguishable from a missing one. For a person at `/mcp`, check they are a maintainer or in one pool's `members`; `/mcp/<pool>` always 404s. |
 | Doctor passes but a connector fails | Discover its tools in that pool, check credential status/account ownership, and perform a bounded read. Doctor does not prove downstream access.                                                                                                           |
+| `Native catalogs unavailable`       | Check the named connector status and credentials.                                                                                                                                                                                                          |
 | `Native discovery degraded`         | The named connectors did not answer and are listed from an older catalog. Check them with a scoped search; tools stay listed but calls check the live catalog.                                                                                             |
 
 After a fix, repeat doctor with the same client credentials and pool. Never
@@ -623,12 +568,7 @@ The current Node template already declares this dependency.
 For Node upgrades, retain the template's `listen` entrypoint and apply the
 [Node transport and proxy requirements](#start-on-node).
 
-An existing deployment adds `catalogZeroTtlSeconds` to the `discovery` object
-in its configuration; the current template and Worker example use 300. Choose a
-value no greater than the deployment's `catalogMaxTtlSeconds`. Without it,
-every remote MCP connector whose server sends `ttlMs: 0` is listed again on
-every request. The trade-off is the one stated in
-[Compose capabilities and access](#compose-capabilities-and-access).
+An existing deployment may optionally add `catalogZeroTtlSeconds` to its `discovery` configuration; the current template and Worker example use 300. Choose a value no greater than `catalogMaxTtlSeconds`. See [Compose capabilities and access](#compose-capabilities-and-access) for the freshness tradeoff.
 
 Before upgrading to 0.55.0 or later, check tool input schemas for an
 `x-mcp-header` declaration on a parameter of type `number`. A static tool that
@@ -703,10 +643,10 @@ Vercel workload admission and the separate Eve helper are also opt-in; existing
 agent tokens keep working. See [Vercel workload credentials](./auth.md#vercel-workload-credentials)
 and [Eve agents](./meta-tools.md#eve-agents).
 
-- [Move people to plain `/mcp`](./plain-mcp-upgrade.md) before starting a deployment that lists a maintainer in a pool or a person in several pools; both now throw at construction, and `/mcp/<pool>` answers 404.
+- [0.52 cutover: move people to plain `/mcp`](./plain-mcp-upgrade.md) before starting a deployment that lists a maintainer in a pool or a person in several pools; both now throw at construction, and `/mcp/<pool>` answers 404.
 - [Provider migration for 0.35](./provider-migration-0.35.md) collects provider upgrade actions for 0.35.0, including removal of Infisical, Notion, and Mixpanel factories.
 - [Migration to 0.34](./migration-0.34.md) covers the Overview landing page, Endpoints at `/endpoints`, default browser titles, and Workspace discovery in owner-less agent pools. No storage migration or token rotation is needed from 0.33.
-- [Split mixed pools](./pool-membership-upgrade.md) before starting a deployment that lists people and agents together; mixed membership now throws at construction.
+- [0.39 cutover: split mixed pools](./pool-membership-upgrade.md) before starting a deployment that lists people and agents together; mixed membership now throws at construction.
 - [Migration to 0.33](./migration-0.33.md) maps every removed access option to `maintainers`, pool `members`, and `agents`, moves agents to `/agent/<pool>`, and covers pool owners, token revisions, operator contract v2 with its operator route changes, and the pre-auth listen fix.
 - [Tokens issued before agents](./auth.md#agent-tokens-and-upgrading-from-earlier-tokens) stop admitting until each machine's token is bound once to a declared agent with `npm run adopt-token -- <token-id> <agent>` (Node) or `AccessTokenManager.adopt`, which keeps its secret. Human-bound tokens stay refused; issue those agents new tokens. Pool members name `"agent:<name>"` instead of matching token record ids.
 - [Retired layout migrations](./migration-retired-layouts.md) requires completing Node JSON → SQLite, Workers KV → D1, and every OAuth layout-2 grant conversion on 0.37.1 before upgrading. The new package no longer supplies those migrations.
@@ -737,6 +677,24 @@ inspect its value. Outstanding cursors signed with the old key fail
 page. Other deployment state and credentials remain in the database.
 
 ## Contributor reference
+
+### Host surface evaluation
+
+A paired Worker evaluation compared the three surfaces on the same 23 tasks
+with two models: Claude Sonnet 5.5 at five repeats and GPT-6-Luna at three
+([notes](https://github.com/zackbart/connecta/blob/main/eval/baselines/notes-surface-decision-w5-1.md)).
+Treat its results as guidance from that run, not a guarantee for other models:
+
+- **Keep `execute_code` on native pools.** Sonnet runs in a host without its
+  own code mode. With code off, its result paging took about twice the turns
+  and about 14 times the input tokens (a median of about 280,000 against
+  20,000), and it passed no more tasks.
+- **`executeCode: false` is a reasonable opt-in for hosts with their own code
+  mode.** Under Codex code mode it matched native's pass rate. It used fewer
+  tokens on joins and more on paging.
+- **The meta surface remains the default.** Native is the token-efficient
+  opt-in. It used fewer input tokens and less wall time at a similar pass
+  rate, but it did not take fewer turns.
 
 ### Implementation and evidence
 

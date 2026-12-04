@@ -78,14 +78,14 @@ cannot prove these rules.
 
 The source of truth is `*-linux.png`, produced on `ubuntu-latest` with the
 lockfile's Playwright Chromium. Both CI workflows use the same runner, Node 22,
-and `pnpm run test:browser:install --with-deps`. macOS runs fixture routing and
+and the repository's `install-chromium` action. macOS runs fixture routing and
 readiness checks but omits screenshot comparison. The update script refuses
 non-Linux hosts. Do not commit Darwin baselines.
 
-When Docker is unavailable, use the **Operator snapshots** workflow:
+When a matching Linux Chromium environment is unavailable or you want the CI runner's images, use the **Operator snapshots** workflow. The branch must point to the intended commit before dispatch:
 
 ```sh
-git push --force-with-lease origin <branch>
+git push origin <branch>
 gh workflow run operator-snapshots.yml --ref <branch>
 # Read the completed run ID from the Actions page or gh run list.
 gh run download RUN_ID --name operator-linux-snapshots \
@@ -94,15 +94,13 @@ gh run download RUN_ID --name operator-linux-snapshots \
 
 The workflow uploads all generated baselines and never commits them. Review the
 images and changed files, commit the intentional changes, and push again. The
-normal CI browser job must compare and pass against that commit. Snapshot
-updates run only through `workflow_dispatch`.
+normal CI browser job must compare and pass against that commit. The GitHub workflow runs only on manual dispatch.
 
-On a matching Linux runner, `pnpm install --frozen-lockfile`, install Chromium with the command above,
+On a matching Linux runner, `pnpm install --frozen-lockfile`, install Chromium with `pnpm run test:browser:install --with-deps`,
 then run `pnpm run test:browser:snapshots`. The normal command is
 `pnpm run test:browser`. Missing baselines fail CI; retries cannot bless them.
 Visual comparisons run in their own Playwright project without retries, so a
-mismatch fails on its first attempt. When any attempt fails, CI uploads
-the HTML report, actual/expected/diff images and traces as `playwright-report`.
+mismatch fails on its first attempt. CI uploads available Playwright report and result artifacts as `playwright-report` on failure or when test results exist. Visual failures retain a trace and screenshot comparisons can produce actual, expected and diff images. Behavior tests record traces on the first retry.
 Set `OPERATOR_VISUAL_INSPECT=1` to retain local screenshots under ignored
 `test-results/` for inspection, without updating committed baselines.
 
@@ -129,24 +127,6 @@ credential value. They collect
 CSP violations across every document and popup, and fail on unexpected network
 traffic. No credentials enter visual fixtures or screenshot baselines.
 
-`test/browser/operator-auth-recovery.spec.ts` serves the production UI and real
-operator routes with a trusted Worker Access context, serving the server's own
-contract v2. Each admission reads the contract first,
-so its read counts include one contract read per admission. It covers transient and
-rejected identity reads, missing shell context, delayed OAuth grant commits,
-catalog/auth reconciliation, and unreadable credential metadata, all without
-reloading the document. The repeated-refusal browser case drives ten focus and visibility returns
-160 ms apart with a controlled clock, checks the shared backoff and exhausted
-retry budget, then recovers without reloading. Store tests cover the same
-state transitions for 401, 403, and 503 refusals and debounced explicit Retry.
-Delayed config/detail cases in both runtimes and Chromium keep returning focus
-every 2.1 seconds, require eventual catalog/auth publication, and assert one
-recovery cycle. Store cases also preserve explicit Retry and sign-out while
-that cycle is pending. The Retry focus browser case uses a controlled clock to
-check click coalescing inside 150 ms and heading focus after a later Retry.
-Store tests defend bounded recovery and OAuth polling,
-atomic refresh publication, identity cancellation, and late-response fencing.
-Multi-connector browser cases assert scoped polling and cancellation after
-navigation, successful authorization, and failed status. The Clerk browser
-fixture holds sign-out pending to check that queued focus and later passive
-returns cannot restore operator data.
+`test/browser/operator-auth-recovery.spec.ts` exercises three Access browser cases: a transient failure on `/ui/data`; explicit Retry without document reload and navigation without starting OAuth; and a usable shell with one stalled connector plus Refresh reading only the selected connector.
+
+`test/operator-store.test.ts` covers bounded retries and pending sign-out fencing. `test/browser/operator-console.spec.ts` checks Retry heading and focus behavior. `test/browser/operator-ui.spec.ts` checks poll cancellation and sibling isolation.

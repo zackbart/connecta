@@ -8,12 +8,10 @@ Use this guide to change connectors in deployment configuration.
 Every connector accepts optional `readOnly?: boolean`, defaulting to `false`:
 `remoteMcp("notes", { url: "https://notes.example.com/mcp", auth: { type: "headers", headers: {} }, readOnly: true })`,
 `api("tickets", { readOnly: true, tools: [] })`, and maintained providers such as
-`stripe("billing", { purpose: "Revenue reports", auth: { type: "oauth" }, readOnly: true })`.
+`stripe("billing", { purpose: "Revenue reports", auth: { type: "apiKey" }, mode: "sandbox", readOnly: true })`. See [Stripe setup](./providers.md#stripe) for the operator-managed key.
 A custom `Connector` sets `readOnly: true` on its connector object.
 
-Only tools classified read appear in search and describe, and every write or
-unclassified tool call is refused before dispatch on every endpoint, including
-maintainers' plain `/mcp`, programs, `call_tool`, and `call_destructive_tool`.
+Search and describe list known write and unclassified tools with `callable: false`; native tool listings omit them. Every write-classified operation is refused before dispatch on every endpoint, including writes named in a pool's `writes`, maintainers' plain `/mcp`, programs, `call_tool`, and `call_destructive_tool`. See [refused writes](./meta-tools.md#refused-writes).
 Effective read-only is endpoint `readOnly` OR connector `readOnly`; connector
 `false` never widens an endpoint. Existing pool/deployment inheritance is unchanged.
 Guides may still name unavailable tools. The operator UI shows a Read-only badge.
@@ -32,7 +30,7 @@ To add one:
    variables or the encrypted vault. Choose shared or personal auth explicitly
    for the intended audience; agents cannot see personal-auth connectors.
 3. Add the id (all its tools) or exact `id.tool` addresses to the intended
-   pools' `tools`. Maintainers at plain `/mcp` already see the whole catalog.
+   pools' `tools`. Maintainers reach plain `/mcp` without pool restrictions and can use connectors that admit them.
    Follow [the agent pool layout](./auth.md#organizing-an-agents-pools) for an
    agent: a shared connector goes in the tool list of the lowest tier whose
    entire audience is authorized to use it (billing restricted to leads goes
@@ -64,11 +62,7 @@ const base = ["crm", "tickets"]; // the agent's lowest tier
 To remove `crm`, first disconnect its OAuth grant or delete its saved
 credential while the connector still exists, using a signed-in maintainer
 for shared auth. Each person disconnects their own personal account. Remove
-`crm` and all `crm.*` addresses from every pool (including tier tool lists),
-then remove its entry from `connectors`, unused imports, and unused secret
-configuration. Remove any pools left with no tools (empty `tools` fails
-construction), and update or retire clients pointing at those pools. Typecheck, restart/redeploy, run doctor, and confirm discovery
-and calls no longer find it. Removing configuration alone does not revoke a
+`crm` and its exact addresses from every pool's `tools`, `writes`, and shared tier constants. Remove its id from `unlisted` and `classification`, then remove its entry from `connectors`, unused imports, and unused secret configuration. Omit optional `writes` or `unlisted` when empty. Retire a pool only if neither `tools` nor `writes` leaves it any connector or tool access. Point affected clients at an authorized surviving endpoint or retire their configuration. Typecheck, restart/redeploy, run doctor, and confirm discovery and calls no longer find it. Removing configuration alone does not revoke a
 credential at the downstream service; revoke unused credentials there too.
 
 ## Choose a connector
@@ -149,10 +143,7 @@ integrations. In the installed package, `dist/providers/<name>/index.d.ts`
 and its imported declarations describe each factory's options. After adding
 a connector, use `search_tools` to discover its current tools and `connecta.skill("connector:<id>")` in `execute_code`
 to read its runtime guide; provider source skills are not installed files.
-Google Workspace
-providers require administrator-managed domain-wide delegation and a deployment
-mapping from admitted identity to the downstream account; an agent acts as its
-pool's `owner` instead ([auth guide](auth.md#pool-owners-for-google-workspace)).
+Supported Google product connectors can use administrator-managed domain-wide delegation or ordinary OAuth with `{ oauth, authScope }`. In delegation, a fixed `subject` names one account and a mapping `subject` resolves a person's account or the agent pool's `owner` ([auth guide](auth.md#pool-owners-for-google-workspace)). In OAuth mode, the connected grant follows `authScope` and ignores pool owners.
 A request must not choose its own account. Gmail sends and permanently deletes mail as
 destructive writes the host approves, and Drive never permanently deletes files. Google Docs setup and hatch limits are in
 [Google Docs setup](./providers.md#google-docs). Slides setup is in
@@ -190,7 +181,7 @@ See [Church Community Builder](./providers.md#church-community-builder)
 for OAuth setup, scope boundaries, permanent withholding, paging and limits.
 Tithe.ly's option works the same way; see [Tithe.ly](./providers.md#tithely).
 
-For delegated Google Forms setup, scopes, response privacy and refused publish/watch
+For Google Forms authentication setup, scopes, response privacy and refused publish/watch
 operations, see [Google Forms setup](./providers.md#google-forms).
 
 Google People's `sensitiveFields` option controls contact addresses, birthdays,
@@ -261,7 +252,7 @@ only in deployment code through the existing `classification` map:
 
 ```ts
 classification: {
-  crm: { list_tickets: "read", save_view: "read-repeatable", update_ticket: "write", internal_export: "hidden" },
+  crm: { list_tickets: "read", ensure_default_view: "read-repeatable", update_ticket: "write", internal_export: "hidden" },
 },
 ```
 
@@ -285,20 +276,12 @@ states:
   annotations. Setting it asserts that the call is safe to repeat, because the host
   may resend it and Connecta cannot tell a resend from a new call.
 
-`"read-repeatable"` is the opt-in for a tool whose source declares a write but which
-you have checked: `crm.save_view` above adds one immutable record. It serves as a read
-on every route, with read annotations, on read-only endpoints, through `call_tool`,
-in programs and under its plain native name. You accept that a host may resend it after
-a connection failure, so the vendor can receive the call twice; only use it where a
-repeat is harmless. Connecta itself still sends it at most once, as the next paragraph
-describes. Prefer `"read"`: if a vendor later declares a write, `"read"` fails safe and
-`"read-repeatable"` does not.
+An unannotated tool served as a read by `"read"` remains write-like at the source and is refused by `execute_read_code`. `"read-repeatable"` also admits reviewed source-write or unannotated tools to that route when the deployment accepts a possible host resend. For example, `crm.ensure_default_view` must atomically create at most one view for the same stable id and return the existing view on repeats without additional side effects. It serves as a read, but a host may resend it. Connecta keeps its one-attempt rule for write-like calls. Prefer `"read"`: if a vendor later declares a write, `"read"` fails safe and `"read-repeatable"` does not.
 
 Replay and failure decisions treat a call as a write when either its
 effective class or its source class is write. The source class is the verified
 server annotations;
-deployment overrides never change it. A write gets one wire attempt across
-OAuth renewal, reconnect, transport and authorization recovery, including program re-runs. After possible dispatch, its
+deployment overrides never change it. Connecta sends a write at most once per admitted call, including when OAuth renews or the transport reconnects. A tool call in a newly submitted program is a new call and can apply the write again. Reconcile an unknown outcome before issuing a fresh write. After possible dispatch, its
 failure also reports an unknown outcome with no retry or wait advice; a proven
 unsent failure retains its own recovery advice. Connector `readOnly` remains
 optional and composes with endpoint policy.
@@ -309,10 +292,7 @@ single attempt. Workers use native fetch with manual redirects; failures after
 dispatch remain unknown and non-retryable.
 
 Every answer on the MCP transport is bounded as it streams, and nothing past a
-bound is read. A tool's answer is bounded to the larger of `results.maxStashBytes`
-and 8 MiB, the default: a result larger than the result store can never be read
-whole. A listing page (`tools/list` and other `*/list`) is bounded to the 32 MiB
-catalog ceiling and any other answer to the tool bound. A JSON body past its
+bound is read. The transport bound for a tool reply is the larger of `results.maxStashBytes` and 8 MiB. Each `*/list` reply uses the larger of that tool bound and 32 MiB. Other replies use the tool bound, with HTTP errors and 202 responses handled as described below. Result retention has a separate stash budget and can decline a result the transport accepted. A JSON body past its
 bound, declared by `Content-Length` or counted, fails; on an event stream each
 event is bounded, progress and other events still arrive as they complete, and
 an answer resumed with `Last-Event-ID` is bounded and answered as the request
@@ -386,7 +366,7 @@ fall back to the meta names for a context built elsewhere.
 
 Mark every side-effecting tool `readOnlyHint: false`. On a writable endpoint
 writes use `call_destructive_tool` or a program, within the caller's grants; a
-`readOnly` endpoint refuses them and omits them from search. Client approval is independent of
+`readOnly` endpoint refuses them and marks visible refused writes `callable: false` in search and describe; native tool listings omit them. See [refused writes](./meta-tools.md#refused-writes). Client approval is independent of
 tool definition. Use declared output
 schemas when known; runtime observations cannot replace them.
 
@@ -422,8 +402,7 @@ literal header credentials with personal scope. Review
 [management permissions](./auth.md#management-permissions) before exposing a
 new integration or its authentication controls.
 
-Plain `/mcp` serves maintainers the whole catalog and every other person their
-single pool, so one URL can serve the meta-tools to `alice` and a native pool's
+Maintainers reach plain `/mcp` without pool restrictions and can use connectors that admit them. Other people reach their single pool at plain `/mcp`; its `tools` and `writes` define an upper access bound subject to connector members, identity and owner rules, and write policy. See [connector members](./auth.md#connector-members) and [pools](./auth.md#pools). One URL can serve the meta-tools to `alice` and a native pool's
 tools to `bob`. After changing a pool's `tools`, `readOnly`, `surface` or
 `executeCode`, check it as one of its members at plain `/mcp`, or as its agent
 at `/agent/<pool>`.

@@ -12,25 +12,23 @@ Use your host's tool search, call a known operation directly, and follow its
 repair or authorization handoff. Use `execute_code` for combined work when
 listed; without code, page results through the listed `read_result` tool.
 
-Meta endpoints expose six top-level tools, plus `execute_read_code` on a writable `/mcp` or `/agent/<pool>`. Read [the tool table](./meta-tools.md#the-meta-tools)
+Meta endpoints expose six top-level tools. An effectively writable meta endpoint also lists `execute_read_code` unless `execute.readRoute` is disabled. Read [the tool table](./meta-tools.md#the-meta-tools)
 for exact arguments and result envelopes. Follow the endpoint's supplied
 instructions and `skills` usage guide for deployment-specific context.
 
-| Work                                                               | Use                                                       |
-| ------------------------------------------------------------------ | --------------------------------------------------------- |
-| One known read, with usable arguments and a small result           | `call_tool`                                               |
-| Discover a tool, chain calls, combine services, or reduce a result | `execute_code`                                            |
-| One known write on a writable endpoint                             | `call_destructive_tool`                                   |
-| Obtain connector instructions                                      | `skills` with the returned guide name                     |
-| Start an authentication handoff no error has given you             | `authorize_connector`, using the returned recovery action |
+| Work                                                     | Use                                                              |
+| -------------------------------------------------------- | ---------------------------------------------------------------- |
+| One known read, with usable arguments and a small result | `call_tool`                                                      |
+| Discover, chain, combine or reduce reads                 | `execute_read_code` when listed, otherwise `execute_code`        |
+| A program that writes                                    | `execute_code` on a writable endpoint within the caller's grants |
+| One known write on a writable endpoint                   | `call_destructive_tool`                                          |
+| Obtain connector instructions                            | `skills` with the returned guide name                            |
+| Start an authentication handoff no error has given you   | `authorize_connector`, using the returned recovery action        |
 
 Whether the endpoint is read-only or writable is part of its tool
 descriptions. On a writable endpoint, programs and `call_destructive_tool` may
 write within the caller's grants, and `execute_code` is annotated as a write;
-the client controls approval. On a read-only endpoint, search and describe omit
-write tools and every write call is refused with `read_only_endpoint`, even one
-a connector guide names; tell the user rather than looking for another route. A connector marked Read-only serves only read-classified tools even on a writable endpoint; writes and unclassified tools are omitted from search/describe and refused on every call path. Endpoint and connector restrictions compose by OR. Never change pool, identity, or `readOnly` to work
-around a refusal.
+the client controls approval. Search and describe mark visible writes that endpoint, pool, or connector policy refuses as `callable: false`. The native tool list excludes those writes. Calls to refused writes fail with `read_only_endpoint`. Tell the user about the restriction. A pool configured with exact `writes` grants can run the granted writes on a writable route, subject to connector policy. Honor the assigned endpoint and identity; do not change pool, identity, or `readOnly` to work around a refusal. See [refused writes](./meta-tools.md#refused-writes).
 [Routing between the call surfaces](./meta-tools.md#routing-between-the-call-surfaces)
 owns the full decision rules.
 
@@ -41,7 +39,7 @@ the connector when it is obvious. Read `catalogErrors`, `absence`, classificatio
 and required inputs before selecting a result. An empty search may mean a
 failed catalog or a service outside the caller's grants.
 
-For normal reads, keep discovery, calls, and reduction in one program when the
+For normal reads, use `execute_read_code` when listed, otherwise `execute_code`. Keep discovery, calls, and reduction in one program when the
 schemas suffice; return the answer rather than catalog matches. Use top-level
 `search_tools` for catalog inspection or to find one known write on a writable
 endpoint, then dispatch it with `call_destructive_tool`. An unfamiliar read
@@ -109,9 +107,7 @@ MCP request bodies default to a 4 MiB limit on every endpoint. Deployment code
 can set `admission.requests.maxBodyBytes`; `describeConfig()` reports its value
 and source. An oversized body returns 413 before tool dispatch. See
 [request admission and body limits](./architecture.md#admission-in-two-places)
-for Node's separate pre-auth buffer and the listen-classification bound. A `503`
-from Node before auth means all in-flight bodies together passed
-[`maxInFlightBodyBytes`](./deploying.md#start-on-node).
+for Node's separate pre-auth buffer and the listen-classification bound. Node returns pre-auth `503` either during shutdown or when an upload would exceed [`maxInFlightBodyBytes`](./deploying.md#start-on-node). Check whether the process was draining before adjusting the budget.
 
 Direct calls may return a preview and a result handle. Page the handle through
 `connecta.result` in a program using the returned offset and byte limits, or
@@ -184,10 +180,7 @@ const app = createConnecta({
 ```
 
 The rate must be a finite number from 0 through 1. Set 1 for a short diagnostic
-window, then return it to 0. Sampling is independent of the caller's
-`diagnostics` argument. Enable Workers observability logs in the deployment's
-Wrangler configuration (`observability.logs.enabled: true`). Its own sampling
-may reduce captured records further. The configured logger receives
+window, then return it to 0. Sampling is independent of the caller's `diagnostics` argument. The Alchemy example enables Workers Logs by default. For production overrides, set `observability` on `Cloudflare.Worker` in `alchemy.run.ts`, for example `observability: { enabled: true, logs: { enabled: true } }`. In a separately Wrangler-managed deployment, set `observability.logs.enabled` in its deployment config. Cloudflare's own sampling may reduce captured records further. The configured logger receives
 `connecta.timing` and one structured object when the MCP response body closes;
 `logger: "silent"` suppresses these records too. Consume or close streaming
 responses to finish their trace. An isolate-first-request flag means the first
@@ -210,15 +203,7 @@ These three count-only families always have `durationMs: 0`.
 `catalog.store` counts catalogs the request published to storage, with their
 serialized bytes and chunk count in `items`. A store the cache declined counts
 under one `catalog.store.refused.<reason>` family, across every catalog method:
-`zero_ttl` (the listing's TTL resolved to 0, usually a downstream `ttlMs: 0`
-with no `discovery.catalogZeroTtlSeconds`, so the entry is deleted rather than
-written), `partial` (not a complete single-page result), `expired` (its expiry
-passed before publication), `fenced` (the entry's address, generation or
-credential no longer matches the listing) and `ended` (the request, listing or
-cache scope ended first). A warm deployment whose remote MCP connectors show
-`catalog.store.refused.zero_ttl` and no `catalog.cache.hit` is relisting every
-catalog; after setting `catalogZeroTtlSeconds`, the same requests show
-`catalog.store` on the first listing and `catalog.cache.hit` after it.
+`zero_ttl` (the listing resolved to zero TTL; a positive `discovery.catalogZeroTtlSeconds` can make a `tools/list` response with `ttlMs: 0` eligible for reuse), `partial` (not a complete single-page result), `expired` (its expiry passed before publication), `fenced` (the entry's address, generation or credential no longer matches the listing) and `ended` (the request, listing or cache scope ended first). A zero-TTL refusal with no hits is consistent with repeat listings. For the same complete, cacheable tool catalog, expect a store on publication and a hit on a later lookup before expiry if the cache key and fences still match. The record aggregates all catalog methods and connectors.
 `connector.mcp`, `connector.api` and `connector.custom` split the invocation
 `connector` duration by the called connector's kind (`remoteMcp()`, `api()` or a
 custom connector without one); each invocation records exactly one of them.
@@ -265,7 +250,7 @@ cf --profile assistant o11y telemetry query \
 
 Select `connecta.timing` messages in the returned events and inspect their
 structured operation totals. Use the profile belonging to your deployment.
-The example reads telemetry only; it changes no Worker settings.
+The example reads telemetry only; it changes no Worker settings. The [Query Builder](https://developers.cloudflare.com/workers/observability/query-builder/) is an alternative.
 
 The example passes CLI dry-run validation; server acceptance has not been verified.
 Use `--dry-run` to validate the request locally without querying telemetry.
