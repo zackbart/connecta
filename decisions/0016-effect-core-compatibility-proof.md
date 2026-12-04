@@ -15,9 +15,11 @@ contract is the contributor HTTP dispatch section in
 [architecture](../documentation/architecture.md#production-http-dispatch-contributor-reference).
 No D3 budget acceptance follows from the earlier spike's approval.
 
+D.3 and D.7 shipped in 0.35.0. See [production HTTP dispatch](../documentation/architecture.md#production-http-dispatch-contributor-reference) and [native upward orchestration](../documentation/architecture.md#native-upward-mcp-orchestration-contributor) for current behavior and regression evidence. The acceptance requirements and 785,000-byte cap below are October 2026 conditions.
+
 The proof runner at [the final integration checkpoint](https://github.com/zackbart/connecta/tree/d0451f8e1ea683e0ac187058a58557a2df7cc282) compared the actual production dispatcher with a hash-pinned
 test-only snapshot of `src/server.ts` at `ac511e6b` (the reviewed pre-D3 dispatcher,
-unchanged from `a471a2a6`). Both graphs use the current lower native core and
+unchanged from `a471a2a6`). Both graphs use the checkpoint's lower native core and
 identical fixtures. Only the legacy baseline is substituted; the production
 candidate's source is unchanged apart from a test-only runtime marker. Exactly
 one server module must be visited per graph, and baseline drift, missed graphs,
@@ -25,7 +27,7 @@ removed real route selection and broken unmatched fallthrough are mutation-teste
 The obsolete prefix-layer transform/fixture are retired in the production
 PR (the workerd config now runs unmodified production), so intentional server changes cannot silently compare baseline to baseline.
 The historical runner and rejected MCP alternatives were retired by #1069 after direct production regressions moved into the server and Node adapter suites. Commands below reproduce the historical checkpoint, not current verification.
-Effect remains **4.0.5**, SDK **2.3.1**. D7 evidence and its approved SDK protocol
+The October 2026 proof checkpoint used Effect **4.0.5** and the MCP SDK **2.3.1**. See [package.json](../package.json) for current pins. D7 evidence and its approved SDK protocol
 leaves remain intact. The historical sections below describe the spike rather
 than current production routing.
 
@@ -233,7 +235,7 @@ exchange. It never imports Effect internals.
 | Public registration and Eve                    | Existing SDK-typed registration declarations stay unchanged. An Effect service is not a drop-in SDK McpServer class. No ambient stubs or public signature changes are proposed. An integrated Effect replacement has no Eve/packed-consumer equivalence claim.                                    |
 | Request isolation                              | Modern layers are disposed per exchange and run in actual workerd; route queues/body lifetimes are proven separately. Full Effect native/auth partition, cancellation, abandonment and capability-isolation parity is unproved and cannot inherit D.3's verdict.                                  |
 
-The approved D.7 implementation retains **both SDK protocol leaves**:
+The October 2026 acceptance conditions specified that the approved D.7 implementation retains **both SDK protocol leaves**:
 fresh `createMcpHandler` modern exchange and fresh JSON-enabled stateless legacy
 transport, with public SDK registration signatures unchanged. Move registration
 preparation, catalog/native selection, auth-elicitation policy, invocation and
@@ -281,7 +283,7 @@ they are not substituted for the official-Node table above. Official
 incremental Effect MCP measurements, retaining SDK, are 470,931 / 809,676 B;
 they remain informational because that replacement was rejected.
 
-## Reproduction and evidence boundaries
+## Historical reproduction at the pinned checkpoint
 
 After `pnpm install`, run `pnpm run build:operator-ui` and
 `node scripts/generate-version.mjs` once. Use Node 22 for these commands:
@@ -302,7 +304,7 @@ services. No deployments, release actions, human live-host OAuth acceptance,
 protocol feature expansion or cap changes are included. Focused runs do not
 replace the parent's unconditional full checks or integrated matrix refresh.
 
-## Production D3 cost acceptance
+## Production D3 cost acceptance (October 2026)
 
 The production adapter uses two request-free public routers per handler and
 direct public `effect/http/*` imports. Official Node22.23.4/zlib1.3.1-e00f703

@@ -3,9 +3,12 @@ status: accepted
 date: 2026-10-23
 issues: [703]
 supersedes: []
+amends: [0006-pools-are-the-access-model.md]
 ---
 
 # Native tools for clients with tool search, and agent identity
+
+**Implementation status:** Native tools, Vercel workload identity and the Eve package have shipped. See the [native contract](../documentation/meta-tools.md#native-tool-surface), [Vercel workload credentials](../documentation/auth.md#vercel-workload-credentials) and [Eve package](../packages/connecta-eve/README.md).
 
 Eve and Claude Code with tool search can search twice to reach a Connecta
 tool: first the client's catalog, then Connecta's `search_tools`. Eve 0.83.0
@@ -20,15 +23,19 @@ user sign-in are outside this work. This decision records the accepted choices
 and evidence for [#703](https://github.com/zackbart/connecta/issues/703);
 [the native prototype](https://github.com/zackbart/connecta/pull/977) and
 [the identity prototype](https://github.com/zackbart/connecta/pull/975) remain
-separate implementation PRs. Their behavior is not yet shipped on main.
+separate implementation PRs. In October 2026 their behavior was not yet shipped on main.
 
 ## Decision
 
-**Native is a pool option; meta remains the default.** A pool opts into
+Since #1472, people connect at plain `/mcp`. A maintainer receives meta and each other admitted person receives their pool's surface. Agents keep `/agent/<pool>`. See [the human endpoint migration](../documentation/plain-mcp-upgrade.md) and [the current meta list, including `execute_read_code` where enabled](../documentation/meta-tools.md#the-meta-tools).
+
+**Prototype decision: native is a pool option; meta remains the default.** A pool opts into
 `surface: "native"` on both `/mcp/<pool>` and `/agent/<pool>`. Plain `/mcp`
 keeps the six meta-tools. Select the surface in deployment code, rather than
 headers, query parameters or client negotiation: a client's cached catalog
 must describe the endpoint it will call.
+
+The exclusion of `authorize_connector` below was superseded by [0020](./0020-native-authorization-recovery.md); see the [live native contract](../documentation/meta-tools.md#native-tool-surface).
 
 A native pool lists each visible downstream tool, `skills`, and by default
 `execute_code`. Native with code is the recommended configuration for bounded
@@ -38,6 +45,8 @@ pending the large-catalog eval.
 bound result handles; that option is invalid on meta pools. Native endpoints
 do not list `search_tools`, either call wrapper, or `authorize_connector`.
 Auth errors still carry their operator handoff.
+
+The naming and current-verdict routing below were superseded by [0021](./0021-native-names-bind-classification.md); see the [live native contract](../documentation/meta-tools.md#native-tool-surface).
 
 Names are deterministic from connector and tool, normally `crm__get_person`,
 with a 48-character budget for client prefixes. Unsafe or long names use a
@@ -49,12 +58,18 @@ address in metadata and, when code is available, the description. Advertise
 no output schema: bounded content and truncation notices do not promise
 conforming structured content.
 
+Current schema behavior preserves ordinary object schemas, normalizes other object-representable schemas to an object root and omits a connector whose schema cannot represent object arguments. See [native tool schemas](../documentation/meta-tools.md#native-tool-surface).
+
 Served classification determines annotations: reads have `readOnlyHint: true`
 and `destructiveHint: false`; writes have the inverse. Both have
 `openWorldHint: true`. Hidden tools stay absent and uncallable. Endpoint or
 connector read-only policy omits writes and refuses guessed calls.
 
-Listing is one page without a cursor, because Eve 0.83.0 ignores subsequent
+**Current policy (#1409):** A `readOnly: true` pool with no exact `writes` grants refuses writes. With exact grants it presents as writable and allows only those writes, subject to connector-level read-only. See the [current policy](../documentation/auth.md#writable-and-read-only-endpoints).
+
+Later native listing keeps a complete eligible stale snapshot with stale metadata and conservative annotations. Otherwise the failed connector is omitted whole. The cache hint is 300 seconds for a healthy list and 60 seconds for a stale or incomplete one. See the [native surface contract](../documentation/meta-tools.md#native-tool-surface).
+
+**Prototype listing:** Listing is one page without a cursor, because Eve 0.83.0 ignores subsequent
 pages. Above the prototype's 1,000-tool cap, fail with guidance to narrow the
 pool or use meta; never silently truncate. A failed connector catalog is
 omitted whole with an operator warning, while healthy connectors remain
@@ -70,7 +85,7 @@ result bounds and single-attempt writes. Source or effective write still
 forbids automatic replay, as [0012](./0012-hosted-mcp-runtime-discovery.md)
 explains. A new presentation must not add another enforcement implementation.
 
-A host may have approved a cached read when the tool becomes a write before
+**Prototype stale-cache decision (superseded by [0021](./0021-native-names-bind-classification.md)):** A host may have approved a cached read when the tool becomes a write before
 dispatch. On a writable endpoint the call can then execute as a write without
 a fresh host approval; a read-only endpoint refuses it. The shorter cache hint
 only reduces the stale-list window for clients that honor it. Accept current
@@ -84,6 +99,8 @@ uses `credentialOwner: "app"`, and resolves its token per request. Default to
 the existing agent-token environment variable; permit a `getToken` callback
 for Vercel's `getVercelOidcToken()` or another token source. Do not automatically
 switch credential types or forward a user's identity.
+
+The #1409 current policy above qualifies the read-only pool choice below.
 
 **Approval defaults to `never()`** for unattended org agents. An explicit host
 policy or opt-in `gateWrites` asks before tools not annotated read-only,
@@ -108,7 +125,7 @@ ambient declarations can drift while core CI passes. The workspace package
 makes that contract explicit without imposing Eve on core consumers. It adds
 a package to build and publish while keeping versioning and releases unified.
 Remove the prototype subpath before release and retain the real-Eve drift
-check through the transition. The package implementation remains follow-up work.
+check through the transition. At the October 2026 prototype checkpoint, package implementation remained follow-up work.
 
 **Agent tokens remain; Vercel OIDC is optional.** Bind an immutable `team_...`
 ID, project and allowed environments in deployment code to a declared agent.
@@ -178,7 +195,7 @@ nor production vendors, large catalogs, Workers parity, OIDC, human approvals
 or concurrent-write behavior. Separate contract probes and real-Eve helper
 type/runtime checks passed; they do not extend the model eval's scope.
 
-The first independent security review of #975, at `3ab1bdb`, found no admission
+In October 2026, the first independent security review of #975, at `3ab1bdb`, found no admission
 bypass but required changes: Workers rejected the JWKS fetch's redirect mode,
 and valid dotted project names failed verification. Both failed closed. The
 review also recommended clearer bearer trust documentation and identified weak
@@ -189,11 +206,6 @@ ten targeted mutations fail as intended. Independent second-round acceptance
 is pending; passing prototype tests alone does not settle that review. No live
 project-token end-to-end check has been performed.
 
-The exclusion of `authorize_connector` from native pools is superseded by
-[0020](./0020-native-authorization-recovery.md) for recovery when catalogs fail.
-Current-verdict routing of a cached read, and names independent of classification,
-are superseded by [0021](./0021-native-names-bind-classification.md).
-
 ## Consequences
 
 Native with code is the recommended setup for bounded Eve pools after
@@ -202,7 +214,7 @@ Meta remains the default for clients without tool search.
 Client-native listing changes presentation, not the vendored API tool shapes
 chosen in [0014](./0014-api-tool-shape.md).
 
-The owner accepted these follow-ups:
+The owner accepted these follow-ups at the prototype checkpoint. Doctor, surface display, recovery, native activity and deferred Eve skills have since shipped; see the [native contract](../documentation/meta-tools.md#native-tool-surface), [operator UI](../documentation/operator-ui.md) and [Eve package](../packages/connecta-eve/README.md). Local large-catalog runtime coverage shipped; production-scale model task quality remains unmeasured.
 
 - **Workers parity:** require native list/call, modern and legacy dispatch,
   schemas, classification changes, write-once behavior and paging on workerd
@@ -224,7 +236,7 @@ The owner accepted these follow-ups:
 - **Activity:** add `native` as the invocation source while retaining address,
   classification and the existing payload-free facts; do not infer source from
   a `call_tool` or `call_destructive_tool` row.
-- **Plain `/mcp`:** defer a deployment-level surface option. Named pools already
+- **Plain `/mcp` (prototype; superseded by #1472 as noted above):** defer a deployment-level surface option. Named pools already
   select a stable surface. If added later, make it explicit code configuration
   with meta as default and no per-request toggle.
 - **Eve skills:** later add opt-in, lazy projection of connector guides as Eve
@@ -232,7 +244,7 @@ The owner accepted these follow-ups:
   initial helper to connection and instructions; do not inject every guide into
   every turn or treat a guide as an access grant.
 
-These follow-ups and package publication are not implemented by this record.
+At the October 2026 checkpoint these follow-ups and package publication were not yet implemented.
 Reconsider these choices if held-out catalogs lose discovery quality,
 approval staleness becomes unacceptable, or the workload bearer trust boundary
 does not match an operator's needs. Operator contracts belong in shipped

@@ -17,7 +17,9 @@ standard or [0013](./0013-rest-family-operation-index.md)'s index decision.
 
 ## Decision
 
-**B is the standard coverage hatch.** Every vendored API keeps indexed
+The [current hatch standard](../.claude/skills/add-provider/SKILL.md#the-agent-facing-surface-s) allows no hatch. A hatch exposes indexed search, details and read. Reviewed policy determines whether it includes write or upload. Discovery can describe operations the hatch refuses and can point callers to a separate named tool when one is declared.
+
+**B was the tested coverage hatch.** Every vendored API keeps indexed
 operation search, details, read and write over its reviewed pin:
 `<prefix>_api_search`, `<prefix>_api_details`, `<prefix>_api_read` and
 `<prefix>_api_write`. Together they retain full coverage of that pin.
@@ -44,7 +46,9 @@ authored tools without hiding hatch coverage. These thresholds are starting
 recommendations, not experimentally optimized limits. Track cumulative
 discovery text bytes as well as maximum result size.
 
-**Apply this in each provider's step-2 surface PR.** Step 1 stays
+#1072 later retired characterization goldens; see the [add-provider workflow](../.claude/skills/add-provider/SKILL.md#workflow).
+
+**Original step-2 acceptance condition.** Step 1 stays
 byte-identical. Tithe.ly's step 2 is the first to apply this decision; each
 later provider supplies its own affected eval evidence under 0011.
 
@@ -86,7 +90,7 @@ or a vendor-general coverage claim.
 
 ## Consequences
 
-Step-2 PRs retain the hatch, justify the curated set with workflow evidence,
+The original acceptance conditions required step-2 PRs to retain the hatch, justify the curated set with workflow evidence,
 and test discovery budgets and continuation alongside their reviewed golden
 changes. Curation adds declarations to maintain; B and C still require a
 reviewed pin, safety rules and semantics. This record changes the migration

@@ -11,7 +11,7 @@ supersedes: []
 Effect provider kit, one provider per PR, and holds each move to the
 characterization goldens of A.3 ([#900](https://github.com/zackbart/connecta/pull/900)).
 Decision 0010 ([#904](https://github.com/zackbart/connecta/pull/904), proposed
-and in review) designs the kit. This record uses 0010's vocabulary (`vendor`,
+and in review at the time of drafting) designs the kit. This record uses 0010's vocabulary (`vendor`,
 the `list`, `get`, `read`, `write` and `action` builders, `hatch`,
 `defineApiProvider`, `manifest`) and none of the details its review may still
 change. The kit decides how a provider is built. This record decides what a
@@ -24,6 +24,8 @@ provider folder holds and what agents see, so 23 migrations end in one shape.
 > `hosted.ts`, captured catalog, verdict map, hosted drift or hosted guide
 > remains. 0009's C.0a–C.0d carry out the deletion. The rules below are
 > amended in place, and the audit is historical.
+
+The two-step migration and its characterization golden gates are historical. #1072 replaced them with [current provider verification](../.claude/skills/add-provider/SKILL.md#verification) and [behavioral evidence](../eval/README.md#required-behavioral-checks).
 
 A historical audit of the 23 providers on `main` (`06515aff`), before 0012,
 found:
@@ -105,6 +107,8 @@ uses them to choose an implementation, and no executable code keeps a
 per-server coverage table. API drift inspects only the API contracts Connecta
 wraps; it does not watch hosted servers for a change of kind.
 
+The following K2 roster is historical; see the [current API sources and tool inventory](../documentation/providers.md#api-sources-and-tool-inventory).
+
 **K2. No maintained hosted composition.** C.0c moves the hosted halves of
 Stripe, Vercel, Cloudflare, Notion, Mixpanel and GitHub to separately
 configured generic MCP entries. It keeps their vendored API tools and
@@ -135,6 +139,7 @@ The layout applies only to vendored API implementations (0012).
 
 - **L1.** The root holds only the names above; everything else is under
   `evidence/` or `lib/`, and `lib/` holds TypeScript only.
+  Later, optional unshipped `eval/` was added: `fake.ts`, `tasks.ts` and `deploy.ts` appear together, with optional `worker.ts`. See the [current folder contract](../.claude/skills/add-provider/SKILL.md#the-folder-l).
 - **L2.** A standard folder has `api.ts` and `tools.ts`. No folder has
   `hosted.ts`. A folder still pending keeps its current layout under the
   ratchet until its step 1.
@@ -147,7 +152,7 @@ The layout applies only to vendored API implementations (0012).
   `skill.generated.ts` and a provider suite exist. `openapi.generated.ts`
   exists exactly when `evidence/openapi.json` does.
 
-**Goldens stay in `test/goldens/<provider>/`, not in `evidence/`:**
+**Historical migration evidence: goldens stayed in `test/goldens/<provider>/`, not in `evidence/`:**
 
 - Goldens record connecta's output through the registry, invocation and the
   credential vault. Evidence records the vendor's contract. One describes us
@@ -166,13 +171,13 @@ only the pinned original in `evidence/discovery.document.json` and derive
 OpenAPI in memory. The generated index still records the converted digest.
 The add-provider skill and architecture contract own the current rules.
 
-| Name                             | Format                                                                                            | Written by                      |
-| -------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------- |
-| `evidence/openapi.json`          | the pin: `{ url, revision, digest, latest?, options?, vendored? }`, today's `openapi.source.json` | `providers:spec --record`       |
-| `evidence/openapi.document.json` | the reviewed OpenAPI document, present only when the pin says `vendored: true`                    | a reviewed conversion           |
-| `evidence/value-safety.json`     | the candidates file, today's `value-safety.candidates.json`                                       | `providers:spec`, never by hand |
-| `evidence/pages/`                | `recording.json` (`retrievedAt`, `pages: [{ file, url, sha256 }]`) and the recorded public pages  | a recording script              |
-| `evidence/review.md`             | contributor narrative: verdict reasons, gaps, documentation-derived facts                         | a reviewer                      |
+| Name                             | Format                                                                                            | Written by                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `evidence/openapi.json`          | the pin: `{ url, revision, digest, latest?, options?, vendored? }`, today's `openapi.source.json` | `pnpm run providers:spec --provider <name> --record` |
+| `evidence/openapi.document.json` | the reviewed OpenAPI document, present only when the pin says `vendored: true`                    | a reviewed conversion                                |
+| `evidence/value-safety.json`     | the candidates file, today's `value-safety.candidates.json`                                       | `providers:spec`, never by hand                      |
+| `evidence/pages/`                | `recording.json` (`retrievedAt`, `pages: [{ file, url, sha256 }]`) and the recorded public pages  | a recording script                                   |
+| `evidence/review.md`             | contributor narrative: verdict reasons, gaps, documentation-derived facts                         | a reviewer                                           |
 
 Supplemental vendored contracts use a simple `<slug>.json` pin and a sibling
 `<slug>.document.json` in the provider's `evidence/` directory. An `endpoints`
@@ -238,7 +243,7 @@ checks, including Forms' hosted-absence check, and the rest.
 | `auth.ts`, `key.ts`, `scope.ts`                             | GitHub                                               | `lib/`                                                                                                                                                               |
 | `graphql.ts`                                                | Cloudflare                                           | `lib/`                                                                                                                                                               |
 
-`spec/provider-reviews/` keeps reviews that span providers.
+The proposed `spec/provider-reviews/` path for cross-provider reviews did not survive.
 
 ### D. `drift.json` version 2
 
@@ -276,7 +281,7 @@ Since 0012, a record describes only the vendored API contracts Connecta wraps.
   stay.
 - **D4.** No list is typed by hand. `endpoints` entries are keyed by an
   `operation` from `generated.operations`, never a hand-typed `method` and
-  `path`. `providers:check --record` writes their digests, and a manifest
+  `path`. `pnpm run providers:check --record --provider <name>` writes their digests, and a manifest
   operation without an entry is a finding. No check compares hosted names or
   annotations, and `reviewedAccess` and inventory acknowledgments are gone.
 - **Staleness is reported, not tested.** `providers:check` lists each manual
@@ -317,11 +322,13 @@ containing intra-component references.
 | exports, Knip entries, bundle baselines, README list, fixture and smoke lists | folder discovery (today)                     | `providers:generate`                    | `check:providers-generated`                               |
 | `openapi.generated.ts`                                                        | `evidence/openapi.json` and its document     | `providers:spec` (network, or `--file`) | `check:providers-generated` (header against pin, offline) |
 | `evidence/value-safety.json`                                                  | the pinned document                          | `providers:spec`                        | the provider's safety suite                               |
-| `endpoints` digests                                                           | the vendor's published pages                 | `providers:check --record`, explicit    | `providers:check`                                         |
+| `endpoints` digests                                                           | the vendor's published pages                 | D4, explicit                            | `providers:check`                                         |
 
 `providers:generate` stays offline. Anything that needs the network stays an
 explicit, reviewed action. A documented list of known MCP server URLs is
 operator documentation and never an input to generated code.
+
+**Original Conventions proposal, superseded by the compact-guide amendment under G.**
 
 **The Conventions section** is rendered from declarations and appended to
 the guide under `## Conventions`. It states what each declaration means for an
@@ -345,6 +352,8 @@ Facts that depend on a deployment (an overridden default page size,
 `index.ts` renders them at construction ahead of the guide, as it renders
 purpose and mode today.
 
+Single-source pin recording uses `pnpm run providers:spec --provider <name> --record`; offline generation uses `pnpm run providers:spec --provider <name> --file <path>`. See [current evidence rules](../.claude/skills/add-provider/SKILL.md#evidence-e) for reviewed compositions and deterministic Discovery conversion.
+
 ### G. The maintained guide
 
 The rendered guide is, in order: `# <heading>`, the connection context,
@@ -352,13 +361,13 @@ The rendered guide is, in order: `# <heading>`, the connection context,
 deployment instructions under `## <instructionsHeading>`.
 `ProviderContext.usageGuide` is the only renderer.
 
-| Belongs in `SKILL.md`                                                                            | Moves out                                                                          | To                                            |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | --------------------------------------------- |
-| The domain model: which ids join, which identifier is human-readable and which a UUID (P8)       | Imports, factory options, credentials, scopes, vendor allowlists, admission sizing | `documentation/providers.md`                  |
-| Vendor semantics no schema carries: units, time zones, eventual consistency, what a status means | Paging, hatch, write, error, `fields` and withheld-value conventions               | the generated Conventions                     |
-| Required sequences: resolve before writing, select an account first                              | Purpose, mode, region, account, `sensitiveFields`, `readOnly`, excluded products   | connection context in `index.ts`              |
-| Disqualifiers: what the provider will not do                                                     | Value-safety internals and review notes                                            | `safety.ts` comments and `evidence/review.md` |
-|                                                                                                  | Anything a schema already says (H13), source paths, INV ids                        | deleted                                       |
+| Belongs in `SKILL.md`                                                                            | Moves out                                                                          | To                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The domain model: which ids join, which identifier is human-readable and which a UUID (P8)       | Imports, factory options, credentials, scopes, vendor allowlists, admission sizing | `documentation/providers.md`                                                                                                                         |
+| Vendor semantics no schema carries: units, time zones, eventual consistency, what a status means | Paging, hatch, write, error, `fields` and withheld-value conventions               | The schemas, hatch descriptions and error messages carry generic rules. The generated Conventions carry provider-specific facts, as described below. |
+| Required sequences: resolve before writing, select an account first                              | Purpose, mode, region, account, `sensitiveFields`, `readOnly`, excluded products   | connection context in `index.ts`                                                                                                                     |
+| Disqualifiers: what the provider will not do                                                     | Value-safety internals and review notes                                            | Structured verdicts, reasons and acknowledged absences in `safety.ts`. Review rationale in `evidence/review.md`.                                     |
+|                                                                                                  | Anything a schema already says (H13), source paths, INV ids                        | deleted                                                                                                                                              |
 
 **Amended (compact provider guides).** Guides spent a third of their bytes on
 boilerplate repeated across providers. Conventions now carry only
@@ -403,7 +412,7 @@ P1–P13 retire with the proxies. Their generic halves, such as P1's
 no-rewrite rule and P11's relayed tool errors, stay shared transport
 behavior.
 
-`parseSkill` keeps reading fragments only for providers in `PENDING.step2`.
+During the completed 2026 migration, `parseSkill` kept reading fragments only for providers in `PENDING.step2`.
 The PR that empties that list deletes the fragment parser,
 `ProviderSkill.fragments` and the `content` frontmatter.
 
@@ -420,6 +429,8 @@ page. Each later step-2 PR moves its provider's setup there from `SKILL.md`
 and `integrating.md`.
 
 ### S. The agent-facing surface (step 2)
+
+S1–S6 record the original surface. [The current surface rules](../.claude/skills/add-provider/SKILL.md#the-agent-facing-surface-s) include S7, which routes wording through `RoutePhrases` for the serving surface.
 
 **S1. Hatch names.** A provider has no hatch, or exactly
 `<prefix>_api_search`, `<prefix>_api_details` and `<prefix>_api_read`, plus
@@ -453,6 +464,8 @@ passed back unchanged. A read that pages through one record's content takes
 offsets and page numbers inside the cursor, and cursor bytes stay as 0010 Q5
 decides. A hatch read keeps the vendor's own query and returns
 `{ hasMore, nextCursor?, param, in }`, naming where the cursor goes (H10).
+
+**2026 status:** Hatch paging now supports vendor-parameter and top-level cursor continuation; continue only when a cursor is present. See the [current paging workflow](../.claude/skills/add-provider/SKILL.md#hatch-admission-and-paging).
 
 **S3. One result envelope.**
 
@@ -493,7 +506,8 @@ Infisical's `metadataOmitted` (withheld values) and Drive's
   example, Google revision-guarded `batchUpdate` with HTTP 400 and a
   structured precondition reason → `conflict`; Stripe HTTP 429 with
   `code: "lock_timeout"` → `conflict`. Neither is overridden by the fallback.
-- A write is never resent and never advertised as retryable once it may have
+- **Current served-write policy:** A served write with an uncertain outcome requires reconciliation and is never automatically resent, including when it carried a key. Recovery can mention a deliberate repeat with the same key and exact arguments only when the key is proved to protect the whole call and only while the vendor retains that key. The historical transport exception below applies to direct transport use with proven vendor idempotency. See the [served write recovery contract](../documentation/meta-tools.md#argument-recovery).
+- **Historical #902 migration evidence:** A write is never resent and never advertised as retryable once it may have
   reached the vendor. A 5xx or a connection lost after sending is a
   non-retryable `connector_call_failed` whose outcome is unknown, unless the
   write carried an idempotency key. A write answered 401 is an unknown outcome
@@ -509,7 +523,7 @@ Infisical's `metadataOmitted` (withheld values) and Drive's
   safety does not withhold it.
 
 Step 2 deletes the provider's own mapper; the kit's vendor table is the
-mapping. Provider suites and `failures.json` enforce S4, since a catalog
+mapping. As migration evidence, provider suites and `failures.json` enforced S4, since a catalog
 cannot show it.
 
 **S5. `fields`.** Every named read (`list_*`, `get_*`, `search_*`) and the
@@ -518,6 +532,8 @@ the result (into each item for a list). It applies after value-safety
 redaction and the privacy projection, so it can only narrow. A first segment
 that is not an output property is `invalid_args`. The REST hatch's `select`
 is renamed `fields`.
+
+**Current S5 implementation:** Before dispatch, named reads reject unknown segments wherever the validator can resolve a closed set of declared properties in the result or item schema. Indexed hatches validate only roots before dispatch and refuse a nonempty selection when no response properties are declared. Deeper misses can produce bounded warnings in nonempty responses. See the [current surface rules](../.claude/skills/add-provider/SKILL.md#the-agent-facing-surface-s).
 
 **S6. Privacy is deployment configuration.** No tool takes `raw`,
 `includeSensitive`, `sensitiveFields`, `unredacted`, or any argument that widens
@@ -530,6 +546,8 @@ that loses something an agent may need either keeps it or points to the hatch
 provider's step 2.
 
 ### Two steps, and what conformant means
+
+These sections describe the completed migration, including its historical golden gates. See [repository verification](../AGENTS.md#verification) and the [add-provider skill](../.claude/skills/add-provider/SKILL.md) for the current standard and evidence.
 
 | Level    | Means                                                                               | Enforced by                                                                                                    |
 | -------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -579,7 +597,7 @@ Tool shape follows [0014](./0014-api-tool-shape.md).
   EVERY step-2 PR.
 - The provider leaves `PENDING.step2`.
 
-### Enforcement
+### Enforcement (completed migration plan, 2026-10)
 
 - **One list.** `PENDING` in `test/provider-standard.ts` holds `step1` and
   `step2`. All 23 providers started on both, and `step1` is always a subset
@@ -621,11 +639,12 @@ Tool shape follows [0014](./0014-api-tool-shape.md).
   in a provider that is not pending. `check:providers-generated` refuses a
   stale `generated` block, Conventions section or `skill.generated.ts`.
 
-Until S.1 lands, no folder can pass D2 or G, because nothing writes
-`generated` or the Conventions yet. No new provider can be added before S.1,
-so S.1 comes next.
+S.1 shipped and #1072 removed the migration exemptions. Every maintained provider meets the current standard from its first PR. See the [authoring workflow](../.claude/skills/add-provider/SKILL.md#workflow).
 
-### Migration batches
+At the time, no folder could pass D2 or G before S.1 because nothing wrote
+`generated` or the Conventions. New providers had to wait for S.1.
+
+### Migration batches (completed migration plan, 2026-10)
 
 Each item is one PR. Each must pass `pnpm run check` and include a `.changes/`
 fragment. A provider's step 2 follows its own step 1 and may trail the rest
@@ -663,7 +682,9 @@ to C.0c. Which APIs stay vendored or gain coverage is not decided here.
    tasks with fresh results and updates affected fixtures, baselines and
    maintained guidance. The first Tithe.ly eval proves only its own tasks.
 
-### Remaining open questions, with recommended answers
+### Questions from the original migration review
+
+See S3 for question 3, S6 for question 4, and S1 for questions 5–6.
 
 3. **`items` or a named key.** Recommended: `items`. Programs get one
    `outputKeys` shape and one loop, the tool name already names the noun, and
@@ -691,13 +712,14 @@ to C.0c. Which APIs stay vendored or gain coverage is not decided here.
 - **Deployments see two kinds of change.** Step 1 changes nothing agents see.
   Step 2 renames tools and arguments, and each one is a breaking, documented
   change. Operators find setup in one page instead of in agent guides.
-- **New providers wait for S.1.** Every new provider meets the standard from
+- **Historical: new providers wait for S.1.** See the current status under Enforcement.
+  Every new provider meets the standard from
   its first commit, and none can until S.1 lands.
 - **Hosted MCP is not a provider (0012).** APIs get one authored shape and
   reviewed contracts. Hosted servers get generic deployment configuration and
   the server's live shape, and operators own the old K1 assessments.
 - **Reconsider if** Tithe.ly's eval shows the standard shape costs accuracy;
   if a vendor cannot express its paging through `limit` and `cursor` without
-  losing a capability agents use; or if `PENDING` stops shrinking for a
+  losing a capability agents use; or if `PENDING` stopped shrinking during the 2026 rollout for a
   release. A stalled list means the two-step cost is too high, and the steps
   should merge for the remaining providers.
