@@ -183,7 +183,10 @@ const ChargeCashPaymentMethodParams = Schema.Struct({
   "donorId": Schema.String.pipe(Schema.annotateKey({ description: "The ID of the donor" })),
   "paymentMethodId": Schema.String.pipe(Schema.annotateKey({ description: "The ID of the payment method to charge" })),
   "amount": Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1)).pipe(
-    Schema.annotateKey({ description: "The amount to charge to the payment method" }),
+    Schema.annotateKey({
+      description:
+        "Amount to charge. Overflow's public schema does not specify the unit for this field. Verify it against a known gift before authorizing a charge.",
+    }),
   ),
   "campaignId": Schema.optionalKey(Schema.String).pipe(Schema.annotateKey({ description: "The ID of the campaign" })),
   "subcampaignId": Schema.optionalKey(Schema.String).pipe(
@@ -497,10 +500,7 @@ const initiateRefund = post("initiateRefund", "/contributions/:contributionId/in
     "contributionId": Schema.String.pipe(Schema.annotateKey({ description: "The Id of the contribution to refund." })),
   },
   success: Schema.String,
-}).annotate(
-  Summary,
-  "Issue a refund for an eligible cash gift (contribution or donation) under $1,000, including duplicate gifts",
-);
+}).annotate(Summary, "Start a refund for an eligible cash contribution under $1,000, including a duplicate gift.");
 
 export const getDeposits = get("getDeposits", "/deposits", {
   query: {

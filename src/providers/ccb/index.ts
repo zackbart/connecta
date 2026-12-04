@@ -234,7 +234,7 @@ export const ccb = defineApiProvider<CcbOptions>({
     writeEnabled: writable,
     pathExample: "/individuals/42",
     notes: () => ({
-      read: "Read people and individual profiles, households and families, groups and memberships, events and attendance, campuses, forms and responses, processes and queues, schedules and assignments, notes, pledges, donations, contributions and giving metrics. Discover the exact operation with ccb_api_search, then inspect ccb_api_details.",
+      read: "Read people and individual profiles, households and families, groups and memberships, events and attendance, campuses, forms and responses, processes and queues, schedules and assignments, notes, pledges, scheduled gifts and giving counts by period. Per-gift transactions and amounts require legacy CCB v1, outside this connection. Discover the exact operation with ccb_api_search, then inspect ccb_api_details.",
       write:
         "Update, edit or change a person's email or phone; create people and new individual profiles, pastoral notes, group memberships and events; add person to group, change group role, record attendance and change phone number. Discover the exact operation with ccb_api_search, then inspect ccb_api_details. Use ccb_api_write for the requested change; the host may ask the user to confirm. Writes require authorized configured scopes.",
     }),

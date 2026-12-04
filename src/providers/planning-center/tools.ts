@@ -886,7 +886,7 @@ function tools(connection: Connection, call: Call, defaultPageSize: number): Too
       name: "get_plan",
       writeSteps: { plan: "once", items: "once", team: "once" },
       description:
-        "Get one plan with its times, order of service, and scheduled team in a single call. Reports truncated sections past 100 rows; the hatch pages the remaining items and team.",
+        "Read one plan's times, order of service and scheduled team using three bounded requests. Items and team members each start with up to 100 rows. If a section is truncated, use pco_api_read on the plan's indexed items or team_members path and page through that collection.",
 
       input: input({ serviceTypeId: SERVICE_TYPE_ID, planId: PLAN_ID }, ["serviceTypeId", "planId"]),
       output: record(

@@ -461,7 +461,7 @@ export const MODE_COPY: Readonly<Record<StripeMode, { title: string; blurb: stri
       title: "Stripe (production)",
       blurb: "production — live money and real customers",
       warning:
-        "This is a PRODUCTION Stripe connection. Every write moves real money against real customers, and a refund cannot be undone. If a request could plausibly be a rehearsal, route it to a sandbox connector instead.",
+        "This is a PRODUCTION Stripe connection. Writes change live Stripe data and can move real money. Refunds cannot be undone. Use a sandbox connection for rehearsals.",
       rate: "100 requests per second",
     },
     sandbox: {

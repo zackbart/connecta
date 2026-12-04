@@ -1308,7 +1308,7 @@ export function driveTools({
       name: "move_file",
       writeSteps: { parents: "once", write: "once" },
       description:
-        "Move a Drive file or folder into another folder or shared drive, out of the folder it is in now. Can change who has access to it.",
+        "Move a Drive file or folder into another folder or shared drive, out of the folder it is in now. Can change who has access to it. Moving an item into a shared drive can transfer its ownership to that drive.",
       // Destructive: a file inherits sharing from its folder, so a move can
       // revoke access granted through the old folder or grant it through the
       // new one, and moving into a shared drive hands ownership to the drive.
@@ -1390,7 +1390,7 @@ export function driveTools({
     {
       name: "share_file",
       description:
-        "Share a Drive file or folder with a user, group, domain, or anyone with the link, at a role up to writer. Sends no email unless asked; never transfers ownership.",
+        "Grant Drive access to a user, group, domain, or anyone. Shared drives also support fileOrganizer and organizer. Confirm intent before granting domain or anyone access. Those grants are link-only by default and can be made discoverable with allowFileDiscovery. User and group notification emails are opt-in.",
       annotations: destructive,
       contract: contracts.share_file,
       run: (args, ctx) =>

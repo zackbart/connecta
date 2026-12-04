@@ -20,7 +20,7 @@ export function docsBinding(connection: Connection) {
   return googleHatchBinding(connection, {
     index: DOCS_INDEX,
     review:
-      "All three frozen Docs methods; batch writes require a current revision and 1–100 reviewed GA request kinds. Preview comments and suggestions are refused.",
+      "All three frozen Docs methods; batch writes require a current revision and 1–100 reviewed GA request kinds. Preview comment and suggestion mutations are refused.",
     refuse: (call) =>
       call.op.path.endsWith(":batchUpdate")
         ? googleBatchGuard(call.body, { kinds: REQUEST_KINDS, revision: true, max: 100 })

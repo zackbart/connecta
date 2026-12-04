@@ -115,7 +115,7 @@ function admissionPolicy(maxConcurrency: number): ConnectorCallAdmissionPolicy {
 const API_TOKEN_CREDENTIAL: ConnectorCredentialConfig = {
   label: "Cloudflare API token",
   description:
-    "A scoped API token (user or account token), not a Global API Key. Grant only the permissions this connector needs, on only the accounts and zones it serves. It is sent only to api.cloudflare.com, stored encrypted, and never displayed.",
+    "A scoped API token (user or account token), not a Global API Key. Grant only the permissions this connector needs, on only the accounts and zones it serves. The token is stored encrypted and never displayed. The connection sends it to api.cloudflare.com by default. A configured baseUrl proxy receives the bearer token, so use a proxy you trust with it.",
   placeholder: "Paste API token",
 };
 

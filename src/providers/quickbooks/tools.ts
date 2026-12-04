@@ -74,7 +74,7 @@ export function quickbooksTools({
       limit: {
         default: pageSize,
         max: 100,
-        description: "Rows per page, default 25, at most 100. A bounded extra row detects continuation.",
+        description: `Rows per page, default ${pageSize}, at most 100. A bounded extra row detects continuation.`,
       },
       cursor: "bound",
       cursorScope: { realmId: options.realmId, environment: options.environment },

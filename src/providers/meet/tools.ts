@@ -47,7 +47,7 @@ const instant = (description: string) =>
 
 const MEETING_CODE = /^[a-z]+-[a-z]+-[a-z]+$/;
 const spaceRef = name(
-  "Space name spaces/<id>, a meeting code such as abc-mnop-xyz, or its https://meet.google.com/ link.",
+  "Space name spaces/<id>, meeting code such as abc-mnop-xyz, or bare link such as https://meet.google.com/abc-mnop-xyz. For a link with extra URL components, pass the code alone.",
   "^(?:spaces/|https://meet\\.google\\.com/)?[A-Za-z0-9_-]{1,128}$",
 );
 const spaceName = name(
@@ -464,7 +464,7 @@ export function meetTools({ connection }: { connection: Connection }): ApiTool[]
     read(connection, {
       name: "get_space",
       description:
-        "Get one Google Meet space by name, meeting code or meet.google.com link: join link, dial-in, settings, and its active conference record if a meeting is under way.",
+        "Get one Google Meet space by name, meeting code or bare meet.google.com link: join link, dial-in, settings, and its active conference record if a meeting is under way.",
       input: Schema.Struct({ space: spaceRef }),
       output: SpaceRecord,
       fields: true,

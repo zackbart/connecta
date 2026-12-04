@@ -678,7 +678,7 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
     {
       name: "get_document",
       description:
-        "Get one Google Doc as readable markdown-ish text per tab, with its title and revisionId; withIndexes adds the start/end indexes edits target. Cannot search or list documents.",
+        "Get one Google Doc as readable markdown-ish text per tab, with its title and revisionId; For edit indexes, use suggestions: inline and withIndexes: true. Cannot search or list documents.",
       annotations: { readOnlyHint: true },
       input: schemas.GET_DOCUMENT_INPUT,
       output: schemas.GET_DOCUMENT_OUTPUT,

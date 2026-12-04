@@ -149,7 +149,7 @@ export const forms = defineApiProvider<FormsOptions>({
     notes: () => ({
       read: "Paths are relative to /v1. Full vendor JSON follows the same privacy and permanent value-safety boundary as named reads. Responses page with top-level cursor from page.nextCursor; never pass a raw pageToken. query.pageSize accepts integers from 1 to 5000; omit it for the default. fields selects response data; query.fields is Google's wire mask.",
       write:
-        "Only create and batchUpdate are admitted. Batch bodies require 1–100 requests, one reviewed kind each, and writeControl.requiredRevisionId from a current read. Publish settings and all watches are refused. No idempotency key or automatic replay.",
+        "Only create and batchUpdate are admitted. Google publishes the new form and enables responses by default. Set unpublished: true to keep it unpublished. Batch bodies require 1–100 requests, one reviewed kind each, and writeControl.requiredRevisionId from a current read. Publish settings and all watches are refused. No idempotency key or automatic replay.",
     }),
   },
   tools: formsTools,

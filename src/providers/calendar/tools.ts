@@ -72,7 +72,7 @@ const eventId = described(
 const sendUpdates = Schema.optionalKey(
   described(
     Schema.Literals(["all", "externalOnly", "none"]),
-    "Who Google emails about this change; omit for Google's default.",
+    "Requested guest notifications: all guests, non-Google Calendar guests only (externalOnly), or none. Omit for Google's operation default.",
   ),
 );
 const timeZone = described(
@@ -654,7 +654,7 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
     write(connection, {
       name: "create_event",
       description:
-        "Create one event, with guests, reminders, recurrence or a new Meet link. Sends invitations only as sendUpdates says. Not a free/busy check.",
+        "Create one event, with guests, reminders, recurrence or a new Meet link. Google can still send some creation emails. Using sendUpdates: none can prevent syncing to external calendars. Not a free/busy check.",
       destructive: false,
       input: Schema.Struct({
         calendarId: optionalCalendarId,
@@ -689,7 +689,7 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
     write(connection, {
       name: "quick_add_event",
       description:
-        "Create one event from a sentence such as 'Lunch with Bob tomorrow at noon', parsed by Google. Invites nobody unless sendUpdates says so.",
+        "Create one event from a sentence such as 'Lunch with Bob tomorrow at noon', parsed by Google. Use sendUpdates to request guest notifications.",
       destructive: false,
       input: Schema.Struct({
         calendarId: optionalCalendarId,
@@ -835,7 +835,7 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
     write(connection, {
       name: "move_event",
       description:
-        "Move an event to another calendar the user can write, changing its organizer calendar. Not a time change; use update_event for that.",
+        "Move a default Google Calendar event to a calendar the user can write, changing its organizer calendar. For time changes, use update_event. Google refuses other event types.",
       destructive: true,
       input: Schema.Struct({
         calendarId: optionalCalendarId,
@@ -862,7 +862,7 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
     write(connection, {
       name: "delete_event",
       description:
-        "Delete an event, or one occurrence by its instance id; guests are told only as sendUpdates says. A deleted event stays cancelled, not restorable here.",
+        "Delete an event, or one occurrence by its instance id; use sendUpdates to request guest notifications. A deleted event stays cancelled, not restorable here.",
       destructive: true,
       input: Schema.Struct({ calendarId: optionalCalendarId, eventId, sendUpdates }),
       output: Schema.Struct({ calendarId: Schema.String, eventId: Schema.String, deleted: Schema.Boolean }),

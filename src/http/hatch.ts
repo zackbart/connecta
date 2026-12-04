@@ -866,7 +866,8 @@ export function hatch(
   };
   const Matched = Schema.optionalKey(
     Schema.String.annotate({
-      description: "The request or response field this operation was found by; call its tool to read the field.",
+      description:
+        "The declared request or response field that matched the search. Use details to inspect its contract. For actual data, choose a reviewed read with the field in its response.",
     }),
   );
   const RefusalReason = Schema.optionalKey(
@@ -922,7 +923,10 @@ export function hatch(
           }),
         ),
         cursor: Schema.optionalKey(
-          text(1, 512).annotate({ description: "page.nextCursor from the previous search with the same query." }),
+          text(1, 512).annotate({
+            description:
+              "Pass page.nextCursor unchanged from the previous search. Keep query and any method filter the same.",
+          }),
         ),
       }),
       output: Schema.Struct({
@@ -1607,8 +1611,7 @@ export function hatch(
     if (idempotency)
       writeFields["idempotencyKey"] = Schema.optionalKey(
         text(1, IDEMPOTENCY_KEY_MAX_LENGTH).annotate({
-          description:
-            "Reuse this key with the exact original arguments; a key is generated and returned when omitted for a supported method.",
+          description: `Supported methods for this key are ${idempotency.methods.join(", ")}. Omit it to generate a key for a supported method. Successful results return the key used. Reuse it only when recovery explicitly confirms this call is protected, using the exact original arguments while the vendor still retains it. If retention is uncertain, reconcile the target by reading it before any fresh write.`,
         }),
       );
     tools.push(

@@ -41,7 +41,9 @@ const CONTRIBUTION_SCHEMA = Schema.Struct({
 
   "type": Schema.Literals(["CASH", "CRYPTO", "DAF", "MANUAL_CASH", "STOCK"]),
   "status": Schema.String,
-  "amount": Schema.Finite,
+  "amount": Schema.Finite.annotate({
+    description: "Vendor contribution amount. Confirm its unit against a known gift before totaling.",
+  }),
   "frequency": Schema.optionalKey(Schema.String),
   "contributionDate": Schema.optionalKey(Schema.String),
   "donor": Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
@@ -134,7 +136,7 @@ const SUBSCRIPTION_SCHEMA = Schema.Struct({
 
   "donorId": Schema.String,
   "status": Schema.String,
-  "amount": Schema.Finite,
+  "amount": Schema.Finite.annotate({ description: "Subscription amount in dollars." }),
   "frequency": Schema.String,
   "startDate": Schema.optionalKey(Schema.String),
   "nextPaymentDate": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
@@ -818,7 +820,7 @@ export function overflowTools({ connection, pageSize }: { connection: Connection
     read(connection, {
       name: "get_donor",
       description:
-        "Get one donor's full profile: contact details, mailing address, locations, and giving counts. Their gifts are list_contributions rows.",
+        "Get one donor's contact details, mailing address, locations and giving counts. To find their gifts, page list_contributions and match each row's donor.id to this donor's id.",
       input: Schema.Struct({
         "donorId": Schema.String.check(Schema.isPattern(new RegExp("^[0-9a-fA-F]{24}$", "u"))).annotate({
           description: "24-hex id from list_donors or a contribution's donor.id.",

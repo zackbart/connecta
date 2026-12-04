@@ -52,7 +52,8 @@ function clamp(value: unknown): { text?: string } {
 const TEAM_ID: JsonSchema = {
   type: ["string", "null"],
   minLength: 1,
-  description: "Vercel team id. Omit for the connection's default; null for the token owner's personal account.",
+  description:
+    "Omit for the connection's configured scope. On unpinned connections, pass a team id or use null for personal scope instead of a team selector. On pinned connections, only the pinned team id is accepted.",
 };
 
 const PROJECT_ID: JsonSchema = { type: "string", minLength: 1, description: "Project id or name." };
@@ -116,7 +117,10 @@ function envMetadata(value: unknown): JsonRecord {
 }
 
 const Text = Schema.String.check(isMinChars(1));
-const TeamSlug = Text.annotate({ description: "Team slug; overrides the routing default when teamId is omitted." });
+const TeamSlug = Text.annotate({
+  description:
+    "On unpinned connections, select a team by slug instead of teamId. On pinned connections, omit slug or supply the pinned team's slug.",
+});
 
 const Repository = Schema.Struct({
   type: Schema.String,
@@ -254,7 +258,8 @@ export function vercelTools({
           slug: {
             type: "string",
             minLength: 1,
-            description: "Team slug; overrides the routing default when teamId is omitted.",
+            description:
+              "On unpinned connections, select a team by slug instead of teamId. On pinned connections, omit slug or supply the pinned team's slug.",
           },
           gitBranch: { type: "string", description: "Preview branch filter." },
           customEnvironmentId: { type: "string", description: "Custom environment filter." },
@@ -308,7 +313,8 @@ export function vercelTools({
           slug: {
             type: "string",
             minLength: 1,
-            description: "Team slug; overrides the routing default when teamId is omitted.",
+            description:
+              "On unpinned connections, select a team by slug instead of teamId. On pinned connections, omit slug or supply the pinned team's slug.",
           },
           key: { type: "string", minLength: 1, maxLength: 256, description: "Environment variable name." },
           value: {
@@ -389,7 +395,8 @@ export function vercelTools({
           slug: {
             type: "string",
             minLength: 1,
-            description: "Team slug; overrides the routing default when teamId is omitted.",
+            description:
+              "On unpinned connections, select a team by slug instead of teamId. On pinned connections, omit slug or supply the pinned team's slug.",
           },
           envVarId: ENV_VAR_ID,
           key: { type: "string", minLength: 1, maxLength: 256, description: "Replacement variable name." },
@@ -444,7 +451,8 @@ export function vercelTools({
           slug: {
             type: "string",
             minLength: 1,
-            description: "Team slug; overrides the routing default when teamId is omitted.",
+            description:
+              "On unpinned connections, select a team by slug instead of teamId. On pinned connections, omit slug or supply the pinned team's slug.",
           },
           buildId: { type: "string", minLength: 1, description: "Only this build's events (bld_…)." },
           direction: {
@@ -547,7 +555,7 @@ export function vercelTools({
     {
       name: "get_runtime_logs",
       description:
-        "Collect a deployment's runtime log stream for at most waitMs or limit, then stop. Returns level, message, request path, and status per row.",
+        "Collect deployment runtime logs until waitMs, the matching row limit, the 1 MiB cap or the stream ends. Each row can include level, text, requestPath and responseStatusCode.",
       annotations: { readOnlyHint: true },
       inputSchema: closed(
         {
@@ -557,7 +565,8 @@ export function vercelTools({
           slug: {
             type: "string",
             minLength: 1,
-            description: "Team slug; overrides the routing default when teamId is omitted.",
+            description:
+              "On unpinned connections, select a team by slug instead of teamId. On pinned connections, omit slug or supply the pinned team's slug.",
           },
           waitMs: {
             type: "integer",

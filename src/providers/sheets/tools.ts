@@ -453,7 +453,7 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
     {
       name: "get_values",
       description:
-        "Read cell values from one or more A1 ranges as rows, paged by cell count. Long cells are cut with a marker; no formatting, notes, or formulas unless asked.",
+        "Read one or more A1 ranges as whole rows, paged by cell and byte budgets. Long cells are cut with a marker. Choose FORMULA for valueRenderOption to get expressions. Read cell notes or format metadata through sheets_api_read.",
       annotations: readOnly,
       input: inputs.get_values,
       output: outputs.get_values,

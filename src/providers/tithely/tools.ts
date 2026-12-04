@@ -288,7 +288,11 @@ export function tithelyTools({
         "List one donor's stored payment methods as type, brand, and last four, for the pm_ id a charge needs. Never card numbers or tokens.",
       filters: { accountId: AccountId },
       row: PaymentMethod,
-      limit,
+      limit: {
+        ...limit,
+        description:
+          "Stored payment methods per returned page, at most 99. The provider returns them in one response and this tool pages them locally.",
+      },
       cursor: "bound",
       page: (args, cursor) =>
         Effect.gen(function* () {

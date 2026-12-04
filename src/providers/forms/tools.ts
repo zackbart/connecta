@@ -820,14 +820,14 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
     write(connection, {
       name: "create_form",
       description:
-        "Create an empty Google Form with a title in the user's Drive. Google sets only the title here: add questions and a description with batch_update_form.",
+        "Create an empty Google Form with a title in the user's Drive. Google sets only the title here: add questions and a description with batch_update_form. Google publishes the new form and enables responses by default. Set unpublished: true to keep it unpublished.",
       input: Schema.Struct({
         title: string("Title responders see.", 1000),
         documentTitle: Schema.optionalKey(string("Drive file name; defaults to title.", 1000)),
         unpublished: Schema.optionalKey(
           Schema.Boolean.annotate({
             description:
-              "Create without accepting responses; only the owner can publish it later. Omit for Google default publishing.",
+              "True creates an unpublished form that cannot accept responses. False or omission publishes the form and enables responses. Change publish settings later in Forms.",
           }),
         ),
       }),
@@ -887,7 +887,7 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
     read(connection, {
       name: "list_responses",
       description:
-        "List a Google Form's submitted responses, each answer labeled with its question's title in form order. Long answers are cut; get_response reads one whole.",
+        "List submitted responses in pages, labeling answers with current question titles when available. Long responses can be truncated. Use get_response with questionIds to read selected answers.",
       input: Schema.Struct({
         fields: Schema.optionalKey(RESPONSE_ITEM_FIELDS.input),
         formId,
@@ -1087,7 +1087,7 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
     read(connection, {
       name: "get_response",
       description:
-        "Get one Google Form response whole, each answer labeled with its question's title, plus file ids, quiz grades, and feedback. questionIds narrows a large one.",
+        "Get a Google Form response with current question titles when available, plus file IDs, quiz grades and feedback. Large responses can contain truncated answers or omittedQuestionIds. Pass questionIds to read fewer answers.",
       input: Schema.Struct({
         formId,
         responseId: id("Response id from list_responses."),
