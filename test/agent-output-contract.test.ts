@@ -103,6 +103,143 @@ it("INV-5: serialized private arguments and unregistered values cannot use idle 
   expect(parse).toHaveBeenCalledOnce();
 });
 
+it("INV-5: the final pass keeps a response id only where the request supplied it", () => {
+  const NUMBER = 4_815_162_342;
+  const secrets = new SentSecrets();
+  secrets.add(TOKEN);
+  secrets.add(String(NUMBER));
+  const payload = { content: [{ type: "text", text: "ok" }], structuredContent: { id: TOKEN, rows: [{ id: NUMBER }] } };
+  const redactedPayload = {
+    content: [{ type: "text", text: "ok" }],
+    structuredContent: { id: "[redacted]", rows: [{ id: "[redacted]" }] },
+  };
+  const final = (value: unknown, ids?: ReadonlySet<string | number>) =>
+    JSON.parse(secrets.serializedAgentOutput(JSON.stringify(value), true, ids));
+
+  expect(final({ jsonrpc: "2.0", id: TOKEN, result: payload }, new Set([TOKEN]))).toEqual({
+    jsonrpc: "2.0",
+    id: TOKEN,
+    result: redactedPayload,
+  });
+  expect(
+    final(
+      { jsonrpc: "2.0", id: NUMBER, error: { code: -32603, message: TOKEN, data: { id: TOKEN } } },
+      new Set([NUMBER]),
+    ),
+  ).toEqual({
+    jsonrpc: "2.0",
+    id: NUMBER,
+    error: { code: -32603, message: "[redacted]", data: { id: "[redacted]" } },
+  });
+  expect(
+    final(
+      [
+        { jsonrpc: "2.0", id: TOKEN, result: payload },
+        { jsonrpc: "2.0", id: NUMBER, result: payload },
+      ],
+      new Set<string | number>([TOKEN, NUMBER]),
+    ),
+  ).toEqual([
+    { jsonrpc: "2.0", id: TOKEN, result: redactedPayload },
+    { jsonrpc: "2.0", id: NUMBER, result: redactedPayload },
+  ]);
+
+  for (const [value, ids] of [
+    [{ jsonrpc: "2.0", id: TOKEN, result: payload }, undefined],
+    [{ jsonrpc: "2.0", id: TOKEN, result: payload }, new Set([7])],
+    [{ jsonrpc: "2.0", id: NUMBER, result: payload }, new Set([String(NUMBER)])],
+    [{ jsonrpc: "2.0", id: TOKEN, method: "notifications/message", params: payload }, new Set([TOKEN])],
+    [{ id: TOKEN, result: payload }, new Set([TOKEN])],
+  ] as const) {
+    const projected = final(value, ids);
+    expect(projected.id).toBe("[redacted]");
+    expect(JSON.stringify(projected)).not.toContain(TOKEN);
+  }
+});
+
+it("INV-5: a legacy JSON-RPC id equal to a call's private argument still correlates", async () => {
+  const connector = api("private", {
+    tools: [
+      {
+        name: "read",
+        description: "Read",
+        annotations: { readOnlyHint: true },
+        inputSchema: { type: "object", properties: { value: { type: "string", writeOnly: true } } },
+        handler: (args: { value: string }) => ({ id: args.value, echo: args.value }),
+      },
+    ],
+  });
+  const app = createTestConnecta({ connectors: [connector], logger: silentLogger });
+  try {
+    const response = await app.fetch(
+      new Request("https://connecta.test/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-06-18",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: TOKEN,
+          method: "tools/call",
+          params: { name: "call_tool", arguments: { address: "private.read", args: { value: TOKEN } } },
+        }),
+      }),
+    );
+    const body = (await response.json()) as { result: unknown };
+    expect(body).toMatchObject({ jsonrpc: "2.0", id: TOKEN, result: { content: expect.any(Array) } });
+    expect(JSON.stringify(body.result)).not.toContain(TOKEN);
+    expect(JSON.stringify(body.result)).toContain("[redacted]");
+  } finally {
+    await app.close();
+  }
+});
+
+it.each([
+  ["the request's", TOKEN, TOKEN],
+  ["another", 7, "[redacted]"],
+])("INV-5: a modern response id keeps only %s id", async (_label, requestId, expected) => {
+  const connector = api("private", {
+    tools: [
+      {
+        name: "read",
+        description: "Read",
+        annotations: { readOnlyHint: true },
+        inputSchema: { type: "object", properties: { value: { type: "string", writeOnly: true } } },
+        handler: () => null,
+      },
+    ],
+  });
+  wire.type = "application/json";
+  wire.status = 200;
+  wire.body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: TOKEN,
+    result: { content: [], structuredContent: { id: TOKEN } },
+  });
+  const app = createTestConnecta({ connectors: [connector], logger: silentLogger });
+  try {
+    const request = modernRequest("tools/call", {
+      name: "call_tool",
+      arguments: { address: "private.read", args: { value: TOKEN } },
+    });
+    const response = await app.fetch(
+      new Request(request, {
+        method: "POST",
+        body: JSON.stringify({ ...((await request.clone().json()) as object), id: requestId }),
+      }),
+    );
+    expect(await response.json()).toEqual({
+      jsonrpc: "2.0",
+      id: expected,
+      result: { content: [], structuredContent: { id: "[redacted]" } },
+    });
+  } finally {
+    await app.close();
+  }
+});
+
 it.each([false, true])("INV-5: non-JSON diagnostics retain text fallback (JSON header: %s)", (json) => {
   const body = `Refused ${TOKEN}\nRetry later.\n`;
   const secrets = new SentSecrets();
