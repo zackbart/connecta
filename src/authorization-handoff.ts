@@ -76,7 +76,7 @@ function oauthFollowUp(connectorId: string, unknownWrite: boolean, opts: Handoff
   const { program } = routePhrases(opts.routes);
   return program
     ? `${then}; connecta.search({ connector: ${JSON.stringify(connectorId)} }) inside ${program} confirms the catalog now loads.`
-    : `${then}. Retry the original native call after recovery.`;
+    : `${then}.`;
 }
 
 /** Shared with explicit authorization; errors never request a forced restart. */
@@ -120,7 +120,7 @@ const authorizationHandoffNative = /* @__PURE__ */ registerAuth(
             connector: connector.id,
             recovery: "unavailable",
             message:
-              "Credential recovery needs both a vault and the optional UI. Configure " +
+              "Credential recovery needs both a vault and the optional UI. Ask the operator to configure " +
               "vault and ui in deployment code, then " +
               `${routePhrases(opts.routes).authorizeAgain}.`,
           };
@@ -142,11 +142,11 @@ const authorizationHandoffNative = /* @__PURE__ */ registerAuth(
           credential: { label, fields },
           operatorUrl,
           instructions:
-            "Have the operator open operatorUrl, set and test the credential, " +
+            "Have the appropriate person open operatorUrl and save the credential. Test it if the connection offers a test, " +
             `then ${unknownWrite ? RECONCILE : "retry the original call"}. No redeploy is needed. ` +
             (connector.authScope === "personal"
               ? "Credential mutation requires the signed-in principal who owns this connection."
-              : "Shared credential mutation requires a signed-in human with access to this connector."),
+              : "A signed-in maintainer must update a shared credential."),
         }));
       }
       if (opts.oauthConnectUnavailable || !opts.oauthConnectUrl)
