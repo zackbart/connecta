@@ -34,8 +34,10 @@ an empty list.
 <!-- when: writes -->
 ## Edit at the version you read
 
-Pass the `revisionId` you read as the write precondition; each write returns the
-next one. It is a precondition, not a replay key. On `conflict`, re-read, rebuild
+Pass the observed `revisionId` as `requiredRevisionId` on tools that accept it.
+Use a guarded batch when the operation must be tied to that revision. If the
+write returns no usable revision, read the deck before forming the next guarded
+edit. A revision is a precondition, not a replay key. On `conflict`, re-read, rebuild
 the requests and send them with the new id. A failure saying the write applied
 means Google answered 2xx: re-read, never repeat. `create_slide` adds no text, so
 read its placeholder ids first. No Slides tool shares, moves or deletes the file.
@@ -48,8 +50,9 @@ The generic batch is `POST /presentations/<id>:batchUpdate` with
 Comments notify people as in the editor. When one edit changes the deck and
 comments, send one `batch_update_presentation` under one `requiredRevisionId`;
 comment changes are Request kinds. Slides saves the two parts separately, so success
-can leave comments unconfirmed. If `commentUpdateState` is not `ALL_SAVED`, or the
-result says saves are unconfirmed: read the deck and `list_comments`, report each
+can leave comments unconfirmed. A successful named batch can omit
+`commentUpdateState`. If that field is present in the named batch result, or an
+explicit comment-save warning or note says saves are unconfirmed: read the deck and `list_comments`, report each
 part as saved or unconfirmed, keep every created id, and resend neither the batch
 nor its comment part. The write hatch reports this state in envelope `warnings`,
 even when `fields` narrows.

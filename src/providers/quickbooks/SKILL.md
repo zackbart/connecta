@@ -6,8 +6,9 @@
 
 `Id` identifies a record within this company and record family. `DocNumber` is a
 label that can repeat; never use it as an Id. `SyncToken` is the public record
-version, not a credential. References carry the target Id in `value`: invoice
-`CustomerRef`, bill `VendorRef`, payment `Line.LinkedTxn`.
+version, not a credential. Join an invoice’s customer through `CustomerRef.value` and a bill’s vendor
+through `VendorRef.value`. To join a payment line to a linked transaction, use
+`Line[].LinkedTxn[].TxnId` with its `TxnType`.
 
 Payment and BillPayment are accounting records; reading one executes nothing.
 Desktop, Payments, Payroll and attachments are outside this connection.
@@ -39,9 +40,10 @@ and tools for this company. It never permits replay, and it is neither a lookup
 nor a lasting duplicate guarantee. Never generate a fresh one to repeat an intent
 that may have committed.
 
-**create_invoice** creates a real transaction, never a draft, and creates no
-customer or item implicitly. First observe an active customer with its
-`CurrencyRef` and active Service item Ids. Nothing is defaulted, and amounts are
+`create_invoice` and `update_unsent_invoice` work only for a US company and
+USD invoices. **create_invoice** creates a real transaction, never a draft, and
+creates no customer or item implicitly. First verify an active USD customer and
+active Service item IDs. Nothing is defaulted, and amounts are
 strings with exactly two decimals. QuickBooks computes taxes and totals, so inspect
 the returned currency, rate and totals; line sums do not promise an untaxed total.
 Company tax rules may still reject it. Preflight reads are not an atomic snapshot,
@@ -58,7 +60,9 @@ and review the record before proposing another update.
 
 **Unknown outcome: reconcile, never resend.**
 
-- Customer: search the exact `DisplayName`, including inactive records.
+- Customer: use `search_records` twice with the exact `DisplayName`, once with
+  `{field: "Active", operator: "eq", value: true}` and once with the same filter
+  set to `false`. Inspect the matches.
 - Invoice: search `DocNumber` plus `CustomerRef`, then inspect currency, dates,
   lines and amounts. `DocNumber` alone proves nothing.
 - Update: read the known Id and its version.

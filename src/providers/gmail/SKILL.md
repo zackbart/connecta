@@ -5,9 +5,6 @@
 }
 ---
 
-Use Gmail search for mail; use Drive for files and sharing.
-Sending acts at once in the person's name and cannot be recalled; save a draft when they want to review first.
-
 ## Mail and joins
 
 Reuse the person's Gmail search phrasing (`from:`, `subject:`, `is:unread`,
@@ -16,7 +13,6 @@ identify individual messages. Join a message's label ids to label names with `li
 use fixed ids (`INBOX`, `UNREAD`, `STARRED`, `IMPORTANT`, `SPAM`, `TRASH`),
 user labels opaque ones such as `Label_12`.
 A draft has a stable draft id and a message id that changes on each update.
-Use the draft id to reconcile a save.
 
 `search_threads.items` are threads with thread ids; read each thread to get its message ids.
 `get_thread` pages long threads.
@@ -49,7 +45,7 @@ Only carried parts can be read by the named attachment workflow.
 Text and forwarded mail render readable content in their declared charset.
 Binary content uses `{ format: "base64", content }`; pass it unchanged to
 Drive's `create_file` as `contentBase64`, with the returned filename and MIME
-type. That file creation is a separate write. Downloads and inline data are
+type, when the Drive connection is writable. That file creation is a separate write. Downloads and inline data are
 limited to one MiB and validated against original decoded sizes. Raising
 result budgets never bypasses that cap. `format: "unavailable"` supplies a
 reason and no content. Large direct reads can use the documented byte budget;
@@ -58,15 +54,25 @@ keep program results small and reduce text before returning it.
 <!-- when: writes -->
 ## Sending
 
-A new message needs recipients. A reply (`replyToMessageId`) joins the
-answered message's thread and goes only to its Reply-To, else its From,
-unless recipients are restated; for reply-all, pass the original To and Cc.
+Sending acts at once and cannot be recalled; save a draft for review when requested.
+A new message needs a recipient in To, Cc or Bcc. A reply (`replyToMessageId`)
+joins the thread and uses Reply-To, or From if absent, as To unless a nonempty
+To list is supplied. Cc or Bcc alone still includes that default To. For reply-all,
+read Reply-To, From, To and Cc with `gmail_api_read` at `/messages/<id>`. Build
+explicit To and Cc lists including the reply target and intended original To and
+Cc recipients; deduplicate across both lists and exclude the sending mailbox and
+its aliases. Original To and Cc recipients are included only when supplied.
+Provide a nonempty To list of intended recipients after excluding sending
+identities. If only intended Cc recipients remain, put one in To or ask who
+should be in To. Stop if no intended recipient remains.
 Keep the reply subject to retain the Gmail thread. A forward attaches the
 original as an .eml, with its files, in the same thread; only its Bcc headers
 are removed. Gmail
 sets From to the mailbox itself; no argument chooses a sender.
-`send_draft` sends a draft exactly as saved. After an uncertain send, search
-`in:sent` with its subject and recipient before deciding whether to send again.
+`send_draft` sends a draft exactly as saved. After an uncertain send, search `in:sent` using the subject, recipient and
+approximate send time. Read each candidate thread and compare the specific
+outbound message’s recipients, body and send time. A search miss alone does not
+establish failure. If the outcome remains ambiguous, report it and stop the send workflow.
 
 ## Organizing and removing mail
 
@@ -81,8 +87,9 @@ unstated setting keeps its current value.
 
 ## Draft recovery
 
-A reply draft inherits the message's thread, reply headers, subject and
-recipients unless restated. Keep the reply subject to retain the Gmail thread.
+A new reply draft uses the original thread and reply headers and follows the
+Sending section's subject and recipient defaults. Apply the same explicit
+reply-all recipient rule.
 Copied threading headers must remain intact ASCII. RFC message ids, comments
 and legacy threading phrases are accepted; damaged or withheld tokens cause
 a refusal before any draft write.
@@ -90,7 +97,7 @@ a refusal before any draft write.
 Updating a draft replaces its full body. The guarded workflow preserves
 sender, recipients, Reply-To, subject and threading headers, and refuses
 attachments or inline images because replacement would discard them. Edit
-such a draft in Gmail or save a separate new draft. After an uncertain save,
-read the stable draft id and inspect its body before deciding whether another
-write is needed. A saved draft remains in Gmail for the person to review.
+such a draft in Gmail or save a separate new draft. If the draft id is known, read it with `get_draft`. After an uncertain create or
+a save without a usable id, page `list_drafts` and inspect matching drafts with
+`get_draft` before deciding whether another write is needed. A saved draft remains in Gmail for the person to review.
 <!-- end -->

@@ -19,8 +19,8 @@ Complete each identifier lookup before starting the reads that depend on it.
 
 <!-- when: unpinned -->
 The configured team is a routing default, not a restriction. Explicit teamId
-or slug selects another team the token can reach; teamId: null selects personal
-scope. Vercel token permissions determine access. Prefer an explicit team when
+or slug selects another team the token can reach. For personal scope, set
+`teamId: null` and omit `slug`. Vercel token permissions determine access. Prefer an explicit team when
 joining resources across several calls.
 <!-- end -->
 

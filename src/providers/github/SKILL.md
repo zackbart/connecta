@@ -4,8 +4,8 @@
 
 ## Choose the target
 
-Act as the configured GitHub App. `list_scopes` identifies its configured grants
-and reachable repositories. An exact repository grant can narrow its parent
+Act as the configured GitHub App. Call `list_scopes` without an `owner` to list
+configured grants. Pass a configured `owner` to verify reachable repositories. An exact repository grant can narrow its parent
 organization grant. Organization access covers repository operations, including
 future repositories in the installation, rather than organization administration.
 A repository rename keeps its ID-bound grant; a replacement at the old name does
@@ -35,9 +35,10 @@ empty segments, backslashes or encoded traversal are accepted. In `commits/{ref}
 and `compare/{basehead}`, encode branch-name slashes as `%2F`, for example
 `commits/feature%2Fx` or `compare/main...feature%2Fx`. Refs stay inside the selected
 repository; owner-prefixed object refs and cross-repository compares are unavailable.
-For a PR list, use `head:"alice:feature/x"`: the required `login:branch` filter
-selects this repository's PRs and never reads the login's repository. A bare
-`head` branch is refused because GitHub silently ignores it. `base` stays a branch name.
+For head or base filtering, use `github_api_read` on `/repos/{owner}/{repo}/pulls`
+with optional `query.head` and `query.base`. A head filter takes `login:branch`,
+for example `alice:feature/x`, and filters PRs in the selected repository. A base
+filter takes the branch name.
 Contents are
 base64 encoded; decode the inline content before interpreting it. Directory
 listings have a vendor cap and are not recursive. Missing inline content or a

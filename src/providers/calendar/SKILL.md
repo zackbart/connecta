@@ -30,13 +30,15 @@ event needs `start.timeZone` so its occurrences follow daylight saving.
 `groupTooBig`) and `missing` mean availability is unknown, not free: say so
 rather than treating it as available. A group email lists its `members`, each
 with its own status and busy intervals. A free/busy result does not reserve
-the slot; create the event right after checking.
+the slot.
 
 <!-- when: writes -->
 ## Invitations and notifications
 
-Guests are emailed only as `sendUpdates` says; when it is omitted, Google
-applies its default for the API. Ask before notifying people outside the
+`sendUpdates` requests Google’s guest-notification policy; omission leaves its
+operation default. Google can still send some creation emails, and
+`sendUpdates: none` can prevent syncing to external calendars. A free/busy
+result does not reserve a slot; create the event right after checking. Ask before notifying people outside the
 user's organization. `respond_to_event` changes only the user's own response;
 it cannot answer for another guest. An `update_event` guest change that fails
 `conflict` raced another edit and was not applied: read the event and retry. Deleting or moving an event the user

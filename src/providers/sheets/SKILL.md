@@ -29,14 +29,19 @@ valid result, not proof that the sheet is missing.
 Whole-row content reads can resume partway through a range. A named range or
 whole-sheet reference may be re-read and earlier rows skipped; rowOffset is
 relative to Google's echoed range. Reduce amounts inside execute_code before
-returning them. Read an oversized cell separately to recover its full text.
+returning them. Use `get_values` with a single-cell A1 range and raise `maxCellChars` up to
+50,000. If needed, use a direct call with a larger `maxBytes`. Check for
+truncation before treating the result as the full cell.
 
 <!-- when: writes -->
 ## Edit and reconcile
 
 Use RAW for external data; USER_ENTERED can turn leading equals signs into
-formulas. In cell writes, null leaves a cell unchanged and an empty string
-clears it. Clearing preserves formatting and validation. `append_values` is
+formulas. In value-only writes, null leaves a cell unchanged and an empty string
+clears it; clearing preserves formatting and validation. For a structural
+`updateCells` request with `range`, use a precise field mask and cover the
+intended cells. Google clears masked fields in the range where supplied rows
+do not cover it. `append_values` is
 pinned to INSERT_ROWS and inserts rows after the detected table. A vendor append using
 OVERWRITE can replace existing cells below that table.
 

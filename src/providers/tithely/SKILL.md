@@ -36,8 +36,8 @@ task needs named people.
   and Unix seconds.
 - `depositedAt` may be `"pending"`. There is no deposits resource: net amount
   and fees live on each charge.
-- A charge a recurring gift produced has `recurring: true`; a one-time gift
-  has `recurring: false`.
+- `recurring: true` identifies a charge from a recurring gift, and
+  `recurring: false` identifies a one-time gift. Treat an absent flag as unknown.
 
 <!-- when: writes -->
 ## Writes
