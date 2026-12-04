@@ -225,8 +225,8 @@ function usage() {
 
   --url is the deployment base URL (default http://localhost:8787).
   Inject CONNECTA_TOKEN, CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET from a secret store,
-  or use a private, untracked dotenv file. An Access-protected health check requires both
-  service variables in addition to the agent's CONNECTA_TOKEN and --pool.`);
+  or use a private, untracked dotenv file. For an Access-protected Worker, doctor uses both
+  CF_ACCESS service variables for /health. It uses CONNECTA_TOKEN and --pool to check /agent/<pool>.`);
 }
 
 async function init() {
@@ -293,7 +293,7 @@ async function init() {
   console.log("  npm run --silent rotate-token -- local-machine");
   console.log("  # Save the returned cta_ token privately for your MCP client and doctor.");
   console.log(
-    "  # For the starter agent, use /agent/local-machine with the saved bearer. For other pools, use /agent/<pool>.",
+    "  # For the starter agent, use /agent/local-machine with the saved bearer. For another pool that lists this agent, use /agent/<pool>.",
   );
   console.log("  npm start");
   console.log("  # README.md covers database paths and Docker provisioning.");

@@ -115,7 +115,7 @@ function eveSession(definitions: {
 const url = "https://connecta.example.com";
 // What the helper prepends when a server advertises no endpoint facts.
 const guided = (text: string) =>
-  `Connecta guidance:\nConnecta tools are deferred: call eve__tool({ name: "connecta__<tool>", input }). Names in this guidance and in nextAction omit the "connecta__" prefix.\n${text}`;
+  `Connecta guidance:\nConnecta tools are deferred: call eve__tool({ name: "connecta__<tool>", input }). Connecta tool names in nextAction omit "connecta__".\n${text}`;
 
 it("evaluates the pool every model call and fences a parked call when its connection changes", async () => {
   let pool = "notes_alice";
