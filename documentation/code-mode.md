@@ -51,8 +51,7 @@ import { quickJsExecutor } from "@zackbart/connecta/quickjs";
 createConnecta({ executor: quickJsExecutor(), readOnly: false /* connectors, auth, storage… */ });
 ```
 
-`quickJsExecutor()` runs each program in a disposable child process, with CPU,
-wall-time, memory, stack, queue, result, log, and IPC bounds on the executor.
+`quickJsExecutor()` runs each program in a fresh QuickJS context inside a pooled Node child process. It recycles the child when required by timeout or teardown, and enforces CPU, wall-time, memory, stack, queue, result, log, and IPC bounds.
 Keep `@zackbart/connecta/quickjs` external in server bundles so the child entry
 stays on disk. The [Node template](../templates/node/README.md) has the full setup.
 
@@ -64,7 +63,7 @@ import { workerExecutor } from "@zackbart/connecta/worker";
 createConnecta({ executor: workerExecutor({ loader: env.LOADER }), readOnly: false /* … */ });
 ```
 
-The adapter uses only `loader` and an optional `timeout` (default 50 s, `L3`). Its admission defaults
+`workerExecutor` accepts `loader`, optional `timeout` (50 s by default, `L3`), and optional `admission`. It passes `loader` and `timeout` to the upstream executor. Its admission defaults
 are two active runs, eight queued runs, a 40-second queue deadline (which leaves a
 queued run time inside the response ceiling, `L3`) and a one-second `retryAfterMs` hint. `admission` replaces all
 four: `{ concurrency, maxQueueSize, queueTimeoutMs, retryAfterMs? }`, where an
@@ -115,7 +114,7 @@ Connecta passes exactly one provider, named `connecta`. An executor must:
 
 1. **Expose each provider as a guest global** whose properties are its `fns`,
    called with the program's arguments and awaited. Connecta supplies `search`,
-   `describe`, `call`, `read`, `result`, `skill`, and `emit`; the prelude also
+   `describe`, `call`, `read`, `result`, `skill`, `budget`, and `emit`; the prelude also
    binds the guest's `skills` alias to `skill`. Connecta also supplies
    `unawaited`, which the built-in prelude calls at most once, after a
    program read a result field off an unawaited call, whether it then failed or finished. It spends no host call;
@@ -177,8 +176,7 @@ exposes is outside the portable contract and must not be used. QuickJS grants
 none of it. A loader-only Dynamic Worker denies external egress and filesystem
 access and keeps its environment maps empty, but exposes the globals and runtime
 builtins in `X5`. Denied egress does not stop a read tool's own arguments from
-carrying data. [`execute_read_code`](./meta-tools.md#read-programs) runs under this
-same contract and refuses calls that can write.
+carrying data. `execute_read_code` uses the same guest API and applies the [read-program refusal rules](./meta-tools.md#read-programs) before dispatch. An explicit `read-repeatable` override can admit a source write because the deployment accepts repeats.
 
 **P3.** Values cross the host bridge as JSON: arguments must be
 JSON-serializable and results arrive as plain JSON. A value outside JSON — a
@@ -210,10 +208,7 @@ is preserved; no JavaScript identifier conversion takes place.
 
 **A2.** Connectors create no guest globals, so an id resembling a JavaScript
 builtin, or one that would collide after sanitization, stays usable through its
-canonical address. The bounded connector inventory in the tool description names
-every connector by canonical id, adding a bounded configured title only when it
-says more than the id, and each guide's fetch call (see
-[meta-tools](./meta-tools.md#discovery-context)). Clauses A3–A5
+canonical address. The tool description lists connector IDs within its byte budget, skipping grant-only entries and counting additional entries that do not fit. It may show titles, purposes, account labels and a fetch instruction for required guides. Use search or describe to discover the visible tools and their guides. See [discovery context](./meta-tools.md#discovery-context). Clauses A3–A5
 belonged to shortcut dispatch and stay retired; nothing reuses those ids.
 
 ## The surface
@@ -245,17 +240,16 @@ when more remains and `matchMode: "partial"` when no tool matched every term.
 Read `catalogErrors` and any `absence` before selecting a tool. `absence` is
 present only for an explicit `connector` scope that names no configured
 connector, or an unscoped query that names a recognized service no configured
-connector serves. Catalog failures
+connector serves. `catalogErrors` also reports unasked and stale catalogs. `stale: true` means returned rows come from the last complete catalog. `not_asked` without `stale` means this search did not obtain that connector's listing. Scope the next search with `connector` to ask it directly, respecting any provider wait in the recovery guidance. See [lexical discovery](./meta-tools.md#lexical-discovery). Catalog failures
 carry recovery actions at the top of the page; an absent service returns no
 lookalikes. Both paths use only the caller's endpoint/pool and grants. Ranking is
 [lexical discovery](./meta-tools.md#lexical-discovery)'s, and rows expose
-neither lexical scores nor per-result coverage. A tool several connectors offer
-identically is one row whose `alsoOn` lists the other callable addresses, with
+neither lexical scores nor per-result coverage. A non-browse search groups identical tool rows and lists alternative addresses in `alsoOn`. The exact address or a named account takes precedence as the primary row, with
 `accountUnspecified: true` when
 [no account of the product was matched](./meta-tools.md#lexical-discovery). An
 empty or whitespace-only query browses; non-empty input with no ASCII lexical terms returns no tools plus
 bounded no-match analysis in `queryAnalysis`; mixed input searches with its
-ASCII terms.
+ASCII terms. When a query names an account whose catalog did not answer, its error comes first and fallback rows of the same product carry `namedAccountUnavailable: { connector, code, retryAfterMs? }`. Search with `connector` set to that account before selecting a tool. Search offers no ready call on another account of that product. See the account example in [lexical discovery](./meta-tools.md#lexical-discovery).
 
 The first page may also carry `readyCalls`: complete operation reads to pass
 unchanged as `connecta.call(entry.address, entry.args)`
@@ -267,13 +261,7 @@ format). Fields that do not apply are omitted, so test optional fields before
 reading them. Rows carry no `annotations`; `connecta.describe` returns them.
 `description` is the one-sentence
 [summary](./meta-tools.md#lexical-discovery), with `descriptionTruncated: true`
-when text was left out; a `write` row always shows its full text, ending the
-page early rather than cutting one, and `fullDescriptions: true` returns the
-original text. The page's `connectors` map holds each
-row's connector facts once, keyed by the id before the address's first dot: the
-configured `title` when present (normalized whitespace, at most 120 UTF-8
-bytes), its declared `account`, and `guide` (the skill name) with a bounded `guideSummary` when the
-connector carries a usage guide, requested or not. An output shape learned under `S9`
+when text was left out. Default summaries apply to reads and writes that no route in the scope can run; `fullDescriptions: true` returns the original text. See [lexical discovery](./meta-tools.md#lexical-discovery) for the separate full-write paging budget. The optional `connectors` map contains facts for primary rows, `alsoOn` addresses and ready calls, keyed by connector ID, with optional `title`, `account`, `guide` and `guideSummary` fields. A scoped miss can instead include `queryAnalysis.guide`. An output shape learned under `S9`
 also carries `outputSchemaSource: "observed"`; provider declarations carry no
 source marker.
 
@@ -287,13 +275,12 @@ Explicit `includeSchemas: "json"` returns `inputSchema` and available
 Compact shapes omit property prose and put required fields first, under these
 bounds:
 
-| Bound                 | Value                                                                                                                               |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `execute_code` source | ≤ 65,536 UTF-8 bytes, checked before executor admission; over-limit source returns `invalid_args`                                   |
-| Rendered shape        | 1,024 UTF-8 bytes each                                                                                                              |
-| Work per shape        | 2,000 visits across schema nodes, property and required names, literal values, any constraint-free retry, and its key-only fallback |
-| Each enum node        | 256 of those bytes                                                                                                                  |
-| Resolved `$ref` text  | reused within one walk                                                                                                              |
+| Bound                | Value                                                                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Rendered shape       | 1,024 UTF-8 bytes each                                                                                                              |
+| Work per shape       | 2,000 visits across schema nodes, property and required names, literal values, any constraint-free retry, and its key-only fallback |
+| Each enum node       | 256 of those bytes                                                                                                                  |
+| Resolved `$ref` text | reused within one walk                                                                                                              |
 
 About three near-cap enum nodes therefore coexist while the final quarter stays
 for surrounding syntax, and above 1,024 bytes the global fallback applies.
@@ -352,13 +339,7 @@ byte-limited pages shrink instead, so a program that needs the complete result
 must follow `nextOffset` while `hasMore` is true. `invalid_args` covers a `limit` outside 1–100, an `offset` that is not a non-negative integer,
 a supplied `query` that is not a string, and a `connector` over 512 UTF-8 bytes
 — refused whole, since a clipped scope names a different connector. Omitted
-`offset` starts at 0; omitted `query` browses. A page ends before the row that
-would take its serialized value past 256,000 bytes, with `hasMore: true` and a
-`nextOffset` at that row, and always holds its first row; only a page whose
-first row alone passes the ceiling is `result_too_large`. Top-level
-`search_tools` ends its pages within a 36,000-byte inline budget instead and
-measures its ceiling over the complete tool result, both copies and JSON
-escaping included ([search pagination](./meta-tools.md#lexical-discovery)). Each error carries a correction
+`offset` starts at 0; omitted `query` browses. Guest search fits its serialized flat page within 256,000 UTF-8 bytes. Top-level `search_tools` first fits a single compact page to 36,000 UTF-8 bytes and separately guards the complete MCP result at 256,000 UTF-8 bytes. A first row or fixed page metadata that cannot fit can produce `result_too_large`. See [search pagination](./meta-tools.md#lexical-discovery). Each error carries a correction
 hint and the stable `code`, `retryable`, and `details` fields (`E1`).
 
 ### connecta.describe
@@ -378,7 +359,7 @@ Returns `{ tools }` in order, one entry per address; one bad address
 never fails the whole call. An unknown address or failed catalog returns `error`
 plus typed `errorDetails` (`code`, `message`, `retryable`). Misses carry a
 route-aware `nextAction`, a close miss may add three canonical `suggestions`,
-and catalog failures add only `retryAfterMs` when known. Each failed entry
+and catalog authorization failures carry recovery metadata as described in E1. Other catalog failures add only `retryAfterMs` when known. Each failed entry
 clamps its caller-authored `address` to 512 UTF-8 bytes with an `…` marker, and
 entry order correlates a clipped address with its request; successes keep
 canonical addresses. More than 100 addresses is `invalid_args`, and the same
@@ -410,7 +391,7 @@ forwarded blocks are the native variants from `result.content`. It also
 states that search and describe return objects rather than arrays, that a row with
 `guideRequired` needs its connector guide first (only when a visible connector has
 a guide; advisory, since nothing blocks the call), that a call result over 1 MiB returns a paged handle to loop with
-`connecta.result`, and that every function except `emit` spends a host call and
+`connecta.result` when a handle is retained. An oversized return includes `resultId` and `nextAction` only when retained (`R2`, `R4a`), and every public function except `budget` and `emit` spends a host call (`L4`) and
 that passing the limit ends the program with nothing returned, even under
 `Promise.allSettled` (`M7`). `GuestApi`'s `emit` takes no paged handle, which the
 host refuses. Programs still use plain JavaScript.
@@ -459,14 +440,11 @@ it can reach.
 
 ### connecta.result and connecta.skill
 
-**S11.** One rule covers size in a program: a program sees a whole value up to
-the read ceiling; what it returns is capped at `maxResultChars` (`R2`); anything
-larger carries a `resultId`.
+**S11.** L6 governs whether `connecta.call` returns inline data or a paged handle. An explicit `connecta.result` page returns only its requested byte window. `{ all: true }` has the stored-byte ceiling below. R2 separately bounds the final return's serialized characters.
 
 `await connecta.result(handleOrId, { all: true })` returns the whole stored value
 as `{ data, format }`, for one host call however many transfer pages it takes
-(`L6`). A handle's `valueFormat` decides the format. JSON that won't parse, as when
-redaction replaced a number, throws and says to page instead.
+(`L6`). A handle's `valueFormat` decides the format. JSON that won't parse, as when redaction replaced a number, throws an ordinary guest `Error` without a host verdict and says to page instead.
 A bare id parses as JSON when it can, and is text otherwise, so pass the handle when
 the difference matters.
 `all` takes no other option; `{ all: false }` is ordinary paging. Each transfer
@@ -478,9 +456,7 @@ The read ceiling is 1.5 MiB of the stored UTF-8. `quickJsExecutor()` scales it b
 `cpuTimeMs / 250`, at most 2 MiB and at most a sixteenth of `memoryLimitBytes`:
 parsing a value and using it costs CPU and heap in proportion to its size. The Dynamic Worker
 uses 1.5 MiB; Miniflare read 16 MB without failing, but that says nothing about
-production isolate limits. A custom executor may set `maxReadBytes` lower. Over it the call throws
-`result_too_large`, catchable, naming the size and the ceiling, after one host call
-and no transfer. Page with `{ offset }` and keep only what you need from each page.
+production isolate limits. A custom executor may set `maxReadBytes` lower. The host reads the first page from storage and checks its total size. If it exceeds the ceiling, the call spends one host call and throws catchable `result_too_large` with the size and ceiling. The guest receives no page or transfer continuation. Page with `{ offset }` and keep only what you need from each page.
 
 Reading whole leaves the stash in place: read it again, page it, or return the id.
 
@@ -494,10 +470,7 @@ and a 32 KiB bridge ceiling. `page` is zero-based and mutually exclusive with
 are at least four bytes wide and align both edges to UTF-8 boundaries.
 Follow `nextOffset`, reassemble inside the program, and return a reduced value.
 Before returning a page, the host rechecks current authentication, connector/tool
-grants, pool membership, and whether the endpoint is read-only against both the
-original and current tool classification. A read-only endpoint cannot page a
-write result; it never runs a write, so any write result it is asked for came
-from a writable endpoint. Binding
+grants, pool membership, and current endpoint and connector write policy, including exact grants, against both the retained and current tool classification. Binding
 mismatches, revoked access, and old entries without bindings are `not_found`, as
 are unknown or expired ids; a storage failure is `unavailable`. IDs are random UUIDs.
 The `get_result` meta-tool is removed.
@@ -595,13 +568,12 @@ URI or creates a connector from it.
 Resources are protocol reads on read-only and writable endpoints alike. A read
 requires the whole connector on the endpoint: plain `/mcp`, or a pool whose
 `tools` list the connector id. A pool listing only exact `connector.tool`
-addresses authorizes no resources. An absent, hidden, tool-restricted or resource-incapable connector
-fails with `unknown_address`. The URI and extra arguments cannot select a
+addresses authorizes no resources. An absent, hidden or tool-restricted connector fails with `unknown_address`. An admitted connector without a resource reader fails with `unsupported_capability`. The URI and extra arguments cannot select a
 different credential owner or downstream subject. Personal credentials come
 from the admitted principal, just as they do for tool calls.
 
 The return is the downstream JSON `{ contents }` result, with text or base64
-blob entries and available metadata. It is not unwrapped or JSON-parsed.
+blob entries and available metadata. It is not unwrapped or JSON-parsed. After credential redaction, text from a downstream skill resource gets an origin label naming the connector. Use [native skill resources](./meta-tools.md#native-skills-extension) when you need the bytes covered by the skill manifest.
 Every read spends one shared host call and uses the connector's call admission
 with `toolName: "resources/read"` and `args: { uri: downstreamUri }`. One deadline
 covers admission and dispatch; cancellation ends the wait and releases its
@@ -613,8 +585,7 @@ contract, including credential recovery. Values and failures cross the same
 credential redaction boundary as `call`. Diagnostics use the fixed operation
 name `read`; resource URIs and bodies enter no activity or diagnostic record.
 This function exposes no resource listing, template discovery, subscriptions
-or upward proxy to programs. Native upward skill resources are separate
-[Phase 3](https://github.com/zackbart/connecta/issues/707) work.
+or upward proxy to programs. The native upward `resources/read` route serves [skill resources](./meta-tools.md#connector-guides-and-skills).
 
 ### connecta.emit
 
@@ -649,8 +620,7 @@ before the terminal budget stop (`L4`). Its clause is `L9`.
 
 ## Errors
 
-**E1.** There are three error channels. Connecta failures are typed whether
-caught or uncaught. Host-call budget exhaustion ends the host run and blocks host
+**E1.** There are three error channels. Host rejections retain their typed classification whether caught or uncaught. Guest-side failures such as whole-result JSON parsing have no host verdict when caught and become `program_error` if uncaught. Host-call budget exhaustion ends the host run and blocks host
 access (`L4`); Workers guest computation may continue briefly until teardown (`X3`).
 
 | Channel                                                                   | Shape                                                              | Typed? |
@@ -698,44 +668,39 @@ direct calls; and `input_required_invalid`, `input_required_limit`,
 [meta-tools](./meta-tools.md). Each of those is non-retryable except
 `executor_overloaded`.
 
-| Code                         | Raised when                                                                                                                                                                                           | `retryable`   |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `unknown_address`            | no visible connector owns the tool address or grants the resource reader                                                                                                                              | false         |
-| `unknown_tool`               | the connector has no such tool                                                                                                                                                                        | false         |
-| `read_only_endpoint`         | a program on a read-only endpoint or connector attempted a write (`E4`)                                                                                                                               | false         |
-| `auth_required`              | the credential is missing, expired, or rejected                                                                                                                                                       | false         |
-| `invalid_args`               | arguments or discovery bounds were rejected                                                                                                                                                           | false         |
-| `not_found`                  | the downstream answered and the resource is not there — the one code that says skip this id rather than stop, raised only where the provider tells absence from a permission gap                      | false         |
-| `conflict`                   | the write named a base version someone else already moved past; nothing changed. `details.current` says where things stand (at most 20 whole-number entries) — re-read, reapply, retry with that base | false         |
-| `input_required_unsupported` | a downstream asked for input; a read gets `nextAction` for the equivalent direct call, a write is an unknown outcome (`writeOutcome: "unknown"`) to reconcile before any fresh call                   | false         |
-| `rate_limited`               | the downstream reported a rate limit                                                                                                                                                                  | true          |
-| `unavailable`                | the downstream is down or unreachable; optional sanitized `details.host` and `details.code` describe the transport failure without paths, queries, credentials, or provider prose                     | true          |
-| `timeout`                    | a call or sandbox deadline expired; details name operation, stage, elapsedMs, and deadlineMs; at `run deadline`, `write gate` or `dispatch gate`, it was not sent (`L3`)                              | per operation |
-| `program_error`              | guest JavaScript failed; `details.name`, `line`, and a fixed repair hint describe it                                                                                                                  | false         |
-| `cancelled`                  | the run ended while this call was in flight (`E5`)                                                                                                                                                    | false         |
-| `connector_call_failed`      | anything else the connector threw                                                                                                                                                                     | per message   |
-| `catalog_lookup_failed`      | the connector's catalog could not be loaded                                                                                                                                                           | per cause     |
-| `result_processing_failed`   | the result could not be prepared                                                                                                                                                                      | per message   |
-| `result_too_large`           | a discovery response or a whole result read exceeded its byte bound                                                                                                                                   | false         |
-| `result_not_retained`        | paging a result its run did not publish (`R4a`): rerun a read, never repeat a write                                                                                                                   | false         |
-| `budget_exceeded`            | the run exhausted a host-call, write, or emitted-output budget                                                                                                                                        | false         |
-| `write_outcome_unknown`      | a program write was sent and no answer proves whether it applied; `unknownWrites` says how each failed, and none is sent again (`W9`)                                                                 | false         |
-| `executor_failed`            | the executor returned a malformed result or failed outside the guest program                                                                                                                          | false         |
+| Code                         | Raised when                                                                                                                                                                                                                                                                                  | `retryable`                    |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `unknown_address`            | no visible connector owns the tool address or grants the resource reader                                                                                                                                                                                                                     | false                          |
+| `unsupported_capability`     | an admitted connector has no resource reader                                                                                                                                                                                                                                                 | false                          |
+| `unknown_tool`               | the connector has no such tool                                                                                                                                                                                                                                                               | false                          |
+| `read_only_endpoint`         | a program on a read-only endpoint or connector attempted a write (`E4`)                                                                                                                                                                                                                      | false                          |
+| `auth_required`              | the credential is missing, expired, or rejected                                                                                                                                                                                                                                              | false                          |
+| `invalid_args`               | arguments or discovery bounds were rejected                                                                                                                                                                                                                                                  | false                          |
+| `not_found`                  | the downstream answered and the resource is not there — the one code that says skip this id rather than stop, raised only where the provider tells absence from a permission gap                                                                                                             | false                          |
+| `conflict`                   | the provider reported a conflict, such as a stale base version. For a known refusal, re-read and reapply the intended change using the current base. `current` may report up to 20 whole-number fields. With `writeOutcome: "unknown"`, reconcile the whole write before making a fresh call | false                          |
+| `input_required_unsupported` | a downstream asked for input; a read gets `nextAction` for the equivalent direct call, a write is an unknown outcome (`writeOutcome: "unknown"`) to reconcile before any fresh call                                                                                                          | false                          |
+| `rate_limited`               | the downstream reported a rate limit                                                                                                                                                                                                                                                         | true                           |
+| `unavailable`                | the downstream is down or unreachable; optional sanitized `details.host` and `details.code` describe the transport failure without paths, queries, credentials, or provider prose                                                                                                            | true                           |
+| `timeout`                    | a call or sandbox deadline expired; details may include `operation`, `stage`, `elapsedMs` and `deadlineMs` for elapsed timing, or `remainingMs` and `minimumMs` for dispatch-floor refusals; at `run deadline`, `write gate` or `dispatch gate`, it was not sent (`L3`)                      | per operation                  |
+| `program_error`              | guest JavaScript failed; `details.name`, `line`, and a fixed repair hint describe it                                                                                                                                                                                                         | false                          |
+| `cancelled`                  | the run ended while this call was in flight (`E5`)                                                                                                                                                                                                                                           | false                          |
+| `connector_call_failed`      | anything else the connector threw                                                                                                                                                                                                                                                            | typed verdict, otherwise false |
+| `catalog_lookup_failed`      | the connector's catalog could not be loaded                                                                                                                                                                                                                                                  | per cause                      |
+| `result_processing_failed`   | Connecta could not process the result after a completed call; the downstream call may already have applied (`L3`)                                                                                                                                                                            | false                          |
+| `result_too_large`           | a discovery response or a whole result read exceeded its byte bound                                                                                                                                                                                                                          | false                          |
+| `result_not_retained`        | paging a result its run did not publish (`R4a`): rerun a read, never repeat a write                                                                                                                                                                                                          | false                          |
+| `budget_exceeded`            | the run exhausted a host-call, write, or emitted-output budget                                                                                                                                                                                                                               | false                          |
+| `write_outcome_unknown`      | a program write was sent and no answer proves whether it applied; `unknownWrites` says how each failed, and none is sent again (`W9`)                                                                                                                                                        | false                          |
+| `executor_failed`            | the executor returned a malformed result or failed outside the guest program                                                                                                                                                                                                                 | false                          |
 
 **E3.** `auth_required` carries the same recovery envelope as `call_tool`:
 `connector`, `operation`, `recovery` (`oauth`, `operator_config`, or
 `unavailable`), a `nextAction` carrying the handoff as
 [authorization recovery](./meta-tools.md#authorization-recovery) describes, and a `retry`
 sentence. A program cannot recover credentials — only an operator can — so stop
-and let the failure reach the model.
+and let the failure reach the model. If the final error has `writes.unknown > 0` or `writeOutcome: "unknown"`, read the write's target and reconcile before acting. For an authorization handoff, call `authorize_connector` as directed and give the resulting URL and instructions to the operator. Never replay the program after recovery.
 
-**E4.** A tool classified as a write never runs on a read-only endpoint or connector
-(`W12`). A program's call is refused with `read_only_endpoint` before
-validation and before anything is sent. The refusal carries no `nextAction` and
-echoes no arguments: no route on that endpoint writes, so the program reports
-it rather than retrying. Generated code can neither mint the capability nor
-change the endpoint; on a writable endpoint, approval of the program as a write
-belongs to the client.
+**E4.** Endpoint and connector write policy is described in W12. A policy refusal uses `read_only_endpoint` before validation and dispatch and carries no next action for that write. Generated code cannot change the endpoint or mint capabilities; approval belongs to the client.
 
 **E5.** Failures of the _execution_, not of a call, never appear inside the
 guest: admission rejection (`executor_overloaded`, retryable, with
@@ -761,7 +726,7 @@ imports/require/filesystem access, shadowed `connecta`, invented globals such
 as `callTool`, and a missing `await`. Detection is at runtime, never from
 source: the Promise each `connecta.*` call except `emit` returns has
 non-enumerable getters for result fields (`data`, `format`, `content`, `tools`,
-`catalogErrors`, `total`, `text`, `resultId`, `hasMore`, `nextOffset`). Reading
+`catalogErrors`, `total`, `text`, `resultId`, `hasMore`, `nextOffset`, `hostCallsLeft`, `writesLeft`, `msLeft`). Reading
 one before `await`, as in `connecta.call(...).data` or
 `const { tools } = connecta.search(...)`, returns undefined as before and sets
 a per-run flag. The prelude reports the flag through the uncounted `unawaited`
@@ -804,10 +769,10 @@ a large custom error name cannot turn a failure into a truncated success.
 
 **E7.** `retryable` for `unknown_address`, `unknown_tool`, and
 `read_only_endpoint` is pinned false, never inferred from an
-address containing `503`, `429`, or `temporar`. The first two carry
+address containing `503`, `429`, or `temporar`. For unresolved tool addresses and missing tools, the first two carry
 `nextAction: { function: "connecta.search", arguments: { query, connector?, includeSchemas: "compact" } }`
 — scoped discovery keyed to the surface the caller has, since a program cannot
-call `search_tools`. The message, the derived `query`, and a failed describe
+call `search_tools`. For resource routing see S10; when an admitted connector has no reader, the operator must configure one. The message, the derived `query`, and a failed describe
 entry's `address` clamp caller-authored text to 512 UTF-8 bytes with an `…`
 marker, because those values land in both the text content and
 `structuredContent`, where an invented 50 KB address would produce a refusal far
@@ -857,12 +822,10 @@ A direct read over its cap may answer with a [preview](./meta-tools.md#previews-
 whose `nextAction` is a program: it loops `connecta.result` over the retained
 result, parses it, and ends in a line the agent edits to reduce it. Editing that
 line and running it costs one host call per page, and a result it could not walk
-within `maxHostCalls` gets no preview. A program never sees a preview: its calls
-and its pages return the whole value. A read at or under its cap returns whole.
+within `maxHostCalls` gets no preview. See S11 and L6 for call transfers and explicit result pages.
 If the host refuses the program, the rest of that result can't be read, and the
 notice says to narrow the read or say what was not read.
-An oversized return is stashed as compact JSON through the same
-result store as direct calls. The returned notice carries `truncated`, `resultId`,
+When the stash retains an oversized return as compact JSON through the same result store as direct calls, the returned notice carries `truncated`, `resultId`,
 `totalBytes`, `hint`, `nextOffset: 0`, and an executable `nextAction`. Within the
 read ceiling (`S11`), that program reads the return whole with
 `connecta.result(id, { all: true })` and marks where to reduce it; as written it
@@ -874,10 +837,10 @@ and the 32 KiB bridge ceiling; direct-call notices page at the same size. It als
 retains `totalChars` and a bounded `preview`.
 The recovery action and hint precede the preview, so clients that spill results
 after the first 2,000 characters retain the handle and the instruction.
-Small returns pass through unchanged; Connecta does not select fields.
+If retention fails, R4a describes the preview fallback. Small returns pass through unchanged; Connecta does not select fields.
 
 **R3.** Truncation is a _successful_ result. The program completed and its full
-return can be read without running it again. Prefer filtering or reducing reads
+return can be paged without running it again when the response provides an ID and the seal publishes it (`R4a`). Prefer filtering or reducing reads
 before returning them. If the run completed a write, the notice opens with
 "This write already ran: do not call it again to see its result."
 This warning uses host accounting for writes completed in this run. Paging an
@@ -900,10 +863,10 @@ errors retain their contributing connectors as well.
 Search counts, ranking, and term analysis retain every searched connector,
 including matches outside the returned page or beyond the requested offset.
 Each page rechecks current auth,
-grants, pool membership, and endpoint OR connector `readOnly`. Reading a stash inside a program carries
+grants, pool membership, and current endpoint and connector write policy, including exact grants, against both retained and current classifications. Reading a stash inside a program carries
 its dependencies forward to any new return stash. The page cap is the smallest
 of the deployment cap and contributing connectors' effective `maxResultBytes`.
-Read-only endpoints cannot page write results. A UUID is a handle, never a grant.
+Fully read-only endpoints cannot page served-write results. A UUID is a handle, never a grant.
 
 **R4a.** A run's retained results are unreadable from other requests by default.
 One becomes readable only after its bytes pass the run's final secret set, including
@@ -938,8 +901,7 @@ them, not to repeat that write. Paging it from a later request fails with
 write's says its output is not retrievable and not to repeat it. That answer comes
 from a marker holding the entry's binding and no bytes. If storing the marker fails,
 the id answers `not_found`. Cancellation starts no marker or cleanup; storage expiry
-reclaims the chunks. A write's output is always retrievable inside the run that wrote
-it, so a program that needs it can read it before it ends.
+reclaims the chunks. An available write result can be processed inline or paged with its retained handle during the original run. A missing handle or failed seal can leave the full output unavailable. Read the write's target if you need to verify what happened. Never resend the write to recover output.
 
 A direct `call_tool`, `call_destructive_tool` or native tool's stash has no later
 call in its request to wait for, so its bytes pass that request's set when stored,
@@ -950,8 +912,7 @@ as it never checks that earlier call's inline output.
 If paging is unavailable because the stash is full, storage fails, or text
 cannot round-trip as UTF-8, the successful return keeps the existing bounded
 `{ truncated, preview, totalChars, hint }` fallback. Its hint explains that
-paging is unavailable and retains the instruction to filter/map/slice. A write's
-hint still says it already ran. Never rerun a write to recover its output.
+paging is unavailable. For reads, narrow or project the query and reread JSON as needed. For writes, read the target to verify the outcome. Never rerun a write to recover its output.
 JSON serialization preserves lone surrogates as escapes, so ordinary
 JSON-returning programs can page them losslessly.
 
@@ -984,9 +945,7 @@ addresses, arguments, results, code, credentials, logs, or raw errors. Result
 sizes are numbers, never previews. The collector exists only for the opted-in
 request; it is not activity, a session, or a stream.
 
-**R9.** A run whose program made `connecta.call` calls returns a top-level `calls`
-log beside `hostCalls`, on success and on every failure, `budget_exceeded`
-included. A run with no such calls omits it. Each entry is
+**R9.** On success or failure, `calls` appears when at least one `connecta.call` reached call logging. A call enters the log after its form and string address are accepted and before its timeout value is checked. Use `hostCalls` for all counted provider attempts, including malformed calls and the first over-budget attempt. Each entry is
 `{ address, outcome, durationMs }` in the order the calls started, plus `resultId`
 as described below. It holds no arguments, values or error text, and it sits outside
 `diagnostics` (`R8`) and outside the `maxResultChars` envelope. Other host calls
@@ -1012,7 +971,7 @@ classification are both read; a source write served as `read` or `read-repeatabl
 is treated as a write. The read's value is stashed under the read's own binding
 through the same store and 15-minute expiry as `R4`, and a fixed `note` says to
 read each `calls[].resultId` with `connecta.result(resultId, { all: true })` in a
-new program instead of repeating the read.
+new program instead of repeating the read. If it exceeds the whole-read ceiling, page from offset 0 and follow `nextOffset` while `hasMore` (`S11`).
 
 For a read the program received whole from the run's memory (`L6`), this entry is
 the only storage it costs, written once. These recovery entries share one storage
@@ -1135,9 +1094,7 @@ something was emitted.
 
 ## Retry semantics
 
-**Y1.** Connecta makes one downstream attempt per admitted call, both inside a
-program and through either direct-call tool. It never waits and retries on the
-caller's behalf, and an admission refusal may prevent even that attempt.
+**Y1.** Connecta does not automatically wait and repeat a failed logical call or program for the caller. A connector can perform bounded transport or authorization recovery for an eligible read. See L3 for the dispatch floor on a physical resend and W9 for the unknown-write rule.
 
 **Y2.** A program may retry a caught failure whose `retryable` is true, or a
 rejected promise whose `reason.retryable` is true (`S8`). Every attempt spends
@@ -1154,15 +1111,11 @@ host-call budget, so an unchecked loop converts a transient failure into
   with `retryAfterMs` in hand.
 - a cancelled or timed-out _execution_: it is already over (`L1`).
 
-**Y4.** A provider's `retryAfterMs` is returned unchanged; the caller decides
-whether and when to reissue, and a later call gets its own deadline and
-admission decision.
+**Y4.** Connecta preserves a finite nonnegative whole-millisecond delay when the final verdict retains retry advice. Fractional delays are rounded down and invalid delays are omitted. The caller decides whether and when to reissue.
 
 ## Cancellation and limits
 
-**L1.** Cancellation is not observable inside a program. There is no signal to
-poll, no cancellation exception to catch, and no guarantee that a `finally`
-block runs — a cancelled QuickJS child is terminated outright. Write programs
+**L1.** The guest receives no cancellation signal. An in-flight host call may reject with `cancelled` on the way out (E5). Teardown gives no guarantee that guest code observes it or runs a `finally` block. A cancelled QuickJS child is terminated outright. Write programs
 that need no cleanup.
 
 **L2.** Cancellation aborts in-flight host calls and admits no further calls,
@@ -1190,7 +1143,7 @@ Result processing, including stash reservation, uses the same remaining call
 budget and request cancellation. If it cannot finish after a successful call,
 the error is non-retryable `result_processing_failed`; the write already
 happened and stays successful in program write accounting.
-A dispatched write timeout becomes `write_outcome_unknown` and retains its
+A dispatched write timeout receives W9's unknown-outcome verdict and retains its
 deadline details even when the program catches the failure. A completed
 maintained-provider call that reports a timeout keeps `timeout` when its complete
 request ledger records an auxiliary resource read and proves that no call-owned
@@ -1296,8 +1249,7 @@ is set past the ceiling, ends as a retryable `timeout` at
 `details.stage: "response ceiling"`. Neither has a partial result. Each still
 carries `hostCalls`, the `calls` log with its completed reads retained (`R9`), and
 `writes` when the program sent any. A write still on the
-wire reaches its deadline at the ceiling and makes the result
-`write_outcome_unknown`, once, with no replay (`W9`).
+wire reaches its deadline at the ceiling and receives W9's unknown-outcome verdict, once, with no replay.
 
 `retryable` on a program's final error answers whether the whole program can run
 again. Once a write in the run has landed, it is `false` however the run ended, a
@@ -1328,18 +1280,19 @@ connected, so neither figure is a platform limit.
 **L4.** Per-execution bounds that are contract, identical in both executors
 because connecta enforces them above the sandbox:
 
-| Bound                                                                                                | Value                                                                                                                                                                                                                                                             |
-| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host calls per execution, shared by every guest call but `emit`, `budget` and the `unawaited` notice | 20 by default, `execute.maxHostCalls`                                                                                                                                                                                                                             |
-| Writes per run on a writable endpoint, on top of the host calls they also spend (`W10`)              | 10 by default, `execute.maxWrites`                                                                                                                                                                                                                                |
-| Deadline per host call                                                                               | `connecta.call`: its `timeoutMs`, else `calls.defaultTimeoutMs`, else `execute.hostCallTimeoutMs` (15 s); `result`, `skill` and `read`: `execute.hostCallTimeoutMs`. One deadline covers catalog resolution, admission, the connector call, and result processing |
-| Discovery page                                                                                       | ≤ 100 tools, ending before the row that would pass 256,000 serialized bytes                                                                                                                                                                                       |
-| `describe` addresses                                                                                 | ≤ 100                                                                                                                                                                                                                                                             |
-| `describe` nearby suggestions                                                                        | ≤ 3 canonical addresses per failed entry                                                                                                                                                                                                                          |
-| Caller text echoed by `describe` recovery                                                            | ≤ 512 UTF-8 bytes per field, plus `…`                                                                                                                                                                                                                             |
-| Result                                                                                               | 24,000 serialized characters by default, `execute.maxResultChars` (4,000–1,000,000)                                                                                                                                                                               |
-| Logs presented to the model                                                                          | 4,000 serialized characters                                                                                                                                                                                                                                       |
-| Read bytes the run holds in memory for its guest at once (`L6`)                                      | 4 MiB; a read past it is stashed and paged                                                                                                                                                                                                                        |
+| Bound                                                                                                | Value                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `execute_code` and `execute_read_code` source                                                        | ≤ 65,536 UTF-8 bytes, checked before executor admission; over-limit source returns `invalid_args`                                                                                                                                                                                                                 |
+| Host calls per execution, shared by every guest call but `emit`, `budget` and the `unawaited` notice | 20 by default, `execute.maxHostCalls`                                                                                                                                                                                                                                                                             |
+| Writes per run on a writable endpoint, on top of the host calls they also spend (`W10`)              | 10 by default, `execute.maxWrites`                                                                                                                                                                                                                                                                                |
+| Deadline per host call                                                                               | `connecta.call`: its `timeoutMs`, else `calls.defaultTimeoutMs`, else `execute.hostCallTimeoutMs` (15 s); `result`, `skill` and `read`: `execute.hostCallTimeoutMs`. One deadline covers catalog resolution, admission, the connector call, and result processing; discovery uses catalog probe and run deadlines |
+| Discovery page                                                                                       | ≤ 100 tools, ending before the row that would pass 256,000 serialized bytes                                                                                                                                                                                                                                       |
+| `describe` addresses                                                                                 | ≤ 100                                                                                                                                                                                                                                                                                                             |
+| `describe` nearby suggestions                                                                        | ≤ 3 canonical addresses per failed entry                                                                                                                                                                                                                                                                          |
+| Caller text echoed by `describe` recovery                                                            | ≤ 512 UTF-8 bytes per field, plus `…`                                                                                                                                                                                                                                                                             |
+| Result                                                                                               | 24,000 serialized characters by default, `execute.maxResultChars` (4,000–1,000,000)                                                                                                                                                                                                                               |
+| Logs presented to the model                                                                          | 4,000 serialized characters                                                                                                                                                                                                                                                                                       |
+| Read bytes the run holds in memory for its guest at once (`L6`)                                      | 4 MiB; a read past it is stashed and paged                                                                                                                                                                                                                                                                        |
 
 For any tool whose output declares `page`, continue while `page.hasMore` is true.
 When approaching the program's host-call limit, which `connecta.budget()`
@@ -1350,7 +1303,7 @@ For example, return `{ nextCursor: result.page.nextCursor }` after reducing the
 current page, then pass that cursor to the tool in the next program.
 
 Every `call`, `read`, `search`, `describe`, `result`, and `skill` spends one host
-call on entry, before resolution, validation, or dispatch; automatic transfer
+call at provider entry, before resolution, validation, or dispatch. An executor-side refusal before that gate spends no host call; automatic transfer
 pages of a paged result and of `result(id, { all: true })` do not. Catching a local refusal refunds nothing.
 The first call beyond the budget ends the host run with one non-retryable
 `budget_exceeded` (`E2`), whose message says the run ended with nothing returned, to split the remaining work across programs within the limit, and not to resend any write already sent. Its bridge stays pending until lease disposal so guest
@@ -1472,7 +1425,7 @@ it. A grant that beat the caller's abort stays the caller's, which releases it
 on arrival. A queued run also holds its MCP request permit
 ([request admission](./architecture.md#admission-in-two-places)) while it waits.
 
-**L8.** Result, log, host-call, and emission budgets are deployment configuration.
+**L8.** Result, host-call, write, and emission budgets are deployment configuration. R5 gives the fixed log presentation cap.
 A call may request `timeoutMs` just as a direct call does. A read's deadline is
 capped by the time left before reads stop, a write's by the time left before the
 program watchdog (`L3`). `execute_code`'s description states the host-call
@@ -1484,16 +1437,16 @@ deadline as `<n>s/run` — the ones a program must plan around before it runs. T
 `{ hostCallsLeft, writesLeft, msLeft }`, as exact non-negative integers read
 from the host's own counters when the host replies:
 
-- `hostCallsLeft` is `execute.maxHostCalls` minus the host calls attempted so far
-  (`L4`), counted on entry like the budget itself, so a call not yet awaited
+- `hostCallsLeft` is `execute.maxHostCalls` minus attempts that reached the provider gate
+  (`L4`), counted on entry, so a call not yet awaited
   already counts. At 0 the next counted call ends the run with
   `budget_exceeded`.
-- `writesLeft` is `execute.maxWrites` minus the writes the write gate has
+- `writesLeft` is `execute.maxWrites` minus the served writes the write gate has
   admitted (`W10`), the same count that budget enforces. A write counts once
   the gate admits it, even when it then fails before it is sent, for example
   with `auth_required`; a write refused before the gate, for invalid arguments,
   a route refusal or a full budget, does not. It is 0 on a read-only endpoint
-  and in `execute_read_code`, where every write is refused.
+  and in `execute_read_code`; see [read-program policy](./meta-tools.md#read-programs).
 - `msLeft` is the time left before the run stops sending calls: before reads stop
   (`L3`), less the least time a call is sent with. At 0, every `connecta.call`,
   read or write, is refused unsent with a retryable `timeout`. It is omitted only when the run has
@@ -1511,15 +1464,7 @@ After the run has ended (`L4`), it is withheld like every other host reply.
 
 ## Activity
 
-**V1.** One payload-free activity event per attempted call, with
-`source: "execute_code"` — every dispatched call plus every local refusal: a
-read-only refusal, an unknown tool, an unloadable catalog, a missing credential,
-an address no connector owns. Ten tools called is ten events, as legible as ten
-`call_tool` calls, which makes moving work into the sandbox an optimization
-rather than a blindfold. An exhausted host-call budget is the exception: `L4`
-refuses that attempt above the invocation path, so it is charged but records no
-call event. The run's terminal budget stop is recorded once, as its program row
-(`V4`).
+**V1.** Calls that reach invocation activity recording get one payload-free event with `source: "execute_code"` or `source: "execute_read_code"`, matching the route. Call framing and host-budget refusals before invocation have no call event. See V3 for the address requirement. The run's terminal budget stop is recorded once as its program row (`V4`).
 
 **V2.** Each event carries `connectorId`, `toolName`, `address`, `source`,
 `outcome` (`success`, `error`, `timeout`, `cancelled`), `durationMs`,
@@ -1574,7 +1519,7 @@ sent and records nothing: it was never an attempt (`W9`).
 
 Kit write tools refuse whole `[redacted]` string values (including decoded
 spellings) and withheld links in argument keys/values with `invalid_args`
-before the program runs. Longer prose may mention the marker: for example,
+before that tool sends its downstream write. The refusal covers this call. Use the program's write accounting to check any earlier calls. Longer prose may mention the marker: for example,
 `{ body: "the log says [redacted]" }` is accepted. Standard hatches and typed
 kit requests refuse any marker containment in paths and queries, including on
 reads. Obtain the original value/link or omit the field when a whole value is
@@ -1585,8 +1530,7 @@ Whether an endpoint writes belongs to deployment code. Every deployment sets
 `readOnly` for `/mcp` explicitly; construction fails without it. Each named pool inherits
 the deployment's `readOnly` unless it sets its own, in either direction. The
 client owns approval. Every connector also accepts optional `readOnly?: boolean`
-(default `false`), enforced on every endpoint. Effective read-only is endpoint OR
-connector; setting connector `false` cannot reopen a read-only endpoint.
+(default `false`), enforced on every endpoint. Fully read-only endpoints refuse served writes; writable endpoints permit writes within their grants. A pool configured read-only with `writes` presents writable routes for those exact addresses only. Connector read-only always refuses a served write.
 
 ```ts
 createConnecta({
@@ -1640,15 +1584,14 @@ They are never inferred from descriptions or arguments.
 
 **W9.** Programs on a writable endpoint may write. A dispatched write is awaited even
 if the program does not await it, bounded by its host-call deadline. A write
-that reaches accounting after the program settles is not sent. An unanswered
-write makes the run fail `write_outcome_unknown` with
+that reaches accounting after the program settles is not sent. A dispatched write with unknown outcome fails the run, by default with `write_outcome_unknown` and
 `writes: { succeeded, failed, unknown }`, regardless of its return value. Its
 `unknownWrites` lists at most ten such writes, each with `address` when resolved,
 `code`, the redacted `message`, and `toolAnswered: true` when the downstream tool
 itself answered `isError`. `unknownWritesTruncated` marks a write left out or a
 message dropped. When a tool answered, the error's `message` leads with
 `<address> answered: <the tool's words>`, and that entry carries no second copy.
-An authorization verdict keeps its own lead, with the words in its entry. The
+An authorization verdict keeps its own code and lead, with the words in its entry. Its terminal `nextAction` directs `authorize_connector` and carries no URL; call it to obtain the handoff. The verdict has `retryable: false`, `reconciliationRequired: true`, and `writeOutcome: "unknown"`. The
 words say why the tool answered as it did, not that nothing applied, so read them
 and check the target before acting. Give the user any approval link or request id
 they hold. Never rerun the program: writes it already sent would repeat. If the
@@ -1683,8 +1626,7 @@ output redaction withheld.
 
 A failed program that already wrote carries those counts on its error. The
 write-budget refusal is `execute_code write budget exceeded (10 writes per run); <address> was not sent.`,
-followed by checking the run's writes count and sending only the remaining writes
-in a new program. No
+followed by guidance to use call outcomes to identify unsent writes, verify unknown outcomes at their targets, and start a new program only for remaining writes without resending successful or unresolved writes (`R9`). No
 write is automatically retried, including an ambiguous timeout. A downstream
 refusal can establish failure only when it covers the whole call: a request
 connecta never sent, or an HTTP 4xx refusal (not 408) of the only request the
@@ -1694,9 +1636,8 @@ unknown.
 
 **W10.** `execute.maxWrites`, default 10, bounds a program's writes in
 addition to the host-call budget. It is checked after argument validation and
-before admission, so an over-budget write spends no permit. A write the gate
-admits counts against it even when it then fails before it is sent, for
-example with `auth_required`; a write refused before the gate does not.
+before admission, so an over-budget write spends no permit. Only served writes the gate admits count against it even when it then fails before it is sent, for
+example with `auth_required`; a write refused before the gate does not. A source write served as a read can still be tracked and drained under W9.
 
 Program `uncertainCall` and `uncertainCalls` use the same schema-filtered argument
 snapshots as direct calls, even when guest code catches the failure. `argsRedacted: true`
@@ -1707,22 +1648,7 @@ reconciliation. Any new call must use the original arguments when its echo is
 partial or absent. A returned `writes` count cannot make a run safe to repeat.
 See [argument echo rules](./meta-tools.md#echo-budgets) for supported schema shapes.
 
-**W12.** Writable endpoints annotate `execute_code` as a write
-(`readOnlyHint: false, destructiveHint: true`) and permit program writes and
-`call_destructive_tool`; `call_tool` still accepts only reads and refuses a write
-with `destructive_tool_requires_approval`. Read-only endpoints annotate
-`execute_code` as read-only (`readOnlyHint: true, destructiveHint: false`),
-list write tools in `search_tools`, `connecta.search`, and
-`connecta.describe` with `callable: false`, and refuse every write call through `call_tool`,
-`call_destructive_tool`, and programs with `read_only_endpoint` before
-validation or dispatch. Both modes keep `execute_code` and every other meta tool; [`execute_read_code`](./meta-tools.md#read-programs) is listed only on writable meta endpoints.
-[Native pools](./meta-tools.md#native-tool-surface) list individual downstream
-tools and omit refused writes from that list when read-only. They retain `execute_code` by default;
-`executeCode: false` replaces it with `read_result`. Approval belongs to the client.
-`readOnly` grants no tool or connector access and cannot be set by guest code,
-request arguments, or a downstream catalog. `execute.approval`,
-`Connector.approval`, per-tool approval exemptions, and pool `trust` are
-removed. `W1`–`W8` and `W11` remain retired.
+**W12.** See [read programs](./meta-tools.md#read-programs) and [refused writes](./meta-tools.md#refused-writes) for endpoint policy. Fully read-only endpoints refuse every served write; writable endpoints permit writes within their grants. A pool configured read-only with `writes` presents writable routes for those exact addresses only. Connector read-only always refuses a served write. Endpoint and connector policy refusals use `read_only_endpoint` before validation or dispatch (`E4`). Exact grants alone do not admit effective writes to `execute_read_code`. Writable meta endpoints list `execute_read_code` unless `execute.readRoute: false`; native surfaces have their own [listing rules](./meta-tools.md#native-tool-surface). `readOnly` grants no tool or connector access and cannot be set by guest code, request arguments, or a downstream catalog. Approval belongs to the client. `W1`–`W8` and `W11` remain retired.
 
 ## Executor exceptions
 
@@ -1797,8 +1723,7 @@ reasonable demand on a platform sandbox.
 values through a tagged envelope, so a `Uint8Array` may survive there. `P3` is
 the contract: JSON-serializable values, or the program is Workers-only.
 
-**X8. Unknown properties.** The guest namespace exposes only the seven documented
-functions. Unknown and inherited members are absent on both executors; calling
+**X8. Unknown properties.** The guest namespace exposes the eight public functions and the `skills` alias listed in [The surface](#the-surface). Unknown and inherited members are absent on both executors; calling
 one is a guest `TypeError` under `E6`. Engine message text is not contract.
 
 **X9. Refusing a value outside JSON.** The Dynamic Worker ends the run with an
@@ -1931,7 +1856,7 @@ declaration and names the functions that spend no host call.
 | `emit`      | `emission` | Forwards a content block to the client; needs no await.                      |
 | `unawaited` | `once`     | Tells the host a program read a result field off an unawaited call.          |
 
-A `hostCall` function spends one host call on entry (`L4`, `M7`) and returns a
+A `hostCall` function spends one host call at the provider gate (`L4`, `M7`) and returns a
 Promise whose result fields mark an unawaited read. The runtime wraps
 `provider.<name>`, or its own local of that name when the entry is `wrapped`,
 as `call` is. A `none` function spends nothing and has no attempt cap, so
