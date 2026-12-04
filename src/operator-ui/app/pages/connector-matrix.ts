@@ -200,19 +200,18 @@ const Popover = (h: H, shown: Shown, inline: boolean, side: Placement | null) =>
         ),
       cell.tools.length
         ? h.ul.class("matrix-popover-tools").children(
-            cell.tools.map((tool) => {
-              const refused = readOnly && tool.classification !== "read";
-              return h.li
+            cell.tools.map((tool) =>
+              h.li
                 .key(tool.name)
-                .class(refused && "refused")
+                .class(tool.refused && "refused")
                 .children(
                   h.code.children(tool.name),
                   tool.classification
                     ? h.span.class("tool-kind", tool.classification).children(tool.classification)
                     : null,
-                  refused ? h.span.class("visually-hidden").children(" (refused by read-only policy)") : null,
-                );
-            }),
+                  tool.refused ? h.span.class("visually-hidden").children(" (refused by read-only policy)") : null,
+                ),
+            ),
           )
         : h.p.class("meta").children("No tools yet"),
       h.p

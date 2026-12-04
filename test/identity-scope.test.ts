@@ -1002,6 +1002,42 @@ describe("connector members narrow visibility (#1377)", () => {
     await c.close();
   });
 
+  it("INV-4: a member page lists only the exact write grants of connectors their members admit", async () => {
+    const journal = api("journal", {
+      description: "Personal journal",
+      members: ["bob"],
+      tools: [
+        { name: "read", description: "Read journal entries", ...READ },
+        {
+          name: "append",
+          description: "Append an entry",
+          annotations: { readOnlyHint: false },
+          handler: async () => ({ ok: true }),
+        },
+      ],
+    });
+    const c = deployment({
+      connectors: [...teamConnectors(), journal],
+      pools: {
+        team: {
+          tools: ["notes", "journal"],
+          readOnly: true,
+          writes: ["notes.delete", "journal.append"],
+          members: ["bob", "carol"],
+        },
+      },
+    });
+    const page = async (user: User) =>
+      (await (await c.fetch(request("/ui/api/config", user, { headers: { Origin: BASE } }))).json()) as any;
+    const carol = await page("carol");
+    expect(carol.role).toBe("member");
+    expect(carol.pools.map((pool: { writes: string[] }) => pool.writes)).toEqual([["notes.delete"]]);
+    expect(JSON.stringify(carol)).not.toContain("journal");
+    expect((await page("bob")).pools[0].writes).toEqual(["notes.delete", "journal.append"]);
+    expect((await page("alice")).pools[0].writes).toEqual(["notes.delete", "journal.append"]);
+    await c.close();
+  });
+
   it("INV-11: describeConfig lists resolved connector members", async () => {
     const { c } = await membersDeployment();
     const described = c.describeConfig().connectors;

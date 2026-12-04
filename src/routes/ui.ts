@@ -14,6 +14,7 @@ import type { Connector } from "../types.js";
 import { CONNECTA_FAVICON_SVG, operatorPageForPath, renderUiHtml } from "../ui.js";
 import {
   authorized,
+  operatorViewer,
   operatorViewerKey,
   refuse,
   scopeFor,
@@ -180,7 +181,9 @@ function connectorDetail(context: RouteContext, id: string): Effect.Effect<Respo
     const connector = registry.getConnector(id);
     if (!connector) return yield* refuse("unknown connector", 404);
     const data = yield* uiData(
-      opts.registry.scoped(scopeFor(authz, opts.config.auth.length > 0, [connector.id], undefined, "management")),
+      opts.registry.scoped(
+        scopeFor(authz, opts.config.auth.length > 0, [connector.id], undefined, operatorViewer(opts, authz)),
+      ),
       baseUrl,
       {
         serverInfo: opts.config.serverInfo,

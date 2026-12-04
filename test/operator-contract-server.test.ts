@@ -21,7 +21,9 @@ import type {
   OperatorMemberManage,
   OperatorPoolV2,
   OperatorUiContract,
+  OperatorUiContractV2,
 } from "../src/operator-ui/contract.js";
+import { endpointRows, matrixCell } from "../src/operator-ui/endpoints.js";
 import { drive } from "../src/providers/drive/index.js";
 import { gmail } from "../src/providers/gmail/index.js";
 import { accessTokenKeys } from "../src/storage/keys.js";
@@ -584,6 +586,44 @@ describe("operator contract v2 server", () => {
     const body = JSON.stringify(view);
     for (const secret of ["secret-api-key", "secret-notes-token", "acme", SERVICE_ACCOUNT.privateKey])
       expect(body).not.toContain(secret);
+  });
+
+  it("INV-2: a matrix cell refuses exactly the writes its endpoint refuses, exact write grants included", async () => {
+    const tool = (name: string, readOnlyHint: boolean) => ({
+      name,
+      description: `Run ${name}`,
+      annotations: { readOnlyHint },
+      handler: async () => ({}),
+    });
+    const app = deploy({
+      connectors: [
+        api("crm", { tools: [tool("find", true), tool("save", false), tool("drop", false)] }),
+        api("ledger", { readOnly: true, tools: [tool("post", false)] }),
+      ],
+      auth: people(),
+      maintainers: ["alice"],
+      pools: { team: { tools: ["crm", "ledger"], readOnly: true, writes: ["crm.save"], members: ["bob"] } },
+    });
+    const view = (await read(sender(app), "alice")) as OperatorUiContractV2;
+    const refused = (id: string, pool: string | null) => {
+      const cell = matrixCell(view, id, { pool });
+      return cell.kind === "none" ? null : cell.tools.map((tool) => [tool.name, tool.refused]);
+    };
+    expect(refused("crm", "team")).toEqual([
+      ["find", false],
+      ["save", false],
+      ["drop", true],
+    ]);
+    expect(refused("crm", null)).toEqual([
+      ["find", false],
+      ["save", false],
+      ["drop", false],
+    ]);
+    expect(refused("ledger", null)).toEqual([["post", true]]);
+    const served = endpointRows(view)
+      .find((row) => row.pool === "team")!
+      .groups.flatMap((group) => group.tools.map((tool) => `${group.config.id}.${tool.name}`));
+    expect(served).toEqual(["crm.find", "crm.save"]);
   });
 
   it("INV-7: a stalled vault never hangs the maintainer matrix; its cells read conservatively", async () => {
