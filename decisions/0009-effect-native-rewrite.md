@@ -208,7 +208,7 @@ agent policy now decides who builds and who reviews, and
 
 **C. Provider migrations (one PR each, by auth family)**
 
-This is the original migration sequence. The maintained roster later lost Infisical, Notion and Mixpanel in 0.35 and gained a new Intercom REST provider. See [maintained providers](../documentation/providers.md) and the [0.35 removals](../documentation/provider-migration-0.35.md#remove-infisical-notion-and-mixpanel).
+This is the original migration sequence. The maintained roster later lost Infisical, Notion and Mixpanel in 0.35 and gained QuickBooks, Granola, Google Calendar, Meet and People, and a new Intercom REST provider. See [maintained providers](../documentation/providers.md) and the [0.35 removals](../documentation/provider-migration-0.35.md#remove-infisical-notion-and-mixpanel).
 
 _Scope amendment ([0012](./0012-hosted-mcp-runtime-discovery.md)):_ hosted MCP
 has no vendored provider code. Every hosted connection is a generic
