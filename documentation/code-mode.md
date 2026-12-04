@@ -1585,7 +1585,9 @@ that reaches accounting after the program settles is not sent. A dispatched writ
 `unknownWrites` lists at most ten such writes, each with `address` when resolved,
 `code`, the redacted `message`, and `toolAnswered: true` when the downstream tool
 itself answered `isError`. `unknownWritesTruncated` marks a write left out or a
-message dropped. When a tool answered, the error's `message` leads with
+message dropped. The run's return and emitted blocks are discarded; the envelope
+keeps `emittedDiscarded`, `diagnostics`, and `logs` when they fit the result cap.
+When a tool answered, the error's `message` leads with
 `<address> answered: <the tool's words>`, and that entry carries no second copy.
 An authorization verdict keeps its own code and lead, with the words in its entry. When authentication recovery attaches an `authorizationUrl`, its terminal `nextAction` carries that URL; give the URL and instructions to the operator. Without a URL, meta endpoints direct `authorize_connector` to obtain the handoff, and native programs direct the operator to check connector authentication in deployment configuration; `authorize_connector` remains available separately for a fresh handoff. The verdict has `retryable: false`, `reconciliationRequired: true`, and `writeOutcome: "unknown"`. The
 words say why the tool answered as it did, not that nothing applied, so read them

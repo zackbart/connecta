@@ -258,11 +258,12 @@ export class ProgramWrites {
       const advice = handoff
         ? `A write this program sent failed authorization after it left, so its outcome is unknown and the program's return was discarded. It will not be resent. ${CHECK_UNKNOWN_WRITE} Then give what nextAction returns to the operator to recover the connector. ${NO_PROGRAM_RERUN} ${UNKNOWN_WRITE_ARGS}`
         : `A write this program sent has an unknown outcome, and the program's return was discarded. It will not be resent. ${CHECK_UNKNOWN_WRITE} ${NO_PROGRAM_RERUN} ${UNKNOWN_WRITE_ARGS}`;
+      const { logs, ...kept } = runFacts(result.structuredContent);
       const { entries, truncated } = this.report(
         secrets,
         Math.min(
           MAX_REPORT_BYTES,
-          maxResultChars - RESULT_RESERVE - serializedBytes({ error: { ...facts, message: advice } }),
+          maxResultChars - RESULT_RESERVE - serializedBytes({ ...kept, error: { ...facts, message: advice } }),
         ),
       );
       // The first tool's own words lead, once: they may be the only way forward. An
@@ -270,17 +271,35 @@ export class ProgramWrites {
       const quoted = handoff ? undefined : entries.find((entry) => entry.toolAnswered && entry.message !== undefined);
       const words = quoted?.message;
       if (quoted) delete quoted.message;
-      return toolError({
+      const error = {
         message: quoted
           ? `${quoted.address ?? "A tool"} answered: ${words}\n\nGive the user any approval link or request id above. ${advice}`
           : advice,
         ...(entries.length > 0 ? { unknownWrites: entries } : {}),
         ...(truncated ? { unknownWritesTruncated: true } : {}),
         ...facts,
-      });
+      };
+      const logsFit =
+        logs !== undefined && serializedBytes({ ...kept, logs, error }) <= maxResultChars - RESULT_RESERVE;
+      return toolError(error, logsFit ? { logs, ...kept } : kept);
     }
     return result.isError ? withWrites(result, writes) : result;
   }
+}
+
+function runFacts(structured: Record<string, unknown> | undefined): {
+  logs?: unknown;
+  diagnostics?: unknown;
+  emittedDiscarded?: number;
+} {
+  if (!structured) return {};
+  const { logs, diagnostics, emitted, emittedDiscarded } = structured;
+  const discarded = typeof emittedDiscarded === "number" ? emittedDiscarded : typeof emitted === "number" ? emitted : 0;
+  return {
+    ...(logs !== undefined ? { logs } : {}),
+    ...(diagnostics !== undefined ? { diagnostics } : {}),
+    ...(discarded > 0 ? { emittedDiscarded: discarded } : {}),
+  };
 }
 
 /**
