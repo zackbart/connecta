@@ -1,5 +1,0 @@
----
-type: fixed
----
-
-A native pool without programs no longer tells an agent to retry the original call after an OAuth handoff for a write whose outcome is unknown. An auth error that needs reconciliation gets the handoff's re-read instructions and `nextAction`, even when its handoff was attached first. This covers a read sent without a fresh classification, a continuation included, and a program's auth error after it entered a write. Hosts with and without URL elicitation get the same guidance, before a program sees the error and in its final result. A fresh handoff from `authorize_connector` now says to re-read the target when the original error requires reconciliation, and otherwise to retry only a failed read or a write proven unapplied. Native pools keep an auth error's `authorize_connector` action when no link is attached, and a carried link keeps its outcome-aware purpose. A program on a native pool keeps a read's `input_required_unsupported` direct call, addressed by its native tool name with its arguments, whether the program catches the failure or not.
