@@ -2855,7 +2855,7 @@ Promise boundary, so a read started inside edge-auth still charges the request.
 
 Workspace and lockfile layout:
 
-- Core depends on the exact version (`"@zackbart/edge-auth": "0.2.0"`), never
+- Core depends on the exact version (`"@zackbart/edge-auth": "0.2.1"`), never
   `workspace:`: `npm pack` and `npm publish` ship the manifest as written, so
   the published dependency resolves from npm. `linkWorkspacePackages: true` in
   `pnpm-workspace.yaml` links the workspace copy instead, recorded in core's

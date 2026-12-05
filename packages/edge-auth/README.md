@@ -189,6 +189,12 @@ or the DOM lib).
 
 ## History
 
+0.2.1 corrects this README only; the code is unchanged. It no longer claims
+that nothing throws or rejects, since only the token-verification calls
+resolve to `{ ok, … }` results, and the `fetchJwks` example now passes
+`waitUntil: (promise) => ctx.waitUntil(promise)` instead of an unbound
+`ctx.waitUntil`.
+
 0.2.0 is the first npm release. Earlier versions shipped as the private
 tarball `@seraphim/edge-auth`; 0.2.0 moves from `@seraphim/edge-auth` 0.1.2
 with the same API, so a consumer changes only the import name. It adds
