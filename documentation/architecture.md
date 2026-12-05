@@ -318,7 +318,8 @@ program's `connecta.call` and a top-level `call_tool` reach
 `InvocationService.invoke` by different routes and get the same admission, the
 same credential resolution, and the same fail-closed read-only check: one
 `writeRefusal` decision per call, from the stored classification, the calling
-surface, the endpoint's `readOnly`, and the scoped exact grant.
+surface, the endpoint's `readOnly`, the connector's `readOnly`, and the scoped
+exact grant.
 `test/execute.test.ts` asserts the parity directly, because a sandbox path that
 quietly diverges is how generated code would mint a capability.
 

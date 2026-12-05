@@ -49,6 +49,8 @@ Maintained provider product names remain valid.
 Use the pnpm version in `package.json`. Pick Node 24 or later for `pnpm install`
 of the full workspace, or use Node 22.13 or later and
 `pnpm --filter @zackbart/connecta install --frozen-lockfile` for core only.
+Run the install in every fresh checkout or worktree; it hardlinks from the
+shared store instead of copying the dependencies into each worktree.
 The build and full check require `flock` on PATH. On macOS, install it with
 `brew install flock`. Never run
 `npm install` or `npm ci` here, and never commit a `package-lock.json`.
