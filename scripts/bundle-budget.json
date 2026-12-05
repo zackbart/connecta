@@ -1,5 +1,6 @@
 {
   "notes": [
+    "2026-12-05: Keeping auth recovery from inviting a retry of an unknown write (#1593) adds the outcome-aware handoff variants, reconciliation before a program sees an unproven call's auth error, the conditional authorize_connector follow-up and the native direct-call and carried-link actions. CI at 987719d6 (run 47451500702, build (package)) measures main's root at 479,885 B and examples/worker at 1,005,321 B gzip. The change adds 303 B root and 378 B examples/worker in a same-toolchain local comparison (Node 22.23.5: 480,314 to 480,617 B and 1,007,194 to 1,007,572 B), so CI reaches about 480,188 B and 1,005,699 B. The root cap moves 480,090 to 480,540 B and the examples/worker cap 1,005,410 to 1,006,050 B, each about 350 B over that estimate.",
     "2026-12-04: Keeping the JSON-RPC response id the request supplied through final redaction (#1591) adds the request id read in body inspection and the response id restore after the final SDK-body projection. CI at 018464b9 (run 47447710855, build (package)) measures the root at 479,792 B and examples/worker at 1,005,121 B gzip, past their caps. Rebasing onto 0b9961e1 lowers them by 52 B and 65 B in a same-toolchain local comparison (Node 26: 480,272 to 480,220 B and 1,006,994 to 1,006,929 B), so CI reaches about 479,740 B and 1,005,056 B. The root cap moves 479,770 to 480,090 B and the examples/worker cap 1,005,110 to 1,005,410 B, each about 350 B over that estimate.",
     "2026-12-04: Marking each connector matrix write by the endpoint's actual refusal (#1590) adds the per-tool refused flag and the write-refusal rule the matrix now shares with Endpoints. CI at f42c7204 (run 47447208820, build (package)) measures operator-ui/assets at 1,140,739 B raw, past its 1,140,620 B cap, and 416,315 B gzip under its 416,460 B cap. The raw cap moves 1,140,620 to 1,141,090 B, about 350 B over CI.",
     "2026-12-04: The @effect/ui and @effect/ui-kit 9a74c82 snapshot (#1544) brings the popover dialog portal, the in-task mount start, the fixed changes reader and in-task Commands, and the operator UI drops its dialog-origin tracker for a trigger fallback that waits for the closing popup to leave. A build on the Effect 4.1.7 head at ea170b1e, measured with the official Node 22.23.5 binary, puts ./ui at 492,431 B gzip, examples/worker at 1,004,755 B and operator-ui/assets at 416,111 B gzip and 1,140,271 B raw, past their caps. The ./ui cap moves 483,000 to 492,780 B, examples/worker 996,590 to 1,005,110 B, the operator-ui/assets gzip cap 407,560 to 416,460 B and its raw cap 1,123,390 to 1,140,620 B, each about 350 B over those measurements.",
@@ -148,7 +149,7 @@
   "entries": {
     ".": {
       "baselineGzip": 339882,
-      "maxGzip": 480090
+      "maxGzip": 480540
     },
     "./json-schema": {
       "baselineGzip": 5870,
@@ -243,7 +244,7 @@
     },
     "examples/worker": {
       "baselineGzip": 649045,
-      "maxGzip": 1005410
+      "maxGzip": 1006050
     },
     "./auth/access-tokens": {
       "baselineGzip": 4222,
