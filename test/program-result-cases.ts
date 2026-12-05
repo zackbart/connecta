@@ -836,7 +836,7 @@ export async function checkRetainedResultsPassFinalSet(executor: Executor): Prom
     expect(error, label).toMatchObject({ code: "result_not_retained", retryable: false });
     if (tool === "write") {
       expect(error!.message).toContain("do not call it again");
-      expect(outcome.structuredContent?.note).toContain("do not repeat it");
+      expect(outcome.structuredContent?.note).toContain("Repeat only confirmed reads for fresh output.");
     } else {
       expect(error!.message).toContain("Rerun the read");
       expect(outcome.structuredContent?.note).toContain("Rerun the read");
@@ -1523,7 +1523,7 @@ export const retainedSealingCases: Record<string, (executor: Executor) => Promis
       if (tool === "write") {
         expect(error!.message).toContain("not retrievable");
         expect(error!.message).toContain("do not call it again");
-        expect(outcome.structuredContent?.note).toContain("do not repeat it");
+        expect(outcome.structuredContent?.note).toContain("Repeat only confirmed reads for fresh output.");
         expect(failing.state.writes).toBe(1);
       } else {
         expect(error!.message).toContain("Rerun the read");

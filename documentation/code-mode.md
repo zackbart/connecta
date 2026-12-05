@@ -890,8 +890,10 @@ An entry that was not written stays unreadable: it matched the final set, a read
 or write failed, or work was still pending at the response's answer-by time, which
 is `execute.watchdogMs` plus a margin of at most 2 seconds. None of these publishes
 anything first and withdraws it later. The run's response carries a `note` that
-paging such an id may fail and to rerun the read, and with a write's output among
-them, not to repeat that write. Paging it from a later request fails with
+paging such an id may fail and to rerun the read. With a write's output among
+them, the note instead says that some retained output may be unavailable in a later
+run, to read the write's target to verify its outcome, and to repeat only confirmed
+reads, never the write. Paging it from a later request fails with
 `result_not_retained`, `retryable: false`: a read's message says to rerun, and a
 write's says its output is not retrievable and not to repeat it. That answer comes
 from a marker holding the entry's binding and no bytes. If storing the marker fails,

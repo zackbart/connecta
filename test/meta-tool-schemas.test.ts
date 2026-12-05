@@ -246,7 +246,7 @@ describe("meta-tool output schemas", () => {
       expect(searchValidator.validate({ ...flat, catalogErrors: [{ ...failure, extra: 1 }] }).valid).toBe(true);
       const execute = list.result.tools.find((tool: { name: string }) => tool.name === "execute_code");
       // The paging rule no guide repeats: stop before the limit and resume in the next program.
-      expect(execute.description).toContain("Near the host-call limit, return page.nextCursor to resume next program.");
+      expect(execute.description).toContain("return partial results with nextOffset or provider cursor");
       expect(new Validator(execute.outputSchema).validate({ result: null }).valid).toBe(false);
       const hostCalls = { attempted: -1, admitted: 0, succeeded: 0, failed: 0 };
       expect(new Validator(execute.outputSchema).validate({ hostCalls }).valid).toBe(true);

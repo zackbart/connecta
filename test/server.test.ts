@@ -1164,7 +1164,9 @@ describe("execute_code registration (code mode)", () => {
       const listed = await readJsonRpc(await mcpRpc(connecta, "tools/list", {}, { token: TOKEN }));
       return listed.result.tools.find((tool: { name: string }) => tool.name === "execute_code").description as string;
     }
-    expect(await executeDescription()).toContain("Limits: 20 host calls, 10 writes, 15s/host call.");
+    expect(await executeDescription()).toContain(
+      "Limits: 20 host calls, 10 writes, 15s default call/result/skill/read.",
+    );
     const runDeadline = createTestConnecta({
       connectors: [calcApi()],
       auth: machineAuth(TOKEN),
@@ -1175,14 +1177,14 @@ describe("execute_code registration (code mode)", () => {
     const listedDeadline = await readJsonRpc(await mcpRpc(runDeadline, "tools/list", {}, { token: TOKEN }));
     expect(
       listedDeadline.result.tools.find((tool: { name: string }) => tool.name === "execute_code").description,
-    ).toContain("Limits: 20 host calls, 10 writes, 15s/host call, 50s/run.");
+    ).toContain("Limits: 20 host calls, 10 writes, 15s default call/result/skill/read, 50s/run.");
     expect(
       await executeDescription({
         maxHostCalls: 7,
         hostCallTimeoutMs: 45_000,
         maxWrites: 3,
       }),
-    ).toContain("Limits: 7 host calls, 3 writes, 45s/host call.");
+    ).toContain("Limits: 7 host calls, 3 writes, 45s default call/result/skill/read.");
     // Unusable values refuse to construct rather than advertise a limit
     // nobody chose (INV-11).
     for (const execute of [{ maxHostCalls: 0 }, { hostCallTimeoutMs: Number.NaN }, { maxWrites: -1 }]) {
@@ -1191,7 +1193,7 @@ describe("execute_code registration (code mode)", () => {
       );
     }
     const description = await executeDescription();
-    expect(description).toContain("Writable endpoint: programs may write; the host approves.");
+    expect(description).toContain("Host may approve writes.");
     expect(description).not.toContain("resume_execution");
   });
 
@@ -1287,7 +1289,7 @@ describe("execute_code registration (code mode)", () => {
       const listed = await readJsonRpc(await mcpRpc(connecta, "tools/list", {}, { token: TOKEN }));
       const description = listed.result.tools.find((tool: { name: string }) => tool.name === "execute_code")
         .description as string;
-      const advertised = /Limits: .*?, (\d+(?:\.\d+)?)s\/call \((\d+(?:\.\d+)?)s result\/skill\/read\)\./.exec(
+      const advertised = /Limits: .*?, (\d+(?:\.\d+)?)s default call, (\d+(?:\.\d+)?)s result\/skill\/read\./.exec(
         description,
       );
       expect(advertised?.slice(1)).toEqual(["2", "0.1"]);

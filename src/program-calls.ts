@@ -22,7 +22,7 @@ const MAX_RETAINED_READS = 20;
 const RETAIN_BUDGET_MS = 1_000;
 const RETAIN_CONCURRENCY = 4;
 
-export const RETAINED_READS_NOTE = `Reads this run completed are retained for ${RESULT_TTL_SECONDS / 60} minutes: in a new program, read each calls[].resultId with connecta.result(resultId, { all: true }) instead of repeating that read.`;
+export const RETAINED_READS_NOTE = `calls[].resultId values are retained for ${RESULT_TTL_SECONDS / 60} minutes. In a new program, read each with connecta.result(id, { all: true }). If it reports result_too_large, start at offset 0 and check await connecta.budget() before each page. Before the budget or deadline runs out, return the partial reduction and nextOffset. Resume with the same ID and offset in a new program while hasMore. Do not repeat the read.`;
 
 interface Entry {
   address: string;

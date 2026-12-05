@@ -303,7 +303,8 @@ export function programError(
           : null;
   let hint = "Use plain JavaScript in one async () => { ... } expression and the connecta global.";
   if (raw.unawaited === true) {
-    hint = "connecta.* returns a Promise; await it: (await connecta.call(address, args)).data.";
+    hint =
+      "Await the connecta call before reading its result fields, for example const result = await connecta.call(address, args).";
   } else if (
     /\brequire\b|\b[Ii]mports?\b|\bfs\b|filesystem|node:/.test(message) ||
     (name === "SyntaxError" && /\bimport\b/.test(code))
@@ -326,7 +327,8 @@ export function programError(
     /not a function|not iterable|\bcannot read propert(?:y(?: '.*')?|ies) of (?:undefined|null)\b/i.test(message) &&
     /\bconnecta\s*\.\s*(?:search|describe|call)\b/.test(code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ""))
   ) {
-    hint = "If that value came from connecta: search and describe return { tools }; call returns { data, format }.";
+    hint =
+      "Search and describe return { tools }. Check the call result's format before reading data. A paged result has a hint.";
   } else if (name === "SyntaxError" && !/^(?:async\b|\(|function\b)/.test(code.replace(LEADING_TRIVIA, ""))) {
     hint = "Pass one expression: async () => { ...; return answer; }.";
   }
