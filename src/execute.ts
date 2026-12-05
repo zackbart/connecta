@@ -5,7 +5,8 @@ import { META_ROUTES, routeNames } from "./agent-routes.js";
 import { isWriteLike, READ_PROGRAM_SOURCE } from "./tool-safety.js";
 import type { AgentRouteNames } from "./types.js";
 import { authCall, authFlow, authInvoke, authMethod } from "./auth/native.js";
-import { nativeRecovery } from "./native-recovery.js";
+import { nativeCallAction, nativeRecovery } from "./native-recovery.js";
+import { nativeToolName } from "./native-tools.js";
 import type { GuestBlock, GuestNativeBlock } from "./guest-types.js";
 import {
   GUEST_API_DECLARATION,
@@ -698,6 +699,22 @@ type GuestBindings = {
   [F in GuestFunctionSpec as F["name"]]: F["budget"] extends "once" ? () => void : GuestOperation;
 };
 
+function nativeDirectStep(error: CallErrorDetails, resolved: ResolvedCatalogTool): Effect.Effect<CallErrorDetails> {
+  const action = error.nextAction;
+  if (!action || !("tool" in action) || (action.tool !== "call_tool" && action.tool !== "call_destructive_tool"))
+    return Effect.succeed(error);
+  return authCall<string>(nativeToolName, [
+    resolved.connector.id,
+    resolved.definition.name,
+    action.tool === "call_tool" ? "read" : "write",
+  ]).pipe(
+    Effect.map(
+      (wireName) => ({ ...error, nextAction: nativeCallAction(action, error.code, wireName) }) as CallErrorDetails,
+    ),
+    Effect.catch(() => Effect.succeed(error)),
+  );
+}
+
 /**
  * The `connecta` provider for one execution.
  *
@@ -1164,7 +1181,14 @@ function sandboxProvider(
         if (!outcome.ok) for (const connector of outcome.error.configuredConnectors ?? []) catalogDependency(connector);
       }
       diagnostics?.recordCall(outcome);
-      if (!outcome.ok) return yield* Effect.fail(new InvocationFailure(outcome.error));
+      if (!outcome.ok)
+        return yield* Effect.fail(
+          new InvocationFailure(
+            limits.routes === routeNames("native-code") && outcome.resolved
+              ? yield* nativeDirectStep(outcome.error, outcome.resolved)
+              : outcome.error,
+          ),
+        );
       const account = connectorAccount(outcome.resolved.connector);
       return account.account ? { ...(outcome.value as object), ...account } : outcome.value;
     });

@@ -36,6 +36,9 @@ export function resolveInvocationAuthEffect(
   });
 }
 
+export const RECONCILE_CALL_RETRY =
+  "This call may have partially run. Reconcile its target before retrying after the operator completes recovery.";
+
 export interface ReplayRead {
   address: string;
   digest: string;

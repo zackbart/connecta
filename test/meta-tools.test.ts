@@ -407,7 +407,10 @@ describe("authorize_connector", () => {
     expect(parsed.status).toBe("auth_required");
     expect(parsed.authorizationUrl).toContain(`${BASE}/connect/needsauth?h=`);
     expect(parsed.instructions).toContain("sign in as the user");
-    expect(parsed.instructions).toContain("Then retry the original call");
+    expect(parsed.instructions).toContain(
+      "If the original error requires reconciliation or the write outcome is unknown, re-read the target before any fresh call. Otherwise, retry only a failed read or a write proven unapplied;",
+    );
+    expect(parsed.instructions).not.toContain("retry the original call");
     expect(parsed.instructions).toContain('connecta.search({ connector: "needsauth" }) inside execute_code');
     expect(authConnector.startAuthCalls).toEqual([]);
   });

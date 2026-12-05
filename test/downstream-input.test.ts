@@ -47,7 +47,10 @@ function setup(
     invalidOutput?: boolean;
     authFirst?: boolean;
     programWrite?: boolean;
+    programArgs?: Record<string, unknown>;
+    programCatches?: boolean;
     failContinuationAuth?: boolean;
+    catalogTtlMs?: number;
     opaque?: string;
     completeText?: string;
     completeStructured?: Record<string, unknown>;
@@ -139,7 +142,11 @@ function setup(
       }
     },
     {
-      ...(options.catalogEcho ? { catalogTtlMs: 0 } : {}),
+      ...(options.catalogEcho
+        ? { catalogTtlMs: 0 }
+        : options.catalogTtlMs !== undefined
+          ? { catalogTtlMs: options.catalogTtlMs }
+          : {}),
       capture: async (request) => {
         if (request.method === "POST") requests.push(await request.json());
       },
@@ -258,10 +265,11 @@ function setup(
         try {
           const result = await required(providers.find((p) => p.name === "connecta")).fns.call!(
             options.programWrite ? "service.write" : "service.read",
-            { id: 1 },
+            options.programArgs ?? { id: 1 },
           );
           return { result };
         } catch (error) {
+          if (options.programCatches) return { result: guestFailureFacts(error).call?.nextAction ?? null };
           return { result: undefined, error: guestErrorText(error), failure: guestFailureFacts(error) };
         }
       },
@@ -659,6 +667,32 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       expect(JSON.stringify(result)).not.toContain(OPAQUE);
       expect(JSON.stringify(result)).not.toContain("Pick a name");
     }
+  });
+
+  it("INV-4 INV-5: a native program's read keeps its direct call by native name, caught or not", async () => {
+    const purpose = "Use this direct call so the host can fulfill the downstream input request.";
+    for (const programCatches of [false, true]) {
+      const flow = setup({ native: true, programCatches });
+      const result = (await flow.rpc({ name: "execute_code", args: { code: "x" } })).result;
+      const action = programCatches ? result.structuredContent.result : result.structuredContent.error.nextAction;
+      expect(action).toEqual({ tool: "service__read", arguments: { id: 1 }, purpose });
+      expect(JSON.stringify(result)).not.toMatch(/call_tool|"host"/);
+    }
+    const flow = setup({
+      native: true,
+      catalogSchema: {
+        type: "object",
+        properties: { id: { type: "number" }, password: { type: "string", writeOnly: true } },
+      },
+      programArgs: { id: 1, password: PRIVATE_MARKER },
+    });
+    const result = (await flow.rpc({ name: "execute_code", args: { code: "x" } })).result;
+    expect(result.structuredContent.error.nextAction).toEqual({
+      tool: "service__read",
+      arguments: { id: 1 },
+      purpose: expect.stringContaining("sensitive fields"),
+    });
+    expect(JSON.stringify(result)).not.toContain(PRIVATE_MARKER);
   });
 
   it("INV-4: refuses undeclared kinds, malformed requests, and excessive payloads with typed errors", async () => {
@@ -1126,7 +1160,7 @@ describe("downstream input relay", { tags: ["node"] }, () => {
   });
 
   it("INV-4 INV-9: preserves auth recovery prerequisites for a failed read continuation", async () => {
-    const flow = setup({ failContinuationAuth: true });
+    const flow = setup({ failContinuationAuth: true, catalogTtlMs: 60_000 });
     const first = (await flow.rpc()).result;
     const result = (
       await flow.rpc({ state: first.requestState, responses: { "downstream/service/0": { action: "accept" } } })
@@ -1137,6 +1171,24 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       nextAction: { action: "contact_operator", purpose: expect.stringContaining("Retry after") },
       retry: "Retry service.read after the operator completes recovery.",
     });
+    expect(result.structuredContent.error).not.toHaveProperty("reconciliationRequired");
+    expect(flow.continuationSend).toHaveBeenCalledOnce();
+  });
+
+  it("INV-9: a failed read continuation without fresh classification requires reconciliation", async () => {
+    const flow = setup({ failContinuationAuth: true });
+    const first = (await flow.rpc()).result;
+    const result = (
+      await flow.rpc({ state: first.requestState, responses: { "downstream/service/0": { action: "accept" } } })
+    ).result;
+    expect(result.structuredContent.error).toMatchObject({
+      code: "auth_required",
+      retryable: false,
+      reconciliationRequired: true,
+      nextAction: { action: "contact_operator", purpose: expect.stringContaining("re-read") },
+      retry: expect.stringContaining("Reconcile its target"),
+    });
+    expect(result.structuredContent.error.nextAction.purpose).not.toContain("Retry after");
     expect(flow.continuationSend).toHaveBeenCalledOnce();
   });
 

@@ -1,4 +1,21 @@
+import { carriedLinkAction } from "./authorization-handoff.js";
 import type { ToolResult } from "./meta-tools.js";
+
+export function nativeCallAction(
+  action: { arguments?: Record<string, unknown>; purpose?: string },
+  code: unknown,
+  wireName: string,
+): { tool: string; arguments: unknown; purpose: string } {
+  const purpose =
+    code === "destructive_tool_requires_approval"
+      ? "Nothing was sent. Refresh the host's tool list, then call this tool only if the write is still wanted; the host asks for approval."
+      : (action.purpose ?? "Retry the original native call.");
+  return {
+    tool: wireName,
+    arguments: action.arguments?.args ?? {},
+    purpose: `${purpose}${action.arguments?.argsRedacted ? " Resend the original arguments; sensitive fields were omitted." : ""}`,
+  };
+}
 
 /** Adapt only Connecta error envelopes; successful downstream payloads stay untouched. */
 export function nativeRecovery(result: unknown, wireName?: string): unknown {
@@ -16,21 +33,10 @@ export function nativeRecovery(result: unknown, wireName?: string): unknown {
       purpose: action?.purpose,
     };
   } else if (action?.tool === "authorize_connector") {
-    const url = error.authorizationUrl ?? error.operatorUrl;
-    error.nextAction = url
-      ? { url, purpose: "Give this handoff to the user or operator." }
-      : { operator: "Check connector authentication in deployment configuration." };
+    error.nextAction = carriedLinkAction(error) ?? action;
   } else if (action?.tool === "call_tool" || action?.tool === "call_destructive_tool") {
-    const purpose =
-      error.code === "destructive_tool_requires_approval"
-        ? "Nothing was sent. Refresh the host's tool list, then call this tool only if the write is still wanted; the host asks for approval."
-        : (action.purpose ?? "Retry the original native call.");
     error.nextAction = wireName
-      ? {
-          tool: wireName,
-          arguments: action.arguments?.args ?? {},
-          purpose: `${purpose}${action.arguments?.argsRedacted ? " Resend the original arguments; sensitive fields were omitted." : ""}`,
-        }
+      ? nativeCallAction(action, error.code, wireName)
       : { host: "search", purpose: action.purpose };
   }
   // Recovery text already uses the native wording: native pools build it with

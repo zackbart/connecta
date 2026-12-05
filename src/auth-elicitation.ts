@@ -12,9 +12,14 @@ import {
   authOwnMethod,
 } from "./auth/native.js";
 import { registryProgram } from "./runtime/registry.js";
-import { authorizationHandoff, connectLinkFields, enableAuthorizationHandoffs } from "./authorization-handoff.js";
+import {
+  authorizationHandoff,
+  connectLinkFields,
+  enableAuthorizationHandoffs,
+  withReconciliationEffect,
+} from "./authorization-handoff.js";
 import type { AgentRouteNames } from "./types.js";
-import type { AuthorizationHandoff } from "./errors.js";
+import type { AuthorizationHandoff, CallErrorDetails } from "./errors.js";
 import {
   createRequestStateCodec,
   inputRequired,
@@ -35,7 +40,13 @@ import { closeScope } from "./runtime/connector-scope.js";
 import type { DeferredWork } from "./connector-scope.js";
 import { storedCredentialShape } from "./credential-rules.js";
 import { isWriteLike } from "./tool-safety.js";
-import { authRecoveryFacts, bindReplayReads, classificationDigest, type ReplayRead } from "./invocation-auth.js";
+import {
+  authRecoveryFacts,
+  bindReplayReads,
+  classificationDigest,
+  RECONCILE_CALL_RETRY,
+  type ReplayRead,
+} from "./invocation-auth.js";
 import { CatalogService } from "./catalog-service.js";
 import { sentSecretsForRequest } from "./sent-secrets.js";
 import {
@@ -395,13 +406,13 @@ export class AuthElicitation {
             if (authFailure && (facts.unsafeEntered || (tool !== "call_tool" && !facts.eligible))) {
               const structuredContent = {
                 ...result.structuredContent,
-                error: {
-                  ...error,
-                  retryable: false,
-                  reconciliationRequired: true,
-                  retry:
-                    "This call may have partially run. Reconcile its target before retrying after the operator completes recovery.",
-                },
+                error: yield* upwardStep(
+                  withReconciliationEffect(self.options.requestScope, {
+                    ...(error as unknown as CallErrorDetails),
+                    retryable: false,
+                    retry: RECONCILE_CALL_RETRY,
+                  }),
+                ),
               };
               result = {
                 ...result,
@@ -415,12 +426,13 @@ export class AuthElicitation {
             if (!capable) return result;
             if (blocked || !vault?.requestStateKey || !vault.seal || !vault.open) {
               if (!authFailure) return result;
+              const current = result.structuredContent?.error as Record<string, unknown>;
               const structuredContent = {
                 ...result.structuredContent,
                 error: {
-                  ...(result.structuredContent?.error as Record<string, unknown>),
+                  ...current,
                   ...connectLinkFields(
-                    error,
+                    current,
                     id,
                     (error.authorizationUrl as string | undefined) ??
                       (yield* upwardStep(authInvoke<{ url: string; nonce: string }>(self.options, "connectLink", [id])))

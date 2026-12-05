@@ -6,6 +6,7 @@
 // that advice is a segment of its own, so neither redaction nor a preflight
 // failure after an earlier dispatch can keep it on an unknown write.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { routeNames } from "../src/agent-routes.js";
 import { authorizationHandoff, bindAuthorizationHandoffs } from "../src/authorization-handoff.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { api } from "../src/connectors/api.js";
@@ -20,7 +21,7 @@ import { tracksEveryRequest } from "../src/provider-call.js";
 import { docs } from "../src/providers/docs/index.js";
 import { stripe } from "../src/providers/stripe/index.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { Connector, Executor } from "../src/types.js";
+import type { AgentRouteNames, Connector, Executor } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { resendWording } from "./fixtures/resend-wording.js";
 import { PRIVATE_KEY } from "./fixtures/rsa.js";
@@ -91,7 +92,11 @@ function tickets(fail: () => unknown, extra: Partial<Connector> = {}) {
 }
 
 /** Bind the request's authorization handoffs the way the MCP route does. */
-function withHandoffs(registry: ReturnType<typeof makeRegistry>, credentialHandoffUrl?: string) {
+function withHandoffs(
+  registry: ReturnType<typeof makeRegistry>,
+  credentialHandoffUrl?: string,
+  routes?: AgentRouteNames,
+) {
   const catalog = new CatalogService(registry, BASE);
   bindAuthorizationHandoffs(catalog.requestScope, (connector) =>
     authorizationHandoff(
@@ -102,6 +107,7 @@ function withHandoffs(registry: ReturnType<typeof makeRegistry>, credentialHando
         canManageAuth: () => true,
         oauthConnectUrl: async () => `${BASE}/auth/tickets`,
         ...(credentialHandoffUrl ? { credentialHandoffUrl } : {}),
+        ...(routes ? { routes } : {}),
       },
       { connector },
     ),
@@ -208,6 +214,32 @@ describe("authorization and credential handoffs after a write are outcome-aware"
     );
     expect(served.error.instructions).not.toContain("retry the original call");
     expect(resendWording(served.error)).toEqual([]);
+  });
+
+  it("INV-9: a native pool without programs gives an unknown write's OAuth handoff no retry sentence", async () => {
+    const routes = routeNames("native");
+    for (const tool of ["create_item", "list_items"]) {
+      const { connector } = tickets(() => new ConnectorCallError("auth_required", "Needs authorization"), oauth());
+      const served = await withHandoffs(makeRegistry([connector]), undefined, routes).invoke(
+        `tickets.${tool}`,
+        {},
+        { source: tool === "create_item" ? "call_destructive_tool" : "call_tool", routes },
+      );
+      if (served.ok) throw new Error("expected the call to fail");
+      const { instructions, nextAction } = served.error as { instructions: string; nextAction: { purpose: string } };
+      expect(instructions).not.toContain("native call");
+      if (tool === "create_item") {
+        expect(served.error).toMatchObject({ writeOutcome: "unknown", reconciliationRequired: true });
+        expect(instructions).toMatch(
+          /Then re-read the target of the write that failed to check whether it took effect before any fresh call\.$/,
+        );
+        expect(nextAction.purpose).toContain("re-read the write's target before any fresh call");
+        expect(resendWording(served.error)).toEqual([]);
+      } else {
+        expect(instructions).toMatch(/Otherwise, retry only a failed read or a write proven unapplied\.$/);
+        expect(nextAction.purpose).toContain("Retry after they confirm.");
+      }
+    }
   });
 
   it("INV-9: an unknown write's credential recovery says to re-read the target, never to retry the original call", async () => {

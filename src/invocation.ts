@@ -61,6 +61,7 @@ import {
 import { classifyWriteOutcome, settleWrite, settleWriteResult } from "./write-outcome.js";
 import {
   classificationDigest,
+  RECONCILE_CALL_RETRY,
   recordAuthFailure,
   recordCallEntry,
   replayClassificationDigest,
@@ -625,13 +626,26 @@ export class InvocationService {
             };
           }
           case "auth_required":
-          case "downstream_oauth_required":
+          case "downstream_oauth_required": {
+            const unprovenRead =
+              dispatchedToConnector &&
+              resolved !== undefined &&
+              !isWriteLike(resolved.definition) &&
+              resolved.classificationFresh !== true &&
+              (error.writeOutcome === "unknown" || !(answered && onlyAuxiliaryRequests(logicalCall)));
+            const readAnswered =
+              answered &&
+              (logicalCall?.sent.some((request) => request.dispatched) === true ||
+                refusalRequest(error)?.dispatched === false);
+            const staleRead =
+              unprovenRead &&
+              classifyWriteOutcome({ ok: false, dispatched: true, answered: readAnswered, error }) === "unknown";
             return {
               ...error,
               connector: target.connector.id,
               operation: `${target.connector.id}.${target.toolName}`,
               recovery: recoveryMode(this.registry, target.connector, this.catalog.baseUrl),
-              ...(unknownWrite ? { reconciliationRequired: true as const, retryable: false } : {}),
+              ...(unknownWrite || staleRead ? { reconciliationRequired: true as const, retryable: false } : {}),
               nextAction: {
                 tool: "authorize_connector" as const,
                 arguments: { connector: target.connector.id },
@@ -639,10 +653,13 @@ export class InvocationService {
               },
               retry: unknownWrite
                 ? "This write may have partially run. Reconcile its target before retrying after the operator completes recovery."
-                : enteredWrite && logicalCall?.sent.some((request) => request.dispatched)
-                  ? `Fix the credentials, then retry ${target.connector.id}.${target.toolName}.`
-                  : `Retry ${target.connector.id}.${target.toolName} after the operator completes recovery.`,
+                : staleRead
+                  ? RECONCILE_CALL_RETRY
+                  : enteredWrite && logicalCall?.sent.some((request) => request.dispatched)
+                    ? `Fix the credentials, then retry ${target.connector.id}.${target.toolName}.`
+                    : `Retry ${target.connector.id}.${target.toolName} after the operator completes recovery.`,
             };
+          }
           case "provider_permission_denied":
             // A write whose outcome is unknown is never told to retry.
             if (error.writeOutcome === "unknown") return error;
