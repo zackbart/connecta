@@ -2717,7 +2717,7 @@ ${GUEST_API_DECLARATION}
 \`\`\`
 ${connectorGuides ? " Read guides for guideRequired rows." : ""} Search defaults to TypeScript; describe to JSON Schema. Page only with resultId. ${UNCOUNTED_GUEST_FUNCTIONS} spend no host call; over limit returns nothing. Check await connecta.budget(); return partial results with nextOffset or provider cursor.
 
-${readOnly ? "Never repeat writes for output; read the target or report it unavailable. Reconcile unknown writes before fresh ones. " : "Never repeat writes for output; read the target or report it unavailable. Reconcile unknown writes before fresh ones. "}Emit native content or text, base64 image/audio: ${emitBudgets.maxBlocks} blocks/${emitBudgets.maxBytes} bytes; text shares return cap. connecta.skill("usage"): repair.`;
+Never repeat writes for output; read the target or report it unavailable. Reconcile unknown writes before fresh ones. Emit native content or text, base64 image/audio: ${emitBudgets.maxBlocks} blocks/${emitBudgets.maxBytes} bytes; text shares return cap. connecta.skill("usage"): repair.`;
 
 // Module scope, like the other five meta-tool inputs: its JSON Schema is
 // derived once per process. Budgets and connectors vary by deployment and
