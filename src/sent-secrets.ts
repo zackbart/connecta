@@ -1397,12 +1397,13 @@ export class SentSecrets {
   /** An SDK response body, checked after it has been fully read so late registrations
    * still apply. An idle set leaves the original serialization untouched. The last pass before
    * the bytes leave, so always a full walk, whatever earlier passes marked. */
-  serializedAgentOutput(body: string, json: boolean): string {
+  serializedAgentOutput(body: string, json: boolean, requestIds?: ReadonlySet<string | number>): string {
     if (this.idle()) return body;
     if (json) {
       // Structured redaction joins text blocks, including secrets split across them.
       try {
-        return JSON.stringify(this.project(JSON.parse(body), this.scan(false)).value);
+        const sent: unknown = JSON.parse(body);
+        return JSON.stringify(withRequestIds(sent, this.project(sent, this.scan(false)).value, requestIds));
       } catch {
         /* Non-JSON diagnostics still pass through the text boundary. */
       }
@@ -2688,6 +2689,27 @@ export class SentSecrets {
     return { value: (root.target as Holder)["value"], changed, frozen, dense };
   }
 }
+
+function withRequestIds(
+  sent: unknown,
+  projected: unknown,
+  requestIds: ReadonlySet<string | number> | undefined,
+): unknown {
+  if (!requestIds?.size) return projected;
+  const restore = (message: unknown, copy: unknown) => {
+    if (!isObject(message) || !isObject(copy)) return;
+    const { jsonrpc, id } = message as { jsonrpc?: unknown; id?: unknown };
+    if (jsonrpc !== "2.0" || (typeof id !== "string" && typeof id !== "number") || !requestIds.has(id)) return;
+    if (Object.hasOwn(message, "result") === Object.hasOwn(message, "error")) return;
+    (copy as { id: unknown }).id = id;
+  };
+  if (!Array.isArray(sent)) restore(sent, projected);
+  else if (Array.isArray(projected)) sent.forEach((message, index) => restore(message, projected[index]));
+  return projected;
+}
+
+const isObject = (value: unknown): value is object =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
 
 export function sentSecretsFor(ctx: ConnectorContext): SentSecrets {
   return viewSecrets(ctx);

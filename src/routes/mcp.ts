@@ -78,20 +78,33 @@ const deadlineResponses = new WeakSet<Response>();
  */
 export const MAX_LISTEN_CLASSIFICATION_BYTES = 64 * 1024;
 
+type BodyInspection = { listen: boolean; requestIds: ReadonlySet<string | number> };
+
+function jsonRpcIds(body: unknown): ReadonlySet<string | number> {
+  const ids = new Set<string | number>();
+  for (const message of Array.isArray(body) ? body : [body]) {
+    const id = message !== null && typeof message === "object" ? (message as { id?: unknown }).id : undefined;
+    if (typeof id === "string" || typeof id === "number") ids.add(id);
+  }
+  return ids;
+}
+
 /**
  * Check an authenticated, endpoint-admitted body while streaming. The clone
- * preserves the SDK's body and protocol validation. Only a listen candidate
- * needs decoding/classification; other bodies retain no second text copy.
- * Cancel both tee branches past the bound or when the request ends.
+ * preserves the SDK's body and protocol validation. Every body is decoded
+ * once for its JSON-RPC ids and only a listen candidate is classified; no
+ * second text copy is retained. Cancel both tee branches past the bound or
+ * when the request ends.
  */
 async function inspectRequestBody(
   request: Request,
   signal: AbortSignal,
   maxBytes: number,
   listen: boolean,
-): Promise<"listen" | "other" | "too_large" | "aborted"> {
+): Promise<BodyInspection | "too_large" | "aborted"> {
+  let requestIds: ReadonlySet<string | number> = new Set();
   const reader = request.clone().body?.getReader();
-  if (!reader) return "other";
+  if (!reader) return { listen: false, requestIds };
   const onAbort = () => {
     void reader.cancel(signal.reason).catch(() => {});
     void request.body?.cancel(signal.reason).catch(() => {});
@@ -99,7 +112,7 @@ async function inspectRequestBody(
   signal.addEventListener("abort", onAbort, { once: true });
   if (signal.aborted) onAbort();
   try {
-    const decoder = listen ? new TextDecoder() : undefined;
+    const decoder = new TextDecoder();
     let text = "";
     let bytes = 0;
     for (;;) {
@@ -111,25 +124,29 @@ async function inspectRequestBody(
         void request.body?.cancel().catch(() => {});
         return "too_large";
       }
-      if (decoder) text += decoder.decode(value, { stream: true });
+      text += decoder.decode(value, { stream: true });
     }
     if (signal.aborted) return "aborted";
-    if (!decoder) return "other";
+    const body: unknown = JSON.parse(text + decoder.decode());
+    requestIds = jsonRpcIds(body);
+    if (!listen) return { listen: false, requestIds };
     const protocolVersion = request.headers.get("MCP-Protocol-Version");
     const method = request.headers.get("Mcp-Method");
     const route = classifyInboundRequest({
       httpMethod: request.method,
       ...(protocolVersion !== null ? { protocolVersionHeader: protocolVersion } : {}),
       ...(method !== null ? { mcpMethodHeader: method } : {}),
-      body: JSON.parse(text + decoder.decode()),
+      body,
     });
-    return route.kind === "modern" && route.messageKind === "request" && route.message.method === "subscriptions/listen"
-      ? "listen"
-      : "other";
+    return {
+      listen:
+        route.kind === "modern" && route.messageKind === "request" && route.message.method === "subscriptions/listen",
+      requestIds,
+    };
   } catch {
     if (signal.aborted) return "aborted";
     // Leave unreadable, malformed, and legacy bodies to the normal SDK path.
-    return "other";
+    return { listen: false, requestIds };
   } finally {
     signal.removeEventListener("abort", onAbort);
     reader.releaseLock();
@@ -398,6 +415,7 @@ function toolkitRetired(logger: Logger, sentSecrets: SentSecrets): Response {
 
 function serveMcp(
   request: Request,
+  requestIds: ReadonlySet<string | number>,
   requestSignal: AbortSignal,
   requestStartedAt: number,
   requestScope: object,
@@ -695,6 +713,7 @@ function serveMcp(
         const text = sentSecrets.serializedAgentOutput(
           body,
           response.headers.get("Content-Type")?.includes("application/json") ?? false,
+          requestIds,
         );
         const headers = new Headers(response.headers);
         headers.delete("Content-Length");
@@ -1036,6 +1055,7 @@ export function createMcpRoute(opts: ServerOptions): {
               opts.config.discovery.probeTimeoutMs,
             );
           }
+          let requestIds: ReadonlySet<string | number>;
           {
             const maxBodyBytes = opts.config.admission.requests.maxBodyBytes;
             const bound = listenHeader ? Math.min(maxBodyBytes, MAX_LISTEN_CLASSIFICATION_BYTES) : maxBodyBytes;
@@ -1049,10 +1069,11 @@ export function createMcpRoute(opts: ServerOptions): {
             if (verdict === "too_large") {
               return cors(mcpRefusal(sentSecrets, 413, -33006, "MCP request body too large."));
             }
-            if (listenHeader && verdict === "other") {
+            if (listenHeader && !verdict.listen) {
               const late = yield* Effect.result(admitted(opts.requestAdmission, localAbort.signal));
               if (Result.isFailure(late)) return yield* refuseAdmission(late.failure);
             }
+            requestIds = verdict.requestIds;
           }
           // The caller rides on the view, and the paging recheck builds the
           // same one: an agent's Workspace visibility depends on the owner.
@@ -1187,6 +1208,7 @@ export function createMcpRoute(opts: ServerOptions): {
           return cors(
             yield* serveMcp(
               localRequest,
+              requestIds,
               localAbort.signal,
               arrivedAt,
               requestScope,

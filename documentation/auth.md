@@ -2124,8 +2124,10 @@ such as `retryAfterMs` or a plain object's `code`, is matched like any other
 value; a matching typed number on an error is dropped. Relay states and connect
 links Connecta minted are kept whole. The agent boundary around Connecta's own
 envelopes repeats every check except short private values. Fixed protocol field
-names are preserved, but matching strings or numbers, including JSON-RPC
-response IDs, can change.
+names are preserved, but matching strings or numbers can change. A JSON-RPC
+response's own `id`, or each one in a batch, keeps the value the caller's
+request supplied even when it matches a sent value; an `id` anywhere in a result
+or error is matched like any other field.
 
 Every base64 or base64url encoding Connecta itself returns, such as a Drive or
 Gmail download, a REST body's `base64`, or a page cursor, is produced by one
