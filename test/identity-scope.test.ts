@@ -325,7 +325,7 @@ describe("maintainers and plain /mcp", () => {
       expect(reply.error, `${method} ${path} ${user}`).toBeUndefined();
       return reply.result.instructions as string;
     };
-    const roster = (text: string) => /^Gateway to connected services: (.*?)\. /.exec(text)?.[1];
+    const roster = (text: string) => /^Gateway to services: (.*?)\. /.exec(text)?.[1];
     // A maintainer sees the catalog; a person at plain /mcp sees only their pool.
     expect(roster(await send("/mcp", "alice"))).toBe("notes, wiki, billing");
     const bob = await send("/mcp", "bob");
@@ -1195,7 +1195,7 @@ describe("pools serve exactly their tools", () => {
         value.tools[0].error ? "absent" : value.tools[0].callable === false ? "not callable" : "shown",
       );
     const refusal = (error: unknown) =>
-      String(error).includes("this endpoint is read-only") ? "refused" : String(error);
+      String(error).includes("This endpoint refuses writes to this tool") ? "refused" : String(error);
     program = async (fns) => ({
       described: await described("crm.save", fns),
       refused: await described("crm.drop", fns),

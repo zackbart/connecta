@@ -577,7 +577,7 @@ describe("native tool surface", () => {
             false,
           );
           const instructions = init.result.instructions;
-          expect(instructions).toContain(mixed ? "subject to connector restrictions" : "can't perform writes");
+          expect(instructions).toContain(mixed ? "Writes need endpoint and connector access" : "can't perform writes");
           // No catalog reaches instructions: connector ids may, tool addresses may not.
           expect(instructions).not.toMatch(/\b(?:notes|crm)\.\w/);
           expect(

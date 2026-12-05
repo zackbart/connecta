@@ -509,7 +509,7 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
       return {
         truncated: true,
         totalBytes,
-        hint: `${results.write ? WRITE_ALREADY_RAN + " " : ""}Paging is unavailable: text contains unpaired surrogates and can't be paged as text; request the value as JSON (value mode or a JSON-returning call) to recover it.`,
+        hint: `${results.write ? WRITE_ALREADY_RAN + " Read its target to verify its state, or report unavailable output. " : "For a read, confirm the downstream operation is safe to repeat before requesting JSON output. Never repeat a write for output. "}Paging is unavailable: text contains unpaired surrogates and cannot be paged as text.`,
       };
     const id = crypto.randomUUID();
     try {
@@ -708,7 +708,7 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
           ? readBytes !== undefined && bytes.length <= readBytes
             ? `${write ? `${WRITE_ALREADY_RAN} ` : ""}Read it whole with connecta.result(handle, { all: true }), then reduce it.`
             : write
-              ? `${WRITE_ALREADY_RAN} Page this result with connecta.result(handle); do not repeat the call for output.`
+              ? `${WRITE_ALREADY_RAN} Start with connecta.result(handle, { offset: 0 }). While hasMore, pass nextOffset as offset. Check connecta.budget() and return your reduction and offset before the run limit.`
               : readHandleHint(notice.resultId, cap, bytes.length, hostCalls)
           : notice.hint,
       };
@@ -1834,28 +1834,28 @@ function metaToolsForRequest(
 // opencode's code mode shows only a description's first line, cut at 120
 // characters (https://github.com/anomalyco/opencode/issues/63603).
 const SEARCH_DESC = (readOnly: boolean, program: string) =>
-  `${readOnly ? `Find a tool's address and schema in this read-only catalog; for read work, search inside one ${program} program.` : `Find a tool's address and schema in the catalog, mainly a write for ${META_ROUTES.write}; read work: ${program}.`}
-${readOnly ? "Writes show callable: false; this endpoint refuses them. " : "A program searches, calls and returns the answer in one step. "}Use 2–4 action/object terms and includeSchemas="compact"; set connector when known; an empty query browses. safety filters by classification and grants nothing. Read catalogErrors and any absence before choosing a tool.`;
+  `${readOnly ? `Find an address and schema in this read-only catalog; search reads inside ${program}.` : `Find a tool's address and schema in the catalog, mainly a write for ${META_ROUTES.write}; read work: ${program}.`}
+${readOnly ? "Writes show callable: false; this endpoint refuses them. " : ""}Use 2–4 action/object terms and includeSchemas="compact"; set connector when known. Empty query browses. safety filters classification. Read catalogErrors and any absence before choosing a tool. While hasMore is true, repeat with the same filters and offset: nextOffset.`;
 const CALL_DESC = (readOnly: boolean, program: string) =>
-  `Call one read-only tool whose connector.tool address you already know; other read work: ${program}.
-${readOnly ? "It must be annotated readOnlyHint: true; this endpoint refuses every write." : `Tools not annotated readOnlyHint: true fail closed to ${META_ROUTES.write}.`} A truncated result carries nextAction.`;
-const CALL_DESTRUCTIVE_DESC = `Run one write (any tool not annotated readOnlyHint: true) at a known connector.tool address, exactly once.
-Check the tool's schema and consequences, then include a short reason for the human reviewer; it grants nothing and is not sent downstream. Never resend a write to see its output.`;
+  `Read connector.tool; other reads: ${program}.
+Use the catalog classification. call_tool accepts reads. Unclassified tools default to writes unless reviewed by the deployment.${readOnly ? " Writes are refused here." : ""} Retained output may have nextAction.`;
+const CALL_DESTRUCTIVE_DESC = `Run one permitted write at a known connector.tool address.
+Check the tool's schema and consequences, then optionally include a short reason for the human reviewer; it grants nothing and is not sent downstream. Never resend a write to see its output.`;
 /** A read-only endpoint keeps the six-tool surface, so this tool says why it never writes here. */
 const CALL_DESTRUCTIVE_READ_ONLY_DESC = `This read-only endpoint refuses every write sent here; run reads with ${META_ROUTES.read} or ${META_ROUTES.program} instead.
 Search and describe list writes with callable: false; a read sent here still runs.`;
-const AUTHORIZE_DESC = `Request a connector's sign-in or credential handoff after auth_required, when the error carries no link to pass on.
-Also for a fresh link; an error's authorizationUrl or operatorUrl needs no call. Returns an OAuth or operator-credential handoff, or required deployment configuration. A configured credential reports presence only: if a call just failed on authentication or configuration, give the retained handoff to the operator; otherwise proceed with the call. force=true restarts OAuth when the verified user opens the /connect URL. Never accepts credentials.`;
+const AUTHORIZE_DESC = `Request a connector's sign-in or credential handoff.
+Use after auth_required or downstream_oauth_required when the error carries no link, or for a fresh link; an error's authorizationUrl or operatorUrl needs no call. Returns an OAuth or credential handoff, or required configuration. A configured credential reports presence only: if a call just failed on authentication or configuration, give the retained handoff to the operator; otherwise proceed with the call. force=true restarts OAuth when the verified user opens the /connect URL. Never accepts credentials.`;
 const NATIVE_GRANTED_MAX_BYTES = 1_024;
 /** Source ids and descriptions in the `skills` description; configuration only. */
 const SKILL_SOURCES_MAX_BYTES = 600;
 const SKILLS_DESC = (connectorGuides: boolean, sources: readonly { id: string; description: string | undefined }[]) =>
   (connectorGuides
-    ? "List or read guidance by name, including connector guides; fetch usage only when guidance is missing or a program fails."
-    : "List or read guidance by name; fetch usage only when guidance is missing or a program needs repair.") +
+    ? "Omit name to list. Pass a listed name to read it, and file for a UTF-8 path. Includes connector guides."
+    : "Omit name to list. Pass a listed name to read it, and file for a UTF-8 path. Read usage for guidance.") +
   (sources.length === 0
     ? ""
-    : `\nDeployment skills are named <source>:<skill>; file reads one supporting file a skill lists. Sources: ${connectorList(
+    : `\nDeployment skills are named <source>:<skill>. Sources: ${connectorList(
         sources.map((source) => (source.description ? `${source.id} (${source.description})` : source.id)),
         SKILL_SOURCES_MAX_BYTES,
       )}.`);
@@ -1952,7 +1952,7 @@ const CALL_DESTRUCTIVE_INPUT = advertisedInputSchema(
 );
 
 const READ_RESULT_DESC =
-  "Page a truncated result: run nextAction, then continue from nextOffset while hasMore. Never repeat a write for output.";
+  "Read a retained result by id.\nContinue with offset: nextOffset while hasMore, or use a zero-based page with fixed maxBytes. Never repeat a write for output.";
 
 const READ_RESULT_INPUT = advertisedInputSchema(
   z.strictObject({

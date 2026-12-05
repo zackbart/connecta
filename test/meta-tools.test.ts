@@ -79,13 +79,16 @@ Prefer \`notes.search\` over listing databases.
       expect(reads).not.toContain("permits writes");
       expect(reads).not.toContain("resend a write");
       const writes = endpointInstructions(undefined, native, false, ["crm"]);
-      expect(writes).toContain("permits writes, subject to connector restrictions; the host owns approval.");
-      expect(writes).toContain("Never resend a write to see its output.");
+      expect(writes).toContain("Writes need endpoint and connector access; host handles approval.");
+      expect(writes).toContain("Never rerun writing programs.");
       expect(writes).not.toContain("can't perform writes");
       if (native) expect(writes).not.toContain("call_destructive_tool");
       for (const text of [reads, writes]) {
-        expect(text).toContain("follow nextAction; give auth links to the user or operator.");
-        if (native) expect(text).toContain("Tools missing: ask the operator to repair, then reconnect.");
+        expect(text).toContain("Follow nextAction when present. Pass auth links to the user or operator.");
+        if (native)
+          expect(text).toContain(
+            "For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair; reconnect if it stays stale.",
+          );
       }
     }
   });
@@ -93,7 +96,7 @@ Prefer \`notes.search\` over listing databases.
   it("names the admitted connectors on the meta surface, capped with an exact count", () => {
     const opening = (ids: string[]) =>
       endpointInstructions(undefined, undefined, false, ids).match(
-        /^Gateway to connected services: (.*?)\. One known read: call_tool\. One known write: call_destructive_tool\. Everything else: one execute_code program/,
+        /^Gateway to services: (.*?)\. One known read: call_tool\. One known write: call_destructive_tool\. Other work: execute_code/,
       )?.[1];
     expect(opening([])).toBe("none");
     expect(opening(["crm", "tickets"])).toBe("crm, tickets");
@@ -105,14 +108,14 @@ Prefer \`notes.search\` over listing databases.
     expect(capped.endsWith(`, +${40 - shown.length} more`)).toBe(true);
     expect(opening(["x".repeat(200), "crm"])).toBe("+2 more");
     expect(endpointInstructions(undefined, undefined, true, ["crm"])).toMatch(
-      /^Gateway to connected services: crm\. One known read: call_tool\. Everything else: /,
+      /^Gateway to services: crm\. One known read: call_tool\. Other work: /,
     );
     // Tool names already show them on a native pool.
     for (const executeCode of [false, true]) {
       expect(endpointInstructions(undefined, { executeCode }, false, ["crm"])).not.toContain("crm");
     }
     const routed = endpointInstructions(undefined, undefined, false, ["crm"], true);
-    expect(routed).toContain("Other read work: one execute_read_code program");
+    expect(routed).toContain("Other reads: execute_read_code");
     expect(routed).toContain("call_destructive_tool");
     expect(routed).toContain("search_tools finds a write's address");
     expect(routed).not.toContain("Everything else");
@@ -128,7 +131,7 @@ Prefer \`notes.search\` over listing databases.
   it("lists the built-in usage guide plus one entry per guided connector", async () => {
     const mt = createMetaTools(makeRegistry([guided("notes", NOTES_GUIDE), guided("plain")]), BASE);
     const listed = textFrom(await mt.skills({}));
-    expect(listed).toContain("`usage` — How to route work between one execute_code program");
+    expect(listed).toContain("`usage` — Choose call and result routes; recover programs where available.");
     expect(listed).toContain("`connector:notes` — Prefer `notes.search` over listing databases.");
     expect(listed).not.toContain("connector:plain");
   });

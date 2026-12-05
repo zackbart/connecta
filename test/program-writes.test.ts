@@ -985,7 +985,7 @@ describe("classification and pool endpoints (#706)", () => {
       described: [false, "unknown_tool"],
     });
     const [exact, absent, hidden] = value(await readOnly.run(attempt)).result;
-    expect(exact).toMatchObject({ code: "read_only_endpoint", message: expect.stringContaining("tell the user") });
+    expect(exact).toMatchObject({ code: "read_only_endpoint", message: expect.stringContaining("Tell the user.") });
     expect(absent).toEqual({
       code: "unknown_tool",
       message: `Unknown tool "update_issue" on connector "tracker". ${omitted}`,

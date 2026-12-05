@@ -48,9 +48,9 @@ export class SkillRequestError extends ConnectorCallError {}
 // The meta instructions and built-in guides use the meta names: built-in guides
 // are byte-identical across deployments, and the eval code arm replaces usage.
 const WRITE_POLICY =
-  "This endpoint permits writes, subject to connector restrictions; the host owns approval. Never resend a write to see its output.";
+  "Writes need endpoint and connector access; host handles approval. Never resend a write to see its output. If its outcome is unknown, reconcile its target after recovery before a fresh write. Never rerun writing programs.";
 const READ_ONLY_POLICY = "This endpoint can't perform writes; no write route exists here.";
-const RECOVERY = "On errors and truncated results, follow nextAction; give auth links to the user or operator.";
+const RECOVERY = "Follow nextAction when present. Pass auth links to the user or operator.";
 /** A guide can name a write step, so its notice says what happens to one. */
 const READ_ONLY_GUIDE_NOTICE =
   "This endpoint can't perform writes; guide steps that change data will be refused. No write route exists on this endpoint.";
@@ -87,19 +87,19 @@ export function endpointInstructions(
   connectorIds: readonly string[],
   readRoute = false,
 ): string {
-  const gateway = `Gateway to connected services: ${connectorList(connectorIds)}. One known read: ${META_ROUTES.read}. ${readOnly ? "" : `One known write: ${META_ROUTES.write}. `}`;
+  const gateway = `Gateway to services: ${connectorList(connectorIds)}. One known read: ${META_ROUTES.read}. ${readOnly ? "" : `One known write: ${META_ROUTES.write}. `}`;
   const instructions = native
     ? nativeInstructions(native.executeCode, readOnly)
     : readRoute
-      ? `${gateway}Other read work: one ${READ_PROGRAM_SOURCE} program that searches, calls and returns the answer, with no write approval. ${readOnly ? "" : `Programs that write: ${META_ROUTES.program}. ${META_ROUTES.search} finds a write's address. `}${policy(readOnly)} ${RECOVERY}`
-      : `${gateway}Everything else: one ${META_ROUTES.program} program that searches, calls and returns the answer. ${policy(readOnly)} ${RECOVERY}`;
+      ? `${gateway}Other reads: ${READ_PROGRAM_SOURCE} needs no write approval. ${readOnly ? "" : `Programs that write: ${META_ROUTES.program}. ${META_ROUTES.search} finds a write's address. `}${policy(readOnly)} ${RECOVERY}`
+      : `${gateway}Other work: ${META_ROUTES.program}. ${policy(readOnly)} ${RECOVERY}`;
   return description === undefined ? instructions : `${description} ${instructions}`;
 }
 
 /** Instructions for pools whose host searches the listed native tools. */
 export function nativeInstructions(executeCode: boolean, readOnly = false): string {
   const routes = routeNames(executeCode ? "native-code" : "native");
-  return `Call known tools directly; ${executeCode ? `combine several in ${routes.program} using each tool's Program address.` : "find others with your host's search."} ${policy(readOnly)} ${RECOVERY} Tools missing: ask the operator to repair, then reconnect.`;
+  return `Call tools; ${executeCode ? `combine in ${routes.program} using Program addresses.` : "find others with host search."} ${policy(readOnly)} ${RECOVERY} For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair; reconnect if it stays stale.`;
 }
 
 /** The `capabilities.extensions` key carrying {@link endpointExtension}. */
@@ -286,7 +286,7 @@ Start from the user's question and the evidence that would answer it. Select the
 - Confirm the scope a comparison needs (which records, which window, which population) before comparing. Return the requested comparison and any missing evidence; do not expand into an unrelated audit.
 - Locate the exact record first, then follow only the records needed to explain the reported symptom. Use provider links or ids so the answer can be checked.
 
-Establish capability limits early. A partial search is not proof that a tool is absent, and an unavailable catalog is not an empty dataset. Try a scoped search for the missing operation, inspect its guide when relevant, and distinguish unsupported work from missing data or authorization. If the required evidence is unavailable, return what was verified and the specific gap instead of approximating a different question through repeated calls.
+Establish capability limits early. A partial search is not proof that a tool is absent, and an unavailable catalog is not an empty dataset. Narrow discovery to the connector through your host's tool search or connecta.search, as available. Inspect its guide when relevant, and distinguish unsupported work from missing data or authorization. If the required evidence is unavailable, return what was verified and the specific gap instead of approximating a different question through repeated calls.
 
 A host transport error that requires reconnecting this MCP server cannot be repaired by a downstream tool. Reconnect in the host; do not repeatedly call \`${META_ROUTES.authorize}\` through the failed connection.
 
@@ -296,7 +296,7 @@ Return the answer first, then the evidence and any unresolved gap. Include the a
 const AVAILABLE_SKILLS = [
   {
     name: "usage",
-    description: `How to route work between one ${META_ROUTES.program} program and Connecta's explicit call, authorization, and result tools.`,
+    description: "Choose call and result routes; recover programs where available.",
     content: usageSkill,
   },
   {
@@ -1214,7 +1214,10 @@ export class SkillsRegistry {
       : name.startsWith(CONNECTOR_SKILL_PREFIX)
         ? `Unknown connector "${boundedEchoText(id)}".`
         : `Unknown skill "${boundedEchoText(name)}".`;
-    return new SkillLookupError("not_found", `${message} Available skills: ${available}.`);
+    return new SkillLookupError(
+      "not_found",
+      `${message} Built-in skills and connector guides: ${available}. Use skills({}) for the available skill list.`,
+    );
   }
 
   list(cursor?: string) {
@@ -1344,7 +1347,7 @@ export class SkillsRegistry {
               const note =
                 listed.length === 0
                   ? ""
-                  : `\n\nSupporting files (pass one as file with this skill's name to read it): ${connectorList(listed, SUPPORTING_FILES_MAX_BYTES)}.`;
+                  : `\n\nSupporting paths (pass a UTF-8 path as file, or ask the host to read the file URI from the skill manifest): ${connectorList(listed, SUPPORTING_FILES_MAX_BYTES)}. The full manifest is available through skills/get.`;
               const content = (yield* upwardStep(
                 authInvoke<{
                   contents: ConnectorSkillResourceContents[];

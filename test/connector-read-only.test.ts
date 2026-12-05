@@ -84,7 +84,7 @@ describe.each(["custom", "api", "mcp"] as const)("%s connector readOnly", (kind)
         expect(result.isError).toBe(true);
         expect(result.structuredContent).toMatchObject({ error: { code: "read_only_endpoint", retryable: false } });
         expect(result.structuredContent).toMatchObject({
-          error: { message: expect.stringContaining('connector "notes" is read-only') },
+          error: { message: expect.stringContaining("This connection refuses writes to this tool") },
         });
       }
     }

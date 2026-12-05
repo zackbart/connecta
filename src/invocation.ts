@@ -905,7 +905,7 @@ export class InvocationService {
           if (refusal === "read_only_endpoint") {
             return framingError(
               "read_only_endpoint",
-              `Tool "${canonicalAddress}" is a write, and ${connectorReadOnly ? `connector "${target.connector.id}"` : "this endpoint"} is read-only. No write route exists ${connectorReadOnly ? "for this connection" : "on this endpoint"}; tell the user. Only the operator can provide a writable connection.`,
+              `Tool "${canonicalAddress}" is a write. ${connectorReadOnly ? "This connection refuses writes to this tool" : "This endpoint refuses writes to this tool"}. Tell the user. Only the operator can grant access to this write.`,
             );
           }
           // Below the sandbox: no guest code can reach past this, and catching it sends nothing.
