@@ -50,6 +50,7 @@ function setup(
     programArgs?: Record<string, unknown>;
     programCatches?: boolean;
     failContinuationAuth?: boolean;
+    catalogTtlMs?: number;
     opaque?: string;
     completeText?: string;
     completeStructured?: Record<string, unknown>;
@@ -141,7 +142,11 @@ function setup(
       }
     },
     {
-      ...(options.catalogEcho ? { catalogTtlMs: 0 } : {}),
+      ...(options.catalogEcho
+        ? { catalogTtlMs: 0 }
+        : options.catalogTtlMs !== undefined
+          ? { catalogTtlMs: options.catalogTtlMs }
+          : {}),
       capture: async (request) => {
         if (request.method === "POST") requests.push(await request.json());
       },
@@ -1155,7 +1160,7 @@ describe("downstream input relay", { tags: ["node"] }, () => {
   });
 
   it("INV-4 INV-9: preserves auth recovery prerequisites for a failed read continuation", async () => {
-    const flow = setup({ failContinuationAuth: true });
+    const flow = setup({ failContinuationAuth: true, catalogTtlMs: 60_000 });
     const first = (await flow.rpc()).result;
     const result = (
       await flow.rpc({ state: first.requestState, responses: { "downstream/service/0": { action: "accept" } } })
@@ -1166,6 +1171,24 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       nextAction: { action: "contact_operator", purpose: expect.stringContaining("Retry after") },
       retry: "Retry service.read after the operator completes recovery.",
     });
+    expect(result.structuredContent.error).not.toHaveProperty("reconciliationRequired");
+    expect(flow.continuationSend).toHaveBeenCalledOnce();
+  });
+
+  it("INV-9: a failed read continuation without fresh classification requires reconciliation", async () => {
+    const flow = setup({ failContinuationAuth: true });
+    const first = (await flow.rpc()).result;
+    const result = (
+      await flow.rpc({ state: first.requestState, responses: { "downstream/service/0": { action: "accept" } } })
+    ).result;
+    expect(result.structuredContent.error).toMatchObject({
+      code: "auth_required",
+      retryable: false,
+      reconciliationRequired: true,
+      nextAction: { action: "contact_operator", purpose: expect.stringContaining("re-read") },
+      retry: expect.stringContaining("Reconcile its target"),
+    });
+    expect(result.structuredContent.error.nextAction.purpose).not.toContain("Retry after");
     expect(flow.continuationSend).toHaveBeenCalledOnce();
   });
 

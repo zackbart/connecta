@@ -40,7 +40,13 @@ import { closeScope } from "./runtime/connector-scope.js";
 import type { DeferredWork } from "./connector-scope.js";
 import { storedCredentialShape } from "./credential-rules.js";
 import { isWriteLike } from "./tool-safety.js";
-import { authRecoveryFacts, bindReplayReads, classificationDigest, type ReplayRead } from "./invocation-auth.js";
+import {
+  authRecoveryFacts,
+  bindReplayReads,
+  classificationDigest,
+  RECONCILE_CALL_RETRY,
+  type ReplayRead,
+} from "./invocation-auth.js";
 import { CatalogService } from "./catalog-service.js";
 import { sentSecretsForRequest } from "./sent-secrets.js";
 import {
@@ -404,8 +410,7 @@ export class AuthElicitation {
                   withReconciliationEffect(self.options.requestScope, {
                     ...(error as unknown as CallErrorDetails),
                     retryable: false,
-                    retry:
-                      "This call may have partially run. Reconcile its target before retrying after the operator completes recovery.",
+                    retry: RECONCILE_CALL_RETRY,
                   }),
                 ),
               };

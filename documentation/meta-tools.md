@@ -2194,8 +2194,8 @@ same thing:
 - a link: `{ url, purpose }`, with `url` equal to `authorizationUrl` or `operatorUrl`;
 - no link (`unavailable`): `{ action: "contact_operator", purpose }`, with the
   repair in `instructions`;
-- after a write of unknown outcome, either `purpose` says to re-read the write's
-  target once they confirm, never to retry.
+- after a write of unknown outcome, or with `reconciliationRequired: true`, either
+  `purpose` says to re-read the write's target once they confirm, never to retry.
 
 `message` drops its route text the same way. The typed fields are unchanged:
 `nextAction` repeats a link, it does not replace `authorizationUrl`, `operatorUrl`,
@@ -2591,8 +2591,10 @@ too, with its text kept; a read's `isError` stays a known answer. No text on
 an unknown write says to retry it: a rate limit's or overload's wait-and-retry
 wording is dropped from its message, and an authorization or credential
 handoff (`instructions`) says to re-read the target before any fresh call
-instead of to retry the original call. A read, and a write with a known
-outcome, keep that advice. A failure during a composite
+instead of to retry the original call. Any other handoff, one from an explicit
+`authorize_connector` included, says to re-read when the original error requires
+reconciliation or its write outcome is unknown, and otherwise to retry only a
+failed read or a write proven unapplied. A failure during a composite
 call's later request leaves earlier requests' outcomes unknown, and once the
 call's outcome is decided, a request that had not left is never sent. A
 write the downstream answered with HTTP 401 has an unknown outcome, since a
@@ -2636,7 +2638,7 @@ the vendor authenticates a request before acting on it. Among the maintained
 providers that is Stripe with an API key, for an API v1 answer that carries
 Stripe's `Request-Id`, since Stripe documents that an invalid API key is an
 error that occurs before execution begins. A read answered 401 keeps its
-refusal, and its handoff says to retry the original call.
+refusal, and its handoff permits retrying a failed read.
 A `remoteMcp()` write answered with a redirect is not sent to the new location,
 whatever the connector's `redirects` setting, and reports the unknown outcome;
 reads follow same-origin redirects as configured. An error whose write outcome
@@ -2841,8 +2843,10 @@ Discovery `nextAction` points to the host's tool search (`host: "search"`), with
 only a `query` argument. Retry actions and retry text name the native tool,
 never a meta wrapper; a program on a native pool sees the same native wording
 in a failure it catches. An unknown name is reported as sent. Auth actions carry the link as `nextAction.url`,
-beside `authorizationUrl` or `operatorUrl`; give it and the instructions to the user or operator. Without a link,
-`nextAction` stays `{ tool: "authorize_connector", arguments: { connector } }`. Capable modern
+beside `authorizationUrl` or `operatorUrl`; give it and the instructions to the user or operator. An unavailable
+handoff carries `{ action: "contact_operator", purpose }`. When no handoff is attached, `nextAction` stays
+`{ tool: "authorize_connector", arguments: { connector } }`; reconcile before any fresh call when the error
+requires it. Capable modern
 clients may resume native auth and downstream form/URL input with the same
 wire name, arguments and returned `requestState`. Changed names, targets or
 arguments, expired state and spent retry nonces are refused. Never resend a

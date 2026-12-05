@@ -236,7 +236,7 @@ describe("authorization and credential handoffs after a write are outcome-aware"
         expect(nextAction.purpose).toContain("re-read the write's target before any fresh call");
         expect(resendWording(served.error)).toEqual([]);
       } else {
-        expect(instructions).toMatch(/Then retry the original call\.$/);
+        expect(instructions).toMatch(/Otherwise, retry only a failed read or a write proven unapplied\.$/);
         expect(nextAction.purpose).toContain("Retry after they confirm.");
       }
     }

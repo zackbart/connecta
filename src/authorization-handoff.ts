@@ -3,7 +3,7 @@ import type { AgentRouteNames } from "./types.js";
 import { upwardStep } from "./upward.js";
 import type { ConnectorCredentialValues } from "./types.js";
 import { authCall, authInvoke, authFlow, registerAuth } from "./auth/native.js";
-import { Context, Deferred, Effect, Scheduler } from "effect";
+import { Context, Deferred, Effect, Exit, Scheduler } from "effect";
 import { forkRequest, fromSignal, runEdge } from "./runtime/run.js";
 import { RequestScope, requestOwner, type RequestHandoffs } from "./runtime/request-scope.js";
 import type { AuthorizationHandoff, CallErrorDetails } from "./errors.js";
@@ -23,6 +23,8 @@ interface HandoffOptions {
 // re-reads its target first (INV-9). Each handoff keeps that variant beside
 // it, since one handoff per connector serves every call in a request.
 const RECONCILE = "re-read the target of the write that failed to check whether it took effect before any fresh call";
+const RETRY_IF_SAFE =
+  "If the original error requires reconciliation or the write outcome is unknown, re-read the target before any fresh call. Otherwise, retry only a failed read or a write proven unapplied";
 const afterUnknownWrite = new WeakMap<AuthorizationHandoff, AuthorizationHandoff>();
 
 function outcomeAware(build: (unknownWrite: boolean) => AuthorizationHandoff): AuthorizationHandoff {
@@ -83,7 +85,7 @@ export function connectLinkFields(error: Record<string, unknown>, connector: str
 }
 
 function oauthFollowUp(connectorId: string, unknownWrite: boolean, opts: HandoffOptions): string {
-  const then = `Then ${unknownWrite ? RECONCILE : "retry the original call"}`;
+  const then = unknownWrite ? `Then ${RECONCILE}` : RETRY_IF_SAFE;
   // Without programs, no connecta.search can confirm the catalog.
   const { program } = routePhrases(opts.routes);
   return program
@@ -123,7 +125,7 @@ const authorizationHandoffNative = /* @__PURE__ */ registerAuth(
             message:
               `Connector "${connector.id}" declares neither downstream OAuth ` +
               "nor an operator-managed credential slot. Update the connector " +
-              `or deployment configuration${unknownWrite ? `, then ${RECONCILE}` : " before retrying"}.`,
+              `or deployment configuration${unknownWrite ? `, then ${RECONCILE}` : `. ${RETRY_IF_SAFE}`}.`,
           }));
         }
         const ctx = registry.contextFor(connector.id, baseUrl, requestScope);
@@ -155,7 +157,7 @@ const authorizationHandoffNative = /* @__PURE__ */ registerAuth(
           operatorUrl,
           instructions:
             "Have the appropriate person open operatorUrl and save the credential. Test it if the connection offers a test. " +
-            `${unknownWrite ? `Then ${RECONCILE}` : "If the original error requires reconciliation or the write outcome is unknown, re-read the target before any fresh call. Otherwise, retry only a failed read or a write proven unapplied"}. No redeploy is needed. ` +
+            `${unknownWrite ? `Then ${RECONCILE}` : RETRY_IF_SAFE}. No redeploy is needed. ` +
             (connector.authScope === "personal"
               ? "Credential mutation requires the signed-in principal who owns this connection."
               : "A signed-in maintainer must update a shared credential."),
@@ -318,13 +320,11 @@ export function withReconciliationEffect<T extends CallErrorDetails>(
   error: T,
 ): Effect.Effect<T & { reconciliationRequired: true }> {
   const marked = { ...error, reconciliationRequired: true as const };
-  const owner = requestOwner(scope);
-  const attached = owner.open && error.nextAction && !("tool" in error.nextAction) && error.connector !== undefined;
-  const shared = attached ? owner.retained.handoffs?.handoffs.get(error.connector!) : undefined;
+  const attached = error.nextAction && !("tool" in error.nextAction) && error.connector !== undefined;
+  const shared = attached ? requestOwner(scope).retained.handoffs?.handoffs.get(error.connector!) : undefined;
   if (!shared) return Effect.succeed(marked);
-  return shared.pipe(
-    Effect.map((handoff) => attachHandoff(marked, handoff, error.connector!)),
-    Effect.catch(() => Effect.succeed(marked)),
+  return Effect.exit(shared).pipe(
+    Effect.map((exit) => (Exit.isSuccess(exit) ? attachHandoff(marked, exit.value, error.connector!) : marked)),
   );
 }
 

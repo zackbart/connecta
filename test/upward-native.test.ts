@@ -210,7 +210,7 @@ describe("request-owned authorization handoff sharing", () => {
     const unknown = await second;
     expect(unknown.instructions).toContain("re-read the target");
     const ordinary = await withAuthorizationHandoff(scope, failure());
-    expect(ordinary.instructions).toContain("retry the original call");
+    expect(ordinary.instructions).toContain("Otherwise, retry only a failed read or a write proven unapplied");
     const shared = owner.retained.handoffs!.handoffs.get("crm")!;
     expect(await runEdge(shared)).toBe(await runEdge(shared));
     expect(factories).toBe(1);

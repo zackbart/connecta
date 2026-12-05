@@ -67,7 +67,9 @@ function setup(
         ? { code: "write" }
         : name === "search_tools"
           ? { query: "", connector: "service" }
-          : { address, args: {} };
+          : name === "authorize_connector"
+            ? { connector: "service" }
+            : { address, args: {} };
     const request = mcpRpc("tools/call", {
       name,
       arguments: args,
@@ -82,7 +84,8 @@ function setup(
     request.headers.set("Mcp-Method", "tools/call");
     request.headers.set("Mcp-Name", name);
     request.headers.set("Authorization", "Bearer alice");
-    if (name !== "execute_code" && name !== "search_tools") request.headers.set("Mcp-Param-Address", address);
+    if (!["execute_code", "search_tools", "authorize_connector"].includes(name))
+      request.headers.set("Mcp-Param-Address", address);
     return (await readJsonRpc(await app.fetch(request))).result;
   };
   const connect = async () => {
@@ -184,7 +187,33 @@ function expectReconciliation(result: any) {
   expect(result.structuredContent.error.nextAction.purpose).not.toContain("Retry");
 }
 
-function remoteReadFlow(program: boolean, urlElicitation = true) {
+function expectCaughtReconciliation(error: any, urlElicitation: boolean) {
+  expect(error).toMatchObject({
+    code: "downstream_oauth_required",
+    retryable: false,
+    reconciliationRequired: true,
+    retry: expect.stringContaining("Reconcile"),
+  });
+  if (urlElicitation)
+    expect(error.nextAction).toMatchObject({ tool: "authorize_connector", arguments: { connector: "service" } });
+  else {
+    expect(error.nextAction).toEqual({
+      url: error.authorizationUrl,
+      purpose: expect.stringContaining("re-read the write's target before any fresh call"),
+    });
+    expect(error.instructions).toContain("Then re-read the target of the write that failed");
+  }
+  expect(JSON.stringify(error)).not.toMatch(/Retry after they confirm|retry the original call/);
+}
+
+function caughtOr(caught: boolean, run: () => Promise<unknown>): Promise<unknown> {
+  return run().catch((error) => {
+    if (!caught) throw error;
+    return guestFailureFacts(error).call;
+  });
+}
+
+function remoteReadFlow(program: boolean, urlElicitation = true, caught = false) {
   let readOnly = true;
   let listingFails = false;
   let authFails = true;
@@ -233,7 +262,7 @@ function remoteReadFlow(program: boolean, urlElicitation = true) {
   });
   const flow = setup(connector, {
     catalogTtlSeconds: 1,
-    program: (call) => call("service.read", {}),
+    program: (call) => caughtOr(caught, () => call("service.read", {})),
     urlElicitation,
   });
   return {
@@ -269,6 +298,27 @@ describe("auth recovery invocation eligibility", () => {
       // Restoring listing availability cannot authorize a recovery prompt.
       flow.change({ listingFails: false, authFails: false });
       expect(flow.counts().items).toBe(1);
+    },
+  );
+
+  it.each([
+    [false, true],
+    [false, false],
+    [true, true],
+    [true, false],
+  ] as const)(
+    "INV-9: a program's stale remote read that wrote never advises a retry (caught %s, URL elicitation %s)",
+    async (caught, urlElicitation) => {
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const flow = remoteReadFlow(true, urlElicitation, caught);
+      await flow.warmCatalog();
+      now += 1100;
+      flow.change({ readOnly: false, listingFails: true });
+      const result = await flow.request();
+      if (caught) expectCaughtReconciliation(result.structuredContent.result, urlElicitation);
+      else expectReconciliation(result);
+      expect(flow.counts()).toEqual({ calls: 1, items: 1, failedListings: 1 });
     },
   );
 
@@ -506,35 +556,70 @@ describe("auth recovery invocation eligibility", () => {
     expect(flow.items()).toBe(0);
   });
 
-  it("INV-2 INV-9: completed local program writes remain guarded before a later auth failure", async () => {
+  it.each([true, false])(
+    "INV-2 INV-9: completed local program writes remain guarded before a later auth failure (URL elicitation %s)",
+    async (urlElicitation) => {
+      let writes = 0;
+      const connector = api("service", {
+        tools: [
+          {
+            name: "write",
+            description: "Record a local write",
+            annotations: { readOnlyHint: false },
+            handler: () => {
+              writes++;
+              return {};
+            },
+          },
+          {
+            name: "read",
+            description: "Read a protected record",
+            annotations: { readOnlyHint: true },
+            handler: () => {
+              throw new ConnectorCallError("auth_required", "Connect first.");
+            },
+          },
+        ],
+      });
+      connector.startAuth = async () => ({
+        state: "auth_required",
+        authorizationUrl: "https://auth.service.test/authorize",
+      });
+      const flow = setup(connector, { urlElicitation });
+      expectReconciliation(await flow.rpc("execute_code"));
+      expect(writes).toBe(1);
+    },
+  );
+
+  it("INV-9: authorizing from a program's unknown-write result never advises retrying the original call", async () => {
     let writes = 0;
-    const connector = api("service", {
-      tools: [
-        {
-          name: "write",
-          description: "Record a local write",
-          annotations: { readOnlyHint: false },
-          handler: () => {
-            writes++;
-            return {};
-          },
-        },
-        {
-          name: "read",
-          description: "Read a protected record",
-          annotations: { readOnlyHint: true },
-          handler: () => {
-            throw new ConnectorCallError("auth_required", "Connect first.");
-          },
-        },
-      ],
+    const connector: Connector = {
+      id: "service",
+      kind: "api",
+      description: "Service",
+      listTools: async () => [{ name: "write", annotations: { readOnlyHint: false }, inputSchema: { type: "object" } }],
+      callTool: async () => {
+        writes++;
+        throw new ConnectorCallError("auth_required", "Connect first.");
+      },
+      startAuth: async () => ({ state: "auth_required", authorizationUrl: "https://auth.service.test/authorize" }),
+    };
+    const flow = setup(connector, { urlElicitation: false, program: (call) => call("service.write", {}) });
+    const terminal = (await flow.rpc("execute_code")).structuredContent.error;
+    expect(terminal).toMatchObject({
+      writeOutcome: "unknown",
+      reconciliationRequired: true,
+      nextAction: { tool: "authorize_connector", arguments: { connector: "service" } },
     });
-    connector.startAuth = async () => ({
-      state: "auth_required",
-      authorizationUrl: "https://auth.service.test/authorize",
+    const handoff = (await flow.rpc(terminal.nextAction.tool)).structuredContent;
+    expect(handoff).toMatchObject({
+      recovery: "oauth",
+      authorizationUrl: expect.stringContaining(`${BASE}/connect/service?h=`),
+      instructions: expect.stringContaining(
+        "If the original error requires reconciliation or the write outcome is unknown, re-read the target before any fresh call.",
+      ),
     });
-    const flow = setup(connector);
-    expectReconciliation(await flow.rpc("execute_code"));
+    expect(handoff.instructions).not.toContain("retry the original call");
     expect(writes).toBe(1);
   });
 
