@@ -1,6 +1,6 @@
 {
   "name": "@zackbart/edge-auth",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "sideEffects": false,
   "description": "Token verification for Workers and Node: Cloudflare Access application tokens, Clerk session and OAuth tokens, and any RS256 JWT, over WebCrypto with one shared JWKS cache. No runtime dependencies.",

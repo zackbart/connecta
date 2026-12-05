@@ -2,6 +2,57 @@
 
 All notable changes to this package are documented here.
 
+## 0.62.1 — 2026-12-05
+
+0.62.1 is a correctness release. It fixes the behavior bugs a full audit of Connecta's agent-facing text turned up, and brings the documentation, decision records, skills and tool guidance in line with what the code does. Nothing in it breaks configuration, and no deployment needs to change anything to upgrade.
+
+The one security fix is for operator visibility. On an open deployment, the anonymous operator catalog could name and probe connectors whose `members` withhold them, and on any deployment a pool member's operator config could list a pool's exact writes on connectors whose `members` withhold them and name a grant-owner connector that member cannot see. Both now withhold connectors by `members`, with only a real maintainer seeing every connector, and the connector matrix shows a write as refused exactly when the endpoint would refuse it. Deployments that serve the operator UI on an open deployment, or that restrict connectors with `members`, should upgrade.
+
+Several fixes tighten recovery after a write whose outcome is unknown. Auth handoffs, including a program's auth error after it entered a write, and `authorize_connector` follow-ups no longer tell an agent to retry the original call when that write may already have applied; they direct it to re-read the target first, and allow a retry only for a failed read or a write proven unapplied. Unknown-write program results keep their discarded-emission count, and their run logs and diagnostics when they fit the result cap, instead of dropping them.
+
+Other fixes: pool members can follow the signed connect link for their own personal credential; JSON-RPC responses keep the request id a client sent even when it matches a redacted value; read-only endpoints serve connector guides behind the read-only notice over native `skills/get` and `resources/read`; QuickJS programs keep text after an embedded NUL in returns and logs, still honor their CPU limit while returning very large strings, and name the called address when a `connecta.call({ address })` result is too large; and several providers name JSON Pointer argument paths and give narrower refusal guidance. The Worker example now connects Notion over OAuth and serves a local origin under `wrangler dev`, and `connecta init` refuses rather than replaces a destination that appears while it stages the project.
+
+`@zackbart/edge-auth` moves to 0.2.1 for a README correction only; its code is unchanged.
+
+### Fixed
+
+- Correct historical decision records with supersession and current authentication, pool, provider, and rewrite guidance.
+- Clarify the provider kit decision record’s historical status and link its superseded migration guidance to current contracts.
+- Clarify historical provider and native-surface decisions with current policy and supersession pointers.
+- Correct historical decision records with implementation status and links to current provider, authorization, discovery, and account behavior.
+- Correct architecture guidance for endpoint grants, catalog lifetimes, provider behavior, and runtime boundaries.
+- Correct follow-up documentation for connector read-only write refusals, restricted shared OAuth setup, Vercel key-cache failure handling, operation-detail `fields` paths, and fresh-worktree installs.
+- Correct authentication documentation for connector visibility, OAuth handoffs, credential storage, and forwarding boundaries.
+- Correct CLI, deployment template, and Eve guidance for access, write policy, storage, and tool discovery.
+- Correct code-mode guidance for write authorization, ambiguous outcomes, and retained result recovery.
+- Correct agent guidance for write access, recovery, pagination, and native skills.
+- Correct deployment, integration, operating, and operator test guidance for access, write safety, credentials, and verification.
+- Correct evaluation instructions and historical baseline notes, including live-run sizing, platform prerequisites and superseded provider behavior.
+- Correct provider evidence reviews, including Gmail destructive verdicts and authorization boundaries.
+- Correct guide and deployment examples for write permissions, credential handling, verification, and recovery.
+- Correct meta-tool discovery, result paging and authorization recovery guidance, including reconciliation before retrying uncertain writes.
+- Correct migration guides for current access, provider behavior, and safe storage cutovers.
+- Correct operator UI contracts and versioned migration guidance, including preservation of GitHub App credentials and grants.
+- Correct provider guides for safe reply recipients, response recovery, account selection and other agent workflows.
+- Correct provider and HTTP tool descriptions for write effects, result limits, account scope, pagination and recovery.
+- Correct maintained provider setup and operation guidance, including read-only discovery, Google OAuth and provider-specific behavior.
+- Correct authorization and operator recovery guidance, including reconciliation before any fresh call after an unknown write.
+- Correct contributor skill guidance for provider safety and transport, release recovery, CI triage, and protocol coverage evidence.
+- Correct root documentation for authentication, read-only write grants, and contributor verification.
+- Correct sandbox guidance for write recovery, discovery, result paging, and guest API limits.
+- A native pool without programs no longer tells an agent to retry the original call after an OAuth handoff for a write whose outcome is unknown. An auth error that needs reconciliation gets the handoff's re-read instructions and `nextAction`, even when its handoff was attached first. This covers a read sent without a fresh classification, a continuation included, and a program's auth error after it entered a write. Hosts with and without URL elicitation get the same guidance, before a program sees the error and in its final result. A fresh handoff from `authorize_connector` now says to re-read the target when the original error requires reconciliation, and otherwise to retry only a failed read or a write proven unapplied. Native pools keep an auth error's `authorize_connector` action when no link is attached, and a carried link keeps its outcome-aware purpose. A program on a native pool keeps a read's `input_required_unsupported` direct call, addressed by its native tool name with its arguments, whether the program catches the failure or not.
+- A pool member's signed `/connect/<id>` link for their own personal credential slot now opens the operator UI's member page, after the same requester, management, same-origin target and single-use checks a maintainer's link passes, instead of refusing them; shared credential slots stay maintainer-only.
+- A JSON-RPC response keeps the `id` its request supplied when that id matches a sent credential or private argument, so clients can still correlate the reply; `id` fields inside results and errors are still redacted.
+- Native `skills/get` and `resources/read` on a read-only endpoint now lead each connector guide with the endpoint's read-only notice, as the `skills` tool and `connecta.skill` already did, instead of serving unrestricted write instructions.
+- A program whose write has an unknown outcome keeps its `emittedDiscarded` count, `diagnostics`, and `logs` (when they fit the result cap) in the `write_outcome_unknown` envelope instead of dropping them.
+- Provider argument refusals from Calendar, People, Meet, QuickBooks and Intercom name JSON Pointer paths, with `/` for the whole call. Overflow names donor ownership only for a denied `PATCH /donors/{donorId}`, and only as a possible cause. Cloudflare's signed-URL and bearer-token refusals send the operator to Cloudflare, and only Images and Stream direct uploads name the matching `cloudflare_api_upload` operation. A cut Forms answer in `list_responses` points to `get_response` with `questionIds` instead of promising a whole answer. The Drive hatch's ownership refusal warns that a move into a shared drive can still transfer ownership. The provider inventory labels Intercom's retained OpenAPI conversion as upstream OpenAPI, and the provider standard suite checks Calendar's and Meet's Google hatch bindings.
+- QuickJS programs keep text after an embedded NUL character in string returns and console logs instead of silently cutting it off. An oversized host result from `connecta.call({ address })` now names the called address instead of `[object Object]`, and names `connecta.call` when no address can be read.
+- The Worker example's hosted Notion connector now uses OAuth, which a maintainer connects in the operator UI, instead of a static bearer secret, and the stack no longer requires a downstream token. The Worker example's `wrangler dev` configuration uses the local `http://localhost:8787` origin, so local requests reach Access admission and the operator UI instead of redirecting to a placeholder HTTPS URL. `connecta init` publishes the generated project in one rename onto an exclusively created destination, so a path that appears while it stages the project is refused instead of replaced, and an interrupted init leaves the destination absent or complete.
+
+### Security
+
+- An open deployment's anonymous operator catalog (`/ui/api/config`, `/ui/data`, `/ui/connectors/<id>`) no longer names or probes a connector whose `members` omit it, including in pool `writes`, `unlisted` and a connector's `grantOwner`; only a real maintainer keeps every connector. A pool member's `/ui/api/config` no longer lists a pool's exact `writes` on a connector whose `members` withhold it, and names a connector's `grantOwner` only when the owner's `members` admit them, keeping the dependent listed without management actions otherwise. The connector matrix marks each write by the endpoint's actual refusal, so a read-only pool's ungranted write is struck through even when the pool grants another write as an exception.
+
 ## 0.62.0 — 2026-12-04
 
 0.62.0 makes broad search answer sooner and say which connectors it did not reach. Where the runtime can run work after a response (Workers' `waitUntil` or the Node listener), a search without a `connector` scope now lists a connector whose saved complete tool list has expired, and is still eligible for reuse, at once from that saved list, instead of asking the connector while the caller waits and often timing out on large catalogs. Refreshes of those lists start after the request closes, at most four per request and no more than `discovery.concurrency`, so when many catalogs have expired they refresh over the searches that follow. Such a connector's `catalogErrors` entry has the new code `not_asked` with `stale: true`, and calls still check the live catalog. A connector the search's time budget never reached is also reported as `not_asked` rather than `timeout`, and that skip records no new failure backoff, so a later search may ask it; a search scoped with `connector` asks it directly. Code that branches on `catalogErrors[].code` should handle `not_asked` (always `retryable: true`) explicitly, since a connector the budget skipped no longer reports `timeout`.
