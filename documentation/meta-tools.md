@@ -1366,7 +1366,7 @@ Decoding preserves every payload code point, including U+FEFF at the start of
 the result or any page, so joining pages reproduces the original UTF-8 text.
 Oversized raw text containing unpaired UTF-16 surrogates cannot use this UTF-8
 page/offset contract. It returns a successful truncation notice explaining that
-the text cannot be paged, without a stash id, paging action, or altered preview. For reads, a JSON value request may recover the output. Completed writes remain successful and must not be repeated; read the target to verify its state or report that the output is unavailable. JSON values still
+the text cannot be paged, without a stash id, paging action, or altered preview. For a read that is safe to repeat, a JSON value request may recover the output. Completed writes remain successful and must not be repeated; read the target to verify its state or report that the output is unavailable. JSON values still
 round-trip such strings through their escaped JSON representation.
 
 A per-call `timeoutMs` covers catalog resolution, admission, and connector

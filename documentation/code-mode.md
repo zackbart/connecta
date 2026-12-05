@@ -966,7 +966,11 @@ classification are both read; a source write served as `read` or `read-repeatabl
 is treated as a write. The read's value is stashed under the read's own binding
 through the same store and 15-minute expiry as `R4`, and a fixed `note` says to
 read each `calls[].resultId` with `connecta.result(resultId, { all: true })` in a
-new program instead of repeating the read. If it exceeds the whole-read ceiling, page from offset 0 and follow `nextOffset` while `hasMore` (`S11`).
+new program instead of repeating the read. If that whole read fails
+`result_too_large`, the note says to page from offset 0 and follow `nextOffset`
+while `hasMore` (`S11`), checking `connecta.budget()` before each page. Before the
+budget or deadline runs out, return the partial reduction and `nextOffset`, then
+resume with the same ID and offset in a new program.
 
 For a read the program received whole from the run's memory (`L6`), this entry is
 the only storage it costs, written once. These recovery entries share one storage
@@ -1585,7 +1589,9 @@ that reaches accounting after the program settles is not sent. A dispatched writ
 `unknownWrites` lists at most ten such writes, each with `address` when resolved,
 `code`, the redacted `message`, and `toolAnswered: true` when the downstream tool
 itself answered `isError`. `unknownWritesTruncated` marks a write left out or a
-message dropped. When a tool answered, the error's `message` leads with
+message dropped. The run's return and emitted blocks are discarded; the envelope
+keeps `emittedDiscarded`, `diagnostics`, and `logs` when they fit the result cap.
+When a tool answered, the error's `message` leads with
 `<address> answered: <the tool's words>`, and that entry carries no second copy.
 An authorization verdict keeps its own code and lead, with the words in its entry. When authentication recovery attaches an `authorizationUrl`, its terminal `nextAction` carries that URL; give the URL and instructions to the operator. Without a URL, meta and native endpoints keep `nextAction: { tool: "authorize_connector", arguments: { connector } }`; give the URL and instructions it returns to the operator. That handoff does not know this write's outcome, so reconcile before any fresh call. The verdict has `retryable: false`, `reconciliationRequired: true`, and `writeOutcome: "unknown"`. The
 words say why the tool answered as it did, not that nothing applied, so read them

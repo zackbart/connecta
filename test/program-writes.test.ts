@@ -42,11 +42,13 @@ function scriptedExecutor(programs: Map<string, Program>): Executor {
             }
           },
       });
+      const logs = ["program log line"];
       try {
-        return { result: await program(connecta) };
+        return { result: await program(connecta), logs };
       } catch (error) {
         return {
           result: undefined,
+          logs,
           error: guestErrorText(error),
           failure: guestFailureFacts(error),
         };
@@ -140,10 +142,10 @@ function world(options: WorldOptions = {}) {
     registry,
     events,
     /** Register a closure and run the program text that names it. */
-    run(program: Program) {
+    run(program: Program, diagnostics?: boolean) {
       const code = `async () => program${next++}`;
       programs.set(code, program);
-      return execute({ code });
+      return execute({ code, ...(diagnostics ? { diagnostics } : {}) });
     },
     writes: () => calls.filter((call) => call.address.startsWith("tracker.")),
     reads: () => calls.filter((call) => call.address.startsWith("reader.")),
@@ -510,6 +512,48 @@ describe("what a program's unknown writes report", () => {
     const { error } = value(result);
     expect(new TextEncoder().encode(JSON.stringify(value(result))).length).toBeLessThanOrEqual(1_024);
     expect(error.unknownWrites[0].message).toContain("… [truncated]");
+  });
+
+  it.each(["returns", "throws"] as const)(
+    "INV-9: keeps the run's logs, diagnostics and discarded emissions when a program that emitted %s",
+    async (ending) => {
+      const w = world({ readOnly: false, write: () => Promise.reject(new Error("connection reset")) });
+      const result = await w.run(async (connecta) => {
+        await connecta.emit!({ type: "text", text: "emitted before the write" });
+        await attempt(() => connecta.call!("tracker.post", {}));
+        if (ending === "throws") throw new Error("later failure");
+        return "discarded return";
+      }, true);
+      const body = value(result);
+      expect(body.error).toMatchObject({ code: "write_outcome_unknown", writes: { unknown: 1 } });
+      expect(body).toMatchObject({ emittedDiscarded: 1, logs: "program log line" });
+      expect(body.diagnostics).toBeDefined();
+      expect(body).not.toHaveProperty("result");
+      expect(body).not.toHaveProperty("emitted");
+      expect(result.content).toHaveLength(1);
+      expect(programResult(result)).not.toContain("discarded return");
+      expect(programResult(result)).not.toContain("emitted before the write");
+    },
+  );
+
+  it("INV-9: a tight cap keeps a tool's approval link before opt-in diagnostics and logs", async () => {
+    const url = "https://vendor.example/approve/apr_7Hq2";
+    const w = world({
+      readOnly: false,
+      trackerKind: "mcp",
+      maxResultChars: 4_000,
+      write: () => toolError(`${"before ".repeat(425)}${url}`),
+    });
+    const result = await w.run(async (connecta) => {
+      await connecta.emit!({ type: "text", text: "emitted" });
+      await attempt(() => connecta.call!("tracker.post", {}));
+      return "done";
+    }, true);
+    const body = value(result);
+    expect(body.error.code).toBe("write_outcome_unknown");
+    expect(body.error.message).toContain(url);
+    expect(body.emittedDiscarded).toBe(1);
+    expect(w.writes()).toHaveLength(1);
   });
 
   it("marks what a limit too small for any report leaves out", async () => {
