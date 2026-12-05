@@ -98,7 +98,7 @@ only for `conn*` answers, so multi-account queries stay strict. Queries marked
 `uncertain` have another defensible reading, and each accepted answer serves one
 of those readings; they count in the gate like every other query, and the
 `certain labels` line excludes them. The held-out set was written after the main
-set and its fixtures were frozen. Use only `main:` rows when diagnosing or tuning ranking. Verbose output, failure logs, output JSON and baseline rank diffs can include held-out rows. Use held-out aggregate scores for evaluation. Every
+set and its fixtures were frozen. Every
 answer must match a tool in its fixture catalog, or the run fails before scoring.
 
 **Metrics**: R@k is the share of queries with an acceptable row in the first k;

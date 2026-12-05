@@ -88,8 +88,9 @@ maintainer can change it; an agent token cannot perform the setup.
    (the default) and either OAuth or a credential slot. Include it only in
    the intended pools. For a user's account used by an agent, give it its
    own id such as `notes_alice`, set `members: ["agent:assistant"]`, and
-   expose it only in `assistant-alice`. Restricted shared OAuth requires UI
-   and explicit client registration; see [connector members](#connector-members).
+   expose it only in `assistant-alice`. Restricted shared OAuth requires
+   `auth.client` or `auth.clientMetadataUrl`, and `ui` unless its `members`
+   list a maintainer; see [connector members](#connector-members).
 2. Enable the encrypted vault over the deployment's existing storage before
    saving credentials or OAuth tokens. Keep its base64 32-byte key in secret
    storage and preserve it across restarts. Node's template reads
@@ -525,7 +526,9 @@ expiration leeway. An optional `nbf` must be finite and strictly before `exp`.
 `iat` and any `nbf` may be at most 30 seconds ahead of the verifier's clock.
 External-user tokens carrying `external_sub` are refused. Public keys cache for
 five minutes. Callers needing a cold or expired key set join the tracked fetch;
-unknown keys against a fresh cache follow a 30-second refresh cooldown. An
+unknown keys against a fresh cache follow a 30-second refresh cooldown. A
+failed fetch refuses every caller waiting for it and never admits with expired
+cached keys; the next fetch starts no sooner than one second later. An
 overdue tracked fetch can be superseded and its late result is discarded. The
 four-second fetch deadline bounds waiting, not physical I/O. A waiting caller's
 cancellation leaves the tracked fetch running, and unsettled native I/O remains

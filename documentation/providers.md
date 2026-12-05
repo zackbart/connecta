@@ -541,8 +541,8 @@ Write `fields` filters and reductions from it without a sampling read:
 
 - `anchor` is `data` when paths start at the read result's `data`, or `data[]`
   when the body is a list and each path applies to every item.
-- `fields` lists the declared paths a read can select, in the read and write
-  tools' `fields` coordinates. If `anchor` is `data[]` and `response.fields`
+- `fields` lists the declared paths a read can select, already in the read and
+  write tools' `fields` coordinates; pass them to `fields` unchanged. If `anchor` is `data[]` and `response.fields`
   contains `id`, use `fields: ["id"]`. Use `fields: ["data[].id"]` when the
   vendor body itself has a declared `data` list.
 - `withheld` is a best-effort, incomplete hint: the listed paths whose
