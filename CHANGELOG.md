@@ -2,6 +2,18 @@
 
 All notable changes to this package are documented here.
 
+## 0.63.0 — 2026-12-06
+
+0.63.0 lets a deployment tell agents on their first turn which of its skills to read. Hosts such as Claude Code, OpenCode and Codex load an MCP server's instructions immediately but defer its tools behind search, so an agent could miss a skill that covered its task. A skill source (`githubSkills` or `inlineSkills`) now takes an optional `index: [{ name, when }]`, and the endpoint instructions end with the index of every source the caller sees, capped at 1,024 bytes with an exact count of any entries left out. While the caller sees a skill source, the `skills` tool also carries `anthropic/alwaysLoad`, so hosts that honor it keep the tool loaded.
+
+The index is opt-in for every source type: a deployment that sets no `index` keeps its existing instructions unchanged, and nothing in this release breaks configuration. `inlineSkills` refuses an index name that is not one of its skills; `githubSkills` index names are configuration only and are not checked against the fetched repository. The index comes last in the instructions, so a host with a small instructions limit may cut it.
+
+`@zackbart/edge-auth` stays at 0.2.1.
+
+### Added
+
+- Skill sources take an optional `index: [{ name, when }]`, and the endpoint instructions end with the index of every source the caller sees, telling the agent to read a matching skill with the `skills` tool before that work, within 1,024 bytes. Only a configured index renders; `inlineSkills` refuses an index name that is not one of its skills. The `skills` tool carries `anthropic/alwaysLoad` while the caller sees a source.
+
 ## 0.62.1 — 2026-12-05
 
 0.62.1 is a correctness release. It fixes the behavior bugs a full audit of Connecta's agent-facing text turned up, and brings the documentation, decision records, skills and tool guidance in line with what the code does. Nothing in it breaks configuration, and no deployment needs to change anything to upgrade.
