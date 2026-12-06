@@ -30,6 +30,7 @@ import {
   MAX_SKILLS,
   validSkillFilePath,
   validSkillName,
+  checkSkillIndex,
   readSkillFile,
   readSkillSource,
   type BoundSkillSource,
@@ -61,12 +62,16 @@ const policy = (readOnly: boolean) => (readOnly ? READ_ONLY_POLICY : WRITE_POLIC
 const INSTRUCTION_CONNECTORS_MAX_BYTES = 120;
 
 /** Entries in order, then an exact count once they pass the UTF-8 byte cap. */
-export function connectorList(ids: readonly string[], maxBytes = INSTRUCTION_CONNECTORS_MAX_BYTES): string {
+export function connectorList(
+  ids: readonly string[],
+  maxBytes = INSTRUCTION_CONNECTORS_MAX_BYTES,
+  separator = ", ",
+): string {
   if (ids.length === 0) return "none";
-  const all = ids.join(", ");
+  const all = ids.join(separator);
   if (utf8Length(all) <= maxBytes) return all;
   for (let shown = ids.length - 1; shown > 0; shown--) {
-    const line = [...ids.slice(0, shown), `+${ids.length - shown} more`].join(", ");
+    const line = [...ids.slice(0, shown), `+${ids.length - shown} more`].join(separator);
     if (utf8Length(line) <= maxBytes) return line;
   }
   return `+${ids.length} more`;
@@ -86,6 +91,7 @@ export function endpointInstructions(
   readOnly: boolean,
   connectorIds: readonly string[],
   readRoute = false,
+  skillSources: readonly Pick<BoundSkillSource, "id" | "index">[] = [],
 ): string {
   const gateway = `Gateway to services: ${connectorList(connectorIds)}. One known read: ${META_ROUTES.read}. ${readOnly ? "" : `One known write: ${META_ROUTES.write}. `}`;
   const instructions = native
@@ -93,7 +99,20 @@ export function endpointInstructions(
     : readRoute
       ? `${gateway}Other reads: ${READ_PROGRAM_SOURCE} needs no write approval. ${readOnly ? "" : `Programs that write: ${META_ROUTES.program}. ${META_ROUTES.search} finds a write's address. `}${policy(readOnly)} ${RECOVERY}`
       : `${gateway}Other work: ${META_ROUTES.program}. ${policy(readOnly)} ${RECOVERY}`;
-  return description === undefined ? instructions : `${description} ${instructions}`;
+  const scoped = description === undefined ? instructions : `${description} ${instructions}`;
+  return scoped + skillIndexInstructions(skillSources);
+}
+
+/** Index entries in the instructions; the `skills` tool lists the rest. */
+const SKILL_INDEX_MAX_BYTES = 1_024;
+
+/** The configured index of every source the caller sees, so an agent reads a matching skill before the work. */
+function skillIndexInstructions(sources: readonly Pick<BoundSkillSource, "id" | "index">[]): string {
+  const entries = sources.flatMap((source) =>
+    source.index.map((entry) => `${source.id}:${entry.name} (${entry.when})`),
+  );
+  if (entries.length === 0) return "";
+  return ` Skills: before work one covers, read it with the skills tool by this full name: ${connectorList(entries, SKILL_INDEX_MAX_BYTES, "; ")}.`;
 }
 
 /** Instructions for pools whose host searches the listed native tools. */
@@ -627,7 +646,10 @@ function sharedGuideSummary(accounts: readonly Connector[]): string {
   return first.readOnly === true ? boundedSummary(`Read-only. ${summary}`)! : summary;
 }
 
-/** Complete entries stay atomic within ChatGPT's five-skill import budget. */
+/**
+ * ChatGPT's importer accepts at most five skills, so the first page is exactly its budget; Claude Code reads at
+ * most 20 pages, so five per page already reaches its 100-skill cap.
+ */
 const SKILL_PAGE_SIZE = 5;
 const MAX_SKILL_CATALOG_BYTES = 8 * 1024 * 1024;
 const SUPPORTING_FILES_MAX_BYTES = 1_000;
@@ -1067,7 +1089,14 @@ export class SkillsRegistry {
           }),
         ).pipe(
           Effect.flatMap((snapshot) =>
-            Effect.try({ try: () => sourceRecords(source, snapshot), catch: SOURCE_UNAVAILABLE }),
+            Effect.try({
+              try: () => {
+                const records = sourceRecords(source, snapshot);
+                checkSkillIndex(source, snapshot);
+                return records;
+              },
+              catch: SOURCE_UNAVAILABLE,
+            }),
           ),
           Effect.onError(() =>
             Effect.sync(() => {
@@ -1622,8 +1651,10 @@ export class SkillsRegistry {
                   },
                 ),
               );
+              const sourced: SkillRecord[] = [];
               for (const source of self.registry.listSkillSources())
-                records.push(...(yield* upwardStep(self.sourceLoad(source))));
+                sourced.push(...(yield* upwardStep(self.sourceLoad(source))));
+              records.splice(records.findIndex((record) => record.aliases.includes("usage")) + 1, 0, ...sourced);
               if (records.length > MAX_SKILLS)
                 throw new ConnectorCallError("unavailable", "Skills listing exceeds its byte or entry bound.");
               let catalogBytes = utf8Length(JSON.stringify(records.map((record) => record.entry)));

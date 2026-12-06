@@ -93,6 +93,26 @@ Prefer \`notes.search\` over listing databases.
     }
   });
 
+  it("appends visible sources' configured skill index within its byte cap", () => {
+    const base = endpointInstructions("A pool.", undefined, false, ["crm"]);
+    expect(endpointInstructions("A pool.", undefined, false, ["crm"], false, [{ id: "team", index: [] }])).toBe(base);
+    const indexed = endpointInstructions("A pool.", { executeCode: true }, false, ["crm"], false, [
+      { id: "team", index: [{ name: "review", when: "reviewing a pull request, before approving" }] },
+      { id: "ops", index: [{ name: "release", when: "cutting a release" }] },
+    ]);
+    expect(indexed.startsWith("A pool. ")).toBe(true);
+    expect(indexed).toMatch(
+      / Skills: before work one covers, read it with the skills tool by this full name: team:review \(reviewing a pull request, before approving\); ops:release \(cutting a release\)\.$/,
+    );
+    const many = Array.from({ length: 40 }, (_, n) => ({ name: `skill-${n}`, when: "w".repeat(60) }));
+    const capped = endpointInstructions(undefined, undefined, false, ["crm"], false, [{ id: "team", index: many }]);
+    const list = capped.slice(capped.indexOf("full name: ") + "full name: ".length, -1);
+    expect(new TextEncoder().encode(list).length).toBeLessThanOrEqual(1_024);
+    const shown = list.split("; ").slice(0, -1);
+    expect(shown[0]).toBe(`team:skill-0 (${"w".repeat(60)})`);
+    expect(list.endsWith(`; +${40 - shown.length} more`)).toBe(true);
+  });
+
   it("names the admitted connectors on the meta surface, capped with an exact count", () => {
     const opening = (ids: string[]) =>
       endpointInstructions(undefined, undefined, false, ids).match(

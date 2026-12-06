@@ -27,7 +27,7 @@ import { createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { Effect } from "effect";
 import { parseFrontmatter } from "../src/skill-frontmatter.js";
-import { defineSkillSource, readSkillSource } from "../src/skill-source-seam.js";
+import { defineSkillSource, readSkillSource, skillSourceDefinition } from "../src/skill-source-seam.js";
 import { inlineSkills } from "../src/skill-sources.js";
 import { githubSkills, type GitHubSkillsOptions } from "../src/github-skills.js";
 import { ConfigError } from "../src/config-schema.js";
@@ -1135,12 +1135,12 @@ it("serves an inline source skill's complete manifest, byte-exact files and ext-
     expect(validList(page.result)).toBe(true);
     expect(page.result.skills.map((skill: { uri: string }) => skill.uri)).toEqual([
       "skill://connecta/usage/SKILL.md",
-      "skill://connecta/connectors/crm/SKILL.md",
       "skill://connecta/skills/team/release/SKILL.md",
       "skill://connecta/skills/team/review/SKILL.md",
+      "skill://connecta/connectors/crm/SKILL.md",
       "skill://connecta/investigate/SKILL.md",
     ]);
-    const review = page.result.skills[3];
+    const review = page.result.skills[2];
     expect(review.resources.map((file: { uri: string }) => file.uri)).toEqual([
       "skill://connecta/skills/team/review/SKILL.md",
       "skill://connecta/skills/team/review/assets/logo.png",
@@ -1300,10 +1300,81 @@ it("INV-4: scopes source skills to pools that list them and serves unknown-skill
     expect(first).not.toContain("checklist");
     expect(await description(c, "root")).toContain("Sources: team (Team workflows: pull request review.), ops.");
     expect(await description(c, "bob")).toBe(await description(none, "bob"));
+
+    const skillsMeta = async (app: typeof c, token: string) =>
+      (await readJsonRpc(await mcpRpc(app, "tools/list", {}, { token }))).result.tools.find(
+        (tool: { name: string }) => tool.name === "skills",
+      )._meta;
+    expect(await skillsMeta(c, "alice")).toEqual({ "anthropic/alwaysLoad": true });
+    expect(await skillsMeta(c, "bob")).toBeUndefined();
+    const instructions = async (app: typeof c, token: string) =>
+      (
+        await rpc(
+          app,
+          "server/discover",
+          {
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+          "/mcp",
+          token,
+        )
+      ).result.instructions as string;
+    expect(await instructions(c, "alice")).toContain(
+      " Skills: before work one covers, read it with the skills tool by this full name: team:release (Cut a release.); team:review (Review a pull request against the team checklist.).",
+    );
+    expect(await instructions(c, "alice")).not.toContain("ops:");
+    expect(await instructions(c, "root")).toContain("; ops:release (Cut a release.); ops:review (");
+    expect(await instructions(c, "bob")).toBe(await instructions(none, "bob"));
   } finally {
     await c.close();
     await none.close();
   }
+});
+
+it("derives an inline source's index from its descriptions unless one is configured, and refuses an index outside its contract", () => {
+  const skills = {
+    review: { "SKILL.md": REVIEW_MD },
+    release: {
+      "SKILL.md": `---\nname: release\ndescription: ${"Cut a release with every check, ".repeat(5)}then publish.\n---\n`,
+    },
+  };
+  const index = (source: ReturnType<typeof inlineSkills>) => skillSourceDefinition(source)!.index;
+  const derived = index(inlineSkills("team", skills))!;
+  expect(derived.map((entry) => entry.name)).toEqual(["release", "review"]);
+  expect(derived[0]!.when.length).toBeLessThanOrEqual(120);
+  expect(derived[0]!.when).toMatch(/^Cut a release with every check, .*[^,]…$/);
+  expect(derived[1]!.when).toBe("Review a pull request against the team checklist.");
+  expect(index(inlineSkills("team", skills, { index: [] }))).toEqual([]);
+  expect(index(inlineSkills("team", skills, { index: [{ name: "review", when: " reviewing code " }] }))).toEqual([
+    { name: "review", when: "reviewing code" },
+  ]);
+  expect(() => inlineSkills("team", skills, { index: [{ name: "triage", when: "triaging" }] })).toThrow(
+    /index names "triage", which is not one of its skills/,
+  );
+  const valid = { repo: REPO, path: SKILLS_PATH, ref: "main" };
+  for (const bad of [
+    {},
+    [{ name: "Review", when: "x" }],
+    [{ name: "review" }],
+    [{ name: "review", when: "  " }],
+    [{ name: "review", when: "x".repeat(121) }],
+    [{ name: "review", when: "line\nbreak" }],
+    [
+      { name: "review", when: "x" },
+      { name: "review", when: "y" },
+    ],
+  ]) {
+    expect(() => githubSkills("team", { ...valid, index: bad } as GitHubSkillsOptions), JSON.stringify(bad)).toThrow(
+      ConfigError,
+    );
+    expect(() => inlineSkills("team", skills, { index: bad as never }), JSON.stringify(bad)).toThrow(ConfigError);
+  }
+  expect(index(githubSkills("team", { ...valid, index: [{ name: "review", when: "x".repeat(120) }] }))).toEqual([
+    { name: "review", when: "x".repeat(120) },
+  ]);
 });
 
 it("fails the skills listing for a source with nothing to serve while local skills stay readable", async () => {
@@ -1905,9 +1976,15 @@ it("serves byte-identical tools/list and instructions before and after a GitHub 
   const fixture = githubSkillsApi();
   vi.stubGlobal("fetch", fixture.fetch);
   vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 1) });
+  const warnings: unknown[] = [];
   const c = createTestConnecta({
     connectors: [guided("crm")],
-    logger: silentLogger,
+    logger: {
+      ...silentLogger,
+      warn: (...args: unknown[]) => {
+        if (String(args[0]).includes("skill source")) warnings.push(args);
+      },
+    },
     skills: [
       githubSkills("team", {
         repo: REPO,
@@ -1915,6 +1992,10 @@ it("serves byte-identical tools/list and instructions before and after a GitHub 
         ref: "main",
         freshFor: 60,
         description: "Team workflows: review and release.",
+        index: [
+          { name: "review", when: "reviewing a pull request" },
+          { name: "triage", when: "triaging a ticket" },
+        ],
       }),
     ],
   });
@@ -1933,17 +2014,27 @@ it("serves byte-identical tools/list and instructions before and after a GitHub 
   try {
     await fixture.commit(monorepo());
     const before = await surface();
+    expect(fixture.exchanges).toHaveLength(0);
     expect(before).toContain("Sources: team (Team workflows: review and release.).");
+    expect(before).toContain("team:review (reviewing a pull request); team:triage (triaging a ticket).");
+    expect(before).toContain('"_meta":{"anthropic/alwaysLoad":true}');
+    const drift = [
+      "[connecta] skill source index names skills the source does not serve",
+      { source: "team", missing: ["triage"] },
+    ];
     const listed = (await rpc(c, "skills/list")).result;
     expect(JSON.stringify(listed)).toContain("skills/team/review");
     expect(listed.ttlMs).toBe(60_000);
+    await rpc(c, "skills/list");
+    expect(warnings).toEqual([drift]);
     expect(await surface()).toBe(before);
     await fixture.commit(monorepo({ [`${SKILLS_PATH}/triage/SKILL.md`]: skillDocument("triage", "Triage a ticket.") }));
     vi.setSystemTime(Date.now() + 61_000);
     expect(JSON.stringify((await rpc(c, "skills/list")).result)).toContain("skills/team/triage");
+    expect(warnings).toEqual([drift]);
     const after = await surface();
     expect(after).toBe(before);
-    expect(after).not.toContain("triage");
+    expect(after).not.toContain("Triage a ticket.");
   } finally {
     await c.close();
     vi.useRealTimers();

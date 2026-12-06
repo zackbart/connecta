@@ -14,7 +14,7 @@ import type { DownstreamInputResult } from "./downstream-input-context.js";
 import type { AuthorizeConnectorResult } from "./authorization-handoff.js";
 import { authCall, authInvoke, authFlow, authMethod, authStorage, registerAuth } from "./auth/native.js";
 import { registryProgram } from "./runtime/registry.js";
-import { directResultCap, resultSizeMeta, toolMeta } from "./host-tool-meta.js";
+import { ALWAYS_LOAD_META, directResultCap, resultSizeMeta, toolMeta } from "./host-tool-meta.js";
 import { runEdge, withDeadlineEffect } from "./runtime/run.js";
 import { authorizationHandoff, authorizeConnector, bindAuthorizationHandoffs } from "./authorization-handoff.js";
 import { bindMcpClient, type McpClientContext } from "./mcp-client-context.js";
@@ -2049,7 +2049,10 @@ export function registerMetaTools(
     "skills",
     {
       description: SKILLS_DESC(hasConnectorGuides(registry.listConnectors()), registry.listSkillSources()),
-      ...(ctx.native ? { _meta: { "dev.connecta/surface": { surface: "native", ...ctx.native } } } : {}),
+      ...toolMeta(
+        ctx.native ? { "dev.connecta/surface": { surface: "native", ...ctx.native } } : {},
+        registry.listSkillSources().length > 0 ? ALWAYS_LOAD_META : {},
+      ),
       inputSchema: SKILLS_INPUT,
       annotations: READ_ONLY_LOCAL,
     },

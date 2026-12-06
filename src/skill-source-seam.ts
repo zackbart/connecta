@@ -1,7 +1,7 @@
 import type { Effect } from "effect";
 import { ConfigError } from "./config-schema.js";
 import { parseFrontmatter, splitFrontmatter } from "./skill-frontmatter.js";
-import type { SkillSource } from "./skill-sources.js";
+import type { SkillIndexEntry, SkillSource } from "./skill-sources.js";
 import type { CredentialVault } from "./credential-contract.js";
 import { vaultSecretDigest } from "./storage-digest.js";
 import type { KVStorage, Logger } from "./types.js";
@@ -11,6 +11,7 @@ export const MAX_SKILL_FILES = 512;
 export const MAX_SKILL_BYTES = 16 * 1024 * 1024;
 const MAX_SKILL_DESCRIPTION = 1_024;
 const MAX_SOURCE_DESCRIPTION = 120;
+export const MAX_INDEX_WHEN = 120;
 const MAX_FILE_PATH = 1_024;
 const RESERVED_SOURCE_IDS = new Set(["connector", "connecta", "downstream"]);
 
@@ -56,6 +57,8 @@ export interface SkillSourceContext {
 
 /** The internal seam every source implements; failure means the source has nothing to serve. */
 export interface SkillSourceDefinition {
+  /** Skills the instructions name, from configuration only. */
+  readonly index?: readonly SkillIndexEntry[];
   snapshot(ctx: SkillSourceContext): Effect.Effect<SkillSourceSnapshot, unknown>;
   /** The closed set of warning codes `warn` may log, each matching `^[a-z][a-z0-9_]{0,63}$`. */
   readonly warnings?: readonly string[];
@@ -150,6 +153,28 @@ export function assertSourceIdentity(label: string, id: unknown, description: un
   return trimmed;
 }
 
+/** A source's configured index, checked and trimmed; absent is empty. */
+export function assertSkillIndex(label: string, index: unknown): readonly SkillIndexEntry[] {
+  if (index === undefined) return [];
+  if (!Array.isArray(index)) throw new ConfigError(`${label} index must be an array of { name, when }.`);
+  const names = new Set<string>();
+  return Object.freeze(
+    index.map((entry: unknown, position) => {
+      const { name, when } = (entry ?? {}) as { name?: unknown; when?: unknown };
+      if (typeof name !== "string" || !validSkillName(name))
+        throw new ConfigError(`${label} index[${position}].name must satisfy the Agent Skills name rule.`);
+      if (names.has(name)) throw new ConfigError(`${label} index names "${name}" more than once.`);
+      names.add(name);
+      const trimmed = typeof when === "string" ? when.trim() : "";
+      if (trimmed.length === 0 || trimmed.length > MAX_INDEX_WHEN || hasControlCharacter(trimmed))
+        throw new ConfigError(
+          `${label} index[${position}].when must be one line of 1 to ${MAX_INDEX_WHEN} characters after trimming, with no control characters.`,
+        );
+      return Object.freeze({ name, when: trimmed });
+    }),
+  );
+}
+
 /** Brands a definition as a source after checking its id and description. */
 export function defineSkillSource(
   label: string,
@@ -177,11 +202,16 @@ type SkillSourceRequest = Pick<SkillSourceContext, "signal" | "deadlineAt" | "se
 export interface BoundSkillSource extends Pick<SkillSource, "id" | "description"> {
   /** The longest a reader may cache this source's content, in milliseconds; undefined imposes no limit. */
   readonly cacheTtlMs: number | undefined;
+  readonly index: readonly SkillIndexEntry[];
 }
 
 const bindings = new WeakMap<
   BoundSkillSource,
-  { definition: SkillSourceDefinition; context: (request: SkillSourceRequest) => SkillSourceContext }
+  {
+    definition: SkillSourceDefinition;
+    context: (request: SkillSourceRequest) => SkillSourceContext;
+    checkIndex: (snapshot: SkillSourceSnapshot) => void;
+  }
 >();
 
 /** The bound source's snapshot for one skills read. */
@@ -191,6 +221,11 @@ export function readSkillSource(
 ): Effect.Effect<SkillSourceSnapshot, unknown> {
   const binding = bindings.get(source)!;
   return binding.definition.snapshot(binding.context(request));
+}
+
+/** Logs, once per change, the names the source's index lists that `snapshot` does not serve. */
+export function checkSkillIndex(source: BoundSkillSource, snapshot: SkillSourceSnapshot): void {
+  bindings.get(source)!.checkIndex(snapshot);
 }
 
 /** One file of the bound source, read under the request that reads it. */
@@ -226,12 +261,36 @@ export function bindSkillSources(
         return;
       }
     };
+    const index = definition.index ?? [];
+    let reportedMissing = "";
+    const checkIndex = (snapshot: SkillSourceSnapshot) => {
+      if (index.length === 0) return;
+      const served = new Set(snapshot.skills.map((skill) => skill.name));
+      const missing = index.flatMap((entry) => (served.has(entry.name) ? [] : [entry.name]));
+      const key = missing.join(",");
+      if (key === reportedMissing) return;
+      reportedMissing = key;
+      if (missing.length === 0) return;
+      try {
+        logger.warn("[connecta] skill source index names skills the source does not serve", {
+          source: source.id,
+          missing,
+        });
+      } catch {
+        return;
+      }
+    };
     const bound: BoundSkillSource = Object.freeze({
       id: source.id,
       description: source.description,
       cacheTtlMs: definition.cacheTtlMs,
+      index,
     });
-    bindings.set(bound, { definition, context: (request) => ({ ...request, storage, warn, digestSecret }) });
+    bindings.set(bound, {
+      definition,
+      context: (request) => ({ ...request, storage, warn, digestSecret }),
+      checkIndex,
+    });
     return bound;
   });
 }

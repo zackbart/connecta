@@ -671,8 +671,8 @@ of repeating them.
 
 Connecta-owned descriptions, schemas and instructions carry deployment configuration only: the
 connector inventory, budgets, the endpoint's read-only setting, whether any
-visible connector has a guide, and the ids and configured descriptions of the
-[skill sources](#deployment-skill-sources) the caller sees. No catalog outcome, call, authorization state,
+visible connector has a guide, and the ids, configured descriptions and configured
+skill indexes of the [skill sources](#deployment-skill-sources) the caller sees. No catalog outcome, call, authorization state,
 timestamp, version or other live status reaches `tools/list` or the
 instructions, and the inventory follows registry order, so one configuration
 serves identical bytes on every request and in every process or isolate. That
@@ -687,7 +687,8 @@ restrictions. When all admitted connectors are read-only, instructions state tha
 writes are unavailable. On the meta surface they open by saying what the endpoint
 reaches, for example `Gateway to connected services: crm, tickets.`, and then give
 the routes, the write policy and recovery through `nextAction`. A native pool omits
-the ids, because its tool names show them.
+the ids, because its tool names show them. When the caller sees a skill source
+with an [index](#deployment-skill-sources), the instructions end with it.
 
 The ids come only from the caller's admitted view, the same view the `execute_code`
 inventory reads: configured ids in registry order, never a value from the request,
@@ -753,7 +754,7 @@ Plain strings must match for two accounts to share a guide.
 
 A deployment publishes Agent Skills of its own, which no connector backs, with
 `skills` on `createConnecta`. Each entry is a skill source. Two are available from 0.56.0:
-`inlineSkills(id, skills, { description? })` from the package root, which takes
+`inlineSkills(id, skills, { description?, index? })` from the package root, which takes
 skills from deployment code as file maps, and
 [`githubSkills`](#github-skill-source) from `@zackbart/connecta/github-skills`,
 which reads them from a directory of a GitHub repository. The source type is
@@ -788,6 +789,7 @@ createConnecta({
 | Skill       | Each key is a directory name and each value its files by relative path, `SKILL.md` included. The directory name equals the frontmatter `name`, and both satisfy the Agent Skills name rule. `SKILL.md` frontmatter carries `name` and a 1 to 1,024 character `description`; other fields pass through unchanged. A string is stored as UTF-8 and a `Uint8Array` is served byte-exact.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Frontmatter | At most 32 KiB of UTF-8. Block mappings nested at most eight deep, with keys of letters, digits, `_` and `-` that start with a letter or `_` and are not `null`, `true` or `false`; block and flow sequences of scalars; plain and one-line single- or double-quoted scalars (a quote inside a plain scalar is text, and ` #` after it starts a comment); literal (`\|`, `\|-`) and folded (`>`, `>-`) scalars; and comments. Plain scalars resolve as the YAML 1.2 core schema does. JSON, tabs, control characters, Unicode spaces, byte-order marks, unpaired surrogates, anchors, aliases, tags, keep chomping, explicit indentation indicators, multi-line plain or quoted scalars, nested flow collections, duplicate keys, `-0`, numbers too large for a finite JavaScript number, and integers outside the safe integer range are refused rather than guessed, so the manifest's `frontmatter` always equals what a YAML parser reads from the served `SKILL.md`. This subset is `inlineSkills`'s, which fails at construction; [`githubSkills`](#github-skill-source) reads full YAML. |
 | Paths       | A relative path with no `.` or `..` segment, leading `/`, backslash, empty segment, control character or unpaired surrogate, at most 1,024 characters.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Index       | Optional `index: [{ name, when }]`: the skills the endpoint instructions name. `name` satisfies the Agent Skills name rule and is unique in the index; `when` is one line of 1 to 120 characters after trimming, with no control characters, saying the work the skill covers. Every `name` must be one of the source's skills. Omitted, the index lists every skill in name order with its frontmatter `description`, whitespace collapsed and cut on a word boundary with `…` past 120 characters. `index: []` names none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Bounds      | At most 1,024 skills per source, 512 files and 16 MiB per skill. The whole skills listing keeps its 1,024-entry and 8 MiB bounds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Errors      | `inlineSkills` throws a `ConfigError` naming the source and skill for any rule above; `createConnecta` throws for a repeated source id or an entry not built with `inlineSkills` or `githubSkills`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
@@ -845,18 +847,31 @@ as a failed downstream skills listing does, and a name, URI or file in that
 source fails as `unavailable` with no source detail. Built-in skills and
 connector guides stay readable by name.
 
-Always-loaded surface. For a caller who sees any source, the `skills` tool's
-description adds a second line:
+Always-loaded surface. For a caller who sees any source, the `skills` tool
+carries `_meta: { "anthropic/alwaysLoad": true }`, so a host that defers MCP
+tools behind search, such as Claude Code, keeps it loaded from the first turn,
+and its description adds a second line:
 `Deployment skills are named <source>:<skill>; file reads one supporting file a skill lists. Sources: team (Team workflows: pull request review.).`
 Sources appear in configuration order, each as its id and, when configured,
-its description, within 600 UTF-8 bytes and then an exact `+N more` count. No
-skill name, file, revision or other source content reaches `tools/list` or the
-instructions, so one configuration serves identical bytes on every request. A
-caller who sees no source receives the unchanged description.
+its description, within 600 UTF-8 bytes and then an exact `+N more` count.
+The endpoint instructions end with the configured index of every source the
+caller sees, in configuration order and then index order:
+`Skills: before work one covers, read it with the skills tool by this full name: team:review (reviewing a pull request); team:release (cutting a release).`
+Entries fill at most 1,024 UTF-8 bytes and then an exact `+N more` count; the
+sentence is absent when no visible source has an index entry. Index names come
+from configuration, never from the source's content. No fetched skill name,
+file, revision or other source content reaches `tools/list` or the
+instructions, so one configuration serves identical bytes on every request, and
+neither `initialize` nor `tools/list` reads a source. When a source's snapshot
+loads for a skills read and lacks a skill its index names, the deployment logs
+one operator warning, `[connecta] skill source index names skills the source does not serve`,
+with the source id and the `missing` names; it logs again only when that set
+changes. A caller who sees no source receives the unchanged description, no
+`_meta` and no index sentence.
 
 ### GitHub skill source
 
-`githubSkills(id, { repo, path, ref, token?, tokenIdentity?, description?, freshFor? })` from
+`githubSkills(id, { repo, path, ref, token?, tokenIdentity?, description?, freshFor?, index? })` from
 `@zackbart/connecta/github-skills` serves the skills in one directory of a
 GitHub repository. Each immediate child directory of `path` that contains
 `SKILL.md` is one skill, with every file under it; other entries are ignored and
@@ -882,6 +897,10 @@ createConnecta({
       ref: "main",
       token: env.SKILLS_GITHUB_TOKEN,
       description: "Team workflows: pull request review and release steps.",
+      index: [
+        { name: "review", when: "reviewing a pull request, before approving it" },
+        { name: "release", when: "cutting or publishing a release" },
+      ],
     }),
   ],
   pools: {
@@ -899,6 +918,7 @@ createConnecta({
 | `tokenIdentity` | Optional, with a token function only: 1 to 128 printable ASCII characters without spaces naming what every token the function returns can read, for tokens that rotate, such as GitHub App installation tokens. Snapshots are stored under it instead of under each token; see Token changes.                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `description`   | Optional: one line, 1 to 120 characters after trimming, with no control characters, shown with the id in the `skills` tool's description.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `freshFor`      | Seconds a stored snapshot is served without contacting GitHub: a whole number from 30 to 86,400, default 300. A caller who sees the source is advertised a native `ttlMs` no longer than `freshFor`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `index`         | Optional: the skills the endpoint instructions name, as for [every source](#deployment-skill-sources). The source cannot check names at construction; a name its snapshot does not serve is logged when the snapshot loads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 `githubSkills` throws a `ConfigError` naming the source for an invalid id,
 description or option.
@@ -1150,10 +1170,12 @@ skill source that limits how long its content may be cached lowers `ttlMs` to
 its limit; `inlineSkills` sets none and `githubSkills` sets `freshFor`. Clients must key
 private caches by endpoint and authenticated caller. No request-bound catalog or
 digest promise is retained across requests. Listing pages
-contain at most five complete skills: usage first, required connector guides
-next, other connector guides, [source skills](#deployment-skill-sources) in
-configuration order and then by name, downstream skills, then the
-investigation guide.
+contain at most five complete skills: usage first, [source skills](#deployment-skill-sources) in
+configuration order and then by name, required connector guides next, other
+connector guides, downstream skills, then the investigation guide. Five is
+ChatGPT's import budget, and Claude Code reads at most 20 pages, so five per
+page already reaches its 100-skill cap. Source skills come before connector
+guides so a host that stops early still lists them.
 Subsequent pages use `cursor`/`nextCursor`. Local lookup works without listing.
 
 The local document URIs are `skill://connecta/usage/SKILL.md`,
