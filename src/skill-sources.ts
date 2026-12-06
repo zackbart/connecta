@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { bytesToHex } from "./bytes.js";
 import { ConfigError } from "./config-schema.js";
 import {
+  assertSkillIndex,
   assertSourceIdentity,
   defineSkillSource,
   MAX_SKILL_BYTES,
@@ -29,6 +30,12 @@ export interface SkillSource {
   readonly [SKILL_SOURCE]: true;
 }
 
+/** A configured skill and when an agent should read it, printed in the endpoint instructions. */
+export interface SkillIndexEntry {
+  readonly name: string;
+  readonly when: string;
+}
+
 /** One skill's files by path relative to its directory, `SKILL.md` included. */
 export type InlineSkillFiles = Readonly<Record<string, string | Uint8Array>>;
 
@@ -43,7 +50,11 @@ const encoder = new TextEncoder();
 export function inlineSkills(
   id: string,
   skills: Readonly<Record<string, InlineSkillFiles>>,
-  options: { description?: string } = {},
+  options: {
+    description?: string;
+    /** Skills the endpoint instructions name, each with the work it covers; every name must be one of `skills`. */
+    index?: readonly { name: string; when: string }[];
+  } = {},
 ): SkillSource {
   const label = `inlineSkills(${JSON.stringify(String(id))})`;
   assertSourceIdentity(label, id, options.description);
@@ -81,8 +92,12 @@ export function inlineSkills(
     if ("invalid" in parsed) throw new ConfigError(`${path}: ${parsed.invalid}.`);
     return { name, frontmatter: parsed.frontmatter, files: bytesByPath };
   });
+  const index = assertSkillIndex(label, options.index);
+  const unknown = index.find((entry) => !names.includes(entry.name));
+  if (unknown) throw new ConfigError(`${label} index names "${unknown.name}", which is not one of its skills.`);
   let snapshot: SkillSourceSnapshot | undefined;
   return defineSkillSource(label, id, options.description, {
+    index,
     snapshot: () =>
       snapshot
         ? Effect.succeed(snapshot)

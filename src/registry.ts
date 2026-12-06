@@ -112,12 +112,13 @@ import type {
 import { isWorkspaceAddress } from "./workspace-address.js";
 import { workspaceSubjectOf } from "./workspace-subject.js";
 import { bindSkillSources } from "./skill-source-seam.js";
-import type { SkillSource } from "./skill-sources.js";
+import type { SkillIndexEntry, SkillSource } from "./skill-sources.js";
 
 /** A skill source as a registry view lists it. */
 export interface SkillSourceHandle extends Pick<SkillSource, "id" | "description"> {
   /** The longest a reader may cache this source's content, in milliseconds; undefined imposes no limit. */
   readonly cacheTtlMs: number | undefined;
+  readonly index: readonly SkillIndexEntry[];
 }
 
 const ID_RE = /^[a-z0-9_-]+$/;

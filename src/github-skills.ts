@@ -7,6 +7,7 @@ import { MAX_FRONTMATTER_BYTES, splitFrontmatter } from "./skill-frontmatter.js"
 import { Storage } from "./runtime/services.js";
 import { storageCompareAndSet, storageGet, storageGetMany, storageList, storageSet } from "./runtime/storage.js";
 import {
+  assertSkillIndex,
   assertSourceIdentity,
   defineSkillSource,
   MAX_SKILL_BYTES,
@@ -52,6 +53,11 @@ export interface GitHubSkillsOptions {
    * not resolved a token yet serves it when the function fails.
    */
   readonly tokenIdentity?: string;
+  /**
+   * Skills the endpoint instructions name, each with one line of 1 to 120 characters saying the work it covers.
+   * Configuration only: names are not checked against the repository.
+   */
+  readonly index?: readonly { name: string; when: string }[];
 }
 
 const API_HOST = "api.github.com";
@@ -600,6 +606,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
   let memo: { prefix: string; digest: string; manifest: Manifest } | undefined;
 
   return defineSkillSource(label, id, description, {
+    index: assertSkillIndex(label, options.index),
     warnings: WARNING_CODES,
     cacheTtlMs: config.freshMs,
     ...(config.token === undefined

@@ -61,15 +61,22 @@ const policy = (readOnly: boolean) => (readOnly ? READ_ONLY_POLICY : WRITE_POLIC
 const INSTRUCTION_CONNECTORS_MAX_BYTES = 120;
 
 /** Entries in order, then an exact count once they pass the UTF-8 byte cap. */
-export function connectorList(ids: readonly string[], maxBytes = INSTRUCTION_CONNECTORS_MAX_BYTES): string {
+export function connectorList(
+  ids: readonly string[],
+  maxBytes = INSTRUCTION_CONNECTORS_MAX_BYTES,
+  separator = ", ",
+): string {
   if (ids.length === 0) return "none";
-  const all = ids.join(", ");
-  if (utf8Length(all) <= maxBytes) return all;
-  for (let shown = ids.length - 1; shown > 0; shown--) {
-    const line = [...ids.slice(0, shown), `+${ids.length - shown} more`].join(", ");
-    if (utf8Length(line) <= maxBytes) return line;
+  const separatorBytes = utf8Length(separator);
+  let bytes = -separatorBytes;
+  let shown = 0;
+  for (let next = 0; next < ids.length; next++) {
+    bytes += separatorBytes + utf8Length(ids[next]!);
+    if (bytes > maxBytes) break;
+    if (next === ids.length - 1) return ids.join(separator);
+    if (bytes + separatorBytes + utf8Length(`+${ids.length - next - 1} more`) <= maxBytes) shown = next + 1;
   }
-  return `+${ids.length} more`;
+  return [...ids.slice(0, shown), `+${ids.length - shown} more`].join(separator);
 }
 
 /**
@@ -86,6 +93,7 @@ export function endpointInstructions(
   readOnly: boolean,
   connectorIds: readonly string[],
   readRoute = false,
+  skillSources: readonly IndexedSource[] = [],
 ): string {
   const gateway = `Gateway to services: ${connectorList(connectorIds)}. One known read: ${META_ROUTES.read}. ${readOnly ? "" : `One known write: ${META_ROUTES.write}. `}`;
   const instructions = native
@@ -93,7 +101,39 @@ export function endpointInstructions(
     : readRoute
       ? `${gateway}Other reads: ${READ_PROGRAM_SOURCE} needs no write approval. ${readOnly ? "" : `Programs that write: ${META_ROUTES.program}. ${META_ROUTES.search} finds a write's address. `}${policy(readOnly)} ${RECOVERY}`
       : `${gateway}Other work: ${META_ROUTES.program}. ${policy(readOnly)} ${RECOVERY}`;
-  return description === undefined ? instructions : `${description} ${instructions}`;
+  const scoped = description === undefined ? instructions : `${description} ${instructions}`;
+  return scoped + skillIndexInstructions(skillSources);
+}
+
+/** Index entries in the instructions; the `skills` tool lists the rest. */
+const SKILL_INDEX_MAX_BYTES = 1_024;
+
+type IndexedSource = Pick<BoundSkillSource, "id" | "index">;
+
+/** Rendered indexes by the first visible source, which belongs to one deployment, then by the sorted visible ids. */
+const renderedIndexes = new WeakMap<IndexedSource, Map<string, string>>();
+
+/** The configured index of every source the caller sees, so an agent reads a matching skill before the work. */
+function skillIndexInstructions(sources: readonly IndexedSource[]): string {
+  if (sources.length === 0) return "";
+  let rendered = renderedIndexes.get(sources[0]!);
+  if (!rendered) renderedIndexes.set(sources[0]!, (rendered = new Map()));
+  const key = sources
+    .map((source) => source.id)
+    .sort()
+    .join(",");
+  let text = rendered.get(key);
+  if (text === undefined) {
+    const entries = sources.flatMap((source) =>
+      source.index.map((entry) => `${source.id}:${entry.name} (${entry.when})`),
+    );
+    text =
+      entries.length === 0
+        ? ""
+        : ` Skills: before work one covers, read it with the skills tool by this full name: ${connectorList(entries, SKILL_INDEX_MAX_BYTES, "; ")}.`;
+    rendered.set(key, text);
+  }
+  return text;
 }
 
 /** Instructions for pools whose host searches the listed native tools. */
@@ -627,7 +667,10 @@ function sharedGuideSummary(accounts: readonly Connector[]): string {
   return first.readOnly === true ? boundedSummary(`Read-only. ${summary}`)! : summary;
 }
 
-/** Complete entries stay atomic within ChatGPT's five-skill import budget. */
+/**
+ * ChatGPT's importer accepts at most five skills, so the first page is exactly its budget; Claude Code reads at
+ * most 20 pages, so five per page already reaches its 100-skill cap.
+ */
 const SKILL_PAGE_SIZE = 5;
 const MAX_SKILL_CATALOG_BYTES = 8 * 1024 * 1024;
 const SUPPORTING_FILES_MAX_BYTES = 1_000;

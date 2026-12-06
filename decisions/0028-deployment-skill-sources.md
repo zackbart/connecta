@@ -49,6 +49,19 @@ description prints visible source ids and configured descriptions within a 600-b
 skill name, revision or other fetched value, so one configuration serves
 identical bytes on every request whatever a source's content does.
 
+A later release extended that surface with a configured skill index.
+Hosts inline server instructions on the first turn but defer MCP tools behind
+search, so a skill named only behind the `skills` tool was never read. A source
+may now list `{ name, when }` pairs that the endpoint instructions print, as the
+Skills extension allows a server's instructions to direct the agent to skills,
+and the `skills` tool asks to stay loaded while the caller sees a source. The
+index is opt-in configuration for every source type, so existing deployments'
+instructions do not change; an inline source checks its names against its own
+skills, and a GitHub source's names are not checked against fetched content.
+The skills listing order is unchanged: connector guides still precede source
+skills on ChatGPT's five-entry first page, since turn-one discovery comes from
+the instructions and the always-loaded tool.
+
 ## Consequences
 
 Deployments gain a `skills` slot and pool `skills`; a pool that omits it sees

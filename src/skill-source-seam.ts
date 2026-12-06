@@ -1,7 +1,7 @@
 import type { Effect } from "effect";
 import { ConfigError } from "./config-schema.js";
 import { parseFrontmatter, splitFrontmatter } from "./skill-frontmatter.js";
-import type { SkillSource } from "./skill-sources.js";
+import type { SkillIndexEntry, SkillSource } from "./skill-sources.js";
 import type { CredentialVault } from "./credential-contract.js";
 import { vaultSecretDigest } from "./storage-digest.js";
 import type { KVStorage, Logger } from "./types.js";
@@ -11,6 +11,7 @@ export const MAX_SKILL_FILES = 512;
 export const MAX_SKILL_BYTES = 16 * 1024 * 1024;
 const MAX_SKILL_DESCRIPTION = 1_024;
 const MAX_SOURCE_DESCRIPTION = 120;
+const MAX_INDEX_WHEN = 120;
 const MAX_FILE_PATH = 1_024;
 const RESERVED_SOURCE_IDS = new Set(["connector", "connecta", "downstream"]);
 
@@ -56,6 +57,8 @@ export interface SkillSourceContext {
 
 /** The internal seam every source implements; failure means the source has nothing to serve. */
 export interface SkillSourceDefinition {
+  /** Skills the instructions name, from configuration only. */
+  readonly index?: readonly SkillIndexEntry[];
   snapshot(ctx: SkillSourceContext): Effect.Effect<SkillSourceSnapshot, unknown>;
   /** The closed set of warning codes `warn` may log, each matching `^[a-z][a-z0-9_]{0,63}$`. */
   readonly warnings?: readonly string[];
@@ -150,6 +153,31 @@ export function assertSourceIdentity(label: string, id: unknown, description: un
   return trimmed;
 }
 
+/** A source's configured index, checked and trimmed; absent is empty. */
+export function assertSkillIndex(label: string, index: unknown): readonly SkillIndexEntry[] {
+  if (index === undefined) return [];
+  if (!Array.isArray(index)) throw new ConfigError(`${label} index must be an array of { name, when }.`);
+  const names = new Set<string>();
+  const entries: SkillIndexEntry[] = [];
+  for (let position = 0; position < index.length; position++) {
+    const entry: unknown = index[position];
+    if (entry === null || typeof entry !== "object")
+      throw new ConfigError(`${label} index[${position}] must be an object { name, when }.`);
+    const { name, when } = entry as { name?: unknown; when?: unknown };
+    if (typeof name !== "string" || !validSkillName(name))
+      throw new ConfigError(`${label} index[${position}].name must satisfy the Agent Skills name rule.`);
+    if (names.has(name)) throw new ConfigError(`${label} index names "${name}" more than once.`);
+    names.add(name);
+    const trimmed = typeof when === "string" ? when.trim() : "";
+    if (trimmed.length === 0 || trimmed.length > MAX_INDEX_WHEN || hasControlCharacter(trimmed))
+      throw new ConfigError(
+        `${label} index[${position}].when must be one line of 1 to ${MAX_INDEX_WHEN} characters after trimming, with no control characters.`,
+      );
+    entries.push(Object.freeze({ name, when: trimmed }));
+  }
+  return Object.freeze(entries);
+}
+
 /** Brands a definition as a source after checking its id and description. */
 export function defineSkillSource(
   label: string,
@@ -177,6 +205,7 @@ type SkillSourceRequest = Pick<SkillSourceContext, "signal" | "deadlineAt" | "se
 export interface BoundSkillSource extends Pick<SkillSource, "id" | "description"> {
   /** The longest a reader may cache this source's content, in milliseconds; undefined imposes no limit. */
   readonly cacheTtlMs: number | undefined;
+  readonly index: readonly SkillIndexEntry[];
 }
 
 const bindings = new WeakMap<
@@ -230,6 +259,7 @@ export function bindSkillSources(
       id: source.id,
       description: source.description,
       cacheTtlMs: definition.cacheTtlMs,
+      index: definition.index ?? [],
     });
     bindings.set(bound, { definition, context: (request) => ({ ...request, storage, warn, digestSecret }) });
     return bound;

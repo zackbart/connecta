@@ -511,6 +511,7 @@ function serveMcp(
           effectiveReadOnly,
           connectors.map((connector) => connector.id),
           readRoute,
+          registry.listSkillSources(),
         ),
         inputRequired: { legacyShim: false },
         requestState: { verify: (state, context) => authElicitation.verify(state, context) },
