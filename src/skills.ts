@@ -30,7 +30,6 @@ import {
   MAX_SKILLS,
   validSkillFilePath,
   validSkillName,
-  checkSkillIndex,
   readSkillFile,
   readSkillSource,
   type BoundSkillSource,
@@ -68,13 +67,16 @@ export function connectorList(
   separator = ", ",
 ): string {
   if (ids.length === 0) return "none";
-  const all = ids.join(separator);
-  if (utf8Length(all) <= maxBytes) return all;
-  for (let shown = ids.length - 1; shown > 0; shown--) {
-    const line = [...ids.slice(0, shown), `+${ids.length - shown} more`].join(separator);
-    if (utf8Length(line) <= maxBytes) return line;
+  const separatorBytes = utf8Length(separator);
+  let bytes = -separatorBytes;
+  let shown = 0;
+  for (let next = 0; next < ids.length; next++) {
+    bytes += separatorBytes + utf8Length(ids[next]!);
+    if (bytes > maxBytes) break;
+    if (next === ids.length - 1) return ids.join(separator);
+    if (bytes + separatorBytes + utf8Length(`+${ids.length - next - 1} more`) <= maxBytes) shown = next + 1;
   }
-  return `+${ids.length} more`;
+  return [...ids.slice(0, shown), `+${ids.length - shown} more`].join(separator);
 }
 
 /**
@@ -91,7 +93,7 @@ export function endpointInstructions(
   readOnly: boolean,
   connectorIds: readonly string[],
   readRoute = false,
-  skillSources: readonly Pick<BoundSkillSource, "id" | "index">[] = [],
+  skillSources: readonly IndexedSource[] = [],
 ): string {
   const gateway = `Gateway to services: ${connectorList(connectorIds)}. One known read: ${META_ROUTES.read}. ${readOnly ? "" : `One known write: ${META_ROUTES.write}. `}`;
   const instructions = native
@@ -106,13 +108,32 @@ export function endpointInstructions(
 /** Index entries in the instructions; the `skills` tool lists the rest. */
 const SKILL_INDEX_MAX_BYTES = 1_024;
 
+type IndexedSource = Pick<BoundSkillSource, "id" | "index">;
+
+/** Rendered indexes by the first visible source, which belongs to one deployment, then by the sorted visible ids. */
+const renderedIndexes = new WeakMap<IndexedSource, Map<string, string>>();
+
 /** The configured index of every source the caller sees, so an agent reads a matching skill before the work. */
-function skillIndexInstructions(sources: readonly Pick<BoundSkillSource, "id" | "index">[]): string {
-  const entries = sources.flatMap((source) =>
-    source.index.map((entry) => `${source.id}:${entry.name} (${entry.when})`),
-  );
-  if (entries.length === 0) return "";
-  return ` Skills: before work one covers, read it with the skills tool by this full name: ${connectorList(entries, SKILL_INDEX_MAX_BYTES, "; ")}.`;
+function skillIndexInstructions(sources: readonly IndexedSource[]): string {
+  if (sources.length === 0) return "";
+  let rendered = renderedIndexes.get(sources[0]!);
+  if (!rendered) renderedIndexes.set(sources[0]!, (rendered = new Map()));
+  const key = sources
+    .map((source) => source.id)
+    .sort()
+    .join(",");
+  let text = rendered.get(key);
+  if (text === undefined) {
+    const entries = sources.flatMap((source) =>
+      source.index.map((entry) => `${source.id}:${entry.name} (${entry.when})`),
+    );
+    text =
+      entries.length === 0
+        ? ""
+        : ` Skills: before work one covers, read it with the skills tool by this full name: ${connectorList(entries, SKILL_INDEX_MAX_BYTES, "; ")}.`;
+    rendered.set(key, text);
+  }
+  return text;
 }
 
 /** Instructions for pools whose host searches the listed native tools. */
@@ -1089,14 +1110,7 @@ export class SkillsRegistry {
           }),
         ).pipe(
           Effect.flatMap((snapshot) =>
-            Effect.try({
-              try: () => {
-                const records = sourceRecords(source, snapshot);
-                checkSkillIndex(source, snapshot);
-                return records;
-              },
-              catch: SOURCE_UNAVAILABLE,
-            }),
+            Effect.try({ try: () => sourceRecords(source, snapshot), catch: SOURCE_UNAVAILABLE }),
           ),
           Effect.onError(() =>
             Effect.sync(() => {
@@ -1651,10 +1665,8 @@ export class SkillsRegistry {
                   },
                 ),
               );
-              const sourced: SkillRecord[] = [];
               for (const source of self.registry.listSkillSources())
-                sourced.push(...(yield* upwardStep(self.sourceLoad(source))));
-              records.splice(records.findIndex((record) => record.aliases.includes("usage")) + 1, 0, ...sourced);
+                records.push(...(yield* upwardStep(self.sourceLoad(source))));
               if (records.length > MAX_SKILLS)
                 throw new ConnectorCallError("unavailable", "Skills listing exceeds its byte or entry bound.");
               let catalogBytes = utf8Length(JSON.stringify(records.map((record) => record.entry)));

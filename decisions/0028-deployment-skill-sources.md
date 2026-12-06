@@ -55,9 +55,12 @@ search, so a skill named only behind the `skills` tool was never read. A source
 may now list `{ name, when }` pairs that the endpoint instructions print, as the
 Skills extension allows a server's instructions to direct the agent to skills,
 and the `skills` tool asks to stay loaded while the caller sees a source. The
-index is still configuration: inline sources derive it from their own code, a
-GitHub source states it, and drift against fetched content is only logged when
-a snapshot loads.
+index is opt-in configuration for every source type, so existing deployments'
+instructions do not change; an inline source checks its names against its own
+skills, and a GitHub source's names are not checked against fetched content.
+The skills listing order is unchanged: connector guides still precede source
+skills on ChatGPT's five-entry first page, since turn-one discovery comes from
+the instructions and the always-loaded tool.
 
 ## Consequences
 

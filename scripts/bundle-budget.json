@@ -1,6 +1,6 @@
 {
   "notes": [
-    "2026-12-06: The configured skill index in endpoint instructions, its validation and drift warning, the skills tool's alwaysLoad and source-first native listing add 689 B root and 332 B examples/worker in a same-toolchain local comparison (Node 26: 480,966 to 481,655 B and 1,007,958 to 1,008,290 B), so CI reaches about 481,223 B and 1,006,136 B over its 0.62.1 measurement. The root cap moves 480,890 to 481,570 B and the examples/worker cap 1,006,150 to 1,006,490 B, each about 350 B over that estimate. ./ui is unchanged.",
+    "2026-12-06: The configured skill index in endpoint instructions, its validation and the skills tool's alwaysLoad. CI at 65510cbc (build (package), Node 22) measured the PR's first revision at 481,250 B root, 1,006,052 B examples/worker and 492,767 B ./ui; the trimmed revision removes 184 B root and 83 B examples/worker in a same-toolchain local comparison (Node 22.23.5: 481,655 to 481,471 B and 1,008,290 to 1,008,207 B), so CI reaches about 481,066 B and 1,005,969 B. The root cap moves 480,890 to 481,420 B, about 350 B over that estimate; examples/worker and ./ui stay under their caps.",
     "2026-12-05: Release 0.62.1. #1587, #1588 and #1593 each set caps from their own estimates, and together they leave main at 7f19870a (run 47457356398, build (package)) measuring the root at 480,534 B, ./ui at 492,767 B and examples/worker at 1,005,804 B gzip, 6 B, 13 B and 246 B under their caps. The release changes only version strings of equal length. The root cap moves 480,540 to 480,890 B, ./ui 492,780 to 493,120 B and examples/worker 1,006,050 to 1,006,150 B, each about 350 B over that CI measurement.",
     "2026-12-05: Keeping auth recovery from inviting a retry of an unknown write (#1593) adds the outcome-aware handoff variants, reconciliation before a program sees an unproven call's auth error, the conditional authorize_connector follow-up and the native direct-call and carried-link actions. CI at 987719d6 (run 47451500702, build (package)) measures main's root at 479,885 B and examples/worker at 1,005,321 B gzip. The change adds 303 B root and 378 B examples/worker in a same-toolchain local comparison (Node 22.23.5: 480,314 to 480,617 B and 1,007,194 to 1,007,572 B), so CI reaches about 480,188 B and 1,005,699 B. The root cap moves 480,090 to 480,540 B and the examples/worker cap 1,005,410 to 1,006,050 B, each about 350 B over that estimate.",
     "2026-12-04: Keeping the JSON-RPC response id the request supplied through final redaction (#1591) adds the request id read in body inspection and the response id restore after the final SDK-body projection. CI at 018464b9 (run 47447710855, build (package)) measures the root at 479,792 B and examples/worker at 1,005,121 B gzip, past their caps. Rebasing onto 0b9961e1 lowers them by 52 B and 65 B in a same-toolchain local comparison (Node 26: 480,272 to 480,220 B and 1,006,994 to 1,006,929 B), so CI reaches about 479,740 B and 1,005,056 B. The root cap moves 479,770 to 480,090 B and the examples/worker cap 1,005,110 to 1,005,410 B, each about 350 B over that estimate.",
@@ -151,7 +151,7 @@
   "entries": {
     ".": {
       "baselineGzip": 339882,
-      "maxGzip": 481570
+      "maxGzip": 481420
     },
     "./json-schema": {
       "baselineGzip": 5870,
@@ -246,7 +246,7 @@
     },
     "examples/worker": {
       "baselineGzip": 649045,
-      "maxGzip": 1006490
+      "maxGzip": 1006150
     },
     "./auth/access-tokens": {
       "baselineGzip": 4222,

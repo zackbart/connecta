@@ -7,7 +7,6 @@ import {
   defineSkillSource,
   MAX_SKILL_BYTES,
   MAX_SKILL_FILES,
-  MAX_INDEX_WHEN,
   MAX_SKILLS,
   skillFrontmatter,
   validSkillFilePath,
@@ -53,7 +52,7 @@ export function inlineSkills(
   skills: Readonly<Record<string, InlineSkillFiles>>,
   options: {
     description?: string;
-    /** Skills the endpoint instructions name, each with the work it covers; default: every skill, from its description. */
+    /** Skills the endpoint instructions name, each with the work it covers; every name must be one of `skills`. */
     index?: readonly { name: string; when: string }[];
   } = {},
 ): SkillSource {
@@ -93,10 +92,7 @@ export function inlineSkills(
     if ("invalid" in parsed) throw new ConfigError(`${path}: ${parsed.invalid}.`);
     return { name, frontmatter: parsed.frontmatter, files: bytesByPath };
   });
-  const index =
-    options.index === undefined
-      ? prepared.map(({ name, frontmatter }) => ({ name, when: indexWhen(String(frontmatter.description)) }))
-      : assertSkillIndex(label, options.index);
+  const index = assertSkillIndex(label, options.index);
   const unknown = index.find((entry) => !names.includes(entry.name));
   if (unknown) throw new ConfigError(`${label} index names "${unknown.name}", which is not one of its skills.`);
   let snapshot: SkillSourceSnapshot | undefined;
@@ -128,13 +124,4 @@ export function inlineSkills(
             }),
           ),
   });
-}
-
-/** A skill description as one index line, cut on a word boundary when it is longer than the index allows. */
-function indexWhen(description: string): string {
-  const line = description.replace(/[\s\p{Cc}]+/gu, " ").trim();
-  if (line.length <= MAX_INDEX_WHEN) return line;
-  const cut = line.slice(0, MAX_INDEX_WHEN - 1).replace(/[\uD800-\uDBFF]$/, "");
-  const space = cut.lastIndexOf(" ");
-  return `${(space > 0 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, "")}…`;
 }

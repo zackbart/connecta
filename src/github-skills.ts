@@ -55,7 +55,7 @@ export interface GitHubSkillsOptions {
   readonly tokenIdentity?: string;
   /**
    * Skills the endpoint instructions name, each with one line of 1 to 120 characters saying the work it covers.
-   * Configuration only: a name the repository stops serving is logged when a snapshot loads.
+   * Configuration only: names are not checked against the repository.
    */
   readonly index?: readonly { name: string; when: string }[];
 }

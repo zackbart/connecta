@@ -111,6 +111,16 @@ Prefer \`notes.search\` over listing databases.
     const shown = list.split("; ").slice(0, -1);
     expect(shown[0]).toBe(`team:skill-0 (${"w".repeat(60)})`);
     expect(list.endsWith(`; +${40 - shown.length} more`)).toBe(true);
+
+    const large = {
+      id: "team",
+      index: Array.from({ length: 10_000 }, (_, n) => ({ name: `skill-${n}`, when: "w".repeat(120) })),
+    };
+    const started = performance.now();
+    const rendered = endpointInstructions(undefined, undefined, false, ["crm"], false, [large]);
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(rendered).toMatch(/; \+\d+ more\.$/);
+    expect(endpointInstructions(undefined, undefined, false, ["crm"], false, [large])).toBe(rendered);
   });
 
   it("names the admitted connectors on the meta surface, capped with an exact count", () => {
