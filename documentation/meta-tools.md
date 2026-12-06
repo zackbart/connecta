@@ -121,8 +121,9 @@ Two `tools/list` entry `_meta` keys are host-specific hints, not MCP
 semantics. Claude Code reads them; other hosts may ignore them, and claude.ai
 ignores `anthropic/alwaysLoad`. Both come from configuration and the caller's
 admitted connectors and skill sources alone, never from catalogs, calls or auth state. A
-caller's listing keeps the same hints as long as its admitted connector scope
-holds: `call_tool`, `call_destructive_tool` and `read_result` take the largest
+caller's listing keeps the same hints as long as its admitted connectors and
+skill sources hold, so two pools with the same connectors differ on `skills` when
+only one sees a skill source. `call_tool`, `call_destructive_tool` and `read_result` take the largest
 cap among the connectors the request admits, so two people on plain `/mcp`
 admitted to different connectors may see different values.
 
@@ -867,7 +868,8 @@ from configuration, never from the source's content. No fetched skill name,
 file, revision or other source content reaches `tools/list` or the
 instructions, so one configuration serves identical bytes on every request, and
 neither `initialize` nor `tools/list` reads a source. A caller who sees no source receives the unchanged description, no
-`_meta` and no index sentence.
+`anthropic/alwaysLoad` hint and no index sentence; a native pool's `skills` still
+carries its `dev.connecta/surface` metadata.
 
 ### GitHub skill source
 
