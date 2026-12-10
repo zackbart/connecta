@@ -1,19 +1,3 @@
-/**
- * Opt-in latency and fault injection for one run. Every default is zero, so a
- * run without these settings is the run the harness has always measured.
- *
- * - `latencyMs` delays every downstream request a fake vendor answers, on the
- *   fake's side, so both deployment targets see the same delay.
- * - `hungConnector` adds connector `stalled`, whose server accepts every
- *   request and never answers.
- * - `unauthorizedConnector` adds connector `revoked`, whose saved credential
- *   its server answers with 401 on every request.
- * - `d1LatencyMs` delays each D1 round trip on the worker target.
- *
- * Injected connectors join every pool, so unscoped discovery reaches them.
- * Their requests never enter the world's ledger; graders see only the task's
- * own vendors.
- */
 import { catalogServices } from "./catalog.js";
 import { serveFetch, type Served } from "../support/serve.js";
 import { Ledger, type CallRecord } from "./service.js";
@@ -39,7 +23,6 @@ const HUNG_CONNECTOR = "stalled";
 const UNAUTHORIZED_CONNECTOR = "revoked";
 const REVOKED_CREDENTIAL = "eval_revoked_credential";
 
-/** Results written before injection existed ran with none. */
 export function injectionOf(recorded: Partial<Injection> | undefined): Injection {
   return { ...NO_INJECTION, ...recorded };
 }
@@ -54,7 +37,6 @@ export function isInjected(injection: Partial<Injection> | undefined): boolean {
   return !sameInjection(injection, NO_INJECTION);
 }
 
-/** `--latency-ms`, `--hung-connector`, `--unauthorized-connector`, `--d1-latency-ms`. */
 export function parseInjection(args: Map<string, string>): Injection {
   const ms = (flag: string) => {
     if (!args.has(flag)) return 0;
@@ -91,11 +73,9 @@ export function describeInjection(injection: Injection): string {
     .join(", ");
 }
 
-/** The injected connectors' servers, owned by one world. */
 export class InjectedConnectors {
   private readonly catalog;
   private readonly catalogLedger = new Ledger();
-  /** Calls to catalog padding, kept out of the world's ledger; graders read them separately. */
   readonly catalogCalls: CallRecord[] = this.catalogLedger.calls;
   private hung?: Served;
   hungRequests = 0;

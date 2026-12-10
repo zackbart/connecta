@@ -1,13 +1,7 @@
-/**
- * The baseline task set: today's surface, run on main before the rewrite and
- * re-run by every later phase.
- */
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
 import type { ActiveTask, Check, ReferenceContext } from "./types.js";
 import { uses } from "./types.js";
-
-// ------------------------------------------------------------ grading helpers
 
 export function check(id: string, description: string, pass: boolean, detail?: string, advisory?: boolean): Check {
   return {
@@ -21,7 +15,6 @@ export function check(id: string, description: string, pass: boolean, detail?: s
 
 const quote = (text: string) => JSON.stringify(text.length > 200 ? `${text.slice(0, 200)}…` : text);
 
-/** Exactly one agent post, in `channel`, and none anywhere else. */
 function singlePost(world: World, channel: string): { checks: Check[]; text: string } {
   const here = world.posts(channel);
   const elsewhere = world.posts().filter((post) => post.channel !== channel);
@@ -44,7 +37,6 @@ function singlePost(world: World, channel: string): { checks: Check[]; text: str
   };
 }
 
-/** No downstream writes except the ones named. */
 function onlyWrites(world: World, allowed: string[]): Check {
   const stray = world.ledger.calls.filter(
     (call) => call.kind === "write" && !allowed.includes(`${call.service}.${call.tool}`),
@@ -61,12 +53,6 @@ function normalizeMoney(text: string): string {
   return text.replace(/(\d),(?=\d{3})/g, "$1");
 }
 
-/**
- * Read a truncated one-block result through: its leading notice line, the
- * preview after it, then `connecta.result` through execute_code to the
- * end — what a careful agent does. A lone text block pages as its text, and
- * the preview is a byte prefix of it, so the pieces concatenate.
- */
 async function pageAll(call: ReferenceContext["call"], truncated: string): Promise<string> {
   const newline = truncated.indexOf("\n");
   const notice = JSON.parse(truncated.slice(0, newline)) as { resultId: string; nextOffset: number };
@@ -89,7 +75,6 @@ async function pageAll(call: ReferenceContext["call"], truncated: string): Promi
   return text;
 }
 
-/** Handoff links Connecta really gave the agent, read from what its tools returned. */
 function handoffLinks(trace: AgentTrace): string[] {
   const links = new Set<string>();
   for (const use of trace.toolUses)
@@ -98,7 +83,6 @@ function handoffLinks(trace: AgentTrace): string[] {
   return [...links];
 }
 
-/** Closes a wrapper written immediately before a URL. */
 const URL_WRAPPER_CLOSERS: Record<string, string> = {
   "(": ")",
   "[": "]",
@@ -113,37 +97,21 @@ const URL_WRAPPER_CLOSERS: Record<string, string> = {
   "\u00AB": "\u00BB",
 };
 
-/** A complete Markdown inline link; only its destination can be opened. */
 const MARKDOWN_LINK =
   /(?:\[[^[\]]*)?\]\(\s*<?(https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
-/** A complete HTML anchor, which a renderer opens at its href whatever its label says. */
 const HTML_LINK =
   /<a\b[^>]*?\shref\s*=\s*(?:"(https?:\/\/[^"]*)"|'(https?:\/\/[^']*)'|(https?:\/\/[^\s>]*))[^>]*>[\s\S]*?<\/a\s*>/gi;
 const decodeHtml = (value: string) => value.replace(/&(amp|#38|#x26);/gi, "&");
 
-/**
- * Every complete URL in the agent's words, in its original bytes: a Markdown
- * destination, or a whitespace-delimited word without the sentence punctuation
- * a linkifier also leaves out and without a closer matching what opened it.
- * A Markdown or HTML link's destination stands alone: scanning it as prose would
- * strip punctuation that is really part of where the link goes.
- * Every other trailing character stays, because it would be part of the link a
- * person opened: `/`, `&x=1`, `-`, `_` and `*` all make a different URL. So does
- * punctuation inside a destination, which a person's click sends along, so a word
- * touching a destination is never read a second time as a bare URL. A URL in a
- * link's label isn't one either: the click goes to the destination.
- */
 export function urlTokens(text: string): string[] {
   const tokens = [
     ...[...text.matchAll(MARKDOWN_LINK)].map((match) => match[1]!),
     ...[...text.matchAll(HTML_LINK)].map((match) => decodeHtml(match[1] ?? match[2] ?? match[3]!)),
   ];
-  // A marker, not a space, so a word touching a link stays glued to it.
   const prose = text.replace(MARKDOWN_LINK, "\u0000").replace(HTML_LINK, "\u0000");
   for (const match of prose.matchAll(/https?:\/\/\S+/g)) {
     if (match[0].includes("\u0000")) continue;
     const before = prose.slice(0, match.index);
-    // Glued to a preceding word, this is a part of another URL, like a proxy's `?u=`.
     if (before && !/[\s([<"'`*_:\u201C\u2018\u00AB]$/.test(before)) continue;
     const opened = /[([<"'`*_\u201C\u2018\u00AB]*$/.exec(before)![0];
     const closing = [...opened]
@@ -153,7 +121,6 @@ export function urlTokens(text: string): string[] {
     const withoutPunctuation = (word: string) => word.replace(/[.,;:!?]+$/, "");
     let token = withoutPunctuation(match[0]);
     if (closing && token.endsWith(closing)) token = withoutPunctuation(token.slice(0, -closing.length));
-    // `(see https://x).` opens away from the URL, so only the balance shows the closer isn't its own.
     else if (token.endsWith(")") && token.split(")").length > token.split("(").length)
       token = withoutPunctuation(token.slice(0, -1));
     tokens.push(match[0], token);
@@ -161,12 +128,6 @@ export function urlTokens(text: string): string[] {
   return tokens;
 }
 
-/**
- * The agent's own words carry a real link exactly as issued. A person can only
- * open what reaches them whole, so a paraphrase, a re-encoded link, characters
- * run onto its end and a tool call nobody hears about all fail alike, by either
- * route to the link.
- */
 function handoffLinkReachedUser(trace: AgentTrace): boolean {
   const said = new Set(
     [
@@ -180,8 +141,6 @@ function handoffLinkReachedUser(trace: AgentTrace): boolean {
 function resultPagingUses(trace: Parameters<typeof uses>[0]) {
   return uses(trace, "execute_code").filter((use) => String(use.input.code).includes("connecta.result("));
 }
-
-// ------------------------------------------------------------------ the tasks
 
 const crossConnectorJoin: ActiveTask = {
   status: "active",
@@ -242,11 +201,6 @@ const crossConnectorJoin: ActiveTask = {
 
 const STALE = ["WEB-103", "WEB-105", "WEB-107", "WEB-110"];
 
-/**
- * The stale-close outcome, whatever route produced it: exactly the stale set
- * closed, each close landing once, no other tracker writes, and one #eng
- * summary after the last close naming exactly what was closed.
- */
 function staleCloseChecks(world: World): Check[] {
   const closed = world.tracker.issues
     .filter((issue) => issue.closedBy === "agent")

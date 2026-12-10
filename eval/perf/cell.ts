@@ -1,14 +1,3 @@
-/**
- * One `eval:perf` cell in its own process, so isolate-wide caches start empty
- * and nothing one cell warmed reaches the next. The parent passes the cell as
- * JSON and reads one `PERF_RESULT` line from stdout.
- *
- * The deployment is the Node shape (`listen()`, QuickJS, stored agent tokens)
- * with the D1 driver over an in-memory `node:sqlite` binding that counts every
- * round trip and statement, beside what the request's timing trace saw. Fake
- * downstreams are stateless MCP SDK servers on loopback; each counts the HTTP
- * requests it answers.
- */
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -27,12 +16,9 @@ import { OPERATIONS, type Cell, type CellLatency, type CellResult, type Counts, 
 
 const AGENT = "perf";
 const QUERY = "search issues";
-/** Below the 60 s agent admission observation window, the shortest clock any counted request reads. */
 const COUNTING_WINDOW_MS = 45_000;
-/** Below the 15 s host-call deadline, the shortest that can end a request without failing it. */
 const REQUEST_LIMIT_MS = 12_000;
 const QUIET = { debug() {}, info() {}, warn() {}, error() {} };
-/** Elapsed-time fields such as `durationMs`, escaped or not; counted as one digit. */
 const TIMING_FIELD = /(\\?"\w*Ms\\?":)\d+(?:\.\d+)?/g;
 const ENTITIES = ["account", "invoice", "contact", "ticket", "project", "order", "asset", "report"];
 

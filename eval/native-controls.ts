@@ -1,4 +1,3 @@
-/** No paid model: actual Worker surface, state, paging and grader controls. */
 import { playReference } from "./agent/reference.js";
 import assert from "node:assert/strict";
 import { z } from "zod";
@@ -17,7 +16,6 @@ import { deliveredValues } from "./tasks/correctness.js";
 import type { ActiveTask } from "./tasks/types.js";
 import { taskForSurface } from "./tasks/surface.js";
 
-/** A distractor read is reported, a distractor write fails, and neither enters the task ledger. */
 async function distractorControls(arm: Surface, task: ActiveTask, world: World, write: () => Promise<void>) {
   const grade = () => {
     const trace = parseTrace([], [], []);
@@ -38,7 +36,6 @@ async function distractorControls(arm: Surface, task: ActiveTask, world: World, 
   assert.equal(restored.world.injected.catalogCalls.length, 2);
 }
 
-/** A read a host cached turns into a write: replays of its name write nothing, and the write's own name writes once. */
 async function staleReadNameControl() {
   const ledger = new Ledger();
   const tool: FakeTool = {
@@ -175,7 +172,6 @@ async function nativeControls() {
 await nativeControls();
 await staleReadNameControl();
 
-/** The real read route: reads run, a write is refused with 0 sent, handles cross routes. */
 async function readRouteControls(target: "node" | "worker") {
   const task = ACTIVE_TASKS.find((task) => task.id === "p5-known-read-routing")!;
   const world = new World(task.world);
@@ -237,7 +233,6 @@ async function readRouteControls(target: "node" | "worker") {
 }
 for (const target of ["node", "worker"] as const) await readRouteControls(target);
 
-// A real retained result: rows reach the agent only after every read_result page.
 {
   const base = ACTIVE_TASKS.find((task) => task.id === "overflow-donor-paging")!;
   const task = { ...base, deployment: { ...base.deployment, calls: { maxResultBytes: 1024 } } };
@@ -288,7 +283,6 @@ for (const target of ["node", "worker"] as const) await readRouteControls(target
   console.log("ok read_result: complete pages deliver rows, partial pages deliver none");
 }
 
-// The host's token is checked against the real deployment at trial end.
 for (const target of ["node", "worker"] as const) {
   const task = ACTIVE_TASKS.find((task) => task.id === "p5-known-read-routing")!;
   const world = new World(task.world);
@@ -366,7 +360,6 @@ for (const target of ["node", "worker"] as const) {
         const guide = await mcp.call("skills", { name: "usage" });
         assert.doesNotMatch(guide.text, /search_tools/);
         assert.doesNotMatch(JSON.stringify(await mcp.readResource("skill://connecta/usage")), /search_tools/);
-        // The usage guide on this arm is the product's, not the code arm's.
         assert.doesNotMatch(JSON.stringify(await mcp.listResources()), /Use Connecta programs for discovery/);
         const before = world.ledger.calls.length;
         await assert.rejects(() => mcp!.call("search_tools", { query: "issues" }), /eval_unavailable_tool/);
@@ -410,7 +403,6 @@ for (const target of ["node", "worker"] as const) {
           const result = await mcp.call("execute_code", { code });
           assert.equal(result.isError, false);
           const data = JSON.parse(result.text);
-          // execute_code's value envelope is intentionally not a downstream result.
           const wire = JSON.stringify(data);
           assert.match(wire, new RegExp(connector));
           assert.equal(data.result.tools.length, 22);

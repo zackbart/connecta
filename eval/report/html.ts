@@ -1,8 +1,3 @@
-/**
- * One self-contained HTML evidence report: no scripts, no external assets,
- * readable from a file:// URL or an attachment. Given baseline files it adds a
- * comparison view; given none it is just the evidence.
- */
 import type { TrialResult } from "../agent/run.js";
 import type { TranscriptEntry } from "../agent/trace.js";
 import {
@@ -71,8 +66,6 @@ function delta(
   const sign = diff > 0 ? "+" : diff < 0 ? "−" : "±";
   return `<span class="${cls}">${sign}${format(Math.abs(diff))}${base !== 0 ? ` (${sign}${Math.round(Math.abs(relative) * 100)}%)` : ""}</span>`;
 }
-
-// ------------------------------------------------------------------- agent
 
 function matrix(file: AgentResultFile): string {
   const cells = summarize(file.trials);
@@ -283,8 +276,6 @@ function agentSection(file: AgentResultFile, base: AgentResultFile | undefined):
     <h2>Trials</h2>${tasks}${planned}${file.skipped?.length ? `<h2>Skipped tasks</h2><ul>${file.skipped.map((task) => `<li>${esc(task.id)}: ${esc(task.reason)} Enable with --include-skipped ${esc(task.flag)}.</li>`).join("")}</ul>` : ""}`;
 }
 
-// -------------------------------------------------------------- perf / smoke
-
 function perfSection(file: PerfResultFile, base: PerfResultFile | undefined): string {
   const bundle = file.bundle;
   const baseCells = new Map(base?.cells?.map((entry) => [entry.cell.id, entry]) ?? []);
@@ -325,8 +316,6 @@ function smokeSection(file: SmokeResultFile): string {
     )
     .join("")}`;
 }
-
-// --------------------------------------------------------------------- page
 
 const CSS = `
 :root{--fg:#1d2024;--muted:#6b7280;--line:#e5e7eb;--bg:#fff;--soft:#f6f7f9;--good:#dcfce7;--goodfg:#166534;--mid:#fef3c7;--midfg:#92400e;--bad:#fee2e2;--badfg:#991b1b;--accent:#3b5bdb}

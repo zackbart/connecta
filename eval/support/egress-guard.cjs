@@ -1,15 +1,3 @@
-// Preloaded into wrangler's Node processes by eval/support/workerd.ts
-// (NODE_OPTIONS --require). Eval runs are hermetic, so this refuses, before any
-// packet leaves the process:
-// - TCP connects to a non-loopback host, and HTTP/2 sessions to one. Every net/tls/http/http2/undici
-//   connect reaches net.Socket.prototype.connect, including an existing
-//   Socket's connect(). Only a non-empty string `path` is a local socket;
-//   anything else (undefined, null, "") is TCP and its host is checked.
-// - DNS: every dns and dns.promises lookup, resolve*, reverse and
-//   lookupService for a non-loopback name, and every Resolver query.
-// - UDP: dgram send and connect to a non-loopback address.
-// Loopback and Unix-socket traffic pass. This guards Node code only: native
-// children such as workerd are not covered (see eval/README.md).
 "use strict";
 const net = require("node:net");
 const dns = require("node:dns");
@@ -26,10 +14,8 @@ function refusal(what) {
   return Object.assign(new Error(`Eval egress guard refused ${what}: eval runs are hermetic.`), { code: CODE });
 }
 
-/** The TCP target of any Socket#connect overload, or undefined for a local socket path. */
 function tcpTarget(args) {
   let first = args[0];
-  // net.connect() passes its normalized [options, callback] array.
   if (Array.isArray(first)) first = first[0];
   if (first !== null && typeof first === "object") {
     if (typeof first.path === "string" && first.path !== "") return undefined;
@@ -44,8 +30,6 @@ net.Socket.prototype.connect = function guardedConnect(...args) {
   const target = tcpTarget(args);
   if (target && !loopback(target.host)) {
     const error = refusal(`TCP ${target.host}:${target.port}`);
-    // Still "connecting" until destroyed, so no client (http2 among them)
-    // mistakes the refused socket for an open one.
     this.connecting = true;
     process.nextTick(() => this.destroy(error));
     return this;
@@ -53,9 +37,6 @@ net.Socket.prototype.connect = function guardedConnect(...args) {
   return connect.apply(this, args);
 };
 
-// http2 wraps a socket without a handle (a refused one) in a JS stream that
-// reports itself connected, so refuse a non-loopback authority up front. A
-// caller-supplied createConnection still connects through the guard above.
 const h2connect = http2.connect;
 http2.connect = function guardedHttp2Connect(authority, options, ...rest) {
   if (typeof options?.createConnection !== "function") {
@@ -66,7 +47,6 @@ http2.connect = function guardedHttp2Connect(authority, options, ...rest) {
   return h2connect.call(this, authority, options, ...rest);
 };
 
-// ---- DNS: names other than loopback never reach a resolver.
 const RESOLVE = Object.keys(dns).filter((name) => name.startsWith("resolve") || name === "reverse");
 
 function guardCallback(owner, name, nameArg = 0) {
@@ -102,12 +82,8 @@ for (const name of ["lookup", ...RESOLVE]) guardPromise(dns.promises, name);
 guardPromise(dns.promises, "lookupService");
 for (const name of RESOLVE) guardPromise(dns.promises.Resolver.prototype, name);
 
-// ---- UDP: no datagram to a non-loopback address.
 const send = dgram.Socket.prototype.send;
 dgram.Socket.prototype.send = function guardedSend(...args) {
-  // send(msg[, offset, length][, port][, address][, callback]); an address is
-  // the only string after the message. Omitted, it defaults to loopback or
-  // to the connect()ed peer, which connect() already checked.
   const address = args.slice(1).find((arg) => typeof arg === "string");
   if (address !== undefined && !loopback(address)) throw refusal(`UDP ${address}`);
   return send.apply(this, args);

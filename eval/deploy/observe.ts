@@ -1,9 +1,4 @@
 import { guidanceValue } from "./guidance.js";
-/**
- * Observe real guest bridge calls while retaining the executor's branded
- * lifecycle. Node-free: the workerd composition wraps the Dynamic Worker
- * executor with the same observer.
- */
 import { codeError, codeSkill, codeValue } from "./code-surface.js";
 import type { Surface } from "../agent/surface.js";
 import type { ExecutorProvider, ExecutorLease } from "@zackbart/connecta";

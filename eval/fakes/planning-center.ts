@@ -1,4 +1,3 @@
-/** Fake-only Planning Center JSON:API world; pinned versions and real provider paths. */
 import { randomUUID } from "node:crypto";
 import { serveFetch, type Served } from "../support/serve.js";
 import { registerFakeRoute, unregisterFakeRoute } from "./rest.js";
@@ -90,7 +89,6 @@ export class FakePlanningCenter {
   }
   async start() {
     this.served = await serveFetch((request) => this.handle(request));
-    // Own the shared fake transport's lifecycle; this provider uses loopback baseUrl directly.
     registerFakeRoute(this.key, this.url, []);
   }
   async stop() {

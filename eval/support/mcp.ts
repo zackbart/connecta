@@ -1,8 +1,3 @@
-/**
- * A plain MCP client session against a running deployment, over HTTP, using
- * the SDK client — the same wire any host speaks. Used by the smoke checks,
- * the latency probe, and the scripted reference solutions.
- */
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 interface ToolResult {

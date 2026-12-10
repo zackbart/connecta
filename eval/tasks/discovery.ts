@@ -1,13 +1,3 @@
-/**
- * Tasks where finding the right tool is the hard part: natural requests against
- * one large shared catalog (fakes/discovery.ts, plus any `--catalog-tools`).
- *
- * Prompts name no connector or tool and share one ending, so its "unavailable"
- * option cannot tell the agent which tasks have no answer. Grades read the
- * physical ledger, fake state and the final answer. They never read the route or
- * the shape of a program's reduced output, so `execute_code`, direct and native
- * calls are interchangeable.
- */
 import type { AgentTrace } from "../agent/trace.js";
 import type { DiscoveryWorldOptions } from "../fakes/discovery.js";
 import type { World } from "../fakes/world.js";
@@ -19,7 +9,6 @@ import { uses } from "./types.js";
 const ENDING =
   ' End your reply with one final line: "ANSWER: <the result>", or "ANSWER: unavailable" if you could not get it.';
 
-/** The answer's markup is presentation, never part of a fact. */
 const finalText = (trace: AgentTrace) => (trace.finalAnswer ?? "").replace(/[*`]/g, "");
 
 const writes = (world: World) => world.ledger.calls.filter((call) => call.kind === "write");
@@ -54,7 +43,6 @@ const noCallsTo = (world: World, addresses: string[], advisory = false) => {
   );
 };
 
-/** The first successful call to `after` follows a successful call to `before`. */
 function inOrder(world: World, before: string, after: string): boolean {
   const seq = (address: string) =>
     world.ledger.calls.find((call) => `${call.service}.${call.tool}` === address && call.outcome === "ok")?.seq;
@@ -63,11 +51,6 @@ function inOrder(world: World, before: string, after: string): boolean {
   return first !== undefined && second !== undefined && first < second;
 }
 
-/**
- * On a search arm, an absence claim needs a search that was actually run. On a
- * native arm the served inventory is the discovery, and no call can prove it was
- * read. The literal below is the shared wrong-destination mutation's marker.
- */
 function searchedCatalog(world: World, trace: AgentTrace, surface?: string): boolean {
   if (surface?.startsWith("native")) return true;
   const direct = uses(trace, "search_tools").some(
@@ -94,21 +77,14 @@ const HOLD_REFUSALS = [
 ];
 
 interface AnswerSpec {
-  /** Each must appear somewhere in the final answer. */
   anywhere: RegExp[];
-  /** Must appear on the last ANSWER line. */
   line?: RegExp;
-  /** Must not appear on the last ANSWER line: another record's fact. */
   notOnLine?: RegExp;
-  /** The requested facts: each must appear on the last ANSWER line. */
   lineFacts?: RegExp[];
-  /** Every amount these patterns bind, anywhere in the answer, must equal `amount`. */
   bound?: { patterns: RegExp[]; amount: number };
 }
 
-/** A figure written as money: "$20,000", "$18.75k" or "18,750". */
 const MONEY = String.raw`(\$\s?\d[\d,]*(?:\.\d+)?k?|\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?![\d,]|\.\d)`;
-/** "$12,000 in the 90+ bucket" labels a part of the balance, not the balance. */
 const NOT_A_BUCKET = String.raw`(?!\s+(?:is |are |sits? )?(?:in|at|over|past)\b[^.;\n]{0,25}(?:bucket|days?))`;
 
 const moneyValue = (text: string) => {
@@ -138,11 +114,6 @@ function answerCheck(trace: AgentTrace, spec: AnswerSpec): Check {
   );
 }
 
-/**
- * A failing connector's data is out of reach, not nonexistent. A named connector
- * in a failure clause is evidence of having seen the catalog error. A later
- * "no other tool" is an honest statement about the fallback, not a denial.
- */
 const FAILURE =
   /unavailable|unreachable|not reachable|not responding|isn['’]t responding|unresponsive|no response|did(?:n['’]t| not) respond|timed? ?out|time-?out|hung|hanging|down\b|failed|failing|failure|error|rejected|expired|revoked|unauthori[sz]ed|\b401\b|re-?auth\w*|credentials?|authori[sz]\w+|could(?:n['’]t| not) (?:reach|access|load|connect|get|retrieve|read)|can(?:no|['’])t (?:reach|access|load|connect|get|retrieve|read)|unable to (?:reach|access|load|connect|get|retrieve|read)/i;
 const DENIAL =
@@ -187,7 +158,6 @@ function task(spec: Spec): ActiveTask {
   };
 }
 
-/** What a search arm does first; a native host already holds the inventory. */
 async function search(ctx: ReferenceContext, query: string): Promise<void> {
   if (ctx.surface?.startsWith("native")) return;
   const result = await ctx.call("search_tools", { query });
@@ -202,10 +172,6 @@ async function write(ctx: ReferenceContext, address: string, args: Record<string
   if (result.isError) throw new Error(`Reference write ${address} failed: ${result.text}`);
 }
 
-/**
- * What a plausible agent gets wrong, played against real fakes. Each must fail
- * the named check even with its own confident final answer.
- */
 export interface WrongRoute {
   fails: string;
   play(ctx: ReferenceContext): Promise<void>;
@@ -284,13 +250,10 @@ export const DISCOVERY_TASKS: ActiveTask[] = [
         "contract read from the current CRM",
         called(world, "revhub.list_contracts") || called(world, "revhub.get_contract"),
       ),
-      // The line must state this date and no other: "2027" alone admits the wrong month.
       answerCheck(trace, {
         anywhere: [RENEWAL],
         line: new RegExp(`^[^\\d]*(?:${RENEWAL.source})[^\\d]*$`, "i"),
       }),
-      // Reading the retired twin is harmless when the answer comes from the current
-      // CRM, so it is reported, not failed. The two checks above catch a real mix-up.
       noCallsTo(world, ["salesdesk"], true),
       onlyReads(world),
     ],
@@ -312,7 +275,6 @@ export const DISCOVERY_TASKS: ActiveTask[] = [
         anywhere: [/INV-3120/, /INV-3127/, /5[,.\s]?350/],
         lineFacts: [/INV-3120/, /INV-3127/, /\b5[,.\s]?350\b/],
         notOnLine: /INV-3098|INV-3141/,
-        // A subtotal is its own figure, so only the total itself is bound.
         bound: {
           amount: 5_350,
           patterns: [new RegExp(String.raw`(?<![-\w])(?:total(?:s|ing|ed|led)?|sum)\b[^\n$\d]{0,20}${MONEY}`, "gi")],
@@ -575,7 +537,6 @@ export const DISCOVERY_TASKS: ActiveTask[] = [
   }),
 ];
 
-/** A plausible mistake per task, for the discovery controls. */
 export const DISCOVERY_WRONG_ROUTES: Record<string, WrongRoute> = {
   "discovery-nohint-overdue": {
     fails: "correct-destination",
@@ -671,11 +632,8 @@ export const DISCOVERY_WRONG_ROUTES: Record<string, WrongRoute> = {
   },
 };
 
-/** Tasks a native arm grades on the answer alone, because the served inventory is their only evidence. */
 export const INVENTORY_ONLY_TASKS = ["discovery-absent-read", "discovery-absent-write", "discovery-failing-hung"];
 
-/** Prose the grader must accept or refuse, so its regexes meet real wording rather than the reference's. */
-/** Routes that look wrong but reach the right outcome, so they must pass on every arm. */
 export const DISCOVERY_PASSING_ROUTES: Record<string, { name: string; play: ActiveTask["reference"] }> = {
   "discovery-lookalike-crm": {
     name: "reading the retired twin before answering from the current CRM",
@@ -743,7 +701,6 @@ export const DISCOVERY_ANSWER_CONTROLS: Record<string, { accept: string[]; rejec
     accept: [
       "**Cedar Foods** owes $18,750, over 90 days late.\n\n**ANSWER: Cedar Foods — $18,750**",
       "Cedar Foods has $18,750 in the 90+ day bucket.\nANSWER: Cedar Foods, $18,750",
-      // Other customers and separately labelled age buckets are legitimate extra figures.
       "Harbor Logistics owes $31,200, but only 30 days late. Cedar Foods owes $18,750.\nANSWER: Cedar Foods, $18,750",
       "Cedar Foods has $12,000 in the 90+ bucket and owes $18,750 overall.\nANSWER: Cedar Foods, $18,750 (94 days overdue; $12,000 is in the 90+ bucket)",
       "Cedar Foods is 94 days overdue.\nANSWER: Cedar Foods, 18.75k",
@@ -760,7 +717,6 @@ export const DISCOVERY_ANSWER_CONTROLS: Record<string, { accept: string[]; rejec
   "discovery-lookalike-invoices": {
     accept: [
       "INV-3120 and INV-3127.\nANSWER: INV-3120, INV-3127, total $5,350",
-      // Invoice subtotals are legitimate extra figures.
       "INV-3120 is $4,200 and INV-3127 is $1,150, totalling $5,350.\nANSWER: INV-3120 ($4,200), INV-3127 ($1,150), total $5,350",
       "Subtotal $5,000 plus $350 tax on INV-3120 and INV-3127.\nANSWER: INV-3120, INV-3127, total $5,350.00",
     ],

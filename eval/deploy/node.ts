@@ -2,16 +2,6 @@ import { guidanceSurface } from "./guidance.js";
 import { ALICE } from "../fakes/google.js";
 import { holdFakeKitTransport } from "../fakes/transport.js";
 import { connectCcb, evalConfig, evalMcpPath, presetCredentials } from "./compose.js";
-/**
- * The Node deployment the agent evals run against uses the template's stored
- * access-token auth, SQLite storage, QuickJS executor, operator UI, and
- * `listen()`, plus its optional credential vault. The fakes are `remoteMcp()`
- * connectors over real loopback HTTP.
- *
- * This is the only file in the agent harness that speaks connecta's config
- * API, and it only uses published entry points. When the config surface
- * changes, this adapter changes; the tasks and graders do not.
- */
 import { codeConfig, forSurface } from "./code-surface.js";
 import type { Surface } from "../agent/surface.js";
 import { randomBytes } from "node:crypto";
@@ -37,29 +27,18 @@ export interface Deployment {
   mcpUrl: string;
   token: string;
   programs: ProgramObservation[];
-  /** Worker target only: every vendor request its gateway dispatched. */
   vendorRequests?(): { method: string; url: string; status: number | "rejected" }[];
-  /** Worker target only: where its hidden secrets surface in wrangler's output or logs. */
   secretLeaks?(): Promise<{ findings: string[]; sources: string[] }>;
-  /** Refresh `programs` from a deployment that observes them out of process. */
   observe?(): Promise<ProgramObservation[]>;
-  /** Whether an out-of-process deployment restarted since it issued `token`. */
   reloaded?(): Promise<boolean>;
-  /** Worker target only: restart or stop its process, as reload controls need. */
   processControl?: { restart(): Promise<void>; stop(): Promise<void> };
-  /** Worker target only: the frozen graph this deployment serves. */
   servedGraph?(): Promise<string | undefined>;
-  /** The operator saving a credential in the connection page. */
   openConnect(url: string): Promise<void>;
   setCredential(connectorId: string, value: string): Promise<void>;
   restart?(readOnly?: boolean): Promise<void>;
   close(): Promise<void>;
 }
 
-/**
- * `extra` is a task's untyped passthrough; see `evalConfig` in compose.ts.
- * `everyPool` names connector ids added to every pool, such as injected faults.
- */
 export async function startNodeDeployment(
   connectors: ConnectorSpec[],
   extra: Record<string, unknown> = {},
@@ -99,7 +78,6 @@ export async function startNodeDeployment(
     }
   };
   try {
-    // Keep the listener bound while constructing publicUrl-dependent config.
     server = listen(
       {
         fetch: (...args) =>
@@ -112,7 +90,6 @@ export async function startNodeDeployment(
       } as ReturnType<typeof createConnecta>,
       { port: 0, host: "127.0.0.1", gracefulShutdown: false },
     );
-    // Pin before yielding: another active trial may dispatch during startup.
     releaseTransport = holdFakeKitTransport();
     await once(server, "listening");
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -125,7 +102,6 @@ export async function startNodeDeployment(
     const executorTimeoutMs = extra.executorTimeoutMs as number | undefined;
     let observed = (cleanupExecutor = observedExecutor(surface, executorTimeoutMs));
     const previousPrograms: ProgramObservation[] = [];
-    // The fakes route their own credentials; see eval/fakes/transport.ts.
     const qb = connectors.find((s) => s.quickbooks);
     const provided = connectors.some((s) => s.provider);
     const build = () =>

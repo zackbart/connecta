@@ -1,4 +1,3 @@
-/** Isolated App/installation REST fake; no real GitHub credential or request. */
 import { generateKeyPairSync, randomInt, randomUUID } from "node:crypto";
 import { serveFetch, type Served } from "../support/serve.js";
 import type { Ledger, CallRecord } from "./service.js";
@@ -6,9 +5,7 @@ import { registerFakeRoute, unregisterFakeRoute } from "./rest.js";
 
 type Row = Record<string, any>;
 export const HEAD_SHA = "a".repeat(40);
-/** The vendor's 403 prose. A connector must never repeat it. */
 export const GITHUB_REFUSAL_TEXT = "EVAL_GITHUB_REFUSAL_PROSE";
-/** The accepted-permission header's value per CI read, as GitHub reports it. */
 const refusedPermission = (path: string) =>
   /\/commits\/[^/]+\/status(?:es)?$/.test(path)
     ? "statuses=read"
@@ -74,9 +71,7 @@ export class FakeGitHub {
     let app = false;
     try {
       app = String(JSON.parse(Buffer.from(bearer.split(".")[1] ?? "", "base64url").toString()).iss) === this.appId;
-    } catch {
-      /* not an App JWT */
-    }
+    } catch {}
     const privateCall = path.startsWith("/app/");
     const record: CallRecord = {
       seq: this.ledger.next(),

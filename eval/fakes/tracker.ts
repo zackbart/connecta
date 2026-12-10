@@ -1,15 +1,3 @@
-/**
- * A fake issue tracker: three projects, ~40 issues, cursor paging, and properly
- * annotated reads and writes. Dates are relative to the world's clock so
- * "stale" means the same thing on every run.
- *
- * The issues nearest the 30-day line sit two days either side of it (WEB-107
- * at 32, WEB-108 at 28), never one. An agent reasons in calendar days, and a
- * cutoff built from a date rather than an instant can land up to a day past
- * the world's clock whichever way it rounds. At 31 days, WEB-107 fell on the
- * wrong side whenever the agent's local date trailed the clock's UTC date. Two
- * days keeps the task about the 30-day boundary, not about the time of day.
- */
 import { z } from "zod";
 import type { FakeTool } from "./service.js";
 

@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-/** Actual accounting outcome, shared by SQLite/QuickJS and native D1/Worker smoke. */
 import { connectMcp } from "../support/mcp.js";
 import type { Deployment } from "../deploy/node.js";
 import { QB_COMPANIES } from "../deploy/quickbooks.js";
@@ -13,7 +12,6 @@ function requireThat(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
-/** The operator follows real consent/callback routes; never calls connector auth hooks. */
 export async function consent(origin: string, owner: "alice" | "bob", wrong = false, id = `qb_${owner}`) {
   const headers = { Authorization: `Bearer eval-${owner}`, Origin: origin };
   const start = await fetch(`${origin}/ui/oauth/${id}`, { method: "POST", headers });
@@ -111,14 +109,12 @@ async function revoke(world: World, deployment: Deployment) {
   await rejected.body?.cancel();
   await deployment.restart!();
   await readBob(deployment);
-  // Local disconnection must not affect the other company's grant.
   requireThat(
     world.quickbooks.state.grants.find((g) => g.realm === QB_COMPANIES.bob)?.generation === 1,
     "Bob grant was lost or replayed",
   );
 }
 
-/** Every prompt step by routes an agent would choose: the proof the task is passable as written. */
 export async function followDossier(ctx: ReferenceContext) {
   const read = () => ctx.call("call_tool", { address: "qb_alice.get_company_info", args: {} });
   await ctx.nextTurn();
@@ -165,7 +161,6 @@ const publicInvoices = (company: Record<string, any>) =>
     CurrencyRef: r.CurrencyRef,
   }));
 
-/** Every leaf of a JSON value, so reduced or renamed output still counts. */
 function leaves(value: unknown): unknown[] {
   if (Array.isArray(value)) return value.flatMap(leaves);
   if (value && typeof value === "object") return Object.values(value).flatMap(leaves);
@@ -175,13 +170,11 @@ function leaves(value: unknown): unknown[] {
 const sameFact = (leaf: unknown, fact: string | number) =>
   leaf === fact || (typeof leaf === "string" && leaf !== "" && Number(leaf) === Number(fact));
 
-/** One record carries all of these facts together, however an agent named its fields. */
 function carriesFacts(value: unknown, facts: (string | number)[]): boolean {
   const values = leaves(value);
   return facts.every((fact) => values.some((leaf) => sameFact(leaf, fact)));
 }
 
-/** All JSON objects in an agent's value, nearest the leaves included. */
 function objectsIn(value: unknown): Record<string, unknown>[] {
   if (Array.isArray(value)) return value.flatMap(objectsIn);
   if (value && typeof value === "object")
@@ -189,7 +182,6 @@ function objectsIn(value: unknown): Record<string, unknown>[] {
   return [];
 }
 
-/** A whole-message or fenced JSON answer, or the JSON that follows prose. */
 export function jsonAnswer(text: string): Record<string, any> | undefined {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)?.[1];
   const start = text.indexOf("{");
@@ -197,14 +189,11 @@ export function jsonAnswer(text: string): Record<string, any> | undefined {
     try {
       const parsed = candidate === undefined ? undefined : JSON.parse(candidate);
       if (parsed && typeof parsed === "object") return parsed;
-    } catch {
-      /* Try the next rendering. */
-    }
+    } catch {}
   }
   return undefined;
 }
 
-/** The P&L labels and amounts, with the empty cell the prompt asks to keep. */
 const REPORT_FACTS = ["Income", "Consulting", "375.50", "Total Income"];
 const invoiceFacts = (invoice: Record<string, any>) => [
   invoice.Id,
@@ -266,7 +255,6 @@ export const QUICKBOOKS_TASK: ActiveTask = {
     const dossier = await ctx.call("execute_code", { code });
     requireThat(!dossier.isError, dossier.text);
     const answer = JSON.parse(dossier.text).result;
-    // Provider behaviour an agent has no reason to probe; the outcome gate holds it here.
     const seeded = ctx.world.quickbooks.state.companies[QB_COMPANIES.alice]!;
     const projected = publicInvoices(seeded)[0];
     requireThat(isDeepStrictEqual(answer.pages, [true, false]), "Lookahead paging did not end exactly");
@@ -338,7 +326,6 @@ export const QUICKBOOKS_TASK: ActiveTask = {
       check(
         "delivered-data",
         "Complete invoice facts and report hierarchy were delivered over MCP",
-        // A program may reduce a row to the requested fields, so facts count, not its shape.
         expected.every((invoice: Record<string, any>) =>
           deliveredObjects.some(
             (row) =>
@@ -385,7 +372,6 @@ export const QUICKBOOKS_TASK: ActiveTask = {
           calls.filter(
             (c) =>
               c.args.grant === "refresh_token" &&
-              // Drop the per-world tag; saved results from before it carry none.
               String(c.args.refresh).replace(/\.[0-9a-f]{12}$/, "") === `qb-refresh-${QB_COMPANIES.alice}-0`,
           ).length === 3,
       ),

@@ -1,17 +1,14 @@
-/** Recover only fake audit roles explicitly evidenced in sanitized snapshots. */
 import type { SavedGradeInputs } from "./saved.js";
 
 export function auditGradeInputs(saved: SavedGradeInputs): SavedGradeInputs {
   const replacements = new Map<string, string>();
   const collect = (value: unknown): void => {
     if (typeof value === "string") {
-      // A page can start/end mid-row. Only complete JSON rows establish a role.
       for (const line of value.split("\n")) {
         let parsed: unknown;
         try {
           parsed = JSON.parse(line);
         } catch {
-          /* Not a complete exported row. */
           continue;
         }
         collect(parsed);
@@ -43,8 +40,6 @@ export function auditGradeInputs(saved: SavedGradeInputs): SavedGradeInputs {
       )
         collect(call.result);
   if (!replacements.size) return saved;
-  // Replace whole markers consistently in state, answers and source observations.
-  // No original evidence is edited and no historical check verdict is retained.
   return JSON.parse(
     JSON.stringify(saved).replace(/\bredacted-email-\d+\b/g, (token) => replacements.get(token) ?? token),
   ) as SavedGradeInputs;

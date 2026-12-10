@@ -1,4 +1,3 @@
-/** One isolated Codex app-server conversation per fake-world trial. */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -8,15 +7,18 @@ import { createInterface } from "node:readline";
 import type { StreamEvent } from "./trace.js";
 import { assertSurface, type Surface } from "./surface.js";
 
-// Bundled skills load even in a fresh HOME in Codex CLI 0.160.1. Disable
-// known names before thread/start; a future enabled item fails the guard.
-const SYSTEM_SKILLS = ["imagegen", "openai-docs", "review-agent", "skill-creator", "skill-installer"];
+const CODEX_SKILLS_BUNDLED_EVEN_IN_FRESH_HOME = [
+  "imagegen",
+  "openai-docs",
+  "review-agent",
+  "skill-creator",
+  "skill-installer",
+];
 
 export interface CodexRun {
   events: StreamEvent[];
   turnStarts: number[];
   exitCode: number | null;
-  /** Claude alone records its successful conversation cleanup. */
   terminatedAfterCompletion?: boolean;
   timedOut: boolean;
   aborted: boolean;
@@ -40,7 +42,6 @@ export interface CodexOptions {
   firstPrompt: string;
   nextTurn(turnIndex: number, events: StreamEvent[]): Promise<string | undefined>;
   onEvent?(event: StreamEvent): void;
-  /** Dependency injection for the protocol self-test; never set by eval/run-agent. */
   testHost?: { executable: string; args: string[]; authFile: string; version: string };
 }
 
@@ -72,7 +73,6 @@ export function codexItemSource(item: { type?: unknown; role?: unknown } | undef
   return undefined;
 }
 
-/** Translate the documented app-server items into the existing trace format. */
 function codexEvent(event: { method?: string; params?: Record<string, any> }): StreamEvent[] {
   const item = event.params?.item;
   if (event.method === "item/started" && item?.type === "mcpToolCall") {
@@ -146,15 +146,16 @@ export async function runCodex(options: CodexOptions): Promise<CodexRun> {
     await rm(root, { recursive: true, force: true });
     throw error;
   }
-  // This home has no user MCP servers, memories, or project instructions.
-  // Bundled skills need explicit disables and an inventory check below.
-  // Only the fresh trial's loopback MCP endpoint is configured.
   const config = [
     `model = ${JSON.stringify(options.model)}`,
     'approval_policy = "on-request"',
     'sandbox_mode = "read-only"',
     'web_search = "disabled"',
-    ...SYSTEM_SKILLS.flatMap((name) => ["[[skills.config]]", `name = ${JSON.stringify(name)}`, "enabled = false"]),
+    ...CODEX_SKILLS_BUNDLED_EVEN_IN_FRESH_HOME.flatMap((name) => [
+      "[[skills.config]]",
+      `name = ${JSON.stringify(name)}`,
+      "enabled = false",
+    ]),
     "[plugins]",
     "[features]",
     "apps = false",
@@ -257,8 +258,6 @@ export async function runCodex(options: CodexOptions): Promise<CodexRun> {
       return;
     }
     if (message.method === "mcpServer/elicitation/request" && message.id !== undefined) {
-      // Prompt-mode MCP tool approval arrives as an elicitation. Eval trials
-      // never supply user content or approve a prompted call.
       send({ id: message.id, result: { action: "decline" } });
       push({ type: "codex_denial", tool: "mcpServer/elicitation/request" });
       return;
@@ -428,7 +427,6 @@ export async function runCodex(options: CodexOptions): Promise<CodexRun> {
       baseInstructions:
         "Complete the user's task using only the connecta MCP tools. Do not use shell, files, web, or other services.",
       allowProviderModelFallback: false,
-      // Without this the app-server never reports the host's own `exec` calls.
       experimentalRawEvents: true,
     });
     model = thread.model;

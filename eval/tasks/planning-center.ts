@@ -1,4 +1,3 @@
-/** Frozen Planning Center step-2 tasks: real provider, fake HTTP, surface-neutral outcome grading. */
 import type { ActiveTask, Check, ReferenceContext } from "./types.js";
 import type { World } from "../fakes/world.js";
 import type { AgentTrace } from "../agent/trace.js";

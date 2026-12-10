@@ -294,15 +294,12 @@ async function init() {
       recursive: true,
     });
 
-    // npm excludes .gitignore files and symlinks from packed dependencies.
-    // Restore both conventions explicitly in the generated project.
+    // Upstream: https://github.com/npm/npm/issues/1862 npm drops .gitignore from packed templates, so init writes it
     await writeFile(join(stage, ".gitignore"), ".connecta.sqlite*\n.env\nnode_modules/\n");
     await rm(join(stage, "CLAUDE.md"), { force: true });
     try {
       await symlink("AGENTS.md", join(stage, "CLAUDE.md"));
     } catch {
-      // Some Windows environments disallow symlink creation. A materialized
-      // fallback preserves discovery even though AGENTS.md remains canonical.
       await copyFile(join(stage, "AGENTS.md"), join(stage, "CLAUDE.md"));
     }
 
@@ -515,16 +512,12 @@ async function doctor() {
     } catch {
       throw new Error("Deployment returned an invalid config contract.");
     }
-    // Operator contract v2 (#837) serves a pool member their own view, which
-    // carries no config; only a maintainer's carries the snapshot.
     if (contract?.schemaVersion === 2 && contract.role === "member") {
       throw new Error("The config snapshot is for maintainers only.");
     }
     if (contract?.schemaVersion !== 2 || contract.role !== "maintainer" || contract.config?.schemaVersion !== 1) {
       throw new Error("Deployment returned an unsupported config contract.");
     }
-    // The server builds this with describeConfig's allowlist; do not print
-    // the overlay, identity, health deploymentInfo, or a raw error body.
     const snapshot = JSON.stringify(redactConfig(contract.config), null, 2);
     if (containsCredential(snapshot)) {
       throw new DoctorFailure("The config snapshot cannot be printed without a credential and is withheld.");
@@ -537,11 +530,6 @@ async function doctor() {
   if (health?.status !== "ok") {
     throw new Error(`Unexpected health status from /health: ${printable(health?.status)}.`);
   }
-  // Whatever ran the program is what doctor names. The deployment reports its
-  // own sandbox and a deployment that reports none gets an executor-neutral
-  // line — anything else is doctor asserting a sandbox it never saw (#368).
-  // The string arrives from a server and lands in a terminal, so it is
-  // sanitized here too rather than trusted twice.
   const executorLabel = printable(health.executor?.name);
   const executorName = executorLabel === UNPRINTABLE ? "" : executorLabel;
   const sdkConsole = silenceConsole();
@@ -563,7 +551,6 @@ async function checkMcp({ health, executorName, agent, pool, token, authHeaders,
       listMaxPages: MCP_LIST_MAX_PAGES,
     },
   );
-  // Agent endpoints bypass Access at the edge and read only the cta_ token.
   const endpoint = agent ? `/agent/${pool}` : "/mcp";
   let failedPostStatus;
   let overflowed = false;
@@ -600,7 +587,6 @@ async function checkMcp({ health, executorName, agent, pool, token, authHeaders,
       throw new DoctorFailure(
         `Native catalogs unavailable: ${surface.catalogErrors.map(printable).join(", ")}. Inspect connector status and authentication.`,
       );
-    // Tools are listed, from an older catalog, so nothing above notices that the connector did not answer.
     if (native && surface.staleCatalogs?.length)
       throw new DoctorFailure(
         `Native discovery degraded: ${surface.staleCatalogs.map(printable).join(", ")} did not answer and listed from an older catalog. Inspect connector status.`,

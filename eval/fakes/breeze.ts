@@ -1,4 +1,3 @@
-/** Deterministic Breeze GET API; endpoint verdicts, not methods, classify writes. */
 import { randomUUID } from "node:crypto";
 import { serveFetch, type Served } from "../support/serve.js";
 import type { Ledger, CallRecord } from "./service.js";

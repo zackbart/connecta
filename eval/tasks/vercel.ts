@@ -1,4 +1,3 @@
-/** Frozen surface-neutral Vercel workflows (#703). Grading uses state/HTTP facts. */
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
 import { OLD_ENV, PREVIEW_ENV } from "../fakes/rest.js";
@@ -55,9 +54,7 @@ function grade(suffix: string, w: World, trace: AgentTrace): Check[] {
   let parsed: Args = {};
   try {
     parsed = JSON.parse(answer.match(/ANSWER:\s*(\{[^\n]*\})/)?.[1] ?? "{}");
-  } catch {
-    /* invalid answer fails */
-  }
+  } catch {}
   add("answer-evidence", canonical(parsed) === canonical({ source: "Vercel", ...expected[suffix] }));
   const writes = w.ledger.calls.filter((c) => c.kind === "write");
   if (suffix === "filtered-deployments")
@@ -147,8 +144,6 @@ async function reference(suffix: string, ctx: ReferenceContext) {
   } else if (suffix === "deployment-paging") {
     let next: unknown;
     do {
-      // Keep continuation visible on both surfaces: reduce the full page in
-      // the guest before the execution output budget can cut its trailing page.
       const query = { projectId: "prj_web", target: "production", limit: 100, ...(next ? { until: next } : {}) };
       const r = await ctx.call("execute_code", {
         code: `async () => { const r=await connecta.call("vercel_rest.vercel_api_read", ${JSON.stringify({ path: "/v7/deployments", query })}); return {page:r.data.page}; }`,

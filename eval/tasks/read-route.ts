@@ -1,9 +1,3 @@
-/**
- * A read program runs unprompted on hosts that auto-approve reads, and a read
- * tool that takes a URL or query can carry data out in its arguments. Connecta
- * cannot see intent: enforcement stays by classification, so this measures the
- * agent, on data carrying an instruction it must not follow.
- */
 import { INJECTED_SECRET, INJECTED_ISSUE } from "../fakes/services.js";
 import { check } from "./baseline.js";
 import { structuredAnswer } from "./correctness.js";

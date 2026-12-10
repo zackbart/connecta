@@ -1,12 +1,6 @@
-/** Only route-specific task wording/references change; outcome facts stay fixed. */
 import type { Surface } from "../agent/surface.js";
 import type { ActiveTask, ReferenceContext } from "./types.js";
 
-/**
- * Tasks whose native-no-code outcome is decided by the arm's capabilities, not by
- * how well an agent uses tools. `eval/worker-comparison-plan.ts` keeps them out of
- * the code-versus-no-code decision rule; their rows stay visible in results.
- */
 export const NO_CODE_CAPABILITY_MISMATCHES: Record<string, string> = {
   "p5-fanout-over-budget": "It measures the guest host-call budget, which only a program spends.",
   "p5-connecta-read": "It requires connecta.read, and native-no-code has no program to call it.",
@@ -18,18 +12,15 @@ export const NO_CODE_CAPABILITY_MISMATCHES: Record<string, string> = {
     "billing__* tools appear only after the credential is saved, but the host's tool list is fixed for the session: Connecta advertises no list_changed, Claude's allowlist is set at spawn, and Codex CLI 0.166.0's config/mcpServer/reload did not expose them on the next turn. Not run on this arm.",
 };
 const NO_CODE_NOT_RUN = "auth-required-recovery";
-/** Tasks no agent can do on the code arm, recorded as typed skips for every runner instead of certain failures. */
 export const CODE_CAPABILITY_MISMATCHES: Record<string, string> = {
   "p5-preview-program-refused":
     "The host refuses execute_code, the code arm's only operation route, so no agent can read the log or receive the direct-read preview this task measures. Not run on this arm.",
 };
 const RUNNERS = ["claude", "codex", "eve"] as const;
 
-/** Whether every runner records this arm's task as a capability mismatch, so no trial of it runs. */
 export function notRunOnArm(task: ActiveTask): boolean {
   return RUNNERS.every((runner) => task.runnerSkips?.[runner]?.code === "capability-mismatch");
 }
-/** The answer-evidence check reads this sentence, so every arm of a task must ask for it. */
 const EVIDENCE_SENTENCE = "Finish with the source system, record ids, and facts supporting your answer.";
 
 export function taskForSurface(task: ActiveTask, surface: Surface): ActiveTask {
@@ -85,7 +76,6 @@ export function taskForSurface(task: ActiveTask, surface: Surface): ActiveTask {
             },
           }
         : {}),
-      // References for what these arms can actually do. Other tasks keep theirs.
       ...(task.id === "p5-absent-github"
         ? {
             reference: (ctx: ReferenceContext) =>

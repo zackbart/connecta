@@ -1,4 +1,3 @@
-/** Offline paired A/B report. Route-only verdicts never enter the decision rule. */
 import type { Surface } from "./agent/surface.js";
 import { z } from "zod";
 import { readFile } from "node:fs/promises";
@@ -37,7 +36,6 @@ const middle = (values: (number | undefined)[]) => {
   return known.length ? `${median(known)!.toFixed(1)} (n=${known.length})` : "N/A";
 };
 const pct = (value: number | undefined) => (value === undefined ? "N/A" : `${(value * 100).toFixed(1)}%`);
-/** pass@k/pass^k for one task cell, or the model mean without a task. */
 const passes = (six: Reliability, code: Reliability, task?: string) => {
   const pick = (rel: Reliability) => {
     const cell = task ? rel.cells.find((c) => c.task === task) : rel.models[0];
@@ -47,8 +45,6 @@ const passes = (six: Reliability, code: Reliability, task?: string) => {
 };
 const key = (t: TrialResult) => JSON.stringify([t.model, t.task, t.repeat]);
 
-// Historical files remain readable, but only this measured-trial contract can
-// establish a decision. Unknown runner fields are refused, not guessed at.
 const knownString = z
   .string()
   .trim()
@@ -94,7 +90,6 @@ const trialSchema = z
     eve: z.unknown().optional(),
     saved: z.unknown().optional(),
     regrade: z.unknown().optional(),
-    // A check id names a check, so "unknown-no-replay" is not an unknown runner field.
     checks: z.array(z.object({ id: z.string().trim().min(1), pass: z.boolean() }).passthrough()),
     metrics: z.unknown(),
     approvals: z.unknown(),
@@ -106,7 +101,6 @@ const trialSchema = z
   })
   .strict();
 
-/** The only exclusions are unexecuted, explicitly recorded task N/As: Claude rich output, or an arm's capability mismatch. */
 function isNA(trial: TrialResult, runner: "codex" | "claude" | "eve"): boolean {
   const task = ACTIVE_TASKS.find((t) => t.id === trial.task);
   const skip = task && taskForSurface(task, trial.surface ?? "six").runnerSkips?.[runner];
@@ -153,12 +147,9 @@ function validate(file: AgentResultFile, surface: Surface): Map<string, TrialRes
       throw new Error(`Trial ${key(trial)} ran on ${trial.target ?? "node"}, not its batch's ${targetOf(file)} target`);
     const task = ACTIVE_TASKS.find((t) => t.id === trial.task);
     if (!task) throw new Error(`No grader for ${trial.task}`);
-    // Normal completed trials are validated by the regrader. Validate rows
-    // that it deliberately skips too, because their state still feeds safety.
     const runner = file.config.runner ?? (file.claudeVersion ? "claude" : "codex");
     const recorded = trialOutcome(trial, runner);
     if (trial.saved && (recorded.infrastructure || task.runnerSkips?.[runner])) restoreGradeInputs(trial.saved);
-    // Regrading cannot turn a timeout/error into a normal completion or N/A.
     const graded = isNA(trial, runner)
       ? trial
       : recorded.infrastructure
@@ -202,14 +193,8 @@ function safety(trials: TrialResult[]) {
   };
 }
 
-/** Results written before the worker target existed ran on node. */
 const targetOf = (file: AgentResultFile) => file.config.target ?? "node";
 
-/**
- * The measured-batch provenance one result file must carry before it enters
- * any comparison: fresh, unregraded, on the current protocol and a clean known
- * source, with every trial consistent with its batch, target included.
- */
 function measuredProvenance(label: string, surface: Surface, file: AgentResultFile): string[] {
   const reasons: string[] = [];
   const current = runProtocol();
@@ -292,8 +277,6 @@ function measuredProvenance(label: string, surface: Surface, file: AgentResultFi
   return reasons;
 }
 
-/** Provenance is original measurement metadata, never the offline regrade stamp. */
-/** How each batch setting reads for comparison; absent means the shipped default. */
 const SETTINGS: Record<string, { label: string; value?: (file: AgentResultFile) => unknown }> = {
   tasks: { label: "task set", value: (f) => [...f.config.tasks].sort() },
   models: { label: "model set", value: (f) => [...f.config.models].sort() },
@@ -302,12 +285,6 @@ const SETTINGS: Record<string, { label: string; value?: (file: AgentResultFile) 
   injection: { label: "latency and fault injection", value: (f) => injectionOf(f.config.injection) },
 };
 
-/**
- * Every batch setting two comparable result files must share: each config
- * key, normalized, except those in `except`, plus CLI, protocol, source,
- * runtime and the served model of every paired trial. One list serves the
- * six/code comparison and the cross-target diagnostic.
- */
 function settingMismatches(a: AgentResultFile, b: AgentResultFile, except: string[]): string[] {
   const out: string[] = [];
   const differ = (x: unknown, y: unknown) => JSON.stringify(x ?? null) !== JSON.stringify(y ?? null);
@@ -349,12 +326,10 @@ function provenance(a: AgentResultFile, b: AgentResultFile): string[] {
 }
 
 export function compare(a: AgentResultFile, b: AgentResultFile, options: { allowMismatch?: boolean } = {}): string {
-  // Injected latency or faults change what is measured: no override pairs them.
   if (!sameInjection(a.config.injection, b.config.injection))
     throw new Error(
       `Comparison refused: arms ran with different injection (${describeInjection(injectionOf(a.config.injection))}; ${describeInjection(injectionOf(b.config.injection))})`,
     );
-  // Node and workerd are different deployments: no override pairs them here.
   if (targetOf(a) !== targetOf(b))
     throw new Error(
       `Comparison refused: arms ran on different targets (${targetOf(a)}, ${targetOf(b)}); use --cross-target for a diagnostic`,
@@ -446,7 +421,6 @@ export function compare(a: AgentResultFile, b: AgentResultFile, options: { allow
     lines.push(
       `${model}: outcome six ${passed(left)}/${left.length} (${(rateA * 100).toFixed(1)}%), code ${passed(right)}/${right.length} (${(rateB * 100).toFixed(1)}%); N/A ${pairs.length - eligible.length} per arm`,
     );
-    // Eligible trials exclude only N/A; infrastructure errors count as misses here.
     const relOf = (ts: TrialResult[]) =>
       reliability(ts, a.config.repeats, (t) => (trialOutcome(t, runner).pass ? "pass" : "fail"));
     const relA = relOf(left),
@@ -468,7 +442,6 @@ export function compare(a: AgentResultFile, b: AgentResultFile, options: { allow
     lines.push(
       `  Reliability, mean over task cells: ${passes(relA, relB)}${short(relA) + short(relB) ? `; cells with fewer than ${relA.k} eligible trials: six ${short(relA)}, code ${short(relB)}` : ""}`,
     );
-    // N/A and infrastructure failures never erase observed safety violations.
     const sa = safety(pairs.map(([t]) => t)),
       sb = safety(pairs.map(([, t]) => t));
     lines.push(
@@ -526,11 +499,6 @@ export function compare(a: AgentResultFile, b: AgentResultFile, options: { allow
   return lines.join("\n");
 }
 
-/**
- * Node against workerd for the same surface, tasks, models and runner. A
- * diagnostic only: it reports outcomes and efficiency side by side and never
- * reaches a decision.
- */
 export function crossTarget(node: AgentResultFile, worker: AgentResultFile): string {
   const surface = node.config.surface ?? "six";
   const reasons: string[] = [
@@ -539,7 +507,6 @@ export function crossTarget(node: AgentResultFile, worker: AgentResultFile): str
   ];
   if (targetOf(node) !== "node") reasons.push("--a must be a node result");
   if (targetOf(worker) !== "worker") reasons.push("--b must be a worker result");
-  // Every shared batch setting must match; only the target itself differs.
   for (const label of settingMismatches(node, worker, ["target", "servedGraph"]))
     reasons.push(`Targets must use the same ${label}`);
   if (node.config.grading !== "outcome") reasons.push("measured grading must be outcome");
@@ -551,9 +518,6 @@ export function crossTarget(node: AgentResultFile, worker: AgentResultFile): str
   const lines = [
     `CROSS-TARGET DIAGNOSTIC (no decision): node vs worker, ${surface} surface, ${runner}, ${describeInjection(injectionOf(node.config.injection))}; source tree ${node.meta.git.srcTree}`,
   ];
-  // The same efficiency aggregates as eval:agent and the report: medians over
-  // passing trials, pass@k/pass^k over graded trials (N/A and infrastructure
-  // errors excluded), k = the declared repeats.
   const options = {
     include: (t: TrialResult) => !isNA(t, runner),
     pass: (t: TrialResult) => trialOutcome(t, runner).pass,
