@@ -356,15 +356,21 @@ export default defineConfig((env) => ({
 // { "binding": { "source": "deadbolt", "reference": "deadbolt://agents/crm/credential" }, "verify": "test" }
 ```
 
-| Option      | Default      | Meaning                                                                                                                                                                                                                                                 |
-| ----------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`        | required     | The source id each binding stores.                                                                                                                                                                                                                      |
-| `allow`     | required     | Vault names, or prefixes `deadbolt://<vault>/` or `deadbolt://<vault>/<item>/`. A prefix naming no vault, such as `deadbolt://`, and an item prefix whose item is 4 or more hex digits, such as `deadbolt://agents/beef/`, are refused at construction. |
-| `fields`    | required     | The exact field names this source may read, such as `credential` or `password`. Never `otp` or `totp`.                                                                                                                                                  |
-| `env`       | required     | The process environment, such as `process.env` or the `env` a config function receives. Only `HOME`, `PATH`, `USER`, `LOGNAME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `DEADBOLT_HOME` are passed on.    |
-| `title`     | `"Deadbolt"` | What the operator page calls the source.                                                                                                                                                                                                                |
-| `command`   | `"deadbolt"` | The CLI, looked up on `PATH` unless absolute. Give an absolute path when the service's `PATH` lacks it.                                                                                                                                                 |
-| `timeoutMs` | `10000`      | One resolution's deadline, including the status checks before and after the read.                                                                                                                                                                       |
+Options:
+
+- `id` (required): the source id each binding stores.
+- `allow` (required): vault names, or prefixes `deadbolt://<vault>/` or
+  `deadbolt://<vault>/<item>/`. A prefix naming no vault, and an item prefix
+  whose item is 4 or more hex digits (`deadbolt://agents/beef/`), are refused
+  at construction.
+- `fields` (required): the exact field names this source may read, such as
+  `credential`. Never `otp` or `totp`.
+- `env` (required): the process environment. Only `HOME`, `PATH`, `USER`,
+  `LOGNAME`, `TMPDIR`, `DEADBOLT_HOME` and the `XDG_RUNTIME_DIR`,
+  `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` variables pass on.
+- `title` (`"Deadbolt"`): the operator page's name for the source.
+- `command` (`"deadbolt"`): the CLI, looked up on `PATH` unless absolute.
+- `timeoutMs` (`10000`): one resolution's deadline, status checks included.
 
 The `@zackbart/connecta/deadbolt` export resolves only under the `node`
 condition. A Workers bundle, built with the `workerd`, `worker` and `browser`
@@ -393,8 +399,6 @@ Host rules:
   names that hold stored credentials in every allowed vault. Connecta also
   refuses any value of exactly 6 to 8 ASCII digits, the shape of every such
   code, so a numeric PIN of that length cannot be bound.
-- `deadbolt debug daemon status --json`, run as the connecta user, shows
-  whether the daemon runs unlocked, without values or starting it.
 
 References:
 
@@ -413,12 +417,9 @@ References:
   between the checks goes unseen; only a process running as the daemon's OS
   user could do it, and Deadbolt already lets such a process read every
   unlocked vault.
-- Names may contain plain spaces, but not leading or trailing spaces, other
-  whitespace such as a no-break space, `/`, `%`, control characters or
-  invisible format characters. Deadbolt trims Unicode whitespace from a
-  reference, so refusing it keeps both sides reading the same parts. Rename an
-  item whose title holds `/` or `%`; the percent-encoded form Deadbolt accepts
-  is refused here like every `%`.
+- Names may contain plain interior spaces, but no other whitespace, `/`, `%`,
+  control or invisible format characters, so Deadbolt's Unicode trimming
+  changes nothing. Rename an item whose title holds `/` or `%`.
 
 How a read runs:
 
@@ -433,11 +434,8 @@ How a read runs:
 - At most 64 KiB of value is read. Larger output, or output that is not
   UTF-8, is refused. Neither stream reaches an error, a log or a failure
   record.
-- `deadbolt read` exits 1 both for a missing entry and for a failure inside a
-  healthy daemon, and no exit code or structured output tells them apart.
-  Connecta matches the read's stderr against Deadbolt's messages for a
-  missing or ambiguous item and a missing or empty field: `not_found` needs
-  one of them and the store still unlocked with the same vault.
+- Exit 1 means both a missing entry and an internal failure. Connecta matches
+  stderr, never relayed, against Deadbolt's missing-entry messages.
 
 | CLI outcome                                                     | Failure       | Code            | Retryable |
 | --------------------------------------------------------------- | ------------- | --------------- | --------- |
