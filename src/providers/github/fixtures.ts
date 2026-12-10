@@ -11,7 +11,6 @@ export const fixture = {
   name: "github", options,
   cases: [{ label: "default", options: {} }, { label: "padded-purpose", options: { purpose: "  Audit fixture  " } }],
   create(id = "fixture", overrides: Partial<Parameters<typeof github>[1]> = {}) { return github(id, { ...options, ...overrides }); },
-  // Scope-aware REST conventions are covered by provider-local fixtures.
   conventions: undefined,
 };
 

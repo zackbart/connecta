@@ -13,7 +13,6 @@ const RequestId = Schema.String.check(matches("^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$"
     "Stable identifier for this exact intent, unique across all requests in this company; at most 50 ASCII letters, digits, underscores or hyphens. Never reuse for changed content.",
 });
 const DateOnly = Schema.String.check(matches("^\\d{4}-\\d{2}-\\d{2}$"));
-// Decimal strings avoid binary arithmetic and caller-side cents conversion. Conversion only encodes a JSON number.
 const Amount = Schema.String.check(matches("^(?:0|[1-9]\\d{0,8})\\.\\d{2}$")).annotate({
   description:
     "Positive decimal currency units with exactly two fractional digits, at most 999999999.99; never integer cents. One service unit per line.",
@@ -53,7 +52,6 @@ const charge = Effect.flatMap(Budget, (budget) => budget.charge).pipe(
   ),
 );
 
-/** Totals and tax are vendor-computed; the authored references, dates and service prices must agree. */
 function matchesInvoice(record: Record<string, unknown>, args: typeof InvoiceInput.Type): boolean {
   const lines = Array.isArray(record["Line"]) ? record["Line"] : [];
   const services = lines.filter((line) => object(line)["DetailType"] === "SalesItemLineDetail");

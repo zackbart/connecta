@@ -1,7 +1,5 @@
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 
-// Overflow fixture regressions cover reset headers, candidate credentials,
-// pagination, privacy and single-send recovery.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectorCallError } from "../../errors.js";
 import { overflow } from "./index.js";
@@ -261,7 +259,6 @@ describe("INV-5: a program on an Overflow connection", () => {
   const API_KEY = "31d1467ffa4262cf71b1a600f2d8a425";
   const DONOR = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
 
-  /** One read that registers the credentials and returns `answer`, then one write holding `phone`. */
   const program = async (answer: string, phone: string, values: Record<string, string> = {}) => {
     calls.length = 0;
     queue({ body: { data: [{ name: answer }], totalCount: 1 } }, { status: 204 });
@@ -364,7 +361,6 @@ describe("overflow() credential probe", () => {
       ok: false,
       message:
         "No Overflow client id and API key are configured for this connector. Call authorize_connector for recovery options; an operator adds both fields in this connection in the operator UI.",
-      // An incomplete candidate is refused before anything is sent.
       failure: "rejected",
     });
     expect(calls).toHaveLength(before);

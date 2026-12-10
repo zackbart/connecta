@@ -38,19 +38,7 @@ export type OverflowEnvironment = keyof typeof OVERFLOW_API_BASE_URLS;
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 
-/**
- * Overflow documents 120 requests per minute per API client, metered in a
- * fixed 60-second window that opens on the first request
- * (docs.overflow.co/api-reference/rate-limiting). A rolling 60-second window
- * of 120 calls is the conservative reading of that: no 60-second span it
- * admits can exceed the fixed window's allowance. It is still a per-runtime
- * approximation, not an enforcement — every isolate or process keeps its own
- * counter, and any other integration using the same client id spends the same
- * allowance without this counter seeing it. `maxConcurrency: 4` is connecta's
- * choice rather than Overflow's: an averaged budget cannot stop one
- * `execute_code` program from firing a whole minute's allowance in one tick,
- * and the concurrency bound is what keeps a fan-out from tripping the 429.
- */
+// Upstream: https://docs.overflow.co/api-reference/rate-limiting Overflow meters 120 requests per minute per API client in a fixed window
 const OVERFLOW_ADMISSION: ConnectorCallAdmissionPolicy = {
   rules: [
     {
@@ -134,7 +122,6 @@ export const overflow = defineApiProvider<OverflowOptions>({
   pageSize: { default: DEFAULT_PAGE_SIZE, max: MAX_PAGE_SIZE },
   credential: API_KEY_CREDENTIAL,
   authenticate,
-  // docs.overflow.co/api-reference/authentication: "Public identifier"; x-api-key is the secret.
   publicIdentifierHeaders: ["x-client-id"],
   admit,
   errors,

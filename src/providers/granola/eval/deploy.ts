@@ -1,4 +1,3 @@
-/** Node-free: the agent Worker bundles this into workerd. */
 import { granola } from "@zackbart/connecta/providers/granola";
 import type { ProviderDeploy } from "../../../../eval/support/provider-eval.js";
 

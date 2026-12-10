@@ -1,5 +1,3 @@
-// GitHub's finite REST complement. App JWT discovery and minting remain private
-// auxiliary requests; rejected installation tokens renew on the next call only.
 import { Effect, Schema } from "effect";
 import { indexedVendor } from "../_shared/rest/kit.js";
 import { githubIndex, GITHUB_HATCH } from "./lib/discovery.js";
@@ -46,15 +44,11 @@ function rate(input: Classified) {
   };
 }
 
-// GitHub's permission and scope headers are vendor-controlled text. A header
-// that is not wholly the documented shape is dropped, never partly repeated,
-// so nothing but a bounded permission or scope name reaches an agent.
 const PERMISSION = /^[a-z][a-z0-9_]{0,63}=(?:read|write|admin)$/;
 const OAUTH_SCOPE = /^[a-z][a-z0-9_]{0,31}(?::[a-z][a-z0-9_]{0,31})?$/;
 const MAX_ALTERNATIVES = 4;
 const MAX_NAMES = 8;
 
-/** `a=read,b=read; c=read` lists alternative sets, each needing all its members. */
 function acceptedPermissions(header: string | undefined): string | undefined {
   if (!header?.trim()) return undefined;
   const sets = header.split(";").map((set) => set.split(",").map((name) => name.trim()));
@@ -72,7 +66,6 @@ function scopeNames(header: string | undefined): string[] | undefined {
   return names.length <= MAX_NAMES && names.every((name) => OAUTH_SCOPE.test(name)) ? names : undefined;
 }
 
-/** The accepted scopes this token does not already hold; an unreadable held list cannot subtract. */
 function missingScopes(accepted: string | undefined, held: string | undefined): string | undefined {
   const needed = scopeNames(accepted);
   if (!needed) return undefined;
@@ -90,13 +83,7 @@ const OTHER_CAUSES =
 const REMEDIES =
   "A rate limit or lockout clears with time; a confirmed permission or repository gap needs the App owner and installation owner; a confirmed policy or IP restriction needs an administrator.";
 
-/**
- * A 403 establishes a refusal and not its cause: classification never reads
- * GitHub's prose, and the permission headers describe the endpoint rather than
- * this token. Each message says what is known, what is likely, then what to do.
- */
 function refused({ headers, operation, status }: Classified): Verdict {
-  // Only the App's own JWT is in play here, so no repository grant can explain it.
   if (operation.template === "/app/installations")
     return {
       code: "auth_required",
@@ -129,11 +116,6 @@ function denied(message: string): Verdict {
   return { code: "provider_permission_denied", retryable: false, words: () => message };
 }
 
-/**
- * GitHub documents a mint's 422 as a validation failure or spam protection, so
- * the status alone never establishes a permission gap. `missing` is the positive
- * evidence: requested permissions absent from GitHub's own installation record.
- */
 function refusedToken({ status, operation }: Classified): Verdict | undefined {
   if ((status !== 422 && status !== 403) || !/^\/app\/installations\/\d+\/access_tokens$/.test(operation.template))
     return undefined;
@@ -159,7 +141,6 @@ function refusedToken({ status, operation }: Classified): Verdict | undefined {
 
 export const errors: VendorErrors = {
   headers: ["x-accepted-github-permissions", "x-accepted-oauth-scopes", "x-oauth-scopes", "x-github-sso"],
-  // An SSO challenge carries a long signed URL, read only as far as its keyword.
   maxHeaderChars: 512,
   numericFacts: {
     retryAfterMs: {

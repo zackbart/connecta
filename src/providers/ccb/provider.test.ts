@@ -1,6 +1,3 @@
-// The CCB connection uses the provider kit over downstream OAuth. A fake
-// vendor exercises consent, token exchange, rotating refresh tokens, one-attempt
-// POST renewal, paging, sensitive fields and grant isolation.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CCB_MEDIA_TYPE, CCB_READ_SCOPES, CCB_WRITE_SCOPES, ccb, type CcbOptions } from "./index.js";
 import { oauthGrantKeys } from "../../storage/keys.js";
@@ -37,13 +34,6 @@ interface ApiRequest {
 
 type Route = (request: ApiRequest) => Response | undefined;
 
-/**
- * A CCB in miniature. Codes, access tokens, and refresh tokens are minted and
- * checked the way CCB documents them: a refresh returns a new pair and
- * revokes both old tokens at once, a spent refresh token answers 401
- * `invalid_grant` (CCB's status for every token error), and both the code
- * exchange and the refresh must carry the v2 Accept header.
- */
 function fakeCcb(apiOrigin = PROD_API) {
   let minted = 0;
   const codes = new Set<string>();
@@ -81,7 +71,6 @@ function fakeCcb(apiOrigin = PROD_API) {
         if (!refresh.delete(token)) {
           return Response.json({ error: "invalid_grant" }, { status: 401 });
         }
-        // Rotation revokes the previous access token with the refresh token.
         access.delete(`access-${token.split("-")[1]}`);
         return issue();
       }
@@ -146,12 +135,10 @@ function json(body: unknown, headers: Record<string, string> = {}, status = 200)
   });
 }
 
-/** Answer one path (exact, template-free) with one response. */
 function on(method: string, path: string, respond: (request: ApiRequest) => Response): Route {
   return (request) => (request.method === method && request.url.pathname === path ? respond(request) : undefined);
 }
 
-/** Start, consent, and finish one grant through the connector's own hooks. */
 async function authorize(connector: Connector, ctx: () => ConnectorContext, fake: Fake): Promise<URL> {
   const started = await connector.startAuth!(ctx());
   expect(started.state).toBe("auth_required");
@@ -163,7 +150,6 @@ async function authorize(connector: Connector, ctx: () => ConnectorContext, fake
   return authorizationUrl;
 }
 
-/** A connected connector with a fake CCB behind it. */
 async function connected(overrides: Partial<CcbOptions> = {}) {
   const fake = fakeCcb(overrides.environment === "sandbox" ? SANDBOX_API : PROD_API);
   install(fake);
@@ -456,7 +442,6 @@ describe("ccb() reads", () => {
     });
     expect(dropped.fake.requests).toHaveLength(beforeUpload);
 
-    // An argument cannot widen it; only the deployment's option can.
     const returned = await connected({ access: "read-write", sensitiveFields: "return" });
     returned.fake.route(...routes);
     expect((await returned.call("ccb_api_read", { path: "/individuals/42" })).data).toMatchObject({
@@ -512,7 +497,6 @@ describe("ccb() typed failures (H11)", () => {
     );
     fake.route(on("GET", "/groups/5", () => json({ message: value }, {}, 400)));
     const failed = await failure(Promise.resolve(connector.callTool("get_group", { groupId: 5 }, context)));
-    // Longer than the detail's bound with no boundary to cut at, so none of it stays.
     expect(failed.message).toBe("CCB returned HTTP 400.");
   });
 
@@ -566,12 +550,9 @@ describe("ccb() escape hatches (H14)", () => {
       fake.expireAccess();
       expect(await failure(call(tool, args))).toMatchObject({ code: "connector_call_failed", retryable: false });
       expect(fake.requests.filter((request) => request.url.pathname === path)).toHaveLength(1);
-      // The renewed grant serves the deliberate repeat.
       expect((await call(tool, args))[tool === "search_records" ? "items" : "data"]).toEqual(result);
       expect(fake.requests.filter((request) => request.url.pathname === path)).toHaveLength(2);
     }
-    // The static grant discards at most 1 MiB of a 401 challenge, independently
-    // of CCB's 8 MiB resource ceiling. No oversized challenge starts renewal.
     for (const [tool, args, method, path, code] of [
       ["get_group", { groupId: 5 }, "GET", "/groups/5", "connector_call_failed"],
       [

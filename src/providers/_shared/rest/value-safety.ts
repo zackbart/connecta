@@ -1,49 +1,4 @@
 import { isRecord } from "../json.js";
-// Value safety for every REST vendor: no tool response,
-// success or error, returns a credential (API, service, or bypass tokens,
-// signing secrets, bearer URLs, private keys, temporary credentials, auth
-// headers, authorization verifiers) or a stored secret value (environment
-// variables, secret items), unless a reviewed named tool exists to return it.
-//
-// One mechanism, strongest layer first:
-//
-// 1. Refuse by operation. `scripts/value-safety.mjs` flags every operation in
-//    a vendor's pinned spec whose response may carry one; `providers:spec`
-//    commits the result as `value-safety.candidates.json`. Each needs a
-//    reviewed verdict in the vendor's `value-safety.ts` table, and the shared
-//    harness (`test/fixtures/value-safety.ts`) fails on any flagged operation
-//    without one, a stale pin, a verdict for an operation the index lacks, a
-//    flagged field no verdict accounts for, or a refusal that reaches
-//    transport.
-// 2. Reviewed field paths for `redact` verdicts, on every success body the
-//    vendor returns (generic tools, HEAD data, named tools, uploads, logs),
-//    after any envelope unwrap and before cursors or `select` read it; then
-//    resource rules on every object whose type discriminator they name,
-//    wherever an expansion, list, or event embeds it.
-// 3. A key-name heuristic, defense in depth only, over every body: any
-//    subtree under a credential-named key, labelled or typed secret records,
-//    environment containers, header rules, and URLs with userinfo or
-//    credential query parameters.
-// 4. Errors: an operation with a verdict, or whose request accepts a
-//    credential-named field, answers failures with the vendor's codes and
-//    statuses but never its text (`withholdsErrors`), unless its review
-//    found its errors cannot echo a stored secret (`vendorErrors`).
-//
-// Residual risk: a secret a person typed into a free-text
-// name, description, log line, or identifier is out of scope.
-//
-// Sent-secret redaction runs first, in the provider kit's parse pass, so a
-// rule that decides on a value can find the placeholder where the vendor
-// wrote what the rule matches. Every such decision input fails closed
-//: an altered type discriminator applies every resource rule; an
-// altered label or type makes a secret record or a header rule; an altered
-// URL scheme or parameter name withholds the whole URL or its value; an
-// altered key withholds its value; a placeholder that may stand for a
-// credential's public prefix withholds the remainder after it.
-//
-// The key-name rules combine Cloudflare's and Vercel's former engines.
-// URL policy and exemptions are reviewed per vendor in its table (`keep`,
-// `fields`, `scopeMaps`, `envBodies`, `embeddedUrls`).
 import { ConnectorCallError } from "../../../errors.js";
 import {
   bareReferenceEnd,
@@ -55,7 +10,6 @@ import {
 import type { JsonSchema } from "../../../types.js";
 import type { Operation, OperationIndex } from "./operation-index.js";
 
-/** What a removed secret reads as: the placeholder sent-secret redaction writes too. */
 export { REDACTED };
 
 /** Credential vocabulary over normalized names, matched anywhere; mirrors `scripts/value-safety.mjs`. */
@@ -88,7 +42,6 @@ export const CREDENTIAL_WORDS = [
 export const CREDENTIAL_SUFFIX =
   /(tokens?|secrets?|passwords?|passphrases?|privatekeys?|apikeys?|authkey|authorization|cookies?|signature|jwts?|credentials?|psks?|streamkeys?|uploadurl|signedurl|jwks?|verifier|devicecode|bypass)$/;
 
-/** Request fields that carry secrets into a vendor without naming a credential: headers, environment values, bindings. */
 const INPUT_CONTAINERS = /(envvars|environmentvariables|bindings|headers?)$/;
 
 /** Suffixes of metadata about a credential (ids, prefixes, last four, counts, expiry, scopes); mirrors the script. */
@@ -145,7 +98,6 @@ export const METADATA_NAMES = [
   "bypasssystem",
 ];
 
-/** Keys whose contents are environment variables, whatever their `key` or `type` says. */
 const ENV_CONTAINERS = new Set([
   "env",
   "envs",
@@ -157,7 +109,6 @@ const ENV_CONTAINERS = new Set([
   "sharedenvvars",
 ]);
 const ENV_VALUE_FIELDS = ["value", "vsmValue", "legacyValue", "decryptedValue"];
-/** The fields of a labelled or typed secret record that hold what the label names. */
 const LABELLED_VALUE_FIELDS = new Set([...ENV_VALUE_FIELDS, "args", "text"]);
 const URL_PARAM_STRONG = /token|secret|password|passwd|passphrase|signature|jwt|credential|bypass|authorization/i;
 const URL_PARAM_WEAK = /key|auth|code|sig$/;
@@ -178,11 +129,8 @@ function credentialFragment(fragment: string): boolean {
   });
 }
 const URL_SHAPE = /^[a-z][a-z0-9+.-]*:\/\//i;
-/** What makes a string text rather than one whole URL: whitespace, quotes, escapes, entities, Markdown. */
 const TEXT = /[\s<>"'`\\]|&(?:#|[a-z]+;)|\]\(/i;
-/** The fields of a header, cookie, or query rule that hold the matched or set value. */
 const HEADER_RULE_VALUES = new Set(["value", "values", "args"]);
-/** Keys whose absolute URL is a route or redirect destination. */
 const DESTINATION_KEYS = new Set(["dest", "destination", "location"]);
 const MAX_DEPTH = 48;
 
@@ -225,54 +173,25 @@ export type ValueSafetyVerdict =
       readonly errors?: "vendor";
     };
 
-/** One field name reviewed for a whole vendor whose objects repeat across operations (Stripe's). */
 interface FieldReview {
   readonly verdict: "redact" | "keep";
   readonly reason: string;
 }
 
-/**
- * A reviewed rule for one resource type, applied to every object whose
- * discriminator names it wherever a response embeds it: the top level, a list,
- * a search result, an expansion, an event's `data.object`. Operation verdicts
- * review what an operation returns by shape; resource rules are the backstop
- * for what expansions can put anywhere.
- */
-/**
- * When an object is provably unbound (a guest Checkout Session), stated as
- * data so `providers:spec` can hold it to the pinned schema: every binding
- * field the schema has must be listed, in `bindings` or, with a reason, in
- * `unbound`.
- */
 interface GuestCondition {
-  /**
-   * Fields that bind the object to an identity or its saved methods. Each
-   * must be absent, null, empty, or one of the listed values that bind
-   * nothing (`customer_creation: "if_required"`).
-   */
   readonly bindings: Readonly<Record<string, readonly string[]>>;
-  /** Identity-named fields that bind nothing (guest prefill or collected details), with the reason. */
   readonly unbound: Readonly<Record<string, string>>;
-  /** Fields whose value must be one of these (a Checkout Session's `mode: "payment"`). */
   readonly requires?: Readonly<Record<string, readonly string[]>>;
 }
 
 interface ResourceRule {
   readonly reason: string;
-  /** Reviewed paths relative to the object, in the operation path language. */
   readonly paths?: readonly string[];
-  /**
-   * Fields whose string is a payer-facing URL the resource exists to hand out
-   * (a guest Checkout page), returned without URL sanitizing: its fragment is
-   * opaque state the page needs. With `guest`, only while the object is
-   * provably a guest's; otherwise its `withheld` paths go.
-   */
   readonly verbatim?: readonly string[];
   readonly guest?: GuestCondition;
   readonly withheld?: readonly string[];
 }
 
-/** Deny by default: an object is a guest's only when no binding field holds anything but a reviewed guest value. */
 function guestOnly(resource: Readonly<Record<string, unknown>>, guest: GuestCondition): boolean {
   for (const [field, allowed] of Object.entries(guest.bindings)) {
     const value = resource[field];
@@ -288,9 +207,7 @@ function guestOnly(resource: Readonly<Record<string, unknown>>, guest: GuestCond
 }
 
 interface ResourceRules {
-  /** The field that names an object's type (Stripe's `object`). */
   readonly key: string;
-  /** Sibling fields holding a partial copy of a discriminated object (an event's `previous_attributes`). */
   readonly partials?: readonly string[];
   readonly rules: Readonly<Record<string, ResourceRule>>;
 }
@@ -373,7 +290,6 @@ function metadataName(normalized: string): boolean {
   );
 }
 
-/** Vercel's former rule: a credential word anywhere in a name that is not metadata. Its value goes whole. */
 function containsCredential(normalized: string): boolean {
   return CREDENTIAL_WORDS.some((word) => normalized.includes(word)) && !metadataName(normalized);
 }
@@ -388,55 +304,32 @@ export function credentialName(name: string): boolean {
   return containsCredential(normalized) || CREDENTIAL_SUFFIX.test(normalized);
 }
 
-/** A rule's test over one decision input; an input redaction altered passes it. */
 function decides(input: unknown, test: (input: string) => boolean): boolean {
   return typeof input === "string" && (redactionAltered(input) || test(input));
 }
 
-/** Value safety's own `@keys` placeholders, which no redaction of a vendor's key wrote. */
 const PLACEHOLDER_KEYS = new WeakSet<object>();
 
-/**
- * Whether redaction altered one of a record's keys, so no key-based decision
- * about it can be read. Parsed JSON keeps its keys; text the kit
- * redacted whole and a result hook parsed after it (NDJSON, log streams) can
- * carry the placeholder in one.
- */
 function keysAltered(value: JsonRecord): boolean {
   return !PLACEHOLDER_KEYS.has(value) && Object.keys(value).some(redactionAltered);
 }
 
-/** What may come before a URL's first placeholder when redaction took part of its scheme or authority. */
 const SCHEME_PREFIX = /^(?:[a-z][a-z0-9+.-]*(?::\/{0,2})?)?$/i;
 
-/**
- * Whether redaction altered the scheme a whole-string URL decision reads
- *: the text is no longer URL-shaped, everything before its first
- * placeholder could begin a URL, and more than placeholders follows it. A
- * URL a vendor sends holds no whitespace.
- */
 function alteredScheme(text: string): boolean {
   if (!redactionAltered(text) || URL_SHAPE.test(text) || /\s/.test(text)) return false;
   const at = text.indexOf(REDACTED);
   return SCHEME_PREFIX.test(text.slice(0, at)) && text.slice(at).replaceAll(REDACTED, "") !== "";
 }
 
-/**
- * Every place a parameter name can sit in a URL's path, query, or fragment:
- * each run before an `=` since the last `/`, `?`, `&`, `#`, `;`, or `=`. A
- * name redaction altered, or a separator it took, leaves the placeholder in
- * one of them.
- */
 function parameterNames(text: string): string[] {
   return text.split(/[/?&#;]/).flatMap((part) => part.split("=").slice(0, -1));
 }
 
-/** Whether a fragment carries a placeholder other than the one value safety writes for a withheld fragment. */
 function alteredFragment(fragment: string): boolean {
   return redactionAltered(fragment) && fragment !== REDACTED;
 }
 
-/** A URL without userinfo, credential query parameters, or a credential-looking fragment; anything unparseable is withheld. */
 function sanitizeUrl(value: string, credentials = true): string {
   let url: URL;
   try {
@@ -450,7 +343,6 @@ function sanitizeUrl(value: string, credentials = true): string {
     url.password = "";
     changed = true;
   }
-  // A snapshot of the names: setting a parameter while iterating the live list is unsafe.
   for (const name of credentials ? Array.from(url.searchParams.keys()) : []) {
     if (credentialParameter(name)) {
       url.searchParams.set(name, REDACTED);
@@ -461,20 +353,13 @@ function sanitizeUrl(value: string, credentials = true): string {
     url.hash = "";
     changed = true;
   }
-  // An ordinary URL comes back exactly as the vendor sent it.
   return changed ? url.toString() : value;
 }
 
-// Embedded URLs in reviewed REST text lose credential-bearing queries and
-// fragments. AWS and Google signing parameters are withheld globally. The
-// destination scanner also drives generic write admission for copied placeholders.
-
-/** An `=`, plain or encoded, as a signing parameter's name ends with one. */
 const EQUALS = /=|%(?:25)*3d|&(?:amp(?:;|(?=#))|#0*38;?|#x0*26;?)*(?:#0*61;?|#x0*3d;?|equals;?)|\\u003d/iy;
 const EQUALS_BEFORE = new RegExp(`(?:${EQUALS.source})$`, "i");
 const AMP_REFERENCE = String.raw`&(?:amp(?:;|(?=#))|#0*38;?|#x0*26;?)*`;
 
-/** Fixed ASCII name units, matched in source coordinates without decoding or rewriting the text. */
 function signingName(text: string): string {
   return Array.from(text, (char) => {
     const codes = [...new Set([char.toLowerCase().charCodeAt(0), char.toUpperCase().charCodeAt(0)])];
@@ -484,24 +369,16 @@ function signingName(text: string): string {
   }).join("");
 }
 
-/** Established signing names and withheld suffixes, retaining each unit's source spelling. */
 const SIGNING_PARAM = new RegExp(
   `${signingName("x-")}(?:${signingName("amz")}|${signingName("goog")})${signingName("-")}(?:(?:${["signature", "credential", "security-token"].map(signingName).join("|")})(?:${EQUALS.source})|\\[redacted\\])`,
   "gi",
 );
-/**
- * One encoded character at the start of link text: a percent escape, an HTML
- * character reference, a `\u` or `\x` escape, or a Markdown backslash escape.
- */
 const LEADING_ESCAPE =
   /^(?:%([0-9a-f]{2})|&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt|quest|num|semi|equals|sol|percnt|bsol));?|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\)/i;
-/** One encoded character just before a host: the same escapes, read backwards over a few characters. */
 const TRAILING_ESCAPE =
   /(?:%(?:25){0,4}([0-9a-f]{2})|&(?:#0{0,6}(\d{1,7})|#x0{0,6}([0-9a-f]{1,6})|([a-z]{2,6}));?|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\)$/i;
-/** Every escape in link text, decoded together; an unknown entity name stays as written. */
 const ESCAPES =
   /%([0-9a-f]{2})|&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));?|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(?=[^a-z0-9])/gi;
-/** One slash however it is spelled, read forwards. */
 const SLASH = /\/|\\\/|%(?:25){0,4}2f|&#0{0,6}47;?|&#x0{0,6}2f;?|&sol;?|\\u002f|\\x2f/iy;
 const NAMED: Readonly<Record<string, string>> = {
   amp: "&",
@@ -524,10 +401,8 @@ const NAMED: Readonly<Record<string, string>> = {
   period: ".",
 };
 
-/** The same escapes as a recipient decodes them: numeric references with any leading zeros, and named references up to 32 characters. */
 const RECIPIENT_ESCAPES =
   /%([0-9a-f]{2})|&(?:#0*(\d{1,7})|#x0*([0-9a-f]{1,6})|([a-z][a-z0-9]{1,31}));?|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})|\\(?=[^a-z0-9])/gi;
-/** WHATWG's ASCII-valued named references; every other one decodes to non-ASCII and cannot spell the marker or a URL delimiter. */
 const RECIPIENT_NAMED: Readonly<Record<string, string>> = {
   amp: "&",
   apos: "'",
@@ -572,20 +447,15 @@ const RECIPIENT_NAMED: Readonly<Record<string, string>> = {
   vert: "|",
   verticalline: "|",
 };
-/** The longest scheme read back from its `:`. */
 const MAX_SCHEME = 32;
 const SCHEME_CHAR = /[a-z0-9+.-]/i;
-/** What may open a scheme-less `//host`: whitespace or punctuation that opens a link, value, or attribute. */
 const OPENS_LINK = /[\s"'`(<[{=,;|]/;
-/** Punctuation that may close the syntax around a link; it carries no secret, so it comes back. */
 const TRAILING = /[)\]}.,;:!*_~`\\]/;
 
-/** Code points past Unicode's range decode to nothing rather than throw. */
 function codePoint(value: number): string {
   return value <= 0x10ffff ? String.fromCodePoint(value) : "";
 }
 
-/** The character an escape's groups spell: percent, decimal, hex, name, `\u`, `\x`; a bare backslash spells nothing. */
 function unescaped(
   groups: ReadonlyArray<string | undefined>,
   named: Readonly<Record<string, string>> = NAMED,
@@ -599,12 +469,6 @@ function unescaped(
   return "";
 }
 
-/**
- * Whether link text opens its query or fragment here once decoded as a
- * browser, a Markdown renderer, or a JSON parser would: `%3F`, `%253F`,
- * `&#63;`, `&amp;#35;`, `?`. Only the leading character matters, so
- * each round decodes one escape there: constant work.
- */
 function opener(text: string, at: number): "?" | "#" | undefined {
   let current = text.slice(at, at + 32);
   for (let round = 0; round < 4; round++) {
@@ -616,23 +480,14 @@ function opener(text: string, at: number): "?" | "#" | undefined {
   return current[0] === "?" || current[0] === "#" ? current[0] : undefined;
 }
 
-/** The character ending just before `at`, decoded if it is escaped, and how many characters spell it. */
 function charBefore(text: string, at: number): { char: string; length: number } {
   const escape = TRAILING_ESCAPE.exec(text.slice(Math.max(0, at - 16), at));
   const char = escape ? unescaped(escape.slice(1)) : undefined;
   if (escape && char) return { char, length: escape[0].length };
-  // A JSON-escaped slash, `\/`, is one slash.
   if (text[at - 1] === "/" && text[at - 2] === "\\") return { char: "/", length: 2 };
   return { char: text[at - 1]!, length: 1 };
 }
 
-/**
- * Where the link whose authority opens at `at` starts, or `-1` when no
- * authority opens there: `//` however spelled, after a scheme's `:`
- * (`https:`, `https%3A`), the text's start, or what opens a scheme-less
- * link (`src=//`, ` //`). A `//` after anything else (`example.com//`) is
- * part of a path.
- */
 function authorityAt(text: string, at: number): number {
   if (at === 0) return -1;
   const second = charBefore(text, at);
@@ -650,32 +505,22 @@ function authorityAt(text: string, at: number): number {
   return start < colon && (start === 0 || OPENS_LINK.test(text[start - 1]!)) ? start : -1;
 }
 
-/** Whether the `#` at `at` belongs to a numeric character reference (`&#38;`) rather than opening a fragment. */
 function reference(text: string, at: number): boolean {
   return text.charCodeAt(at - 1) === 0x26 && /[0-9x]/i.test(text[at + 1] ?? "");
 }
 
-/** Whitespace, a quote, or an angle bracket: where a link in text ends, read fail-closed. */
 function endsLink(code: number, char: string): boolean {
   if (code <= 0x20 || code === 0x22 || code === 0x27 || code === 0x3c || code === 0x3e) return true;
   return code > 0x7f && /\s/.test(char);
 }
 
-/** Where a signing parameter's value ends: its link's end, or the next parameter or closing bracket. */
 function endsValue(text: string, at: number): boolean {
   const code = text.charCodeAt(at);
   if (endsLink(code, text[at]!)) return true;
   if (code === 0x26 || code === 0x23 || code === 0x29 || code === 0x5d || code === 0x60) return true;
-  // `\/` is a JSON-escaped slash inside the value; any other backslash escapes what follows it.
   return code === 0x5c && text.charCodeAt(at + 1) !== 0x2f;
 }
 
-/**
- * Where a word at `start` holds a placeholder in place of a link's scheme
- * and host (`[redacted]/pkg?token=…`, `https:[redacted]…`), or `-1`:
- * redaction took the authority that makes text a link. A Markdown
- * label (`[redacted](…)`) is not one; its destination is read as a link.
- */
 function markerLed(text: string, start: number): number {
   let at = start;
   while (at < text.length && at - start <= MAX_SCHEME + 3 && /[a-z0-9+.:/-]/i.test(text[at]!)) at++;
@@ -686,10 +531,7 @@ function markerLed(text: string, start: number): number {
     : -1;
 }
 
-/** The authority immediately after a destination's scheme and slashes, however escaped. */
 function destinationHost(text: string, start: number): number | undefined {
-  // A scheme and three escaped characters (colon and slashes), each bounded
-  // as in charBefore. Never search a destination's path or query for another.
   for (let at = start; at < Math.min(text.length, start + MAX_SCHEME + 48); at++) {
     SLASH.lastIndex = at;
     if (!SLASH.test(text)) continue;
@@ -702,7 +544,6 @@ function destinationHost(text: string, start: number): number | undefined {
   return undefined;
 }
 
-/** CommonMark permits spaces/tabs and at most one line ending before a destination. */
 function markdownStart(text: string, at: number): number | undefined {
   let line = false;
   for (; at < text.length; at++) {
@@ -723,16 +564,10 @@ interface LinkSpan {
 }
 
 interface Link extends LinkSpan {
-  /** Where the link begins: its scheme, its `//`, or its Markdown destination. */
   start: number;
-  /** Where its authority begins, or its destination when it has none. */
   host: number;
 }
 
-/**
- * Read a destination once. Admission ends at its actual CommonMark close,
- * counting balanced and escaped parentheses, before inspecting its query.
- */
 function linkSpan(text: string, start: number, host: number, inline: boolean, crossRuns: boolean): LinkSpan {
   let depth = 0;
   let escaped = false;
@@ -771,19 +606,12 @@ function linkSpan(text: string, start: number, host: number, inline: boolean, cr
   return { cut, open, end };
 }
 
-/**
- * Visit each destination once, respecting its CommonMark close and encoded
- * delimiters. Redaction (`failClosed`) also reads a link whose scheme and
- * host redaction took; admission never does.
- */
 function* linkSpans(text: string, failClosed = false, crossRuns = false): Generator<Link> {
   const markers = failClosed && redactionAltered(text);
   for (let at = 0; at < text.length; at++) {
     const char = text[at]!;
     const marker = markers && (at === 0 || OPENS_LINK.test(text[at - 1]!)) ? markerLed(text, at) : -1;
     if (marker >= 0) {
-      // A placeholder opening a word stands where a link's scheme and host may have been.
-      // Its run is read once, query or not, and the scan resumes after it.
       const host = marker + REDACTED.length;
       const span = linkSpan(text, host, host, false, crossRuns);
       const start = at;
@@ -821,12 +649,8 @@ function* linkSpans(text: string, failClosed = false, crossRuns = false): Genera
   }
 }
 
-/** A credential-named parameter in a URL, rather than an assignment in prose. */
 function credentialQuery(text: string): boolean {
   let decoded = decodeLinkText(text, false);
-  // Decode the destination's enclosing percent layers only until its own
-  // opener is visible. Encoded &/# inside a proxy parameter remain data,
-  // rather than becoming parameters or a fragment of the outer URL.
   for (let round = 0; round < 4 && decoded[0] !== "?" && decoded[0] !== "#"; round++) {
     const next = decoded.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
     if (next === decoded) break;
@@ -835,7 +659,6 @@ function credentialQuery(text: string): boolean {
   const fragment = decoded.indexOf("#");
   if (fragment >= 0) {
     const words = decodeLinkText(decoded.slice(fragment + 1));
-    // A fragment redaction altered cannot be read.
     if (credentialFragment(words) || alteredFragment(words)) return true;
   }
   const query = fragment < 0 ? decoded : decoded.slice(0, fragment);
@@ -845,8 +668,6 @@ function credentialQuery(text: string): boolean {
     const pair = decodeLinkText(query.slice(at, end));
     const equals = pair.indexOf("=");
     at = end + 1;
-    // A component redaction altered with no readable name (its name, or its `=`, taken) may be a
-    // credential parameter's value, however encoded.
     if (pair !== REDACTED && redactionAltered(equals < 0 ? pair : pair.slice(0, equals))) return true;
     if (equals < 0) continue;
     const name = pair.slice(0, equals);
@@ -856,27 +677,20 @@ function credentialQuery(text: string): boolean {
   return false;
 }
 
-/** Remove a link's entire query/fragment, keeping its surrounding syntax. */
 function withholdLinkQueries(text: string): string {
   let out = "";
   let copied = 0;
   for (const { cut, open, end, start, host } of linkSpans(text, true)) {
-    // A parameter name redaction altered cannot be read, so the whole link goes.
     const whole = alteredLink(text.slice(host, end));
     if (!whole && (cut < 0 || !credentialQuery(text.slice(cut, end)))) continue;
     const from = Math.max(whole ? start : cut, copied);
-    // A reference's final semicolon belongs to the withheld query, not the surrounding prose.
-    // Search only this disjoint span, once, even when it ends in a long punctuation run.
     const ampersand = text.slice(from, end).lastIndexOf("&");
     const referenceEnd = ampersand < 0 ? -1 : characterReferenceEnd(text, from + ampersand);
     let keep = end;
     while (keep > from + 1 && TRAILING.test(text[keep - 1]!)) {
-      // A signing pass may already have replaced the final parameter. Its
-      // closing bracket belongs to the value, not the surrounding Markdown.
       if (keep === referenceEnd || text.endsWith(REDACTED, keep)) break;
       keep--;
     }
-    // A query with nothing in it.
     if (keep <= from + 1) continue;
     out += `${text.slice(copied, from)}${whole ? "" : open}${REDACTED}`;
     copied = keep;
@@ -884,7 +698,6 @@ function withholdLinkQueries(text: string): string {
   return copied === 0 ? text : out + text.slice(copied);
 }
 
-/** Whether redaction altered a parameter name in a link's own path, query, or fragment. */
 function alteredLink(link: string): boolean {
   return redactionAltered(link) && parameterNames(decodeLinkText(link)).some(redactionAltered);
 }
@@ -899,15 +712,12 @@ function withholdSigningParams(anchored: string): string {
     const named = signing ? signing.index + signing[0].length : -1;
     const alteredStart = altered?.start ?? -1;
     const boundary = altered?.value ?? -1;
-    // A complete altered-name boundary takes precedence over its withheld family suffix.
     const inferred =
       alteredStart >= 0 && (named < 0 || alteredStart < signing!.index || (alteredStart < named && boundary > named));
     const start = inferred ? alteredStart : named;
-    // Skip an existing complete placeholder, but still remove any suffix.
     const already = anchored.startsWith(REDACTED, start);
     const from = inferred && altered?.value !== undefined ? altered.value : already ? start + REDACTED.length : start;
     const end = valueEnd(anchored, from, inferred && altered?.value === undefined);
-    // Resume both scans after this value, as one scan would.
     SIGNING_PARAM.lastIndex = end;
     if (named >= 0 && named <= end) signing = SIGNING_PARAM.exec(anchored);
     if (altered && altered.start <= end) altered = alteredParameter(anchored, end);
@@ -921,7 +731,6 @@ function withholdSigningParams(anchored: string): string {
 const NAME_CHAR = /[\w.%~;-]/;
 const NAME_ESCAPE = new RegExp(Array.from("abcdefghijklmnopqrstuvwxyz0123456789_.~-", signingName).join("|"), "iy");
 
-/** Where a parameter's value ends, reading placeholders and character references whole. */
 function valueEnd(text: string, at: number, inferred: boolean): number {
   while (at < text.length) {
     const reference = Math.max(characterReferenceEnd(text, at, inferred), bareReferenceEnd(text, at, inferred));
@@ -933,33 +742,15 @@ function valueEnd(text: string, at: number, inferred: boolean): number {
   return at;
 }
 
-/**
- * The next placeholder that may hide a signing parameter, at or after `from`,
- * and its value boundary when a name is recognized. Redaction may have taken a signing name, its
- * `=`, and the start of its value, so a placeholder followed by any of a
- * value's base64 or base64url characters (`+`, `/`, `=`, `-`, `_` included)
- * or `%` escapes goes with them, however short. References count when they
- * spell credential data or an ampersand, including a short numeric prefix
- * when no semicolon ends the reference. One inside a name ending at an
- * encoded `=` (`&#61;`, `\u003d`) gives that value's start. A placeholder
- * right after an `=` with nothing readable after it is a withheld value.
- * Each placeholder is read once, resuming after its run.
- */
 function alteredParameter(text: string, from: number): { start: number; value?: number } | undefined {
   for (let at = text.indexOf(REDACTED, from); at >= 0;) {
     const tail = splitRemainder(text, at, endsValue);
-    // Read a possible name before inferring a value remainder: a name's encoded `=` or dash
-    // can otherwise look like the end of the remainder. A leading partial reference belongs
-    // to the name too; the placeholder may have removed its opening characters.
     if (!EQUALS_BEFORE.test(text.slice(Math.max(0, at - 64), at))) {
-      // The tail already read any earlier placeholders. Only its last one can lead a
-      // name beyond that tail; keep the redaction start so no earlier data is exposed.
       let end = text.lastIndexOf(REDACTED, tail.end - REDACTED.length) + REDACTED.length;
       while (end < text.length) {
         EQUALS.lastIndex = end;
         if (EQUALS.test(text)) return { start: at, value: EQUALS.lastIndex };
         NAME_ESCAPE.lastIndex = end;
-        // A later placeholder gets its own scan; never look ahead across it twice.
         if (text.startsWith(REDACTED, end)) break;
         else if (NAME_CHAR.test(text[end]!)) end++;
         else if (NAME_ESCAPE.test(text)) end = NAME_ESCAPE.lastIndex;
@@ -993,7 +784,6 @@ export function withholdEmbeddedUrlsIn(value: unknown): unknown {
 function mapStrings(value: unknown, cleanText: (text: string) => string, depth: number): unknown {
   if (typeof value === "string") return cleanText(value);
   if (typeof value !== "object" || value === null) return value;
-  // Deeper than any vendor's shape: withheld, as the heuristic does.
   if (depth > MAX_DEPTH) return REDACTED;
   if (Array.isArray(value)) {
     let changed = false;
@@ -1013,11 +803,6 @@ function mapStrings(value: unknown, cleanText: (text: string) => string, depth: 
   return changed ? Object.fromEntries(entries) : value;
 }
 
-/**
- * Link text decoded as a browser, a Markdown renderer, or a JSON parser
- * would, through up to four layers of escaping (`%255B`, `&amp;#91;`). Each
- * round is one linear pass.
- */
 function decodeLinkText(text: string, percent = true, escapes = ESCAPES, named = NAMED): string {
   for (let round = 0; round < 4; round++) {
     const next = text.replace(escapes, (token, ...groups: Array<string | undefined>) =>
@@ -1062,11 +847,6 @@ const WHITESPACE_REFERENCE = /&(?:tab;|newline;|#(?:9|1[03])(?!\d);?|#x[9ad](?![
 const URL_WHITESPACE = /[\t\n\r]/g;
 const LOOKAHEAD = 256;
 
-/**
- * Text as a recipient's HTML parser hands it to a URL parser: numeric references
- * without leading zeros, and references to a tab or line break as that character,
- * so a run that mixes both is one run.
- */
 function recipientText(text: string): string {
   return text.replace(LEADING_ZEROS, (_, hex?: string) => `&#${hex ?? ""}`).replace(WHITESPACE_REFERENCE, "\t");
 }
@@ -1094,13 +874,11 @@ const enum Segment {
   Value,
 }
 
-/** Marker progress and the current parameter's shape, over decoded characters with crossed runs removed. */
 interface MarkerState {
   matched: number;
   segment: Segment;
 }
 
-/** Advance by one decoded character; true once the marker is complete. */
 function step(state: MarkerState, char: string): boolean {
   if (char === REDACTED[state.matched]) state.matched++;
   else state.matched = char === "[" ? 1 : 0;
@@ -1120,12 +898,6 @@ function continuesMarker(text: string, from: number, to: number, matched: number
   return at === to || matched === REDACTED.length;
 }
 
-/**
- * Whether a URL parser stripping the run of tabs and line breaks before
- * `text[from, to)` would join it into the marker: the run splits the marker,
- * or follows a parameter with no value yet (`?`, `&key`, `?key=`) and the
- * word holds only key characters and `=` before the marker begins.
- */
 function crosses(state: MarkerState, text: string, from: number, to: number): boolean {
   if (from >= to) return false;
   if (state.matched > 0 && continuesMarker(text, from, to, state.matched)) return true;
@@ -1139,11 +911,6 @@ function crosses(state: MarkerState, text: string, from: number, to: number): bo
   return text[at] === "[" && continuesMarker(text, at, to, 0);
 }
 
-/**
- * Whether decoded link text holds the marker, crossing only the runs
- * `crosses` allows; any other run ends the reading. Each character is read at
- * most twice: once looking ahead from a run, once stepping.
- */
 function carriesMarker(text: string): boolean {
   const state: MarkerState = { matched: 0, segment: Segment.None };
   const end = text.length;
@@ -1163,7 +930,6 @@ function carriesMarker(text: string): boolean {
   return false;
 }
 
-/** The decoded words of a link read so far, fed once each; decoded tabs and line breaks pass through. */
 interface Crossing {
   state: MarkerState;
   fed: number;
@@ -1175,12 +941,6 @@ function feed(state: MarkerState, decoded: string): boolean {
   return false;
 }
 
-/**
- * The end of the literal run at `at` when the link continues across it. The
- * link's decoded text before the run and the bounded word after it are each
- * decoded once, so a link's crossings together read each source character at
- * most twice.
- */
 function crossRun(text: string, at: number, host: number, crossing: Crossing): number {
   if (feed(crossing.state, decodeRecipient(text.slice(Math.max(host, crossing.fed), at)))) return -1;
   let next = at;
@@ -1199,9 +959,6 @@ function crossRun(text: string, at: number, host: number, crossing: Crossing): n
 function carriesString(value: unknown, inspect: (text: string) => boolean): boolean {
   const pending: Array<{ value: unknown; leave?: boolean }> = [{ value }];
   const ancestors = new WeakSet<object>();
-  // JSON structure is bounded by the admitted request's bytes. Visit every key
-  // and value iteratively, without imposing a smaller node/depth limit. Reject
-  // cycles from direct callers; repeated non-cyclic references remain valid.
   while (pending.length > 0) {
     const { value: item, leave } = pending.pop()!;
     if (typeof item === "string") {
@@ -1300,9 +1057,6 @@ export async function refuseWithheldBase64(value: unknown, title: string, maxDec
   if (typeof value !== "string") {
     throw new ConnectorCallError("invalid_args", "Not sent: a base64 field must be a string.");
   }
-  // One decode, bounded by this field's own encoded length (at most 3/4 as
-  // many bytes), itself bounded by the host's request limit. Operation-specific
-  // value limits are independent of response caps and raw-upload caps.
   let decoded: string;
   try {
     decoded = atob(value);
@@ -1320,21 +1074,14 @@ export async function refuseWithheldBase64(value: unknown, title: string, maxDec
   await refuseWithheldUpload(bytes, title);
 }
 
-/**
- * A destination URL reduced to its origin: webhook, drain, and bearer URLs
- * can carry a secret in the path itself (`hooks.slack.com/services/…`), so
- * only the scheme and host come back.
- */
 function originOnly(value: unknown): unknown {
   if (value === null || value === undefined) return value;
-  // A destination given as several URLs (`{ traces: "https://…" }`) keeps its shape.
   if (Array.isArray(value)) return value.map(originOnly);
   if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, originOnly(item)]));
   if (typeof value !== "string") return REDACTED;
   try {
     const url = new URL(value);
     const bare = (url.pathname === "/" || url.pathname === "") && !url.search && !url.hash && !url.username;
-    // Scheme and host, never userinfo; `origin` reads "null" for non-web schemes (s3://).
     const base = `${url.protocol}//${url.host}`;
     return bare ? base : `${base}/${REDACTED}`;
   } catch {
@@ -1342,7 +1089,6 @@ function originOnly(value: unknown): unknown {
   }
 }
 
-/** Every label a record carries for its value: `key`, `name`, or a transform's `target.key`. */
 function labelsOf(value: JsonRecord): string[] {
   const labels: string[] = [];
   if (typeof value["key"] === "string") labels.push(value["key"]);
@@ -1352,10 +1098,6 @@ function labelsOf(value: JsonRecord): string[] {
   return labels;
 }
 
-/**
- * Whether a record's label names a credential, so its value or args are one.
- * A label redaction altered, or keys that may hide one, does too.
- */
 function credentialLabelled(value: unknown): boolean {
   if (!isRecord(value)) return false;
   const target = value["target"];
@@ -1366,32 +1108,26 @@ function credentialLabelled(value: unknown): boolean {
   );
 }
 
-/** A record typed as a secret (`secret_text`); a type redaction altered may have been one. */
 function typedSecret(value: JsonRecord): boolean {
   return keysAltered(value) || decides(value["type"], (type) => /secret/i.test(type));
 }
 
-/** A list item typed as an environment variable; a type redaction altered may have been one. */
 function envTyped(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return keysAltered(value) || decides(String(value["type"]), (type) => /env/i.test(type));
 }
 
-/** A header, cookie, or query rule (`request.headers`, `header`, `cookie`, `query`, …); likewise. */
 function headerLike(value: unknown): boolean {
   return isRecord(value) && (keysAltered(value) || decides(value["type"], (type) => /header|cookie|query/i.test(type)));
 }
 
-/** A route-like object: its `headers` are set on requests or responses. */
 function routeLike(value: JsonRecord): boolean {
   return keysAltered(value) || ["src", "source", "dest", "destination"].some((key) => key in value);
 }
 
-/** Every value of a headers map, or of a list of `{ key, value }` header pairs, withheld. */
 function headerValues(value: unknown): unknown {
   if (isRecord(value)) return Object.fromEntries(Object.keys(value).map((name) => [name, REDACTED]));
   if (Array.isArray(value)) {
-    // A pair whose keys redaction altered may hold its value under any of them.
     return value.map((item) =>
       !isRecord(item)
         ? item
@@ -1410,12 +1146,10 @@ function headerValues(value: unknown): unknown {
   return value;
 }
 
-/** A credential-named key's value: everything but null goes. */
 function withheld(value: unknown): unknown {
   return value === null || value === undefined ? value : REDACTED;
 }
 
-/** Every string under a credential-suffixed key, keeping the subtree's shape (Cloudflare's former rule). */
 function scrubStrings(value: unknown): unknown {
   if (typeof value === "string") return REDACTED;
   if (Array.isArray(value)) return value.map(scrubStrings);
@@ -1423,7 +1157,6 @@ function scrubStrings(value: unknown): unknown {
   return value;
 }
 
-/** One reviewed path, split into segments; `#url` is the same as an `origin:` prefix. */
 function parsePath(raw: string): { mode: "redact" | "url" | "origin"; segments: string[] } {
   let path = raw;
   let mode: "redact" | "url" | "origin" = "redact";
@@ -1458,7 +1191,6 @@ export function validPath(raw: string): boolean {
   return segments.length > 0 && segments.every((segment) => SEGMENT.test(segment));
 }
 
-/** Apply one reviewed path to a body in place of its value. */
 function applyPath(body: unknown, raw: string, transform?: (value: unknown) => unknown): unknown {
   const { mode, segments } = parsePath(raw);
   const step = (current: unknown, index: number): unknown => {
@@ -1479,7 +1211,6 @@ function applyPath(body: unknown, raw: string, transform?: (value: unknown) => u
         return step(item, index + 1);
       });
     }
-    // A named segment, a map, or its keys reached through a list applies to every item.
     if (Array.isArray(current)) return current.map((item) => step(item, index));
     if (segment === "{}") {
       if (!isRecord(current)) return current;
@@ -1499,7 +1230,6 @@ function applyPath(body: unknown, raw: string, transform?: (value: unknown) => u
   return step(body, 0);
 }
 
-/** A reviewed path as the key trail the heuristic walks: list markers dropped, `*` and `{}` match any key. */
 function trailOf(path: string): string[] {
   return parsePath(path).segments.filter((segment) => !segment.startsWith("[") && segment !== "@keys");
 }
@@ -1510,15 +1240,9 @@ function matches(paths: readonly string[][], trail: readonly string[]): boolean 
   );
 }
 
-/**
- * The contents of an environment container: every variable loses its value
- * fields whether or not it has a `key` or `type`, a `NAME → value` map (no
- * `key` or `id`, only strings) loses every value, and `NAME=value` strings go.
- */
 function scrubEnv(value: unknown, depth: number): unknown {
   if (depth > 32) return REDACTED;
   if (Array.isArray(value)) {
-    // A `NAME=value` string, or one whose name and `=` redaction may have taken.
     return value.map((item) =>
       typeof item === "string" && (item.includes("=") || redactionAltered(item)) ? REDACTED : scrubEnv(item, depth + 1),
     );
@@ -1534,7 +1258,6 @@ function scrubEnv(value: unknown, depth: number): unknown {
   if (map) return Object.fromEntries(entries.map(([key]) => [key, REDACTED]));
   const out: JsonRecord = {};
   for (const [key, item] of entries) {
-    // A value is replaced, so the caller can see one exists without reading it.
     if (ENV_VALUE_FIELDS.includes(key)) {
       out[key] = withheld(item);
       continue;
@@ -1544,7 +1267,6 @@ function scrubEnv(value: unknown, depth: number): unknown {
   return out;
 }
 
-/** An operation body that is environment variables: values go, nothing else changes. */
 function scrubValues(value: unknown, depth: number): unknown {
   if (depth > 32) return REDACTED;
   if (Array.isArray(value)) return value.map((item) => scrubValues(item, depth + 1));
@@ -1556,7 +1278,6 @@ function scrubValues(value: unknown, depth: number): unknown {
   return out;
 }
 
-/** Every rule's paths and withheld fields: the rule for an object whose type redaction altered. */
 const ANY_RULE = new WeakMap<ResourceRules, ResourceRule>();
 function anyRule(resources: ResourceRules): ResourceRule {
   let rule = ANY_RULE.get(resources);
@@ -1568,17 +1289,12 @@ function anyRule(resources: ResourceRules): ResourceRule {
   return rule;
 }
 
-/**
- * What a record's type discriminator selects. A type redaction altered, or
- * one an altered key may hide, selects every rule at once.
- */
 function typed<T>(record: JsonRecord, key: string, rules: Readonly<Record<string, T>>, any: () => T): T | undefined {
   const type = record[key];
   if (redactionAltered(type) || (type === undefined && keysAltered(record))) return any();
   return typeof type === "string" && Object.hasOwn(rules, type) ? rules[type] : undefined;
 }
 
-/** What the discriminator of the object an event carries (`data.object`) selects, for its partial copies. */
 function typedInner<T>(
   record: JsonRecord,
   key: string,
@@ -1590,11 +1306,6 @@ function typedInner<T>(
   return inner === undefined && keysAltered(record) ? any() : undefined;
 }
 
-/**
- * Apply resource rules to every discriminated object in a body, innermost
- * first, and to the partial copies events carry beside one. Records the
- * reviewed payer-facing URL fields of objects that keep them.
- */
 function resourcePass(
   value: unknown,
   resources: ResourceRules,
@@ -1608,7 +1319,6 @@ function resourcePass(
     Object.entries(value).map(([key, item]) => [key, resourcePass(item, resources, verbatim, depth + 1)]),
   );
   const any = () => anyRule(resources);
-  // An event's `previous_attributes` is a partial copy of `data.object`: every reviewed path applies to it.
   const innerRule = typedInner(value, resources.key, resources.rules, any);
   if (innerRule) {
     for (const partial of resources.partials ?? []) {
@@ -1637,25 +1347,11 @@ interface Exemptions {
   reviewedUrls: boolean;
 }
 
-/**
- * The defense-in-depth pass over any body: credential-named subtrees,
- * labelled and typed secret records, environment containers, deploy hook
- * URLs, destination headers, header/cookie/query rule values, route headers,
- * external route destinations reduced to their origin, and other URLs
- * sanitized. Reviewed `keep` paths and fields are exempt from the name rule
- * only; a resource rule's reviewed payer-facing URLs come back verbatim.
- */
 function heuristic(value: unknown, exempt: Exemptions): unknown {
   const walk = (current: unknown, trail: string[], parent: string, depth: number): unknown => {
     if (depth > MAX_DEPTH) return REDACTED;
     if (typeof current === "string") {
-      // Scan original escaped text before URL parsing. A string containing
-      // HTML, Markdown or escapes is text, even when it has no whitespace.
-      // Reviewed vendors already scanned signing names and selected text;
-      // generic names in customer data must retain their original bytes.
       if (!exempt.reviewedUrls) return URL_SHAPE.test(current) ? sanitizeUrl(current) : current;
-      // A placeholder's own brackets are not Markdown; a URL whose scheme redaction
-      // altered may still carry userinfo, so it is withheld whole.
       const altered = redactionAltered(current);
       if (TEXT.test(altered ? current.replaceAll(REDACTED, "") : current)) return current;
       if (altered && alteredScheme(current)) return REDACTED;
@@ -1674,7 +1370,6 @@ function heuristic(value: unknown, exempt: Exemptions): unknown {
       const normalized = normalizedName(key);
       const review = Object.hasOwn(exempt.fields, key) ? exempt.fields[key] : undefined;
       if (!placeholders && redactionAltered(key)) {
-        // A key redaction altered may have named a credential.
         out[key] = withheld(item);
       } else if (review?.verdict === "redact") {
         out[key] = withheld(item);
@@ -1685,23 +1380,18 @@ function heuristic(value: unknown, exempt: Exemptions): unknown {
         Array.isArray(item) &&
         item.every((entry) => typeof entry === "string")
       ) {
-        // Permission scopes: action names under a resource name, never secrets.
         out[key] = item;
       } else if (review?.verdict !== "keep" && !matches(exempt.keep, path) && containsCredential(normalized)) {
-        // Both former rules apply: a value either would have removed is removed.
         out[key] = withheld(item);
       } else if (review?.verdict !== "keep" && !matches(exempt.keep, path) && CREDENTIAL_SUFFIX.test(normalized)) {
         out[key] = scrubStrings(item);
       } else if (ENV_CONTAINERS.has(normalized)) {
-        // Values go structurally; the rest of the container is still walked.
         out[key] = walk(scrubEnv(item, depth + 1), path, normalized, depth + 1);
       } else if (parent === "deployhooks" && key === "url") {
         out[key] = withheld(item);
       } else if (key === "headers" && destination && isRecord(item)) {
         out[key] = Object.fromEntries(Object.keys(item).map((header) => [header, REDACTED]));
       } else if (HEADER_RULE_VALUES.has(key) && headerLike(current)) {
-        // Any header, cookie, or query rule matches or sets this value,
-        // wherever the rule sits and whatever its key's form.
         out[key] = withheld(item);
       } else if (key === "headers" && routeLike(current)) {
         out[key] = headerValues(item);
@@ -1710,8 +1400,6 @@ function heuristic(value: unknown, exempt: Exemptions): unknown {
         typeof item === "string" &&
         (URL_SHAPE.test(item) || alteredScheme(item))
       ) {
-        // An external destination can carry its secret in the path; relative paths stay.
-        // One whose scheme redaction altered does not parse, so it is withheld.
         out[key] = originOnly(item);
       } else if (typeof item === "string" && verbatim?.has(key)) {
         out[key] = item;
@@ -1724,12 +1412,10 @@ function heuristic(value: unknown, exempt: Exemptions): unknown {
   return walk(value, [], "", 0);
 }
 
-/** Whether a request field submits a credential or a stored secret. */
 function credentialInput(name: string): boolean {
   return credentialName(name) || INPUT_CONTAINERS.test(normalizedName(name));
 }
 
-/** Whether a request-side schema names a credential input, to a fixed depth. */
 function acceptsCredential(schema: JsonSchema | undefined, depth: number): boolean {
   if (depth > 4 || typeof schema !== "object" || schema === null) return false;
   const node = schema as { properties?: Record<string, JsonSchema>; items?: JsonSchema; anyOf?: JsonSchema[] };
@@ -1747,7 +1433,6 @@ export type PathWithholds = (path: readonly string[]) => boolean;
 
 const ENV_VALUE_NAMES = new Set(ENV_VALUE_FIELDS.map(normalizedName));
 
-/** `data[].id` segments as tokens, a list's items as `[]`: `["data", "[]", "id"]`. */
 function tokensOf(segments: readonly string[]): string[] {
   return segments.flatMap((segment) =>
     segment === "[]"
@@ -1864,7 +1549,6 @@ export function valueSafety(table: ValueSafetyTable, index: () => OperationIndex
                   redactedNames.has(name) ||
                   (env && ENV_VALUE_NAMES.has(name)) ||
                   (parent === "deployhooks" && name === "url") ||
-                  // The suffix rule scrubs only strings, so only the whole-value credential rule hints.
                   (!kept.has(name) && !scopeParents.has(parent) && containsCredential(name)),
               });
         hints.set(key, hint);
@@ -1879,14 +1563,12 @@ export function valueSafety(table: ValueSafetyTable, index: () => OperationIndex
       const reviewed = verdict(method, template);
       let out = data;
       if (table.embeddedUrls) {
-        // Do this before any reviewed URL rule parses/serializes the text.
         out = mapStrings(out, withholdSigningParams, 0);
         for (const path of table.embeddedUrls.operations?.[`${method} ${template}`] ?? []) {
           out = applyPath(out, path, withholdEmbeddedUrlsIn);
         }
         const resources = table.embeddedUrls.resources;
         if (resources) {
-          // A type redaction altered takes every resource's reviewed text paths.
           const all = [...new Set(Object.values(resources.paths).flat())];
           const any = () => all;
           const scan = (value: unknown, depth: number): unknown => {

@@ -1,4 +1,3 @@
-/** Independent fake-only meeting state and physical HTTP ledger; no vendor account. */
 import { serveFetch, type Served } from "../../../../eval/support/serve.js";
 import type { Ledger } from "../../../../eval/fakes/service.js";
 import { randomBytes } from "node:crypto";

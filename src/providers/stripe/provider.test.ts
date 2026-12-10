@@ -61,7 +61,6 @@ describe("stripe() over an API key", () => {
       ((await connector.callTool("stripe_api_details", { method: "GET", path }, keyed())) as any).response;
     const intent = await details("/v1/payment_intents/{intent}");
     expect(intent).toMatchObject({ anchor: "data", withheld: expect.arrayContaining(["client_secret"]) });
-    // Every declared path is selectable; the hint names the subset value safety always withholds.
     expect(intent.fields).toEqual(expect.arrayContaining(["id", "amount", "status", "client_secret"]));
     const hooks = await details("/v1/webhook_endpoints");
     expect(hooks.withheld).toEqual(expect.arrayContaining(["data[].secret"]));
@@ -126,7 +125,6 @@ describe("stripe() over an API key", () => {
     const page = "https://checkout.stripe.com/c/pay/cs_test_1#fidkdWxOYHwnPydjdXN0b21lcg";
     const origin = "https://checkout.stripe.com/[redacted]";
     const guest = { object: "checkout.session", id: "cs_1", mode: "payment", customer: null, url: page };
-    // Deny by default: any binding field, or a mode that saves a payment method, withholds the page.
     const bound: Array<Record<string, unknown>> = [
       { customer: "cus_1" },
       { customer: { object: "customer", id: "cus_1" } },
@@ -157,7 +155,6 @@ describe("stripe() over an API key", () => {
       expect((await create({ ...guest, ...fields })).data.url, JSON.stringify(fields)).toBe(origin);
     }
     expect((await create(guest)).data.url).toBe(page);
-    // customer_account in every placement: retrieve with select, a list, an expansion, and an event.
     const account = { ...guest, customer_account: "acct_existing" };
     const read = async (path: string, body: unknown, args: Record<string, unknown> = {}) => {
       respond = () => Response.json(body);
@@ -186,16 +183,38 @@ describe("stripe() over an API key", () => {
       expect(text, path).not.toContain("#fid");
       expect(text, path).not.toContain("pi_1_secret_X");
     }
-    // A list keeps a guest session's page beside a bound one's.
     const list = JSON.parse(
       await read("/v1/checkout/sessions", { object: "list", has_more: false, data: [account, guest] }),
     );
     expect(list.data.data.map((session: { url: string }) => session.url)).toEqual([origin, page]);
-    // A payment link is public by design and bound to no customer.
     respond = () => Response.json({ object: "payment_link", id: "plink_1", url: "https://buy.stripe.com/test_abc" });
     expect(
       ((await connector.callTool("stripe_api_read", { path: "/v1/payment_links/plink_1" }, keyed())) as any).data.url,
     ).toBe("https://buy.stripe.com/test_abc");
+  });
+
+  it("reads an invoice preview through the read tool but never a tax calculation, which Stripe persists and bills", async () => {
+    const connector = stripe("billing", SANDBOX);
+    respond = () => Response.json({ object: "invoice" });
+    await connector.callTool(
+      "stripe_api_read",
+      { method: "POST", path: "/v1/invoices/create_preview", body: { customer: "cus_1" } },
+      keyed(),
+    );
+    expect(sent).toHaveLength(1);
+    const tax = await refusal(
+      connector.callTool(
+        "stripe_api_read",
+        {
+          method: "POST",
+          path: "/v1/tax/calculations",
+          body: { currency: "usd", line_items: [{ amount: 1000, reference: "a" }] },
+        },
+        keyed(),
+      ),
+    );
+    expect(tax.message).toBe("POST /v1/tax/calculations must be called with stripe_api_write.");
+    expect(sent).toHaveLength(1);
   });
 
   it("reads quote PDFs from files.stripe.com and refuses multipart uploads and the meter event stream", async () => {
@@ -225,7 +244,6 @@ describe("stripe() over an API key", () => {
     );
     expect(stream.message).toContain("Send single events with POST /v2/billing/meter_events");
     expect(sent).toHaveLength(1);
-    // Fields are checked before even the alternate-origin PDF dispatch.
     const beforeFields = sent.length;
     expect(
       (
@@ -235,8 +253,6 @@ describe("stripe() over an API key", () => {
       ).code,
     ).toBe("invalid_args");
     expect(sent).toHaveLength(beforeFields);
-    // H3: a lost 424 body never proves a write was refused. Exercise both
-    // declared and streamed ceilings without reading beyond either bound.
     for (const streamed of [false, true]) {
       respond = () =>
         streamed
@@ -278,7 +294,6 @@ describe("stripe() over an API key", () => {
     expect(
       await refusal(connector.callTool("stripe_api_read", { path: "/v1/customers/cus_1" }, keyed())),
     ).toMatchObject({ code: "conflict" });
-    // H5: keep a failed body read distinct from malformed JSON, without its cause.
     respond = () =>
       new Response(
         new ReadableStream({
@@ -357,8 +372,6 @@ describe("stripe() over an API key", () => {
         ],
         has_more: true,
       });
-    // First-request anchors retain their raw vendor meaning. Continuations
-    // omit the anchor and restore a signed vendor position before dispatch.
     for (const param of ["starting_after", "ending_before"] as const) {
       respond = () =>
         Response.json({
@@ -422,7 +435,6 @@ describe("stripe() over an API key", () => {
       data: { data: [] },
       page: { hasMore: false, param: "starting_after", in: "query" },
     });
-    // Invalid field roots and withheld scalar writes fail before dispatch.
     const before = sent.length;
     for (const bad of [
       { method: "POST", path: "/v1/customers", body: { email: "alice@example.com" }, fields: ["typo"] },
@@ -463,7 +475,6 @@ describe("stripe() over an API key", () => {
       ctx,
     );
     expect(sent).toHaveLength(before + 3);
-    // Named reads accept fields and reject bad roots before authentication.
     expect(
       (await refusal(connector.callTool("get_balance_summary", { fields: ["typo"] }, connectorContext()))).code,
     ).toBe("invalid_args");

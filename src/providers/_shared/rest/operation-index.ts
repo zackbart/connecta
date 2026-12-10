@@ -1,16 +1,6 @@
 import { isRecord } from "../json.js";
 import { canonicalJson } from "../../../canonical-json.js";
 import { parseIndexDetails } from "./compact-index.js";
-// The pinned operation index a REST connector validates against before it
-// sends anything. `scripts/generate-openapi.mjs` compiles a vendor's OpenAPI
-// document into `OpenApiData` (search rows plus request-side details as one
-// lazily parsed JSON string); this module reads it. Nothing here does I/O.
-//
-// The index is the contract: a path no operation matches is refused with the
-// nearest operations, and query or body names the operation does not declare
-// are refused with the accepted names, because a guessed argument is the most
-// common way an agent wastes a call. Drift between the pin and the vendor is
-// caught by `providers:check` and refreshed by `providers:spec`.
 import { ConnectorCallError, issueSummary, type ArgumentValidationIssue } from "../../../errors.js";
 import type { JsonSchema } from "../../../types.js";
 import { orAbsent } from "../../../failure.js";
@@ -42,7 +32,6 @@ export interface SchemaNode {
   readonly deprecated?: true;
 }
 
-/** `[method, path template, operationId, summary, tag index, server index?]` */
 type OperationRow = readonly [string, string, string, string, number, number?];
 
 /** What `scripts/generate-openapi.mjs` writes to `openapi.generated.ts`. */
@@ -133,7 +122,6 @@ function words(text: string): string[] {
     .filter(Boolean);
 }
 
-/** Index findings name no example: the hatch schema cannot prove an operation's arguments safe to echo. */
 function invalid(message: string, issues?: ArgumentValidationIssue[], details?: string): never {
   throw new ConnectorCallError(
     "invalid_args",
@@ -153,7 +141,6 @@ function typesOf(node: SchemaNode): readonly string[] {
   return node.t === undefined ? [] : typeof node.t === "string" ? [node.t] : node.t;
 }
 
-/** Edit distance, for naming the parameter a misspelling meant. */
 function distance(a: string, b: string): number {
   let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
   for (let i = 1; i <= a.length; i += 1) {
@@ -166,7 +153,6 @@ function distance(a: string, b: string): number {
   return previous[b.length]!;
 }
 
-/** The accepted names, bounded and led by the likeliest intended one; the full list is in the tool schema. */
 function oneOf(names: readonly string[], given?: string): string {
   const close =
     given === undefined
@@ -184,12 +170,6 @@ function valueType(value: unknown): string {
   return value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
 }
 
-/**
- * Split a caller's path into segments, refusing anything that could resolve
- * somewhere other than the operation it was validated as: dot segments in any
- * spelling (the URL parser treats `%2e%2e` as `..`), encoded separators,
- * empty segments, control characters, and unfilled `{placeholders}`.
- */
 function segmentsOf(path: string, title: string, search: string, slashes?: Set<number>): string[] {
   if (typeof path !== "string" || !path.startsWith("/")) {
     invalid(`A ${title} path begins with "/" and names one API operation, such as one ${search} returned.`);
@@ -208,9 +188,6 @@ function segmentsOf(path: string, title: string, search: string, slashes?: Set<n
       return invalid(`A ${title} path segment is not valid percent-encoding.`);
     }
     const control = [...decoded].some((character) => character.charCodeAt(0) < 0x20 || character === "\u007f");
-    // An encoded "/" is held for the match to decide (see `resolve`): only a
-    // last segment filling a reviewed slash parameter may carry one, and none
-    // of its pieces may be empty or a dot segment.
     const slashed =
       slashes !== undefined &&
       decoded.includes("/") &&
@@ -312,8 +289,6 @@ export class OperationIndex {
     if (!this.#fields) {
       const data = this.#data.fields;
       if (typeof data === "string") {
-        // Generated REST indexes share response paths and complete rows. Kit
-        // vendor indexes retain their directly declared body/response fields.
         const { p, d, o } = JSON.parse(data) as { p: string[]; d: number[][]; o: number[] };
         const rows = d.map((ids) => ids.map((id): OperationField => ({ in: "response", path: p[id]! })));
         this.#fields = o.map((id) => rows[id]!);
@@ -443,7 +418,6 @@ export class OperationIndex {
 
   /** Up to five operations whose paths most resemble a missed one. */
   nearest(method: string, segments: readonly string[]): string[] {
-    // Shared leading characters, so `customer` sits next to `customers`.
     const likeness = (a: string, b: string): number => {
       let same = 0;
       while (same < a.length && same < b.length && a[same] === b[same]) same += 1;
@@ -548,8 +522,6 @@ export class OperationIndex {
   contract(op: Operation, only?: string): OperationContract {
     const row = this.#row(op);
     const declared = row ? row[0] : [];
-    // A generator may omit plain-string path parameters (`pathParams:
-    // "typed"`); the template still names them, so the contract does too.
     const implied: ParamRow[] = this.#segments[op.row]!.flatMap((part) => {
       const name = this.#uriTemplates
         ? /\{([^{}]+)\}/.exec(part)?.[1]
@@ -651,7 +623,6 @@ export class OperationIndex {
         this.#check(bodyRow[1], body, "/body", issues);
       }
     } else if (bodyRow?.[2] === 1) {
-      // An optional body may be omitted whole; a required one may not.
       issues.push({ path: "/body", expected: `a ${bodyRow[0]} body (required)`, received: "missing" });
     }
     if (issues.length > 0) {
@@ -773,15 +744,10 @@ export class OperationIndex {
       }
     }
     if (schema.x === 1) return;
-    // Conflicting composed constraints (disjoint enums or types) admit nothing,
-    // not even the null or "" that otherwise unsets a field.
     if (schema.e?.length === 0) {
       issues.push({ path: at, expected: "no value: this field's combined constraints admit none" });
       return;
     }
-    // Only newly opted-in bounded schemas enforce scalar numeric values;
-    // existing indexes retain their previous validation behavior. HTTP query
-    // strings may represent numbers, but must match the declared numeric type.
     if (schema.l !== undefined || schema.u !== undefined) {
       if (value === null && schema.n === 1) return;
       const integer = typesOf(schema).includes("integer");

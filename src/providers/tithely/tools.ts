@@ -1,13 +1,5 @@
 import { compact as compactDefined } from "../_shared/json.js";
 import { asArray, asRecord, text } from "../_shared/json.js";
-// Tithe.ly's curated tools on the provider kit and their
-// projections: standard lists ({ items, page } with
-// limit, cursor and fields), fields on every named read, and no `raw`: what a
-// projection drops stays reachable through the standard hatch, which the kit
-// builds from `api.ts`'s index and verdicts. Each named read
-// earns its place against the hatch with paging Tithe.ly cannot report
-// (lookahead), units (cents, ISO dates), joins (donor, organization and
-// payment method inline) or reconciliation of a known id after a write.
 
 import { Effect, Schema } from "effect";
 import { defined, type ApiTool } from "../../connectors/api-connector.js";
@@ -31,8 +23,6 @@ import {
   PAYOUT_CURRENCY,
   type JsonRecord,
 } from "./api.js";
-
-// --- Schemas ---------------------------------------------------------------------
 
 const Id = Schema.String.check(Schema.isMinLength(1));
 const Text = Schema.optionalKey(Schema.String);
@@ -114,8 +104,6 @@ const Scope = (noun: string) => ({
   ),
 });
 
-// --- Tools -----------------------------------------------------------------------
-
 /**
  * Tithe.ly's seven curated reads, in catalog order. Every answer has already
  * passed the connection's value safety and sensitive-field choice.
@@ -140,7 +128,6 @@ export function tithelyTools({
     order_by: args.order === "asc" ? ("ASC" as const) : ("DESC" as const),
     ...defined({ starting_after: cursor }),
   });
-  // Ask for one row more than the page and address the next page by the last kept id.
   const page = <R>(
     idKey: string,
     size: number,
@@ -152,7 +139,6 @@ export function tithelyTools({
       limit: size,
       fetch: (ask) => fetch(ask).pipe(Effect.flatMap(({ data }) => listRows(data))),
     });
-  // S6: a projection that drops fields points to the hatch, which passes the same privacy boundary.
   const sensitive =
     options.sensitiveFields === "return"
       ? "Fields this omits, payout bank and legal-contact details included, come from tithely_api_read."
@@ -279,8 +265,6 @@ export function tithelyTools({
           Effect.map(({ data }) => projectRecurring(entity(data, "recurring_id"))),
         ),
     }),
-    // Tithe.ly answers every method in one unpaged response; the kit windows it
-    // with a bound cursor so the list keeps the standard envelope.
     list(connection, {
       name: "list_payment_methods",
       description:
@@ -309,14 +293,8 @@ export function tithelyTools({
   ];
 }
 
-// --- Arguments -----------------------------------------------------------------------
-
 const failed = (error: ConnectorCallError) => Effect.fail(new Refusal({ error }));
 
-/**
- * Tithe.ly lists charges and recurring gifts only for a donor or an
- * organization, so a call naming neither can only fail: refuse it locally.
- */
 function scopeFilters(args: { organizationId?: string; accountId?: string }, noun: string) {
   if (args.organizationId === undefined && args.accountId === undefined) {
     return failed(
@@ -341,13 +319,8 @@ function listRows(payload: unknown): Effect.Effect<unknown[], HttpFailure> {
   return Effect.succeed(data ?? []);
 }
 
-/** An ISO 8601 date-time with no `Z` or offset, which `Date.parse` reads as local time. */
 const OFFSETLESS_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
 
-/**
- * Unix seconds from an integer or an ISO 8601 date/date-time. A date-time
- * without an offset is UTC, as the schema promises, not the runtime's zone.
- */
 function seconds(value: unknown, name: string): Effect.Effect<number | undefined, HttpFailure> {
   if (value === undefined) return Effect.succeed(undefined);
   if (typeof value === "number") return Effect.succeed(value);
@@ -365,8 +338,6 @@ function seconds(value: unknown, name: string): Effect.Effect<number | undefined
   return Effect.succeed(Math.floor(parsed / 1000));
 }
 
-// --- Projections ------------------------------------------------------------------------
-
 type Compact<T> = {
   [K in keyof T as undefined extends T[K] ? never : K]: T[K];
 } & {
@@ -377,14 +348,12 @@ function compact<T extends object>(value: T): Compact<T> {
   return compactDefined(value) as Compact<T>;
 }
 
-/** Integer cents from Tithe.ly's string-or-number amounts. */
 function cents(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
   if (typeof value === "string" && /^-?\d+$/.test(value.trim())) return Number(value.trim());
   return undefined;
 }
 
-/** ISO 8601 UTC from a Unix-seconds string or number. */
 function isoTime(value: unknown): string | undefined {
   const seconds =
     typeof value === "number"
@@ -429,13 +398,11 @@ function projectFunds(organization: JsonRecord) {
     .map((name) => ({ name }));
 }
 
-/** Omits the payout bank and legal contact; `payoutCurrency` is the reviewed copy the connection's safety made. */
 function projectOrganization(value: unknown): typeof Organization.Type {
   const organization = asRecord(value);
   return compact({
     organizationId: text(organization["organization_id"]),
     name: text(organization["name"]),
-    // The giving widget id embeds Tithe.ly's giving form; the step-2 eval showed agents need it.
     widgetId: text(organization["widget_id"]),
     ownerAccountId: text(organization["account_id"]),
     website: text(organization["website"]),
@@ -458,14 +425,12 @@ function projectAccountSummary(value: unknown): typeof AccountSummary.Type {
   });
 }
 
-/** A nested reference that is sometimes an id string and sometimes an object. */
 function reference(value: unknown, idKey: string): { id?: string; record: JsonRecord } {
   if (typeof value === "string") return { id: value, record: {} };
   const record = asRecord(value);
   return { ...defined({ id: text(record[idKey]) }), record };
 }
 
-/** The donor as a giving record names them; address and phone stay on get_account. */
 function projectDonor(record: JsonRecord): typeof Donor.Type | undefined {
   const donor = compact({
     firstName: text(record["first_name"]),

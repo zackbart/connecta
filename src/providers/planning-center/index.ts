@@ -87,7 +87,6 @@ export interface PlanningCenterOptions {
   /** API origin override for a proxy or test double. */
   baseUrl?: string;
 }
-/** The closed options planningCenter() accepts; see `assertKnownOptions`. */
 const PLANNING_CENTER_OPTIONS = optionsOf<PlanningCenterOptions>()({
   ...PROVIDER_COMMON,
   ...keys("userAgent", "defaultPageSize", "excludeApps", "baseUrl"),

@@ -1,23 +1,5 @@
 import { readOnlyNotice } from "../_shared/guide.js";
 import { skill } from "./skill.generated.js";
-/**
- * Tithe.ly's giving API (v1) on the provider kit. No SDK
- * exists to depend on, and none would be welcome: this is a payments API, and
- * every tool was chosen and written, not generated. The vendor lives in `api.ts` and the tools in
- * `tools.ts`; this file holds the definition and its options.
- *
- * - **Access is gated.** Keys are issued on request: email support@tithe.ly
- *   with the church or organization and what you are building, and Tithe.ly
- *   sends a link to generate a public (`pub_…`) and private (`pri_…`) key.
- *   Live and test are separate accounts with separate key pairs, and a
- *   deployment cannot use one environment's keys against the other.
- * - **Two published endpoints.** `https://tithe.ly/api/v1/` (live) and
- *   `https://tithelydev.com/api/v1/` (test). See `environment` below for why
- *   the choice is required rather than defaulted.
- * - **No published rate limit**, so no default `callAdmission` (P12).
- * - **No deposits or settlements resource.** A charge carries `amount`,
- *   `net_amount`, `fees`, and `deposit_date`; that is the whole payout story.
- */
 import { keys, optionsOf } from "../../config-schema.js";
 import { PROVIDER_COMMON } from "../../connectors/option-shapes.js";
 import { defineApiProvider } from "../../http/provider.js";
@@ -114,7 +96,6 @@ export interface TithelyOptions {
  */
 export const TITHELY_SENSITIVE_FIELDS: readonly string[] = ["bank", "legal"];
 
-/** The closed options tithely() accepts; see `assertKnownOptions`. */
 const TITHELY_OPTIONS = optionsOf<TithelyOptions>()({
   ...PROVIDER_COMMON,
   ...keys("environment", "defaultPageSize", "baseUrl", "sensitiveFields"),
@@ -133,12 +114,6 @@ function environmentOf(options: Readonly<TithelyOptions>): TithelyEnvironment {
 const sensitiveFields = (options: Readonly<TithelyOptions>) =>
   sensitiveFieldsOption("tithely", options.sensitiveFields);
 
-/**
- * The connection context ahead of the maintained guide:
- * the environment, purpose, the deployment's sensitive-field choice, and the
- * options that change what an agent can do. `ProviderContext.usageGuide`
- * renders it with `SKILL.md`'s body and the generated Conventions.
- */
 function usageGuide(options: Readonly<TithelyOptions>): ProviderGuideInput {
   const live = environmentOf(options) === "live";
   return {
@@ -157,8 +132,6 @@ function usageGuide(options: Readonly<TithelyOptions>): ProviderGuideInput {
         : []),
     ],
     summary: "Load for giving records, donor joins, cents, ISO dates and guarded writes.",
-    // Required: the reduction rule for donor data and the id joins live only
-    // in the guide. No schema can carry either.
     required: true,
   };
 }
@@ -185,7 +158,6 @@ export const tithely = defineApiProvider<TithelyOptions>({
   maxResponseBytes: TITHELY_MAX_RESPONSE_BYTES,
   headers: { Accept: "application/json" },
   pageSize: { default: DEFAULT_PAGE_SIZE, max: MAX_PAGE_SIZE },
-  // No Tithe.ly write takes an idempotency key; construction checks this against the write tools.
   idempotencyKey: false,
   credential: KEY_PAIR_CREDENTIAL,
   authenticate,

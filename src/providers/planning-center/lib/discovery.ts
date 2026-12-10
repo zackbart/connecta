@@ -1,6 +1,5 @@
 import { OperationIndex, type OpenApiData } from "../../_shared/rest/operation-index.js";
 
-/** Reviewed workflow vocabulary over the unchanged vendor paths and contracts. */
 const summaries: Readonly<Record<string, string>> = {
   "GET /people/v2/people":
     "Find and search People profiles: a person, contact details, active or inactive members, name, email or phone.",
@@ -44,8 +43,6 @@ export class PlanningCenterIndex extends OperationIndex {
         ...data,
         ops: data.ops.map(([method, path, id, summary, tag, server]) => {
           const reviewed = summaries[`${method} ${path}`];
-          // PCO omits operation ids: preserve the generated CRUD/resource words
-          // alongside workflow synonyms so verb-led queries remain discoverable.
           const combined = reviewed ? `${reviewed} (${summary.replace(/ — Planning Center \w[\w-]*$/, "")})` : summary;
           return server === undefined
             ? ([method, path, id, combined, tag] as const)

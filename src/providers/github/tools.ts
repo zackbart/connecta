@@ -106,10 +106,6 @@ function selectors(input: unknown, policy: ScopePolicy): GitHubScope[] {
 const SEARCH_TERMS = /^[a-z0-9_. -]{1,128}$/i;
 const BOOLEAN_TERMS = /\b(?:OR|NOT|AND)\b/i;
 
-/**
- * Record every selector problem by shape alone: a refusal never repeats a
- * submitted org or repository, and list_scopes names the configured grants.
- */
 function selectorIssues(problems: ArgumentProblems, input: readonly unknown[] | undefined, policy: ScopePolicy) {
   input?.forEach((item, index) => {
     const value = asRecord(item),
@@ -226,7 +222,6 @@ function authCall<A>(ctx: ConnectorContext, run: (view: ConnectorContext) => Pro
   );
 }
 
-/** Redact before decoding/cutting; keep only bounded inline UTF-8 content and patches. */
 function boundedData(data: unknown, ctx: ConnectorContext): { data: unknown; truncated?: string[] } {
   const cutPaths = new Set<string>();
   const cut = (value: string, path: string) => {
@@ -316,7 +311,6 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
           ),
         );
     });
-  /** What this request's failure wording may state: a bound repository and the reviewed permissions. */
   const refusing = (repository: string, permissions: Permissions) => ({
     context: { repository, permissions: permissionWords(permissions) },
   });
@@ -382,7 +376,6 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
         policy.owner(args.owner);
       } catch (error) {
         if (!(error instanceof ConnectorCallError)) throw error;
-        // Without owner, the listing reads the configured grants locally.
         problems.add("/owner", "a configured owner; omit owner to list the configured grants");
       }
     },
@@ -572,7 +565,6 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
     }),
     output: Schema.Struct({ items: Schema.Array(SearchRow), page: StandardPage, incomplete_results: Schema.Boolean }),
     check: (args, problems) => {
-      // Rows wrap the vendor's record under item, so a vendor field is item.<field>.
       SEARCH_FIELDS.issues(problems, args.fields);
       if (!SEARCH_TERMS.test(args.terms) || BOOLEAN_TERMS.test(args.terms))
         problems.add(
@@ -761,8 +753,6 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
       const pullList = key === "GET /repos/{owner}/{repo}/pulls";
       if (pullList && call.query.head !== undefined && !isPullHead(call.query.head))
         return "GitHub needs head in owner:branch form; a bare branch is silently ignored. Pass a valid login and branch.";
-      // A PR head label only filters this repository's PRs. Owner-prefixed
-      // object refs can select fork-network objects and remain unavailable.
       const refs = [
         params.ref,
         params.basehead,

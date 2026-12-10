@@ -1,4 +1,3 @@
-/** Reviewed against the ten pinned public product contracts; see evidence/review.md. */
 import { safe, redact, type ValueSafetyTable } from "../_shared/rest/value-safety.js";
 export const TABLE: ValueSafetyTable = {
   title: "Planning Center",

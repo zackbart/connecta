@@ -1,5 +1,3 @@
-// Reviewed non-JSON success media from evidence/openapi.json.
-// Reproduce against the exact pin with scripts/audit-provider-media.mjs.
 export const RESPONSE_MEDIA: Readonly<Record<string, readonly string[]>> = {
   "GET /accounts/{account_id}/access/saml_certificates/{saml_cert_set_id}/pem": ["application/x-pem-file"],
   "GET /accounts/{account_id}/addressing/loa_documents/{loa_document_id}/download": ["application/pdf"],

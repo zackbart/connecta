@@ -89,6 +89,89 @@ describe("GitHub App provider", () => {
     expect(mints).toBe(2);
   });
 
+  it("INV-4: a replacement at a bound repository's old name never inherits its grant", async () => {
+    const fixture = apiFixture();
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const auth = new AppAuth(
+      { appId: "12345", privateKey: PRIVATE_KEY },
+      new ScopePolicy(parseScopes([{ repo: "other/one", access: "read" }])),
+    );
+    await auth.repo({ owner: "other", repo: "one" }, { contents: "read" }, context());
+    fixture.repositories([
+      { id: 201, full_name: "other/renamed" },
+      { id: 999, full_name: "other/one" },
+    ]);
+    now += 300_001;
+    await expect(auth.repo({ owner: "other", repo: "one" }, { contents: "read" }, context())).rejects.toMatchObject({
+      code: "invalid_args",
+    });
+    expect(fixture.tokens).toHaveLength(1);
+  });
+
+  it("INV-4: an exact read-only grant follows its repository ID through a rename beneath an org grant", async () => {
+    const fixture = apiFixture();
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const auth = new AppAuth({ appId: "12345", privateKey: PRIVATE_KEY }, new ScopePolicy(parseScopes(SCOPES)));
+    await auth.repo({ owner: "acme", repo: "locked" }, { contents: "read" }, context());
+    fixture.rename(102, "acme/new-name");
+    now += 300_001;
+    await expect(
+      auth.repo({ owner: "acme", repo: "new-name" }, { contents: "write" }, context()),
+    ).rejects.toMatchObject({ code: "invalid_args" });
+    expect(fixture.tokens.every((token) => token.body.permissions.contents !== "write")).toBe(true);
+  });
+
+  it("INV-4: a repository bound by several configured names keeps the strictest of their grants", () => {
+    const policy = new ScopePolicy(
+      parseScopes([
+        { repo: "other/one", access: "read-write", workflows: "write" },
+        { repo: "other/two", access: "read-write" },
+        { repo: "other/three", access: "read" },
+      ]),
+    );
+    const [workflows, writes, reads] = policy.scopes;
+    const renamed = { owner: "other", repo: "renamed" };
+    policy.bindAlias(renamed, writes!);
+    policy.bindAlias(renamed, workflows!);
+    expect(() => policy.scope(renamed, true, true)).toThrow(ConnectorCallError);
+    policy.bindAlias(renamed, reads!);
+    policy.bindAlias(renamed, writes!);
+    expect(() => policy.scope(renamed, true)).toThrow(ConnectorCallError);
+  });
+
+  it("INV-7: a slow failed mint never evicts the installation a newer request resolved", async () => {
+    const fixture = apiFixture();
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const blocked = deferred<Response>();
+    let held = false;
+    fixture.respond((request) => {
+      if (request.url.pathname === "/app/installations/22/access_tokens" && request.body?.repository_ids && !held) {
+        held = true;
+        return blocked.promise;
+      }
+    });
+    const auth = new AppAuth(
+      { appId: "12345", privateKey: PRIVATE_KEY },
+      new ScopePolicy(parseScopes([{ repo: "other/one", access: "read" }])),
+    );
+    const slow = auth.repo({ owner: "other", repo: "one" }, { contents: "read" }, context()).catch((error) => error);
+    await waitFor(() => held);
+    fixture.installations([
+      { id: 55, account: { login: "other", type: "User" }, repository_selection: "selected", suspended_at: null },
+    ]);
+    now += 300_001;
+    await auth.repo({ owner: "other", repo: "one" }, { contents: "read" }, context());
+    blocked.resolve(new Response("{}", { status: 500 }));
+    expect(await slow).toMatchObject({ code: expect.any(String) });
+    const reads = () => fixture.requests.filter((request) => request.url.pathname === "/app/installations").length;
+    const before = reads();
+    await auth.repo({ owner: "other", repo: "one" }, { contents: "read" }, context());
+    expect(reads()).toBe(before);
+  });
+
   it.each(["org:outside", "foo OR bar", "foo\nbar"])(
     "INV-4: refuses search injection %s before authentication",
     async (terms) => {
@@ -102,7 +185,6 @@ describe("GitHub App provider", () => {
 
   it("INV-4: one search refusal carries every fix the three serial refusals did, with a corrected call", async () => {
     const fixture = apiFixture();
-    // A live trace needed three calls: the fields path, then the terms, then the selector.
     const error = await connection()
       .callTool(
         "search_scoped",
@@ -128,14 +210,12 @@ describe("GitHub App provider", () => {
       },
     ]);
     for (const path of ["/fields/0", "/terms", "/scopes/0"]) expect(message).toContain(path);
-    // The example is the schema's own valid call; nothing the caller sent comes back.
     expect(validation?.example).toEqual({ terms: "<terms>", kind: "repositories" });
     expect(JSON.stringify([message, validation])).not.toMatch(/bug|crash|other|"one"|number/);
   });
 
   it("INV-4 INV-5: a search refusal never repeats a submitted selector or fields entry", async () => {
     const fixture = apiFixture();
-    // Reviewer reproductions (round 2, finding 2).
     for (const args of [
       { terms: "bug", kind: "issues", scopes: [{ org: "org-SENTINEL", repo: "repo-SENTINEL" }] },
       { terms: "bug", kind: "issues", scopes: [{ repo: "outside-SENTINEL/x-SENTINEL" }, {}] },
@@ -350,7 +430,6 @@ describe("GitHub App provider", () => {
       });
       expect(fixture.requests).toHaveLength(before);
     }
-    // Default-30 cursors accept the same effective limit, explicit or omitted.
     const defaults = value(await connector.callTool("search_scoped", { terms: "bug", kind: "issues" }, ctx));
     const omitted = value(
       await connector.callTool(
@@ -589,11 +668,9 @@ describe("GitHub App provider", () => {
       expect(error.retryable).toBe(false);
       expect(error.message).toContain("for acme/one");
       expect(error.message).toContain(words);
-      // Neither the key nor the grant is established by a 403, and a header does not rule out a limit.
       expect(error.message).not.toMatch(/authenticated|credential works|GitHub requires/);
       expect(error.message).toContain("unmarked secondary rate limit");
       expect(error.message).not.toContain(SENTINEL);
-      // Known, then likely, then what to do, ending with the credential path for a refusal everywhere.
       const order = [
         "GitHub refused this request",
         "The likely cause is",
@@ -616,7 +693,6 @@ describe("GitHub App provider", () => {
       refuse({ "x-accepted-github-permissions": header, "x-accepted-oauth-scopes": header, "x-oauth-scopes": header });
       const error = await failure();
       expect(error.code).toBe("provider_permission_denied");
-      // Falls back to what this call requested from the reviewed table.
       expect(error.message).toContain("This call requested checks=read.");
       expect(error.message).not.toMatch(/This endpoint|ignore|smuggled|perm_0|checks=owner/);
       expect(error.message).not.toContain(SENTINEL);
@@ -689,7 +765,6 @@ describe("GitHub App provider", () => {
       expect(error.message).toContain("The installation does not hold checks=read.");
       expect(error.message).not.toContain(SENTINEL);
       expect(fixture.requests.some((r) => r.url.pathname === CHECKS)).toBe(false);
-      // The working credential keeps serving reads the App does hold.
       fixture.respond(() => undefined);
       await expect(
         connection().callTool("github_api_read", { path: "/repos/acme/one/issues" }, context()),
@@ -731,7 +806,6 @@ describe("GitHub App provider", () => {
         .catch((caught: ConnectorCallError) => caught);
       expect(error).toMatchObject({ code: "provider_permission_denied" });
       expect((error as ConnectorCallError).message).toContain("does not hold contents=write.");
-      // The resolver asks for metadata, which the record omits, without becoming a gap.
       const metadata = apiFixture();
       metadata.installations(installed({ checks: "read" }));
       metadata.respond((request) =>
@@ -894,7 +968,6 @@ describe("GitHub App provider", () => {
     expect(closed.items[0]).toMatchObject({ state: "closed", closed_at: "2026-11-03T00:00:00Z" });
     expect(fixture.requests.at(-1)!.url.searchParams.get("state")).toBe("closed");
 
-    // A replacement at the bound name, or a row without its binding, withholds the whole page.
     for (const base of [{ id: 999, full_name: "acme/one" }, { full_name: "acme/one" }, undefined]) {
       fixture.respond((request) =>
         request.url.pathname === path
@@ -1222,9 +1295,8 @@ describe("GitHub App provider", () => {
         new TextEncoder().encode(`${header}.${claims}`),
       ),
     ).toBe(true);
-    // PKCS#8's OCTET STRING contains GitHub's PKCS#1 RSA sequence.
     const der = privateKeyDer(PRIVATE_KEY);
-    const marker = 22; // 4-byte outer header + version + rsaEncryption sequence.
+    const marker = 22;
     expect(der[marker]).toBe(4);
     const lengthBytes = der[marker + 1]! & 127;
     const rsa = der.slice(marker + 2 + lengthBytes);

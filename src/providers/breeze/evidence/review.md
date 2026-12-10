@@ -12,3 +12,6 @@ left that reference around September 2023 and come from the
 - A bare `false` from a destructive operation reports a failure.
 - Parameters ending in `_json` take JSON-encoded strings.
 - Breeze documents no conflict, idempotency or authentication-before-execution contract.
+- Lists return no total, so only a short page ends one.
+- The 2023 giving table spells dates DD-MM-YYYY while its example sends `2022-1-15`; the server parses both, so tools send ISO days.
+- Keys are account-wide with no scopes: 401 and 403 both mean the key, and 404 is an absent endpoint or record.

@@ -7,8 +7,6 @@ import {
   CCB_WRITE_SCOPES,
   CCB_SENSITIVE_FIELDS,
 } from "./lib/constants.js";
-// Pushpay ChMS v2 JSON contracts, OAuth, status meanings, admission and privacy.
-// The legacy per-church XML API is outside this provider's scope.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError, tokenPrefix } from "../../errors.js";
 import { OperationIndex } from "../_shared/rest/operation-index.js";
@@ -76,11 +74,6 @@ export const CCB_ADMISSION: ConnectorCallAdmissionPolicy = {
 
 type JsonRecord = Record<string, any>;
 
-// ---------------------------------------------------------------------------
-// Admission partitions
-// ---------------------------------------------------------------------------
-
-/** The method and path template each named tool calls. */
 const NAMED_ENDPOINTS: Readonly<Record<string, string | ((args: JsonRecord) => string)>> = {
   get_me: "GET /me",
   list_individuals: "GET /individuals",
@@ -101,7 +94,6 @@ const NAMED_ENDPOINTS: Readonly<Record<string, string | ((args: JsonRecord) => s
   search_records: (args) => `POST /search/${typeof args["domain"] === "string" ? args["domain"] : "?"}/results`,
 };
 
-/** `/individuals/123/notes` → `/individuals/{id}/notes`; the key never holds an id. */
 function pathTemplate(path: string): string {
   return path
     .split("/")
@@ -111,12 +103,6 @@ function pathTemplate(path: string): string {
 
 const MAX_PARTITION_KEY_CHARS = 120;
 
-/**
- * The CCB endpoint one call will spend from, as a bounded, id-free key. Runs
- * before argument validation, so it reads arguments defensively and never
- * throws: a malformed hatch path falls into one shared partition and is then
- * refused by the handler.
- */
 function endpointPartition(toolName: string, raw: unknown): string {
   const args = asRecord(raw);
   const named = NAMED_ENDPOINTS[toolName];
@@ -135,8 +121,6 @@ function endpointPartition(toolName: string, raw: unknown): string {
     const path = typeof args["path"] === "string" ? args["path"] : "";
     key = `${method} ${pathTemplate(path)}`;
   }
-  // ASCII-only after templating in every realistic case; the slice keeps an
-  // absurd path inside the admission controller's 128-byte key limit anyway.
   return [...key]
     .filter((c) => c.charCodeAt(0) < 128)
     .join("")
@@ -206,8 +190,6 @@ const details = JSON.parse(openapi.details) as {
   d: unknown[];
   o: Array<0 | [Array<[string, string, number, unknown, string?]>, 0 | [string, unknown, number?]]>;
 };
-// These thirteen wildcard-labelled schemas describe twelve JSON objects and
-// one JSON array. Their byte-pinned contracts were reviewed for JSON dispatch.
 const jsonBodies = new Set([
   "POST /forms/{id}/responses",
   "PUT /individuals/{id}/groups/{group_id}",
@@ -248,8 +230,6 @@ export const CCB_INDEX = new OperationIndex(
   {
     ...openapi,
     details: JSON.stringify(details),
-    // The public campus directory is church setup; retain both resource
-    // words so conversational searches distinguish it from campus subresources.
     tags: [...openapi.tags, "church campuses"],
     ops: openapi.ops.map((row) => {
       const summary = summaries[`${row[0]} ${row[1]}`];

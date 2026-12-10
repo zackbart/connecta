@@ -1,6 +1,5 @@
 import { compact as compactDefined } from "../_shared/json.js";
 import { asRecord, asArray } from "../_shared/json.js";
-// Overflow's curated kit tools: standard pages, safe projections and narrowing fields.
 import { Effect, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -23,7 +22,6 @@ function compact<T extends object>(value: T): Compact<T> {
   return compactDefined(value) as Compact<T>;
 }
 
-/** A `{ id, name }` reference, or undefined when Overflow sent none. */
 function reference(value: unknown): JsonRecord | undefined {
   const record = asRecord(value);
   return Object.keys(record).length === 0 ? undefined : compact({ id: record["id"], name: record["name"] });
@@ -181,13 +179,7 @@ const LOCATION_SCHEMA = Schema.Struct({
   "archivedAt": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null])),
   "createdAt": Schema.optionalKey(Schema.String),
 });
-// --- Projections -------------------------------------------------------------
 
-/**
- * The donor as it rides inside a contribution: identity only. Overflow embeds
- * the whole profile — email, phone, mailing address, giving aggregates — in
- * every contribution row; `get_donor` is where that belongs.
- */
 function projectDonorReference(value: unknown): JsonRecord | undefined {
   const donor = asRecord(value);
   if (Object.keys(donor).length === 0) return undefined;

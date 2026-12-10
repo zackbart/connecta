@@ -1,7 +1,3 @@
-// Reviewed literal policy for all ten pinned product contracts.
-// Reads list resources, relationships, or status; all actions and relationship
-// changes require approval. Signed-download minting and webhook key rotation
-// are refused; the empty-path source artifact is not indexed. See evidence/review.md.
 import type { RestMethod } from "../../_shared/rest/operation-index.js";
 export const PCO_REFUSALS: Readonly<Record<string, string>> = {
   "POST /publishing/v2/episodes/{episode_id}/generate_download_url":

@@ -1,7 +1,5 @@
 import { PCO_INDEX, PLANNING_CENTER_API_VERSIONS } from "./api.js";
 
-// Planning Center fixture regressions cover JSON:API credential admission,
-// hatch confinement, credential stripping and the excludeApps boundary.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -97,7 +95,6 @@ function call(
   return connector.callTool(name, args, ctx) as Promise<any>;
 }
 
-/** Tool arguments without the keys a case leaves undefined. */
 function compactArgs(args: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined));
 }
@@ -137,12 +134,8 @@ describe("Planning Center contracts", () => {
       const result = await invoke(tool, args);
       const text = JSON.stringify(result);
       expect(text, tool).not.toMatch(/whsec_live|org_secret_live|authenticity_secret|"secret"/);
-      // Everything else in the body still comes back.
       expect(text).toContain("hooks.example");
     }
-    // These actions create credentials that the connection must never return.
-    // Refusing before transport avoids minting a private link or breaking a
-    // webhook receiver by rotating to a signing key that remains withheld.
     const beforeRefused = calls.length;
     for (const path of [
       "/publishing/v2/episodes/1/generate_download_url",
@@ -154,7 +147,6 @@ describe("Planning Center contracts", () => {
       });
     }
     expect(calls).toHaveLength(beforeRefused);
-    // Safety applies before either fields selection or a named projection.
     const privateRecord = {
       type: "Attachment",
       id: "a1",
@@ -234,7 +226,6 @@ describe("Planning Center contracts", () => {
     const connector = connection(),
       ctx = context();
     const invoke = (name: string, args: Record<string, unknown>) => call(name, args, connector, ctx);
-    // A real signed continuation changes only the vendor offset, preserving filters and projection.
     queue({ body: { data: [person("1", { name: "Alice" })], meta: { total_count: 2, next: { offset: 1 } } } });
     const first = await invoke("search_people", { status: "active", limit: 1, fields: ["id"] });
     expect(first).toMatchObject({ items: [{ id: "1" }], page: { hasMore: true, nextCursor: expect.any(String) } });
@@ -345,8 +336,6 @@ describe("Planning Center excludeApps", () => {
       expect(globalThis.fetch).not.toHaveBeenCalled();
     }
 
-    // Ambiguous or unindexed paths also refuse before any transport.
-
     for (const path of [
       "/people/v2/%23/../../../giving/v2/donations",
       "/people/v2/%3F/../giving/v2/donations",
@@ -387,7 +376,6 @@ describe("Planning Center excludeApps", () => {
         code: "invalid_args",
       });
     }
-    // A proxy base keeps its prefix; the exclusion is read below it.
     const proxied = connection({ excludeApps: ["giving"], baseUrl: "https://proxy.example/pco" });
     await expect(call("pco_api_read", { path: "/giving/v2/funds" }, proxied)).rejects.toMatchObject({
       code: "provider_permission_denied",
@@ -482,7 +470,6 @@ describe("Planning Center excludeApps", () => {
     }
     expect(globalThis.fetch).not.toHaveBeenCalled();
 
-    // Subscriptions to other products still reach Planning Center.
     queue({ status: 201, body: { data: { type: "WebhookSubscription", id: "9" } } });
     await call(
       "pco_api_write",
@@ -494,7 +481,6 @@ describe("Planning Center excludeApps", () => {
       connector,
     );
     expect(calls.map((entry) => entry.url.pathname)).toEqual(["/webhooks/v2/webhook_subscriptions"]);
-    // Nothing excluded, nothing refused: the same change reaches Planning Center.
     queue({ body: { data: { type: "WebhookSubscription", id: "123" } } });
     await call("pco_api_write", {
       method: "PATCH",
@@ -525,14 +511,12 @@ describe("Planning Center excludeApps", () => {
       ["/people/v2/emails/1/person", "include[]", "primary_campus.lists"],
       ["/people/v2/campuses", "include", "rules.conditions"],
     ] as const) {
-      // The index can reject a malformed/undeclared include before the product guard.
       const error = await call("pco_api_read", { path, query: { [name]: value } }, connector).catch((error) => error);
       expect(error).toBeInstanceOf(ConnectorCallError);
       expect(["invalid_args", "provider_permission_denied"]).toContain(error.code);
     }
     expect(globalThis.fetch).not.toHaveBeenCalled();
 
-    // Everything else about People is still reached, including list categories' own names.
     queue({ body: {} }, { body: { data: person("42", { name: "Ada" }), included: [] } });
     await call("pco_api_read", { path: "/people/v2/list_categories" }, connector);
     await call("get_person", { personId: "42" }, connector);

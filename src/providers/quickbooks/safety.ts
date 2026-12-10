@@ -145,7 +145,6 @@ function pick(value: unknown, keys: readonly string[]): Record<string, unknown> 
     ),
   );
 }
-/** Closed accounting projection: unknown fields never become a way around privacy. SyncToken is a version, not a credential. */
 function safeRecord(value: unknown): Record<string, unknown> {
   const source = object(value),
     out = pick(source, scalars);
@@ -196,7 +195,6 @@ const COMPANY_KEYS = [
   "FiscalYearStartMonth",
   "SupportedLanguages",
 ];
-// Report trees retain vendor hierarchy, column metadata and empty strings. No index has a fixed metric meaning.
 function reportTree(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(reportTree);
   if (typeof value !== "object" || value === null) return scalar(value);
@@ -207,7 +205,6 @@ function reportTree(value: unknown): unknown {
   );
 }
 type Kept = "whole" | "trimmed" | "dropped";
-/** What `safeRecord` does to a path within a record: returns it whole, trims it to picked fields, or drops it. */
 function recordPath(path: readonly string[]): Kept {
   const [head, ...rest] = path;
   if (head === undefined) return "trimmed";
@@ -227,7 +224,6 @@ function recordPath(path: readonly string[]): Kept {
   if (rest.length === 0) return "trimmed";
   return rest.length === 1 && picked.includes(rest[0]!) ? "whole" : "dropped";
 }
-/** The closed projection as a discovery hint: a path it always drops is withheld. */
 function quickbooksWithholds(template: string) {
   return (path: readonly string[]) => {
     const names = path.map((segment) => segment.replace(/\[\]$/, ""));

@@ -1,6 +1,5 @@
 import { asArray, asRecord, isRecord } from "../_shared/json.js";
 import { compact } from "../_shared/json.js";
-// Breeze's curated surface: projections and profile encoders earn named tools; the standard hatch supplies coverage.
 import { Effect, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -103,7 +102,6 @@ function projectContribution(redact: <T>(value: T) => T, value: unknown): JsonRe
   const safePaidOn = typeof paidOn === "string" ? redact(paidOn) : undefined;
   return compact({
     id: idString(payment["id"]),
-    // Extract only from unchanged public text; a redacted source yields no extracted fragment.
     paidOn:
       safePaidOn === undefined
         ? undefined
@@ -398,8 +396,6 @@ export function breezeTools({
             offset,
           }),
         );
-        // Breeze returns no total, so a full page is the only "maybe more"
-        // signal it gives; the page after an exact multiple comes back empty.
         const hasMore = rows.length >= limit;
         return {
           people: rows.map(projectPerson),
@@ -480,9 +476,6 @@ export function breezeTools({
           throw new ConnectorCallError("invalid_args", "includeFamily needs a personId.");
         }
         const joined = (value: unknown) => (Array.isArray(value) ? value.join("-") : undefined);
-        // Breeze's 2023 table says DD-MM-YYYY while its own example request
-        // sends 2022-1-15; the server parses both, so the unambiguous ISO day
-        // is what the schema accepts and what goes on the wire.
         const rows = asArray(
           yield* get("/giving/list", {
             start: args["start"],
@@ -591,8 +584,6 @@ export function breezeTools({
             const payload = yield* get(`/people/${args["personId"]}`, {
               details: args["includeDetails"] === false ? 0 : 1,
             });
-            // An account-wide key cannot be refused a person, so an empty answer
-            // is an absence rather than a permission gap.
             if (!asRecord(payload)["id"]) {
               throw new ConnectorCallError(
                 "not_found",

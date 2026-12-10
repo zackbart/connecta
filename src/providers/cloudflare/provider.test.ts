@@ -282,7 +282,27 @@ describe("cloudflare() over a key", () => {
     expect(sent[0]!.headers.get("content-type")).toBe("text/plain");
   });
 
-  it("maps Cloudflare's own error codes and chains, not only the HTTP status", async () => {
+  it("offers no continuation for a cursor that value safety had to change", async () => {
+    const connector = cloudflare("cf", TOKEN);
+    const path = `/accounts/${ACCOUNT}/storage/kv/namespaces/n1/keys`;
+    const page = async (cursor: string) => {
+      respond = () => envelope([{ name: "k" }], { result_info: { count: 1, cursor } });
+      return ((await connector.callTool("cloudflare_api_read", { path }, token())) as any).page;
+    };
+    expect(await page("next-1")).toHaveProperty("nextCursor");
+    expect(await page("https://f.example/a?token=PRIVATE")).not.toHaveProperty("nextCursor");
+  });
+
+  it("refuses a zero id where the pin declares an exclusive minimum of 0 before sending", async () => {
+    const connector = cloudflare("cf", TOKEN);
+    const path = (queryId: number) =>
+      `/accounts/${ACCOUNT}/cloudforce-one/v2/brand-protection/queries/${queryId}/matches/7/dismiss`;
+    const zero = await refusal(connector.callTool("cloudflare_api_write", { method: "POST", path: path(0) }, token()));
+    expect(zero.message).toContain("query_id must be at least 1");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("maps Cloudflare's own error codes and chains, not only the HTTP status, and reads 10000 on a 400 as an argument problem", async () => {
     const connector = cloudflare("cf", TOKEN);
     const deep = Array.from({ length: 20 }).reduce<Record<string, unknown>>(
       (entry) => ({ code: 1004, message: "DNS Validation Error", error_chain: [entry] }),
@@ -298,6 +318,13 @@ describe("cloudflare() over a key", () => {
         {},
         "auth_required",
         "verify_credential",
+      ],
+      [
+        400,
+        { success: false, errors: [{ code: 10000, message: "Authentication error" }] },
+        {},
+        "invalid_args",
+        "10000: Authentication error",
       ],
       [
         400,
@@ -406,7 +433,6 @@ describe("cloudflare() over a key", () => {
       );
     const rejected = await cloudflare("cf", TOKEN).testCredential!("bad", connectorContext());
     expect(rejected.ok).toBe(false);
-    // Token verification handles credentials, so the vendor text is withheld; the code remains.
     expect(rejected.message).toContain("Cloudflare error code 1000.");
   });
 
@@ -655,7 +681,6 @@ describe("cloudflare() over a key", () => {
         code: "connector_call_failed",
         retryable: false,
       });
-      // A mixed or undeclared pagination envelope retains its vendor query protocol.
       const raw = cloudflare("raw", TOKEN);
       respond = () => Response.json({ items: [], pagination: { cursor: "vendor-next" } });
       const mixed = (await raw.callTool(
@@ -790,7 +815,6 @@ describe("cloudflare() over a key", () => {
       for (const query of attempts) {
         await refusal(connector.callTool("graphql_query", { query, variables: { z: OTHER_ZONE } }, token()));
       }
-      // Only ownership reads of the unpinned zone left; no query was sent.
       expect(sent.filter((request) => request.url.pathname.endsWith("/graphql"))).toEqual([]);
       sent = [];
       respond = () => Response.json({ data: { viewer: { zones: [] } }, errors: null });
@@ -950,8 +974,6 @@ describe("cloudflare() over a key", () => {
   });
 
   describe("value safety: header values and credential producers", () => {
-    // The table's completeness, coverage, keeps, and refusal sweep run in the
-    // shared harness (value-safety.node.test.ts); these are the regressions.
     it("INV-5: withholds every AI Search crawler header value in object/list and echoed configuration before fields (#890)", async () => {
       const connector = cloudflare("cf", TOKEN);
       const path = `/accounts/${ACCOUNT}/ai-search/namespaces/default/instances`;
@@ -993,8 +1015,6 @@ describe("cloudflare() over a key", () => {
           });
           expect(JSON.stringify(result)).not.toMatch(/stored-crawl-credential-marker|ordinary-header-marker/);
         }
-        // A vendor failure can echo the submitted config in its message or
-        // structured error fields. Reviewed operations withhold both.
         respond = () =>
           Response.json(
             {
@@ -1019,7 +1039,6 @@ describe("cloudflare() over a key", () => {
 
     it("refuses credential producers before sending in the upload tool", async () => {
       const connector = cloudflare("cf", TOKEN);
-      // The shared value-safety harness sweeps the generic tools; the upload tool is its own route.
       const producers: Array<[string, Record<string, unknown>]> = [
         [
           "cloudflare_api_upload",
@@ -1100,8 +1119,6 @@ describe("cloudflare() over a key", () => {
       Response.json({ success: true, result: [{ id: "s1", created_at: "2026-10-19", password: "stored-password" }] });
     const read = await connector.callTool("cloudflare_api_read", { path }, token());
     expect(JSON.stringify(read)).not.toContain("stored-password");
-    // Password hashes are not documented responses; the password field is
-    // still removed if the vendor returns it despite its closed schema.
     expect(read).toMatchObject({ data: { result: [{ id: "s1", password: "[redacted]" }] } });
     respond = () => Response.json({ success: true, result: { id: "s1", expires_at: null } });
     expect(
@@ -1347,7 +1364,6 @@ describe("cloudflare() over a key", () => {
         [
           `/accounts/${ACCOUNT}/builds/triggers/t1/environment_variables`,
           { API_KEY: { is_secret: false, value: "THIRD-PARTY" } },
-          // A variable named API_KEY goes whole: the shared heuristic's containment rule (Vercel's) is the stricter.
           (data) => expect(data.API_KEY).toBe("[redacted]"),
         ],
       ];
@@ -1378,7 +1394,6 @@ describe("cloudflare() over a key", () => {
       const zoneQuery = (name: string, zone: string) =>
         `query ${name}($z: String = "${zone}") { viewer { zones(filter: {zoneTag: $z}) { zoneTag } } }`;
       const refused: Array<[string, string | undefined, string]> = [
-        // The reviewer's document: Escape runs, but Decoy's default once satisfied the check.
         [`${zoneQuery("Escape", OTHER_ZONE)}\n${zoneQuery("Decoy", ZONE)}`, "Escape", "one query operation"],
         [`${zoneQuery("Decoy", ZONE)}\n${zoneQuery("Escape", OTHER_ZONE)}`, undefined, "one query operation"],
         [zoneQuery("Decoy", ZONE), "Escape", "names no query"],
@@ -1430,7 +1445,6 @@ describe("cloudflare() over a key", () => {
         expect(error.message, path).toContain("captured session");
       }
       expect(sent).toEqual([]);
-      // browser-rendering keeps meta.headers as reviewed metadata; the heuristic still walks inside it.
       respond = () =>
         Response.json({
           success: true,
@@ -1483,7 +1497,6 @@ describe("cloudflare() over a key", () => {
         expect(text, secret).not.toContain(secret);
       expect(result.data.result[0].headers[1]).toEqual({ name: "Accept", value: "text/html" });
       expect(result.data.result[0].header_map.Host).toBe("example.com");
-      // A credential-named subtree goes whole (the stricter of the two former engines).
       expect(result.data.result[0].cookies).toBe("[redacted]");
     });
   });
@@ -1528,14 +1541,12 @@ describe("cloudflare() over a key", () => {
           },
         ],
       });
-      // A header the review cannot name still loses its value; a credential-named one goes whole.
       expect(ruleset.rules[0].action_parameters.headers).toEqual({
         Authorization: "[redacted]",
         "X-Upstream": { operation: "set", value: "[redacted]" },
         "X-Request-Id": { operation: "set", expression: "cf.ray_id" },
       });
       expect(ruleset.rules[0].action_parameters.cache_key.custom_key.cookie).toEqual({ include: ["session_id"] });
-      // RealtimeKit answers bare `data` bodies, not the v4 envelope.
       respond = () =>
         Response.json({
           success: true,
@@ -1553,7 +1564,6 @@ describe("cloudflare() over a key", () => {
         headers: [{ key: "X-Token" }],
       });
       expect(posture.destination_url).toBe("https://hooks.example.com/[redacted]");
-      // Workers KV is application data, not a secret store: a value read comes back.
       expect(await read(`/accounts/${ACCOUNT}/storage/kv/namespaces/n1/keys`, [{ name: "feature-flags" }])).toEqual([
         { name: "feature-flags" },
       ]);

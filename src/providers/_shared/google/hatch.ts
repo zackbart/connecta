@@ -1,4 +1,3 @@
-// Opt-in plumbing only. Product PRs supply their reviewed literal verdicts.
 import { Effect } from "effect";
 import { ConnectorCallError } from "../../../errors.js";
 import type { HatchBinding } from "../../../http/hatch.js";
@@ -97,7 +96,6 @@ export function googleHatchBinding(
     },
     send: (call, sendOptions) =>
       Effect.suspend(() => {
-        // Capture the admitted wire request before the wrapper can inspect its copy.
         const request = {
           method: call.method,
           path: call.path,

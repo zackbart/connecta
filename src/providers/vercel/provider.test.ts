@@ -232,7 +232,6 @@ describe("vercel() over an access token", () => {
       src: "/api",
       headers: { "X-Upstream": REDACTED },
     });
-    // An environment container's own fields are still walked: a credential-named key inside it goes too.
     respond = () =>
       Response.json({ id: "prj_1", env: [{ key: "DB", value: "postgres://x", meta: { token: "NESTED" } }] });
     expect((await call(connector, "vercel_api_read", { path: "/v9/projects/prj_1" })).data.env).toEqual([
@@ -317,7 +316,6 @@ describe("vercel() over an access token", () => {
       ok: false,
       error: { code: "invalid_args", validation: { issues: [{ path: "/query/<key>" }] } },
     });
-    // The generic hatch schema cannot prove this body safe to echo, so no example is derived.
     expect((refused.structuredContent as any).error.validation).not.toHaveProperty("example");
     expect((refused.structuredContent as any).error.validation.exampleUnavailable).toContain("vercel_api_details");
     expect(JSON.stringify(refused)).not.toContain("sentinel");
@@ -426,7 +424,6 @@ describe("vercel() over an access token", () => {
       expect(JSON.stringify(namedEcho)).not.toMatch(/s3cret|stored-second-secret|stored-first-secret/);
       expect(sent).toHaveLength(1);
     }
-    // A successful single-variable acknowledgement and raw batches register the same private value.
     for (const [tool, args] of [
       ["upsert_project_env_var", named],
       ["update_project_env_var", { projectId: "web", envVarId: "env_1", value: body.value }],
@@ -563,7 +560,6 @@ describe("vercel() over an access token", () => {
         new ReadableStream({
           start(controller) {
             for (const line of lines) controller.enqueue(new TextEncoder().encode(`${JSON.stringify(line)}\n`));
-            // Never closed: Vercel keeps the stream open for new logs.
           },
         }),
         { headers: { "content-type": "application/stream+json" } },
@@ -582,7 +578,6 @@ describe("vercel() over an access token", () => {
       truncated: [],
     });
     expect(sent[0]!.url.pathname).toBe("/v1/projects/web/deployments/dpl_1/runtime-logs");
-    // The row limit stops a stream that stays open as soon as it is met, not at waitMs.
     const quick = Date.now();
     expect(
       await call(connector, "get_runtime_logs", {
@@ -710,7 +705,6 @@ describe("vercel() over an access token", () => {
     expect(refused.message).toContain("transfer token");
     expect(sent).toEqual([]);
     respond = () => Response.json({ moved: true, token: "move-token" });
-    // Another op is an ordinary write, and a token in any answer is still removed.
     expect(
       (
         await call(connector, "vercel_api_write", {
@@ -731,7 +725,6 @@ describe("vercel() over an access token", () => {
       });
       expect(sent).toHaveLength(before);
     }
-    // All dispatch routes apply the same intentional team routing overrides.
     respond = () => Response.json({ projects: [], envs: [], pagination: { next: null } });
     for (const selectors of [{}, { teamId: "team_other" }, { teamId: null }, { slug: "studio" }]) {
       sent = [];
@@ -758,7 +751,6 @@ describe("vercel() over an access token", () => {
             .replace(/&?limit=20&?/, ""),
         ).toBe(expected);
     }
-    // The signed cursor is bound to resolved default selectors, including config changes.
     const ctx = keyed("k7Q9w2E4r6T8y1U3");
     respond = () => Response.json({ deployments: [], pagination: { next: 123 } });
     const first = (await connector.callTool(
@@ -797,7 +789,6 @@ describe("vercel() over an access token", () => {
     const unsafeNext = await call(connector, "vercel_api_read", { path: "/v7/deployments" });
     expect(unsafeNext.data.deployments).toEqual([{ uid: "dpl_keep" }]);
     expect(unsafeNext.page).toEqual({ hasMore: true, param: "until", in: "query" });
-    // A page that cannot continue says so in the result, not only in a guide.
     expect(unsafeNext.warnings).toEqual(["This result is incomplete: more data exists and continuation was withheld."]);
     respond = () => Response.json({ data: [], pagination: { next: "opaque:continuation" } });
     const labelPath = "/v1/projects/web/feature-flags/labels";
@@ -944,7 +935,6 @@ describe("vercel() with a deployment team pin", () => {
       ).rejects.toBeDefined();
     }
     expect(sent).toEqual([]);
-    // A well-formed foreign project and one with no provable identity.
     for (const project of [{ id: "prj_bob", accountId: "team_bob" }, { accountId: "team_bob" }]) {
       sent = [];
       answer = () => Response.json(project);

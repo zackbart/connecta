@@ -1,4 +1,3 @@
-// Curated, projected tools; the standard hatch covers the pinned REST API.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError } from "../../errors.js";
 import { list, read, write } from "../../http/tools.js";
