@@ -58,6 +58,16 @@ const SEED: Seed[] = [
   ["MOB-310", "open", "bug", 4, "Push notifications arrive twice", "wayne.com"],
 ];
 
+const STALE_LINE_DAYS = 30;
+const DATE_CUTOFF_MARGIN_DAYS = 2;
+const tooNearStaleLine = SEED.filter(
+  ([, , , ageDays]) => Math.abs(ageDays - STALE_LINE_DAYS) < DATE_CUTOFF_MARGIN_DAYS,
+);
+if (tooNearStaleLine.length)
+  throw new Error(
+    `Tracker seeds ${tooNearStaleLine.map(([id]) => id).join(", ")} sit within a day of the ${STALE_LINE_DAYS}-day stale line; keep every age at least ${DATE_CUTOFF_MARGIN_DAYS} days from it, because a cutoff built from a date can land a day off the world's clock.`,
+  );
+
 const PROJECTS = {
   web: { key: "WEB", name: "Web" },
   api: { key: "API", name: "API" },

@@ -118,6 +118,7 @@ export const WRANGLER_ENV = {
   EVAL_NATIVE_WORKERD: nativeWorkerd,
   EVAL_NETWORK_OWNER_PID: String(process.pid),
   WRANGLER_SEND_METRICS: "false",
+  // Upstream: https://github.com/cloudflare/workers-sdk/blob/wrangler%404.170.0/packages/wrangler/src/wrangler-banner.ts printing the banner starts wrangler's npm update check
   WRANGLER_HIDE_BANNER: "true",
   CI: "1",
   NODE_OPTIONS: [

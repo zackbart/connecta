@@ -427,6 +427,7 @@ export async function runCodex(options: CodexOptions): Promise<CodexRun> {
       baseInstructions:
         "Complete the user's task using only the connecta MCP tools. Do not use shell, files, web, or other services.",
       allowProviderModelFallback: false,
+      // Upstream: https://github.com/openai/codex/blob/42c3109a4ca523391f6e78d705031068bfab1b23/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L177 the app-server reports the host's own exec calls only as raw events
       experimentalRawEvents: true,
     });
     model = thread.model;

@@ -296,10 +296,12 @@ async function init() {
 
     // Upstream: https://github.com/npm/npm/issues/1862 npm drops .gitignore from packed templates, so init writes it
     await writeFile(join(stage, ".gitignore"), ".connecta.sqlite*\n.env\nnode_modules/\n");
+    // Upstream: https://github.com/npm/npm-packlist npm packs a symlink's target, not the link, so init recreates CLAUDE.md as a link
     await rm(join(stage, "CLAUDE.md"), { force: true });
     try {
       await symlink("AGENTS.md", join(stage, "CLAUDE.md"));
     } catch {
+      // Upstream: https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createsymboliclinka Windows can deny symlink creation, so init falls back to a copy
       await copyFile(join(stage, "AGENTS.md"), join(stage, "CLAUDE.md"));
     }
 

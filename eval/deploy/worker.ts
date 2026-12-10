@@ -55,6 +55,7 @@ export async function startVendorGateway(token = randomBytes(32).toString("base6
         });
         entry.status = response.status;
         const out = new Headers(response.headers);
+        // Upstream: https://github.com/nodejs/undici/issues/2514 fetch decodes the body but keeps its compression headers
         for (const name of ["content-encoding", "content-length", "transfer-encoding"]) out.delete(name);
         const empty = request.method === "HEAD" || [101, 204, 205, 304].includes(response.status);
         return new Response(empty ? null : await response.arrayBuffer(), {

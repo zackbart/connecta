@@ -58,6 +58,7 @@ export async function runClaude(options: ClaudeOptions): Promise<CodexRun> {
       "--model",
       options.model,
       "--tools",
+      // Upstream: https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search Claude Code defers MCP schemas through ToolSearch by default
       "ToolSearch",
       "--setting-sources",
       "",
@@ -98,6 +99,7 @@ export async function runClaude(options: ClaudeOptions): Promise<CodexRun> {
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
+        // Upstream: https://code.claude.com/docs/en/iam the macOS Keychain login lookup needs USER as well as HOME
         USER: process.env.USER,
         TZ: "UTC",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",

@@ -16,6 +16,7 @@ function refusal(what) {
 
 function tcpTarget(args) {
   let first = args[0];
+  // Upstream: https://github.com/nodejs/node/blob/v24.0.0/lib/net.js#L1233 net.connect() passes its normalized [options, callback] array
   if (Array.isArray(first)) first = first[0];
   if (first !== null && typeof first === "object") {
     if (typeof first.path === "string" && first.path !== "") return undefined;
@@ -38,6 +39,7 @@ net.Socket.prototype.connect = function guardedConnect(...args) {
 };
 
 const h2connect = http2.connect;
+// Upstream: https://github.com/nodejs/node/blob/v24.0.0/lib/internal/http2/core.js#L1252 http2 wraps a handle-less socket in a JSStreamSocket that reports itself connected, so refuse the authority up front
 http2.connect = function guardedHttp2Connect(authority, options, ...rest) {
   if (typeof options?.createConnection !== "function") {
     const url = typeof authority === "string" ? new URL(authority) : authority;
