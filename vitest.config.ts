@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
@@ -31,6 +32,11 @@ const WORKERS_SUITES = [
 for (const suite of WORKERS_SUITES) {
   if (suite.endsWith(".node.test.ts")) {
     throw new Error(`WORKERS_SUITES lists ${suite}; a *.node.test.ts suite runs only on Node, so remove it`);
+  }
+  if (/[*?[\]{}()!]/.test(suite) || !existsSync(new URL(suite, import.meta.url))) {
+    throw new Error(
+      `WORKERS_SUITES lists ${suite}; list each suite by the literal path of an existing file, not a glob`,
+    );
   }
 }
 

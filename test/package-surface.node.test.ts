@@ -314,7 +314,7 @@ describe("repository conventions", () => {
   it("keeps CLAUDE.md a symlink to AGENTS.md", () => {
     const claude = join(ROOT, "CLAUDE.md");
     expect(
-      lstatSync(claude).isSymbolicLink() && readlinkSync(claude),
+      lstatSync(claude, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(claude),
       "CLAUDE.md must be a symlink to AGENTS.md; run ln -sf AGENTS.md CLAUDE.md",
     ).toBe("AGENTS.md");
   });
