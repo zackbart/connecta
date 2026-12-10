@@ -1,17 +1,3 @@
-/**
- * `pnpm run eval:outcomes [--out path]` — the required behavioral check: a
- * few representative tasks played by their scripted references against fresh
- * fake vendors and the published-edge Node deployment (SQLite, QuickJS,
- * stored agent tokens). No CLI, model, login or external network.
- *
- * Each reference must pass and doing nothing must fail, graded on downstream
- * state, the physical write ledger and the final answer rather than the route.
- * The controls then prove the yardstick cannot pass a real mutation to the
- * wrong place, a duplicate write, a missing final completion, an interrupted
- * trial, or an agent batch with omitted, skipped or cached-only results.
- *
- * Failures exit nonzero and save their grading inputs to the results file.
- */
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -28,7 +14,8 @@ import type { AgentResultFile } from "./report/summary.js";
 import { startNodeDeployment } from "./deploy/node.js";
 import { World } from "./fakes/world.js";
 import { connectMcp } from "./support/mcp.js";
-import { flags, ROOT, runMeta, runProtocol, stamp } from "./support/meta.js";
+import { cli } from "./support/cli.js";
+import { ROOT, runMeta, runProtocol, stamp } from "./support/meta.js";
 import { isDeepStrictEqual } from "node:util";
 import { QB_COMPANIES } from "./deploy/quickbooks.js";
 import { CCB_NEW_EMAIL, CCB_TARGET, ccbState } from "./fakes/ccb.js";
@@ -90,7 +77,19 @@ const SCENARIOS: Record<string, string> = {
 
 const CONNECT_LINK = /https?:[^"\s]*\/connect\/oauth[^"\s]*/g;
 
-const args = flags(process.argv.slice(2));
+const args = cli(process.argv.slice(2), {
+  command: "eval:outcomes",
+  summary: [
+    "Plays each enrolled journey's scripted reference against fresh fake vendors and the Node deployment;",
+    "each reference must pass and doing nothing must fail, graded on state, physical writes and the final",
+    "answer. Negative controls reject missing work, fabricated answers, duplicate writes and interrupted trials.",
+    "No model, login or network. Failures exit nonzero and save their grading inputs to the results file.",
+  ].join("\n"),
+  options: {
+    "tasks <ids>": "comma-separated enrolled journey ids (default: all)",
+    "out <path>": "result JSON (default eval/results/outcomes-<time>.json)",
+  },
+});
 const out = resolve(args.get("out") ?? join(ROOT, "eval", "results", `outcomes-${stamp()}.json`));
 const watchdog = setTimeout(() => {
   console.error("[outcomes] FAIL: exceeded 10 minutes");
@@ -200,7 +199,9 @@ const failedChecks = (t: TrialResult) =>
 async function run() {
   const references: TrialResult[] = [];
   const selected = args.get("tasks")?.split(",");
-  if (selected?.some((id) => !(id in SCENARIOS))) throw new Error("Unknown required outcome task");
+  const unknown = selected?.filter((id) => !(id in SCENARIOS)) ?? [];
+  if (unknown.length)
+    throw new Error(`Unknown --tasks ${unknown.join(", ")}; enrolled: ${Object.keys(SCENARIOS).join(", ")}`);
   const scenarios = Object.fromEntries(Object.entries(SCENARIOS).filter(([id]) => !selected || selected.includes(id)));
   for (const [id, what] of Object.entries(scenarios)) {
     const reference = await trial(task(id), "reference");

@@ -71,6 +71,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const value = args[i + 1];
       flags.set(args[i].slice(2), value && !value.startsWith("--") ? args[++i] : "true");
     }
+    if (flags.has("help") || args.includes("--")) {
+      process.argv.splice(2, 1);
+      await import("../eval/" + entry + ".ts");
+    }
     const needsBuild =
       (entry === "selftest" && !existsSync("dist/worker.js")) ||
       (!flags.has("no-build") &&

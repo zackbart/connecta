@@ -5,35 +5,11 @@ import { QUICKBOOKS_TASK } from "./tasks/quickbooks.js";
 import { PROVIDER_EVALS } from "./tasks/providers.generated.js";
 import type { ActiveTask } from "./tasks/types.js";
 /**
- * `pnpm run eval:smoke [--targets a,b] [--no-build] [--out path]` — boot both
- * deployment shapes from this checkout and drive them over MCP and a browser.
- *
- * Targets:
- *   node-template   `connecta init` output, its agent token from `rotate-token`,
- *                   run with tsx against this build and checked by `connecta doctor`
- *   node-fakes      the Node shape the agent evals use, over loopback fakes
- *   worker-example  examples/worker, unmodified, natively under `wrangler dev`
- *   worker-fakes    the Worker example's composition over loopback fakes
- *   node-<provider>, worker-<provider>
- *                   provider journeys: QuickBooks, plus each provider-local
- *                   `smoke` enrollment (src/providers/<name>/eval/tasks.ts), on
- *                   Node and, with eval/worker.ts, its dedicated Worker
- *
  * Each target: /health, MCP initialize, the exact six-tool list, a read
  * through execute_code, one call_destructive_tool write verified in the fake's
  * state and ledger where the target has a write-capable tool, and the
- * operator UI loading in headless Chromium with a screenshot. The Worker
- * targets run workerd with the example's own compatibility date and flags.
- *
- * Injection (eval/fakes/injection.ts), off by default: `--latency-ms`,
- * `--hung-connector`, `--unauthorized-connector`, and `--d1-latency-ms` for
- * the workerd targets. A target that cannot take the requested injection is
- * reported skipped with the reason: node-template and worker-example serve no
- * fake vendor, and node targets have no D1.
- *
- * `pnpm run build` runs first: the template and the Worker import the package
- * by name, which resolves to dist/. No LLM; needs no network. Every step is
- * time-bounded and every child process group is stopped on exit or signal.
+ * operator UI loading in headless Chromium with a screenshot. The template and
+ * the Worker import the package by name, which resolves to dist/.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -47,7 +23,8 @@ import { World } from "./fakes/world.js";
 import { describeInjection, isInjected, parseInjection } from "./fakes/injection.js";
 import type { SmokeCheck, SmokeResultFile, SmokeTarget } from "./report/summary.js";
 import { connectMcp, parseJson, type McpSession } from "./support/mcp.js";
-import { flags, ROOT, runMeta, stamp } from "./support/meta.js";
+import { cli, INJECTION_OPTIONS } from "./support/cli.js";
+import { ROOT, runMeta, stamp } from "./support/meta.js";
 import { freePort, retryBind } from "./support/serve.js";
 import {
   killChildrenOnSignal,
@@ -62,7 +39,21 @@ import { META_TOOLS, READ_TOOLS } from "./agent/surface.js";
 
 const SIX = META_TOOLS;
 
-const args = flags(process.argv.slice(2));
+const args = cli(process.argv.slice(2), {
+  command: "eval:smoke",
+  summary: [
+    "Builds the package, boots each target from this checkout and drives it over MCP and headless Chromium.",
+    "Targets: node-template, node-fakes, worker-example, worker-fakes, node-quickbooks, worker-quickbooks,",
+    "and node-<provider> / worker-<provider> for each provider-local smoke enrollment. Worker targets need",
+    "Linux with Landlock ABI 4+ and Python 3; every target needs `pnpm run test:browser:install` once.",
+  ].join("\n"),
+  options: {
+    "targets <names>": "comma-separated targets (default: every target)",
+    ...INJECTION_OPTIONS,
+    "out <path>": "result JSON (default eval/results/smoke-<time>.json)",
+    "no-build": "reuse the current dist/ instead of running `pnpm run build` first",
+  },
+});
 const out = resolve(args.get("out") ?? join(ROOT, "eval", "results", `smoke-${stamp()}.json`));
 /** A provider's actual-provider journey: the same tasks and graders on Node and, given `worker`, workerd. */
 interface Journey {
@@ -780,11 +771,6 @@ async function providerJourney(kind: string, journey: Journey): Promise<SmokeTar
 // ---------------------------------------------------------------------- run
 
 if (isInjected(injection)) console.error(`[smoke] injection: ${describeInjection(injection)}`);
-if (!args.has("no-build")) {
-  console.error("[smoke] pnpm run build");
-  const built = spawnSync("pnpm", ["run", "build"], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
-  if (built.status !== 0) throw new Error("pnpm run build failed");
-}
 const runners: Record<string, () => Promise<SmokeTarget>> = {
   ...Object.fromEntries(
     Object.entries(JOURNEYS).flatMap(([name, journey]) => [
@@ -797,10 +783,17 @@ const runners: Record<string, () => Promise<SmokeTarget>> = {
   "worker-example": () => worker("worker-example"),
   "worker-fakes": () => worker("worker-fakes"),
 };
+const unknownTargets = selected.filter((name) => !Object.hasOwn(runners, name));
+if (unknownTargets.length)
+  throw new Error(`Unknown --targets ${unknownTargets.join(", ")}; known: ${Object.keys(runners).join(", ")}`);
+if (!args.has("no-build")) {
+  console.error("[smoke] pnpm run build");
+  const built = spawnSync("pnpm", ["run", "build"], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
+  if (built.status !== 0) throw new Error("pnpm run build failed");
+}
 const targets: SmokeTarget[] = [];
 for (const name of selected) {
-  const run = runners[name];
-  if (!run) throw new Error(`unknown target ${name}; known: ${Object.keys(runners).join(", ")}`);
+  const run = runners[name]!;
   const skip = injectionSkip(name);
   const result: SmokeTarget = skip
     ? {

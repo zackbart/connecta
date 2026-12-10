@@ -20,9 +20,24 @@ import {
   type ScoredQuery,
   type Summary,
 } from "./retrieval/score.js";
-import { flags, ROOT, stamp } from "./support/meta.js";
+import { cli } from "./support/cli.js";
+import { ROOT, stamp } from "./support/meta.js";
 
-const args = flags(process.argv.slice(2));
+const args = cli(process.argv.slice(2), {
+  command: "eval:retrieval",
+  summary: [
+    "Scores search_tools ranking on labelled queries over neutral fixture catalogs (eval/retrieval/) and gates",
+    "R@5 and MRR against eval/baselines/retrieval.json. No build, model or network; about a minute.",
+    "Tune ranking on `main:` rows only; judge with held-out aggregates, never held-out rows.",
+    "A change that moves scores reruns with --update-baseline in the same PR and states before and after.",
+  ].join("\n"),
+  options: {
+    "verbose": "also list every query without an answer in its top 5 and every query ranked lower",
+    "update-baseline":
+      "rewrite eval/baselines/retrieval.json; refused while a paging, determinism or control check fails",
+    "out <path>": "result JSON (default on failure: eval/results/retrieval-<time>.json)",
+  },
+});
 const BASELINE = join(ROOT, "eval", "baselines", "retrieval.json");
 const BASE_URL = "https://connecta.test";
 const MAX_PAGES = 64;
@@ -365,6 +380,10 @@ async function main() {
   else {
     const verdict = gate(summary, baseline.summary);
     failures.push(...verdict.failures.map((failure) => `regression: ${failure}`));
+    if (verdict.failures.length)
+      console.log(
+        "A change that moves ranking on purpose reruns `pnpm run eval:retrieval --update-baseline` in the same PR.",
+      );
     for (const improvement of verdict.improvements)
       console.log(`improved: ${improvement} (record it with --update-baseline)`);
     const moved = scored.flatMap((row) => {

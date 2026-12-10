@@ -1,4 +1,28 @@
-if (process.argv.includes("--eve-only")) {
+import { cli } from "./support/cli.js";
+const args = cli(process.argv.slice(2), {
+  command: "eval:selftest",
+  summary: [
+    "Checks the eval harness and its graders with scripted agents; no model, login or network.",
+    "With no mode option it plays every active task's reference, no-op and counterexamples on every arm, and runs",
+    "the runtime-lock, transport, gateway, egress, injection, Google and comparator controls. CI runs only the",
+    "--workerd-isolation-only and --native-only modes, so run the full selftest after changing a grader, task,",
+    "fake vendor, the fake transport, the comparator or the runners. Most modes need Linux with Landlock ABI 4+.",
+  ].join("\n"),
+  options: {
+    "workerd-isolation-only": "native workerd TCP port hardening, lifecycle, reload and served-graph controls (CI)",
+    "native-only": "native and five-arm inventories, graders, paging, writes and read-only refusal (CI)",
+    "discovery-only": "hard-discovery references and controls with 60 padded tools on every target and arm",
+    "worker-references-only": "every eligible scripted reference against native workerd, outcome-graded",
+    "eve-only": "Eve's runner with a mock model on every arm; rebuilds the helper first (Node 24+)",
+    "targets <list>": "with --discovery-only: node and/or worker (default both)",
+    "arms <list>": "with --discovery-only: six, five, native, native-no-code, code (default all)",
+    "tasks <ids>": "check only these tasks' references and graders",
+    "include-skipped <flags>": "comma-separated skip flags whose skipped tasks should run",
+    "primary-only": "only the six/route pass; skip the other surface and grading permutations",
+    "no-build": "reuse the current dist/ instead of building when dist/worker.js is missing",
+  },
+});
+if (args.has("eve-only")) {
   await import("./eve-selftest.js");
   process.exit(0);
 }
@@ -42,7 +66,7 @@ import { counterexamples, positiveVariants } from "./tasks/counterexamples.js";
 import { ACTIVE_TASKS, COMPARISON_TASKS } from "./tasks/index.js";
 import { workerRefusal } from "./deploy/targets.js";
 import { playReference } from "./agent/reference.js";
-import { flags, runProtocol } from "./support/meta.js";
+import { runProtocol } from "./support/meta.js";
 import type { ActiveTask, Check } from "./tasks/types.js";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -77,18 +101,18 @@ import {
   restTransportControls,
 } from "./tasks/rest-controls.js";
 
-if (process.argv.includes("--native-only")) {
+if (args.has("native-only")) {
   await import("./native-controls.js");
   process.exit(0);
 }
 
-if (process.argv.includes("--discovery-only")) {
+if (args.has("discovery-only")) {
   await import("./discovery-controls.js");
   process.exit(process.exitCode ?? 0);
 }
 
-if (process.argv.includes("--worker-references-only")) {
-  const only = flags(process.argv.slice(2)).get("tasks")?.split(",");
+if (args.has("worker-references-only")) {
+  const only = args.get("tasks")?.split(",");
   const selected = only ? ACTIVE_TASKS.filter((task) => only.includes(task.id)) : ACTIVE_TASKS;
   if (only && selected.length !== only.length) throw new Error(`Unknown --tasks entry in ${only.join(",")}`);
   const results = [];
@@ -116,7 +140,7 @@ if (process.argv.includes("--worker-references-only")) {
   process.exit(results.some((result) => result.status === "fail" || result.status === "error") ? 1 : 0);
 }
 
-if (process.argv.includes("--workerd-isolation-only")) {
+if (args.has("workerd-isolation-only")) {
   await workerdProcessControls();
   await workerReloadControls();
   await workerGraphControls();
@@ -583,7 +607,6 @@ async function play(
 
 const required = (checks: Check[]) => checks.filter((item) => !item.advisory);
 let failures = 0;
-const args = flags(process.argv.slice(2));
 const include = new Set((args.get("include-skipped") ?? "").split(","));
 // `--tasks a,b` checks only those graders and references, then stops.
 const only = args.get("tasks")?.split(",");
