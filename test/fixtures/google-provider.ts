@@ -44,12 +44,12 @@ function reply(sent: GoogleReply): Response {
 }
 
 async function record(input: unknown, init: RequestInit): Promise<GoogleCall> {
-  const request = input instanceof Request ? input : undefined;
-  const sent = init.body ?? (request?.body ? await request.text() : undefined);
+  const request = input instanceof Request ? input : new Request(String(input), init);
+  const sent = init.body ?? (request.body ? await request.text() : undefined);
   return {
-    url: new URL(request?.url ?? String(input)),
-    method: init.method ?? request?.method ?? "GET",
-    headers: new Headers(init.headers ?? request?.headers),
+    url: new URL(request.url),
+    method: request.method,
+    headers: request.headers,
     body: typeof sent === "string" && sent ? JSON.parse(sent) : undefined,
     raw: sent instanceof Uint8Array ? sent : undefined,
   };
