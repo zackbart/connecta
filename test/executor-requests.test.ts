@@ -1,8 +1,3 @@
-// Overlapping execute_code programs as separate native workerd requests,
-// through the real Worker Loader executor and real TCP host calls (#1106).
-// The fixture applies workerd's request binding of AsyncResource frames,
-// which the pinned test runtime predates; set MINIFLARE_WORKERD_PATH to a
-// workerd released after 2026-09-09 to run against the native check.
 import { describe, expect, it } from "vitest";
 
 const worker = await (async () => {
@@ -44,7 +39,6 @@ async function run(program: string, code: string, path = "/mcp"): Promise<ToolRe
   return (JSON.parse(line ? line.slice(6) : text) as { result: ToolResult }).result;
 }
 
-/** `calls` concurrent host calls, each a TCP request answered after `ms`. */
 function parallelReads(program: string, calls: number, ms: number): string {
   return `async () => Promise.all(Array.from({ length: ${calls} }, (_, i) => connecta.call("slow.read", { id: "${program}-" + i, ms: ${ms} + i * 7 })))`;
 }
@@ -87,7 +81,6 @@ describe.skipIf(!worker)("execute_code across separate Worker requests", () => {
       "first",
       "refused",
     ]);
-    // The operator's record tells this from any transport failure, which names a step.
     const failures = (await (await worker!.fetch("http://localhost/call-failures")).json()) as Record<
       string,
       unknown
@@ -147,7 +140,6 @@ describe.skipIf(!worker)("execute_code across separate Worker requests", () => {
     const outcome = async (path: string) =>
       ((await (await worker!.fetch(`http://localhost${path}`)).json()) as { outcome: string }).outcome;
     const refused = "Cannot call this AsyncLocalStorage bound function outside of the request in which it was created.";
-    // Its own request enters it even outside the token.
     expect(await outcome("/probe/create")).toBe("entered");
     expect(await outcome("/probe/enter")).toBe(refused);
     expect(await outcome("/probe/enter?untokened")).toBe(refused);
@@ -157,8 +149,6 @@ describe.skipIf(!worker)("execute_code across separate Worker requests", () => {
     const before = await status();
     const programs = Array.from({ length: 6 }, (_, i) => `queued${i}`);
     const results = await Promise.all(programs.map((p, i) => run(p, parallelReads(p, 3 + i, 300 + i * 40))));
-    // Every program, including the two whose release handed a slot to a
-    // queued one, returns its own host calls' answers.
     for (const [i, result] of results.entries()) {
       expect(result.structuredContent.error).toBeUndefined();
       expect(result.structuredContent.result?.map((entry) => entry.data.id)).toEqual(
@@ -167,7 +157,6 @@ describe.skipIf(!worker)("execute_code across separate Worker requests", () => {
     }
     const after = await status();
     expect(after.failures).toEqual([]);
-    // Default Worker admission is two runs per isolate: four waited for a handoff.
     expect(after.standard.totals.admitted - before.standard.totals.admitted).toBe(6);
     expect(after.standard.totals.queued - before.standard.totals.queued).toBe(4);
     expect(after.standard.totals.rejected - before.standard.totals.rejected).toBe(0);
@@ -200,7 +189,6 @@ describe.skipIf(!worker)("execute_code across separate Worker requests", () => {
     const held = await holding;
     expect(held.structuredContent.error).toBeUndefined();
     expect(held.structuredContent.result?.map((entry) => entry.data.id)).toEqual(["holder-0", "holder-1"]);
-    // A retry after the hint is admitted.
     const retried = await run("retried", parallelReads("retried", 1, 10), "/tight/mcp");
     expect(retried.structuredContent.result?.map((entry) => entry.data.id)).toEqual(["retried-0"]);
     expect(await status()).toMatchObject({ tight: { active: 0, queued: 0 }, failures: [] });

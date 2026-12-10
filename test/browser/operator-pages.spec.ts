@@ -107,8 +107,6 @@ test.beforeAll(async () => {
     logger: "silent",
     serverInfo: { name: "Production", version: "1" },
     calls: { maxResultBytes: CONFIG_DEFAULTS.calls.maxResultBytes },
-    // pages-user is the default maintainer, and so sees every connector and
-    // pool (#837); pages-member is support's one member.
     pools: {
       support: {
         surface: "native",
@@ -218,7 +216,6 @@ test("Activity keeps filters in history, groups requests, and leaves old rows un
   await page.getByLabel("Search loaded activity").fill("");
   await expect(page.locator('[aria-label="Request request-one"] .activity-item')).toHaveCount(2);
   const row = page.locator('[aria-label="Request request-one"] .activity-item').first();
-  // The row shows size compactly; opening it shows everything recorded.
   await expect(row.getByText("42 B", { exact: true })).toBeVisible();
   await expect(row.locator(".activity-detail")).toBeHidden();
   await row.locator("summary").click();
@@ -228,7 +225,6 @@ test("Activity keeps filters in history, groups requests, and leaves old rows un
   await expect(detail.getByText("0.28.1", { exact: true })).toBeVisible();
   await expect(detail.getByText("Claude Code 2.1.0", { exact: true })).toBeVisible();
   await expect(row.locator("input, select, textarea, button")).toHaveCount(0);
-  // No native selects: outcome is a segmented control, connector and source are chips.
   await expect(page.locator("#activityView select")).toHaveCount(0);
   const outcome = page.getByRole("group", { name: "Outcome", exact: true });
   await outcome.getByRole("button", { name: "Failed", exact: true }).click();

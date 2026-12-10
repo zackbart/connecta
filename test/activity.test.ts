@@ -73,10 +73,6 @@ describe("activity delivery", () => {
   });
 
   it("clamps an invented identity so the event cannot carry a payload", async () => {
-    // Recording the address as written puts caller-authored text in fields that
-    // are otherwise operator- and connector-authored. "Payload-free by
-    // construction" has to mean the event has nowhere to put one — a 40 KB
-    // connector id is a payload wearing an id's clothing.
     const events: ToolCallActivityEvent[] = [];
     const activity: ActivityRequestContext = {
       recordTool: recordToolActivity,
@@ -112,8 +108,6 @@ describe("activity delivery", () => {
     const event = required(events[0]);
     expect(events).toHaveLength(1);
     expect(JSON.stringify(event).length).toBeLessThan(1_000);
-    // Clamped, not dropped: the invented id is what an operator needs to see,
-    // and its prefix identifies the mistake as well as all 40,000 bytes would.
     expect(event.connectorId.startsWith("zzzz")).toBe(true);
     expect(event.connectorId.endsWith("…")).toBe(true);
     expect(event.toolName).toBe("read");

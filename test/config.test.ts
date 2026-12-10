@@ -14,6 +14,13 @@ type UnsafeCreateConnecta = (config: Record<PropertyKey, unknown>) => unknown;
 const unsafeCreateConnecta = createConnecta as unknown as UnsafeCreateConnecta;
 
 describe("ConnectaConfig boundary", () => {
+  it("leaves createConnecta to the real export, so no suite gets a stub executor by import", async () => {
+    expect(
+      Object.keys(await import("./helpers.js")),
+      "Name the executor-supplying helper createTestConnecta, never createConnecta",
+    ).not.toContain("createConnecta");
+  });
+
   it.each<[Record<string, unknown>, string]>([
     [{ execute: { resumableWrites: true } }, "execute.resumableWrites"],
     [{ execute: { pausedRunTtlSeconds: 60 } }, "execute.pausedRunTtlSeconds"],
@@ -83,7 +90,6 @@ describe("ConnectaConfig boundary", () => {
   });
 
   it("INV-11: refuses storage without list or compareAndSet, as a Workers KV adapter is", () => {
-    // The 0.28 Worker example's Workers KV adapter: no atomic claim.
     const kv = { get: async () => null, set: async () => {}, delete: async () => {}, list: async () => [] };
     expect(() => unsafeCreateConnecta({ connectors: [], executor, storage: kv })).toThrow(
       /storage must implement compareAndSet[\s\S]*d1Storage[\s\S]*sqliteStorage[\s\S]*Workers KV is not supported/,
@@ -186,11 +192,8 @@ describe("ConnectaConfig boundary", () => {
   });
 });
 
-// Compile-time clean-break coverage. These branches never run, but tsc must
-// prove every removed v0.6 path is rejected at the public call site.
 // oxlint-disable-next-line no-constant-condition -- This branch exists only for tsc.
 if (false) {
-  // The schema-derived type keeps every check a hand-written interface had.
   createConnecta({
     connectors: [],
     executor,
@@ -205,8 +208,6 @@ if (false) {
   });
   // @ts-expect-error executor is required
   createConnecta({ connectors: [] });
-  // Optional modules may be wired conditionally, including under
-  // exactOptionalPropertyTypes.
   createConnecta({
     readOnly: false,
     connectors: [],
@@ -218,7 +219,6 @@ if (false) {
 
 describe("ConnectaConfig accessors and keyed maps", () => {
   const SECRET = "SENTINEL-getter-text";
-  /** A property whose getter counts its calls and throws the sentinel. */
   function trap(target: object, key: string, calls: { count: number }) {
     Object.defineProperty(target, key, {
       enumerable: true,
@@ -320,7 +320,6 @@ describe("ConnectaConfig accessors and keyed maps", () => {
     ).toEqual(["__proto__", "constructor", "prototype"]);
     await app.close();
 
-    // An undeclared name stays undeclared: a resolved map inherits nothing.
     const { resolveConfig } = await import("../src/config.js");
     const resolved = resolveConfig({
       readOnly: false,
@@ -346,7 +345,6 @@ describe("default logger", () => {
       };
       createConnecta({ readOnly: false, connectors: [notes], executor });
       const lines = warn.mock.calls.map((args) => args.map(String).join(" "));
-      // One line the call site prefixed, one the logger did.
       expect(lines.some((line) => line.startsWith("[connecta] running with no inbound authentication"))).toBe(true);
       expect(lines.some((line) => line.startsWith('[connecta] Connector "notes" guide'))).toBe(true);
       for (const line of lines) expect(line).not.toContain("[connecta] [connecta]");

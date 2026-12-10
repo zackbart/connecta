@@ -38,9 +38,6 @@ describe("remote catalog argument echoes", () => {
             : undefined;
         if (message?.method === "tools/call") {
           writes.push(message.params?.arguments);
-          // The send happened, but its reply timed out. This case proves echo
-          // redaction, so inject the failure after dispatch instead of racing
-          // catalog discovery against a short request deadline.
           throw new DOMException("Downstream reply timed out", "TimeoutError");
         }
         const response = await downstream.fetch(input as string, init);

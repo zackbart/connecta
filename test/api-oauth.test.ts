@@ -1,7 +1,6 @@
 import { beforeEach as beforeTransportTest } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 
-// Stand in for the Node host while preserving this suite's fetch leaves.
 beforeTransportTest(() => {
   installOwnedTransport();
 });
@@ -218,28 +217,19 @@ interface TokenRequest {
   authorization: string | null;
 }
 
-/**
- * A provider in the shape of Church Community Builder: hand-issued client,
- * rotating refresh tokens that never expire, and a bearer-only REST API.
- * Codes are minted from the challenge an authorization URL carried, so the
- * exchange proves the verifier round-tripped through storage.
- */
 function fakeProvider() {
   let minted = 0;
   const codes = new Map<string, { challenge: string | null; redirectUri: string | null }>();
-  const access = new Map<string, string>(); // access token -> owner label
-  const refresh = new Map<string, string>(); // live refresh token -> owner label
+  const access = new Map<string, string>();
+  const refresh = new Map<string, string>();
   const tokenRequests: TokenRequest[] = [];
   const apiAuthorizations: string[] = [];
   const control = {
     refresh: "rotate" as "rotate" | "dead" | "outage",
     refreshGate: undefined as Promise<void> | undefined,
     apiRejects: false,
-    /** Refuse the client itself, as a provider that revoked it would. */
     rejectClient: false,
-    /** The `expires_in` each issued token carries. */
     lifetime: 3600,
-    /** Runs while a code exchange's answer is on its way back. */
     onExchange: undefined as (() => void) | undefined,
   };
   const issue = (owner: string) => {
@@ -294,7 +284,6 @@ function fakeProvider() {
         if (control.refresh === "dead" || owner === undefined) {
           return Response.json({ error: "invalid_grant" }, { status: 400 });
         }
-        // Single use: the redeemed token dies with this answer.
         refresh.delete(params.get("refresh_token")!);
         return Response.json(issue(owner));
       }
@@ -309,7 +298,6 @@ function fakeProvider() {
     }
     throw new Error(`unexpected request to ${url.href}`);
   };
-  /** Expire every access token, as an hour passing would. */
   const expireAccess = () => access.clear();
   return { fetchStub, consent, tokenRequests, apiAuthorizations, control, expireAccess, refresh };
 }
@@ -324,7 +312,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Start, consent, and finish one grant through the connector's own hooks. */
 async function authorize(
   connector: Connector,
   ctx: () => ConnectorContext,
@@ -476,21 +463,17 @@ describe("api() oauth authorization start", () => {
       code_challenge_method: "S256",
       prompt: "login",
     });
-    // Google's offline defaults stay off every other authorization server.
     expect(url.searchParams.has("access_type")).toBe(false);
     expect(url.searchParams.getAll("prompt")).toEqual(["login"]);
     expect(url.searchParams.get("state")).toMatch(/^[0-9a-f]{64}$/);
     expect(url.searchParams.get("code_challenge")).toBeTruthy();
-    // No discovery, no registration, no resource indicator, no secret.
     expect(url.searchParams.has("resource")).toBe(false);
     expect(url.href).not.toContain("church-secret");
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // No vault stores no consent URL: a continue mints a fresh, equally valid one.
     const again = await connector.startAuth!(registry.contextFor("ccb", BASE));
     expect(again.authorizationReused).toBeUndefined();
     expect(again.authorizationUrl).not.toBe(started.authorizationUrl);
-    // A restart starts a fresh flow.
     const restarted = await connector.startAuth!(registry.contextFor("ccb", BASE), { force: true });
     expect(restarted.authorizationUrl).not.toBe(started.authorizationUrl);
   });
@@ -518,7 +501,6 @@ describe("api() oauth authorization start", () => {
     [undefined, { access_type: ["offline"], prompt: ["consent"] }],
     [{ prompt: "select_account" }, { access_type: ["offline"], prompt: ["select_account"] }],
     [{ access_type: "online" }, { access_type: ["online"], prompt: ["consent"] }],
-    // Names match in any case: the operator's variant replaces the default, never joins it.
     [{ Access_Type: "online" }, { access_type: [], Access_Type: ["online"], prompt: ["consent"] }],
     [{ PROMPT: "none" }, { access_type: ["offline"], prompt: [], PROMPT: ["none"] }],
   ])("defaults a Google consent URL to offline access unless the operator sets %j", async (params, expected) => {
@@ -771,8 +753,6 @@ describe("api() oauth callback exchange", () => {
       const pending = await storedGrant(storage, scopes.connector("ccb"));
       const callback = (params: URLSearchParams) => app.fetch(new Request(`${BASE}/oauth/callback/ccb?${params}`));
 
-      // Give forged state a real browser handoff so the real pending-consent
-      // verification, rather than the handoff lookup, decides precedence.
       await bindCallback(app, "ccb", "forged");
       const forged = await callback(
         new URLSearchParams({ state: "forged", code, realmId: "wrong-company", iss: "https://wrong.example" }),
@@ -887,7 +867,6 @@ describe("api() oauth callback exchange", () => {
       expect(exchange.params.get("redirect_uri")).toBe(`${BASE}/oauth/callback/ccb`);
       expect(exchange.params.has("client_secret")).toBe(false);
 
-      // Sealed at rest: no token, and never the client secret, in plain storage.
       const values = await Promise.all((await storage.list!("")).map((key) => storage.get(key)));
       const stored = values.join("\n");
       expect(stored).not.toContain("access-alice");
@@ -936,7 +915,6 @@ describe("api() oauth callback exchange", () => {
     expect(await connector.callTool("whoami", {}, ctx())).toBe(200);
     const token = seen.filter((request) => request.url === TOKEN);
     expect(token.map((request) => request.accept)).toEqual([accept, accept]);
-    // The API requests are the handler's own; the grant adds nothing to them.
     expect(seen.filter((request) => request.url !== TOKEN).every((request) => request.accept === null)).toBe(true);
   });
 
@@ -966,7 +944,6 @@ describe("api() oauth callback exchange", () => {
     const registry = makeRegistry([connector]);
     const ctx = () => registry.contextFor("ccb", BASE);
     await authorize(connector, ctx, provider);
-    // The call refreshes its grant, sending the configured headers with the token request.
     provider.expireAccess();
     expect(await connector.callTool("echo", {}, ctx())).toEqual({
       echo: `agent [redacted]; language [redacted]; media ${CCB_MEDIA_TYPE}`,
@@ -976,7 +953,6 @@ describe("api() oauth callback exchange", () => {
   it("uses a client_secret_post client", async () => {
     const provider = fakeProvider();
     const token = vi.fn(provider.fetchStub);
-    // The fake expects Basic; translate a post-authenticated request for it.
     vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit = {}) => {
       if (String(input) === TOKEN) {
         const params = new URLSearchParams(String(init.body));
@@ -1037,7 +1013,6 @@ describe("api() oauth callback exchange", () => {
       });
       expect(classified.message).not.toContain("xxxx");
       expect(cancelled).toBe(true);
-      // The exchange's own body relay may pull a chunk ahead of the bound's refusal.
       expect(pulled).toBeLessThanOrEqual(shape === "declared" ? 2 : 18);
       expect((await connector.status!(registry.contextFor("ccb", BASE))).state).toBe("auth_required");
     },
@@ -1046,13 +1021,11 @@ describe("api() oauth callback exchange", () => {
   it.each([
     ["an OAuth error whose description echoes the request", "json", "invalid_grant"],
     ["a non-JSON body echoing the request", "text", "server_error"],
-    // A code outside the registered set reaches the SDK as the generic one.
     ["an unrecognized error code carrying the request", "code", "invalid_request"],
   ] as const)("logs %s as fixed text and a known OAuth code, never the client secret", async (_name, shape, logged) => {
     const provider = fakeProvider();
     vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit = {}) => {
       if (String(input) !== TOKEN) return provider.fetchStub(input, init);
-      // A provider echoing the form it received, secret first.
       const form = new URLSearchParams(String(init.body));
       expect(form.get("client_secret")).toBe("church-secret");
       const echoed = `client_secret=${form.get("client_secret")}&code=${form.get("code")}`;
@@ -1065,7 +1038,6 @@ describe("api() oauth callback exchange", () => {
       );
     });
     const warn = vi.fn();
-    // The SDK logs below any configured logger, straight to the console.
     const consoleCalls = (["debug", "error", "info", "log", "warn"] as const).map((method) => {
       const spy = vi.spyOn(console, method).mockImplementation(() => {});
       onTestFinished(() => spy.mockRestore());
@@ -1125,7 +1097,6 @@ describe("api() oauth refresh", () => {
     expect(refreshes.map((r) => r.params.get("refresh_token"))).toEqual(["refresh-alice-1"]);
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1", "Bearer access-alice-2"]);
 
-    // The next expiry redeems the rotated token, not the spent one.
     provider.expireAccess();
     await connector.callTool("whoami", {}, ctx());
     expect(
@@ -1142,7 +1113,6 @@ describe("api() oauth refresh", () => {
     const registry = makeRegistry([connector]);
     await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
     provider.expireAccess();
-    // The refresh outlasts the call: the clock reads a minute later once it is requested.
     const real = Date.now.bind(Date);
     let jump = 0;
     const spy = vi.spyOn(Date, "now").mockImplementation(() => real() + jump);
@@ -1166,7 +1136,6 @@ describe("api() oauth refresh", () => {
         },
       },
     );
-    // The first send left with the expired token; the refreshed replay never did.
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
     expect(outcome).toMatchObject({ ok: false, dispatched: true, attempts: 1 });
     expect(events).toHaveLength(1);
@@ -1212,7 +1181,6 @@ describe("api() oauth refresh", () => {
     const grant = await storedGrant(storage, scopes.connector("ccb"));
     expect(grant?.body?.tokens).toBeUndefined();
     expect((await connector.status!(ctx())).state).toBe("auth_required");
-    // A passive call wrote no consent: the only one is the authorization's, claimed.
     const consents = await storage.list(`${scopes.connector("ccb")}${oauthFlowKeys.prefix}`);
     for (const key of consents) expect(await storage.get(key)).toContain('"consumed":true');
   });
@@ -1251,7 +1219,6 @@ describe("api() oauth refresh", () => {
     expect(provider.tokenRequests.filter((r) => r.params.get("grant_type") === "refresh_token")).toHaveLength(1);
     expect((await connector.status!(scope)).state).toBe("auth_required");
 
-    // The rest of that request does not spend another refresh on it.
     await failure(connector.callTool("whoami", {}, scope));
     expect(provider.apiAuthorizations).toHaveLength(2);
   });
@@ -1277,8 +1244,6 @@ describe("api() oauth refresh", () => {
     const first = makeRegistry([before], { storage });
     await authorize(before, () => first.contextFor("ccb", BASE), provider);
 
-    // The owner leaves after the token endpoint redeemed refresh-alice-1 but
-    // before the SDK's own saveTokens: cancellation recovery saves the rotation.
     provider.expireAccess();
     const gate = deferred<void>();
     provider.control.refreshGate = gate.promise;
@@ -1297,8 +1262,6 @@ describe("api() oauth refresh", () => {
       expect(grant?.body?.tokens?.refresh_token).toBe("refresh-alice-2");
     });
 
-    // Redeployed against another authorization server: the rotation belongs
-    // to the old one, so the replacement fences it rather than adopting it.
     provider.expireAccess();
     const after = ccb({ oauth: { ...OAUTH, tokenEndpoint: NEW_TOKEN } });
     const second = makeRegistry([after], { storage });
@@ -1323,7 +1286,6 @@ describe("api() oauth early renewal", () => {
   const grantKey = `${scopes.connector("ccb")}${oauthGrantKeys.grant}`;
   const refreshes = (provider: Provider) =>
     provider.tokenRequests.filter((r) => r.params.get("grant_type") === "refresh_token").length;
-  /** Rewrite the stored expiry, as the passing of time would bring it closer. */
   async function expiring(storage: KVStorage, expiresAt: number | undefined) {
     const record = JSON.parse((await storage.get(grantKey))!) as { body: { expiresAt?: number } };
     if (expiresAt === undefined) delete record.body.expiresAt;
@@ -1417,8 +1379,6 @@ describe("api() oauth early renewal", () => {
     await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
     await expiring(storage, Date.now() + 30_000);
     provider.control.lifetime = 120;
-    // The handler's simulated 130 s exceeds the default 55 s response ceiling,
-    // whose deadline the physical send would rightly enforce; renewal is the subject here.
     const error = await writeError(registry, 600_000);
     expect(error).toBeUndefined();
     expect(provider.apiAuthorizations).toEqual([
@@ -1432,11 +1392,9 @@ describe("api() oauth early renewal", () => {
     const storage = memoryStorage();
     const provider = fakeProvider();
     install(provider);
-    // Two isolates: separate connector instances, and so separate coordinators.
     const isolates = [ccb({ tools }), ccb({ tools })];
     const registries = isolates.map((connector) => makeRegistry([connector], { storage }));
     await authorize(isolates[0]!, () => registries[0]!.contextFor("ccb", BASE), provider);
-    // The code exchange stored when its token expires.
     const expiresAt = (await storedGrant(storage, scopes.connector("ccb")))?.body?.expiresAt;
     expect(expiresAt).toBeGreaterThan(Date.now() + 3_500_000);
     expect(expiresAt).toBeLessThanOrEqual(Date.now() + 3_600_000);
@@ -1448,12 +1406,10 @@ describe("api() oauth early renewal", () => {
       connector.callTool("post_note", {}, registries[i]!.contextFor("ccb", BASE, {})),
     );
     await vi.waitFor(() => expect(refreshes(provider)).toBe(1));
-    // Long enough for the other isolate to find the claimed lease and poll it.
     await new Promise((resolve) => setTimeout(resolve, 150));
     gate.resolve();
     expect(await Promise.all(writes)).toEqual([{ owner: "alice" }, { owner: "alice" }]);
     expect(refreshes(provider)).toBe(1);
-    // Each write went once, on the renewed token; the old one was never sent.
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-2", "Bearer access-alice-2"]);
     expect((await storedGrant(storage, scopes.connector("ccb")))?.body?.expiresAt).toBeGreaterThan(
       Date.now() + 3_500_000,
@@ -1476,7 +1432,6 @@ describe("api() oauth early renewal", () => {
       const { error } = JSON.parse((await mt.callDestructiveTool({ address: "ccb.post_note" })).content[0]!.text) as {
         error: Record<string, unknown>;
       };
-      // An authorization verdict before the handler ran: nothing to reconcile.
       expect(error).toMatchObject({
         code: "downstream_oauth_required",
         retryable: false,
@@ -1498,7 +1453,6 @@ describe("api() oauth early renewal", () => {
     const registry = makeRegistry([connector], { storage });
     const ctx = () => registry.contextFor("ccb", BASE);
     await authorize(connector, ctx, provider);
-    // As an earlier release stored it: `expires_in` beside the tokens, no expiry.
     await expiring(storage, undefined);
     const stored = await storage.get(grantKey);
 
@@ -1518,7 +1472,6 @@ describe("api() oauth early renewal", () => {
     ]);
   });
 
-  /** `Date.now()` from here on, `offset` ahead of the wall clock. */
   function shiftedClock() {
     const real = Date.now.bind(Date);
     const clock = { offset: 0, real };
@@ -1542,7 +1495,6 @@ describe("api() oauth early renewal", () => {
     install(provider);
     const connector = ccb({ tools });
     const registry = makeRegistry([connector], { storage });
-    // A 120 s token whose answer takes 80 s to arrive.
     provider.control.lifetime = 120;
     provider.control.onExchange = () => {
       clock.offset += 80_000;
@@ -1553,7 +1505,6 @@ describe("api() oauth early renewal", () => {
     expect(expiresAt).toBeGreaterThanOrEqual(sent + 120_000);
     expect(expiresAt).toBeLessThan(sent + 121_000);
 
-    // At second 130 the token has expired; the write renews before it is sent.
     provider.control.onExchange = undefined;
     provider.control.lifetime = 3600;
     clock.offset = 130_000;
@@ -1579,13 +1530,11 @@ describe("api() oauth early renewal", () => {
         expect(await writeError(registry)).toBeUndefined();
         expect(refreshes(provider)).toBe(1);
       }
-      // Zero is an expiry at issuance, never a missing expiry.
       const expiresAt = (await storedGrant(storage, scopes.connector("ccb")))?.body?.expiresAt;
       expect(expiresAt).toBeLessThanOrEqual(Date.now());
       const before = refreshes(provider);
       provider.expireAccess();
       expect(await writeError(registry)).toBeUndefined();
-      // One refresh for the call: the handler sends the token its check renewed.
       expect(refreshes(provider)).toBe(before + 1);
       expect(provider.apiAuthorizations.at(-1)).toBe(`Bearer access-alice-${before + 2}`);
       expect(provider.apiAuthorizations).toHaveLength(issuedBy === "refresh" ? 2 : 1);
@@ -1607,7 +1556,6 @@ describe("api() oauth early renewal", () => {
 });
 
 describe("api() oauth replay is for reads only", () => {
-  /** Tools whose classification the HTTP method does not reveal. */
   const tools: ApiOptions["tools"] = [
     {
       name: "post_note",
@@ -1667,7 +1615,6 @@ describe("api() oauth replay is for reads only", () => {
       expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
       expect(refreshes(provider)).toBe(1);
 
-      // A deliberate repeat is one new call, on the renewed grant.
       expect(await connector.callTool(tool, {}, ctx())).toEqual({ owner: "alice" });
       expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1", "Bearer access-alice-2"]);
     },
@@ -1691,7 +1638,6 @@ describe("api() oauth replay is for reads only", () => {
           if (recovery === "token endpoint unreachable" && String(input) === TOKEN)
             throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
           const response = await provider.fetchStub(input, init);
-          // The operator disconnects while the write's 401 is on its way back.
           if (recovery === "operator disconnect" && String(input).startsWith(API))
             await connector.disconnectAuth!(ctx());
           return response;
@@ -1702,8 +1648,6 @@ describe("api() oauth replay is for reads only", () => {
       const { error } = JSON.parse((await mt.callDestructiveTool({ address: "ccb.post_note" })).content[0]!.text) as {
         error: { code: string; retryable: boolean; message: string };
       };
-      // Until renewal succeeds the 401's authorization verdict keeps its
-      // handoff, and a dispatched write's is never retryable.
       expect(error).toMatchObject({
         code: "downstream_oauth_required",
         retryable: false,
@@ -1712,7 +1656,6 @@ describe("api() oauth replay is for reads only", () => {
         nextAction: { tool: "authorize_connector" },
       });
       if (recovery === "operator disconnect")
-        // The reset fenced the grant mid-refresh: the 401 stands, and nothing to retry.
         expect(error.message).toBe(
           `Connector "ccb"'s API answered this write with HTTP 401. Renewing the credential failed (unavailable), ` +
             "and the write was not sent again, so whether it took effect is unknown: check the target before repeating it.",
@@ -1745,7 +1688,6 @@ describe("api() oauth replay is for reads only", () => {
     const { error } = JSON.parse(
       (await createMetaTools(registry, BASE).callDestructiveTool({ address: "ccb.post_note" })).content[0]!.text,
     ) as { error: Record<string, unknown> & { message: string } };
-    // The grant's own verdict, recorded on the request: not one made up from its status.
     expect(error).toMatchObject({
       code: "downstream_oauth_required",
       retryable: false,
@@ -1848,7 +1790,6 @@ describe("api() oauth replay is for reads only", () => {
         credentialHandoffUrl: `${BASE}/connections`,
         oauthConnectUrl: async () => `${BASE}/oauth/start`,
       };
-      // Static OAuth: one send, one refresh, never a replay.
       const provider = fakeProvider();
       install(provider);
       if (recovery === "dead grant") provider.control.refresh = "dead";
@@ -1863,7 +1804,6 @@ describe("api() oauth replay is for reads only", () => {
       expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
       expect(refreshes(provider)).toBe(1);
 
-      // A credential connector on the guarded transport, answered 401 the same way.
       const sent: string[] = [];
       const send = guardedFetch({
         provider: "Notes",
@@ -1906,9 +1846,6 @@ describe("api() oauth replay is for reads only", () => {
       ).error as CallErrorDetails;
       expect(sent).toEqual([`POST ${API}/notes`]);
 
-      // Both dispatched writes are unknown and never retryable. Until renewal
-      // succeeds each keeps its authorization code and outcome-aware handoff;
-      // a renewed grant needs no recovery, and its write still is not resent.
       const verdict = (error: CallErrorDetails) => ({
         family: error.code === "downstream_oauth_required" ? "auth_required" : error.code,
         retryable: error.retryable,
@@ -1978,7 +1915,6 @@ describe("api() oauth replay is for reads only", () => {
       const { classified } = await failure(
         connector.callTool("post_note", {}, registry.contextFor("ccb", BASE, undefined, { signal: controller.signal })),
       );
-      // Renewal never succeeded, so an authorization verdict stands.
       expect(classified).toMatchObject({
         code: "downstream_oauth_required",
         retryable: false,
@@ -2005,7 +1941,6 @@ describe("api() oauth replay is for reads only", () => {
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
 
     provider.expireAccess();
-    // api() always declares its class, so a read override cannot make this write a read.
     const declared = await mt.callTool({ address: "ccb.trigger" });
     expect(declared.structuredContent).toMatchObject({ error: { code: "destructive_tool_requires_approval" } });
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
@@ -2186,7 +2121,6 @@ describe("api() oauth ownership", () => {
     expect(await connector.callTool("whoami", {}, as(0)())).toMatchObject({ body: { owner: "alice" } });
     expect(await connector.callTool("whoami", {}, as(1)())).toMatchObject({ body: { owner: "bob" } });
 
-    // Each owner refreshes its own grant, and one owner's disconnect is its own.
     provider.expireAccess();
     await Promise.all([0, 1].map((owner) => connector.callTool("whoami", {}, as(owner)())));
     expect(
@@ -2242,7 +2176,6 @@ describe("api() oauth reset and disconnect", () => {
     expect((await storedGrant(storage, scopes.connector("ccb")))?.epoch).toMatch(/^disconnected:/);
     expect(provider.apiAuthorizations).toEqual([]);
 
-    // A plain (continue) start after a disconnect begins a new epoch and flow.
     const started = await connector.startAuth!(ctx());
     expect(started.authorizationUrl).toBeDefined();
     expect((await storedGrant(storage, scopes.connector("ccb")))?.epoch).toMatch(/^v3:/);
@@ -2275,17 +2208,11 @@ describe("api() oauth reset and disconnect", () => {
     ).rejects.toThrow();
     const third = new URL((await connector.startAuth!(ctx(), { force: true })).authorizationUrl!);
 
-    // The client is configuration: a refusal is the deployment's to fix, so
-    // nothing registers (the stub answers no registration endpoint) and no
-    // epoch ever stores a client to carry forward or discard.
     expect(third.searchParams.get("client_id")).toBe("church-client");
     expect((await storage.list!("")).filter((key) => key.includes("oauth:client"))).toEqual([]);
   });
 
   it("a PKCE-less callback from a retired flow fails without redeeming its code", async () => {
-    // The callback is bound to the epoch its consent was written in. A
-    // restart superseded it, so the exchange fails cleanly, before the code
-    // is sent anywhere, and asks to try again.
     const provider = fakeProvider();
     install(provider);
     const connector = api("ccb", { oauth: { ...OAUTH, pkce: false }, tools: [] });
@@ -2305,7 +2232,6 @@ describe("api() oauth reset and disconnect", () => {
       () => undefined,
       (error: unknown) => error,
     );
-    // Its advice to try again is a segment of its own, composed at output.
     expect(classifyCallError(superseded).message).toMatch(/authorization changed .* try again/);
     expect(provider.tokenRequests.length).toBe(exchanges);
     expect((await connector.status!(ctx())).state).toBe("auth_required");
@@ -2322,9 +2248,6 @@ describe("api() oauth reset and disconnect", () => {
     const callback = ctx();
     expect(await connector.verifyState!(first.searchParams.get("state"), callback)).toBe(true);
     await connector.startAuth!(ctx(), { force: true });
-    // The live epoch holds the replacement flow's verifier, so the old code's
-    // exchange is refused; a PKCE-less one would land in the retired epoch,
-    // where no reader looks.
     await expect(
       connector.finishAuth!(code, callback, new URLSearchParams({ code, state: first.searchParams.get("state")! })),
     ).rejects.toThrow();

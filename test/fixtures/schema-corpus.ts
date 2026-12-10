@@ -1,17 +1,8 @@
 import type { JsonSchema } from "../../src/types.js";
 
-/**
- * Tool schemas as maintained providers' live `tools/list` responses served
- * them in September 2026, captured through a connecta deployment's JSON
- * search. They are a rendering corpus, not a contract: remote MCP schemas stay
- * owned by the live response, so drift here is harmless and nothing checks
- * these against the provider. Descriptions are trimmed where the length added
- * nothing but bytes; every structural keyword is as served.
- */
 
 const DRAFT = "https://json-schema.org/draft/2020-12/schema";
 
-/** Linear `list_issues`: 21 optional filters, a string-enum array, a type list. */
 export const LINEAR_LIST_ISSUES: JsonSchema = {
   type: "object",
   properties: {
@@ -57,7 +48,6 @@ export const LINEAR_LIST_ISSUES: JsonSchema = {
   additionalProperties: false,
 };
 
-/** Linear `list_issue_statuses`: the smallest real shape, one required key. */
 export const LINEAR_LIST_ISSUE_STATUSES: JsonSchema = {
   type: "object",
   properties: { team: { type: "string", description: "Team name or ID" } },
@@ -66,11 +56,6 @@ export const LINEAR_LIST_ISSUE_STATUSES: JsonSchema = {
   additionalProperties: false,
 };
 
-/**
- * Linear `save_issue`, abridged to the keys that exercise the renderer: a
- * `oneOf` of `const`-discriminated patch operations inside an array, `anyOf`
- * with a null member, and a date-time pattern long enough to cost real bytes.
- */
 export const LINEAR_SAVE_ISSUE: JsonSchema = {
   type: "object",
   properties: {
@@ -141,7 +126,6 @@ export const LINEAR_SAVE_ISSUE: JsonSchema = {
   additionalProperties: false,
 };
 
-/** Stripe `list_available_accounts_or_orgs`: no input, a declared output. */
 export const STRIPE_LIST_ACCOUNTS_INPUT: JsonSchema = {
   type: "object",
   properties: {},
@@ -169,7 +153,6 @@ export const STRIPE_LIST_ACCOUNTS_OUTPUT: JsonSchema = {
   required: ["accounts"],
 };
 
-/** Stripe `stripe_implementation_planner`: required keys declared last. */
 export const STRIPE_IMPLEMENTATION_PLANNER: JsonSchema = {
   type: "object",
   properties: {
@@ -183,7 +166,6 @@ export const STRIPE_IMPLEMENTATION_PLANNER: JsonSchema = {
   required: ["stripe_context", "livemode"],
 };
 
-/** RevenueCat `list-subscriptions`: kebab-case address, integer bounds, enum array. */
 export const REVENUECAT_LIST_SUBSCRIPTIONS: JsonSchema = {
   type: "object",
   properties: {
@@ -202,7 +184,6 @@ export const REVENUECAT_LIST_SUBSCRIPTIONS: JsonSchema = {
   $schema: DRAFT,
 };
 
-/** Every provider shape above as an input/output pair, keyed by address. */
 export const PROVIDER_CORPUS: ReadonlyArray<{
   address: string;
   input: JsonSchema;
@@ -234,10 +215,6 @@ function nested(depth: number): JsonSchema {
   return schema;
 }
 
-/**
- * Shapes built to hurt a renderer: each must degrade to a bounded, flagged
- * `unknown` rather than exploding, looping, or quietly claiming exactness.
- */
 export const PATHOLOGICAL_CORPUS: Readonly<Record<string, JsonSchema>> = {
   deepNesting: nested(40),
   hugeEnum: {

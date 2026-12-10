@@ -20,7 +20,6 @@ import { memoryStorage } from "../src/storage/memory.js";
 import { stalledResponse } from "./fixtures/http.js";
 import { createTestConnecta } from "./helpers.js";
 
-// One Clerk instance, one Organization per deployment (documentation/auth.md).
 const BASE = "https://connecta.test";
 const FRONTEND = "https://clerk.example.com";
 const publishableKey = `pk_test_${btoa("clerk.example.com$")}`;
@@ -31,7 +30,6 @@ const BOB = "user_bob";
 const CAROL = "user_carol";
 const MEMBERSHIPS = `/v1/organizations/${ORG}/memberships`;
 
-/** An already SDK-verified JWT access token for `/mcp`, issued by this instance. */
 function jwt(claims: Record<string, unknown> = {}) {
   return [
     { alg: "RS256", typ: "at+jwt", kid: "test" },
@@ -55,7 +53,6 @@ function oauth(token: string, userId = ALICE) {
   });
 }
 
-/** A Backend API membership row, shaped like the pinned contract's. */
 function membershipRow(organizationId: string, userId: string, role = "org:member") {
   return {
     object: "organization_membership",
@@ -70,7 +67,6 @@ function membershipRow(organizationId: string, userId: string, role = "org:membe
   };
 }
 
-/** Clerk's membership answers, as `<organization>/<user>`. Tests edit it. */
 const members = new Set<string>();
 
 function backendApi(input: RequestInfo | URL): Response {
@@ -119,10 +115,6 @@ function mcp(signal?: AbortSignal) {
   });
 }
 
-/**
- * The next membership lookup answers only when `answer` says so and, like a
- * real fetch, rejects once its signal aborts. `sent` resolves once it is sent.
- */
 function heldLookup(userId = ALICE) {
   let answer!: (member: boolean) => void;
   let send!: () => void;
@@ -177,7 +169,6 @@ describe("clerkAuth organizationId construction", () => {
     expect(() => orgAuth({ allowedOAuthClientIds: ["client_connecta"] })).toThrow(
       "`organizationId` requires resource-bound OAuth tokens",
     );
-    // Malformed fallback lists keep their own, earlier error.
     expect(() => orgAuth({ allowedOAuthClientIds: ["*"] })).toThrow("allowedOAuthClientIds");
     expect(() => orgAuth({ allowedOAuthClientIds: [] })).not.toThrow();
     expect(() => orgAuth()).not.toThrow();
@@ -235,7 +226,6 @@ describe("clerkAuth organization membership on MCP OAuth tokens", () => {
         throw new Error("planted-upstream-text");
       },
     ],
-    // A redirect is not an answer, even one whose body names a membership.
     [
       "a redirect",
       () =>
@@ -255,7 +245,6 @@ describe("clerkAuth organization membership on MCP OAuth tokens", () => {
     if (!refused.ok) expect(refused.response.status).toBe(403);
     expect(denials(warn)).toEqual([{ reason: "organization_lookup_failed" }]);
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/planted-upstream-text|user_alice|org_A/);
-    // A failed lookup is not an answer: the next request asks again.
     await expect(auth.authorize(mcp(), BASE)).resolves.toEqual({ ok: true, userId: ALICE });
     expect(lookups()).toHaveLength(2);
   });
@@ -264,7 +253,6 @@ describe("clerkAuth organization membership on MCP OAuth tokens", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-20T12:00:00Z"));
     members.add(`${ORG}/${ALICE}`);
-    // A day-long JWT naming this organization stays verifiable offline.
     const issued = Math.floor(Date.now() / 1000);
     oauth(jwt({ org_id: ORG, iat: issued, exp: issued + 86_400 }));
     const auth = orgAuth();
@@ -355,7 +343,6 @@ describe("clerkAuth organization membership on MCP OAuth tokens", () => {
       pools: { support: { tools: ["calc"], members: [CAROL] } },
     });
     try {
-      // Alice administers the organization in Clerk; the deployment names Bob and Carol.
       mocks.fetch.mockImplementation(async (input: RequestInfo | URL) => {
         const userId = new URL(String(input)).searchParams.get("user_id")!;
         return Response.json({ data: [membershipRow(ORG, userId, "org:admin")], total_count: 1 });
@@ -407,8 +394,6 @@ describe("clerkAuth membership lookups, one per request", () => {
     const second = auth.authorize(mcp(), BASE);
     await fresh.sent;
 
-    // The newer lookup answers first and the older one last. Each request
-    // gets its own lookup's answer.
     fresh.answer(false);
     expect((await second).ok).toBe(false);
     stale.answer(true);
@@ -430,8 +415,6 @@ describe("clerkAuth membership cache eviction completion order", () => {
     await stale.sent;
     const newer = auth.authorize(mcp(), BASE);
     await fresh.sent;
-    // These start later than Alice's lookups, so evicting any of them
-    // raises the floor above both.
     for (let index = 0; index < 1_024; index++) {
       const user = `user_${index}`;
       oauth(jwt({ sub: user }), user);
@@ -442,14 +425,11 @@ describe("clerkAuth membership cache eviction completion order", () => {
     fresh.answer(false);
     expect((await newer).ok).toBe(false);
     oauth(jwt());
-    // The floor may suppress the refusal, but must not preserve the older
-    // cached member answer. A fresh lookup still refuses Alice.
     expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
     expect(lookups()).toHaveLength(1_027);
   }, 15_000);
 });
 
-/** Assert the fixed, retryable refusal without treating it as a membership answer. */
 async function busy(result: Awaited<ReturnType<ReturnType<typeof orgAuth>["authorize"]>>, retry = "1") {
   expect(result.ok).toBe(false);
   if (result.ok) throw new Error("Expected busy refusal");
@@ -483,7 +463,6 @@ describe("clerkAuth organization Backend API bounds", () => {
     expect(denials(warn)).toEqual(Array.from({ length: 126 }, () => ({ reason: "organization_lookup_busy" })));
     caller.abort();
     expect((await leaving).ok).toBe(false);
-    // A cancelled lookup releases its slot. The busy refusals were not cached.
     const third = heldLookup();
     const replacement = auth.authorize(mcp(), BASE);
     await third.sent;
@@ -515,7 +494,6 @@ describe("clerkAuth organization Backend API bounds", () => {
       await busy(await auth.authorize(mcp(), BASE), String(delay / 1_000));
       expect(cancelled).toHaveBeenCalledTimes(1);
       expect(lookupSignal(1).aborted).toBe(true);
-      // An instance-level backoff blocks other identities too, without caching a denial.
       oauth(jwt({ sub: "user_other" }), "user_other");
       vi.setSystemTime(start + delay - 1);
       await busy(await auth.authorize(mcp(), BASE));
@@ -544,7 +522,6 @@ describe("clerkAuth membership cache under clock steps", () => {
     oauth(jwt());
   });
 
-  /** Alice is admitted and cached at `start`, then removed in Clerk. */
   async function removedAfterAdmission() {
     members.add(`${ORG}/${ALICE}`);
     const auth = orgAuth();
@@ -565,7 +542,6 @@ describe("clerkAuth membership cache under clock steps", () => {
   it("INV-4: an answer found expired stays expired when the clock steps back", async () => {
     const auth = await removedAfterAdmission();
     vi.setSystemTime(start + 61_000);
-    // This lookup fails, so no newer answer replaces the expired one.
     mocks.fetch.mockImplementationOnce(async () => new Response(null, { status: 503 }));
     expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
     vi.setSystemTime(start + 30_000);
@@ -625,6 +601,5 @@ describe("clerkAuth organization membership on operator sessions", () => {
       }
     }
     expect(lookups()).toHaveLength(4);
-    // Real RSA key generation and verification run slowly on a loaded workerd.
   }, 15_000);
 });

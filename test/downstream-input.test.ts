@@ -445,7 +445,6 @@ describe("downstream input relay", { tags: ["node"] }, () => {
     const flow = setup({ privateArguments: "top-level", message: "Downstream quoted z7Qx", failureStatus: 429 });
     const first = (await flow.rpc({ args: { address: "service.read", args: { id: 1, password: "z7Qx" } } })).result;
     expect(first.resultType).toBe("input_required");
-    // A short private value (four to seven units) is matched wherever it occurs; the prompt around it stays.
     const message = first.inputRequests[Object.keys(first.inputRequests)[0]!].params.message;
     expect(message).toMatch(/Downstream quoted \[redacted\]$/);
     expect(message.replaceAll("[redacted]", "")).not.toContain("z7Qx");
@@ -542,14 +541,12 @@ describe("downstream input relay", { tags: ["node"] }, () => {
     ).toMatchObject({
       code: -33004,
     });
-    // A redeploy that routes bob to another pool refuses the continuation.
     const moved = setup({ poolName: "other", storage });
     expect((await moved.rpc({ state: first.requestState, user: "bob", responses })).error).toMatchObject({
       code: -32602,
       data: { reason: "invalid_request_state" },
     });
     expect(moved.call).not.toHaveBeenCalled();
-    // The refusals consumed nothing: the original endpoint and pool still complete it.
     const done = (await flow.rpc({ state: first.requestState, user: "bob", responses })).result;
     expect(done.resultType).toBe("complete");
     expect(JSON.parse(done.content[0].text)).toMatchObject({ done: true });
@@ -652,8 +649,6 @@ describe("downstream input relay", { tags: ["node"] }, () => {
           args: { code: `return await connecta.call('service.${write ? "write" : "read"}', { id: 1 });` },
         })
       ).result;
-      // A handler asks for input from inside its run, so a suspended write
-      // may have applied: never pointed at a resend.
       expect(result.structuredContent.error).toMatchObject(
         write
           ? { code: "write_outcome_unknown", retryable: false, writes: { succeeded: 0, failed: 0, unknown: 1 } }
@@ -991,8 +986,6 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       discovery = body.result;
       return Response.json(body);
     });
-    // Rotating the credential changes the negotiation partition and forces a
-    // discovery after the host has verified and unwrapped the continuation.
     await flow.vault.set("service", `${SECRET}-rotated`, "alice");
     const result = (
       await flow.rpc({ state: first.requestState, responses: { "downstream/service/0": { action: "accept" } } })
@@ -1003,7 +996,6 @@ describe("downstream input relay", { tags: ["node"] }, () => {
     for (const key of await flow.storage.list("")) expect(await flow.storage.get(key)).not.toContain(OPAQUE);
     expect(JSON.stringify([flow.logs, flow.activity.record.mock.calls])).not.toContain(OPAQUE);
 
-    // An existing verdict must also be checked before it reaches a new client.
     const ctx = connectorContext();
     const scope = ctx.requestScope ?? ctx;
     bindDownstreamContinuation(scope, {
@@ -1052,8 +1044,6 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       expect((await flow.rpc(retryOpts)).result.isError).toBe(true);
       expect(flow.continuationSend).toHaveBeenCalledOnce();
     }
-    // The fixture can refresh and retry reads; the write assertion cannot pass
-    // merely because the authorization server failed to refresh its token.
     const read = setup({ oauth: true, failureStatus: 401 });
     await read.seedOAuth();
     const first = (await read.rpc()).result;
@@ -1109,8 +1099,6 @@ describe("downstream input relay", { tags: ["node"] }, () => {
           expect(result.structuredContent.error.retry).toContain("Check whether the write took effect first");
         }
         if (write) {
-          // The underlying transport failure supplies no nextAction. In particular,
-          // losing a completed write's response must not direct another write.
           expect(result.structuredContent.error).not.toHaveProperty("nextAction");
           if (failure === "timeout") {
             expect(flow.completedWrite).toHaveBeenCalledOnce();

@@ -22,7 +22,6 @@ describe("storedCredentialShape", () => {
     declaration: ConnectorCredentialConfig;
     stored: Record<string, unknown> | null;
     state: "missing" | "valid" | "mismatch";
-    /** Expected leftovers, for a `valid` verdict. */
     undeclared?: string[];
   }> = [
     {
@@ -64,9 +63,6 @@ describe("storedCredentialShape", () => {
       state: "mismatch",
     },
     {
-      // The regression this rule was relaxed for: a redeploy that drops
-      // `email` leaves a stored set that still answers every `get("apiKey")`
-      // the connector makes, so it is not drift.
       name: "accepts a stored superset of the declared named fields",
       declaration: {
         label: "Service credential",
@@ -186,9 +182,6 @@ describe("CredentialVault", () => {
   it("rejects invalid keys, empty values, and oversized values", async () => {
     expect(() => new CredentialVault(memoryStorage(), "not-base64")).toThrow("base64-encoded 32-byte key");
     const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
-    // .then(null, handler) attaches the rejection handler synchronously;
-    // expect(...).rejects attaches a microtask later, which workerd (the
-    // Workers test pool) reports as an unhandled rejection.
     const empty = await vault.set("service", "  ", "user_123").then(
       () => null,
       (e: unknown) => e as Error,

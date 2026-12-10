@@ -22,28 +22,17 @@ interface RecordedRequest {
 let server: Server;
 let origin: string;
 let requests: RecordedRequest[] = [];
-/** Held open until released to exercise identity changes during OAuth start. */
 let oauthStartBarrier: Promise<void> | undefined;
 let oauthStartUrl: string | undefined;
 let nextViewerData: UiData | undefined;
 let slowRead: { path: string; pending: Promise<void>; started: boolean; cancelled: boolean } | undefined;
-/** The connectors this test serves, in place of `data()`. */
 let servedData: UiData | undefined;
-/** Stored observations `?observation=stored` answers from, by connector id. */
 let storedRows:
   | Map<string, { status: UiData["connectors"][number]["status"]; problem?: string; observedAgeMs: number }>
   | undefined;
-/** Holds every live detail read until released, and counts detail reads in flight. */
 let liveDetails: { pending: Promise<void>; inFlight: number; max: number } | undefined;
-/** Holds these connectors' stored reads until released. */
 let heldStored: { ids: ReadonlySet<string>; pending: Promise<void> } | undefined;
-/** Serve the cached contract as production does: no live rows until each detail read lands. */
 let cachedWithoutLive = false;
-/**
- * A real deployment behind this fake one. While set, the paths it names are
- * forwarded to its `fetch` as a signed-in, same-origin operator, so the page
- * drives the real route and a test can read what that route answered.
- */
 let realRoutes:
   | {
       connecta: ReturnType<typeof createTestConnecta>;
@@ -103,7 +92,6 @@ test.beforeAll(async () => {
       response.end(Buffer.from(await asset.arrayBuffer()));
       return;
     }
-    // The provider's consent screen, as far as the opened tab can tell.
     if (method === "GET" && url.pathname === "/connect/oauth" && !realRoutes?.paths.has(url.pathname)) {
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       response.end("<!doctype html><title>Consent</title><p>Consent</p>");
@@ -145,8 +133,6 @@ test.beforeAll(async () => {
         "Content-Type": real.headers.get("Content-Type") ?? "text/plain",
         "Cache-Control": "no-store",
       });
-      // This local server transports the real deployment's signed browser
-      // route while the payload remains bound to REAL_BASE behind it.
       response.end(text.replaceAll(`${REAL_BASE}/connect/`, `${origin}/connect/`));
       return;
     }
@@ -309,7 +295,6 @@ test("closes the opened tab when the identity changes mid-request", async ({ pag
   await page.getByRole("button", { name: "Change token" }).click();
   await expect(page.locator("#gate")).toBeVisible();
   release();
-  // Nothing lands for the old identity, and nothing is left on "Opening…".
   await expect.poll(() => tab.isClosed()).toBe(true);
 });
 
@@ -440,7 +425,6 @@ test("INV-7 INV-9: leaving a slow OAuth poll aborts it without replaying its sta
     release();
     await page.clock.runFor(30_000);
     await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
-    // The page load's stored read, then the mutation's refresh and one poll, both live.
     expect(requests.filter((request) => request.path === `${held.path}?observation=stored`)).toHaveLength(1);
     expect(requests.filter((request) => request.path === held.path)).toHaveLength(2);
     expect(
@@ -451,7 +435,6 @@ test("INV-7 INV-9: leaving a slow OAuth poll aborts it without replaying its sta
   }
 });
 
-/** One held live read: every live detail waits until `release`. */
 function holdLiveDetails() {
   let release!: () => void;
   liveDetails = {
@@ -463,7 +446,6 @@ function holdLiveDetails() {
   };
   return () => release();
 }
-/** The CRM fixture, as the live read now answers it. */
 function crmLive(live: Partial<UiData["connectors"][number]>): UiData {
   const { problem: _problem, ...crm } = data().connectors[0]!;
   return { ...data(), connectors: [{ ...crm, ...live }] };
@@ -527,7 +509,6 @@ test("a stored timeout stays parked with a counting age until a live Refresh rea
   expect(status.height).toBeLessThanOrEqual(line!.height);
   await card.locator(".stored-status").hover({ timeout: 2_000 });
   await expect(card.locator(".stored-status:hover")).toHaveCount(1);
-  // The age counts from the observation, and nothing reads the parked row.
   await page.clock.runFor(120_000);
   await expect(card.locator(".stored-status")).toHaveText("Stored status, checked 2 min ago. Refresh to check again.");
   expect(detailReads("oauth")).toEqual(["/ui/connectors/oauth?observation=stored"]);
@@ -551,10 +532,6 @@ test("stored and live detail reads share the page's ceiling of twelve at once", 
   const release = holdLiveDetails();
   await openAuthenticated(page);
   await expect(page.locator(".stored-status")).toHaveCount(12);
-  // Every stored row has asked for its live read, through the one queue the
-  // stored reads used. Chromium opens six connections per origin, below the
-  // store's twelve (operator-store.test.ts asserts twelve exactly); here the
-  // held live reads fill what the browser allows and never pass the ceiling.
   await expect.poll(() => liveDetails!.inFlight).toBeGreaterThanOrEqual(6);
   await page.waitForTimeout(300);
   expect(liveDetails!.inFlight).toBeLessThanOrEqual(12);
@@ -672,13 +649,10 @@ test("issues, shows once, rotates and revokes agent tokens through real routes",
   const connecta = createTestConnecta({
     connectors: [],
     auth: { ...fakeClerkAuth(), activityActorNamespace: "clerk:test" },
-    // A spread copy is not a registered test maintainer, so name it (#837).
     maintainers: [{ namespace: "clerk:test", id: "user_operator" }],
     agents: ["desktop-client", "ci"],
     accessTokens: accessTokens(storage),
   });
-  // Contract, data and slots all come from main's real v2 server, so the
-  // contract's agents and the slot list describe one deployment.
   const paths = new Set(["/ui/api/config", "/ui/data", "/ui/access-tokens", "/ui/access-tokens/desktop-client"]);
   realRoutes = { connecta, paths };
   let releaseList!: () => void;
@@ -741,7 +715,6 @@ test("issues, shows once, rotates and revokes agent tokens through real routes",
       .click();
     await expect(card).toHaveClass(/revoked/);
     expect(await authenticate(rotated)).toBe(false);
-    // Every mutation named the real slot revision it was confirmed against, in the body (P3b, #837).
     const mutations = requests.filter((r) => r.path === "/ui/access-tokens/desktop-client");
     expect(mutations.map((r) => r.method)).toEqual(["POST", "POST", "DELETE"]);
     for (const r of mutations) expect((r.body as { expect?: unknown }).expect).toMatch(/^[A-Za-z0-9_-]{22}$/);
@@ -821,7 +794,6 @@ for (const kind of ["oidc-only", "token-only", "both"] as const) {
     });
     realRoutes = { connecta: app, paths: new Set(["/ui/api/config", "/ui/data", "/ui/access-tokens"]) };
     try {
-      // Successful admission alone, without a completed tool call or activity module.
       const bearer =
         kind === "token-only"
           ? (await new AccessTokenManager(storage, { agents: ["assistant"] }).rotate("assistant", "browser-test")).token

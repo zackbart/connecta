@@ -1,7 +1,4 @@
-// Native separate requests exercise the non-cancellable Access/storage binding
-// contract; the real TCP operation intentionally ignores caller cancellation.
 import { expect, inject, it, vi } from "vitest";
-// Each collection scenario has a fresh fixture isolate (vitest.config.ts).
 const bindings = await (async () => {
   try {
     const module = "cloudflare:test";
@@ -50,18 +47,16 @@ it.skipIf(!worker)(
       await vi.waitFor(async () => expect(await health()).toMatchObject({ active: 0, abandoned: 1 }), {
         timeout: 8_000,
       });
-      expect((await status()).ids).toHaveLength(1); // disconnect did not end the binding
+      expect((await status()).ids).toHaveLength(1);
       const wave = Array.from({ length: 16 }, (_, i) => start(`wave-${i}`));
       await vi.waitFor(async () => expect((await status()).ids).toHaveLength(17), { timeout: 5_000 });
       const busy = await start("busy");
       expect(await busy.json()).toMatchObject({ error: { code: "authentication_busy" } });
-      // Native caller-facing deadlines answer even though all bindings still run.
       for (const response of await Promise.all(wave)) expect(response.status).toBe(503);
       await vi.waitFor(
         async () => expect(await health()).toMatchObject({ active: 1, abandoned: 16, abandonedSaturated: true }),
         { timeout: 3_000 },
       );
-      // Every binding still runs, so every charge is reachable and counted.
       expect((await status()).ids).toHaveLength(17);
       for (let i = 0; i < 4; i++) {
         const saturated = await start("saturated");
@@ -105,8 +100,6 @@ const healthOf = async (via: Fetcher): Promise<Authentication> => {
   const response = await via.fetch("https://connecta.test/health");
   return ((await response.json()) as { admission: { authentication: Authentication } }).admission.authentication;
 };
-// Forced full collections (test/fixtures/auth-admission/entry.ts) until
-// `satisfied`. Finalization is still a separate task, so allow a few rounds.
 const COLLECTIONS = 20;
 async function collectUntil(collect: () => Promise<string[]>, satisfied: (finalized: string[]) => Promise<boolean>) {
   let finalized: string[] = [];
@@ -116,9 +109,6 @@ async function collectUntil(collect: () => Promise<string[]>, satisfied: (finali
 const SENTINELS = 4;
 const sentinelsCollected = (prefix: string) => async (finalized: string[]) =>
   finalized.filter((name) => name.startsWith(prefix)).length === SENTINELS;
-// Once workerd cancelled a wave's work, the collector may release any of
-// its charges at any moment, before the first look included. Assert only
-// that the count never grows, then that every charge is released.
 async function releasedMonotonically(fixture: { via: Fetcher; collect: () => Promise<string[]> }) {
   let previous = 16;
   for (let round = 0; round <= COLLECTIONS; round++) {
@@ -130,8 +120,6 @@ async function releasedMonotonically(fixture: { via: Fetcher; collect: () => Pro
   }
   throw new Error(`Forced collections never released the cancelled charges (${previous} remain)`);
 }
-// Regression (round 6): collections at once after cancellation, before any
-// look at the counters, may legally release every charge.
 async function collectEarly(collect: () => Promise<string[]>) {
   for (let round = 0; round < 4; round++) await collect();
 }
@@ -145,8 +133,6 @@ const binding = {
       id.startsWith(`/binding/${prefix}`),
     ),
 };
-// The plain Worker export (entry.ts) with its middleware and control
-// entrypoints, in a scenario's own isolate.
 function entryFixture(key: string) {
   const name = `AUTH_ADMISSION_ENTRY_${key.toUpperCase().replaceAll("-", "_")}`;
   const via = bindings![name]!;
@@ -183,8 +169,6 @@ it.skipIf(!worker)(
     try {
       await binding.control("reset");
       await fixture.sentinels("middleware", 6_000);
-      // The reviewer's middleware: Promise.resolve().then(handler.fetch.bind(...)),
-      // then read the body and await another fetch, with the event's context.
       const wave = Array.from({ length: 16 }, () => fixture.agent(fixture.middleware));
       pending.push(...wave.map((response) => response.catch(() => undefined)));
       await vi.waitFor(async () => expect(await binding.ids("after-")).toHaveLength(16), { timeout: 10_000 });
@@ -193,8 +177,6 @@ it.skipIf(!worker)(
           expect(await fixture.health()).toMatchObject({ active: 0, abandoned: 16, abandonedSaturated: true }),
         { timeout: 3_000 },
       );
-      // Collections run (cancelled sentinels as old as the charges are
-      // freed), yet every lookup is still live and every charge still counts.
       await vi.waitFor(async () => expect(await binding.ids("sentinel-middleware")).toHaveLength(0), {
         timeout: 8_000,
       });
@@ -202,13 +184,11 @@ it.skipIf(!worker)(
       await fixture.collect();
       expect(await binding.ids("agent-")).toHaveLength(16);
       expect(await fixture.health()).toMatchObject({ active: 0, abandoned: 16, abandonedSaturated: true });
-      // A second wave is refused before any lookup: nothing accumulates.
       for (const response of await Promise.all(Array.from({ length: 16 }, () => fixture.agent()))) {
         expect(await response.json()).toMatchObject({ error: { code: "authentication_busy" } });
       }
       expect(await binding.ids("agent-")).toHaveLength(16);
       expect((await binding.status()).calls).toBe(32 + SENTINELS);
-      // Settlement releases each charge once, and the middleware answers.
       await binding.control("release");
       for (const response of await Promise.all(wave)) expect(response?.status).toBe(401);
       await vi.waitFor(async () => expect(await fixture.health()).toMatchObject({ active: 0, abandoned: 0 }));
@@ -227,8 +207,6 @@ it.skipIf(!worker)(
     const pending: Promise<unknown>[] = [];
     try {
       await binding.control("reset");
-      // Each invocation's waitUntil runs on after its answer until the test
-      // closes the window; the event's own context is kept.
       await fixture.control("/window?held");
       const wave = Array.from({ length: 16 }, () => fixture.agent());
       pending.push(...wave.map((response) => response.catch(() => {})));
@@ -237,7 +215,6 @@ it.skipIf(!worker)(
         expect(response.status).toBe(401);
         await response.text();
       }
-      // Live: every charge counts, and a refusal makes no lookup.
       await vi.waitFor(
         async () =>
           expect(await fixture.health()).toMatchObject({ active: 0, abandoned: 16, abandonedSaturated: true }),

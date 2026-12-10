@@ -1,8 +1,3 @@
-// The guarded transport hand-written connectors send every request through.
-// Cloudflare, the vendor, and Vercel prove the shape in their own suites; this one
-// pins the mechanics they all depend on and do not each exercise directly —
-// the confinement that only fails on a hostile path, the ceiling that only
-// fires on an absurd response, and the redirect nobody's provider sends.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { guardedFetch, oauthBearer, retryAfterMs } from "../src/connectors/guarded-fetch.js";
 import type { ApiHandlerContext } from "../src/connectors/api-connector.js";
@@ -50,7 +45,6 @@ function transport(overrides: Partial<Parameters<typeof guardedFetch>[0]> = {}) 
   });
 }
 
-/** The mapper a well-behaved provider writes: it, not the helper, reads status. */
 const asJson = async (response: { ok: boolean; status: number; json(): Promise<unknown> }): Promise<unknown> => {
   if (!response.ok) {
     throw new ConnectorCallError("connector_call_failed", `Example answered HTTP ${response.status}.`, {
@@ -60,7 +54,6 @@ const asJson = async (response: { ok: boolean; status: number; json(): Promise<u
   return await response.json();
 };
 
-/** The typed failure a call threw, asserted to be one. */
 async function failure(promise: Promise<unknown>): Promise<ConnectorCallError> {
   const thrown = await promise.then(
     () => undefined,
@@ -250,8 +243,6 @@ describe("guardedFetch() response handling", () => {
     [301, 300],
     [1000, 300],
   ])("retains at most %i bytes and consumes at most one %i-byte chunk past them", async (maxBytes, chunkSize) => {
-    // The reader is handed chunks as it asks for them, one at a time, so
-    // "consumed" counts exactly what left the source.
     let consumed = 0;
     const body = new ReadableStream<Uint8Array>(
       {
@@ -274,7 +265,6 @@ describe("guardedFetch() response handling", () => {
     );
     expect(result.bytes.byteLength).toBe(maxBytes);
     expect(result.truncated).toBe(true);
-    // The chunk that crosses the bound is the whole overrun.
     expect(consumed).toBeLessThanOrEqual(maxBytes + chunkSize);
   });
 
@@ -305,11 +295,8 @@ describe("guardedFetch() response handling", () => {
     );
     expect(prefix).toEqual({ bytes: new Uint8Array(10).fill(120), truncated: true });
     await vi.waitFor(() => expect(cancelled).toBe(true));
-    // Retained: exactly the bound. Consumed: the bound plus at most the one
-    // 512-byte chunk that crossed it (a pull or two of read-ahead aside).
     expect(prefix.bytes.byteLength).toBe(10);
     expect(pulled).toBeLessThan(4);
-    // Without the flag, the declared length past the ceiling is still refused.
     await expect(
       transport()({ method: "GET", path: "/big" }, context(), (response) => response.prefix(10)),
     ).rejects.toMatchObject({ code: "connector_call_failed" });
@@ -467,9 +454,7 @@ describe("guarded fetch diagnostics and bodies without streams", () => {
     },
   );
 
-  // Bytes, never `text()` or `json()`: workerd quotes a text read's non-text
-  // Content-Type in its own log (INV-6).
-  it("INV-6: decodes bounded bytes rather than trusting text() or json() without a stream", async () => {
+  it("INV-6: decodes bounded bytes rather than text() or json(), whose non-text Content-Type workerd logs", async () => {
     const arrayBuffer = vi.fn(async () => new TextEncoder().encode('{"id":"é"}').buffer);
     const text = vi.fn(async () => '{"wrong":true}');
     const json = vi.fn(async () => ({ wrong: true }));

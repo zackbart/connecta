@@ -1,12 +1,3 @@
-// Connecta.describeConfig(): the secret-free configuration snapshot the
-// operator UI and `connecta doctor --config` read.
-//
-// The sentinel suite plants a distinct secret in every position that can
-// carry one — header values, machine and Clerk secrets, vault keys, OAuth
-// client secrets, URL userinfo and queries, stored credentials and access
-// tokens, function bodies — and asserts none survives serialization. The
-// snapshot is an allowlist serializer, so a secret added to a config object
-// later stays out by construction; this suite is what notices if it does not.
 
 import { accessTokens } from "../../src/access-tokens.js";
 import { activityHistory, type ActivityStore } from "../../src/activity.js";
@@ -29,7 +20,6 @@ const executor = customExecutor({ execute: async () => ({ result: null }) }, { l
 const publishableKey =
   "pk_test_" + Buffer.from("clerk.example.com$", "utf8").toString("base64");
 
-/** Every planted secret, by position, so a failure names where it leaked. */
 export const SECRETS = {
   headerValue: "SENTINEL-header-value",
   secondHeaderValue: "SENTINEL-second-header",
@@ -68,25 +58,19 @@ export const SECRETS = {
   faviconFragment: "SENTINEL-favicon-fragment",
   providerCimdQuery: "SENTINEL-provider-cimd-query",
 } as const;
-/** Base64 of 32 bytes: the vault key itself is the secret. */
 export const VAULT_KEY = Buffer.from("SENTINEL-vault-key-32-bytes-long").toString("base64");
 
 export function secretBearingDeployment() {
   const storage = memoryStorage();
   const fn = (result: unknown) => () => {
-    // A function's source can name a secret; it must never be stringified.
     void SECRETS.functionBody;
     return result;
   };
-  // A custom store whose describe() answers free text where a kind and a
-  // number belong: described as "custom", with no retention.
   const activityStore: ActivityStore & { token: string } = {
     token: SECRETS.activityStoreField,
     record() {},
     describe: () => ({ kind: SECRETS.storeDescribe, retentionDays: SECRETS.storeDescribe as never }),
   };
-  // A connector whose own describe() tries to smuggle values past the
-  // allowlist: unknown fields and a header *value* posing as a name list.
   const custom: Connector = {
     id: "custom_conn",
     listTools: async () => [],
@@ -112,8 +96,6 @@ export function secretBearingDeployment() {
         clerkAuth({ publishableKey, secretKey: SECRETS.clerkSecretKey, publicUrl: BASE }),
       ],
       agents: ["release-bot"],
-      // The machine operator by namespace, and a Clerk user by bare id, which
-      // resolves in the one interactive provider's namespace (#837).
       maintainers: [{ namespace: TEST_MACHINE_NAMESPACE, id: "operator" }, "user_operator"],
       accessTokens: accessTokens(storage),
       vault,

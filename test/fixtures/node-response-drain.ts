@@ -1,4 +1,3 @@
-// Run in a child: exercise the production signal handlers with a peer that never closes.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { fork } from "node:child_process";
@@ -54,8 +53,6 @@ await new Promise<void>((resolve) => { peer.on("message", (message) => { if (mes
 if (mode !== "unused" && mode !== "partial") {
   await handling;
   if (mode === "pipeline") {
-    // Force separate delivery after the slow handler starts, then wait until
-    // both pipelined requests are admitted before initiating shutdown.
     peer.send("queue-after");
     await pipelineHandling;
   }
@@ -65,7 +62,5 @@ const before = performance.now();
 process.once("exit", (code) => {
   console.log(JSON.stringify({ mode, code, elapsed: performance.now() - before, requests }));
 });
-// The client deliberately keeps its readable half open after the server closes.
-// A keepalive timer or reliance on the client sending FIN would fail these rows.
 if (mode !== "unused" && mode !== "partial") setTimeout(finishResponse, duration);
 process.kill(process.pid, "SIGTERM");

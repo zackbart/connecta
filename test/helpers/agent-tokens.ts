@@ -3,12 +3,10 @@ import { createTestConnecta } from "../helpers.js";
 import { accessTokens, AccessTokenManager } from "../../src/access-tokens.js";
 import type { KVStorage } from "../../src/types.js";
 
-/** Issue a token for one agent through trusted provisioning; returns the secret. */
 export async function issueAgentToken(storage: KVStorage, name: string): Promise<string> {
   return (await new AccessTokenManager(storage, { agents: [name] }).rotate(name, "test-provisioning")).token;
 }
 
-/** A real agent endpoint with no catalog I/O: ping isolates admission and observation. */
 export function agentAdmissionFixture(storage: KVStorage) {
   const app = createTestConnecta({
     storage,

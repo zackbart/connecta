@@ -4,7 +4,6 @@ import { activityHistory, type ActivityStore, type ToolCallActivityEvent } from 
 import { createTestConnecta, required, silentLogger } from "../helpers.js";
 import { calcApi, readJsonRpc } from "./http.js";
 
-/** Each bad value is tried in both fields, including final-newline anchor traps. */
 export const INVALID_CLIENT_FACTS: readonly unknown[] = [
   "\u001b[31mCLIENT\nforged", "1\r\nINJECT", "client\0payload", "client\ttext",
   "client\u007f", "client\u0085", "client\n", "client\r", "", "💻",
@@ -41,7 +40,6 @@ export function modernRequest(method: string, params: Record<string, unknown> = 
   });
 }
 
-/** Real modern direct/program calls, their record boundary, storage, and UI. */
 export async function checkClientActivity(
   store: ActivityStore,
   invalidFacts: readonly unknown[] = INVALID_CLIENT_FACTS,
@@ -84,7 +82,6 @@ export async function checkClientActivity(
         const start = events.length;
         const args = name === "execute_code" ? { code: "async () => 3" } : { address: "calc.add", args: { a: 1, b: 2 } };
         const body = await readJsonRpc(await c.fetch(modernRequest("tools/call", { name, arguments: args }, clientInfo)));
-        // The SDK refuses non-string identity fields before dispatch.
         if (typeof clientInfo.name !== "string" || typeof clientInfo.version !== "string") {
           expect(body.error).toBeDefined();
           expect(events).toHaveLength(start);
@@ -98,7 +95,6 @@ export async function checkClientActivity(
         expect(recorded.packageVersion).toBe(CONNECTA_VERSION);
         expect(recorded.serverVersion).toBe("999.0.0");
         const valid = VALID_CLIENT_IDENTITIES.includes(clientInfo as typeof VALID_CLIENT_IDENTITIES[number]);
-        // 33 characters are still valid in a name, but too long for a version.
         const expectedName = valid || clientInfo.name === "v".repeat(33) ? clientInfo.name : undefined;
         const expectedVersion = valid ? clientInfo.version : undefined;
         expect(recorded.clientName).toBe(expectedName);
@@ -108,8 +104,6 @@ export async function checkClientActivity(
         expected.push({ recorded, clientName: expectedName, clientVersion: expectedVersion });
       }
     }
-    // Each boundary checks every recorded event once. Re-reading the growing
-    // D1 table through storage and UI after every call made this quadratic.
     await Promise.all(writes.splice(0));
     const stored = await store.list!({ limit: 100 });
     const response = await c.fetch(new Request("https://connecta.test/ui/api/activity?limit=100"));

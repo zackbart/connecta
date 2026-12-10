@@ -15,11 +15,6 @@ export const VISUAL_NOW = "2026-10-08T12:00:00.000Z";
 export const VISUAL_ORIGIN = "https://connecta.example";
 export const VISUAL_TOKEN = "visual-operator";
 
-// The contract and legacy auth details come from the current server serializers,
-// not a separately maintained copy of their JSON. Collections use their browser
-// contract types. All volatile values are fixed in this one fixture module.
-// The maintainer view is the server's own v2 answer; its people carry labels
-// from the fake directory below.
 export interface OperatorVisualFixture {
   contract: OperatorUiContractV2;
   data: UiData;
@@ -42,33 +37,23 @@ const events: ToolCallActivityEvent[] = [
   call,
   { ...call, id: "call-two", toolName: "write", address: "github.write", classification: "write", outcome: "error", errorCode: "connector_call_failed" },
   { ...call, id: "drift", requestId: "refresh-one", kind: "catalog_drift", source: "catalog_refresh", toolName: "<catalog>", address: "github.<catalog>", drift: { kind: "catalog_changed", addedTools: 1, removedTools: 2, changedTools: 3 } },
-  // Legacy rows deliberately lack the later request/classification/client fields.
   { schemaVersion: 1, id: "legacy", requestId: "", occurredAt: VISUAL_NOW, actor: call.actor, connectorId: "github", toolName: "read", address: "github.read", source: "call_tool", outcome: "success", durationMs: 12, attempts: 1, serverName: "Production", serverVersion: "1" },
 ];
 
 const ALICE = { namespace: "https://clerk.example.test", id: "alice" };
-/** The fake Clerk directory: the labels a maintainer's view shows beside people. */
 const DIRECTORY: Record<string, string> = { alice: "Alice Moreau", user_lin: "Lin Chen", user_sam: "Sam Okafor" };
 
-/** The fake Clerk operator with a directory, so listed people carry labels. */
 function labelledMaintainer(): InboundAuth {
   return { ...fakeClerkAuth({ token: VISUAL_TOKEN, userId: "alice" }), activityActorLabel: (id) => DIRECTORY[id] };
 }
 
-/** Tokens' agents, one per slot state: claude-desktop issued, triage none, nightly revoked. */
 const AGENTS = ["claude-desktop", "triage", "nightly"];
-/**
- * Fixed times for the real slots' issue and revoke dates and last seen, so
- * screenshots do not move with the clock. Revisions stay as the server minted
- * them, the same in the contract and the slot list.
- */
 const SLOT_TIMES: Record<string, { at?: string; lastSeenAt: string | null }> = {
   "claude-desktop": { at: VISUAL_NOW, lastSeenAt: VISUAL_NOW },
   triage: { lastSeenAt: null },
   nightly: { at: "2026-10-05T08:00:00.000Z", lastSeenAt: "2026-10-04T23:10:00.000Z" },
 };
 
-/** One slot, or one contract token, with its timestamp fixed and its revision kept. */
 function fixedTime<T extends { state: string; issuedAt?: string; revokedAt?: string }>(name: string, slot: T): T {
   const at = SLOT_TIMES[name]?.at;
   if (!at) return slot;
@@ -80,7 +65,6 @@ export async function createOperatorVisualFixture(): Promise<OperatorVisualFixtu
   const github: Connector = { id: "github", title: "GitHub", description: "Repositories and issues", callAdmission: { rules: [{ maxConcurrency: 4, budget: { kind: "rolling-window", maxCalls: 100, windowMs: 60_000 } }] }, staticTools: catalog, listTools: async () => catalog, callTool: async () => null, status: async () => ({ state: "ok" }) };
   const connectors: Connector[] = [github, {
     id: "slack", title: "Slack", description: "Messages and channels", authScope: "personal",
-    // The connector Configuration card draws these OAuth facts as badges.
     describe: () => ({ source: { kind: "api", provider: "slack" }, endpoint: { origin: "https://slack.com", path: "/api" }, auth: { mode: "oauth", scope: "channels:read chat:write", authorizationEndpoint: { origin: "https://slack.com", path: "/oauth/v2/authorize" }, tokenEndpoint: { origin: "https://slack.com", path: "/api/oauth.v2.access" }, apiOrigins: ["https://slack.com"], confidentialClient: true, pkce: true } }),
     staticTools: [], listTools: async () => [], callTool: async () => null,
     status: async () => ({ state: "auth_required" }), startAuth: async () => ({ state: "auth_required" }), finishAuth: async () => {}, verifyState: async () => true, disconnectAuth: async () => {},
@@ -91,13 +75,10 @@ export async function createOperatorVisualFixture(): Promise<OperatorVisualFixtu
     serverInfo: { name: "Production", version: "1" }, auth: labelledMaintainer(),
     maintainers: [ALICE],
     storage, vault: encryptedCredentialVault(storage, "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="), logger: "silent",
-    // Alice is the maintainer. People and agents use separate support and
-    // automation pools with matching tools.
     pools: { support: { tools: ["github.read"], readOnly: true, members: ["user_lin"] }, "support-agents": { tools: ["github.read"], readOnly: true, members: ["agent:triage"] }, automation: { tools: ["github"], readOnly: false, members: ["user_sam"] }, "automation-agents": { tools: ["github"], readOnly: false, members: ["agent:claude-desktop"] } },
     agents: AGENTS,
     activity: activityHistory({ store: { record() {}, list: async () => ({ events: events }), describe: () => ({ kind: "sqlite", retentionDays: 30, optionSources: { retentionDays: "config" } }) } }),
     accessTokens: accessTokens(storage),
-    // Settings draws a value set in code apart from a default: these few are set.
     calls: { maxResultBytes: 1_000_000 },
     discovery: { catalogTtlSeconds: 600 },
     execute: { watchdogMs: 60_000 },
@@ -105,7 +86,6 @@ export async function createOperatorVisualFixture(): Promise<OperatorVisualFixtu
   });
   try {
     const headers = { Authorization: `Bearer ${VISUAL_TOKEN}` };
-    // Real slots in each state, committed through the deployment's own store.
     {
       const manager = new AccessTokenManager(storage, { agents: AGENTS });
       await manager.rotate("claude-desktop", "visual-fixture");
@@ -118,15 +98,11 @@ export async function createOperatorVisualFixture(): Promise<OperatorVisualFixtu
     const served: OperatorUiContractV2 = await contractResponse.json();
     const data: UiData = await dataResponse.json();
     const contract = served;
-    // /ui/data begins with deferred details. Use the same serializer as the UI
-    // uses when its background connector reads finish.
     for (const connector of data.connectors) {
       const response = await app.fetch(new Request(`${VISUAL_ORIGIN}/ui/connectors/${connector.id}`, { headers }));
       if (!response.ok) throw new Error(`Visual fixture connector ${connector.id} failed`);
       Object.assign(connector, await response.json());
     }
-    // The real contract lists every declared agent with its slot, and the slot
-    // list agrees, revision included. Only the timestamps are fixed.
     let slots: AgentSlot[] = [];
     {
       const listed = await app.fetch(new Request(`${VISUAL_ORIGIN}/ui/access-tokens`, { headers }));
@@ -148,7 +124,6 @@ export async function createOperatorVisualFixture(): Promise<OperatorVisualFixtu
   } finally { await app.close(); }
 }
 
-/** `/ui/data` for the frozen maintainer fixture: the same connectors, statuses and tools. */
 function richFixture(base: OperatorVisualFixture): OperatorVisualFixture {
   const contract = crowdedMaintainer();
   const config = contract.config!;
