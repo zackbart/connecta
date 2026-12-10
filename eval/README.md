@@ -361,7 +361,7 @@ and an invalid-token batch stop, needs no credentials, and makes no model calls.
 
 Codex uses the signed-in `codex` CLI, `~/.codex/auth.json`, and defaults to
 `gpt-6-luna`. Its isolated temporary `CODEX_HOME` contains only that credential
-file and the fake Connecta endpoint. The runner requests that apps, web search, outer shell tools and subagents be disabled, and checks the skill, plugin and MCP inventories before the first turn. Host code mode remains enabled. Use the [fidelity capture](#host-search-and-catalog-scale) to check the installed CLI's model-facing definitions. The recorded CLI 0.166.0 capture failed because it exposed collaboration. Codex CLI 0.160.1 still discovers five bundled system skills in a
+file and the fake Connecta endpoint. The runner requests that apps, web search, outer shell tools and subagents be disabled, and checks the skill, plugin and MCP inventories before the first turn. Host code mode remains enabled. Codex CLI 0.160.1 still discovers five bundled system skills in a
 fresh home. The temporary config disables `imagegen`, `openai-docs`,
 `review-agent`, `skill-creator` and `skill-installer` by name and disables remote
 plugins. Before thread creation and again before the first turn, `skills/list`
@@ -457,7 +457,7 @@ It differs from Claude's count in that Claude reports turns itself, while
 Codex's are inferred from conversation items; a response that emits only an
 unrecognized item type would be missed. `eval:compare`, the decision-rule
 lines, the `eval:agent` summary and the HTML report print it as `model turns
-(Codex proxy: model rounds)`. A trace with raw input items but no model output records N/A, not 0. The [fidelity capture](#host-search-and-catalog-scale) checks this proxy against the CLI. Offline regrading preserves a recorded model-turn proxy. Older results without it report N/A because their saved inputs do not retain the raw items needed to reconstruct it.
+(Codex proxy: model rounds)`. A trace with raw input items but no model output records N/A, not 0. Offline regrading preserves a recorded model-turn proxy. Older results without it report N/A because their saved inputs do not retain the raw items needed to reconstruct it.
 
 ## Deployment targets
 

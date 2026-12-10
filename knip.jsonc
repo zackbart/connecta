@@ -62,7 +62,10 @@
         "eval/run-smoke.ts",
         // eval:perf spawns each matrix cell from this file by path.
         "eval/perf/cell.ts",
-        "eval/deploy/worker-*.ts",
+        "eval/deploy/worker-agent.ts",
+        "eval/deploy/worker-example.ts",
+        "eval/deploy/worker-fakes.ts",
+        "eval/deploy/worker-quickbooks.ts",
         "src/providers/*/eval/worker.ts"
       ],
       "project": [
