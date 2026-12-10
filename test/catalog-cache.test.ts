@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { NODE } from "./fixtures/runtime-tags.js";
 import { Client, InMemoryTransport, specTypeSchemas } from "@modelcontextprotocol/client";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import {
@@ -339,7 +340,7 @@ async function fixture(
   };
 }
 
-describe("SQL-backed SDK catalog cache", () => {
+describe("SQL-backed SDK catalog cache", NODE, () => {
   it("INV-6 INV-8: observes one completed SDK catalog refresh with previous and new digests, excluding hits and failures", async () => {
     const store = await storage();
     const id = `refresh_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -1505,6 +1506,7 @@ describe("SQL-backed SDK catalog cache", () => {
 
 it.each([0, 1_000])(
   "INV-9: host expiry records original fetch age and zero TTL %s through cache hits",
+  NODE,
   async (ttlMs) => {
     const store = await storage();
     const ctx = connectorContext(store);
@@ -1543,101 +1545,109 @@ it.each([0, 1_000])(
   },
 );
 
-it("INV-9 INV-8: stale tool fallback preserves expiry, remains partitioned and ends after five minutes", async () => {
-  const f = await fixture({ ttl: 1_000 });
-  let now = Date.now();
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-  const root = f.registry();
-  await f.read(root);
-  now += 1_100;
-  f.mode("error");
-  await expect(f.read(root)).rejects.toMatchObject({ code: "provider_permission_denied" });
-  f.mode("transient");
-  await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
-  f.mode("ok");
-  await f.read(root);
-  now += 1_100;
-  f.mode("transient");
-  const fallback = await f.read(root);
-  expect(fallback).toHaveLength(1);
-  expect(catalogIsFresh(fallback)).toBe(false);
-  expect(root.catalogAgeMs(f.id)).toBe(1_100);
-  expect((await root.statusFor(f.id, BASE)).catalogAccess?.state).toBe("stale");
-  await expect(f.read(root, "b")).rejects.toMatchObject({ code: "connector_call_failed" });
-  now += 300_000;
-  await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
-});
-
-it("INV-1 INV-8: a request relists a failed or stale revalidation once, and keeps a fresh or zero-TTL catalog's rules", async () => {
-  let now = Date.now();
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-  const revalidatingCalls = async (
-    f: Awaited<ReturnType<typeof fixture>>,
-    root: Registry,
-    steps: Array<() => void>,
-  ) => {
-    const before = f.listings();
-    const resolved = await f.discover(f.viewFor(root), async (service) => {
-      const results = [];
-      for (const step of steps) {
-        step();
-        results.push(await runEdge(service.resolve(`${f.id}.read`, {}, true)));
-      }
-      return results;
-    });
-    return {
-      outcomes: resolved.map((resolution) => (resolution.ok ? "ok" : resolution.error.code)),
-      listings: f.listings() - before,
-    };
-  };
-  const expire = (f: Awaited<ReturnType<typeof fixture>>, mode: Parameters<typeof f.mode>[0]) => () => {
+it(
+  "INV-9 INV-8: stale tool fallback preserves expiry, remains partitioned and ends after five minutes",
+  NODE,
+  async () => {
+    const f = await fixture({ ttl: 1_000 });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const root = f.registry();
+    await f.read(root);
     now += 1_100;
-    f.mode(mode);
-  };
-  const keep = () => {};
-
-  const refused = await fixture({ ttl: 1_000 });
-  const refusedRoot = refused.registry();
-  await refused.read(refusedRoot);
-  expect(await revalidatingCalls(refused, refusedRoot, [keep, expire(refused, "error"), keep, keep, keep])).toEqual({
-    outcomes: ["ok", ...Array(4).fill("provider_permission_denied")],
-    listings: 1,
-  });
-
-  const unavailable = await fixture({ ttl: 1_000 });
-  const unavailableRoot = unavailable.registry();
-  await unavailable.read(unavailableRoot);
-  const pastFallback = () => {
+    f.mode("error");
+    await expect(f.read(root)).rejects.toMatchObject({ code: "provider_permission_denied" });
+    f.mode("transient");
+    await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
+    f.mode("ok");
+    await f.read(root);
+    now += 1_100;
+    f.mode("transient");
+    const fallback = await f.read(root);
+    expect(fallback).toHaveLength(1);
+    expect(catalogIsFresh(fallback)).toBe(false);
+    expect(root.catalogAgeMs(f.id)).toBe(1_100);
+    expect((await root.statusFor(f.id, BASE)).catalogAccess?.state).toBe("stale");
+    await expect(f.read(root, "b")).rejects.toMatchObject({ code: "connector_call_failed" });
     now += 300_000;
-  };
-  expect(
-    await revalidatingCalls(unavailable, unavailableRoot, [
-      keep,
-      expire(unavailable, "transient"),
-      keep,
-      keep,
-      pastFallback,
-      keep,
-    ]),
-  ).toEqual({
-    outcomes: ["ok", "ok", "ok", "ok", "connector_call_failed", "connector_call_failed"],
-    listings: 2,
-  });
+    await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
+  },
+);
 
-  const zeroTtl = await fixture({ ttl: 0 });
-  expect(await revalidatingCalls(zeroTtl, zeroTtl.registry(), [keep, keep, keep, keep, keep])).toEqual({
-    outcomes: Array(5).fill("ok"),
-    listings: 5,
-  });
+it(
+  "INV-1 INV-8: a request relists a failed or stale revalidation once, and keeps a fresh or zero-TTL catalog's rules",
+  NODE,
+  async () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const revalidatingCalls = async (
+      f: Awaited<ReturnType<typeof fixture>>,
+      root: Registry,
+      steps: Array<() => void>,
+    ) => {
+      const before = f.listings();
+      const resolved = await f.discover(f.viewFor(root), async (service) => {
+        const results = [];
+        for (const step of steps) {
+          step();
+          results.push(await runEdge(service.resolve(`${f.id}.read`, {}, true)));
+        }
+        return results;
+      });
+      return {
+        outcomes: resolved.map((resolution) => (resolution.ok ? "ok" : resolution.error.code)),
+        listings: f.listings() - before,
+      };
+    };
+    const expire = (f: Awaited<ReturnType<typeof fixture>>, mode: Parameters<typeof f.mode>[0]) => () => {
+      now += 1_100;
+      f.mode(mode);
+    };
+    const keep = () => {};
 
-  const fresh = await fixture({ ttl: 60_000 });
-  const freshRoot = fresh.registry();
-  await fresh.read(freshRoot);
-  expect(await revalidatingCalls(fresh, freshRoot, [keep, keep, keep, keep, keep])).toEqual({
-    outcomes: Array(5).fill("ok"),
-    listings: 0,
-  });
-});
+    const refused = await fixture({ ttl: 1_000 });
+    const refusedRoot = refused.registry();
+    await refused.read(refusedRoot);
+    expect(await revalidatingCalls(refused, refusedRoot, [keep, expire(refused, "error"), keep, keep, keep])).toEqual({
+      outcomes: ["ok", ...Array(4).fill("provider_permission_denied")],
+      listings: 1,
+    });
+
+    const unavailable = await fixture({ ttl: 1_000 });
+    const unavailableRoot = unavailable.registry();
+    await unavailable.read(unavailableRoot);
+    const pastFallback = () => {
+      now += 300_000;
+    };
+    expect(
+      await revalidatingCalls(unavailable, unavailableRoot, [
+        keep,
+        expire(unavailable, "transient"),
+        keep,
+        keep,
+        pastFallback,
+        keep,
+      ]),
+    ).toEqual({
+      outcomes: ["ok", "ok", "ok", "ok", "connector_call_failed", "connector_call_failed"],
+      listings: 2,
+    });
+
+    const zeroTtl = await fixture({ ttl: 0 });
+    expect(await revalidatingCalls(zeroTtl, zeroTtl.registry(), [keep, keep, keep, keep, keep])).toEqual({
+      outcomes: Array(5).fill("ok"),
+      listings: 5,
+    });
+
+    const fresh = await fixture({ ttl: 60_000 });
+    const freshRoot = fresh.registry();
+    await fresh.read(freshRoot);
+    expect(await revalidatingCalls(fresh, freshRoot, [keep, keep, keep, keep, keep])).toEqual({
+      outcomes: Array(5).fill("ok"),
+      listings: 0,
+    });
+  },
+);
 
 it.each(["error", "transient"] as const)(
   "INV-1 INV-8: a request reads another isolate's newer catalog before reusing its failed or stale revalidation (%s)",
@@ -1673,7 +1683,7 @@ it.each(["error", "transient"] as const)(
   },
 );
 
-describe("stored catalog reads", () => {
+describe("stored catalog reads", NODE, () => {
   const leaks = (value: unknown) => LATER_HALVES.filter((half) => JSON.stringify(value).includes(half));
   const rewriteStored = async (
     store: KVStorage,
@@ -1820,7 +1830,7 @@ describe("stored catalog reads", () => {
   );
 });
 
-describe("stale catalog listing", () => {
+describe("stale catalog listing", NODE, () => {
   const search = (service: CatalogService) => service.search({ query: "read" });
   const list = async (service: CatalogService) => {
     const [entry] = await service.listCatalogs(undefined, true);
@@ -2859,7 +2869,7 @@ describe("stale catalog listing", () => {
   });
 });
 
-it("INV-9 INV-8: an explicit zero-TTL refresh removes a previous reusable listing", async () => {
+it("INV-9 INV-8: an explicit zero-TTL refresh removes a previous reusable listing", NODE, async () => {
   const store = await storage();
   const ctx = connectorContext(store);
   const cache = await catalogClientOptions(
@@ -2970,7 +2980,7 @@ function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
   };
 }
 
-describe("pre-connect cached catalogs", () => {
+describe("pre-connect cached catalogs", NODE, () => {
   async function deployment(
     hint: { ttlMs?: number } = {},
     options: {
@@ -3993,15 +4003,19 @@ async function publicCatalogReader(description: string) {
   return async (owner: string) => (await open(owner)).responseCacheStore!.get(key);
 }
 
-it("reuses warm partitions in rotation past four owners and does not reuse public facts across owners", async () => {
-  const read = await publicCatalogReader("Read a record");
-  const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
-  const owners = ["alice", "bob", "carol", "dave", "erin", "frank"];
-  for (const owner of owners) expect(await read(owner)).toBeDefined();
-  expect(validate).toHaveBeenCalledTimes(owners.length);
-  for (const owner of owners) expect(await read(owner)).toBeDefined();
-  expect(validate).toHaveBeenCalledTimes(owners.length);
-});
+it(
+  "reuses warm partitions in rotation past four owners and does not reuse public facts across owners",
+  NODE,
+  async () => {
+    const read = await publicCatalogReader("Read a record");
+    const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
+    const owners = ["alice", "bob", "carol", "dave", "erin", "frank"];
+    for (const owner of owners) expect(await read(owner)).toBeDefined();
+    expect(validate).toHaveBeenCalledTimes(owners.length);
+    for (const owner of owners) expect(await read(owner)).toBeDefined();
+    expect(validate).toHaveBeenCalledTimes(owners.length);
+  },
+);
 
 it("evicts the least recently used validated catalog at the byte budget", { tags: ["workers"] }, async () => {
   const read = await publicCatalogReader("x".repeat(1400 * 1024));
