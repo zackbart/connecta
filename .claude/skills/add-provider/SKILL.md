@@ -42,9 +42,17 @@ a deployment's generic `remoteMcp()` entry, never a provider.
    behavioral probes. A finite set of named tools may omit the hatch.
 5. Replace the generated skeleton of the provider's `## <display name>` section
    in `documentation/providers.md` with its operator setup.
-6. Record endpoint contracts with
-   `pnpm run providers:check --record --provider <name>`.
-7. Before sending an auxiliary request inside an admitted tool call, await
+6. Add one `{ "operation": "<METHOD /path>" }` row per operation in
+   `drift.json`'s `generated.operations` to an `endpoints` check, then fill
+   their contracts with `pnpm run providers:check --record --provider <name>`.
+   A `manual` check's `reason` says why the comparison cannot be automated and
+   what a reviewer compares.
+7. Put a tool's own argument checks (what its input schema cannot express) in
+   its `check(args, problems)`, recording every problem with
+   `problems.add(path, expected)`, never as throws inside `run`. An
+   `_api_upload` tool admits only reviewed indexed upload operations: refuse
+   those operations on the JSON hatch and name the upload tool for them in
+   `hatch.named`. Before sending an auxiliary request inside an admitted tool call, await
    `chargeConnectorCall(ctx)` from `src/call-admission-context.ts` and
    propagate its refusal.
 8. Cover the provider's workflows in its `eval/` folder
