@@ -1,3 +1,4 @@
+import { isRecord } from "../json-record.js";
 import { type AccessResult, type Claims, createAccessVerifier, decodeJwt, type KeyResolver } from "@zackbart/edge-auth";
 import { Effect } from "effect";
 import { withAuthenticationDeadline } from "../auth-admission.js";
@@ -141,7 +142,7 @@ function withContextForwardable(
   verifier: AssertionVerifier | undefined,
 ): AuthResult {
   const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (!result.ok || assertion === null || !verifier || !plain(identity)) return result;
+  if (!result.ok || assertion === null || !verifier || !isRecord(identity)) return result;
   const user = identityString(identity, "user_uuid");
   const jwt = user === undefined ? undefined : assertionClaims(assertion, verifier, audience);
   if (!jwt || jwt.sub !== user) return result;
@@ -171,17 +172,13 @@ export interface CloudflareAccessOptions {
 const OPTIONS_ERROR =
   "cloudflareAccessAuth: `assertion` needs exactly `teamDomain` (<team>.cloudflareaccess.com) and `audience` (the Access application's AUD tag)";
 
-function plain(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function assertionSettings(options: unknown): { issuer: string; audience: string } | undefined {
   if (options === undefined) return undefined;
-  if (!plain(options) || Object.keys(options).some((key) => key !== "assertion"))
+  if (!isRecord(options) || Object.keys(options).some((key) => key !== "assertion"))
     throw new TypeError("cloudflareAccessAuth: the only option is `assertion`");
   const assertion = options.assertion;
   if (assertion === undefined) return undefined;
-  if (!plain(assertion) || Object.keys(assertion).sort().join() !== "audience,teamDomain")
+  if (!isRecord(assertion) || Object.keys(assertion).sort().join() !== "audience,teamDomain")
     throw new TypeError(OPTIONS_ERROR);
   const { teamDomain, audience } = assertion;
   const team =

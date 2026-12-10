@@ -1,3 +1,4 @@
+import { isRecord } from "../json-record.js";
 import type { ClerkGateClient, ClerkUser } from "./clerk-sdk/client.js";
 import { Effect } from "effect";
 import { authorizationCredential, authorizationRequest, isMachineCredential } from "../inbound-credential.js";
@@ -459,10 +460,6 @@ interface MembershipVerdict {
 function withinTtl(started: number, ttl: number): boolean {
   const age = Date.now() - started;
   return age >= 0 && age < ttl;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Only verified claims reach this comparison; resource URLs match exactly. */

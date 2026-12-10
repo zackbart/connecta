@@ -1,4 +1,4 @@
-import { asRecord, asArray, compact } from "../_shared/json.js";
+import { asRecord, asArray, compact, isRecord, text } from "../_shared/json.js";
 // Google Docs named projections and bounded writes over the provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
@@ -34,10 +34,6 @@ const ELEMENT_PAGE_BYTES = 64 * 1024;
 /** Characters of each index row's text preview. */
 const PREVIEW_CHARS = 80;
 type JsonRecord = Record<string, any>;
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
@@ -538,7 +534,7 @@ function projectReply(value: JsonRecord, depth = 0): JsonRecord {
       if (entry.length <= REPLY_STRING_CHARS) kept[key] = entry;
     } else if (typeof entry === "number" || typeof entry === "boolean") {
       kept[key] = entry;
-    } else if (entry && typeof entry === "object" && !Array.isArray(entry) && depth < 2) {
+    } else if (isRecord(entry) && depth < 2) {
       kept[key] = projectReply(entry as JsonRecord, depth + 1);
     }
   }

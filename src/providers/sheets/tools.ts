@@ -1,5 +1,5 @@
 import { routePhrases, type RoutePhrases } from "../../agent-routes.js";
-import { asRecord, asArray, compact } from "../_shared/json.js";
+import { asRecord, asArray, compact, isRecord, text } from "../_shared/json.js";
 // Google Sheets named projections, bounded cell reads and guarded writes.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
@@ -47,10 +47,6 @@ const MAX_WRITE_CELLS = 50_000;
 const MAX_NAMED_RANGES = 200;
 
 type JsonRecord = Record<string, any>;
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
@@ -315,7 +311,7 @@ function summarizeReply(ctx: ConnectorContext, reply: JsonRecord): JsonRecord {
   const body = asRecord(reply[kind]);
   const nested: JsonRecord = {};
   for (const [key, field] of Object.entries(body)) {
-    if (field && typeof field === "object" && !Array.isArray(field)) nested[key] = scalarsOf(ctx, field);
+    if (isRecord(field)) nested[key] = scalarsOf(ctx, field);
   }
   return compact({ kind, ...scalarsOf(ctx, body), ...compact(nested) });
 }

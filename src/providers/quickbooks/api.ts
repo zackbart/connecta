@@ -1,3 +1,4 @@
+import { isRecord } from "../_shared/json.js";
 import { Effect, Schema } from "effect";
 import type { ApiOAuthConfig } from "../../connectors/api-connector.js";
 import { StatusFailure, type VendorErrors } from "../../http/errors.js";
@@ -237,20 +238,18 @@ export const errors: VendorErrors = {
 };
 
 /** Missing data is a failure, never a fabricated record/report/search or confirmed write. */
-const container = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 const cells = (value: unknown): boolean =>
-  Array.isArray(value) && value.every((cell) => container(cell) && typeof cell["value"] === "string");
+  Array.isArray(value) && value.every((cell) => isRecord(cell) && typeof cell["value"] === "string");
 function reportRows(value: unknown, depth = 0): boolean {
-  if (!container(value) || depth > 32) return false;
+  if (!isRecord(value) || depth > 32) return false;
   if (value["Row"] === undefined) return Object.keys(value).length === 0;
   return (
     Array.isArray(value["Row"]) &&
     value["Row"].every((row: unknown) => {
-      if (!container(row)) return false;
+      if (!isRecord(row)) return false;
       if (!["Header", "Summary", "ColData", "Rows"].some((key) => row[key] !== undefined)) return false;
       for (const key of ["Header", "Summary"]) {
-        if (row[key] !== undefined && (!container(row[key]) || !cells(row[key]["ColData"]))) return false;
+        if (row[key] !== undefined && (!isRecord(row[key]) || !cells(row[key]["ColData"]))) return false;
       }
       return (
         (row["ColData"] === undefined || cells(row["ColData"])) &&
@@ -297,7 +296,7 @@ export const result: NonNullable<ConnectOptions["result"]> = (body, answer) => {
           /^[A-Z]{3}$/.test(String(object(record["CurrencyRef"])["value"])) &&
           Array.isArray(record["Line"]) &&
           record["Line"].length > 0 &&
-          record["Line"].every((line: unknown) => container(line) && amount(line["Amount"])) &&
+          record["Line"].every((line: unknown) => isRecord(line) && amount(line["Amount"])) &&
           record["Line"].some(
             (line: unknown) =>
               object(line)["DetailType"] === "SalesItemLineDetail" &&
@@ -306,7 +305,7 @@ export const result: NonNullable<ConnectOptions["result"]> = (body, answer) => {
   } else if (path === "/query") {
     const rows = root["QueryResponse"];
     valid =
-      container(rows) &&
+      isRecord(rows) &&
       Object.entries(rows).every(
         ([key, value]) =>
           (["startPosition", "maxResults", "totalCount"].includes(key) &&
@@ -330,7 +329,7 @@ export const result: NonNullable<ConnectOptions["result"]> = (body, answer) => {
     valid =
       typeof object(root["Header"])["ReportName"] === "string" &&
       Array.isArray(columns) &&
-      columns.every((column: unknown) => container(column)) &&
+      columns.every((column: unknown) => isRecord(column)) &&
       reportRows(root["Rows"]);
   } else {
     const key = path.startsWith("/companyinfo/")

@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import { Duration, Effect, Option, Result } from "effect";
 import { bytesToHex, decodeBase64, encodeBase64 } from "./bytes.js";
 import { ConfigError } from "./config-schema.js";
@@ -181,9 +182,6 @@ interface PlannedSkill {
 }
 
 const encoder = new TextEncoder();
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
 function hasControlCharacter(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
@@ -212,7 +210,7 @@ function validRepo(repo: string): boolean {
 }
 
 function parseOptions(label: string, options: GitHubSkillsOptions) {
-  if (!isObject(options)) throw new ConfigError(`${label} options must be an object.`);
+  if (!isRecord(options)) throw new ConfigError(`${label} options must be an object.`);
   const { repo, path, ref, token, freshFor, tokenIdentity } = options;
   if (typeof repo !== "string" || !validRepo(repo)) throw new ConfigError(`${label} repo must be "owner/name".`);
   if (typeof path !== "string" || (path !== "" && !validSkillFilePath(path)))
@@ -392,11 +390,11 @@ function parseJson(bytes: Uint8Array): unknown {
 }
 
 function parseTree(value: unknown): { truncated: boolean; entries: TreeEntry[] } {
-  if (!isObject(value) || !Array.isArray(value.tree) || typeof value.truncated !== "boolean")
+  if (!isRecord(value) || !Array.isArray(value.tree) || typeof value.truncated !== "boolean")
     throw failure("invalid_response");
   const entries = value.tree.map((entry: unknown): TreeEntry => {
     if (
-      !isObject(entry) ||
+      !isRecord(entry) ||
       typeof entry.path !== "string" ||
       entry.path === "" ||
       typeof entry.mode !== "string" ||
@@ -465,7 +463,7 @@ function jsonValue(value: unknown, depth = 0): boolean {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
   if (Array.isArray(value)) return value.every((item, index) => index in value && jsonValue(item, depth + 1));
-  if (isObject(value) && Object.getPrototypeOf(value) === Object.prototype)
+  if (isRecord(value) && Object.getPrototypeOf(value) === Object.prototype)
     return Object.values(value).every((item) => jsonValue(item, depth + 1));
   return false;
 }
@@ -506,7 +504,7 @@ function yamlFrontmatter(document: Uint8Array): Record<string, unknown> | undefi
     });
     if (parsed.errors.length > 0) return undefined;
     const value = plainValue(parsed.toJS({ mapAsMap: true, maxAliasCount: MAX_YAML_ALIASES }));
-    return isObject(value) && jsonValue(value) ? value : undefined;
+    return isRecord(value) && jsonValue(value) ? value : undefined;
   } catch {
     return undefined;
   }
@@ -516,9 +514,9 @@ function parsePointer(raw: string | null): Pointer | undefined {
   if (raw === null) return undefined;
   try {
     const value: unknown = JSON.parse(raw);
-    const repair = isObject(value) ? value.repair : undefined;
+    const repair = isRecord(value) ? value.repair : undefined;
     if (
-      isObject(value) &&
+      isRecord(value) &&
       value.v === 1 &&
       typeof value.commit === "string" &&
       GIT_SHA.test(value.commit) &&
@@ -535,7 +533,7 @@ function parsePointer(raw: string | null): Pointer | undefined {
       Number.isSafeInteger(value.checkedAt) &&
       Number.isSafeInteger(value.oldestRow) &&
       (repair === undefined ||
-        (isObject(repair) &&
+        (isRecord(repair) &&
           typeof repair.chunks === "boolean" &&
           (repair.all === undefined || repair.all === true) &&
           Array.isArray(repair.blobs) &&
@@ -551,16 +549,16 @@ function parsePointer(raw: string | null): Pointer | undefined {
 
 function parseManifest(serialized: string): Manifest {
   const value: unknown = JSON.parse(serialized);
-  if (!isObject(value) || value.v !== 1 || !Array.isArray(value.skills)) throw failure("snapshot_unreadable");
+  if (!isRecord(value) || value.v !== 1 || !Array.isArray(value.skills)) throw failure("snapshot_unreadable");
   for (const skill of value.skills as unknown[]) {
     if (
-      !isObject(skill) ||
+      !isRecord(skill) ||
       typeof skill.name !== "string" ||
-      !isObject(skill.frontmatter) ||
+      !isRecord(skill.frontmatter) ||
       !Array.isArray(skill.files) ||
       !skill.files.every(
         (file: unknown) =>
-          isObject(file) &&
+          isRecord(file) &&
           typeof file.path === "string" &&
           typeof file.blob === "string" &&
           GIT_SHA.test(file.blob) &&
@@ -583,7 +581,7 @@ function parseManifest(serialized: string): Manifest {
  */
 export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSource {
   const label = `githubSkills(${JSON.stringify(String(id))})`;
-  const description = isObject(options) ? options.description : undefined;
+  const description = isRecord(options) ? options.description : undefined;
   assertSourceIdentity(label, id, description);
   const config = parseOptions(label, options);
   const repoPath = `/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.name)}`;
@@ -986,7 +984,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           const directoryTree = (commit: string) =>
             Effect.gen(function* () {
               const object = yield* getJson(`${repoPath}/git/commits/${commit}`);
-              let sha = isObject(object) && isObject(object.tree) ? object.tree.sha : undefined;
+              let sha = isRecord(object) && isRecord(object.tree) ? object.tree.sha : undefined;
               if (typeof sha !== "string" || !GIT_SHA.test(sha)) return yield* Effect.fail(failure("invalid_response"));
               for (const segment of segments) {
                 const tree = yield* getTree(`${repoPath}/git/trees/${sha}`);

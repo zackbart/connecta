@@ -4,7 +4,8 @@ import { ConnectorCallError } from "../../../errors.js";
 import type { Connection } from "../../../http/vendor.js";
 import type { HatchBinding, HatchDeclaration } from "../../../http/hatch.js";
 import { cloudflarePage, type HatchPageAdapter } from "../../../http/hatch-paging.js";
-import { cloudflareIndex, SAFETY, READ_POSTS, HEADERS, cloudflareRuntime, settings, record, invalid } from "../api.js";
+import { record } from "../../_shared/json.js";
+import { cloudflareIndex, SAFETY, READ_POSTS, HEADERS, cloudflareRuntime, settings, invalid } from "../api.js";
 import { withholdEmbeddedUrlsIn } from "../../_shared/rest/value-safety.js";
 import type { CloudflareOptions } from "../index.js";
 

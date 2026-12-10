@@ -1,5 +1,5 @@
 import { Routes, routePhrases } from "../../agent-routes.js";
-import { asRecord, asArray } from "../_shared/json.js";
+import { asRecord, asArray, text } from "../_shared/json.js";
 // Tithe.ly's giving API (v1) as a kit vendor: the operations,
 // what its statuses mean, its credential, its in-band refusal, the probe, and
 // the value-safety review. Facts from the per-operation reference at
@@ -596,10 +596,6 @@ export function tithelySafety(sensitiveFields: SafetyOptions["sensitiveFields"])
 const failed = (error: ConnectorCallError) => Effect.fail(new Refusal({ error }));
 
 export type JsonRecord = Record<string, any>;
-
-export function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 /**
  * The entity inside an envelope, with the envelope's own id folded in. Single

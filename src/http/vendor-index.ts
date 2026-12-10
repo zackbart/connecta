@@ -6,6 +6,7 @@
 // derives it here from its own declarations, through `manifest(vendor)`. The
 // vendor stays the one operation list: what the typed client sends, what drift
 // checks compare and what the hatch admits are the same declarations.
+import { record } from "../json-record.js";
 import {
   OperationIndex,
   type OpenApiData,
@@ -19,10 +20,6 @@ type Json = Record<string, unknown>;
 const METHODS = ["get", "head", "post", "put", "patch", "delete"] as const;
 /** How the manifest renders a number carried in a query or form string. */
 const NUMERIC_STRING = "^[+-]?\\d*\\.?\\d+(?:[Ee][+-]?\\d+)?$";
-
-function record(value: unknown): Json {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
-}
 
 /** Compact one manifest schema into the index's node form, resolving local references. */
 function node(schema: unknown, components: Json, seen: ReadonlySet<string> = new Set()): SchemaNode {

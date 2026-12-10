@@ -1,4 +1,4 @@
-import { compact, isRecord } from "../_shared/json.js";
+import { compact, isRecord, nonBlankText, record } from "../_shared/json.js";
 // Curated Vercel metadata and bounded logs through kit-owned call services.
 import { Effect, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
@@ -23,10 +23,8 @@ import {
   named,
   queryOf,
   queryPairs,
-  record,
   reviewedCode,
   restCall,
-  text,
   vercelIndex,
   refuse,
   checkServer,
@@ -135,14 +133,17 @@ function present<K extends string, V>(key: K, value: V | undefined): { [P in K]?
 
 function repository(value: unknown): { repository?: typeof Repository.Type } {
   const link = record(value);
-  const type = text(link["type"]);
+  const type = nonBlankText(link["type"]);
   if (!type) return {};
   return {
     repository: {
       type,
-      ...present("owner", text(link["org"]) ?? text(link["projectNamespace"]) ?? text(link["owner"])),
-      ...present("name", text(link["repo"]) ?? text(link["projectName"]) ?? text(link["slug"])),
-      ...present("productionBranch", text(link["productionBranch"])),
+      ...present(
+        "owner",
+        nonBlankText(link["org"]) ?? nonBlankText(link["projectNamespace"]) ?? nonBlankText(link["owner"]),
+      ),
+      ...present("name", nonBlankText(link["repo"]) ?? nonBlankText(link["projectName"]) ?? nonBlankText(link["slug"])),
+      ...present("productionBranch", nonBlankText(link["productionBranch"])),
     },
   };
 }
@@ -361,11 +362,11 @@ export function vercelTools({
           const payload = record(data);
           if (Array.isArray(payload["failed"]) && payload["failed"].length) {
             const created = (Array.isArray(payload["created"]) ? payload["created"] : [payload["created"]]).map(
-              (item) => compact({ id: text(record(item)["id"]), key: text(record(item)["key"]) }),
+              (item) => compact({ id: nonBlankText(record(item)["id"]), key: nonBlankText(record(item)["key"]) }),
             );
             const failed = payload["failed"].map((item) =>
               compact({
-                key: text(record(item)["key"] ?? record(record(item)["error"])["key"]),
+                key: nonBlankText(record(item)["key"] ?? record(record(item)["error"])["key"]),
                 code: reviewedCode(record(record(item)["error"])["code"]) ?? "unclassified",
               }),
             );
@@ -525,12 +526,12 @@ export function vercelTools({
                   : undefined;
               const info = raw
                 ? compact({
-                    type: text(raw["type"]),
-                    name: text(raw["name"]),
-                    step: text(raw["step"]),
-                    entrypoint: text(raw["entrypoint"]),
-                    path: text(raw["path"]),
-                    readyState: text(raw["readyState"]),
+                    type: nonBlankText(raw["type"]),
+                    name: nonBlankText(raw["name"]),
+                    step: nonBlankText(raw["step"]),
+                    entrypoint: nonBlankText(raw["entrypoint"]),
+                    path: nonBlankText(raw["path"]),
+                    readyState: nonBlankText(raw["readyState"]),
                   })
                 : undefined;
               return compact({
@@ -758,9 +759,9 @@ export function vercelTools({
                 {
                   id: options.pin.teamId,
                   slug: team["slug"] as string,
-                  name: text(team["name"]) ?? null,
-                  ...(text(record(team["membership"])["role"])
-                    ? { role: text(record(team["membership"])["role"])! }
+                  name: nonBlankText(team["name"]) ?? null,
+                  ...(nonBlankText(record(team["membership"])["role"])
+                    ? { role: nonBlankText(record(team["membership"])["role"])! }
                     : {}),
                 },
               ],
@@ -778,8 +779,10 @@ export function vercelTools({
               return {
                 id: String(e["id"]),
                 slug: String(e["slug"]),
-                name: text(e["name"]) ?? null,
-                ...(text(record(e["membership"])["role"]) ? { role: text(record(e["membership"])["role"])! } : {}),
+                name: nonBlankText(e["name"]) ?? null,
+                ...(nonBlankText(record(e["membership"])["role"])
+                  ? { role: nonBlankText(record(e["membership"])["role"])! }
+                  : {}),
               };
             }),
             page: untilPage(body, "/v2/teams"),
@@ -829,8 +832,8 @@ export function vercelTools({
               return {
                 id: String(project["id"]),
                 name: String(project["name"]),
-                ...present("accountId", text(project["accountId"])),
-                framework: text(project["framework"]) ?? null,
+                ...present("accountId", nonBlankText(project["accountId"])),
+                framework: nonBlankText(project["framework"]) ?? null,
                 ...present("createdAt", timestamp(project["createdAt"])),
                 ...present("updatedAt", timestamp(project["updatedAt"])),
                 ...repository(project["link"]),
