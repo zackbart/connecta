@@ -74,6 +74,7 @@ import {
   assertDownstreamOutputSafe,
   type DownstreamInputResult,
 } from "./downstream-input-context.js";
+import { bestEffort } from "./failure.js";
 
 function defined<T extends object>(values: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
   return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as {
@@ -1108,7 +1109,7 @@ export class InvocationService {
                       ? new ConnectorCallError(
                           "input_required_unsupported",
                           "The downstream returned input_required after this write was sent, and this call cannot provide input. Whether the write took effect is unknown.",
-                          { writeOutcome: "unknown" },
+                          { retryable: false, writeOutcome: "unknown" },
                         )
                       : knownProviderFailure(
                           new ConnectorCallError(
@@ -1169,15 +1170,14 @@ export class InvocationService {
             return undefined;
           }
           observedResult = attempt.value.observed.data;
-          try {
+          const observed = attempt.value.observed;
+          bestEffort(() => {
             const serialized =
-              attempt.value.observed.format === "text" && typeof observedResult === "string"
-                ? observedResult
-                : JSON.stringify(observedResult);
+              observed.format === "text" && typeof observed.data === "string"
+                ? observed.data
+                : JSON.stringify(observed.data);
             if (serialized !== undefined) resultBytes = new TextEncoder().encode(serialized).byteLength;
-          } catch {
-            /* Unserializable values have no measurable byte count. */
-          }
+          });
           valueFormat = attempt.value.observed.format;
           rawResult = attempt.value.raw;
           result = context.unwrapResult ? observedResult : rawResult;
@@ -1248,11 +1248,9 @@ export class InvocationService {
             () =>
               Effect.sync(() => {
                 if (inputRequiredValue) return;
-                try {
-                  this.registry.observeOutputShape(completed.connector.id, completed.definition, observedResult);
-                } catch {
-                  // Shape learning is advisory. It cannot change a completed call.
-                }
+                bestEffort(() =>
+                  this.registry.observeOutputShape(completed.connector.id, completed.definition, observedResult),
+                );
               }),
           ),
         ),

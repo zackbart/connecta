@@ -11,6 +11,7 @@ import {
   classifyWithoutAdvice,
   ConnectorCallError,
   networkErrorCode,
+  retryVerdictOf,
   WithheldTextError,
   type CallErrorDetails,
 } from "./errors.js";
@@ -456,8 +457,7 @@ export function providerFailureMessage(error: ConnectorCallError, message: strin
   return carryFailureFacts(
     error,
     new ConnectorCallError(error.code, message, {
-      retryable: error.retryable,
-      ...(error.writeOutcome ? { writeOutcome: error.writeOutcome } : {}),
+      ...retryVerdictOf(error),
       ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
       ...(error.details ? { details: error.details } : {}),
       ...(error.validation ? { validation: error.validation } : {}),

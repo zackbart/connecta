@@ -13,6 +13,7 @@ import { parseIndexDetails } from "./compact-index.js";
 // caught by `providers:check` and refreshed by `providers:spec`.
 import { ConnectorCallError, issueSummary, type ArgumentValidationIssue } from "../../../errors.js";
 import type { JsonSchema } from "../../../types.js";
+import { orAbsent } from "../../../failure.js";
 
 export type RestMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -492,11 +493,7 @@ export class OperationIndex {
     if (query.trim().startsWith("/")) {
       const path = query.trim().split(/\s/)[0]!;
       for (const op of candidates) {
-        try {
-          if (this.resolve(op.method, path).op.row === op.row) fits.add(op.row);
-        } catch {
-          // Not this template.
-        }
+        if (orAbsent(() => this.resolve(op.method, path).op.row) === op.row) fits.add(op.row);
       }
     }
     const match = (set: Set<string>, term: string): number => {

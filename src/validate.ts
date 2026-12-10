@@ -5,6 +5,7 @@ import type { ArgumentConditionalRequirement, ArgumentValidationDetails, Argumen
 import { MAX_ARGUMENT_VALIDATION_ISSUES } from "./errors.js";
 import { failureRecord, logFailure, type FailureSubject } from "./operator-record.js";
 import type { JsonSchema, Logger } from "./types.js";
+import { orAbsent } from "./failure.js";
 
 export interface ValidateToolInputOptions {
   /**
@@ -162,12 +163,7 @@ function schemaDeclaresProperty(schema: unknown, property: string): boolean {
     return false;
   }
   for (const pattern of Object.keys(patterns)) {
-    try {
-      if (new RegExp(pattern).test(property)) return true;
-    } catch {
-      // The validator owns schema support. An unusable pattern cannot prove
-      // that this additional-properties branch is a duplicate.
-    }
+    if (orAbsent(() => new RegExp(pattern).test(property))) return true;
   }
   return false;
 }

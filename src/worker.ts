@@ -12,6 +12,7 @@ import { TOKEN_END } from "./errors.js";
 import { InvocationFailure } from "./invocation.js";
 import { parse, type Node } from "acorn";
 import { guestInitializer, guestPrelude, guestPromiseInitializer, isolateGuestProgram } from "./guest-runtime.js";
+import { bestEffort } from "./failure.js";
 
 /** Private RPC identity; published executor results contain only host facts. */
 type WorkerRunResult = ExecuteResult & {
@@ -149,12 +150,10 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
       };
       const disposeNow = (resource: unknown) => {
         if (typeof resource !== "object" || resource === null) return;
-        try {
+        bestEffort(() => {
           const method = Reflect.get(resource, Symbol.dispose);
           if (typeof method === "function") method.call(resource);
-        } catch {
-          /* A failed RPC disposer cannot skip the Loader cleanup. */
-        }
+        });
       };
       const dispose = (resource: object) => Effect.sync(() => disposeNow(resource));
       let executableCode: string | undefined;

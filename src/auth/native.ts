@@ -4,6 +4,7 @@ import { Cause, Context, Effect, Exit, Scheduler } from "effect";
 import { getNativeStorage } from "../runtime/native-storage.js";
 import { causeError, detach, fromSignal, runEdge } from "../runtime/run.js";
 import type { KVStorage } from "../types.js";
+import { bestEffort } from "../failure.js";
 
 type Program = (this: any, ...args: any[]) => Effect.Effect<any, unknown>;
 export type AnyFunction = (this: any, ...args: any[]) => any;
@@ -34,11 +35,7 @@ export function authDetached<A>(
         ),
       );
       if (work._tag === "Some") work.value.track(settlement);
-      try {
-        waitUntil?.(settlement);
-      } catch {
-        /* The bounded coordinator is already running. */
-      }
+      bestEffort(() => waitUntil?.(settlement));
     }),
   );
 }

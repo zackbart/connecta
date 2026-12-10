@@ -32,6 +32,7 @@ import {
   msg,
   networkErrorCode,
   resendAdviceOf,
+  retryVerdictOf,
   unavailableCallError,
   WithheldTextError,
   withResendAdvice,
@@ -449,12 +450,11 @@ export function errorKind(err: unknown): string {
 export function withheldAs(message: string, verdict: unknown): Error {
   if (verdict instanceof ConnectorCallError) {
     return new ConnectorCallError(verdict.code, message, {
-      retryable: verdict.retryable,
+      ...retryVerdictOf(verdict),
       ...(verdict.retryAfterMs !== undefined ? { retryAfterMs: verdict.retryAfterMs } : {}),
       ...(verdict.details ? { details: verdict.details } : {}),
       ...(verdict.validation ? { validation: verdict.validation } : {}),
       ...(verdict.current ? { current: verdict.current } : {}),
-      ...(verdict.writeOutcome ? { writeOutcome: verdict.writeOutcome } : {}),
     });
   }
   return new WithheldTextError(message, verdict);

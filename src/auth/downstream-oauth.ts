@@ -41,6 +41,7 @@ import {
 } from "./downstream-oauth/refresh-coordinator.js";
 import { type RefreshLease, refreshRecordMethods } from "./downstream-oauth/refresh-records.js";
 import { sdkHookMethods } from "./downstream-oauth/sdk-hooks.js";
+import { bestEffort } from "../failure.js";
 export {
   earlyRenewalFetch,
   EarlyRenewals,
@@ -512,11 +513,7 @@ export class KvOAuthProvider implements OAuthClientProvider {
     const urls: string[] = [];
     const collect = (item: unknown): void => {
       if (typeof item === "string") {
-        try {
-          urls.push(new URL(item).href);
-        } catch {
-          /* Not a URL field. */
-        }
+        bestEffort(() => urls.push(new URL(item).href));
       } else if (item && typeof item === "object") for (const field of Object.values(item)) collect(field);
     };
     collect(value);

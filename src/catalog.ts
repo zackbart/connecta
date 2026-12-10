@@ -1,4 +1,5 @@
 import type { JsonSchema, ToolDef } from "./types.js";
+import { orAbsent } from "./failure.js";
 
 const DISCOVERY_DESCRIPTION_LENGTH = 160;
 const DISCOVERY_DESCRIPTION_MINIMUM = 40;
@@ -1240,12 +1241,7 @@ const compactDiscoverySchemas = new WeakMap<JsonSchema, CompactDiscoverySchema>(
  * worse than making the existing truncation flag's recovery route explicit.
  */
 function truncatedDiscoverySchema(schema: JsonSchema, work: SchemaWork): string {
-  let keys: SchemaObjectKeys | undefined;
-  try {
-    keys = objectKeys(schema, schema, new Set(), 0, work);
-  } catch {
-    /* An exhausted walk has no reliable key inventory. */
-  }
+  const keys = orAbsent(() => objectKeys(schema, schema, new Set(), 0, work));
   if (!keys) return `unknown${COMPACT_DISCOVERY_TRUNCATION}`;
   const required = new Set(keys.required);
   const ordered = [
@@ -1419,7 +1415,6 @@ function mergedKeys(parts: readonly SchemaObjectKeys[]): SchemaObjectKeys | unde
   };
 }
 
-/** The key-collecting twin of renderSchema; the branch order must match it. */
 function objectKeys(
   schema: unknown,
   defs: JsonSchema,
