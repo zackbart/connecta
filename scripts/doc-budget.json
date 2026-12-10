@@ -1,0 +1,33 @@
+{
+  "defaultCeiling": 12000,
+  "exempt": ["CHANGELOG.md"],
+  "ceilings": {
+    ".claude/skills/add-provider/SKILL.md": 10500,
+    ".claude/skills/add-spec-feature/SKILL.md": 1000,
+    ".claude/skills/release/SKILL.md": 4000,
+    ".claude/skills/triage-ci/SKILL.md": 3500,
+    "AGENTS.md": 5500,
+    "ARCHITECTURE.md": 35000,
+    "PRINCIPLES.md": 5500,
+    "README.md": 7500,
+    "documentation/README.md": 6500,
+    "documentation/auth.md": 202500,
+    "documentation/code-mode.md": 72000,
+    "documentation/deploying.md": 44000,
+    "documentation/integrating.md": 24000,
+    "documentation/meta-tools.md": 109500,
+    "documentation/operating.md": 14000,
+    "documentation/operator-ui.md": 38000,
+    "documentation/providers.md": 69500,
+    "documentation/upgrading.md": 4500,
+    "eval/README.md": 19000,
+    "examples/worker/AGENTS.md": 6000,
+    "examples/worker/README.md": 24500,
+    "guides/safety-and-trust.md": 14000,
+    "packages/connecta-eve/README.md": 34500,
+    "packages/edge-auth/README.md": 13500,
+    "templates/node/AGENTS.md": 4000,
+    "templates/node/README.md": 11000,
+    "test/browser/README.md": 2000
+  }
+}

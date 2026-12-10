@@ -84,4 +84,5 @@ them. Only when a change passes a cap, raise that cap to about twice the new siz
 with no dated note. Cap moves need no owner approval and are not raised with the
 owner. `examples/worker` is the exception: it stays at 3,000,000 B, the compressed
 script limit of a Cloudflare Workers free-plan Worker, and is never raised. A
-change that passes it must shrink the bundle.
+change that passes it must shrink the bundle. Doc caps in `scripts/doc-budget.json`
+are ceilings too; `check:docs` says when one may rise.
