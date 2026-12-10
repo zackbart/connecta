@@ -38,7 +38,7 @@ describe("documentation byte budget", () => {
   });
 
   it("names the size, ceiling, overage and fix for a budgeted file over its ceiling", async () => {
-    const result = await check({ "AGENTS.md": "a".repeat(13) }, budget);
+    const result = await check({ "AGENTS.md": "a".repeat(13), "CHANGELOG.md": "" }, budget);
     expect(result.status).toBe(1);
     expect(result.output).toContain(
       "AGENTS.md:1: 13 B is over its 10 B ceiling in scripts/doc-budget.json by 3 B. Cut or move text:",
@@ -47,7 +47,7 @@ describe("documentation byte budget", () => {
   });
 
   it("holds an unbudgeted file to the default ceiling", async () => {
-    const result = await check({ "AGENTS.md": "a", "guides/new.md": "b".repeat(25) }, budget);
+    const result = await check({ "AGENTS.md": "a", "CHANGELOG.md": "", "guides/new.md": "b".repeat(25) }, budget);
     expect(result.status).toBe(1);
     expect(result.output).toContain("guides/new.md:1: 25 B is over the default 20 B ceiling");
   });
