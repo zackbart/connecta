@@ -1,28 +1,4 @@
 #!/usr/bin/env node
-// What each public entry costs a Worker to load, and a cap on how much more.
-//
-// Every Web-facing export is bundled the way a Workers deployment's bundler
-// would see it — esbuild, ESM, platform "neutral", the workerd/worker/import
-// conditions, minified — straight from src/, so the number is the code a
-// deployment ships rather than what tsc happened to emit. The Worker example
-// is bundled too, as the composite a real deployment loads. The Node-only
-// entries (/node, /quickjs, /sqlite) are reported for information and never capped.
-// So are the per-provider entries (./providers/*): every deployment already
-// imports the root, which carries the Effect core, so a provider's standalone
-// size double-counts code the deployed shapes pay for once. Their sizes and Δ
-// against baselineGzip are still printed; the composite they land in is capped.
-//
-// The report is a markdown table on stdout (and appended to
-// $GITHUB_STEP_SUMMARY when set), with the minified bytes each entry spends on
-// effect, zod, the MCP SDK, @cfworker, and connecta's own src/. It fails when a
-// neutral bundle is left with an unresolved `node:` import, which would not
-// load on Workers, when a capped entry's gzip size passes its `maxGzip` in
-// scripts/bundle-budget.json, or when a provider entry carries a cap. Budgets
-// move deliberately, in the change that explains why, never to make this pass.
-//
-// Optional peers (@clerk/backend, @cloudflare/codemode, quickjs-emscripten)
-// stay external: a deployment installs and pays for them by choice, and
-// measuring them would bill connecta for a dependency it does not ship.
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -39,7 +15,6 @@ const isReported = (name) => name.startsWith("./providers/");
 const OPTIONAL_PEERS = Object.keys(manifest.peerDependencies ?? {});
 const WORKER_EXAMPLE = "examples/worker";
 
-/** `./dist/x.js` in the exports map → `src/x.ts`. */
 function sourceFor(subpath) {
   const target = manifest.exports?.[subpath];
   const file = typeof target === "string" ? target : target?.import;
@@ -49,7 +24,6 @@ function sourceFor(subpath) {
   return join(root, "src", file.slice("./dist/".length).replace(/\.js$/, ".ts"));
 }
 
-/** Resolve the package's own name to src/, as the example's tsconfig does. */
 const selfToSource = {
   name: "connecta-self",
   setup(context) {
@@ -138,8 +112,6 @@ targets.push({
 const results = [];
 for (const target of targets) results.push(await measure(target));
 
-// Sum individual compressed HTTP payloads, including the locally hosted font
-// and dependency notices. The ./ui entry also pays for its embedded manifest.
 const generated = await transform(readFileSync(join(root, "src/operator-ui/generated.ts"), "utf8"), {
   loader: "ts",
   format: "esm",

@@ -1,13 +1,3 @@
-// Markdown link extraction, shared by the two gates that read links: the
-// repository checker (`check:docs`, scripts/check-doc-links.mjs) and the
-// packed-tarball mode (check-doc-links --packed). One parser means one
-// answer to "is this a link" — fenced examples are not, reference definitions
-// are, and an escaped parenthesis inside a target belongs to the target.
-
-/**
- * Lines outside fenced code blocks, numbered from 1. A fenced example is
- * illustration, not a pointer, so no gate should follow what it contains.
- */
 export function activeLines(source) {
   const lines = source.split(/\r?\n/);
   const active = [];
@@ -75,14 +65,12 @@ function markdownTargets(line) {
   return targets;
 }
 
-/** Every link target in the document, with the line that carries it. */
 export function markdownLinks(source) {
   return activeLines(source).flatMap(({ number, text }) =>
     markdownTargets(text).map((target) => ({ line: number, target })),
   );
 }
 
-/** A target as authored, with Markdown's escapes resolved. */
 export function unescapeTarget(target) {
   return target.replace(/\\([\\()])/g, "$1");
 }

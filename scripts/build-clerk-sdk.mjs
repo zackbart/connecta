@@ -5,10 +5,6 @@ import { createHash } from "node:crypto";
 import { build } from "esbuild";
 import ts from "typescript";
 
-// Clerk 3.12 has neither an instance fetch nor a logging hook. Preserve its
-// wire/auth logic in a generated, isolated adapter; never patch globals or an
-// installed dependency. Upgrade this source deliberately, with its contract
-// tests. The hash prevents silently accepting a different upstream bundle.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sdk = resolve(root, "node_modules/@clerk/backend");
 const manifest = JSON.parse(await readFile(resolve(sdk, "package.json"), "utf8"));
@@ -67,10 +63,6 @@ const result = await build({
           );
           source = replace(source, "var defaultOptions = {\n", "var defaultOptions = {\n  fetch: void 0,\n");
           if (source.includes("runtime.fetch(")) throw new Error("Unwrapped Clerk fetch remains");
-          // Route every SDK console failure/diagnostic through the same checked
-          // sink. Do not evaluate the diagnostic's text or interpolate errors.
-          // JWKS retries own uncancellable sleep promises. One verification
-          // attempt must end with its request, including on fetch cancellation.
           source = replace(source, "const { keys } = await retry(fetcher);", "const { keys } = await fetcher();");
           const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
           const edits = [];
@@ -103,12 +95,7 @@ const result = await build({
   ],
 });
 const license = await readFile(resolve(sdk, "LICENSE"), "utf8");
-// @clerk/shared sits beside the real @clerk/backend directory under npm and pnpm alike.
 const sharedLicense = await readFile(resolve(await realpath(sdk), "../shared/LICENSE"), "utf8");
-// The bundle is untyped; src/auth/clerk-sdk/client.ts owns its declarations.
-// Annotate the one export so declaration emit never serializes the SDK's
-// inferred internals (TypeScript 6 reports their #private members even under
-// @ts-nocheck). The runtime binding is unchanged.
 const exportPattern = /export\{(\w+) as createClerkClient\};\n$/;
 const bundled = result.outputFiles[0].text;
 if (!exportPattern.test(bundled)) throw new Error("Clerk bundle export changed");

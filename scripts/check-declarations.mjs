@@ -1,29 +1,4 @@
 #!/usr/bin/env node
-// Guard the published type surface against Effect.
-//
-// Connecta runs on Effect inside and publishes Promises outside. The runtime
-// half of that rule is easy to keep; the type half is not, because a single
-// inferred return type or an un-privatized field is enough for `tsc` to write
-// `import("effect")` into a declaration a consumer compiles against. At that
-// point Effect's types are part of the public API, and an Effect upgrade is a
-// breaking change for every deployment. This script is the check that stops it.
-//
-// It walks the declaration graph from every `exports[*].types` target —
-// following `from "./x.js"`, `export *`, `import("./x.js")`, and
-// `/// <reference path>` — and fails, naming `file:line`, when a reachable
-// declaration mentions `effect` or `@effect/*`. It also fails when a reachable
-// declaration lives under `runtime/` (the Effect-only modules never ship
-// types) or references a declaration that is not there.
-//
-//   node scripts/check-declarations.mjs
-//     Emits declarations in memory from tsconfig.build.json. No build needed.
-//   node scripts/check-declarations.mjs --dist <packageRoot>
-//     Reads the declarations a package actually ships. Stricter: every .d.ts
-//     under the declaration roots is scanned, reachable or not, and any file
-//     the walk cannot reach is an orphan the build should have pruned.
-//
-// scripts/prune-declarations.mjs imports the walker below, so what the build
-// deletes and what this check calls reachable cannot disagree.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -39,7 +14,6 @@ const SPECIFIERS = [
   /\/\/\/\s*<reference\s+path=["']([^"']+)["']/g,
 ];
 
-/** Every `types` target in an exports map, as a root-relative posix path. */
 export function declarationEntries(manifest) {
   const entries = new Set();
   const visit = (value, key) => {
@@ -58,7 +32,6 @@ export function declarationEntries(manifest) {
   return [...entries].sort();
 }
 
-/** Declaration files that could satisfy a relative specifier. */
 function candidates(from, specifier) {
   const base = posix.normalize(posix.join(posix.dirname(from), specifier));
   if (base.endsWith(".d.ts") || base.endsWith(".d.mts")) return [base];
@@ -71,13 +44,6 @@ function lineOf(source, index) {
   return source.slice(0, index).split("\n").length;
 }
 
-/**
- * Walk the declaration graph from `entries`.
- *
- * `read(path)` returns a declaration's text, or undefined when it does not
- * exist. Returns the reachable set and every relative reference that resolved
- * to nothing.
- */
 export function reachableDeclarations(entries, read) {
   const reachable = new Set();
   const missing = [];
@@ -114,7 +80,6 @@ export function reachableDeclarations(entries, read) {
   return { reachable, missing };
 }
 
-/** `file:line` for every Effect specifier in `source`. */
 export function effectLeaks(file, source) {
   const leaks = [];
   source.split("\n").forEach((text, index) => {
@@ -125,12 +90,10 @@ export function effectLeaks(file, source) {
   return leaks;
 }
 
-/** The top-level directories the exports map publishes declarations from. */
 export function declarationRoots(entries) {
   return [...new Set(entries.map((entry) => entry.split("/")[0]))].filter((root) => !root.endsWith(".d.ts"));
 }
 
-/** Every .d.ts under `root/dir`, as root-relative posix paths. */
 export function listDeclarations(root, dir) {
   const found = [];
   const walk = (absolute) => {
@@ -147,7 +110,6 @@ export function listDeclarations(root, dir) {
   return found.sort();
 }
 
-/** Read declarations straight off disk under `root`. */
 export function diskReader(root) {
   return (path) => {
     const absolute = join(root, path);
@@ -191,7 +153,6 @@ async function emitInMemory(root) {
   return files;
 }
 
-/** Run the check; returns the list of problems (empty when clean). */
 export async function checkDeclarations({ root, dist }) {
   const packageRoot = dist ? resolve(dist) : root;
   const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));

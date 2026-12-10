@@ -1,47 +1,5 @@
 import { normalizeDiscovery, GOOGLE_DISCOVERY_FORMAT } from "./google-discovery.mjs";
 import { compactIndex } from "./compact-index.mjs";
-// Maintainer tooling: compile a provider's pinned OpenAPI
-// document into the compact operation index its REST connector ships.
-//
-// A provider opts in with its pin, `evidence/openapi.json`:
-//
-//   { "url": "https://…/<pin>/openapi.json", "revision": "<pin>",
-//     "digest": "sha256:…", "latest": "https://…/openapi.json",
-//     "options": { "depth": 2, "descriptions": 160, "maxEnum": 50 } }
-//
-// `"vendored": true` pins a document the vendor publishes only in another
-// format (for example, YAML): `digest` is still of the vendor's bytes, which
-// `providers:check` compares, and the index is compiled offline from the
-// reviewed JSON conversion in `evidence/openapi.document.json`, or derived
-// in memory from pinned Discovery originals. A vendored pin moves by review,
-// never by `--record`.
-//
-// `options.versionHeader` names a header parameter (for example, `Api-Version`)
-// whose single value is the API version, for documents whose `info.version`
-// is not the version a request sends. `options.valueSafety` (`true`, or the
-// detector's options) also writes the candidates file
-// (`evidence/value-safety.json`), the operations the reviewed safety table must
-// cover; every REST vendor sets it.
-// `options.numericBounds: true` keeps numeric minimum/maximum constraints for
-// pre-dispatch validation (including integer-valued query strings).
-//
-// `pnpm run providers:spec` fetches `url`, refuses bytes whose digest differs
-// from the pin, and writes `openapi.generated.ts` beside it: every
-// non-deprecated operation as a search row, plus request-side details (path
-// and query parameters, the request body) with local `$ref`s expanded to a
-// fixed depth and repeated subtrees shared. Nothing is fetched at runtime:
-// Cloudflare's document alone is 27 MB, past every transport cap a Worker has.
-//
-// `--record` accepts a new pin: it computes the digest of whatever `url` now
-// serves and writes it to the pin. A document served from an
-// unversioned URL is pinned by content: its revision is the digest's first 12
-// hex digits (`sha256:32399b3ed273`), and `--record` moves it with the digest. `--file <path>` reads the
-// document from disk instead of the network (tests, offline review).
-//
-// `check:providers-generated` stays offline: it compares each generated
-// header with its source record (`checkOpenApiOutputs`), and a vendored
-// module's `document` line with the digest of the conversion it compiled.
-// `providers:check` compares the pinned digest with `latest` and reports drift.
 import { createHash } from "node:crypto";
 import { access, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -50,8 +8,6 @@ import { discoverProviders, repositoryRoot } from "./providers.mjs";
 import { renderValueSafety, reviewedTable } from "./value-safety.mjs";
 import { supplementalDocument, validSupplementalPin, validOpenApiComposition } from "./drift-validate.mjs";
 
-/** Bump when the required generated shape changes, so every output reads as stale.
- * Response fields are optional additive metadata; existing v4 indexes remain valid. */
 export const OPENAPI_FORMAT = 5;
 const OUTPUT = "openapi.generated.ts";
 const STANDARD = {
@@ -61,15 +17,8 @@ const STANDARD = {
 };
 const VERBS = ["get", "head", "post", "put", "patch", "delete"];
 const DEFAULT_DEPTH = 2;
-/** Characters kept from a top-level property or parameter description; nested ones are dropped. */
 const DEFAULT_DESCRIPTION = 160;
-/**
- * Longest enum kept. Country, currency, and payment-method lists run to
- * hundreds of values and repeat across operations; past this they are dropped
- * (the field stays typed, unvalidated) and the vendor validates the value.
- */
 const DEFAULT_MAX_ENUM = 50;
-/** Subtrees whose serialized form is at least this long are shared when repeated. */
 const SHARE_THRESHOLD = 64;
 
 export function sha256(bytes) {
@@ -85,12 +34,10 @@ async function exists(path) {
   }
 }
 
-/** Current provider OpenAPI evidence paths; undefined when no document is pinned. */
 export async function openApiEvidence(directory) {
   return (await exists(join(directory, STANDARD.pin))) ? STANDARD : undefined;
 }
 
-/** Read and validate one provider's source record; undefined when it has none. */
 export async function readOpenApiSource(directory) {
   const names = await openApiEvidence(directory);
   if (!names) return undefined;
@@ -121,7 +68,6 @@ export async function readOpenApiSource(directory) {
   return source;
 }
 
-/** Verify the original pin AND reproduce the normalized document offline. */
 export async function discoveryConversion(directory, source) {
   const relation = source.discovery;
   if (source.vendored !== true || relation?.format !== GOOGLE_DISCOVERY_FORMAT || relation.pin !== "discovery.json")
@@ -141,11 +87,6 @@ export async function discoveryConversion(directory, source) {
   return { document, sourceDigest: pin.digest, documentDigest: sha256(normalized), format: GOOGLE_DISCOVERY_FORMAT };
 }
 
-/**
- * Compose byte-pinned documents without changing any source file. References
- * are namespaced before merge; paths are prefixed explicitly and must agree
- * with each document's one server. Source URLs remain the actual vendor URLs.
- */
 export async function composeOpenApi(directory, source) {
   const paths = {},
     components = {},
@@ -165,9 +106,7 @@ export async function composeOpenApi(directory, source) {
     let server;
     try {
       server = new URL(servers?.length === 1 ? servers[0].url : "");
-    } catch {
-      /* refused below */
-    }
+    } catch {}
     if (
       !server ||
       server.protocol !== "https:" ||
@@ -200,14 +139,10 @@ export async function composeOpenApi(directory, source) {
       for (const [name, value] of Object.entries(definitions)) components[kind][`${namespace}_${name}`] = value;
     }
     for (const [path, item] of Object.entries(renamed.paths ?? {})) {
-      // An empty source path establishes no route. Prefixing it would invent
-      // a callable product root (Planning Center's send_verification artifact).
       if (path === "") continue;
       if (!path.startsWith("/")) throw new Error(`${entry.pin} has an invalid path ${path}`);
       const full = `${entry.prefix}${path}`;
       if (Object.hasOwn(paths, full)) throw new Error(`Composed OpenAPI path collision: ${full}`);
-      // Resource prose is on path items in APIs such as Planning Center.
-      // Put a useful summary on each operation, without generating tools.
       for (const verb of VERBS) {
         const operation = item[verb];
         if (!operation || typeof operation !== "object") continue;
@@ -279,21 +214,13 @@ function resolveRef(document, value, seen = new Set()) {
   return node && typeof node === "object" ? node : {};
 }
 
-/** Longest cross product of two unions merged under one `allOf`. */
 const MAX_UNION = 64;
 
-/**
- * Merge two schemas that must both hold (`allOf`): properties union (a
- * property both declare must satisfy both), required union, the first type,
- * description, and enum, and unions combined branch by branch.
- */
-/** The values both enum constraints admit; `const` is a one-value enum. */
 function allowedValues(schema) {
   if (Array.isArray(schema.enum)) return schema.enum;
   return schema.const !== undefined ? [schema.const] : undefined;
 }
 
-/** JSON types both sides admit; `integer` is a `number`, so it survives their meeting. */
 function sharedTypes(a, b) {
   const left = Array.isArray(a) ? a : [a];
   const right = Array.isArray(b) ? b : [b];
@@ -306,8 +233,6 @@ function sharedTypes(a, b) {
 
 function mergeSchemas(a, b) {
   const out = { ...a };
-  // Both enums must hold, so only values in both survive; disjoint enums admit
-  // nothing (an empty enum the runtime refuses for every value).
   const leftValues = allowedValues(a);
   const rightValues = allowedValues(b);
   if (leftValues || rightValues) {
@@ -349,7 +274,6 @@ function mergeSchemas(a, b) {
           ? existing.flatMap((left) => value.map((right) => ({ allOf: [left, right] })))
           : (existing ?? value);
     } else if (key === "additionalProperties") {
-      // Either side closing the object, or typing its extra members, wins over silence.
       if (out.additionalProperties === undefined || out.additionalProperties === true) out.additionalProperties = value;
     } else if (!(key in out)) {
       out[key] = value;
@@ -358,12 +282,6 @@ function mergeSchemas(a, b) {
   return out;
 }
 
-/**
- * Resolve references and fold `allOf` into one schema, then distribute what
- * the schema itself requires into each `anyOf`/`oneOf` branch, so a branch is
- * a complete alternative: Cloudflare's DNS records are `oneOf` of `allOf`
- * (shared fields plus a per-type `type` and `content`).
- */
 function normalized(document, schema, depth = 0) {
   let node = resolveRef(document, schema);
   if (depth > 16) return node;
@@ -381,8 +299,6 @@ function normalized(document, schema, depth = 0) {
     node.type !== undefined;
   if (union && constrained) {
     const { anyOf: _anyOf, oneOf: _oneOf, description, ...base } = node;
-    // Every outer constraint holds in every branch; a branch it empties
-    // (a disjoint enum or type) is no alternative at all.
     const branches = union
       .map((branch) => mergeSchemas(base, normalized(document, branch, depth + 1)))
       .filter((branch) => !(Array.isArray(branch.enum) && branch.enum.length === 0));
@@ -394,14 +310,6 @@ function normalized(document, schema, depth = 0) {
   return node;
 }
 
-/**
- * One request-side schema in the compact form the runtime reads
- * (`src/providers/_shared/rest/operation-index.ts`). Below `depth` an object,
- * array, or union keeps its type and is marked truncated (`x: 1`). An
- * explicit `additionalProperties: true` stays open (`m: {}`); a schema that
- * declares properties and says nothing else is read as closed, so a
- * misspelled name is refused before it is sent.
- */
 function compactSchema(document, schema, shape, level) {
   const node = normalized(document, schema);
   const out = {};
@@ -435,8 +343,6 @@ function compactSchema(document, schema, shape, level) {
   }
   if (Array.isArray(node.required) && node.required.length > 0) out.r = node.required;
   if (node.items !== undefined) out.i = compactSchema(document, node.items, shape, level + 1);
-  // Some reviewed documents use an explicitly empty properties map for a
-  // vendor-defined filter bag. Preserve the default typo guard elsewhere.
   if (
     node.additionalProperties === true ||
     (shape.emptyObjectsOpen &&
@@ -458,14 +364,6 @@ function tagOf(operation, path) {
   return segments.find((segment, index) => index > 0 && !segment.startsWith("{")) ?? segments[0] ?? "";
 }
 
-/**
- * The API version a vendor sends in a request header rather than in
- * `info.version`: a document may say `1.0.0` and declares the real version
- * as the single enum value of a required `Api-Version` header parameter.
- * Read from `components.parameters` and every operation, it must name exactly
- * one value, so a document offering two versions fails generation instead of
- * pinning one silently.
- */
 function headerVersion(document, header) {
   const wanted = header.toLowerCase();
   const values = new Set();
@@ -493,7 +391,6 @@ function serverOf(servers) {
   return typeof url === "string" ? url.replace(/\/+$/, "") : undefined;
 }
 
-/** Visit a compact schema node and every node below it. */
 function eachNode(node, visit) {
   visit(node);
   for (const branch of node.a ?? []) eachNode(branch, visit);
@@ -502,11 +399,6 @@ function eachNode(node, visit) {
   if (node.m) eachNode(node.m, visit);
 }
 
-/**
- * Share repeated schema nodes: each becomes one `d` entry referenced as
- * `{ $: n }`. Only nodes are shared, never a properties map or a row, so a
- * reader dereferences exactly where it reads a schema.
- */
 function share(rows) {
   const roots = rows.flatMap((row) =>
     row === 0 ? [] : [...row[0].map((parameter) => parameter[3]), ...(row[1] === 0 ? [] : [row[1][1]])],
@@ -551,12 +443,6 @@ function share(rows) {
   };
 }
 
-/**
- * Response names only, independent of request shrinking and contract digests.
- * Keep root properties and properties of root/list-envelope array items. Local
- * refs and composition are bounded; overflow drops the whole response contract
- * so fields validation never mistakes an incomplete set for a complete one.
- */
 function responseFields(document, operation, additionalMediaTypes = [], allSuccessResponses = false) {
   const paths = new Set();
   let remaining = 1024;
@@ -576,8 +462,6 @@ function responseFields(document, operation, additionalMediaTypes = [], allSucce
       }
       return visit(target, prefix, level + 1, new Set([...refs, raw.$ref]), arraysOnly);
     }
-    // Explicitly open response roots cannot establish an exhaustive set for
-    // first-segment validation (including root-array item properties).
     if (
       !arraysOnly &&
       (prefix === "" || prefix === "[]") &&
@@ -593,7 +477,6 @@ function responseFields(document, operation, additionalMediaTypes = [], allSucce
     if (raw.items && !prefix.includes("[]")) visit(raw.items, `${prefix}[]`, level + 1, refs);
     if (arraysOnly) return;
     for (const name of Object.keys(raw.properties ?? {}).sort()) {
-      // Dot-path selection cannot address literal dots or array syntax in keys.
       if (!name || /[.[\]]/.test(name)) continue;
       const path = prefix ? `${prefix}.${name}` : name;
       if (path.length > 200 || paths.size >= 256) {
@@ -601,13 +484,9 @@ function responseFields(document, operation, additionalMediaTypes = [], allSucce
         return;
       }
       paths.add(path);
-      // Inspect an envelope's immediate properties only for list items;
-      // never enumerate a resource's nested records or expansions.
       if (!prefix) visit(raw.properties[name], path, level + 1, refs, true);
     }
   };
-  // Unioning every JSON success is opt-in; existing indexes retain their
-  // first successful JSON contract until a separately reviewed regeneration.
   for (const status of Object.keys(operation.responses ?? {})
     .filter((code) => /^2(?:\d\d|XX)$/i.test(code))
     .sort()) {
@@ -624,7 +503,6 @@ function responseFields(document, operation, additionalMediaTypes = [], allSucce
   return overflow ? [] : [...paths].sort();
 }
 
-/** Share paths and complete rows; one lazy JSON string avoids thousands of JS objects. */
 function shareFields(rows) {
   const p = [...new Set(rows.flat())].sort();
   const ids = new Map(p.map((path, i) => [path, i]));
@@ -642,8 +520,6 @@ function shareFields(rows) {
   return JSON.stringify({ p, d, o });
 }
 
-/** Lossless request graph for large/recursive Discovery contracts, separately
- * from the deliberately bounded compact admission checker. No response prose. */
 function requestGraph(document, bodies, descriptionLimit) {
   const definitions = Object.create(null);
   const copy = (raw) => {
@@ -672,11 +548,6 @@ function requestGraph(document, bodies, descriptionLimit) {
   return JSON.stringify({ definitions, roots });
 }
 
-/**
- * Compile an OpenAPI 3 document into the shipped index. Deprecated operations
- * are dropped: the index is the contract an agent may call, and Connecta does
- * not offer what the vendor has retired.
- */
 export function buildOperationIndex(document, source) {
   if (!document?.openapi || !document.paths || typeof document.paths !== "object") {
     throw new Error("expected an OpenAPI 3 document with paths");
@@ -690,11 +561,6 @@ export function buildOperationIndex(document, source) {
     deprecations: source.options?.deprecations === true,
     emptyObjectsOpen: source.options?.emptyObjectsOpen === true,
   };
-  // Opt-in shrinking for very large documents (Cloudflare's is 27 MB):
-  // `operationIds: false` drops ids that only restate the summary,
-  // `pathParams: "typed"` drops path parameters that are plain strings (the
-  // template names them; `OperationIndex.contract` lists them again), and
-  // `opBudget` caps one operation's serialized details by lowering its depth.
   const keepIds = source.options?.operationIds !== false;
   const typedPathParams = source.options?.pathParams === "typed";
   const opBudget = source.options?.opBudget;
@@ -758,11 +624,6 @@ export function buildOperationIndex(document, source) {
   };
 }
 
-/**
- * One operation's details row. Past `opBudget` serialized characters the
- * operation is rebuilt one level shallower, down to depth 0, so one sprawling
- * schema cannot dominate the shipped index.
- */
 function operationDetails(document, item, operation, verb, shape, typedPathParams, opBudget) {
   let row = detailsAt(document, item, operation, verb, shape, typedPathParams);
   for (let depth = shape.depth - 1; opBudget && depth >= 0 && JSON.stringify(row).length > opBudget; depth -= 1) {
@@ -780,7 +641,6 @@ function detailsAt(document, item, operation, verb, shape, typedPathParams) {
     const key = `${parameter.in}:${parameter.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    // A parameter is a top-level property; its own description is the one kept.
     const { d: _, ...schema } = compactSchema(document, parameter.schema ?? {}, shape, 1);
     const entry = [parameter.name, parameter.in, parameter.required === true ? 1 : 0, schema];
     const description = plainText(parameter.description, shape.describe);
@@ -796,10 +656,7 @@ function detailsAt(document, item, operation, verb, shape, typedPathParams) {
   if (verb !== "get" && verb !== "head" && content && typeof content === "object") {
     const [contentType, media] = Object.entries(content)[0] ?? [];
     const schema = compactSchema(document, media?.schema ?? {}, shape, 0);
-    // Stripe frames nearly every operation with an optional form body that
-    // declares no fields. Only that is no body; an array, a binary or
-    // unrestricted body, and any required body keep their contract.
-    const empty =
+    const fieldlessOptionalForm =
       requestBody.required !== true &&
       /^application\/x-www-form-urlencoded\b/.test(contentType ?? "") &&
       schema.t === "object" &&
@@ -809,21 +666,16 @@ function detailsAt(document, item, operation, verb, shape, typedPathParams) {
       !schema.m &&
       !schema.x &&
       !schema.r;
-    if (contentType && !empty) body = requestBody.required === true ? [contentType, schema, 1] : [contentType, schema];
+    if (contentType && !fieldlessOptionalForm)
+      body = requestBody.required === true ? [contentType, schema, 1] : [contentType, schema];
   }
   return params.length || body ? [params, body] : 0;
 }
 
-/** The source record's generation options, as the header states them. */
 function optionsText(source) {
   return JSON.stringify(source.options ?? {});
 }
 
-/**
- * `document` is the digest of the vendored conversion the index was compiled
- * from. `digest` pins the vendor's published bytes, which the conversion is
- * not, so a vendored module states both.
- */
 export function renderOpenApiModule(data, source, pin = STANDARD.pin, document) {
   const header = [
     `// Generated by scripts/generate-openapi.mjs from ${pin}; do not edit.`,
@@ -854,7 +706,6 @@ ${data.fields === undefined ? "" : `  fields: ${JSON.stringify(data.fields)},\n`
 `;
 }
 
-/** Header facts of a generated module, or undefined when it has none. */
 function generatedHeader(text) {
   const read = (name) => new RegExp(`^// ${name}: (.+)$`, "m").exec(text)?.[1];
   const format = read("format");
@@ -868,19 +719,12 @@ function generatedHeader(text) {
   };
 }
 
-/** The digest of a vendored pin's conversion document; undefined for any other pin. */
 async function documentDigest(directory, source) {
   if (source.documents) return sha256(JSON.stringify((await composeOpenApi(directory, source)).document));
   if (source.discovery) return (await discoveryConversion(directory, source)).documentDigest;
   return source.vendored === true ? sha256(await readFile(join(directory, STANDARD.document))) : undefined;
 }
 
-/**
- * Offline freshness: each provider with a source record has a generated
- * module whose header names the same URL, revision, digest, options, and
- * format, and, when vendored, the digest of the conversion it compiled.
- * Returns the stale output paths, relative to `root`.
- */
 export async function checkOpenApiOutputs(root, providers) {
   const stale = [];
   for (const provider of providers) {
@@ -917,11 +761,6 @@ async function fetchDocument(url) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-/**
- * Compile one provider's pinned document into `openapi.generated.ts`, and
- * its value-safety candidates when the pin opts in. Returns a one-line
- * summary and the reviewed table paths that do not resolve (a failure).
- */
 export async function specProvider(provider, { file, record = false } = {}) {
   const names = await openApiEvidence(provider.directory);
   const source = await readOpenApiSource(provider.directory);
@@ -954,8 +793,6 @@ export async function specProvider(provider, { file, record = false } = {}) {
             "Review the change, then run with --record to accept the new pin.",
         );
       }
-      // An unversioned document (Vercel's) is pinned by its own content: a
-      // revision spelled as the digest's prefix moves with the digest.
       if (source.revision === source.digest.slice(0, 19)) source.revision = digest.slice(0, 19);
       source.digest = digest;
       await writeFile(join(provider.directory, names.pin), `${JSON.stringify(source, null, 2)}\n`);
@@ -965,12 +802,6 @@ export async function specProvider(provider, { file, record = false } = {}) {
   const data = buildOperationIndex(document, source);
   const conversion = source.vendored === true || source.documents ? sha256(bytes) : undefined;
   await writeFile(join(provider.directory, OUTPUT), renderOpenApiModule(data, source, names.pin, conversion));
-  // The operations whose responses may carry credentials or secret values,
-  // for the provider's reviewed value-safety table (value-safety.mjs and
-  // src/providers/_shared/rest/value-safety.ts). Every REST vendor opts in.
-  // The reviewed table's paths are checked against the pinned response
-  // schemas too: a path that names nothing the operation returns fails here
-  // unless the table's `absent` acknowledgements name it.
   let problems = [];
   if (source.options?.valueSafety) {
     const reviewed = await reviewedTable(provider.directory);

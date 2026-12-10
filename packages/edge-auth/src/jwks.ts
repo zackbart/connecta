@@ -64,9 +64,7 @@ interface JwksState {
   readonly failedAttempt: number;
 }
 
-// Each caller fetches for itself and only plain values are shared: a request awaiting a fetch another request
-// started can be cancelled by workerd ("The script will never generate a response").
-// https://developers.cloudflare.com/workers/observability/errors/#the-script-will-never-generate-a-response
+// Upstream: https://developers.cloudflare.com/workers/observability/errors/#the-script-will-never-generate-a-response-errors workerd cancels a request awaiting a fetch another request started, so each caller fetches for itself and only plain values are shared.
 const cache = new Map<string, JwksState>();
 
 export const clearJwksCache = (): void => {

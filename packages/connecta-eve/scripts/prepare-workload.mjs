@@ -1,4 +1,3 @@
-// Preparation only. This script cannot deploy, mint live tokens, or call models.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -12,7 +11,7 @@ assert.ok(index >= 0 && process.argv[index + 1], "Supply --output outside the ch
 const output = resolve(process.argv[index + 1]);
 assert.ok(output !== root && !output.startsWith(`${root}/`), "Machine evidence belongs outside the checkout");
 assert.ok(Number(process.versions.node.split(".")[0]) >= 24, "Use Node 24+");
-await mkdir(output); // Refuse to replace prior evidence or a linked deployment.
+await mkdir(output);
 const helper = join(root, "packages/connecta-eve");
 const core = JSON.parse(await readFile(join(root, "package.json")));
 const manifest = JSON.parse(await readFile(join(helper, "package.json")));

@@ -24,7 +24,6 @@ const result = await build({
   assetNames: "[name]-[hash]",
   entryPoints: {
     script: "src/operator-ui/app/main.ts",
-    // Blocking in <head>: applies the saved color scheme before first paint.
     scheme: "src/operator-ui/app/scheme-init.ts",
     styles: "src/operator-ui/browser.css",
   },
@@ -32,8 +31,6 @@ const result = await build({
     {
       name: "operator-fonts",
       setup(context) {
-        // Resolve CSS font URLs through their exact package exports before
-        // esbuild hashes and emits their unchanged bytes.
         context.onResolve({ filter: /^@fontsource-variable\/.+\.woff2$/ }, ({ path }) => ({
           path: fontPaths[path],
         }));
@@ -70,9 +67,6 @@ const assets = Object.fromEntries(
     ];
   }),
 );
-// Carry the notices with the shipped browser bundle, including both font OFL notices.
-// The last node_modules segment names the package under npm's flat tree and
-// pnpm's .pnpm store alike; its directory comes from the path esbuild resolved.
 const packages = new Map();
 for (const input of Object.keys(result.metafile.inputs)) {
   const match = /^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(input);
@@ -86,7 +80,6 @@ packages.set(
   "@fontsource-variable/jetbrains-mono",
   resolve(root, "node_modules", "@fontsource-variable/jetbrains-mono"),
 );
-/** Each package's heading beside its verbatim license text. */
 const notices = [];
 for (const [name, directory] of [...packages].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
   const license = (await readdir(directory)).find((file) => /^licen[cs]e(?:\.|$)/i.test(file));
@@ -94,8 +87,6 @@ for (const [name, directory] of [...packages].sort(([a], [b]) => (a < b ? -1 : a
     notices.push({ heading: name, text: await readFile(resolve(directory, license), "utf8") });
   } else {
     const metadata = JSON.parse(await readFile(resolve(directory, "package.json"), "utf8"));
-    // Some npm tarballs omit their LICENSE. Preserve their declared attribution
-    // and license alongside the MIT grant shipped by this repository.
     if (metadata.license !== "MIT") throw new Error(`Missing license text for ${name}`);
     const mit = (await readFile(resolve(root, "LICENSE"), "utf8")).split("Permission is hereby granted")[1];
     notices.push({
@@ -104,9 +95,6 @@ for (const [name, directory] of [...packages].sort(([a], [b]) => (a < b ? -1 : a
     });
   }
 }
-// Packages that ship the same license text byte for byte (one vendor's
-// monorepo, usually) share one copy, listed under every package's name.
-// Nothing is reworded or dropped; most of the file was repeats.
 const byText = new Map();
 for (const { heading, text } of notices) byText.set(text, [...(byText.get(text) ?? []), heading]);
 const noticeBody = [...byText]
@@ -136,8 +124,6 @@ async function minifiedCss(path) {
   if (/<\/style/i.test(code)) throw new Error(`${path} contains a closing style tag`);
   return code.trim();
 }
-// Server-rendered pages link the same font files the operator stylesheet
-// hashed, so they read in the same type when the UI module serves them.
 const pageFonts = [
   ["Hanken Grotesk", "100 900", /\/hanken-grotesk-latin-wght-normal-[^/]+\.woff2$/],
   ["JetBrains Mono", "100 800", /\/jetbrains-mono-latin-wght-normal-[^/]+\.woff2$/],
@@ -163,16 +149,11 @@ for (const [path, contents] of [
   let current;
   try {
     current = await readFile(path, "utf8");
-  } catch {
-    /* clean checkout */
-  }
-  // Bootstrap the ignored manifest on clean checkouts; an existing manifest
-  // must match a deterministic rebuild. Shared core styles stay tracked.
+  } catch {}
   if (checkOnly && (current !== undefined || path !== generatedPath)) {
     if (current !== contents) {
       console.error(`${relative(root, path)} is stale; run pnpm run build:operator-ui`);
       process.exitCode = 1;
     }
-    // Worker evals bundle src/ under wrangler's watcher, which reloads on any write.
   } else if (current !== contents) await writeFile(path, contents);
 }

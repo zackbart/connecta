@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { connectaConnection, connectaInstructions } from "@zackbart/connecta-eve";
 
+const eveDynamicEvaluate = Symbol.for("eve.dynamic");
+
 const claims = (token) => JSON.parse(Buffer.from(token.split(".")[1], "base64url"));
 
-// Verify the signature independently: Connecta may reject claims before doing
-// cryptography. A 401 alone cannot establish that a negative token was signed.
 export async function verifySignature(token, owner, fetcher = fetch) {
   assert.match(owner, /^[A-Za-z0-9_-]+$/);
   const [header, body, signature] = token.split(".");
@@ -54,8 +54,7 @@ export async function proof({ origin, getToken, exchange, expected, fetcher = fe
   await verify(current, expected.owner);
   const instructions = connectaInstructions({ url: origin, pool: "assistant", getToken, fetch: fetcher });
   const memo = async (_key, fn) => fn({ idempotencyKey: "proof", abortSignal: new AbortController().signal });
-  // Eve keys a defineDynamic() function by this registered symbol.
-  const guidance = await instructions[Symbol.for("eve.dynamic")]({ memo, turn: { id: "proof" } });
+  const guidance = await instructions[eveDynamicEvaluate]({ memo, turn: { id: "proof" } });
   assert.match(guidance?.content ?? "", /Disposable workload identity proof/);
   const rpc = async (
     variant,
@@ -120,8 +119,6 @@ export async function proof({ origin, getToken, exchange, expected, fetcher = fe
       evidence: variant === "positive" ? "original-signed-token" : "signed-token-changed-receiver-binding",
     });
   }
-  // Exactly one exchange; no arbitrary claim editing. Only audience violates an
-  // admission rule. Exchange may also change iat and add act; report that fact.
   const audience = "https://tickets.example.com";
   const exchanged = await exchange({ token: current, audience, skipCache: true });
   await verify(exchanged, expected.owner);
