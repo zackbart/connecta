@@ -22,7 +22,7 @@ This guide owns identity, membership, and downstream credential contracts;
   [management permissions](#management-permissions),
   [start, restart, disconnect](#starting-restarting-and-disconnecting).
 - Read a shared credential from a password manager or secrets store:
-  [secret sources](#read-a-credential-from-a-secret-source).
+  [secret sources](#read-a-credential-from-a-secret-source), [Deadbolt](#deadbolt).
 - Diagnose consent or token refresh: [state at rest](#downstream-oauth-state-at-rest),
   [callbacks](#consents-and-callbacks), [refresh](#refresh-failures),
   [response bounds](#downstream-oauth-response-bounds),
@@ -243,8 +243,8 @@ export default defineConfig((env) => ({
 // { "binding": { "source": "team", "reference": "store://crm/api/credential" }, "verify": "test" }
 ```
 
-`teamStore` stands for any value implementing `SecretSource`; this release
-ships the contract, not a store-specific source.
+`teamStore` stands for any value implementing `SecretSource`. The package
+ships [`deadboltSource()`](#deadbolt) for Deadbolt on a Node host.
 
 Rules:
 
@@ -336,6 +336,121 @@ withdraws it until a new test answer offers it again.
 | The resolved value is empty, shorter than 8 characters, or padded        | `auth_required` | no        |
 | A personal credential holds a binding                                    | `auth_required` | no        |
 | The store is locked, unreachable or past its deadline, or the call ended | `unavailable`   | yes       |
+
+#### Deadbolt
+
+`deadboltSource()` from `@zackbart/connecta/deadbolt` reads entries from
+[Deadbolt](https://github.com/anomalyco/deadbolt) through the `deadbolt` CLI on
+the deployment's host. It is Node-only: it runs a local command, so a Workers
+deployment cannot use it.
+
+```ts
+import { deadboltSource } from "@zackbart/connecta/deadbolt";
+
+export default defineConfig((env) => ({
+  // …
+  vault: encryptedCredentialVault(storage, env.CONNECTA_CREDENTIAL_KEY),
+  secretSources: [deadboltSource({ id: "deadbolt", allow: ["agents"], fields: ["credential"], env })],
+}));
+// PUT /ui/credentials/crm
+// { "binding": { "source": "deadbolt", "reference": "deadbolt://agents/crm/credential" }, "verify": "test" }
+```
+
+Options:
+
+- `id` (required): the source id each binding stores.
+- `allow` (required): vault names, or prefixes `deadbolt://<vault>/` or
+  `deadbolt://<vault>/<item>/`. A prefix naming no vault, and an item prefix
+  whose item is 4 or more hex digits (`deadbolt://agents/beef/`), are refused
+  at construction.
+- `fields` (required): the exact field names this source may read, such as
+  `credential`. Never `otp` or `totp`.
+- `env` (required): the process environment. Only `HOME`, `PATH`, `USER`,
+  `LOGNAME`, `TMPDIR`, `DEADBOLT_HOME` and the `XDG_RUNTIME_DIR`,
+  `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` variables pass on.
+- `title` (`"Deadbolt"`): the operator page's name for the source.
+- `command` (`"deadbolt"`): the CLI, looked up on `PATH` unless absolute.
+- `timeoutMs` (`10000`): one resolution's deadline, status checks included.
+
+The `@zackbart/connecta/deadbolt` export resolves only under the `node`
+condition. A Workers bundle, built with the `workerd`, `worker` and `browser`
+conditions, fails to resolve it at build time.
+
+Host rules:
+
+- The Deadbolt daemon must be running and unlocked on the same host, as the
+  same OS user as the connecta process. The CLI finds the daemon through that
+  user's `HOME`, `XDG_RUNTIME_DIR` (or `TMPDIR`) and `DEADBOLT_HOME`, so a
+  service running as another user, or in a container without that socket,
+  does not reach it.
+- Connecta never starts the daemon: when none runs, bound fields report
+  `unavailable` and nothing is read. A daemon that stops between connecta's
+  check and its read is started by `deadbolt read`, with the minimal
+  environment.
+- Connecta never unlocks the store: it never passes `DEADBOLT_PASSPHRASE`, and
+  it passes `--passphrase-stdin` with stdin closed, which keeps the CLI from
+  trying Touch ID or another quick unlock. While the store is locked, every
+  bound field reports `unavailable` until a person unlocks it.
+- The unlocked daemon can read every vault on the host. `allow` is what keeps
+  a maintainer from binding an entry the deployment was never meant to send,
+  so list only the vaults that hold this deployment's credentials.
+- Deadbolt reports no field's kind without reading it, and a one-time
+  password field of any name reads as its current code. List in `fields` only
+  names that hold stored credentials in every allowed vault. Connecta also
+  refuses any value of exactly 6 to 8 ASCII digits, the shape of every such
+  code, so a numeric PIN of that length cannot be bound.
+
+References:
+
+- A reference is exactly `deadbolt://<vault>/<item>/<field>`. The vault is
+  always named; a reference without one is refused, so Deadbolt's default
+  vault is never read. The item is a title or short id that exactly one item
+  must match, and the field must be one of `fields`, matched exactly.
+- The vault is matched in that status by exact name, or by exact full id
+  when the reference and `allow` name it by id; a vault that failed to load
+  goes by id only. When several vaults answer, or another vault's name is the
+  matched vault's id, the read is refused.
+- The read names the vault by its full id in uppercase. Deadbolt prefers a
+  name to an id, but its names are lowercase, so no name can take it.
+- After a read the status is checked again, and the value is refused unless
+  the reference still matches the same vault. A rename and rename back
+  between the checks goes unseen; only a process running as the daemon's OS
+  user could do it, and Deadbolt already lets such a process read every
+  unlocked vault.
+- Names may contain plain interior spaces, but no other whitespace, `/`, `%`,
+  control or invisible format characters, so Deadbolt's Unicode trimming
+  changes nothing. Rename an item whose title holds `/` or `%`.
+
+How a read runs:
+
+- Connecta runs `deadbolt --passphrase-stdin debug daemon status --json`,
+  then `deadbolt --passphrase-stdin read -n -- deadbolt://<VAULT ID>/<item>/<field>`,
+  then the status again, each with an argument list and no shell, stdin
+  closed, `DEADBOLT_NO_UI=1` and only the variables above. That status skips
+  vaults' remote records, so one damaged vault stops no other. The value is
+  the CLI's output exactly.
+- Each CLI run has its own process group. The call's abort, the request's end
+  and the deadline kill that group.
+- At most 64 KiB of value is read. Larger output, or output that is not
+  UTF-8, is refused. Neither stream reaches an error, a log or a failure
+  record.
+- Exit 1 means both a missing entry and an internal failure. Connecta matches
+  stderr, never relayed, against Deadbolt's missing-entry messages.
+
+| CLI outcome                                                     | Failure       | Code            | Retryable |
+| --------------------------------------------------------------- | ------------- | --------------- | --------- |
+| A status reports the store locked, or `read` exits 3            | `locked`      | `unavailable`   | yes       |
+| A status reports no daemon running                              | `unreachable` | `unavailable`   | yes       |
+| No vault by that name or full id                                | `not_found`   | `auth_required` | no        |
+| Several vaults answer, or a name is the vault's id              | `refused`     | `auth_required` | no        |
+| The vault failed to load                                        | `unreachable` | `unavailable`   | yes       |
+| Exit 4: the daemon refused the read                             | `refused`     | `auth_required` | no        |
+| Exit 1 with a missing-entry message                             | `not_found`   | `auth_required` | no        |
+| Any other exit 1                                                | `unreachable` | `unavailable`   | yes       |
+| After the read, another vault answers                           | `refused`     | `auth_required` | no        |
+| A value of exactly 6 to 8 ASCII digits                          | `refused`     | `auth_required` | no        |
+| A failed or garbled status, other exits, the deadline, an abort | `unreachable` | `unavailable`   | yes       |
+| Output over 64 KiB or not UTF-8, or a refused reference         | `refused`     | `auth_required` | no        |
 
 #### Writing a secret source
 

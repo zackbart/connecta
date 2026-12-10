@@ -10,14 +10,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const budget = JSON.parse(readFileSync(join(root, "scripts", "bundle-budget.json"), "utf8")).entries;
 
-const NODE_ENTRIES = new Set(["./node", "./quickjs", "./sqlite"]);
+const NODE_ENTRIES = new Set(["./node", "./quickjs", "./sqlite", "./deadbolt"]);
 const isReported = (name) => name.startsWith("./providers/");
 const OPTIONAL_PEERS = Object.keys(manifest.peerDependencies ?? {});
 const WORKER_EXAMPLE = "examples/worker";
 
 function sourceFor(subpath) {
   const target = manifest.exports?.[subpath];
-  const file = typeof target === "string" ? target : target?.import;
+  const file = typeof target === "string" ? target : (target?.import ?? target?.node);
   if (typeof file !== "string" || !file.startsWith("./dist/")) {
     throw new Error(`exports[${subpath}] has no ./dist/ import target`);
   }

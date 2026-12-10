@@ -6,6 +6,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFi
 import { devNull, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import { getPlatformProxy } from "wrangler";
 import { discoverProviders } from "./providers.mjs";
 
@@ -354,6 +355,8 @@ try {
     "dist/d1.d.ts",
     "dist/sqlite.js",
     "dist/sqlite.d.ts",
+    "dist/deadbolt.js",
+    "dist/deadbolt.d.ts",
     "dist/storage/sql.js",
     "dist/storage/keys.js",
   ]) {
@@ -516,6 +519,7 @@ for (const name of [
   "sqliteActivityStore",
   "openSqlite",
   "quickJsExecutor",
+  "deadboltSource",
 ]) {
   if (name in core) throw new Error(name + " leaked into the core entry");
 }
@@ -612,9 +616,52 @@ try {
 } finally {
   await executor.close();
 }
+const { deadboltSource } = await import("@zackbart/connecta/deadbolt");
+const deadbolt = deadboltSource({
+  id: "deadbolt",
+  allow: ["agents"],
+  fields: ["credential"],
+  command: new URL("./fake-deadbolt.sh", import.meta.url).pathname,
+  env: process.env,
+});
+if (!deadbolt.check("deadbolt://agents/crm/credential").ok || deadbolt.check("deadbolt://agents/crm/otp").ok) {
+  throw new Error("packed deadboltSource checked references wrongly");
+}
+const packedSecret = await deadbolt.resolve("deadbolt://agents/crm/credential", { signal: new AbortController().signal });
+if (packedSecret !== "sk_packed_0123456789") throw new Error("packed deadboltSource did not read through the CLI");
 `,
   );
+  await writeFile(
+    join(work, "fake-deadbolt.sh"),
+    [
+      "#!/bin/sh",
+      '[ "$DEADBOLT_NO_UI" = 1 ] || exit 1',
+      'if [ "$*" = "--passphrase-stdin debug daemon status --json" ]; then',
+      '  printf %s \'{"running":true,"initialized":true,"unlocked":true,"vaults":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"agents","error":null}]}\'',
+      "  exit 0",
+      "fi",
+      '[ "$*" = "--passphrase-stdin read -n -- deadbolt://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/crm/credential" ] && printf %s sk_packed_0123456789 && exit 0',
+      "exit 1",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
   run(npm, ["install", "--ignore-scripts", "--omit=optional", archive], work);
+  await writeFile(join(work, "deadbolt-worker.mjs"), 'export { deadboltSource } from "@zackbart/connecta/deadbolt";\n');
+  const workerDeadbolt = await build({
+    entryPoints: [join(work, "deadbolt-worker.mjs")],
+    absWorkingDir: work,
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "browser",
+    conditions: ["workerd", "worker", "browser"],
+    logLevel: "silent",
+  }).then(
+    () => "bundled",
+    () => "refused",
+  );
+  if (workerDeadbolt !== "refused") throw new Error("a Workers bundle resolved @zackbart/connecta/deadbolt");
   run(
     process.execPath,
     [join(root, "scripts", "check-declarations.mjs"), "--dist", join(work, "node_modules", "@zackbart", "connecta")],

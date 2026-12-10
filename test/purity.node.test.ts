@@ -102,6 +102,7 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
   it("INV-12: never reaches node-only modules or optional auth adapters", () => {
     const nodeAdapter = join(SRC, "node.ts");
     const sqliteStorage = join(SRC, "sqlite.ts");
+    const deadboltSource = join(SRC, "deadbolt.ts");
     const d1Storage = join(SRC, "d1.ts");
     const sqlStorage = join(SRC, "storage", "sql.ts");
     const quickJsExecutor = join(SRC, "executors", "quickjs.ts");
@@ -119,6 +120,7 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
     // Storage adapters are subpaths: SQLite is Node-only, and neither the D1
     // adapter nor the SQL core it shares rides the root entry.
     expect(graph.has(sqliteStorage)).toBe(false);
+    expect(graph.has(deadboltSource)).toBe(false);
     expect(graph.has(d1Storage)).toBe(false);
     expect(graph.has(sqlStorage)).toBe(false);
     expect(graph.has(join(SRC, "storage", "sql-driver.ts"))).toBe(false);

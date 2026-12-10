@@ -19,6 +19,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import * as d1 from "../src/d1.js";
 import * as githubSkillsModule from "../src/github-skills.js";
 import * as sqlite from "../src/sqlite.js";
+import * as deadbolt from "../src/deadbolt.js";
 import type { ConnectaConfig, RemoteMcpOptions } from "../src/index.js";
 import { GUEST_API_DECLARATION, GUEST_FUNCTIONS } from "../src/guest-functions.js";
 
@@ -129,6 +130,54 @@ describe("public package boundary", () => {
     expect(retired.stdout).not.toContain("migrate-state");
   });
 
+  it("publishes deadboltSource only from its own Node-only subpath", async () => {
+    expect(Object.keys(deadbolt)).toEqual(["deadboltSource"]);
+    expect(packageJson.exports).toHaveProperty("./deadbolt");
+    expect(readFileSync(join(ROOT, "src", "deadbolt.ts"), "utf8")).toContain('from "node:child_process"');
+    expect(Object.keys(await import("../src/index.js"))).not.toContain("deadboltSource");
+    expect(Object.keys(await import("../src/credentials.js"))).not.toContain("deadboltSource");
+  });
+
+  it("resolves the deadbolt subpath only under the node condition, never in a Workers bundle", async () => {
+    const { build } = await import("esbuild");
+    const dir = mkdtempSync(join(tmpdir(), "connecta-deadbolt-exports-"));
+    try {
+      const installed = join(dir, "node_modules", "@zackbart", "connecta");
+      mkdirSync(join(installed, "dist"), { recursive: true });
+      writeFileSync(
+        join(installed, "package.json"),
+        JSON.stringify({
+          name: "@zackbart/connecta",
+          type: "module",
+          exports: { "./deadbolt": packageJson.exports?.["./deadbolt"] },
+        }),
+      );
+      writeFileSync(
+        join(installed, "dist", "deadbolt.js"),
+        'export { spawn as deadboltSource } from "node:child_process";\n',
+      );
+      writeFileSync(join(dir, "worker.mjs"), 'export { deadboltSource } from "@zackbart/connecta/deadbolt";\n');
+      const bundle = (options: { platform: "browser" | "node"; conditions?: string[] }) =>
+        build({
+          entryPoints: [join(dir, "worker.mjs")],
+          absWorkingDir: dir,
+          bundle: true,
+          write: false,
+          format: "esm",
+          logLevel: "silent",
+          metafile: true,
+          ...options,
+        });
+      await expect(bundle({ platform: "browser", conditions: ["workerd", "worker", "browser"] })).rejects.toThrow(
+        /@zackbart\/connecta\/deadbolt/,
+      );
+      const node = await bundle({ platform: "node" });
+      expect(Object.keys(node.metafile.inputs)).toContain("node_modules/@zackbart/connecta/dist/deadbolt.js");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("publishes githubSkills only from its own subpath", async () => {
     expect(Object.keys(githubSkillsModule).sort()).toEqual(["MAX_GITHUB_SKILL_FILE_BYTES", "githubSkills"]);
     expect(packageJson.exports).toHaveProperty("./github-skills");
@@ -165,6 +214,7 @@ describe("public package boundary", () => {
         "./package.json",
         "./node",
         "./sqlite",
+        "./deadbolt",
         "./d1",
         "./json-schema",
         "./google",

@@ -5,7 +5,13 @@ type Pattern = { regex: string; message: string };
 type Path = { name: string; importNames?: string[]; message: string };
 type Property = { object: string; property: string; message: string };
 
-const NODE_ENTRIES = ["src/node.ts", "src/sqlite.ts", "src/executors/quickjs.ts", "src/http/node-transport.ts"];
+const NODE_ENTRIES = [
+  "src/node.ts",
+  "src/sqlite.ts",
+  "src/deadbolt.ts",
+  "src/executors/quickjs.ts",
+  "src/http/node-transport.ts",
+];
 const AREA_FILES = [
   "src/http/client.ts",
   "src/http/oauth.ts",

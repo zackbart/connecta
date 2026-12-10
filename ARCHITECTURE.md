@@ -27,7 +27,7 @@ long-lived registry behind it, and a strict rule about what may be imported.
 | Storage                            | `src/storage/` (`sql.ts`, `sql-native.ts`, `keys.ts`), `src/d1.ts`, `src/sqlite.ts`, `src/credentials.ts` (vault), `src/storage-digest.ts`                               |
 | Effect runtime                     | `src/runtime/` (`run.ts`, `settlement.ts`, `call.ts`, `request-reads.ts`, `registry.ts`)                                                                                 |
 | Optional modules                   | `src/ui.ts` and `src/operator-ui/` (`/ui`), `src/activity.ts` (`/activity`), `/credentials`, `/auth/*`, `src/google.ts`, `src/google-account.ts`, `src/github-skills.ts` |
-| Node leaves                        | `src/node.ts` (`listen()`), `src/http/node-transport.ts`, `src/sqlite.ts`, `src/executors/quickjs*`                                                                      |
+| Node leaves                        | `src/node.ts` (`listen()`), `src/http/node-transport.ts`, `src/sqlite.ts`, `src/deadbolt.ts`, `src/executors/quickjs*`                                                   |
 | Token verification                 | `packages/edge-auth/` (separately published)                                                                                                                             |
 | Deployment shapes                  | `templates/node/` (copied by `connecta init`), `examples/worker/`                                                                                                        |
 
