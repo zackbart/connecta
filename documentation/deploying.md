@@ -531,7 +531,8 @@ paste a token or raw downstream failure body into a committed diagnostic log.
 ## Upgrade an existing deployment
 
 Bump the exact package pin, read the [changelog](../CHANGELOG.md) for every
-intervening release, and apply the relevant migration before startup. `init`
+intervening release (releases before 0.52.0 are in the
+[full history](https://github.com/zackbart/connecta/blob/v0.63.0/CHANGELOG.md)), and apply the relevant migration before startup. `init`
 does not merge changes into an existing deployment.
 
 A custom vault without `seal` and `open` now refuses construction when any
