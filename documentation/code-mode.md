@@ -74,6 +74,9 @@ executor, including a bundled copy of upstream, is refused. A custom sandbox
 opts in with `executor: customExecutor(myExecutor, { lifecycle: "self-managed" })`
 from `@zackbart/connecta`. It then owns guest termination and cleanup at budget
 exhaustion, cancellation and deadlines; the wrapper only delegates.
+Construction refuses unknown options, retired ones included (deployment
+`surface` and `trust`, `execute.resumableWrites`, `execute.pausedRunTtlSeconds`),
+and a connector's `approval`.
 
 ## What an executor must implement
 
@@ -183,7 +186,8 @@ tool; when a named account's catalog did not answer, search again with
 test optional fields first. Rows carry no `annotations`; describe returns
 them. An `S9` shape carries `outputSchemaSource: "observed"`.
 
-Programs default to `includeSchemas: "typescript"`: one `signature` per row
+Programs default to `includeSchemas: "typescript"`, `includeSchemaKeys: true`
+and `offset: 0`: one `signature` per row
 ([TypeScript signatures](./meta-tools.md#typescript-signatures), byte-identical
 to `search_tools`), `schemaFormat: "text"`, about half the bytes of JSON rows.
 `"json"` returns `inputSchema`/`outputSchema` with `schemaFormat: "json"`;
@@ -195,11 +199,13 @@ prose. Compact shapes and signatures share these bounds, per half:
   retry and its key-only fallback;
 - `$ref` text resolved once per walk.
 
-Exhausted work renders `unknown /* truncated */`; a capped enum keeps whole
-values and an omitted-value count; an empty enum is `never`. `prefixItems` is a
-tuple with the declared rest; `dependentSchemas` and `if`/`then`/`else` keep the
-base shape plus `/* conditional */`; an unresolved `$dynamicRef` is `unknown`.
-Any cap or approximation sets `inputSchemaTruncated` or
+Exhausted work renders `unknown /* truncated */`, and a shape-wide cap stays
+structurally valid; a capped enum keeps whole values, then `unknown` and an
+exact omitted-value count; an empty enum is `never`. `prefixItems` is a tuple
+whose rest is the declared `items`, `unknown[]` when open, or none when `items`
+is false; `dependentSchemas` and `if`/`then`/`else` keep the base shape plus
+`/* conditional */`; `$dynamicRef` resolves a same-named definition like `$ref`
+and is `unknown` when unresolved. Any cap or approximation sets `inputSchemaTruncated` or
 `outputSchemaTruncated`; use `"json"` for exact constraints.
 
 **S1a.** `connector` loads only that catalog; omit it only when the
@@ -214,8 +220,9 @@ grant nothing and change no admission. Writes a scope refuses are listed with
 (declared properties only) and `outputKeys`, the names the rendered schema
 shows. Select on inputs, truncation, safety and outputs, not lexical rank. A
 non-object schema carries no lists (absent means read the schema; `[]` would
-claim no fields); a zero-input object has `inputKeys: []`; a truncated side
-omits its list. `includeSchemaKeys: false` drops them.
+claim no fields); a zero-input object has `inputKeys: []` and
+`requiredInputKeys: []`; a truncated side omits its list. The lists come from
+the rendering walk, so a top-level `$ref` resolves and `allOf` composes. `includeSchemaKeys: false` drops them.
 
 **S3.** Invalid discovery arguments and a row too large to return throw
 `invalid_args` or `result_too_large` with a correction hint (`E1`):
@@ -231,29 +238,37 @@ never fails the call. A failed entry has `error` and `errorDetails`
 (`code`, `message`, `retryable`, a route-aware `nextAction`, up to three
 canonical `suggestions` on a close miss, auth recovery as in `E1`, else only
 `retryAfterMs`), and its echoed `address` is clipped to 512 UTF-8 bytes with
-`…`. Format defaults to JSON Schema (`schemaFormat: "json"`). More than 100
-addresses is `invalid_args`; the response ceiling is 256,000 bytes.
+`…`; entry order ties it to its request, and successes keep canonical
+addresses. Format defaults to JSON Schema (`schemaFormat: "json"`). More than 100
+addresses is `invalid_args`; the whole response must fit 256,000 bytes, and
+the batch is never shrunk to fit.
 Full descriptions share a 32 KiB budget per call in address order; an entry
 that does not fit gets its search summary (at most 160 UTF-16 code units and
-480 bytes, outside the budget) with `descriptionTruncated: true` when text was
-left out. `fullDescriptions: true` lifts the budget. Compact describe keeps
-property prose within an 8,192-byte cap per shape; `"typescript"` uses the same
-cap per half, with prose as JSDoc.
+480 bytes, outside the budget, so 100 addresses return at most 80,288 bytes of
+summaries) with `descriptionTruncated: true` when text was left out; a later,
+shorter entry may still fit. `fullDescriptions: true` lifts the budget.
+Compact describe keeps property prose within an 8,192-byte cap per shape and
+the 2,000-visit budget, setting the truncation flags when capped;
+`"typescript"` uses the same caps per half, with prose as JSDoc. An `S9` shape
+carries `outputSchemaSource: "observed"`, and its signature says so inside
+`Promise<…>`.
 
 ### connecta.call
 
 **S5.** `connecta.call(address, args?, { timeoutMs? })` or
 `connecta.call({ address, args?, timeoutMs? })`; any other form is
-`invalid_args` naming both signatures. Check `format` before treating `data` as
+`invalid_args` naming both signatures, before discovery. Check `format` before treating `data` as
 an object: MCP `structuredContent` or `toolResult` is `json`; all-text content
 is `json` when it parses, else `text`; API strings are `text`, other API values
 `json`. A downstream `isError` throws. `account` is set by Connecta from the
 connector's declaration, never the downstream; pages and errors omit it. An
 inline MCP result with image, audio, resource or resource-link blocks also has
-`content`; if only that presentation is too large or failed to transfer, `data`
-stays and `contentResult` carries its handle or an unavailable notice; page
-it with `connecta.result(result.contentResult)`, since `emit(result)` then
-refuses with `result_too_large`. Values
+`content`, even when `data` comes from `structuredContent` or `toolResult`,
+whose shape it keeps; if only that presentation is too large or failed to transfer, `data`
+stays and `contentResult` carries its handle or an unavailable notice. When it
+has a `resultId`, page it with `connecta.result(result.contentResult)`;
+`emit(result)` then refuses with `result_too_large`. A notice without one
+cannot be paged. Values
 over the 1 MiB inline cap return a `format: "paged"` handle (`L6`); follow its
 `hint`. A handle without `resultId` cannot be paged: follow its guidance, and
 for a write read the target to verify the outcome.
@@ -275,26 +290,28 @@ the final return.
 handle's `valueFormat` decides the format; a bare id parses as JSON when it
 can, so pass the handle when the difference matters. JSON that no longer
 parses (redaction replaced a number) throws an ordinary `Error` that says to
-page instead. `all` takes no other option; each transfer page has the same
+page instead. `all` takes no other option, and `{ all: false }` is ordinary
+paging; each transfer page has the same
 bindings, rechecks and deadline as an explicit page, so an unpublished result
 (`R4a`) fails with its code and a slow page is a catchable `timeout`.
 
 The read ceiling is 1.5 MiB of stored UTF-8, the executor's `maxReadBytes`.
 `quickJsExecutor()` scales it by `cpuTimeMs / 250`, at most 2 MiB and a
 sixteenth of `memoryLimitBytes`. Past the ceiling the call spends one host call
-and throws catchable `result_too_large` with the size and ceiling; page with
-`{ offset }` instead. Reading whole leaves the stash in place.
+and throws catchable `result_too_large` with the size and ceiling, handing the
+guest no page or continuation; page with `{ offset }` instead. Reading whole leaves the stash in place.
 
 Paged reads return the `GuestResultPage` fields, with offsets and sizes in
 UTF-8 bytes. Pages obey the original call's inline cap and a 32 KiB bridge
-ceiling; `page` is zero-based and exclusive with `offset`; keep `maxBytes`
-fixed while incrementing pages. Reassemble inside the program and return a
+ceiling; nominal windows are at least four bytes, both edges aligned to UTF-8;
+`page` is zero-based and exclusive with `offset`; keep `maxBytes` fixed while
+incrementing pages. Reassemble inside the program and return a
 reduction. A stash binds the admitted subject, principal, endpoint/pool,
 request origin, connector and tool; each page rechecks that binding and current
 authentication, grants and pool membership, and output whose retained or
 current served classification is a write needs current write access to its
-address, exact grants included (`R4`). A mismatch, revoked access,
-or unknown or expired id is `not_found`; a storage failure is `unavailable`.
+address, exact grants included (`R4`). A mismatch, revoked access, an old
+entry without bindings, or an unknown or expired id is `not_found`; a storage failure is `unavailable`.
 
 `connecta.skill(name)` resolves the same URI, compatibility name or bare
 connector id as the top-level `skills` tool within the admitted connector view
@@ -318,15 +335,16 @@ batch contract.
 Project those fields before returning; an `Error` is not a JSON result.
 
 **S9.** A successful read whose provider declared no `outputSchema` passively
-teaches discovery its shape: field names and broad JSON types only, never
-values, arguments, code, credentials or errors. Observed shapes stay open and
+teaches discovery the shape of its unwrapped result: field names and broad JSON
+types only, never values, arguments, code, credentials or errors, though
+property names may be user-authored. Observed shapes stay open and
 all-optional, are labeled `outputSchemaSource: "observed"`, merge in a
-process-local 256-entry cache that expires entries after 24 hours or when the
+process-local 256-entry LRU cache that expires entries after 24 hours or when the
 tool definition changes, and always lose to a provider declaration. Inference
 stops at depth 6, 128 nodes, 48 properties per object, 32 array items and
 128-byte names, and discards `__proto__`, `constructor` and `prototype`; a
 tool definition over 64 KiB or an observed schema over 16 KiB is ignored. A
-failed call learns nothing, an observation failure never fails a call, and
+failed call or failed result processing learns nothing, an observation failure never fails a call, and
 nothing is persisted or sampled in the background.
 
 ### connecta.read
@@ -337,27 +355,42 @@ nothing is persisted or sampled in the background.
 UTF-8 bytes, with the downstream URI encoded once and carrying a scheme and no
 control characters. Bare URLs, malformed encoding, routing userinfo, ports and
 extra routing query or fragment fields are `invalid_args`. A remote MCP
-connector's decoded URI must exactly match an advertised resource or an
-advertised URI template (RFC 6570 scalar and list expansions, prefix modifiers,
-`{+path}` and `{/p*}`; variables cannot supply authority, backslashes, dot
+connector first loads its complete, paginated resource and template inventories;
+the decoded URI must exactly match an advertised resource or an
+advertised URI template with its scheme and authority fixed (RFC 6570 scalar
+and list expansions, prefix modifiers, `{+path}` and `{/p*}`; mixed exploded
+composites are unsupported). Variables cannot supply authority, backslashes, dot
 segments, a scheme change, query delimiters, controls or Unicode format
-characters, under any percent encoding). Otherwise it is `not_found` before any
-downstream read. An ambiguous template is `resource_template_ambiguous`;
+characters under any percent encoding; decoding stays strict, and a literal
+`%25` stays a percent sign. Otherwise it is `not_found` before any
+downstream read. An adjacent or delimiter-ambiguous template is `resource_template_ambiguous`;
 matching past 262,144 combined template and URI characters is
-`resource_match_budget_exceeded`. Connecta passes an admitted URI to the
+`resource_match_budget_exceeded`. Operator status records each typed refusal
+once, without URI or template text. Connecta passes an admitted URI to the
 configured endpoint as an opaque `resources/read` argument and never fetches it.
 
 A read needs the whole connector on the endpoint: plain `/mcp`, or a pool whose
 `tools` lists the connector id; exact-address pools authorize no resources. An
 absent, hidden or tool-restricted connector is `unknown_address`; one without a
-reader is `unsupported_capability`. The URI cannot select another credential
-owner. The result is the downstream `{ contents }`, not unwrapped or parsed;
+reader is `unsupported_capability`. The URI and extra arguments cannot select
+another credential owner or downstream subject. The result is the downstream `{ contents }`, not unwrapped or parsed;
 downstream skill text gets an origin label. Each read spends a host call, uses
-the connector's call admission as `resources/read`, makes one attempt, bypasses
+the connector's call admission as `resources/read` under one deadline for
+admission and dispatch (cancellation releases the permit), makes one attempt, bypasses
 response caching and never starts authorization. A downstream miss is
 `not_found`; a mid-call input request is `input_required_unsupported`. Values
 and failures are redacted like `call`. URIs and bodies enter no activity or
-diagnostics. Programs get no resource listing, templates or subscriptions.
+diagnostics, which use the fixed operation name `read`. Programs get no resource listing, templates or subscriptions.
+
+### connecta.emit
+
+Forwards native call content or an authored block; [Emitted output](#emitted-output)
+(`M1`–`M10`) is its contract.
+
+### connecta.budget
+
+Reports what the run has left so a loop can return partial results before the
+terminal budget stop (`L4`); its clause is `L9`.
 
 ## Errors
 
@@ -374,11 +407,12 @@ Host rejections keep their classification caught or uncaught; guest-side
 failures (whole-result JSON parsing) have none and are `program_error` if
 uncaught. Branch on `code` and `retryable`, never on prose. `message` is at
 most 2,000 JSON-serialized characters, cut between tokens with
-`… [truncated]`. `details` fits 3,700 characters; recovery metadata that would
+`… [truncated]`. `data` and `details` carry the same classification within
+3,700 characters; recovery metadata that would
 not fit is dropped whole, keeping `code`, `message`, `retryable` and
-`retryAfterMs`. `unavailable` may add `details.host` (an HTTP(S) origin) and
-`details.code` (a network or transport code, or `timeout`); neither enters
-activity.
+`retryAfterMs`. `unavailable` may add `details.host` (an HTTP(S) origin of at
+most 253 UTF-8 bytes) and `details.code` (a network or transport code, or
+`timeout`, of at most 32 bytes); neither enters activity.
 
 On hosts without URL elicitation, auth failures from `call`, search
 `catalogErrors` and describe `errorDetails` carry `recovery`, `nextAction` and
@@ -409,8 +443,8 @@ mean what they say. The others:
 - `not_found`: the downstream answered and the thing is absent, the one code
   that means skip this id rather than stop; raised only where the provider
   tells absence from a permission gap.
-- `conflict`: such as a stale base. Re-read and reapply against the current
-  base; `current` may carry up to 20 whole-number fields. With
+- `conflict`: such as a stale base. For a known refusal, re-read and reapply
+  against the current base; `current` may carry up to 20 whole-number fields. With
   `writeOutcome: "unknown"`, reconcile the whole write first.
 - `input_required_unsupported`: a downstream asked for input. A read gets a
   `nextAction` for the direct call; a write is an unknown outcome to reconcile.
@@ -455,30 +489,36 @@ refusal (`executor_overloaded`, retryable, with `retryAfterMs`), cancellation
 executor that never settles (`L3`) and sandbox crashes reach the model as an
 error result. A host call in flight at cancellation fails with `cancelled`,
 catchable but never worth acting on. Shutdown after a program started reports
-accepted blocks as discarded (`M4`). A returned `error` field is a failure even
+accepted blocks as discarded (`M4`); a failure before execution started
+carries no discard fields. A returned `error` field is a failure even
 when empty (`Program Error: Execution failed without an error message.`). A
 failed run's `error.message` is at most 4,096 characters as a JSON string, cut
 before a token with `… [truncated]`.
 
 **E6.** A guest `TypeError`, `ReferenceError`, syntax error, invented API or
-thrown value is `program_error`, with `message` `Program <name>: <engine message>`,
-a bounded `details.name`, and `details.line` or null. Fixed hints, never
-containing program text or values, cover imports, `require` and filesystem
-access, a shadowed `connecta`, invented globals such as `callTool`, and a missing
-`await`. A missing `await` is detected at runtime: reading a result field
-(`data`, `tools`, `text`, `hostCallsLeft`, …) off an un-awaited `connecta.*`
-Promise returns undefined and adds `connecta.* returns a Promise; await it` to
-the failure, or to `note` when the program finished (`R1`). A `TypeError` about
-a non-function, a non-iterable, or a property read on undefined or null, in a
-program that calls `connecta.search`, `describe` or `call`, gets the reminder
-`If that value came from connecta: search and describe return { tools }; call returns { data, format }.`
-Source that does not start as a program gets
-`Pass one expression: async () => { ...; return answer; }.`
+thrown value is `program_error`, with `message` `Program <name>: <engine message>`
+(the name once), a bounded `details.name`, `details.line` or null, and a fixed
+`details.hint`. Hints never contain program text, field names or values. They
+cover imports, `require` and filesystem access, a shadowed `connecta`, invented
+globals such as `callTool`, a `TypeError` about a non-function, non-iterable or
+property of undefined or null in a program whose code outside comments names
+`connecta.search`, `describe` or `call` (a conditional reminder of the result
+shapes, not a diagnosis), a syntax error in source that does not start as an
+expression, and a missing `await`. A missing `await` is detected at runtime,
+never from source: reading `data`, `format`, `content`, `tools`,
+`catalogErrors`, `total`, `text`, `resultId`, `hasMore`, `nextOffset`,
+`hostCallsLeft`, `writesLeft` or `msLeft` off the Promise of any `connecta.*`
+call except `emit` returns undefined and sets a per-run flag; awaiting, `then`,
+`Promise.all` and `Promise.allSettled` never trip it. The prelude reports the
+flag through `unawaited` before the outcome crosses, on success and failure
+alike, and the hint lands on the failure or in `note` when the program
+finished (`R1`).
 
 Only an unchanged host Error keeps its classification. A new error quoting its
 message, copied `code`/`details`, printed text and returned outcome-shaped
-objects carry no authority, and guest edits to the JSON codec or the Object or
-Promise prototypes cannot change bridge decoding. Diagnostic fields are bounded
+objects carry no authority, and guest edits to the JSON codec, the Object or
+Promise prototypes, Promise race or species cannot change bridge decoding or
+async return adoption; guest code cannot reach runner modules. Diagnostic fields are bounded
 before transport, so a large error name cannot turn a failure into a success.
 
 **E7.** `retryable` is pinned false for `unknown_address`, `unknown_tool` and
@@ -535,12 +575,16 @@ unavailable: narrow the read, or for a write read the target, never rerun it.
 **R3.** Truncation is a successful result, pageable without rerunning when it
 carries an id that `R4a` published. If the run completed a write, the notice
 opens with "This write already ran: do not call it again to see its result."
+Paging an earlier write's result does not count as a new write.
 
 **R4.** Program returns share the direct-call stash: 15-minute expiry,
 aggregate capacity charges, and credential redaction before storage. A page
 binds the admitted subject, principal, endpoint/pool and origin, and every tool
-call, resource or skill read, and catalog fact that contributed to it, down to
-connectors named only in guidance or counted in search totals. Each page
+call, resource or skill read, local guide and catalog fact that contributed to
+it: connectors of caught catalog or tool misses, connectors named in recovery
+messages, guidance, scoped guides and absence rosters, and every searched
+connector behind search counts, ranking and term analysis, matches outside the
+returned page or offset included. Each page
 rechecks that binding and current access as `S11` says: resource and
 downstream skill dependencies need a whole-connector grant, catalog-only ones
 current visibility. A stash read inside a program carries its dependencies to
@@ -557,21 +601,24 @@ Stored bytes are never rewritten, so `totalBytes` and offsets issued in the run
 stay valid.
 
 An entry stays unreadable when it matched the final set, its check or write
-failed, its JSON came from binary data and the set grew, or work was still
+failed, its JSON came from binary data (a typed array, `Buffer`, `DataView` or
+`ArrayBuffer`, also through `toJSON`) and the set grew, or work was still
 pending at the answer-by time (`execute.watchdogMs` plus at most 2 s). Nothing
 is published and later withdrawn. The response then carries a `note` that
 paging may fail and to rerun the read; with write output among them, it says
 to verify the write at its target and repeat only confirmed reads. A later
 request gets `result_not_retained` (`retryable: false`; a read's message says
 rerun, a write's that its output is gone and not to repeat it), or `not_found`
-if the refusal marker could not be stored. A direct call's stash passes its own
+if the refusal marker could not be stored. Cancellation starts no marker or
+cleanup; storage expiry reclaims the chunks. A direct call's stash passes its own
 request's set when stored and is not sealed.
 
 **R5.** `console.log`, `console.warn` and `console.error` return as one `logs`
 string in call order, at most 4,000 characters in JSON form. Logs survive
-program failure on the error result. QuickJS keeps its received prefix on
-cancellation, shutdown, deadline, crash and IPC failure (`X4`); a Dynamic
-Worker returns none at terminal budget exhaustion (`L4`). Rendering of
+program failure on the returned error result or as `logs: string[]` on a thrown
+error. QuickJS keeps its received prefix on cancellation, shutdown, deadline,
+crash, IPC failure and terminal host-call exhaustion (`X4`); a Dynamic Worker
+returns none at terminal budget exhaustion (`L4`). Rendering of
 non-strings is not contract.
 
 **R6.** Every run returns `hostCalls: { attempted, admitted, succeeded, failed }`,
@@ -581,8 +628,9 @@ abandoned call counts as failed; guest catches change nothing. Emission adds
 
 **R7.** `diagnostics: true` adds a timing block: admission, provider setup,
 executor wall time, catalog and connector time (cumulative, so parallel work
-can exceed wall time), and per operation kind a count, failures, duration and
-returned bytes.
+can exceed wall time), and for each used kind (`search`, `describe`, `call`,
+`read`) a count, failures, duration, returned bytes and catalog and connector
+time.
 
 **R8.** Diagnostics hold measurements and fixed operation names only: no
 addresses, arguments, results, code, credentials, logs or raw errors, and
@@ -591,11 +639,13 @@ exist only for the opted-in request.
 **R9.** When a `connecta.call` reached call logging, success or failure, the
 response has `calls`: up to 100 `{ address, outcome, durationMs }` entries in
 start order, with `callsOmitted` counting the rest, outside `diagnostics` and
-`maxResultChars`. No arguments, values or error text, and other host calls
+`maxResultChars`. A call enters the log once its form and string address are
+accepted, before its timeout is checked. No arguments, values or error text, and other host calls
 are not listed; `hostCalls` counts everything.
 
-- `address`: canonical when dispatched; for a call refused before dispatch, the
-  program's own text cut at 256 bytes with `…`.
+- `address`: canonical when the call succeeded or was dispatched; for a call
+  refused before dispatch, the program's own text cut at 256 UTF-8 bytes with
+  `…`.
 - `outcome`: `success`; `failure` (dispatched and failed, for a write proven
   unapplied); `unknown` (a write of unknown outcome, or a call still open);
   `refused` (never sent).
@@ -609,11 +659,12 @@ repeating it, or, if that fails `result_too_large`, to page from offset 0,
 checking `connecta.budget()` and returning the partial reduction and
 `nextOffset` before the budget runs out, then resuming with the same id and
 offset in a new program. An id appears in `calls` only once its entry is
-stored, and the note only when one did. At most 20 reads are kept; an entry
-not stored within its deadline (1 s, or a quarter of the time left to answer)
-gets no id, so slow storage costs the retention, never the response. A write
+stored, and the note only when one did. The first 20 completed reads are kept,
+sharing one storage deadline (1 s, or a quarter of the time left to answer); an
+entry not stored by then gets no id, so slow storage costs the retention, never the response. A write
 never gets a `resultId`; a successful run or a `budget_exceeded` run returns
-none.
+none. A read whose handle the program already saw reuses that stash at no
+storage cost, and its id appears only once the run's sealing publishes it.
 
 ## Emitted output
 
@@ -647,7 +698,9 @@ envelope alone. A program that never emits gets the ordinary response.
 oversized text is `result_too_large`. Media and resource blobs use the byte
 budget and reach the model as media, awaited or not. Success waits for every
 emission's acknowledgement; an unobserved emission failure fails the run, an
-awaited one is catchable.
+awaited one is catchable, and one propagated through `then` or `finally` can be
+caught later in that chain while a separate unhandled branch still fails the
+run.
 
 **M4.** A failed program delivers no blocks; its error reports
 `emittedDiscarded: N` when N > 0.
@@ -656,7 +709,8 @@ awaited one is catchable.
 `execute.maxEmittedBlocks` (32) fail at the `emit` call, naming the budget and
 the room left; nothing is partially accepted and earlier blocks stand. A
 forwarded result is checked whole first. Emission attempts, accepted or not,
-end the run past four times the block cap (at least 128).
+end the run past four times the block cap (at least 128). Refused blocks are
+never stashed: the program learns while it can still choose differently.
 
 **M6.** No provenance is claimed: emitted blocks are program output, trusted
 as much as the return.
@@ -703,32 +757,44 @@ cleanup.
 **L2.** Cancellation aborts in-flight host calls, admits no more, and returns
 `executor_cancelled` without waiting for a wedged executor or `acquire()`; the
 lease is released, a late lease on arrival. An in-process caller gets completed
-writes in `writes.succeeded`. Return paging stops its storage waits.
+writes in `writes.succeeded`. Return paging, which outlives the lease, stops
+its storage waits and starts no further stash operation when a pending storage
+response arrives.
 
 A call's deadline is its `timeoutMs`, else `calls.defaultTimeoutMs`, else
 `execute.hostCallTimeoutMs` (15 s); `result`, `skill` and `read` always use
 `execute.hostCallTimeoutMs`. One deadline covers resolution, admission, the
 connector call and result processing. The `execute_code` description states it
-as `<n>s/host call`, or both, as in `25s/call (15s result/skill/read)`. A
-direct call's deadline ends at the response ceiling. If result processing
+as `15s default call/result/skill/read`, or both when they differ, as in
+`25s default call, 15s result/skill/read`. Result processing and stash
+reservation share the call's deadline and cancellation. A direct call's
+deadline ends at the response ceiling, and its timeout states the deadline it
+ran under; operator records keep only checked classifications and numbers. If result processing
 fails after a successful call, the error is non-retryable
 `result_processing_failed` and a write stays counted as succeeded. A dispatched
 write timeout is an unknown outcome (`W9`) with its deadline details, caught or
 not; the final error carries the first timeout in `details` and up to ten write
-timeouts in `timeouts`. A maintained provider's timeout keeps `timeout` only
-when its request ledger proves no call-owned request left; custom `api()` and
-`remoteMcp()` connectors keep the conservative outcome.
+timeouts in `timeouts`. A completed maintained-provider write that reports a
+timeout keeps `timeout` only when its complete request ledger records an
+auxiliary resource read and proves that no call-owned request, or auxiliary
+falsely declared a read, departed, and no explicit `writeOutcome: "unknown"`
+overrides it; custom `api()` and `remoteMcp()` connectors, invocation deadlines
+and cancellation without a complete answer keep the conservative outcome.
 
 **L3.** Every run has a wall-clock deadline that counts host-call waits.
 Expiry ends it with an execution error and no partial result. The executor
 publishes it as `deadlineMs` (QuickJS 30 s, Dynamic Worker 50 s; `X1`).
 
 _Reads stop early._ Each `connecta.call` read, `read`, `result`, `skill`,
-scoped `search` and `describe` ends by the run deadline less a margin of 1 s or
-a tenth of the deadline, whichever is less, and the same margin before the
-response ceiling. Reaching it is a retryable `timeout` the program can catch,
-so `Promise.allSettled` keeps what finished. The read's downstream signal is
-aborted first; a storage operation already sent runs to its end.
+scoped `search` and `describe` ends at the earlier of its own deadline and the
+run deadline less a margin of 1 s or a tenth of the deadline, whichever is
+less, and never past the same margin before the response ceiling. Those clocks
+start before the executor's, so they end early rather than late. Reaching it is a retryable `timeout` the program can catch,
+so `Promise.allSettled` keeps what finished; it is the read's failure, not a
+sandbox timeout. The read's downstream signal is aborted first, and a listing
+other callers share is cancelled once the last leaves. A storage operation
+already sent, or a discovery-health routine under way, runs to its end, and no
+deadline bounds that storage latency.
 
 _Late calls are not sent._ Once no more than the dispatch floor (100 ms, or a
 tenth of a deadline under one second) is left before reads stop, every
@@ -739,17 +805,21 @@ with where to resume.
 
 _Writes keep their deadline_ up to `execute.watchdogMs`, since a write cut
 short has an unknown outcome; a source write served as a read included. A write
-reaching its gate after reads stopped is refused unsent at
-`details.stage: "write gate"`, spends no write budget, and goes in a new
-program. A last check before the connector, and in `remoteMcp()` and `api()`
+reaching its gate after reads stopped is refused unsent as a retryable
+`timeout` at `details.stage: "write gate"`, spends no write budget, and goes in
+a new program. A last check before the connector, and in `remoteMcp()` and `api()`
 at the physical send after any reconnect or credential refresh, refuses at
-`details.stage: "dispatch gate"` with the same floor; token and credential
-requests may still leave. A physical-send refusal counts as unsent only when
-the connector's request ledger shows none of the call's requests left; a custom
-connector wrapping a boundary keeps its usual outcome. A write refused at a
+`details.stage: "dispatch gate"` as a retryable unsent `timeout` with the
+same floor; token and credential requests may still leave. A physical-send
+refusal counts as unsent only when the connector's one owning boundary marked
+it unsent and its request ledger shows no request of the call left on any
+attempt, its own request included even where filed as auxiliary, so a replay
+refused after a 401 to a request that went out stays sent. A custom connector
+wrapping a boundary keeps its usual outcome, a write's unknown one included. A write refused at a
 dispatch gate spends write budget and counts in `writes.failed`. These
-refusals record a `cancelled` event with no attempts and `errorCode: "timeout"`;
-a `connecta.read` refusal records only diagnostics.
+refusals record a `cancelled` event with no attempts and `errorCode: "timeout"`,
+never a `timeout` outcome or a call failure; a `connecta.read` refusal records
+only diagnostics.
 
 _The response ceiling_ is `execute.watchdogMs` (55 s), enforced outside the
 sandbox from the request's arrival (Node: headers received; Workers: route
@@ -759,8 +829,9 @@ queue or start is a retryable `timeout` at `details.stage: "response ceiling"`
 that sent nothing. An executor past its own deadline at the ceiling, or with
 none and never queued, ends as a non-retryable `timeout` calling the sandbox
 unresponsive, and its lease is released. A run that reaches the ceiling first
-ends as a retryable `timeout` at `response ceiling`. Both carry `hostCalls`,
-`calls` (`R9`) and `writes`; a write still in flight gets `W9`'s verdict once.
+ends as a retryable `timeout` at `response ceiling`. Neither has a partial
+result. Both carry `hostCalls`, plus `calls` (`R9`) when a call was logged and
+`writes` when the program sent any; a write still in flight gets `W9`'s verdict once.
 Work after the run (stashing a return) stops 2 s past the ceiling, or a tenth
 of it if smaller, and then returns the preview with no `resultId`.
 
@@ -768,6 +839,7 @@ A program's final `retryable` says whether the whole program may run again.
 Once a write landed it is `false` with no `retryAfterMs`, however the run
 ended; failed writes, proven unapplied, leave the verdict alone.
 
+Connecta answers each `tools/call` as one JSON response after the run ends, and
 MCP clients abandon a request at about 60 s with no typed error, counts or
 write outcome (Claude Code unless `MCP_TOOL_TIMEOUT` or a server `timeout` is
 higher; Codex `tool_timeout_sec`; the MCP TypeScript SDK). To raise the
@@ -797,34 +869,39 @@ call that would pass the budget (`connecta.budget()`, `L9`), return
 that cursor.
 
 Each counted function spends its host call on entry, before resolution or
-validation; a refusal refunds nothing, and automatic transfer pages spend none.
+validation; a refusal refunds nothing, an executor-side refusal before that
+gate spends none, and automatic transfer pages spend none.
 The first call past the budget ends the run with non-retryable
 `budget_exceeded`, saying the run ended with nothing returned, to split the
 work across programs, and not to resend writes already sent. Guest `try/catch`
-cannot swallow it. It reaches no connector, returns no result, discards
+cannot swallow it, and later host access, `emit` included, stops with pending
+replies withheld. It reaches no connector, returns no result, discards
 accepted emits (`M4`), cancels calls not yet sent (writes past their gate
 included), lets sent writes drain under `W9`, and releases the lease. On
 Workers guest computation may continue briefly with no host access (`X3`). The
 error carries `hostCalls` (`attempted` normally 21, `admitted` 20,
-`succeeded + failed === attempted`) and `calls` without any `resultId`.
+`succeeded + failed === attempted`, later attempts and `emit` excluded) and
+`calls` without any `resultId`. No budget refills.
 
 **L5.** The guest is memory-, stack- and CPU-bounded; exhausting a bound ends
-the run with an error and never degrades the host. QuickJS enforces a 64 MiB
-heap, 1 MiB stack and 250 ms of guest CPU (host waits excluded); the Dynamic
+the run with an error and never degrades the host. QuickJS enforces an explicit
+heap (64 MiB by default), stack (1 MiB) and guest-CPU budget (250 ms, host
+waits excluded); the Dynamic
 Worker inherits isolate limits (`X2`). A third executor must bound all three.
 
 **L6.** A `connecta.call` value up to 1 MiB crosses the bridge in bounded pages
-and arrives whole, format and every code point intact. A read's pages come from
-the run's memory, already redacted, without storage or access rechecks: access
+and arrives whole, format and every code point intact. For a read (source and
+served classification both read), pages come from the run's memory, each
+passing the run's output redaction, without storage or access rechecks: access
 was checked when the call was dispatched, so an admitted run's reads arrive
 whole until the run ends even if access is revoked. With operation history on
-(`V4`), each page still adds a `result` row. A run holds at most 4 MiB of such
+(`V4`), each page and the closing call still add a `result` row. A run holds at most 4 MiB of such
 reads at once and frees them when it ends, so an isolate or process holds 4 MiB
 per concurrently admitted run (`L7`): 8 MiB at the Worker default of two. A read past that bound, one whose
 redaction changed its bytes, raw text with unpaired surrogates, and every
 write's result are stashed. If redaction of a later credential breaks a held
 read's JSON, the program gets a handle with no `resultId` whose hint says to
-repeat the read in a new program.
+repeat the read in a new program; if the run then fails, `R9` still retains it.
 
 Larger values return a `{ format: "paged", valueFormat, resultId, totalBytes,
 truncated: true, hint }` handle. Within the read ceiling its hint says to use
@@ -837,28 +914,32 @@ succeeded. Capacity exhaustion or a storage failure returns a successful notice
 without `resultId`. A stashed read the guest never saw a handle for is given
 back once reassembled, at most three per run within one shared second; the
 rest, a write's stash and any handle the guest saw keep their capacity charge
-until they expire. Neither path reissues the call or changes a completed
+until they expire, and once sealing (`R4a`) has begun nothing is given back. A
+failed automatic reconstruction keeps its handle. Neither path reissues the call or changes a completed
 write's outcome.
 
 Over-bound arguments and other unpaged results fail catchably; a result names
-its address, an argument payload names none. QuickJS bounds each host-call
+its address; an argument payload is refused before parsing and names none. QuickJS bounds each host-call
 message at 256 KiB (`X10`) and a whole return at 64 MiB.
 
 **L7.** Executions are admitted, not queued indefinitely, before any catalog or
-provider is built. A full queue (`Executor queue is full.`) or a wait past
+provider is built, so a queued request holds no state. A full queue refuses at
+once (`Executor queue is full.`); a wait past
 `queueTimeoutMs` (`Executor admission timed out after <n>ms.`) is an error
 result with `structuredContent.error`
 `{ code: "executor_overloaded", message, retryable: true, retryAfterMs }` and
 all-zero `hostCalls`: the program never started, so retrying after
 `retryAfterMs` repeats nothing. An executor closed before a granted slot is
 heard refuses with `executor_closed`; nothing granted before `close()` starts
-after it. A queued run holds its MCP request permit
+after it. A queued run resumes in its own request, and the request that
+released the slot is unaffected. A queued run holds its MCP request permit
 ([request admission](./operating.md#request-admission-and-body-limits)).
 
 **L8.** Result, host-call, write and emission budgets are deployment
 configuration. A call's `timeoutMs` is capped by the time before reads stop,
 or for a write by the watchdog (`L3`). The `execute_code` description states
-the host-call budget, the per-call deadline and the run deadline as `<n>s/run`.
+the host-call budget, the per-call deadline and, when the executor publishes
+one, the run deadline as `<n>s/run`.
 
 **L9.** `connecta.budget()` reports this run's own counters, exact
 non-negative integers:
@@ -870,7 +951,11 @@ non-negative integers:
   counted even if they then fail before sending, such as with `auth_required`.
   It is 0 on a read-only endpoint and in `execute_read_code`.
 - `msLeft`: time before the run stops sending calls (`L3`). At 0 every
-  `connecta.call` is refused unsent with a retryable `timeout`.
+  `connecta.call` is refused unsent with a retryable `timeout`. It is omitted
+  only without a read deadline, which `execute_code` and `execute_read_code`
+  always set.
+
+Values are read from the host's counters when it replies.
 
 It spends no host call, emission attempt or write, enters no activity or
 `calls` log, changes nothing it reports, and replies after one timer turn, so
@@ -888,11 +973,13 @@ program row (`V4`).
 `outcome` (`success`, `error`, `timeout`, `cancelled`), `durationMs`,
 `attempts`, `errorCode` on failure, and request, actor and server identity.
 `timeout` is a deadline on an attempted call; a call refused unsent for lack of
-time is `cancelled` with `attempts: 0` and `errorCode: "timeout"`. Older rows
+time is `cancelled` with `attempts: 0` and `errorCode: "timeout"`; every other
+recorded call counts at least one attempt. Older rows
 may carry `paused` or `approved` outcomes, `source: "resume_execution"` and an
 `approval` scope; readers render them and nothing emits them. Codes derive an
 optional `friction` (`tool_not_found`, `schema_retry`, `destructive_reroute`,
-`auth_required`). Events have no field for arguments, results, source or error
+`auth_required`); `result_too_large` friction belongs to `call_tool` and never
+reaches a program's event. Events have no field for arguments, results, source or error
 text; a caught failure is still recorded; `address` is canonical where the tool
 resolved, otherwise the program's text.
 
@@ -909,7 +996,8 @@ one `program` row with its route, outcome, code, duration, host-call and write
 counts. Rows carry fixed operation names, timings, codes and byte counts, never
 addresses, ids, source or payloads, and do not count as calls or friction. The
 [operation-history contract](./operator-ui.md#opt-in-to-operation-history)
-owns opt-in cost, scope and disclosure.
+owns opt-in cost, scope and disclosure. Recording history changes no
+authorization or capability state.
 
 **V5.** A write a program issues after it returned is not sent and records
 nothing (`W9`).
@@ -942,17 +1030,19 @@ authorization verdict the write met keeps its own code and handoff and adds
 lists up to ten (`address`, `code`, redacted `message`, `toolAnswered: true`
 when the tool itself answered `isError`); `unknownWritesTruncated` marks
 omissions. When a tool answered, the message leads with
-`<address> answered: <the tool's words>`. An auth handoff on the verdict does
-not know the write's outcome: give its URL and instructions to the operator and
-reconcile before any fresh call. Read the tool's words and check the target
+`<address> answered: <the tool's words>`. An authorization verdict carries
+no link, only `nextAction: { tool: "authorize_connector", arguments: { connector } }`:
+give the URL and instructions that returns to the operator, and since it does
+not know the write's outcome, reconcile before any fresh call. Read the tool's words and check the target
 before acting; give the user any approval link or request id. Never rerun the
 program. If the words call for a further call, such as one carrying an
 approval token, send only that, as a new call.
 
 A tool's words reach the agent up to 4,096 UTF-8 bytes, cut between tokens with
-`… [truncated]`, so a link arrives whole or not at all. A program's report is
-redacted against the run's final credentials, holds at most 4,096 bytes per
-message and 8,192 in all, and stays inside `execute.maxResultChars`. Activity
+`… [truncated]`, so a link arrives whole or not at all; a tighter direct-call
+result cap cuts further. A program's report is redacted against the run's final
+credentials before any cut, holds at most 4,096 serialized bytes per message
+and 8,192 in all, and stays inside `execute.maxResultChars`. Activity
 and logs never receive these words.
 
 Program arguments are checked against credentials the request already sent:
@@ -962,7 +1052,8 @@ sent beside a credential and private `writeOnly` values do not match. A
 matching read is sent with the match replaced; a matching write is refused
 unsent with `invalid_args`; send a genuine value as its own direct call. False
 refusals come from values sharing eight characters with a credential, non-secret
-values configured as credentials, or text the check cannot finish. The check is
+values configured as credentials, or text the check cannot finish (escaping
+nested past eight layers, or past its work budget). The check is
 a backstop; a program never receives what output redaction withheld.
 
 A failed program that wrote carries its counts on the error. Identify unsent
@@ -984,7 +1075,7 @@ Program `uncertainCall` and `uncertainCalls` echo arguments under the
 direct-call rules ([echo budgets](./meta-tools.md#echo-budgets)), even when
 caught: `argsRedacted: true` means sensitive fields or the whole echo were
 withheld, `argsOmitted: true` means no `args`. Use them to find targets; a new
-call must use the original arguments when the echo is partial. A returned
+call must use the original arguments when the echo is partial or absent. A returned
 `writes` count never makes a run safe to repeat.
 
 **W12.** Fully read-only endpoints refuse every served write; writable
@@ -1003,7 +1094,8 @@ access.
 Documented divergences. Everything else must match.
 
 **X1. Deadline.** QuickJS defaults to 30 s and kills its child; the Dynamic
-Worker defaults to 50 s with an in-isolate timer. Both publish `deadlineMs`.
+Worker defaults to 50 s with an in-isolate timer. Both publish `deadlineMs`;
+their timeout messages differ.
 
 **X2. Memory, stack and CPU.** QuickJS has explicit limits (`L5`); the Dynamic
 Worker uses workerd's isolate limits untuned.
@@ -1013,20 +1105,24 @@ after a second), including for a run the watchdog abandoned. On Workers,
 releasing the lease disposes the run's RPC and loader handles and settles the
 host result; guest computation may continue briefly, but no late return,
 callback, call or emit changes the finished result. If freeing a finished
-QuickJS runtime fails, the run keeps its answer and the child is replaced.
+QuickJS runtime fails, the run keeps its answer and the child is replaced
+before it can take another run.
 
 **X4. Logs.** QuickJS JSON-stringifies non-strings and also captures `info` and
 `debug`; the Dynamic Worker uses `String()` and prefixes `warn` and `error`.
 Only `log`, `warn` and `error` are contract (`R5`). QuickJS keeps up to 4,001
-characters for failure recovery; admission refusal has no logs.
+characters for failure recovery; a normal reply's complete log array replaces
+the streamed copy, never joined with it. Admission refusal has no logs.
 
 **X5. Leftover authority.** QuickJS blocks imports and has no `fetch`,
 `process`, timers, `crypto` or `WebSocket`; its child's environment holds only
 `TZ=UTC`. A Dynamic Worker exposes drifting runtime builtins through `import()`
 and `process.getBuiltinModule()` (such as `node:crypto`, `node:net`,
 `cloudflare:workers`), minus `node:module` and `node:process`; its environment
-maps are empty, `node:fs`/`http`/`https` are unavailable, and outbound network
-and DNS are denied. Portable programs use none of it (`P2`).
+maps are empty and lexical `this.env` is undefined, `createRequire` cannot
+resolve runner modules, `node:fs`/`http`/`https` are unavailable, outbound
+network and DNS are denied, and `fetch("data:...")` resolves locally. Portable
+programs use none of it (`P2`).
 
 **X6. Stall detection.** QuickJS fails fast on a program awaiting something
 that can never settle; the Dynamic Worker waits for its deadline.
@@ -1050,5 +1146,6 @@ pages within 256 KiB on every executor.
 host-retained records keyed by the guest Error's identity, never from a guest
 value, printed text or a forged or earlier run's id. Rethrowing an earlier
 call's Error keeps that call's record. Guest accessors, serialization hooks and
-Proxy traps do not run while a rejection is described, and other thrown objects
-get a fixed description.
+Proxy traps do not run while a rejection is described, other thrown objects
+get a fixed description, and QuickJS checks host interrupt and deadline facts
+before describing a rejection.

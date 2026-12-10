@@ -216,7 +216,7 @@ export interface OperatorUiContractV2 {
   root: OperatorRootEndpoint | null;
   /** Maintainer: all; member: their pools, owner null, members []. */
   pools: OperatorPoolV2[];
-  /** Maintainer only; [] for members. */
+  /** Every agent declared in code, in deployment order. Maintainer only; [] for members. */
   agents: OperatorAgent[];
   /** Maintainer only; [] for members. */
   matrix: OperatorConnectorPoolCell[];
