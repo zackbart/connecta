@@ -1,14 +1,3 @@
-// The guest API contract of documentation/code-mode.md: the clauses connecta
-// enforces above any executor, plus the Dynamic Worker arm of the shared case
-// table. The QuickJS arm lives in test/guest-api-contract-quickjs.node.test.ts.
-//
-// The Workers arm is real, not simulated: the workers vitest project binds a
-// Miniflare Worker Loader, so `@cloudflare/codemode`'s DynamicWorkerExecutor
-// runs the same programs a deployed Worker would. Both imports are dynamic and
-// specifier-indirect so this suite still loads in the Node project, where
-// neither module resolves — there the arm skips and the host-side clauses below
-// carry the file.
-
 import { describe, expect, it } from "vitest";
 import { createExecuteTool } from "../src/execute.js";
 import { customExecutor } from "../src/executor-contract.js";
@@ -48,7 +37,6 @@ import {
 const workerExecutor = await loadWorkerExecutor();
 const workerReadDeadlineExecutor = await loadWorkerExecutor({ timeout: 2_000 });
 
-/** True in the workers project, where the arm below must not silently skip. */
 const inWorkerd = await (async () => {
   try {
     const testModule = "cloudflare:test";
@@ -73,8 +61,6 @@ it("keeps an empty error string as a failure through the transport", () => {
 
 describe("guest API contract (executor-independent)", () => {
   it("[R2] truncates once however many hops the value takes", () => {
-    // Repeated fallback guards must retain the original serialized size.
-    // IPC validation now preserves the full value for the host stash.
     const value = { blob: '{"quoted":"'.repeat(40_000) };
     const once = guardExecuteResultValue(value);
     const twice = guardExecuteResultValue(once);
@@ -90,9 +76,6 @@ describe("guest API contract (executor-independent)", () => {
   });
 
   it("keeps the Dynamic Worker arm from skipping silently", () => {
-    // A missing Worker Loader binding would turn every case below into a skip
-    // and the contract would be verified against one executor while claiming
-    // two. Fail instead.
     expect(inWorkerd ? workerExecutor !== undefined : true).toBe(true);
   });
 });
@@ -114,7 +97,6 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
       const outcome = await required(workerExecutor).execute("async () => await host.answer()", [
         {
           name: "host",
-          // Direct JavaScript callers historically work with plain values too.
           fns: { answer: answer as unknown as () => Promise<unknown> },
         },
       ]);
@@ -126,7 +108,6 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
     },
   );
   it("INV-4 INV-5 INV-7: program error data carries a reusable handoff that completes OAuth", async () => {
-    // The deployment fixture owns its executor and closes it with the app.
     await checkAuthHandoffProgram(required(await loadWorkerExecutor()));
   });
   it("INV-3 INV-6 INV-7: Worker RPC failure ids resolve only to this run's host records", async () => {
