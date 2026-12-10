@@ -86,6 +86,13 @@ export class EditCredential extends Command.Service<EditCredential>()("operator/
   static readonly layer = this.toLayer(run((controller, { connector }) => controller.editCredential(connector)));
 }
 
+export class EditedCredential extends Command.Service<EditedCredential>()("operator/EditedCredential", {
+  args: { connector: Schema.String },
+  success: Component.Noop,
+}) {
+  static readonly layer = this.toLayer(run((controller, { connector }) => controller.editedCredential(connector)));
+}
+
 export class RefuseCredential extends Command.Service<RefuseCredential>()("operator/RefuseCredential", {
   args: { connector: Schema.String, copy: Schema.String },
   success: Component.Noop,

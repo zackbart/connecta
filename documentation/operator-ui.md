@@ -818,14 +818,21 @@ switch, a button group named "How to supply <field>". **Reference** replaces
 the field's input with a source select, labelled "<field> source" and listing
 sources by title, and a text input, labelled "<field> reference", whose
 placeholder is the selected source's `<scheme>:`. A bound field opens on
-**Reference** with its source and reference filled in. Fields switch
+**Reference** with its source and reference filled in. A field bound to a
+source the deployment no longer offers opens on **Reference** with no source
+chosen, the select showing "<source id> (not configured)", and an empty
+reference; the page refuses to save ("Choose a source for every reference
+before saving.") until a source is chosen or the field switches to **Value**,
+so a binding is never moved to another source unasked. Fields switch
 independently, so a save may mix values and bindings; an empty reference is
 refused in the page before anything is sent. The route's binding refusals
 (`problem: "secret_source_unknown"`, `"secret_reference_invalid"`,
 `"secret_reference_not_allowed"`, `"secret_references_unsupported"`) show the
 page's own sentence, and a source that produced no value shows its
 `failure: "source"` message, offering **Save without testing** only when it is
-`retryable`.
+`retryable`. Every save or test answer recomputes that offer, and any edit to
+the form (a typed value or reference, a source, a mode switch) withdraws it
+until a new test answer offers it again.
 
 Unreadable credential metadata uses `configured: null`, including named fields,
 and renders as unavailable with a retry prompt. It does not claim that the slot

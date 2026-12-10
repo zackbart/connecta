@@ -48,6 +48,7 @@ export interface OperatorControllerShape {
   readonly askConfirm: (connectorId: string, action: PendingConfirm["action"]) => Effect.Effect<void>;
   readonly cancelConfirm: (returnFocusTo: string) => Effect.Effect<void>;
   readonly editCredential: (connector: string | null) => Effect.Effect<void>;
+  readonly editedCredential: (connector: string) => Effect.Effect<void>;
   readonly refuseCredential: (connector: string, copy: string) => Effect.Effect<void>;
   readonly cancelTokenAction: (returnFocusTo?: string) => Effect.Effect<void>;
   readonly dismissCreatedToken: Effect.Effect<void>;

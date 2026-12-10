@@ -304,18 +304,25 @@ Rules:
   `secretSources: [{ id, title, scheme }]`, never their `allow` lists, and
   only for a viewer who may manage that credential.
 - Removing a source from `secretSources` leaves its bindings stored; calls
-  report `auth_required` naming the missing source until the source returns
-  or the credential is saved again.
+  report `auth_required` until the source returns or the credential is saved
+  again. A call error says the field's source is not configured without
+  naming it; status, drift and the operator page name the missing source.
+  **Replace** opens such a field on **Reference** with no source chosen and
+  no reference filled in, and the page refuses to save until the maintainer
+  chooses a source or switches the field to **Value**.
 
 Failures reach the agent as typed call errors that name the source and field,
-never the reference or anything the store said. A credential Test or
+never the reference or anything the store said; a removed source is named only
+as missing. A credential Test or
 **Test and save** whose source cannot produce a value does not ask the
 service and records no verification: it answers
 `{ "ok": false, "failure": "source", "message": <message>, "retryable": <boolean> }`
 (Test and save: `{ "saved": false, … }` with the same fields), where
 `message` is the call error's text below, so the operator can tell the store
 from the service. The operator page shows that message, and offers
-**Save without testing** when it is retryable.
+**Save without testing** when it is retryable. Any later answer to a save or
+test recomputes that offer, and editing the form withdraws it until a new
+test answer offers it again.
 
 | Cause                                                                    | Code            | Retryable |
 | ------------------------------------------------------------------------ | --------------- | --------- |

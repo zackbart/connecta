@@ -422,11 +422,12 @@ test("a maintainer binds shared credential fields to secret sources, mixes them 
     testable: true,
     secretSources: SOURCES,
   };
-  const answers: Answer[] = [
-    { status: 400, json: { error: "workspace: refused", problem: "secret_reference_not_allowed" } },
-    { json: { saved: false, failure: "source", message: LOCKED, retryable: true } },
-    { json: { saved: true } },
-  ];
+  const refused: Answer = {
+    status: 400,
+    json: { error: "workspace: refused", problem: "secret_reference_not_allowed" },
+  };
+  const locked: Answer = { json: { saved: false, failure: "source", message: LOCKED, retryable: true } };
+  const answers: Answer[] = [refused, locked, refused, locked, locked, locked, { json: { saved: true } }];
   const sent = await install(page, crowdedMaintainer(), ({ method, path }) => {
     if (method === "GET" && path.startsWith("/ui/connectors/github"))
       return withCredential("github", card, { manageSharedAuth: true });
@@ -466,14 +467,36 @@ test("a maintainer binds shared credential fields to secret sources, mixes them 
   await expect(tokenReference).toHaveAttribute("placeholder", "ops:…");
   await tokenReference.fill("ops://deploy/github/token");
   await form.getByRole("button", { name: "Test and save", exact: true }).click();
+  const lockedNotice = `Not saved. ${LOCKED} You can save it anyway, unverified.`;
+  const untested = form.getByRole("button", { name: "Save without testing", exact: true });
+  await expect(form.locator("#credentialNotice-github")).toHaveText(lockedNotice);
+  await expect(untested).toHaveCount(1);
+
+  await form.getByRole("button", { name: "Test and save", exact: true }).click();
   await expect(form.locator("#credentialNotice-github")).toHaveText(
-    `Not saved. ${LOCKED} You can save it anyway, unverified.`,
+    "Not saved. A reference points outside what its source may read for this deployment.",
   );
+  await expect(untested).toHaveCount(0);
 
   await mode("Workspace", "Value").click();
   await expect(form.getByRole("textbox", { name: "Workspace reference" })).toHaveCount(0);
   await form.getByLabel("Workspace", { exact: true }).fill("acme");
-  await form.getByRole("button", { name: "Save without testing", exact: true }).click();
+  await form.getByRole("button", { name: "Test and save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText(lockedNotice);
+  await expect(untested).toHaveCount(1);
+  await tokenReference.fill("ops://deploy/github/token-2");
+  await expect(untested).toHaveCount(0);
+
+  await form.getByRole("button", { name: "Test and save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText(lockedNotice);
+  await expect(untested).toHaveCount(1);
+  await mode("Token", "Value").click();
+  await expect(untested).toHaveCount(0);
+  await form.getByLabel("Token", { exact: true }).fill("ghp_console_value_0002");
+
+  await form.getByRole("button", { name: "Test and save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText(lockedNotice);
+  await untested.click();
   await expect(form.locator("#credentialNotice-github")).toHaveText("Credential saved without a test.");
 
   expect(sent.filter((r) => r.method === "PUT").map((r) => ({ path: r.path, body: JSON.parse(r.body!) }))).toEqual([
@@ -499,9 +522,117 @@ test("a maintainer binds shared credential fields to secret sources, mixes them 
     {
       path: "/ui/credentials/github",
       body: {
+        values: {},
+        bindings: {
+          workspace: { source: "team", reference: "store://team/github/workspace-2" },
+          token: { source: "ops", reference: "ops://deploy/github/token" },
+        },
+        verify: "test",
+      },
+    },
+    {
+      path: "/ui/credentials/github",
+      body: {
         values: { workspace: "acme" },
         bindings: { token: { source: "ops", reference: "ops://deploy/github/token" } },
+        verify: "test",
       },
+    },
+    {
+      path: "/ui/credentials/github",
+      body: {
+        values: { workspace: "acme" },
+        bindings: { token: { source: "ops", reference: "ops://deploy/github/token-2" } },
+        verify: "test",
+      },
+    },
+    {
+      path: "/ui/credentials/github",
+      body: { values: { workspace: "acme", token: "ghp_console_value_0002" }, verify: "test" },
+    },
+    {
+      path: "/ui/credentials/github",
+      body: { values: { workspace: "acme", token: "ghp_console_value_0002" } },
+    },
+  ]);
+  await noCsp(page);
+});
+
+test("a field bound to a removed source opens with no source and never moves to a same-scheme source unasked", async ({
+  page,
+}) => {
+  const card = {
+    label: "GitHub login",
+    fields: [
+      {
+        name: "workspace",
+        label: "Workspace",
+        inputType: "text",
+        configured: true,
+        updatedAt: VISUAL_NOW,
+        binding: { source: "retired", reference: "store://team/github/workspace" },
+      },
+      {
+        name: "org",
+        label: "Organization",
+        inputType: "text",
+        configured: true,
+        updatedAt: VISUAL_NOW,
+        binding: { source: "team", sourceTitle: "Team store", reference: "store://team/github/org" },
+      },
+      { name: "token", label: "Token", inputType: "password", configured: true, lastFour: "9f2a" },
+    ],
+    configured: true,
+    removable: true,
+    testable: true,
+    secretSources: [
+      { id: "team", title: "Team store", scheme: "store" },
+      { id: "mirror", title: "Mirror store", scheme: "store" },
+    ],
+  };
+  const sent = await install(page, crowdedMaintainer(), ({ method, path }) => {
+    if (method === "GET" && path.startsWith("/ui/connectors/github"))
+      return withCredential("github", card, { manageSharedAuth: true });
+    if (method === "PUT" && path === "/ui/credentials/github") return { json: { saved: true } };
+    return undefined;
+  });
+  await page.goto(VISUAL_ORIGIN + "/connectors/github#auth");
+  const form = page.locator("#credential-github");
+  await expect(form.locator('[data-credential-binding="retired"]')).toContainText("retired (not configured)");
+  await form.getByRole("button", { name: "Replace", exact: true }).click();
+
+  const workspaceSource = form.getByRole("combobox", { name: "Workspace source" });
+  await expect(
+    form
+      .getByRole("group", { name: "How to supply Workspace" })
+      .getByRole("button", { name: "Reference", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(workspaceSource).toHaveValue("");
+  await expect(workspaceSource.locator("option:checked")).toHaveText("retired (not configured)");
+  await expect(form.getByRole("textbox", { name: "Workspace reference" })).toHaveValue("");
+  await expect(form.getByRole("combobox", { name: "Organization source" })).toHaveValue("team");
+  await form.getByLabel("Token", { exact: true }).fill("ghp_console_value_0003");
+  await form.getByRole("textbox", { name: "Workspace reference" }).fill("store://team/github/workspace");
+  await form.getByRole("button", { name: "Test and save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText(
+    "Choose a source for every reference before saving.",
+  );
+  expect(sent.filter((r) => r.method === "PUT")).toEqual([]);
+
+  await workspaceSource.selectOption({ label: "Mirror store" });
+  await expect(workspaceSource.locator("option", { hasText: "not configured" })).toHaveCount(0);
+  await form.getByRole("textbox", { name: "Workspace reference" }).fill("store://mirror/github/workspace");
+  await form.getByRole("button", { name: "Test and save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText("Credential tested and saved.");
+
+  expect(sent.filter((r) => r.method === "PUT").map((r) => JSON.parse(r.body!))).toEqual([
+    {
+      values: { token: "ghp_console_value_0003" },
+      bindings: {
+        workspace: { source: "mirror", reference: "store://mirror/github/workspace" },
+        org: { source: "team", reference: "store://team/github/org" },
+      },
+      verify: "test",
     },
   ]);
   await noCsp(page);

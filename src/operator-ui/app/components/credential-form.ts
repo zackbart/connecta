@@ -15,6 +15,8 @@ export type Submission =
 /** The single-value slot's one field, as the route names it. */
 const SINGLE_FIELD = "value";
 
+const NO_SOURCE = "";
+
 const SubmitArgs = {
   connector: Schema.String,
   fields: Schema.Array(Schema.String),
@@ -48,6 +50,10 @@ export const credentialSubmissions = (
           if (source === undefined) return null;
           return { source, reference: read(referenceId(connector, index)).trim() };
         };
+        const unchosen = Object.entries(references).some(
+          ([name, source]) => source === NO_SOURCE && (fields.length ? fields.includes(name) : name === SINGLE_FIELD),
+        );
+        if (unchosen) return { _tag: "Refused", copy: "Choose a source for every reference before saving." };
         if (!fields.length) {
           const binding = bound(SINGLE_FIELD);
           if (binding)
@@ -97,6 +103,19 @@ export const SubmitCredential = Mount.makeStream(
     ),
 );
 
+const WatchCredentialEdits = Mount.makeStream("WatchCredentialEdits", { args: {} }, (form: HTMLElement) =>
+  Stream.callback<void>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const onInput = () => void Queue.offerUnsafe(queue, undefined);
+        form.addEventListener("input", onInput);
+        return onInput;
+      }),
+      (onInput) => Effect.sync(() => form.removeEventListener("input", onInput)),
+    ),
+  ),
+);
+
 export interface CredentialFormSlot {
   readonly label: string;
   readonly placeholder?: string | undefined;
@@ -117,14 +136,14 @@ export interface CredentialFormSlot {
 
 /**
  * The fields that open in reference mode, and their source: each bound
- * field, on its own source while the deployment still configures it.
- * Nothing when the slot offers no sources.
+ * field, on its own source while the deployment still configures it and on
+ * no source when it does not. Nothing when the slot offers no sources.
  */
 export const initialReferences = (credential: CredentialFormSlot): Record<string, string> => {
   const sources = credential.secretSources ?? [];
   if (!sources.length) return {};
   const pick = (binding: UiCredentialBinding) =>
-    sources.some((source) => source.id === binding.source) ? binding.source : sources[0]!.id;
+    sources.some((source) => source.id === binding.source) ? binding.source : NO_SOURCE;
   const fields = credential.fields ?? [];
   if (!fields.length) return credential.binding ? { [SINGLE_FIELD]: pick(credential.binding) } : {};
   return Object.fromEntries(fields.flatMap((field) => (field.binding ? [[field.name, pick(field.binding)]] : [])));
@@ -137,7 +156,8 @@ const defaultSource = (credential: CredentialFormSlot, field: string): string | 
     field === SINGLE_FIELD && !credential.fields?.length
       ? credential.binding
       : credential.fields?.find((candidate) => candidate.name === field)?.binding;
-  return sources.find((source) => source.id === binding?.source)?.id ?? sources[0]?.id ?? null;
+  if (binding) return sources.some((source) => source.id === binding.source) ? binding.source : NO_SOURCE;
+  return sources[0]?.id ?? null;
 };
 
 type Mode = "value" | "reference";
@@ -155,6 +175,8 @@ const ReferenceInputs = <M>(
   },
 ) => {
   const scheme = options.sources.find((source) => source.id === options.source)?.scheme;
+  const unchosen = options.source === NO_SOURCE;
+  const removed = options.binding && !options.sources.some((source) => source.id === options.binding!.source);
   return h.div
     .key("reference")
     .class("credential-reference")
@@ -166,7 +188,13 @@ const ReferenceInputs = <M>(
         .value(options.source)
         .on("change", ({ value }) => options.pick(value))
         .children(
-          options.sources.map((source) => h.option.key(source.id).attr("value", source.id).children(source.title)),
+          unchosen
+            ? h.option
+                .key(NO_SOURCE)
+                .attr("value", NO_SOURCE)
+                .children(removed ? `${options.binding!.source} (not configured)` : "Choose a source")
+            : null,
+          ...options.sources.map((source) => h.option.key(source.id).attr("value", source.id).children(source.title)),
         ),
       h.input
         .key("input")
@@ -175,7 +203,7 @@ const ReferenceInputs = <M>(
         .attr("aria-label", `${options.label} reference`)
         .attr("aria-describedby", options.describedBy)
         .attr("data-credential-reference", "true")
-        .attr("value", options.binding?.reference)
+        .attr("value", options.binding?.source === options.source ? options.binding.reference : undefined)
         .attr("placeholder", scheme ? `${scheme}:…` : "Reference")
         .attr("autocomplete", "off")
         .attr("autocapitalize", "none")
@@ -193,6 +221,7 @@ export const CredentialForm = <M>(
     readonly held: (candidate: CandidateHandle, verify: Verify) => M;
     readonly refused: (copy: string) => M;
     readonly cancel: M;
+    readonly edited?: M | undefined;
     /** Fields in reference mode and their source; see `initialReferences`. */
     readonly references?: Readonly<Record<string, string>> | undefined;
     /** A field switched to a source, or back to a value with `null`. */
@@ -270,87 +299,89 @@ export const CredentialForm = <M>(
           ]),
     ];
   };
-  return h.div
-    .key("credential-form")
-    .class("credential-form")
-    .attr("data-credential-form", connector)
-    .children(
-      fields.length === 0
-        ? single()
-        : h.div
-            .key("fields")
-            .class("credential-fields")
-            .children(
-              fields.map((field, index) => {
-                const id = `${inputId}-${index}`;
-                const kind = field.inputType ?? "password";
-                const describedBy = field.description ? `${id}-description` : undefined;
-                const bound = reference(
-                  field.name,
-                  referenceId(connector, index),
-                  field.label,
-                  field.binding,
-                  describedBy,
+  const form = h.div.key("credential-form").class("credential-form").attr("data-credential-form", connector);
+  const edited = options.edited;
+  const watched =
+    testable && options.untested && edited !== undefined
+      ? form.onMount(WatchCredentialEdits({}).pipe(Mount.map(() => edited)))
+      : form;
+  return watched.children(
+    fields.length === 0
+      ? single()
+      : h.div
+          .key("fields")
+          .class("credential-fields")
+          .children(
+            fields.map((field, index) => {
+              const id = `${inputId}-${index}`;
+              const kind = field.inputType ?? "password";
+              const describedBy = field.description ? `${id}-description` : undefined;
+              const bound = reference(
+                field.name,
+                referenceId(connector, index),
+                field.label,
+                field.binding,
+                describedBy,
+              );
+              const mode = modeSwitch(field.name, field.label);
+              return h.div
+                .key(field.name)
+                .class("credential-field")
+                .attr("data-credential-field", field.name)
+                .children(
+                  mode
+                    ? h.div
+                        .key("head")
+                        .class("credential-field-head")
+                        .children(
+                          h.label.attr("for", bound ? referenceId(connector, index) : id).children(field.label),
+                          mode,
+                        )
+                    : h.label.key("label").attr("for", id).children(field.label),
+                  field.description
+                    ? h.p.key("description").class("meta").attr("id", `${id}-description`).children(field.description)
+                    : null,
+                  bound ??
+                    h.input
+                      .key("input")
+                      .attr("id", id)
+                      .attr("aria-describedby", describedBy)
+                      .attr("type", field.inputType || "password")
+                      .attr("placeholder", field.placeholder || field.label)
+                      .attr("autocomplete", kind === "password" ? "new-password" : "off")
+                      .attr("autocapitalize", "none")
+                      .attr("spellcheck", "false"),
                 );
-                const mode = modeSwitch(field.name, field.label);
-                return h.div
-                  .key(field.name)
-                  .class("credential-field")
-                  .attr("data-credential-field", field.name)
-                  .children(
-                    mode
-                      ? h.div
-                          .key("head")
-                          .class("credential-field-head")
-                          .children(
-                            h.label.attr("for", bound ? referenceId(connector, index) : id).children(field.label),
-                            mode,
-                          )
-                      : h.label.key("label").attr("for", id).children(field.label),
-                    field.description
-                      ? h.p.key("description").class("meta").attr("id", `${id}-description`).children(field.description)
-                      : null,
-                    bound ??
-                      h.input
-                        .key("input")
-                        .attr("id", id)
-                        .attr("aria-describedby", describedBy)
-                        .attr("type", field.inputType || "password")
-                        .attr("placeholder", field.placeholder || field.label)
-                        .attr("autocomplete", kind === "password" ? "new-password" : "off")
-                        .attr("autocapitalize", "none")
-                        .attr("spellcheck", "false"),
-                  );
-              }),
-            ),
-      h.div
-        .key("actions")
-        .class("actions")
-        .children(
-          h.button
-            .key("save")
-            .class("btn", "primary")
-            .attr("type", "button")
-            .disabled(busy)
-            .onMount(submitted(testable ? "test" : "skip"))
-            .children(busy ? (testable ? "Testing…" : "Saving…") : testable ? "Test and save" : "Save"),
-          testable && options.untested
-            ? h.button
-                .key("untested")
-                .class("btn")
-                .attr("type", "button")
-                .attr("data-save-untested", connector)
-                .disabled(busy)
-                .onMount(submitted("skip"))
-                .children("Save without testing")
-            : null,
-          h.button
-            .key("cancel")
-            .class("btn", "quiet")
-            .attr("type", "button")
-            .disabled(busy)
-            .on("click", options.cancel)
-            .children("Cancel"),
-        ),
-    );
+            }),
+          ),
+    h.div
+      .key("actions")
+      .class("actions")
+      .children(
+        h.button
+          .key("save")
+          .class("btn", "primary")
+          .attr("type", "button")
+          .disabled(busy)
+          .onMount(submitted(testable ? "test" : "skip"))
+          .children(busy ? (testable ? "Testing…" : "Saving…") : testable ? "Test and save" : "Save"),
+        testable && options.untested
+          ? h.button
+              .key("untested")
+              .class("btn")
+              .attr("type", "button")
+              .attr("data-save-untested", connector)
+              .disabled(busy)
+              .onMount(submitted("skip"))
+              .children("Save without testing")
+          : null,
+        h.button
+          .key("cancel")
+          .class("btn", "quiet")
+          .attr("type", "button")
+          .disabled(busy)
+          .on("click", options.cancel)
+          .children("Cancel"),
+      ),
+  );
 };

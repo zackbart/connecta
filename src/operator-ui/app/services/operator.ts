@@ -990,7 +990,11 @@ export const operatorControllerLayer = Layer.effect(
           confirming: null,
         },
         done: (payload) => land(done(payload)),
-        failed: (facts) => land({ credentialNotice: actionFailedNotice(action, connector, facts, productName) }),
+        failed: (facts) =>
+          land({
+            credentialUntested: null,
+            credentialNotice: actionFailedNotice(action, connector, facts, productName),
+          }),
         reload: reload ? connector : undefined,
       });
     };
@@ -1783,6 +1787,10 @@ export const operatorControllerLayer = Layer.effect(
             credentialNotice: null,
             credentialNoticeFor: null,
           });
+        }),
+      editedCredential: (connector) =>
+        Effect.sync(() => {
+          if (state().credentialUntested === connector) set({ credentialUntested: null });
         }),
       refuseCredential: (connector, copy) =>
         Effect.sync(() => set({ credentialNotice: failure(copy), credentialNoticeFor: connector })),

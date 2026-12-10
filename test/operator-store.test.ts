@@ -63,6 +63,7 @@ function controllerHarness(controller: OperatorControllerShape) {
     disconnectOAuth: (connector: string) => run(controller.disconnectOAuth(connector)),
     saveCredential: (connector: string, body: CredentialBody, verify?: "test" | "skip") =>
       run(controller.saveCredential(connector, body, verify)),
+    editedCredential: (connector: string) => run(controller.editedCredential(connector)),
     removeCredential: (connector: string) => run(controller.removeCredential(connector)),
     testCredential: (connector: string) => run(controller.testCredential(connector)),
     rotateAgentToken: (name: string) => run(controller.rotateAgentToken(name)),
@@ -2295,6 +2296,29 @@ describe("cached admission and scoped observations (#1113)", () => {
     const notice = store.getState().credentialNotice;
     expect(notice).toMatchObject({ tone: "error", message: expect.stringContaining(copy) });
     expect(notice?.message).not.toContain("store://");
+    expect(store.getState().credentialUntested).toBeNull();
+  });
+
+  it("a refused binding after a retryable source failure withdraws saving unverified, and so does an edit", async () => {
+    const { store, fetchMock } = await ready();
+    const answers = [
+      Response.json({ saved: false, failure: "source", message: "Locked.", retryable: true }),
+      Response.json({ error: "workspace: refused", problem: "secret_reference_not_allowed" }, { status: 400 }),
+      Response.json({ saved: false, failure: "source", message: "Locked.", retryable: true }),
+    ];
+    fetchMock.mockImplementation(async (path: string) =>
+      path === "/ui/credentials/crm" ? answers.shift()! : Response.json(row("crm")),
+    );
+    const binding = { binding: { source: "team", reference: "store://crm/api" } };
+    await store.saveCredential("crm", binding, "test");
+    expect(store.getState().credentialUntested).toBe("crm");
+    await store.saveCredential("crm", binding, "test");
+    expect(store.getState().credentialUntested).toBeNull();
+    await store.saveCredential("crm", binding, "test");
+    expect(store.getState().credentialUntested).toBe("crm");
+    await store.editedCredential("other");
+    expect(store.getState().credentialUntested).toBe("crm");
+    await store.editedCredential("crm");
     expect(store.getState().credentialUntested).toBeNull();
   });
 

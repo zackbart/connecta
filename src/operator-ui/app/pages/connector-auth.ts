@@ -40,6 +40,7 @@ import {
   AskConfirm,
   CancelConfirm,
   EditCredential,
+  EditedCredential,
   RefreshConnector,
   RefuseCredential,
   RequestPageWrite,
@@ -79,6 +80,7 @@ export const ConnectorAuthMessage = UiSchema.TaggedEnum({
   HeldCredentialCandidate: { candidate: CandidateHandle, verify: Verify },
   RefusedCredentialCandidate: { copy: Schema.String },
   SwitchedCredentialField: { field: Schema.String, source: Schema.NullOr(Schema.String) },
+  EditedCredentialForm: {},
 });
 type Message = typeof ConnectorAuthMessage.Type;
 type H = Html.H<Message>;
@@ -325,6 +327,7 @@ const CredentialCard = (h: H, props: ConnectorAuthProps, credential: Credential,
             held: (candidate, verify) => ConnectorAuthMessage.HeldCredentialCandidate({ candidate, verify }),
             refused: (copy) => ConnectorAuthMessage.RefusedCredentialCandidate({ copy }),
             cancel: ConnectorAuthMessage.ClickedEditCredential({ connector: null }),
+            edited: ConnectorAuthMessage.EditedCredentialForm(),
             references: model.references,
             switched:
               connector.authScope === "personal"
@@ -378,8 +381,10 @@ export const ConnectorAuthNoDeps = Html.component({
       $.run(RefuseCredential.make({ connector: $.props.connector.id, copy })),
     SwitchedCredentialField: ($, { field, source }) => {
       const { [field]: _previous, ...rest } = $.model.references;
-      return $.evolve({ references: source === null ? rest : { ...rest, [field]: source } });
+      const next = $.evolve({ references: source === null ? rest : { ...rest, [field]: source } });
+      return $.props.untested ? next.run(EditedCredential.make({ connector: $.props.connector.id })) : next;
     },
+    EditedCredentialForm: ($) => $.run(EditedCredential.make({ connector: $.props.connector.id })),
   },
   view: (h, model) => {
     const props = h.props;
@@ -480,6 +485,7 @@ export const ConnectorAuth = ConnectorAuthNoDeps.pipe(
     AskConfirm.layer,
     CancelConfirm.layer,
     EditCredential.layer,
+    EditedCredential.layer,
     RefreshConnector.layer,
     RefuseCredential.layer,
   ]),

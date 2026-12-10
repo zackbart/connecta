@@ -580,7 +580,7 @@ describe("resolving bound credentials", () => {
     ["a deadline", { entry: { hang: true }, timeoutMs: 20 }, "unavailable", true],
   ];
   it.each(failures)(
-    "maps %s to %s, naming source and field but never the reference",
+    "maps %s to %s, naming the field and any configured source but never the reference",
     async (_label, setup, code, retryable) => {
       const source = fakeSecretSource({
         ...(setup.allow ? { allow: setup.allow } : {}),
@@ -591,7 +591,10 @@ describe("resolving bound credentials", () => {
       const { error } = await call(registry);
       expect(error).toMatchObject({ code, retryable });
       expect(error!.message).toContain("apiKey");
-      expect(error!.message).toContain(setup.sources === "none" ? '"fake"' : "Fake store");
+      if (setup.sources === "none") {
+        expect(error!.message).toMatch(/bound to a secret source this deployment does not configure/);
+        expect(error!.message).not.toContain("fake");
+      } else expect(error!.message).toContain("Fake store");
       expect(error!.message).not.toContain("crm/api-key");
       expect(error!.message).not.toMatch(SOURCE_TEXT);
     },
@@ -652,6 +655,7 @@ describe("resolving bound credentials", () => {
     const status = await registry.statusFor("crm", BASE, scope);
     expect(status).toMatchObject({ state: "auth_required", message: expect.stringContaining('"apiKey"') });
     expect(await registry.credentialDriftFor("crm", scope)).toMatch(/"apiKey"/);
+    if (setup === "removed") expect(status.message).toContain('"fake"');
     expect(JSON.stringify(status)).not.toContain("crm/api-key");
     expect(textOf(await createMetaTools(registry, BASE).authorizeConnector({ connector: "crm" }))).not.toMatchObject({
       recovery: "ready",
