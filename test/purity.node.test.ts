@@ -139,6 +139,7 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       "activity.ts",
       "access-tokens.ts",
       "routes/access-tokens.ts",
+      "routes/operator.ts",
       "github-skills.ts",
     ])
       expect(graph.has(join(SRC, file)), file).toBe(false);
