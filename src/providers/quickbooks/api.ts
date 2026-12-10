@@ -50,7 +50,6 @@ export const reportReads = Object.fromEntries(
     }).annotate(Summary, `Read the ${name} financial report`),
   ]),
 );
-// Closed named-write bodies. POSTs are indexed for safety, but refused by the hatch.
 export const PublicId = Schema.String.check(matches("^[1-9]\\d{0,30}$"));
 export const SyncToken = Schema.String.check(matches("^(?:0|[1-9]\\d{0,30})$"));
 const Name = Schema.String.check(matches("^\\S(?:[^\\r\\n]{0,498}\\S)?$"));
@@ -160,7 +159,6 @@ export function quickbooksBinding({
       "Fixed company/environment, indexed GETs only, minorversion 75; query SQL is reserved for the named structured builder.",
     cursorScope: { realmId: options.realmId, environment: options.environment },
     refuse: (call) => {
-      // The indexed refusal owns /query, including its discovery/details reason.
       if (call.op.path === "/query") return undefined;
       if (call.op.path === "/companyinfo/{id}" && call.path !== `/companyinfo/${options.realmId}`)
         return "Company info must name this connector's configured realmId.";
@@ -237,7 +235,6 @@ export const errors: VendorErrors = {
   },
 };
 
-/** Missing data is a failure, never a fabricated record/report/search or confirmed write. */
 const cells = (value: unknown): boolean =>
   Array.isArray(value) && value.every((cell) => isRecord(cell) && typeof cell["value"] === "string");
 function reportRows(value: unknown, depth = 0): boolean {

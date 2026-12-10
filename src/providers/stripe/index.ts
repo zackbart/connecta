@@ -24,21 +24,13 @@ import { STRIPE_API_BASE_URL, type StripeMode } from "./lib/config.js";
 export { STRIPE_API_BASE_URL } from "./lib/config.js";
 export type { StripeMode } from "./lib/config.js";
 interface StripeCommonOptions {
-  /** Human-readable display name; defaults to "Stripe" for OAuth and the mode for a key. */
   title?: string;
-  /** Downstream auth ownership. Defaults to one shared deployment grant. */
   authScope?: "shared" | "personal";
-  /** Which business purpose and Stripe context this connector is for. */
   purpose: string;
-  /** Connector-specific conventions appended to the maintained provider guide. */
   instructions?: string;
-  /** Connector-specific inline result limit; omit to inherit the deployment. */
   maxResultBytes?: number;
-  /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
-  /** The account of a product this connector reaches, for display; see `Connector.account`. */
   account?: NonNullable<ProviderOptions["account"]>;
-  /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
 }
 
@@ -57,14 +49,7 @@ export interface StripeApiKeyOptions extends StripeCommonOptions {
 
 export type StripeOptions = StripeApiKeyOptions;
 
-/**
- * Stripe documents no MCP-specific limit, so these transcribe the account limit
- * every request spends: 100 requests per second live, 25 in a sandbox. OAuth
- * takes the sandbox rule because one session can reach either mode and the
- * policy is fixed before the account-scoped call begins. The `maxConcurrency`
- * figures are Connecta's own choice — Stripe says per-account and per-endpoint
- * concurrency limits exist but publishes no number.
- */
+// Upstream: https://docs.stripe.com/rate-limits Stripe allows 100 requests per second live and 25 in a sandbox
 const STRIPE_ADMISSION: Readonly<Record<StripeMode, ConnectorCallAdmissionPolicy>> = {
   production: {
     rules: [
@@ -94,11 +79,9 @@ const COMMON = {
   members: MEMBERS,
 };
 
-/** The closed options stripe() accepts, selected by `auth.type`; see `assertKnownOptions`. */
 const STRIPE_OPTIONS = variants(
   ["auth", "type"],
   {
-    // The never-typed keys stay out of the shape, so the walk refuses them by name.
     oauth: { ...COMMON, auth: optionsOf<{ type: "oauth" }>()(keys("type")) },
     apiKey: optionsOf<StripeApiKeyOptions>()({
       ...COMMON,

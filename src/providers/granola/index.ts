@@ -29,7 +29,6 @@ export const granola = defineApiProvider<GranolaOptions>({
     members: MEMBERS,
   }),
   skill,
-  // The guide and vendor call meeting records notes.
   searchSynonyms: [["meeting", "note"]],
   bundle: {
     baselineGzip: 360040,

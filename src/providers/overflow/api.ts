@@ -1,8 +1,6 @@
 import { Routes, routePhrases } from "../../agent-routes.js";
 import { pathWithholds } from "../_shared/rest/value-safety.js";
 import { asRecord } from "../_shared/json.js";
-// Overflow v3: reviewed vendor declarations, derived operation index and paging contracts.
-// Public input: staging OpenAPI 3.0; its known errors are in evidence/review.md.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError } from "../../errors.js";
 import { Refusal, UnreadableBody, type HttpFailure, type VendorErrors } from "../../http/errors.js";
@@ -17,7 +15,6 @@ export const DEFAULT_PAGE_SIZE = 25;
 export const MAX_PAGE_SIZE = 100;
 export const OVERFLOW_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const RATE_LIMIT_WINDOW_MS = 60_000;
-// Success properties are optional metadata for discovery and fields admission, not runtime response decoders.
 
 const response = (names: string, nested: Schema.Struct.Fields = {}) =>
   Schema.Struct({
@@ -1187,7 +1184,6 @@ export const OverflowApi: Vendor = {
             : undefined,
   },
 };
-// Drift keeps /api/v3; the same operations' runtime index uses paths relative to that confined base.
 export const OVERFLOW_INDEX = vendorIndex(
   { api: OverflowApi.api },
   { prefix: "overflow", title: "Overflow", revision: "v3" },
@@ -1445,7 +1441,6 @@ export const errors: VendorErrors = {
       words: (detail) =>
         `${detail} Overflow found no such resource for this nonprofit. Re-resolve its id; hatch paths are relative to /api/v3.`,
     }),
-    // Preserve Overflow's reset-header delay source while the kit owns 5xx classification/wording.
     serverError: ({ numbers, retryAfterMs }) => ({
       code: "unavailable",
       retryAfterMs: retryAfterMs ?? numbers["resetAfterMs"],
@@ -1485,7 +1480,6 @@ export const result = (
     : Effect.succeed(body);
 };
 
-/** Remove webhook signing secrets from bare, wrapped and list replies, never just a named projection. */
 const WEBHOOK_SECRETS = /secret|signing|hmac/i;
 function withoutWebhookSecrets(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutWebhookSecrets);

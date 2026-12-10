@@ -1,69 +1,3 @@
-// Stripe's reviewed value-safety table, on the shared mechanism in
-// `../_shared/rest/value-safety.ts`: every operation the detector flags in the
-// pinned spec (`evidence/value-safety.json`) has one verdict here, and
-// `provider.safety.node.test.ts` runs the shared harness over it.
-//
-// Stripe repeats one object graph across hundreds of operations (a
-// PaymentIntent is embedded in charges, invoices, and errors), so most flagged
-// fields are reviewed once for the whole API in `fields` rather than per
-// operation, and the detector does not walk id-or-object expansions
-// (`expansions: false`): Stripe answers an id unless the caller expands it,
-// and the field review and heuristic apply to whatever an expansion returns.
-//
-// The decisions against the value-safety bar:
-//
-// - Refused: operations whose purpose is to hand out a credential. Ephemeral
-//   keys and Terminal connection tokens are API credentials; account links
-//   (v1 and v2), Terminal onboarding links, login links, account sessions,
-//   customer sessions, and billing portal
-//   sessions sign their holder into a Stripe-hosted surface as a connected
-//   account or a customer; a file link makes a private file (dispute
-//   evidence, identity documents) public; Financial Connections sessions and
-//   the meter event session exist to return a client secret or a stream
-//   token. Stripe's OAuth endpoints (connect.stripe.com) are not in the
-//   pinned spec, so the generic tools refuse them as unknown paths.
-// - Redacted: client secrets (PaymentIntents, SetupIntents, Checkout and
-//   Identity sessions, Sources, Financial Connections, invoice confirmation
-//   secrets). They are publishable-side secrets: with the account's
-//   publishable key they confirm, complete, or read the object from a
-//   browser. Connecta's agent works server-side and never needs one, while
-//   the objects around them are the API's core, so the field goes and the
-//   operation stays. Webhook and event destination signing secrets, Apps
-//   secret payloads, app-install OAuth codes, Terminal Wi-Fi passwords,
-//   forwarded request header values, pre-signed upload URLs, and file link
-//   URLs go the same way.
-// - Resource rules (`resources`, keyed on Stripe's `object` discriminator)
-//   apply to every object wherever a response embeds it: expansions, lists,
-//   search results, and events' `data.object` and `previous_attributes`. They
-//   are the backstop for expansions: an expanded File carries its public file
-//   links, an expanded PaymentIntent its client secret.
-// - Hosted Checkout URLs are withheld by default and come back verbatim only
-//   for a provably guest payment session (`GUEST_CHECKOUT`: no Customer, no
-//   Account, no Customer creation, no saved payment method options,
-//   `mode: "payment"`): such a page only takes a payment. A bound session can
-//   display, reuse, or remove saved payment methods, so its URL keeps only its
-//   origin. Identity verification URLs come back verbatim: the page
-//   collects documents from the person being verified and shows no stored
-//   data. Payment link URLs are public by design and bound to no customer.
-// - Issuing card numbers and CVCs come back only as expansions, which the
-//   connector refuses on every Issuing path (`api.ts`); the card operations
-//   also redact both fields.
-// Embedded URL verdict: reviewed paths + global signing parameters.
-// Evidence: digest-verified Stripe v2555, components/schemas/charge's
-// failure_message ("Message to user further explaining reason for charge
-// failure") and charge_outcome.seller_message (Stripe's human-readable
-// outcome/reason). Scan those paths on charge objects, including expansions,
-// events and previous_attributes. All vendor error text is scanned too.
-// Product/customer/charge/invoice descriptions, metadata, price nicknames,
-// invoice footers and notes are customer data: generic code/key/token names
-// there retain their bytes, even in whole URL strings. The required literal
-// X-Amz-/X-Goog- Signature/Credential/Security-Token defense applies globally.
-// file.url/file_link.url and catalog-import upload/download capabilities are
-// structured and retain existing resource/operation rules. The v2555 review
-// found no documented vendor-minted link embedded in other free text; no
-// Stripe-wide file-host/bucket policy is justified. Errors and diagnostic
-// paths can have false positives for ordinary code/key links.
-
 import {
   redact,
   refuse,
@@ -134,7 +68,6 @@ const MONEY =
 const VERIFICATION = "Verification and Financial Connections records; flow and refresh tokens are object ids.";
 const QUERY = "A saved Sigma query; flagged for its name, no credential.";
 
-/** The reviewed verdict for every flagged operation, and for the credential families the detector does not flag. */
 const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   "POST /v1/account_links": refuse(ACCOUNT_LINK),
   "POST /v1/account_sessions": refuse(ACCOUNT_SESSION),
@@ -635,7 +568,6 @@ const CLIENT_SECRET =
   "A publishable-side secret: with the account's publishable key it confirms, completes, or reads its object from a browser. The agent works server-side and never needs one.";
 const METADATA = "Payment, Issuing, or account metadata the detector flags by vocabulary; no credential.";
 
-/** Field names reviewed once for Stripe's shared object graph. */
 const FIELDS: ValueSafetyTable["fields"] = {
   client_secret: { verdict: "redact", reason: CLIENT_SECRET },
   confirmation_secret: { verdict: "redact", reason: "Carries the invoice PaymentIntent's client secret." },
@@ -718,25 +650,10 @@ const FIELDS: ValueSafetyTable["fields"] = {
   ),
 };
 
-/**
- * When a Checkout Session's hosted page is only a payment page. Deny by
- * default: the URL comes back whole only when every field of the pinned
- * checkout.session schema that can bind the session to an identity or its
- * saved payment methods is empty, and the session only takes a payment. A
- * bound page (an existing Customer or Account, a Customer it will create, or
- * saved-payment-method options) can display, reuse, or remove that
- * identity's saved payment methods, so it is a capability on the customer.
- * `providers:spec` derives the binding fields from the schema (identity-named
- * fields and fields referencing a Customer or Account) and the harness fails
- * until a new one is listed here.
- */
 const GUEST_CHECKOUT = {
   bindings: {
     customer: [],
     customer_account: [],
-    // The one value treated as unbound: `if_required` creates a Customer only when the session needs one, and a
-    // guest payment session (no customer, account, or saved-method options) does not. `always`, or any other
-    // value, withholds the page.
     customer_creation: ["if_required"],
     saved_payment_method_options: [],
   },
@@ -746,7 +663,6 @@ const GUEST_CHECKOUT = {
     customer_details:
       "What the payer entered (name, email, address, tax ids), collected during or after the payment; it binds nothing.",
   },
-  // Setup and subscription sessions save a payment method to a Customer.
   requires: { mode: ["payment"] },
 };
 
@@ -757,12 +673,6 @@ const WIFI_PASSWORDS = [
   "wifi.enterprise_eap_tls.private_key_file_password",
 ];
 
-/**
- * Rules for Stripe objects wherever a response embeds them, keyed on the
- * `object` discriminator: expansions, lists, search results, and events'
- * `data.object` and `previous_attributes`. Operation verdicts review what an
- * operation returns by its own shape; these are the backstop for expansions.
- */
 const RESOURCES: ValueSafetyTable["resources"] = {
   key: "object",
   partials: ["previous_attributes"],

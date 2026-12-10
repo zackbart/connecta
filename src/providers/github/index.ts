@@ -41,8 +41,6 @@ export const github = defineProvider<GitHubOptions>({
     const policy = new ScopePolicy(parseScopes(options.scopes));
     const auth = new AppAuth(options.app, policy);
     const rest = restConnector(id, auth, policy);
-    // Delegation invokes these captured functions with Reflect.apply, never
-    // through a property or a function's own `call`.
     const restCall = rest.callTool;
     const usageGuide = provider.usageGuide({
       context: [
@@ -63,11 +61,9 @@ export const github = defineProvider<GitHubOptions>({
             fields: [{ name: "privateKey", label: "Private key PEM", inputType: "password" as const }],
           }
         : undefined;
-    // Each call goes to its REST boundary, whose write-outcome verdict stands.
     const connector = delegatesEachCall({
       id,
       title: options.title ?? "GitHub",
-      // Preserve the REST tools' existing MCP result envelope.
       kind: "mcp",
       authScope: "shared",
       ...provider.connectorOptions,
@@ -95,7 +91,6 @@ export const github = defineProvider<GitHubOptions>({
         return { state: "ok", message: "GitHub App configured; installation access is resolved lazily on use." };
       },
     });
-    // Search reads hatch operations through this outer object, not the REST one.
     carryConnectorVocabulary(rest, connector);
     return connector;
   },

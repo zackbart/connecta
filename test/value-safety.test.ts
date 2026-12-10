@@ -844,4 +844,56 @@ describe("reviewed text policy and global admission (#846)", () => {
     },
     SCAN_HANG_GUARD_MS,
   );
+
+  it("INV-5: reads JSON-escaped slashes as a link's authority and withholds the whole link", () => {
+    expect(withholdEmbeddedUrls("https:\\/\\/files.example/a.png?x=1#[redacted]=y")).toBe(REDACTED);
+  });
+
+  it("INV-5: withholds a link's query when redaction left a component without a readable name", () => {
+    expect(withholdEmbeddedUrls("//files.example/a.png?%5Bredacted%5D=x")).toBe(`//files.example/a.png?${REDACTED}`);
+    expect(withholdEmbeddedUrls("//files.example/a.png?a=1&[redacted])")).toBe(`//files.example/a.png?${REDACTED})`);
+  });
+
+  it("INV-5: reduces an external route destination to its origin and keeps a relative one", () => {
+    expect(
+      engine({ operations: {} }).redact(
+        {
+          routes: [
+            { src: "/a", dest: "https://hooks.example/services/T0/B0/PRIVATE" },
+            { src: "/b", dest: "/kept" },
+          ],
+        },
+        "GET",
+        "/v1/things",
+      ),
+    ).toEqual({
+      routes: [
+        { src: "/a", dest: `https://hooks.example/${REDACTED}` },
+        { src: "/b", dest: "/kept" },
+      ],
+    });
+  });
+
+  it("INV-5: withholds a route header pair's value under any key redaction altered", () => {
+    expect(
+      engine({ operations: {} }).redact(
+        { src: "/a", headers: [{ key: "X", [REDACTED]: "PRIVATE" }] },
+        "GET",
+        "/v1/things",
+      ),
+    ).toEqual({ src: "/a", headers: [{ key: "X", [REDACTED]: REDACTED }] });
+  });
+
+  it("INV-5: reduces each destination in a list to its origin", () => {
+    const safety = engine({ operations: { "GET /v1/things": redact("Mirrors carry hooks.", ["origin:mirrors"]) } });
+    expect(safety.redact({ mirrors: ["https://m.example/a", "https://n.example/"] }, "GET", "/v1/things")).toEqual({
+      mirrors: [`https://m.example/${REDACTED}`, "https://n.example"],
+    });
+  });
+
+  it("INV-5: withholds text nested deeper than any vendor shape", () => {
+    let deep: unknown = "https://files.example/a?X-Amz-Signature=PRIVATE";
+    for (let level = 0; level < 60; level++) deep = { a: deep };
+    expect(JSON.stringify(withholdEmbeddedUrlsIn(deep))).not.toContain("PRIVATE");
+  });
 });

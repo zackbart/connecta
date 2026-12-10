@@ -8,7 +8,6 @@ import { ConnectorCallError } from "../../../errors.js";
 
 /** Only the documented contents path can consume several literal URL segments. */
 export function contentsPath(path: string): string {
-  // Preserve the shared refusal of URL suffixes and unfilled placeholders.
   if (/[?#{}]/.test(path)) return path;
   const match = /^(\/repos\/[^/]+\/[^/]+\/contents\/)(.+)$/.exec(path);
   if (!match) return path;
@@ -16,7 +15,6 @@ export function contentsPath(path: string): string {
   try {
     relative = decodeURIComponent(match[2]!);
   } catch {
-    // Keep malformed encodings for the index's standard refusal.
     return path;
   }
   workflowPath(relative);
@@ -25,21 +23,12 @@ export function contentsPath(path: string): string {
 
 const COMMIT_SUBRESOURCE = /^(\/repos\/[^/]+\/[^/]+\/commits\/)([^/]+)(\/(?:check-runs|check-suites|status|statuses))$/;
 
-// Prefer the deployed coverage for natural queries. Explicit paths and queries
-// without reviewed matches retain full-pin refusal discovery. Metadata, contract
-// lookup, validation and the manifest still use the complete immutable pin.
 class RepositoryIndex extends OperationIndex {
   override resolve(method: string, path: string) {
     if (method === "GET" && /^\/repos\/[^/]+\/[^/]+\/contents$/.test(path)) {
-      // GitHub documents omitted path as the root directory. Reuse the pinned
-      // contents contract; validate owner/repo normally, and never send this
-      // placeholder. The actual resource request keeps the /contents URL.
       const match = super.resolve(method, `${path}/root`);
       return { ...match, params: { ...match.params, path: "" } };
     }
-    // The shared index admits an encoded slash only in a final parameter, so a
-    // branch like feature%2Fx is checked as commits/{ref} itself, then bound to
-    // its reviewed CI read. Nothing here widens the path the request is sent to.
     const nested = method === "GET" ? COMMIT_SUBRESOURCE.exec(path) : null;
     if (nested && /%2f/i.test(nested[2]!)) {
       const { params } = super.resolve(method, `${nested[1]}${nested[2]}`);
@@ -83,9 +72,6 @@ class RepositoryIndex extends OperationIndex {
       const key = `${op.method} ${op.path}`;
       return READ_PERMISSIONS[key] || RELEASE_PERMISSIONS[key] || INTERNAL_READS.has(key) || key === MERGE;
     });
-    // The shared lexical framing drops "latest". Bare release discovery
-    // therefore leads with the collection and latest read; explicit actions,
-    // method filters and paths still discover every reviewed release write.
     const found =
       /^releases?$/i.test(query.trim()) && (options.method === undefined || options.method === "GET")
         ? preferred.filter(

@@ -1,5 +1,3 @@
-// Tithe.ly fixture regressions cover key-pair admission, credential probes,
-// connection modes, the bank/legal privacy boundary and vendor response shapes.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectorCallError } from "../../errors.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
@@ -31,7 +29,6 @@ function queue(...items: StubResponse[]): void {
 }
 
 beforeEach(() => {
-  // listen() from the Node entry owns the write transport; here it is the stubbed fetch.
   installOwnedTransport();
   responses = [];
   calls.length = 0;
@@ -153,18 +150,15 @@ describe("named reads (H9, H10)", () => {
       for (const secret of ["6789", "TEST BANK", "1985", "Rogers", '"bank"', '"legal"']) {
         expect(text, `${tool} ${secret}`).not.toContain(secret);
       }
-      // Only the deployment's option widens the hatch; the named projections never carry them.
       queue(response);
       const returned = JSON.stringify(await call(connection({ sensitiveFields: "return" }), tool, args));
       expect(returned.includes("6789"), tool).toBe(hatch);
     }
-    // No argument widens it, and fields can only narrow: both are refused before any request.
     calls.length = 0;
     for (const [tool, args] of [
       ["list_organizations", { raw: true }],
       ["get_charge", { chargeId: "ch_1", fields: ["bank"] }],
       ["list_charges", { organizationId: "org_1", fields: ["legal.date_of_birth"] }],
-      // A hatch write never leaves with a root no declared charge answer has.
       ["tithely_api_write", { method: "POST", path: "/refunds/ch_1", fields: ["nope"] }],
     ] as const) {
       await expect(call(connection({ sensitiveFields: "return" }), tool, args), tool).rejects.toMatchObject({
@@ -172,7 +166,6 @@ describe("named reads (H9, H10)", () => {
       });
     }
     expect(calls).toEqual([]);
-    // Charge answers arrive bare (as the reference documents) or enveloped; fields selects either.
     const { organization: _organization, ...bare } = FULL_CHARGE;
     for (const [tool, args, body, data] of [
       [
@@ -198,7 +191,6 @@ describe("named reads (H9, H10)", () => {
       expect(await call(connection(), tool, args), tool).toEqual({ status: 200, data });
     }
     expect(() => connection({ sensitiveFields: "raw" })).toThrow(/sensitiveFields/);
-    // Details hints the deployment's choice: dropped names are listed as withheld, and only then.
     calls.length = 0;
     const response = async (options: Record<string, unknown> = {}) =>
       ((await call(connection(options), "tithely_api_details", { method: "GET", path: "/organizations/org_1" })) as any)
@@ -219,7 +211,6 @@ describe("named reads (H9, H10)", () => {
   });
 
   it("reads an offsetless ISO date-time as UTC whatever the runtime's timezone", async () => {
-    // Node re-reads TZ on change; workerd is UTC and has no process.env to set.
     const env = typeof process === "undefined" ? undefined : process.env;
     const previous = env?.["TZ"];
     if (env) env["TZ"] = "America/New_York";
@@ -231,7 +222,6 @@ describe("named reads (H9, H10)", () => {
         createdBefore: "2026-01-01T05:30:00.250+05:30",
       });
       expect(url().searchParams.get("created_after")).toBe(String(Date.UTC(2026, 0, 1) / 1000));
-      // An explicit offset is honored, not replaced.
       expect(url().searchParams.get("created_before")).toBe(String(Date.UTC(2026, 0, 1) / 1000));
     } finally {
       if (env) {
@@ -269,7 +259,6 @@ describe("keys and writes", () => {
     const reached = new Promise<void>((resolve) => (reading = resolve));
     globalThis.fetch = vi.fn(
       async () =>
-        // The status is in; the body is pulled only once read, and never finishes.
         new Response(new ReadableStream({ pull: () => (reading(), new Promise(() => {})) }, { highWaterMark: 0 }), {
           status: 401,
         }),

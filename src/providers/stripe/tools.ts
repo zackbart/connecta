@@ -1,4 +1,3 @@
-// Stripe's two curated reads; the definition supplies the standard coverage hatch.
 import { Effect, Schema } from "effect";
 import { read } from "../../http/tools.js";
 import type { Connection } from "../../http/vendor.js";
@@ -15,7 +14,6 @@ export function stripeTools({
   connection: Connection;
   options: Readonly<StripeApiKeyOptions>;
 }) {
-  // Both named reads use the API origin; only the coverage binding needs files.
   const send = (call: RestCall) => sendStripe(connection, options, call, connection);
   const call = (path: string) => {
     const { op, params } = stripeIndex.resolve("GET", path);

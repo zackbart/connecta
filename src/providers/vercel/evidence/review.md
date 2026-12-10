@@ -22,3 +22,7 @@ deployments `ownerId`. Public deployment metadata alone never proves ownership.
 Regenerate the success-media inventory from a local copy of the pinned bytes
 with `node scripts/audit-vercel-media.mjs <retained-openapi.json>`; the script
 checks the pinned SHA-256 first.
+
+## Embedded URLs
+
+Index sha256:5a702fd2dc76, reviewed 2026-10-19: deployment `errorMessage`, build event `payload.text` and `text`, and runtime log `message` are scanned. Deployment meta, descriptions and other application content keep their query parameters. No vendor-minted bearer link is documented elsewhere, CI `failureReason` and task recommendations included.

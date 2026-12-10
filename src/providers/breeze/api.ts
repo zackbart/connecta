@@ -1,7 +1,6 @@
 import { Routes, routePhrases } from "../../agent-routes.js";
 import { pathWithholds } from "../_shared/rest/value-safety.js";
 import { asRecord } from "../_shared/json.js";
-// Breeze's reviewed GET-only vendor. HTTP methods do not establish safety: see tools.ts.
 import { type Context, Effect, Schema } from "effect";
 import { ConnectorCallError, resendAdvice, tokenPrefix } from "../../errors.js";
 import { Refusal, type HttpFailure, type VendorErrors, type OperationRef } from "../../http/errors.js";
@@ -15,8 +14,6 @@ export const DEFAULT_PAGE_SIZE = 100;
 export const MAX_PAGE_SIZE = 1000;
 export const BREEZE_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 export type JsonRecord = Record<string, any>;
-
-// --- The read hatch's allowlist ----------------------------------------------
 
 /** Reviewed observational endpoints and their documented query names. GET alone establishes nothing. */
 export const READ_ENDPOINTS: ReadonlyMap<string, readonly string[]> = new Map([
@@ -38,7 +35,6 @@ export const READ_ENDPOINTS: ReadonlyMap<string, readonly string[]> = new Map([
   ["/volunteers/list_roles", ["instance_id", "show_quantity"]],
   ["/account/summary", []],
   ["/account/list_log", ["action", "start", "end", "user_id", "details", "limit"]],
-  // Undocumented since ~2023-09; parameters from the 2023-06-07 reference.
   [
     "/giving/list",
     [
@@ -62,14 +58,8 @@ export const READ_ENDPOINTS: ReadonlyMap<string, readonly string[]> = new Map([
   ["/pledges/list_pledges", ["campaign_id"]],
 ]);
 
-/** A Breeze path: lowercase segments of letters, digits, and underscores. */
 const PATH_PATTERN = /^(\/[a-z0-9_]+)+\/?$/;
 
-/**
- * `/events/calendars/list` answers each calendar's private iCal feed address,
- * which reads the calendar without a key, and its embed key. Neither hatch
- * returns them.
- */
 function withoutCalendarFeeds(path: string, body: unknown): unknown {
   if (path !== "/events/calendars/list") return body;
   const strip = (value: unknown): unknown => {
@@ -95,11 +85,6 @@ function normalizedPath(raw: unknown): string {
   return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 }
 
-// --- Projections -------------------------------------------------------------
-
-// The HTML pin/conversion remains drift evidence. These reviewed declarations
-// are the hatch's one runtime operation list; success properties are lenient
-// discovery/selection metadata, never response decoders.
 const loose = (names: string, extra: Schema.Struct.Fields = {}) =>
   Schema.Struct({
     ...Object.fromEntries(
@@ -181,8 +166,6 @@ const responseByPath: Readonly<Record<string, Schema.Top>> = {
     ),
   ),
 };
-// Required identities and values follow the public and archived reference's
-// endpoint tables/examples. Optional names (including query JSON strings) stay optional.
 const requiredByPath: Readonly<Record<string, readonly string[]>> = {
   "/people/add": ["first", "last"],
   "/people/update": ["person_id", "fields_json"],
@@ -234,7 +217,6 @@ const GIVING_QUERY = [
   "batch_name",
   "note",
 ];
-// Explicitly reviewed write endpoints; the absence of a read review never grants one.
 const WRITES = new Set([
   "/events/add",
   "/events/attendance/add",
@@ -263,7 +245,6 @@ const WRITES = new Set([
   "/volunteers/remove_role",
   "/volunteers/update",
 ]);
-// Reviewed against the endpoint descriptions/examples in the public and archived reference.
 const summaries: Readonly<Record<string, string>> = {
   "/account/list_log": "Read the account audit log of actions on people and other records.",
   "/account/summary": "Read account identity, timezone, country and giving currency.",
@@ -500,7 +481,6 @@ export const accountSummary = declared.find((operation) => operation.identifier 
 
 /** Breeze accepts one value per query name; REST-style repeated scalars are not a batch. */
 export const admit = (url: URL): Effect.Effect<void, Refusal> => {
-  // The compact vendor index does not preserve string-pattern constraints.
   const limit = url.searchParams.get("limit");
   if (url.pathname === "/api/people" && limit !== null && !new RegExp(PEOPLE_LIMIT_PATTERN).test(limit))
     return Effect.fail(
@@ -548,8 +528,6 @@ function bodyDetail(text: string, status: number): string {
   return `Breeze said: ${trimmed}${/[.!?]$/.test(trimmed) ? "" : "."}`;
 }
 
-// These account-wide keys have no scopes: 401 and 403 both mean key recovery;
-// a 404 is an absent endpoint or record. No evidence establishes auth before execution.
 export const errors: VendorErrors = {
   numericFacts: {
     retryAfterMs: {
@@ -605,8 +583,6 @@ export const result = (
   });
 };
 
-// The only documented capability-bearing response values are calendar feeds.
-// Every result passes through the same drop before any projection or fields selection.
 export const breezeSafety: SafetyOptions = {
   review:
     "Breeze's indexed hatch admits only reviewed operations. The reviewed reference exposes no stored credential values outside calendar feed addresses and embed keys, which are dropped on every result path. Unknown paths are refused.",
@@ -632,17 +608,10 @@ export const breezeSafety: SafetyOptions = {
 function shortText(value: unknown, secrets: Context.Service.Shape<typeof RequestSecrets>): string | undefined {
   if (typeof value === "string") return value.trim() || undefined;
   if (value === undefined || value === null) return undefined;
-  // The kit redacted the answer's values and kept its keys; serialized, a key is text
-  // the cut below could split, so the whole text is checked before it is cut.
   const text = secrets.redact(JSON.stringify(value));
   return text.length > 300 ? `${tokenPrefix(text, 300)}…` : text;
 }
 
-/**
- * Breeze can report a failure inside a 200: `{ success: false, errors: … }`
- * or an `errorCode`. The giving endpoints' success shape is
- * `{ success: true, errors: null }`, so a null or empty `errors` is not one.
- */
 function reportedFailure(
   payload: unknown,
   secrets: Context.Service.Shape<typeof RequestSecrets>,
@@ -665,8 +634,6 @@ function reportedFailure(
     shortText(root["errors"], secrets) ??
     shortText(root["errorCode"], secrets) ??
     "no detail";
-  // Breeze uses the same envelope for a rejected argument and a missing
-  // record, so the code stays the honest generic one and the message says so.
   return resendAdvice(
     new ConnectorCallError(
       "connector_call_failed",

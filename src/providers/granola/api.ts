@@ -53,9 +53,7 @@ const page: HatchPageAdapter = {
     if (body.hasMore === true && typeof body.cursor === "string" && body.cursor.trim()) {
       try {
         return page.decode(body.cursor);
-      } catch {
-        /* Fail closed on malformed vendor metadata. */
-      }
+      } catch {}
     }
     throw new ConnectorCallError("connector_call_failed", "Granola returned inconsistent paging metadata.", {
       retryable: false,

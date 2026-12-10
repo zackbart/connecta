@@ -1,5 +1,4 @@
 import { isRecord } from "../json.js";
-// Shared REST call shapes, pinned-schema conversion and indexed vendor declarations.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError } from "../../../errors.js";
 import type { JsonSchema } from "../../../types.js";
@@ -182,29 +181,23 @@ export function indexedVendor(name: string, index: OperationIndex, named: readon
     const endpoints = index.ops.map(
       (op) =>
         overrides.get(`${op.method} ${op.path}`) ??
-        (constructors[op.method] as typeof post)(
-          "indexed" + op.row,
-          // These declarations feed only the manifest. The live client uses `named` below.
-          op.path as `/${string}`,
-          {
-            // Parameter names come directly from the vendor template; hatch validation still uses index.check.
-            params: Schema.Struct(
-              Object.fromEntries([...op.path.matchAll(/\{([^}]+)\}/g)].map((match) => [match[1]!, Schema.String])),
-            ),
-            query: Schema.suspend(() => {
-              const parameters = index.contract(op).parameters.filter((p) => p.in === "query");
-              return Schema.Struct(
-                Object.fromEntries(
-                  parameters.map((p) => [p.name, p.required ? cached(p.schema) : Schema.optionalKey(cached(p.schema))]),
-                ),
-              );
-            }),
-            ...(op.method === "GET" || op.method === "HEAD"
-              ? {}
-              : { payload: Schema.suspend(() => cached(index.contract(op).body?.schema ?? {})) }),
-            success: Schema.Unknown,
-          },
-        ),
+        (constructors[op.method] as typeof post)("indexed" + op.row, op.path as `/${string}`, {
+          params: Schema.Struct(
+            Object.fromEntries([...op.path.matchAll(/\{([^}]+)\}/g)].map((match) => [match[1]!, Schema.String])),
+          ),
+          query: Schema.suspend(() => {
+            const parameters = index.contract(op).parameters.filter((p) => p.in === "query");
+            return Schema.Struct(
+              Object.fromEntries(
+                parameters.map((p) => [p.name, p.required ? cached(p.schema) : Schema.optionalKey(cached(p.schema))]),
+              ),
+            );
+          }),
+          ...(op.method === "GET" || op.method === "HEAD"
+            ? {}
+            : { payload: Schema.suspend(() => cached(index.contract(op).body?.schema ?? {})) }),
+          success: Schema.Unknown,
+        }),
     );
     if (!endpoints.length) throw new Error("An indexed vendor needs operations.");
     return declareVendor(name, endpoints[0]!, ...endpoints.slice(1)).api;

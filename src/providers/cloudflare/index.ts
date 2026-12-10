@@ -1,13 +1,5 @@
 import { readOnlyNotice } from "../_shared/guide.js";
 import { skill } from "./skill.generated.js";
-/**
- * No official `cloudflare` SDK on purpose. Cloudflare's v4 API is
- * authenticated `fetch` over a uniform `{ success, errors, result,
- * result_info }` envelope, and the key connector validates every call against
- * a pinned operation index instead of typed wrappers, so Web APIs alone keep
- * this provider Workers-clean. `test/package-surface.node.test.ts` pins it: no
- * `cloudflare` package in any dependency field, every import relative.
- */
 import type { ConnectorCallAdmissionPolicy, ConnectorCredentialConfig } from "../../types.js";
 import { keys, optionsOf, variants } from "../../config-schema.js";
 import { CALL_ADMISSION, ACCOUNT, MEMBERS, type ProviderGuideInput, type ProviderOptions } from "../../provider.js";
@@ -35,35 +27,20 @@ export { CLOUDFLARE_API_BASE } from "./lib/config.js";
 export type { CloudflarePin } from "./lib/config.js";
 
 interface CloudflareCommonOptions {
-  /** Human-readable display name; defaults identify the implementation. */
   title?: string;
-  /** Downstream auth ownership. Defaults to one shared deployment grant. */
   authScope?: "shared" | "personal";
-  /** Which account/estate this connection administers, and for whom. */
   purpose: string;
-  /** Account-specific conventions appended to the maintained provider guide. */
   instructions?: string;
-  /** Connector-specific inline result limit; omit to inherit the deployment. */
   maxResultBytes?: number;
-  /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
-  /** The account of a product this connector reaches, for display; see `Connector.account`. */
   account?: NonNullable<ProviderOptions["account"]>;
-  /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
 }
 
 interface CloudflareKeyOptions extends CloudflareCommonOptions {
-  /**
-   * Default account id: fills `{account_id}` in paths and verifies an
-   * account-owned token. Routing only; `pin` is the boundary.
-   */
   accountId?: string;
-  /** Default zone id: fills `{zone_id}` in paths. Routing only; `pin` is the boundary. */
   zoneId?: string;
-  /** API base override for a proxy or a test double. Defaults to the v4 API. */
   baseUrl?: string;
-  /** Simultaneous downstream calls. Defaults to 6. */
   maxConcurrency?: number;
 }
 
@@ -92,15 +69,6 @@ export interface CloudflareGlobalApiKeyOptions extends CloudflareKeyOptions {
 
 export type CloudflareOptions = CloudflareApiTokenOptions | CloudflareGlobalApiKeyOptions;
 
-/**
- * Cloudflare documents a global limit of 1,200 requests per five minutes per
- * user, counted cumulatively across the dashboard, API keys, and API tokens
- * (developers.cloudflare.com/fundamentals/api/reference/limits/). The matching
- * rolling window is a best-effort per-runtime approximation, not an
- * enforcement: N isolates can each admit 1,200, and dashboard traffic counts
- * for Cloudflare but not here. `maxConcurrency` is Connecta's own choice and
- * the bound that protects a shared credential from one program's fan-out.
- */
 function admissionPolicy(maxConcurrency: number): ConnectorCallAdmissionPolicy {
   return {
     rules: [
@@ -149,7 +117,6 @@ const COMMON = {
 const KEY_COMMON = keys("accountId", "zoneId", "baseUrl", "maxConcurrency");
 const PIN = optionsOf<CloudflarePin>()(keys("accountIds", "zoneIds"));
 
-/** The closed options cloudflare() accepts, selected by `auth.type`; see `assertKnownOptions`. */
 const CLOUDFLARE_OPTIONS = variants(
   ["auth", "type"],
   {
@@ -221,7 +188,6 @@ export const cloudflare = defineApiProvider<CloudflareOptions>({
   defaultCallAdmission: (options) => admissionPolicy(options.maxConcurrency ?? 6),
   credential: (options) => (options.auth.type === "globalApiKey" ? GLOBAL_API_KEY_CREDENTIAL : API_TOKEN_CREDENTIAL),
   authenticate,
-  // The Global API Key scheme's account email names the account; X-Auth-Key proves it.
   publicIdentifierHeaders: ["x-auth-email"],
   errors: cloudflareErrors,
   inBandRefusals: true,

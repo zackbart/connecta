@@ -1,12 +1,4 @@
 import { asRecord, asArray } from "../json.js";
-// Google Workspace on the provider kit.
-// Shared by every Workspace product; never its own export. `workspace.ts`
-// keeps shared options, connection parsing and subject resolution;
-// `service-account.ts` keeps the private token exchange and cache.
-// This module adds what every product needs: the Google error
-// table, the delegated machine grant, a value-safety resolver over the
-// product's own operations, a request adapter that keeps the legacy request
-// bytes, and failure phases for product recovery.
 
 import { Effect, Option } from "effect";
 import { deriveContext } from "../../../derived-context.js";
@@ -40,9 +32,6 @@ import { googleNamedOperation, requireGoogleIndex } from "./hatch.js";
 import { GOOGLE_ACCOUNT_SCOPES, googleAccountIdentity } from "./account.js";
 import type { OperationIndex } from "../rest/operation-index.js";
 
-// --- Errors ------------------------------------------------------------------------
-
-/** How a product reads an HTTP 404 (H11): absence, or possibly a permission gap. */
 type NotFoundMeaning = "absent" | "ambiguous";
 
 /** What one product's failures name: its display name, its console API name, its scopes. */
@@ -72,7 +61,6 @@ function reasonsOf(tokens: unknown): string[] {
   return [...reasons];
 }
 
-/** Public reason spellings shared by classification and the pre-redaction vocabulary. */
 const REASONS = {
   disabled: ["accessNotConfigured", "SERVICE_DISABLED"],
   rateLimited: ["rateLimitExceeded", "userRateLimitExceeded", "RATE_LIMIT_EXCEEDED"],
@@ -118,12 +106,10 @@ export function googleErrors(
     },
     detail: ({ status, body }) => {
       const message = asRecord(asRecord(body)["error"])["message"];
-      // The body arrives redacted whole, before anything here cuts it.
       const said = typeof message === "string" ? tokenPrefix(message.trim(), 500) : "";
       return said ? `${provider}: ${said}${/[.!?]$/.test(said) ? "" : "."}` : `${provider} returned HTTP ${status}.`;
     },
     classify: [
-      // Every 3xx the transport lets through (300, 304, 305, 306) is a redirect first.
       ({ status }) =>
         status >= 300 && status < 400
           ? {
@@ -198,9 +184,6 @@ export function googleErrors(
                 `${detail} This account does not have the permission on this item that the action needs — it may be shared view-only, or not shared with this user. Its owner can grant more.`,
             }
           : undefined,
-      // A write that named the revision it was made against hears "the item
-      // moved on" as a refused precondition or an abort. Fixed words, so no
-      // provider ever matches on Google's prose.
       ({ status, facts, operation }) =>
         operation.flags?.["revisionGuarded"] === true &&
         (status === 400 || status === 409) &&
@@ -219,8 +202,6 @@ export function googleErrors(
               advice: " Re-read it, reapply the change to the current version, and retry.",
             }
           : undefined,
-      // Google uses the same reason for a product switched off for this user
-      // and for a stale write, so the classification asserts neither.
       ({ status, facts }) =>
         status === 400 && has(facts, REASONS.precondition)
           ? {
@@ -298,9 +279,6 @@ export function googleErrors(
   };
 }
 
-// --- Value safety ------------------------------------------------------------------
-
-/** One declared operation as a matcher over actual paths: `:name` matches one encoded segment. */
 function templateMatcher(template: string): RegExp {
   const segments = template.split("/").map((segment) => {
     const parameter = /^:([A-Za-z0-9_]+)(.*)$/.exec(segment);
@@ -342,15 +320,8 @@ export function googleSafety(provider: string, operations: readonly VendorOperat
   };
 }
 
-// --- The delegated grant -----------------------------------------------------------
-
 const connections = new WeakMap<object, GoogleConnectionMode>();
 
-/**
- * The checked shared options, parsed once per construction: every definition
- * callback receives the same validated options object, and the key is
- * decoded and checked only the first time.
- */
 function workspaceOf(factory: string, options: Readonly<GoogleWorkspaceOptions>): GoogleConnectionMode {
   let connection = connections.get(options);
   if (!connection) {
@@ -360,7 +331,6 @@ function workspaceOf(factory: string, options: Readonly<GoogleWorkspaceOptions>)
   return connection;
 }
 
-/** True when this connection's options select OAuth mode; validates them on first use. */
 function googleOAuthMode(factory: string, options: Readonly<GoogleWorkspaceOptions>): boolean {
   return isOAuthMode(workspaceOf(factory, options));
 }
@@ -375,7 +345,6 @@ export function googleDelegatedGrant(
   return isOAuthMode(connection) ? undefined : googleGrant(product, connection);
 }
 
-/** Google's OAuth 2.0 endpoints for web-server applications. */
 const GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const GOOGLE_ISSUER = "https://accounts.google.com";
@@ -402,16 +371,12 @@ export function googleOAuth(
     issuer: GOOGLE_ISSUER,
     clientId: connection.client.clientId,
     clientSecret: connection.client.clientSecret,
-    // Google documents client credentials in the token request body.
+    // Upstream: https://developers.google.com/identity/protocols/oauth2/web-server#exchange-authorization-code Google takes the client credentials in the token request body
     tokenEndpointAuthMethod: "client_secret_post",
-    // The account check reads a verified ID token, which needs openid and
-    // email; nothing else is added to the product's own scopes.
     scope: [...product.scopes, ...(accounts !== undefined ? GOOGLE_ACCOUNT_SCOPES : [])].join(" "),
     apiOrigins: [...new Set(baseUrls.map((url) => new URL(url).origin))],
     ...(accounts !== undefined
       ? {
-          // Offer Google's account chooser, so a person signed in to several
-          // accounts picks the allowed one, and keep consent for offline access.
           authorizationParams: { prompt: "select_account consent" },
           account: { identify: googleAccountIdentity(connection.client.clientId), allow: accounts },
         }
@@ -493,7 +458,6 @@ export function googleGrant(product: GoogleProduct, connection: WorkspaceConnect
     if (!ctx)
       return yield* Effect.die(new Error(`${provider} needs the call's connector context to resolve its subject.`));
     const callSignal = yield* Signal;
-    // One resolution per call: a tool that sends several requests acts as one account throughout.
     const tokenRequest = async (): Promise<DelegatedTokenRequest> => ({
       account: connection.account,
       subject: await callMemo(ctx, subjectKey, () => subjectFor(provider, connection.subject, ctx)),
@@ -511,14 +475,12 @@ export function googleGrant(product: GoogleProduct, connection: WorkspaceConnect
       );
     return {
       token: use(async (view) => delegatedToken(await tokenRequest(), view)),
-      // The token a 401 refused is forgotten, never a newer one, then minted anew.
       refresh: (stale: string) =>
         use(async (view) => {
           const request = await tokenRequest();
           await forgetDelegatedToken(request, stale);
           return delegatedToken(request, view);
         }),
-      // Unreachable with GOOGLE_GRANT_RENEWAL, which answers a replay's 401 from its body.
       rejected: Effect.suspend(() =>
         Effect.fail(
           new Refusal({
@@ -558,8 +520,6 @@ export function tagWorkspace(factory: string) {
     if (!isOAuthMode(connection)) tagWorkspaceSubject(connector, connection.subject);
   };
 }
-
-// --- Requests ----------------------------------------------------------------------
 
 type QueryValue = string | number | boolean | readonly (string | number | boolean)[] | undefined;
 
@@ -621,7 +581,6 @@ function noted<T extends object>(failure: T, outcome: GoogleOutcome): T {
   return failure;
 }
 
-/** Query pairs as the legacy transport encoded them: undefined dropped, arrays repeated, values stringified. */
 function queryPairs(query: GoogleRequest["query"]): Array<[string, string]> {
   const pairs: Array<[string, string]> = [];
   for (const [key, value] of Object.entries(query ?? {})) {
@@ -716,8 +675,6 @@ export function googleClient(connection: Connection, index: OperationIndex): Goo
     const status = own?.status;
     const dispatched = own?.request?.dispatched === true;
     if (!dispatched) return noted(failure, { dispatched: false, phase: "before-send" });
-    // Preserve phase evidence for partial-create recovery; settlement and
-    // reconciliation wording belong to the kit.
     const phase: GoogleOutcome["phase"] =
       failure._tag === "TransportFailure"
         ? "awaiting-response"

@@ -1,4 +1,3 @@
-// Stripe's pinned contract, auth, error mapping and framing on the provider kit.
 import { nonBlankText, record } from "../_shared/json.js";
 import { Effect, Schema } from "effect";
 import { ConnectorCallError } from "../../errors.js";
@@ -21,7 +20,6 @@ import type { StripeApiKeyOptions } from "./index.js";
 import type { OperationRef, VendorErrors } from "../../http/errors.js";
 import { withholdEmbeddedUrlsIn } from "../_shared/rest/value-safety.js";
 
-/** Stripe's machine-readable error fields: tokens such as `card_error`, `lock_timeout`, `amount`. */
 interface StripeFacts {
   readonly [name: string]: string | undefined;
   readonly type?: string | undefined;
@@ -78,8 +76,7 @@ export const stripeErrors: VendorErrors<StripeFacts> = {
     );
   },
   classify: [
-    // Stripe did not process the request (docs.stripe.com/rate-limits#object-lock-timeouts):
-    // a definite conflict, safe to retry once the other request finishes.
+    // Upstream: https://docs.stripe.com/rate-limits#object-lock-timeouts Stripe does not process a request that hit a lock timeout
     ({ status, facts }) =>
       status === 429 && facts.code === LOCK_TIMEOUT
         ? {
@@ -131,11 +128,6 @@ const METER_EVENTS_ORIGIN = "https://meter-events.stripe.com";
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 export const READ_CAP_MS = 60_000;
 
-/**
- * POSTs that only read, admitted by `stripe_api_read`. `POST
- * /v1/tax/calculations` is deliberately absent: it persists a Calculation
- * object a later Tax Transaction can reference, and Stripe bills each call.
- */
 const READ_POSTS: readonly RestReadPost[] = [
   ["POST", "/v1/invoices/create_preview", "Computes an upcoming invoice; Stripe persists nothing."],
 ];
@@ -144,11 +136,6 @@ function invalid(message: string): never {
   throw new ConnectorCallError("invalid_args", message);
 }
 
-/**
- * Why this key cannot serve a connector declared for `mode`, or undefined.
- * The key's own prefix carries its mode, so a live key in a sandbox
- * connector (or the reverse) is refused before any request leaves.
- */
 function stripeKeyProblem(key: string, mode: StripeMode): string | undefined {
   if (/^(?:sk|rk)_org_/.test(key)) {
     return "This is a Stripe organization key, which needs a Stripe-Context header this connector does not send. Use one account's secret or restricted key.";
@@ -165,7 +152,6 @@ function stripeKeyProblem(key: string, mode: StripeMode): string | undefined {
   return undefined;
 }
 
-/** Flatten one value Stripe's way: `a[b]=`, indexed arrays, `""` to unset. */
 function flatten(key: string, value: unknown, emit: (key: string, value: string) => void, emptyArrays: boolean): void {
   if (value === undefined) return;
   if (value === null || value === "") return emit(key, "");
@@ -187,22 +173,12 @@ function flatten(key: string, value: unknown, emit: (key: string, value: string)
   invalid(`Stripe parameter ${key} must be a string, number, boolean, object, list, or null.`);
 }
 
-/**
- * A v1 form body: nested objects as `a[b]`, arrays indexed `a[0]`, booleans
- * as `true`/`false`, and `null`, `""`, or `[]` as an empty value, which is
- * how Stripe unsets a field.
- */
 function stripeForm(body: Record<string, unknown>): string {
   const form = new URLSearchParams();
   for (const [key, value] of Object.entries(body)) flatten(key, value, (name, item) => form.append(name, item), true);
   return form.toString();
 }
 
-/**
- * Query parameters. v1 indexes arrays (`expand[0]=…`) like its bodies; v2
- * repeats the key for a list of scalars (`include=a&include=b`), as Stripe's
- * own libraries do. Objects use brackets in both.
- */
 function stripeQuery(query: Readonly<Record<string, unknown>>, v2: boolean): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const [key, value] of Object.entries(query)) {
@@ -227,13 +203,6 @@ function expansions(call: RestCall): string[] {
   return [...read(call.query["expand"]), ...read(record(call.body)["expand"])];
 }
 
-/**
- * Reviewed refusals that depend on arguments; the value-safety table
- * (`value-safety.ts`) refuses whole operations. Each expansion returns a
- * secret the caller could not otherwise read through Connecta: a Stripe Apps
- * secret's value, or a full Issuing card number or CVC, which an Issuing
- * authorization, transaction, or token can embed as well as the card itself.
- */
 function refuse(call: RestCall): string | undefined {
   const expanded = expansions(call);
   if (/^\/v1\/apps\/secrets(?:\/|$)/.test(call.path) && expanded.some((path) => /(?:^|\.)payload$/.test(path))) {

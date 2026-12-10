@@ -1,5 +1,4 @@
 import { asRecord, asArray } from "../_shared/json.js";
-// CCB v2 curated projections, bound numbered pages and reviewed POST data search.
 import { Effect, Schema } from "effect";
 import { type ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -31,7 +30,6 @@ function compact<T extends object>(value: T): Compact<T> {
   ) as Compact<T>;
 }
 
-/** An object that is empty after compaction reads as absent. */
 function present(value: JsonRecord): JsonRecord | undefined {
   return Object.keys(value).length > 0 ? value : undefined;
 }

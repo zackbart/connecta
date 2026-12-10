@@ -1,6 +1,5 @@
 import { isRecord, nonBlankText, record } from "../_shared/json.js";
 import { decodeBase64 } from "../../bytes.js";
-// Cloudflare's pinned REST contracts, confinement, framing and failure semantics.
 import { responseMedia } from "../_shared/rest/response-media.js";
 import { EXCLUSIVE_PATH_IDS } from "./lib/path-bounds.js";
 import { RESPONSE_MEDIA } from "./lib/response-media.js";
@@ -45,7 +44,6 @@ import { cloudflareDiscovery } from "./lib/discovery.js";
 import type { CloudflareOptions } from "./index.js";
 import { CLOUDFLARE_API_BASE, type CloudflareRestOptions, type CloudflarePin } from "./lib/config.js";
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-/** Zone-ownership reads a pin check may spend: per tool call, and per five minutes per connector. */
 const MAX_LOOKUPS_PER_CALL = 3;
 const MAX_LOOKUPS_PER_WINDOW = 60;
 const LOOKUP_WINDOW_MS = 300_000;
@@ -179,13 +177,6 @@ export const UPLOADS: ReadonlyArray<readonly [method: string, template: string]>
   ["PUT", "/zones/{zone_id}/snippets/{snippet_name}"],
 ];
 
-/**
- * Operations with no account or zone in their path that a pinned connector
- * still admits, each holding to the pin some other way: the identity reads
- * name only the credential's own user, the three lists are filtered to the
- * pin, zone creation must name a pinned account, and the rest is public data.
- * Every other unscoped operation is refused under a pin (default deny).
- */
 const PIN_SAFE_UNSCOPED: ReadonlySet<string> = new Set([
   "GET /user",
   "GET /user/tokens/verify",
@@ -194,8 +185,6 @@ const PIN_SAFE_UNSCOPED: ReadonlySet<string> = new Set([
   "POST /zones",
   "GET /memberships",
   "GET /ips",
-  // CWS category definitions and filter-builder schema are global catalogs,
-  // not account policy, credential, or deployment records.
   "GET /cws/categories/apis",
   "GET /cws/categories/applications",
   "GET /cws/categories/applications/{application_key}/versions",
@@ -206,7 +195,6 @@ const PIN_SAFE_UNSCOPED: ReadonlySet<string> = new Set([
   "POST /graphql",
 ]);
 
-/** Why each family of unscoped operations is refused under a pin; `test` checks every one is covered. */
 const PIN_REFUSED_UNSCOPED: Readonly<Record<string, string>> = {
   accounts: "creates or moves accounts outside the pin",
   analytics: "queries datasets across every account; use POST /accounts/{account_tag}/analytics/sql",
@@ -241,7 +229,6 @@ const HEADER_VALUES: Readonly<Record<string, readonly string[]>> = {
   "cf-r2-storage-class": ["Standard", "InfrequentAccess"],
 };
 
-/** Path parameters whose values may carry an encoded "/": R2 object keys and KV key names. */
 const SLASH_PARAMS = ["object_key", "key_name"];
 
 type JsonRecord = Record<string, unknown>;
@@ -298,22 +285,6 @@ function errorCodes(errors: EnvelopeError[]): Set<number> {
   return codes;
 }
 
-/**
- * Credential-shaped Cloudflare error codes that are *not* already implied by a
- * 401 or 403: a missing or malformed `Authorization` header, and the legacy
- * key/email headers. These arrive on HTTP 400, so status alone would misfile
- * them as an argument problem the agent could repair.
- *
- * Deliberately excludes 10000. Cloudflare returns 10000 for "Authentication
- * error" but has also been observed reusing it as a generic validation code,
- * so routing on it would risk telling an agent its token was broken when its
- * arguments were. Genuine 10000 auth failures arrive with 401 or 403.
- *
- * Cloudflare publishes no table mapping codes to causes; these six come from
- * community reports and probing. Prefer `verify_credential` when a diagnosis
- * matters. Cloudflare also rate-limits authentication failures separately
- * (429 with code 10502), one more reason to verify once rather than retry.
- */
 const AUTH_ERROR_CODES = new Set([1001, 6003, 6111, 9103, 9106, 9107]);
 
 /**
@@ -392,8 +363,6 @@ function isEnvelope(body: unknown): body is JsonRecord {
   return typeof value["success"] === "boolean" && ("result" in value || "errors" in value);
 }
 
-// --- Pins --------------------------------------------------------------------
-
 const ACCOUNT_KEYS = new Set(["account_id", "accountId", "account.id", "account_tag", "accountTag"]);
 const ZONE_KEYS = new Set(["zone_id", "zoneId", "zone.id", "zone_tag", "zoneTag"]);
 
@@ -411,7 +380,6 @@ function pathIds(call: RestCall): { accounts: string[]; zones: string[]; templat
   return { accounts, zones, template };
 }
 
-/** Every account and zone id a call names in its path, query, or top-level body. */
 function scopeIds(call: RestCall): { accounts: string[]; zones: string[]; template: readonly string[] } {
   const { accounts, zones, template } = pathIds(call);
   const scan = (source: JsonRecord): void => {
@@ -433,8 +401,6 @@ function scopeIds(call: RestCall): { accounts: string[]; zones: string[]; templa
   if (zone) zones.push(zone);
   return { accounts, zones, template };
 }
-
-// --- Framing -----------------------------------------------------------------
 
 /** A pre-framed upload body, carried through `RestCall.body` to `encode`. */
 export class RawUpload {
@@ -463,8 +429,6 @@ function queryOf(call: RestCall): RestFraming["query"] {
   }
   return query;
 }
-
-// --- The vendor ----------------------------------------------------------------
 
 class CloudflareIndex extends OperationIndex {
   override contract(...args: Parameters<OperationIndex["contract"]>) {
@@ -538,7 +502,6 @@ const OBJECT_DOWNLOADS = new Set([
   "/accounts/{account_id}/r2/buckets/{bucket_name}/objects/{object_key}",
   "/accounts/{account_id}/storage/kv/namespaces/{namespace_id}/values/{key_name}",
 ]);
-/** Reviewed repairs for the pin's script label and caller-controlled object media. */
 function cloudflareResponseMedia(status: number, operation: OperationRef, contentType = "") {
   if (status < 200 || status > 299 || operation.flags?.["ownership"] === true) return undefined;
   const path = operation.template.replace(/:([^/]+)/g, "{$1}");
@@ -592,7 +555,6 @@ export const safety = (): SafetyOptions => {
           : SAFETY.redact(body, operation.method, canonical(operation)),
       withholdsErrors: (operation) =>
         operation.method === "POST" && operation.template === "/graphql" ? false : reviewed.withholdsErrors(operation),
-      // The table applies to the envelope and again to its result, as redact does.
       withholds: (operation) => {
         const hint = reviewed.withholds!(operation);
         return (path) =>
@@ -687,10 +649,7 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
   const { auth, pin } = options;
   const pinnedAccounts = pin?.accountIds ? new Set(pin.accountIds) : undefined;
   const pinnedZones = pin?.zoneIds ? new Set(pin.zoneIds) : undefined;
-  // --- Pin enforcement (default deny) ---------------------------------------
-  /** Zone id → owning account id, learned from a GET /zones/{id} read or a zone list. */
   const owners = new Map<string, string>();
-  /** Times of internal ownership reads, bounded per rolling window. */
   const lookups: number[] = [];
   const lookupKey = {};
   const pinRefusal = (what: string): never => {
@@ -708,11 +667,6 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
   const assertAccount = (account: string): void => {
     if (!pinnedAccounts?.has(account)) pinRefusal(`Account ${account}`);
   };
-  /**
-   * Charge one internal ownership read: at most `MAX_LOOKUPS_PER_CALL` per
-   * tool call and `MAX_LOOKUPS_PER_WINDOW` per five minutes per connector, so
-   * one call cannot spend the user's shared request limit on pin checks.
-   */
   const chargeLookup = (ctx: NonNullable<import("../../types.js").ConnectorContext>): number => {
     const state = callMemo(ctx, lookupKey, () => ({ used: 0 }));
     const used = state.used;
@@ -763,7 +717,6 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
               return Dispatches.use((dispatches) => {
                 const own = dispatches.filter((dispatch) => dispatch.operation?.flags?.["ownership"] === true).at(-1);
                 const length = Number(own?.headers?.get("content-length"));
-                // Legacy pin reads swallowed a streamed-body decode failure, but not a declared ceiling.
                 return own?.status === 200 && !(length > MAX_RESPONSE_BYTES)
                   ? Effect.succeed({ status: 200, data: undefined })
                   : Effect.fail(error);
@@ -832,7 +785,6 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
       });
       for (const zone of zones) yield* assertZone(zone);
     });
-  /** A pinned connector's account and zone lists show only what the pin admits. */
   const filterListed = (op: Operation, result: unknown): unknown => {
     if (!pin || op.method !== "GET" || !Array.isArray(result)) return result;
     if (op.path === "/accounts") return result.filter((item) => pinnedAccounts?.has(String(record(item)["id"])));
@@ -851,7 +803,6 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
     return result;
   };
 
-  // --- Framing ---------------------------------------------------------------
   const encode = (call: RestCall): RestFraming => {
     const query = queryOf(call);
     const headers: Record<string, string> = { ...call.headers };
@@ -889,7 +840,6 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
     return { query, headers, body: call.body };
   };
 
-  /** Fill configured default ids into `{account_id}` and `{zone_id}` placeholders. */
   const fillDefaults = (path: string): string => {
     if (!options.accountId && !options.zoneId) return path;
     const parts = path.split("/");
@@ -908,8 +858,6 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
   };
 
   const scope = (call: RestCall): RestCall => {
-    // NDJSON operations take a list of records; frame it before validation,
-    // so the index checks the string the vendor receives.
     const type = (operations.bodyType(call.op) ?? "").toLowerCase();
     if (/ndjson|jsonl/.test(type)) {
       let rows: unknown[] | undefined;
@@ -942,7 +890,6 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
     return call;
   };
 
-  /** Argument- and auth-dependent refusals; the table's own run in the generic tools. */
   const refuse = (call: RestCall): string | undefined => {
     const { method, op } = call;
     if (method === "GET") return undefined;
@@ -952,13 +899,11 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
     return undefined;
   };
 
-  /** Next page: page numbers from result_info, or a cursor. */
   const page = (body: unknown, call: RestCall): RestPage | undefined => {
     if (!isEnvelope(body)) return undefined;
     const info = record(body["result_info"]);
     if (Object.keys(info).length === 0) return undefined;
     const rawCursor = nonBlankText(info["cursor"]) ?? nonBlankText(record(info["cursors"])["after"]);
-    // Never echo or offer a modified cursor: it would not address the next page.
     const cursor = rawCursor === undefined || withholdEmbeddedUrlsIn(rawCursor) === rawCursor ? rawCursor : undefined;
     if (cursor !== undefined || "cursor" in info || "cursors" in info) {
       const accepted = new Set(operations.contract(call.op).parameters.map((parameter) => parameter.name));
@@ -1048,8 +993,6 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
             result !== body["result"] &&
             Array.isArray(result)
           ) {
-            // Validate before dropping estate-wide counts; retain only page-level
-            // continuation metadata, never an unfiltered total for the pinned scope.
             cloudflarePage.next(body, { path: call.path, query: call.query, headers: {} });
             const original = record(info);
             const totalPages =

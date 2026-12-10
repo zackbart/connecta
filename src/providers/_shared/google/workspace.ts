@@ -1,63 +1,3 @@
-/**
- * Google Workspace access in one of two modes, chosen per connection.
- *
- * OAuth mode (`oauth` + `authScope`) is the ordinary downstream OAuth grant:
- * each signed-in person connects their own Google account (`"personal"`), or
- * a maintainer connects one account for the pools that list the connection
- * (`"shared"`). Core owns the grant, its storage, renewal and consent; this
- * module only validates the client and names Google's endpoints.
- *
- * Delegation mode (`serviceAccount` + `subject`) is Google Workspace access as
- * the person calling, with no per-user consent:
- * a service account with domain-wide delegation mints a token *as* the user
- * the deployment maps the admitted caller to. The foundation each Workspace
- * product provider builds on; never its own export.
- *
- * Whose account. `ConnectorContext` carries no identity, and a deployment's
- * own connector never learns its caller (`src/connector-caller.ts`). A
- * maintained Workspace provider is the second sanctioned reader of that
- * channel (PRINCIPLES.md INV-3, #678): deployment config supplies
- * `subject`, a function from the admitted `AuthenticatedIdentity` to a
- * Workspace address, and the provider reads the identity core attached beside
- * the context. An agent, which has no Workspace account, acts instead as the
- * `owner` of the pool it came through, which core copies from that pool's
- * config beside the identity; the mapping never sees an agent. In a pool
- * without an owner the connector is absent for agents (core's scoped
- * registry view hides it), and this provider still fails `auth_required` if
- * one reaches it anyway. A fixed
- * `subject` address is every caller's, owners aside. No tool argument,
- * header, or program can name the subject — every product's base URL is
- * confined beneath `users/me`, or its product's equivalent, so the token's
- * subject is the only account a request reaches.
- * A call with no admitted caller, one an open deployment admitted without
- * authentication (the mapping is never asked about it), or one the mapping
- * answers `undefined` for, fails `auth_required` before anything leaves the
- * host. Catalogs need no subject: tools are static.
- *
- * This module owns shared options, connection parsing and subject resolution.
- * `kit.ts` builds the delegated grant, Google error mapping and request adapter
- * on these foundations; `service-account.ts` owns token exchange and caching.
- *
- * Setup, once per Workspace, shared by every product:
- *
- * 1. In a Google Cloud project, enable each product's API (Gmail API, Google
- *    Drive API, …).
- * 2. Create a service account. It needs no IAM role: delegation, not project
- *    permission, is what reaches user data.
- * 3. Create a JSON key for it. An organization policy
- *    (`iam.disableServiceAccountKeyCreation`, on by default for newer
- *    organizations) may refuse; an org policy administrator can override it
- *    for this project alone.
- * 4. Copy the service account's numeric client ID (Details → Advanced
- *    settings, or the key's `client_id`).
- * 5. As a Workspace super admin: Admin console → Security → Access and data
- *    control → API controls → Manage Domain Wide Delegation → Add new, with
- *    that client ID and *exactly* the scopes each product provider lists, comma
- *    separated. A grant can take up to 24 hours to apply.
- * 6. Pass the key to the provider from the deployment's secrets, and map the
- *    admitted identity to a Workspace address in `subject`. Give each pool
- *    agents use an `owner`, the address they act as there.
- */
 import { keys, optionsOf } from "../../../config-schema.js";
 import { callerOf } from "../../../connector-caller.js";
 import { CALL_ADMISSION, ACCOUNT, MEMBERS } from "../../../connectors/option-shapes.js";
@@ -107,28 +47,15 @@ export interface GoogleOAuthClient {
   clientSecret: string;
 }
 
-/** Options every Workspace product provider shares, whichever mode. */
 interface GoogleWorkspaceCommonOptions {
-  /** What this connection is for, appended to the maintained guide. */
   purpose: string;
-  /** Human-readable display name. */
   title?: string;
-  /** Organization-specific conventions appended to the maintained guide. */
   instructions?: string;
-  /**
-   * Optional per-runtime call-admission policy. Google meters Workspace APIs
-   * per user and per project, so none is declared by default.
-   */
   callAdmission?: ConnectorCallAdmissionPolicy;
-  /** Connector-specific inline result limit; omit to inherit the deployment. */
   maxResultBytes?: number;
-  /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
-  /** The account of a product this connector reaches, for display; see `Connector.account`. */
   account?: NonNullable<ProviderOptions["account"]>;
-  /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
-  /** API base override for a proxy or test double. */
   baseUrl?: string;
 }
 
@@ -147,32 +74,14 @@ export interface GoogleServiceAccountOptions extends GoogleWorkspaceCommonOption
   accounts?: never;
 }
 
-/** OAuth mode: the downstream OAuth grant of a connected Google account. */
 interface GoogleOAuthOptions extends GoogleWorkspaceCommonOptions {
-  /** The deployment's Google OAuth client. */
   oauth: GoogleOAuthClient;
-  /**
-   * Whose Google account the grant is: `"personal"` gives each signed-in
-   * person their own (agents never see the connection), `"shared"` is one
-   * account a maintainer connects for every caller the pools admit.
-   */
   authScope: "personal" | "shared";
-  /**
-   * Which Google accounts may be connected; omitted, any account may. Each
-   * rule is an address or `{ domain }` (a Google Workspace domain, matched on
-   * Google's hosted-domain claim). `"shared"` takes the one account's rules.
-   * `"personal"` takes rules for everyone, or a map from person (a bare
-   * principal id, as pool members name people) to their rules, with `"*"`
-   * for everyone else; a person with no entry cannot connect. Checked when
-   * the person finishes consent, before anything is stored; adds the
-   * `openid` and `email` scopes to the consent.
-   */
   accounts?: GoogleOAuthAccounts;
   serviceAccount?: never;
   subject?: never;
 }
 
-/** The Google accounts an OAuth-mode connection may bind; see {@link GoogleOAuthOptions.accounts}. */
 type GoogleOAuthAccounts = OAuthPersonalAccounts;
 
 /** Every Workspace product provider's options: exactly one mode. */
@@ -191,7 +100,6 @@ export const GOOGLE_WORKSPACE_OPTIONS = optionsOf<GoogleWorkspaceOptions>()({
     "authScope",
     "accounts",
   ),
-  // A string is the key's JSON; only the object form has keys to check.
   serviceAccount: optionsOf<GoogleServiceAccount>()(keys("clientEmail", "privateKey", "clientId")),
   account: ACCOUNT,
   members: MEMBERS,
@@ -265,7 +173,6 @@ export function workspaceConnection(factory: string, options: GoogleWorkspaceOpt
   return { purpose, account, subject };
 }
 
-/** Validate OAuth mode's client and grant ownership; never quotes a value. */
 function oauthClient(
   factory: string,
   options: GoogleOAuthOptions,
@@ -292,7 +199,6 @@ function oauthClient(
       `${factory}() OAuth mode requires authScope: "personal" (each signed-in person connects their own Google account) or "shared" (a maintainer connects one account for the pools that list this connection).`,
     );
   }
-  // Checked here, by this option's own path; core checks the same rules again.
   if (options.accounts !== undefined) allowedAccounts(options.accounts, options.authScope, `${factory}() accounts`);
   return {
     client: Object.freeze({ clientId: clientId!.trim(), clientSecret: clientSecret! }),
@@ -318,19 +224,12 @@ export async function subjectFor(
       `${provider} acts as the signed-in Workspace user, and this call has no admitted caller (a scheduled run, or a context no request admitted). Use a fixed subject for work with no caller.`,
     );
   }
-  // An open deployment admits every request as the anonymous actor. That is
-  // a caller, but not anyone, and the mapping never gets to decide otherwise.
   if (!caller.authenticated) {
     throw new ConnectorCallError(
       "auth_required",
       `${provider} acts as the signed-in Workspace user, and this deployment admitted the call without authentication. Configure inbound auth, or a fixed subject for shared use.`,
     );
   }
-  // An agent has no Workspace account of its own. It acts as the owner of the
-  // pool it came through, which core copied from that pool's config, and the
-  // mapping, which answers for people, is never asked about it.
-  // Core's scoped view already hides the connector from an agent without an
-  // owner; this refusal is the fallback for any context built without it.
   if (caller.identity.agent !== undefined) {
     if (caller.pool !== undefined && isWorkspaceAddress(caller.poolOwner)) return caller.poolOwner;
     throw new ConnectorCallError(

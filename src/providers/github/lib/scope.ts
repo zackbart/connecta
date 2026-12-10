@@ -128,8 +128,6 @@ export class ScopePolicy {
 
   bindAlias(t: Target, grant: GitHubScope): void {
     const name = `${t.owner}/${t.repo}`;
-    // Only authenticated installation metadata can introduce an alias. Keep
-    // the stricter grant when multiple configured names bind the same ID.
     const previous = this.aliases.get(name);
     if (!previous || grant.access === "read" || (previous.access === grant.access && grant.workflows !== "write")) {
       if (this.aliases.size >= 256 && !this.aliases.has(name)) this.aliases.delete(this.aliases.keys().next().value!);

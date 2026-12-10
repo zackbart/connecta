@@ -1,6 +1,5 @@
 import type { OpenApiData } from "../../_shared/rest/operation-index.js";
 
-// Reviewed workflow synonyms supplement, rather than replace, every pinned action/resource word.
 const summaries: Readonly<Record<string, string>> = {
   "GET /zones": "Find domains and zones by name or account",
   "GET /zones/{zone_id}": "Get zone details and domain configuration",
@@ -19,8 +18,6 @@ export function cloudflareDiscovery(data: OpenApiData): OpenApiData {
     ops: data.ops.map(([method, path, id, summary, tag, server]) => {
       const reviewed = summaries[`${method} ${path}`];
       const combined = reviewed ? `${reviewed} (${summary})` : summary;
-      // The vendor calls deployment "upload"; keep that action and add the
-      // reviewed deployment category beside the original resource category.
       const category =
         method === "PUT" && path === "/accounts/{account_id}/workers/scripts/{script_name}"
           ? tags.push(`${data.tags[tag]} (Worker deploy)`) - 1

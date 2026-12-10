@@ -1,4 +1,3 @@
-/** Same meeting outcome and independent grader on Node/SQLite and native Workers/D1. */
 import { isDeepStrictEqual as same } from "node:util";
 import { GRANOLA_KEY, GRANOLA_PHOTO, GRANOLA_NOTE, GRANOLA_FOLDER, GRANOLA_SPACE } from "./fake.js";
 import { deliveredValues } from "../../../../eval/tasks/correctness.js";
@@ -68,9 +67,7 @@ const GRANOLA_TASK: ActiveTask = {
     let answer: Record<string, any> = {};
     try {
       answer = JSON.parse(trace.finalAnswer ?? "");
-    } catch {
-      /* Missing answer fails. */
-    }
+    } catch {}
     const state = world.fakes.granola.state;
     const calls = world.ledger.calls.filter((c) => c.service === "granola");
     const reads = calls.filter((c) => c.kind === "read" && c.outcome === "ok");

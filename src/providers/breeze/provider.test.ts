@@ -1,5 +1,3 @@
-// Breeze uses GET for writes as well as reads. These regressions exercise
-// hatch admission, credential probes, projection and input decoding.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -41,7 +39,6 @@ beforeEach(() => {
       method: init.method ?? "GET",
       headers: Object.fromEntries(new Headers(init.headers).entries()),
     });
-    // Breeze labels JSON responses text/html; the stub does the same.
     return new Response(text, {
       status: next.status ?? 200,
       headers: { "content-type": "text/html; charset=UTF-8", ...next.headers },
@@ -243,7 +240,6 @@ it("INV-5: calendar credentials stay removed across vendor response envelopes", 
       { path: "/events/calendars/list", ...(fields ? { fields } : {}) },
       ctx,
     );
-    // Withheld credentials match nothing; the report names positions and declared properties only.
     expect(result).toEqual({
       status: 200,
       data: [fields ? { id: 0 } : { id: 0, name: "Main", color: "blue" }],

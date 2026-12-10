@@ -2,9 +2,6 @@ import { valueSafety, safe, redact, refuse, type ValueSafetyTable } from "../_sh
 import { githubIndex } from "./lib/discovery.js";
 import { READ_PERMISSIONS, RELEASE_PERMISSIONS, INTERNAL_READS, MERGE } from "./lib/operations.js";
 
-// Reviewed pinned success paths. Temporary clone tokens and upload destinations
-// stay withheld; security-feature settings and public commit signatures carry
-// no authentication material. No vendor-wide credential-name exemption.
 const RESPONSE_PATHS: Readonly<
   Record<string, { readonly redact: readonly string[]; readonly keep: readonly string[] }>
 > = {
@@ -228,9 +225,6 @@ export const SAFETY: ValueSafetyTable = {
           `${op.method} ${op.path}`,
           githubIndex
             .fields(op)
-            // The index declares exhaustive roots, not every nested record.
-            // Scan each root's complete value so nested commit messages and
-            // search/repository descriptions receive the same URL protection.
             .filter((f) => f.in === "response" && /^(?:\[\]\.)?[^.[\]]+$/.test(f.path))
             .map((f) => f.path),
         ]),

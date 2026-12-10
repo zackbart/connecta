@@ -1,6 +1,5 @@
 import { vercel } from "./index.js";
 type Options = Parameters<typeof vercel>[1];
-// Offline token-authenticated authored tools; hosted MCP uses a generic connection.
 const options: Options = { "purpose":"Audit fixture", "auth":{"type":"token"} };
 export const fixture = {
   name: "vercel",

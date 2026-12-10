@@ -76,9 +76,6 @@ export const authenticate = Effect.gen(function* () {
       `No Planning Center personal access token is configured for this connector; it needs both the Application ID and the Secret. ${routePhrases(routes).authorizeFor("recovery options")}. When available, an operator can add the token in this connection in the operator UI.`,
     );
   }
-  // HTTP Basic is `id:secret` in Latin-1 base64. A colon in the id, or any
-  // whitespace or non-ASCII character, is a pasting mistake no real token
-  // contains — and btoa would either throw or frame it ambiguously.
   if (applicationId.includes(":") || /[^\x21-\x7e]/.test(applicationId + secret)) {
     return yield* fail(
       "auth_required",
@@ -87,10 +84,8 @@ export const authenticate = Effect.gen(function* () {
   }
   return { Authorization: `Basic ${btoa(`${applicationId}:${secret}`)}` };
 });
-/** A request any tool makes: the app is read from the path, never passed. */
 interface PlanningCenterRequest {
   method: GuardedRequest["method"];
-  /** `/<app>/v2/...`, exactly as Planning Center documents it. */
   path: string;
   query?: Query;
   body?: unknown;
@@ -102,11 +97,6 @@ export function isApp(value: string): value is PlanningCenterApp {
   return (PLANNING_CENTER_APPS as readonly string[]).includes(value);
 }
 
-/**
- * The product a path addresses, read after URL normalization — the same
- * normalization the guarded transport applies — so `..` cannot carry a request
- * from `/people/v2` to `/oauth` or anywhere else outside a product.
- */
 function appForPath(path: string, apps: readonly PlanningCenterApp[]): PlanningCenterApp {
   let normalized: string | undefined;
   if (path.startsWith("/") && !path.startsWith("//")) {
@@ -140,14 +130,6 @@ export const APP_TITLES: Readonly<Record<PlanningCenterApp, string>> = {
   api: "API",
 };
 
-/**
- * A path's segments, each percent-decoded once, or a refusal when the path is
- * not literal. While a product is excluded no path may lean on normalization:
- * a dot segment, an empty segment, a backslash, whitespace, or an encoded
- * `/`, `\`, `?`, `#`, or `%` could each mean one thing here and another to a
- * server that decodes or resolves it, so none is admitted at all rather than
- * reasoned about.
- */
 function literalSegments(path: string): string[] {
   const ambiguous = () =>
     new ConnectorCallError(
@@ -170,37 +152,10 @@ function literalSegments(path: string): string[] {
   });
 }
 
-/**
- * People resources a list is built from or answers with. A list's conditions
- * can draw on any product — a Giving condition makes a donor list — and one
- * list can be a condition of another, so while any product is excluded none
- * of them is read, by path or by `include`.
- */
 const LIST_RESOURCES: ReadonlySet<string> = new Set(["lists", "list_results", "rules", "conditions"]);
 
-/** The webhook subscription collections, current and 2018-08-01. */
 const SUBSCRIPTION_COLLECTIONS: ReadonlySet<string> = new Set(["webhook_subscriptions", "subscriptions"]);
 
-/**
- * Refuse, before anything is sent, a request that would reach an excluded
- * product. It reads literal segments, so it runs twice: on the path as given,
- * and on the exact URL the transport is about to fetch (`admit`), which is the
- * one that counts. Five doors lead to an excluded product:
- *
- * - its own paths, in any case or percent-encoding of a literal segment;
- * - People lists, rules, conditions, and results, whose criteria can come from
- *   the excluded product, by path or by `include`;
- * - a new webhook subscription to its events, which delivers its records to
- *   any URL — so a new subscription must name a reachable product's event;
- * - an existing subscription, changed by id: a path names a subscription by
- *   id, not by product, so no subscription is enabled, disabled, deleted, or
- *   re-keyed while any product is excluded; and
- * - webhook event and delivery payloads, which carry the record that fired
- *   them, refused for every subscription for the same reason.
- *
- * People documents no other `include` or attribute that reaches another
- * product's records.
- */
 function refuseExcluded(
   segments: readonly string[],
   query: Iterable<[string, string]>,
@@ -222,15 +177,6 @@ function refuseExcluded(
   const lower = segments.map((segment) => segment.toLowerCase());
   const app = lower[0] ?? "";
   if (isApp(app) && excluded.has(app)) throw disabled(app, "does not reach its endpoints");
-  // Lists are refused and workflows are not. A list is a live query: reading
-  // it evaluates its conditions, Giving ones included, at read time, so it
-  // is the excluded product's API by another path. A workflow card is a
-  // stored People record. A Giving automation can create one, but so can
-  // staff, and once created it is People data, like a note or custom field
-  // value typed from a donor's details. Exclusion guards products' APIs,
-  // not provenance; refusing workflows would cost every exclusion a core
-  // People feature and argue equally for notes, fields, forms, and groups.
-  // The hard boundary is the token user's own per-product permissions.
   const lists =
     "a People list's conditions can draw on a disabled product, so this connection reads no list, list result, rule, or condition.";
   if (app === "people" && lower.some((segment) => LIST_RESOURCES.has(segment))) throw because(lists);
@@ -269,12 +215,6 @@ function refuseExcluded(
   if (excluded.has(event)) throw disabled(event, "cannot subscribe to its webhook events");
 }
 
-/**
- * The exclusion, enforced on the exact URL about to be fetched: after the
- * transport has resolved and encoded it, so what is checked is what Planning
- * Center routes. The origin and base path are asserted again here, not taken
- * on trust from the confinement before it.
- */
 function admit(baseUrl: string, url: URL, request: GuardedRequest, excluded: ReadonlySet<PlanningCenterApp>): void {
   const base = new URL(baseUrl);
   const basePath = base.pathname.replace(/\/+$/, "");
@@ -361,7 +301,6 @@ export const PlanningCenterApi = indexedVendor("Planning Center", PCO_INDEX, [ge
 const reviewedSafety = valueSafety(TABLE, () => PCO_INDEX);
 export const safety: SafetyOptions = {
   reviewed: restSafety(reviewedSafety, PCO_INDEX),
-  // These are permanently omitted, independent of any tool or deployment argument.
   sensitiveFields: { names: ["authenticity_secret", "secret", "ical_code"], choice: "drop" },
 };
 
@@ -402,7 +341,6 @@ export const PCO_NAMED = {
   "POST /people/v2/people/{person_id}/workflow_cards/{workflow_card_id}/restore": "apply_workflow_card_action",
 } as const;
 
-/** Native collection offset metadata, read only after response safety. */
 const pcoPage: HatchPageAdapter = {
   param: "offset",
   in: "query",
@@ -541,8 +479,6 @@ export function pcoBinding({
     refuse: (call) => {
       const refusal = PCO_REFUSALS[`${call.op.method} ${call.op.path}`];
       if (refusal) return refusal;
-      // The shared hatch keeps its other-server guard. This binding is JSON
-      // only, stricter than the hatch's default JSON-or-form body admission.
       const type = PCO_INDEX.bodyType(call.op)?.split(";", 1)[0]!.trim().toLowerCase();
       return type && !/^application\/(?:[^/]+\+)?json$/.test(type)
         ? "This Planning Center operation takes a non-JSON body, which this connection does not send."

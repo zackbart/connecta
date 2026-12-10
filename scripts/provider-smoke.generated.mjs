@@ -116,7 +116,6 @@ var fixture8 = {
   create(id = "fixture", overrides = {}) {
     return github(id, { ...options8, ...overrides });
   },
-  // Scope-aware REST conventions are covered by provider-local fixtures.
   conventions: void 0
 };
 

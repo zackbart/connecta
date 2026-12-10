@@ -1,41 +1,3 @@
-// Cloudflare's reviewed value-safety table, on the shared mechanism in
-// `../_shared/rest/value-safety.ts`: every operation the detector flags in
-// the pinned spec (`value-safety.candidates.json`) has one verdict here, and
-// `value-safety.node.test.ts` runs the shared harness over it.
-//
-// - `refuse`: the operation exists to mint, rotate, or hand back a credential
-//   (or move money through a payment secret), or lacks a reviewed response
-//   contract; nothing is sent.
-// - `redact`: the operation is useful, and these field paths carry a
-//   credential or stored secret; they are replaced before the result is
-//   returned, on every method. A path ending in `#url` keeps only the URL's
-//   scheme and host.
-// - `safe`: no credential value comes back; `keep` names credential-named
-//   fields reviewed as metadata, which the key-name heuristic leaves alone.
-//
-// Paths are dot paths into the data a tool returns (Cloudflare's `result`,
-// or the whole body when it is not an envelope); lists are traversed
-// implicitly and `*` matches every key of an object.
-// Embedded URL verdict: reviewed paths + global signing parameters.
-// Evidence: digest-verified schema revision 843eae2fbf4fe774ef9c91021dd34017ac9c970a:
-// builds_BuildLogsResponse.lines (timestamp/log-message tuples),
-// pages_deployment_log.data.line and workers-observability_query_results
-// events.events and invocations.* -> telemetry_event.$metadata.message/error
-// and source (raw string/object log payload). Exact operations
-// and paths are below, after envelope unwrapping. All vendor error text is
-// scanned too; ordinary code/key links can be false positives in diagnostics.
-// DNS TXT content, KV values, Access custom_html, Waiting Room custom_page_html
-// and other operator/application content retain generic query parameters.
-// Literal X-Amz-/X-Goog- Signature/Credential/Security-Token values are withheld
-// in every decoded string. Binary/base64 response bodies (including Worker
-// JavaScript served as application/javascript) are not decoded or scanned.
-// Recording/download/upload capabilities retain their structured-field rules.
-// The review found no documented Cloudflare-minted links embedded in other
-// free text, including AI Search item/job logs, and justifies no
-// Cloudflare/R2/S3-wide file-host policy. The new Cloudforce match responses
-// omit schemas; both operations are refused until their response contracts
-// can be reviewed, including their error bodies.
-
 import {
   redact as reviewed,
   refuse,
@@ -64,7 +26,6 @@ const METADATA = "Returns names, ids, status, and timestamps; no credential valu
 const REVOKES = "Revokes or deletes; returns no credential value.";
 const CALLER_SUPPLIED = "The caller supplies the secret; the response returns only its name and metadata.";
 
-/** The reason a bare `redact(...)` verdict states: the reviewed paths are the finding. */
 const CARRIES = "These fields carry a credential or a stored secret value; they are redacted, the rest returned.";
 
 const redact = (...paths: string[]) => reviewed(CARRIES, paths);
@@ -107,12 +68,6 @@ const IDENTITY_PROVIDER = reviewed(
   ["config.client_secret", "scim_config.secret"],
   ["config.prompt", "config.attributes", "config.claims"],
 );
-/**
- * Environment variable values are redacted wherever they appear, names and
- * types kept. Cloudflare returns plain-text variables in the clear, and
- * operators routinely put API keys in them (a Stripe key in a Pages
- * variable); the value stays readable in the dashboard.
- */
 const PAGES_PROJECT = reviewed(
   "Pages projects and deployments embed environment variable values.",
   [
@@ -140,11 +95,6 @@ const LIVE_INPUT = reviewed(
   ["rtmps.url", "rtmpsPlayback.url", "srt.url", "srtPlayback.url", "webRTCPlayback.url"],
 );
 const WORKER_SECRET = redact("text", "key_base64", "key_jwk", "*.text", "*.key_base64", "*.key_jwk");
-/**
- * Worker bindings: plain-text and JSON binding values are redacted (the same
- * judgment as environment variables: they are often credentials in
- * practice); names, types, and resource ids are kept.
- */
 const WORKER_BINDINGS = redact("bindings.text", "bindings.json");
 const WORKER_VERSION = redact("assets.jwt", "bindings.text", "bindings.json", "env.*.text", "env.*.json");
 const ZARAZ = redact(
@@ -156,12 +106,6 @@ const ZARAZ = redact(
   "*.config.debugKey",
 );
 const TSIG = redact("secret");
-/**
- * Rulesets: a transform rule's static header value is sent to the origin or
- * the visitor and can be a credential (`Authorization: Bearer …`); its name,
- * operation, and expression stay. Cache-key cookie and header lists, logged
- * cookie fields, and exposed-credential expressions name fields, not values.
- */
 const RULESET = reviewed(
   "Transform rules set header values, which can be credentials sent to an origin; the rest is rule configuration.",
   ["rules.action_parameters.headers.*.value"],
@@ -173,7 +117,6 @@ const RULESET = reviewed(
     "rules.action_parameters.vary.headers",
   ],
 );
-/** A webhook destination URL can carry a bearer secret in its path (a Slack or Discord hook); only its origin comes back. */
 const WEBHOOK_DESTINATION = reviewed(
   "Notification webhook destinations: a URL path can be the bearer secret (a Slack or Discord hook), and the signing secret is write-only.",
   ["secret", "origin:url"],
@@ -190,7 +133,6 @@ const HYPERDRIVE = reviewed(
   "Hyperdrive origins carry the database password and an Access client secret (write-only; redacted if ever returned).",
   ["origin.password", "origin.access_client_secret"],
 );
-/** RealtimeKit recording storage: third-party storage credentials (write-only; redacted if ever returned). */
 const KIT_STORAGE_REASON =
   "Recording storage configurations carry third-party storage access keys, secrets, SFTP passwords, and private keys.";
 const storageCredentials = (...prefixes: string[]) =>
@@ -224,7 +166,6 @@ const TRACE = "Worker settings; trace propagation names a policy, not a token.";
 const TRACE_POLICY = (paths: string[] = []) => safe(TRACE, ...paths);
 const LIVESTREAM = redact("data.stream_key", "data.livestream.stream_key", "data.livestreams.stream_key");
 
-/** Container environment values redacted, names kept; authorized keys are public SSH keys. */
 const CONTAINER_APP = reviewed(
   "Container applications embed environment variable values.",
   [
@@ -240,7 +181,6 @@ const CONTAINER_APP = reviewed(
     "target_configuration.authorized_keys",
   ],
 );
-/** Workers Builds environment values redacted, names kept. */
 const BUILD_ENV = redact(
   "*.value",
   "build_trigger_metadata.environment_variables.*.value",
@@ -249,10 +189,8 @@ const BUILD_ENV = redact(
   "production_settings.environment_variables.*.value",
   "settings.environment_variables.*.value",
 );
-/** A BGP session's MD5 key authenticates the session. */
 const BGP = (...paths: string[]) => redact(...paths.map((path) => `${path}.bgp.md5_key`));
 const ROOT_BGP = redact("bgp.md5_key");
-/** Probe and health-check headers often carry authorization. */
 const HEALTH_HEADERS = redact("http_config.header");
 const DESCRIBED_ONLY =
   "The spec mentions credentials in this field's description; the value is metadata, names, or counts.";
@@ -304,7 +242,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
     "workload_fields.operators",
   ),
 
-  // Access
   [`GET ${A}/access/apps`]: ACCESS_APP,
   [`POST ${A}/access/apps`]: ACCESS_APP,
   [`GET ${A}/access/apps/{app_id}`]: ACCESS_APP,
@@ -366,7 +303,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`GET ${Z}/access/service_tokens/{service_token_id}`]: safe(METADATA),
   [`PUT ${Z}/access/service_tokens/{service_token_id}`]: safe(METADATA),
   [`DELETE ${Z}/access/service_tokens/{service_token_id}`]: safe(REVOKES),
-  // Addressing
   ...Object.fromEntries(
     [
       `GET ${A}/addressing/prefixes`,
@@ -379,7 +315,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
       safe("The ownership token is published in DNS to prove ownership.", "ownership_validation_token"),
     ]),
   ),
-  // AI Gateway, AI Search
   [`POST ${A}/ai-gateway/billing/topup`]: refuse(PAYMENT),
   ...Object.fromEntries(
     [
@@ -390,7 +325,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
       `DELETE ${A}/ai-gateway/gateways/{id}`,
     ].map((key) => [key, redact("otel.authorization", "otel.headers", "stripe.authorization")]),
   ),
-  // Custom providers carry auth headers as a JSON-encoded string or an object.
   ...Object.fromEntries(
     [
       `GET ${A}/ai-gateway/custom-providers`,
@@ -408,18 +342,15 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`GET ${A}/ai-search/tokens/{id}`]: safe(METADATA),
   [`PUT ${A}/ai-search/tokens/{id}`]: safe(METADATA),
   [`DELETE ${A}/ai-search/tokens/{id}`]: safe(REVOKES),
-  // Alerting
   [`POST ${A}/alerting/v3/destinations/pagerduty/connect`]: refuse(MINT),
   [`GET ${A}/alerting/v3/destinations/pagerduty/connect/{token_id}`]: refuse(ACTS),
   [`GET ${A}/alerting/v3/policies/{policy_id}/email/unsubscribe`]: refuse(ACTS),
-  // Artifacts
   [`POST ${A}/artifacts/namespaces/{namespace}/repos`]: redact("token"),
   [`POST ${A}/artifacts/namespaces/{namespace}/repos/{name}/fork`]: redact("token"),
   [`POST ${A}/artifacts/namespaces/{namespace}/repos/{name}/import`]: redact("token"),
   [`GET ${A}/artifacts/namespaces/{namespace}/repos/{name}/tokens`]: safe(METADATA),
   [`POST ${A}/artifacts/namespaces/{namespace}/tokens`]: refuse(MINT),
   [`DELETE ${A}/artifacts/namespaces/{namespace}/tokens/{id}`]: safe(REVOKES),
-  // R2 Data Catalog
   [`POST ${A}/basin-catalog/{bucket_name}/credential`]: safe(CALLER_SUPPLIED),
   [`GET ${A}/basin-catalog/{bucket_name}/credential/status`]: safe(METADATA),
   [`GET ${A}/basin-catalog/{bucket_name}/namespaces`]: safe("A pagination cursor.", "next_page_token"),
@@ -431,12 +362,10 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
     "A pagination cursor.",
     "next_page_token",
   ),
-  // Billing
   [`POST ${A}/billing/profile/payment-method`]: refuse(PAYMENT),
   [`POST ${A}/client-secret`]: refuse(PAYMENT),
   [`POST ${A}/pay-bad-debt`]: refuse(PAYMENT),
   [`POST ${A}/pay-invoice`]: refuse(PAYMENT),
-  // Workers Builds
   [`GET ${A}/builds/tokens`]: safe(METADATA),
   [`POST ${A}/builds/tokens`]: refuse(MINT),
   [`DELETE ${A}/builds/tokens/{build_token_uuid}`]: safe(REVOKES),
@@ -448,7 +377,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`POST /workers/builds/deploy_hooks/{deploy_hook_uuid}`]: safe(
     "Triggers a build with a hook id the caller already holds; returns no credential.",
   ),
-  // Calls, Turnstile
   [`POST ${A}/calls/apps`]: redact("secret"),
   [`GET ${A}/calls/turn_keys`]: safe(METADATA),
   [`POST ${A}/calls/turn_keys`]: refuse(MINT),
@@ -460,7 +388,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`PUT ${A}/challenges/widgets/{sitekey}`]: redact("secret"),
   [`DELETE ${A}/challenges/widgets/{sitekey}`]: redact("secret"),
   [`POST ${A}/challenges/widgets/{sitekey}/rotate_secret`]: refuse(MINT),
-  // Tunnels
   [`POST ${A}/cfd_tunnel/{tunnel_id}/management`]: refuse(MINT),
   [`GET ${A}/cfd_tunnel/{tunnel_id}/token`]: refuse(
     "A tunnel token lets anyone run this tunnel; Connecta does not return it. Read the tunnel itself instead.",
@@ -468,7 +395,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`GET ${A}/warp_connector/{tunnel_id}/token`]: refuse(
     "A Mesh node token lets anyone run this connector; Connecta does not return it.",
   ),
-  // Cloudforce One
   [`GET ${A}/cloudforce-one/v2/priority-intelligence/{priority_id}/matches`]: refuse(UNREVIEWED_MATCHES),
   [`PATCH ${A}/cloudforce-one/v2/priority-intelligence/{priority_id}/matches`]: refuse(UNREVIEWED_MATCHES),
   [`GET ${A}/cloudforce-one/v2/credential-monitor/domains`]: safe(METADATA),
@@ -478,7 +404,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
     "Matches name the domain and username, not a password.",
   ),
   [`GET ${A}/cloudforce-one/v2/requests/{project_type}/quota`]: safe("A request quota, not a token."),
-  // Containers
   [`GET ${A}/containers/applications`]: CONTAINER_APP,
   [`GET ${A}/containers/applications/{application_id}/instances-v2`]: safe(
     "A pagination cursor.",
@@ -486,10 +411,8 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
     "page_token",
   ),
   [`POST ${A}/containers/registries/{domain}/credentials`]: refuse(MINT),
-  // Custom pages
   [`POST ${A}/custom_pages/preview_tokens`]: refuse(MINT),
   [`POST ${Z}/custom_pages/preview_tokens`]: refuse(MINT),
-  // D1, DLP, Email Security
   [`POST ${A}/d1/database/{database_id}/export`]: redact("result.signed_url#url", "signed_url#url"),
   [`POST ${A}/d1/database/{database_id}/import`]: redact("upload_url#url"),
   [`POST ${A}/dlp/datasets`]: reviewed(CARRIES, ["secret"], ["dataset.secret"]),
@@ -512,15 +435,12 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
     "puts.authorization",
   ),
   [`POST ${A}/gateway/audit_ssh_settings/rotate_seed`]: safe("Returns the new seed's id and public key."),
-  // Hyperdrive
   [`POST ${A}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature`]: refuse(MINT),
-  // Images
   [`GET ${A}/images/v1/keys`]: redact("keys.value"),
   [`PUT ${A}/images/v1/keys/{signing_key_name}`]: refuse(MINT),
   [`DELETE ${A}/images/v1/keys/{signing_key_name}`]: redact("keys.value"),
   [`GET ${A}/images/v2`]: safe("A pagination cursor.", "continuation_token"),
   [`POST ${A}/images/v2/direct_upload`]: refuse(directUpload("POST /accounts/{account_id}/images/v1")),
-  // Load Balancing monitors: probe headers often carry authorization.
   ...Object.fromEntries(
     [
       `GET ${A}/load_balancers/monitors`,
@@ -535,7 +455,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
       `PATCH /user/load_balancers/monitors/{monitor_id}`,
     ].map((key) => [key, redact("header")]),
   ),
-  // Logpush destinations carry credentials in their query string.
   ...Object.fromEntries(
     [
       `GET ${A}/logpush/jobs`,
@@ -548,7 +467,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
       `PUT ${Z}/logpush/jobs/{job_id}`,
     ].map((key) => [key, redact("destination_conf#url")]),
   ),
-  // Magic WAN
   [`POST ${A}/magic/ipsec_tunnels/psk`]: reviewed(
     "Applied pre-shared keys authenticate IPsec tunnels.",
     ["successfully_applied_psks.*.psk"],
@@ -557,16 +475,13 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`POST ${A}/magic/ipsec_tunnels/{ipsec_tunnel_id}/psk_generate`]: refuse(MINT),
   [`POST ${A}/mnm/vpc-flows/token`]: refuse(MINT),
   [`POST ${A}/managed-defense/vulnerability-discovery/repos`]: redact("upload.token"),
-  // MoQ
   [`POST ${A}/moq/relays`]: MOQ_TOKENS,
   [`GET ${A}/moq/relays/{relay_id}/tokens`]: MOQ_TOKENS,
   [`POST ${A}/moq/relays/{relay_id}/tokens`]: refuse(MINT),
   [`DELETE ${A}/moq/relays/{relay_id}/tokens/{jti}`]: safe(REVOKES),
-  // OAuth clients
   [`POST ${A}/oauth_clients`]: refuse(MINT),
   [`POST ${A}/oauth_clients/{oauth_client_id}/rotate_secret`]: refuse(MINT),
   [`DELETE ${A}/oauth_clients/{oauth_client_id}/rotate_secret`]: safe(REVOKES),
-  // Pages
   [`GET ${A}/pages/projects`]: PAGES_PROJECT,
   [`POST ${A}/pages/projects`]: PAGES_PROJECT,
   [`GET ${A}/pages/projects/{project_name}`]: PAGES_PROJECT,
@@ -579,11 +494,9 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`POST ${A}/pages/projects/{project_name}/source`]: PAGES_PROJECT,
   [`DELETE ${A}/pages/projects/{project_name}/source`]: PAGES_PROJECT,
   [`GET ${A}/pages/projects/{project_name}/upload-token`]: refuse(BEARER),
-  // Pipelines, R2
   [`POST ${A}/pipelines/v1/sinks`]: redact("config.credentials", "config.token"),
   [`GET ${A}/r2/buckets/{bucket_name}/jobs`]: safe("A pagination cursor.", "nextContinuationToken"),
   [`POST ${A}/r2/temp-access-credentials`]: refuse(MINT),
-  // RealtimeKit (bare `data` bodies)
   [`GET ${A}/realtime/kit/{app_id}/livestreams`]: LIVESTREAM,
   [`GET ${A}/realtime/kit/{app_id}/livestreams/{livestream_id}`]: LIVESTREAM,
   [`GET ${A}/realtime/kit/{app_id}/livestreams/{livestream_id}/active-livestream-session`]: LIVESTREAM,
@@ -594,7 +507,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`PUT ${A}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}`]: redact("data.token"),
   [`PATCH ${A}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}`]: redact("data.token"),
   [`POST ${A}/realtime/kit/{app_id}/meetings/{meeting_id}/participants/{participant_id}/token`]: refuse(MINT),
-  // Web Analytics
   ...Object.fromEntries(
     [
       `POST ${A}/rum/site_info`,
@@ -604,13 +516,11 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
     ].map((key) => [key, safe("The site token is a public beacon id embedded in pages.", "site_token")]),
   ),
   [`GET ${A}/scim/v2/ServiceProviderConfig`]: safe("Describes SCIM features; no credential.", "changePassword"),
-  // Secondary DNS
   [`GET ${A}/secondary_dns/tsigs`]: TSIG,
   [`POST ${A}/secondary_dns/tsigs`]: TSIG,
   [`GET ${A}/secondary_dns/tsigs/{tsig_id}`]: TSIG,
   [`PUT ${A}/secondary_dns/tsigs/{tsig_id}`]: TSIG,
   [`DELETE ${A}/secondary_dns/tsigs/{tsig_id}`]: safe(REVOKES),
-  // Secrets Store: values are write-only.
   ...Object.fromEntries(
     [
       `GET ${A}/secrets_store/stores`,
@@ -627,7 +537,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`DELETE ${A}/secrets_store/stores/{store_id}`]: safe(REVOKES),
   [`DELETE ${A}/secrets_store/stores/{store_id}/secrets`]: safe(REVOKES),
   [`DELETE ${A}/secrets_store/stores/{store_id}/secrets/{secret_id}`]: safe(REVOKES),
-  // Stream
   [`POST ${A}/stream/direct_upload`]: refuse(directUpload("POST /accounts/{account_id}/stream")),
   [`GET ${A}/stream/keys`]: safe(METADATA),
   [`POST ${A}/stream/keys`]: refuse(MINT),
@@ -645,7 +554,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`GET ${A}/stream/webhook`]: redact("secret"),
   [`PUT ${A}/stream/webhook`]: redact("secret"),
   [`POST ${A}/stream/{identifier}/token`]: refuse(BEARER),
-  // API tokens
   [`GET ${A}/tokens`]: safe(METADATA),
   [`POST ${A}/tokens`]: refuse(API_TOKENS),
   [`GET ${A}/tokens/permission_groups`]: safe(METADATA),
@@ -662,7 +570,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`PUT /user/tokens/{token_id}`]: refuse(API_TOKENS),
   [`DELETE /user/tokens/{token_id}`]: refuse(API_TOKENS),
   [`PUT /user/tokens/{token_id}/value`]: refuse(API_TOKENS),
-  // Vulnerability scanner: credential values are write-only.
   ...Object.fromEntries(
     [
       `GET ${A}/vuln_scanner/credential_sets`,
@@ -679,7 +586,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   ),
   [`DELETE ${A}/vuln_scanner/credential_sets/{credential_set_id}`]: safe(REVOKES),
   [`DELETE ${A}/vuln_scanner/credential_sets/{credential_set_id}/credentials/{credential_id}`]: safe(REVOKES),
-  // Workers
   [`POST ${A}/workers/assets/upload`]: refuse(BEARER),
   [`POST ${A}/workers/scripts/{script_name}/assets-upload-session`]: refuse(BEARER),
   [`POST ${A}/workers/dispatch/namespaces/{dispatch_namespace}/scripts/{script_name}/assets-upload-session`]:
@@ -706,14 +612,12 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`PATCH ${A}/workers/workers/{worker_id}/versions/latest`]: WORKER_VERSION,
   [`GET ${A}/workers/workers/{worker_id}/versions/{version_id}`]: WORKER_VERSION,
   [`GET ${A}/workflows/{workflow_name}/instances/{instance_id}/subscribe/token`]: refuse(MINT),
-  // Unscoped
   [`GET /organizations`]: safe("A pagination cursor.", "next_page_token"),
   [`GET /organizations/{organization_id}/accounts`]: safe("A pagination cursor.", "next_page_token"),
   [`GET /organizations/{organization_id}/members`]: safe("A pagination cursor.", "next_page_token"),
   [`GET /radar/leaked_credential_checks/summary/{dimension}`]: safe("Aggregate internet statistics."),
   [`GET /radar/leaked_credential_checks/timeseries_groups/{dimension}`]: safe("Aggregate internet statistics."),
   [`GET /signed-url`]: refuse(INTERNAL),
-  // Zones
   [`GET ${Z}/leaked-credential-checks`]: safe(METADATA, "enabled"),
   [`POST ${Z}/leaked-credential-checks`]: safe(METADATA, "enabled"),
   ...Object.fromEntries(
@@ -764,8 +668,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
   [`GET ${Z}/token_validation/rules/{rule_id}`]: safe(METADATA),
   [`PATCH ${Z}/token_validation/rules/{rule_id}`]: safe(METADATA),
   [`DELETE ${Z}/token_validation/rules/{rule_id}`]: safe(REVOKES),
-  // Round 2: candidates surfaced by plurals, headers, environment variables,
-  // credential descriptions, and x-sensitive.
   [`POST ${A}/bulk/subscriptions`]: refuse(PAYMENT),
   [`POST ${A}/devices/override_codes`]: refuse(MINT),
   ...Object.fromEntries(
@@ -894,16 +796,10 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
     ].map((key) => [key, HEALTH_HEADERS]),
   ),
   [`PUT ${Z}/settings/zaraz/history`]: ZARAZ,
-  // URL Scanner captures the scanned session: cookies, request and response
-  // headers (Authorization among them), raw response bodies, and the DOM.
-  // No reviewed projection exists, so these are refused; scan verdicts are in
-  // the search results and the screenshot is an image.
   [`GET ${A}/urlscanner/v2/result/{scan_id}`]: refuse(CAPTURE),
   [`GET ${A}/urlscanner/v2/har/{scan_id}`]: refuse(CAPTURE),
   [`GET ${A}/urlscanner/v2/dom/{scan_id}`]: refuse(CAPTURE),
   [`GET ${A}/urlscanner/v2/responses/{response_id}`]: refuse(CAPTURE),
-  // Custom crawler headers may authenticate under any name. Withhold every
-  // value in stored or echoed instance configuration, preserving header names.
   ...Object.fromEntries(
     [
       `GET ${A}/ai-search/namespaces/{namespace}/instances`,
@@ -919,7 +815,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
       ),
     ]),
   ),
-  // Reviewed safe: the flagged field is metadata, a header name list, a count, or third-party data the operation exists to return.
   ...Object.fromEntries(
     (
       [
@@ -1102,9 +997,6 @@ const OPERATIONS: Readonly<Record<string, ValueSafetyVerdict>> = {
       safe(DESCRIBED_ONLY, "geo_restrictions", "policy_restrictions", "certificates.geo_restrictions"),
     ]),
   ),
-  // Round 3: candidates the consolidated detector surfaced (the union
-  // of the two former detectors, with transfer, claim, invite, key, signing,
-  // and webhook families).
   [`GET ${A}/abuse-reports/submitted/{report_id}`]: safe(
     "An abuse report; the authorization statement is the reporter's text.",
   ),

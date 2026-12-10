@@ -25,8 +25,6 @@ describeValueSafety("Cloudflare", {
   source,
   candidates,
   counts: { refuse: 61, redact: 268, safe: 482 },
-  // Reviewed operation paths are relative to result; the provider also scans the
-  // outer envelope before retaining its safe metadata.
   dataPath: (field) => {
     if (/^(?:result_info|messages|errors|success)\b/.test(field)) return undefined;
     const data = field.replace(/^result(?:\[\])?(?=\.|\{|$)/, "").replace(/^\./, "");
@@ -126,7 +124,6 @@ describe("INV-5: a program on a Global API Key connection", () => {
     const record = { type: "TXT", name: "owner.test", content: EMAIL };
     const out = await writes({ type: "A", name: "first.test", content: "192.0.2.1" }, record);
     expect(JSON.parse(bodies[1]!)).toEqual(record);
-    // The vendor's echo is output: the whole email stays withheld there.
     expect(JSON.stringify(out)).not.toContain(EMAIL);
     expect(JSON.stringify(out)).toContain("[redacted]");
   });

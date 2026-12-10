@@ -1,4 +1,3 @@
-// Deployment confinement, separate from Vercel's optional routing default.
 import { record } from "../../_shared/json.js";
 import { Effect } from "effect";
 import { ConnectorCallError } from "../../../errors.js";
@@ -76,7 +75,6 @@ function selectorName(key: string): string {
   return decoded.toLowerCase().replace(/[[\]_.-]/g, "");
 }
 
-/** Reviewed Vercel references only; data.projectId is a Photon id, gitSource.projectId a git-provider id. */
 const BODY_PROJECTS: Readonly<Record<string, readonly string[]>> = {
   "POST /v1/access-groups/{idOrName}": ["projects[].projectId"],
   "POST /v1/access-groups": ["projects[].projectId"],
@@ -146,8 +144,6 @@ export function pinQuery(index: OperationIndex, call: RestCall, pin: VercelTeamP
   }
   const pathTeam = call.params["teamId"];
   if (pathTeam !== undefined && scalar(pathTeam) !== pin.teamId) fail("The path team is outside the deployment pin.");
-  // The two documented body team selectors affect Vercel scope/grants. Ordinary
-  // resource .slug and third-party connector metadata are not team selectors.
   const bodySelectors =
     call.op.path === "/v1/bulk-redirects" ? ["teamId"] : call.op.path === "/v1/kms/issuers" ? ["policy.teamId"] : [];
   for (const path of bodySelectors)
