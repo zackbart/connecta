@@ -1124,7 +1124,19 @@ describe("ProtocolError payloads at every SDK exit", () => {
   });
 });
 
-it("reads a frozen downstream response's text through its bytes", async () => {
-  const frozen = Object.freeze(new Response('{"name":"é"}', { headers: { "Content-Type": "application/x-unknown" } }));
-  expect(await byteReadResponse(frozen).json()).toEqual({ name: "é" });
+it("reads a frozen downstream response's text through its bytes and keeps its status and headers", async () => {
+  const frozen = Object.freeze(
+    new Response('{"name":"é"}', {
+      status: 201,
+      statusText: "Created",
+      headers: { "Content-Type": "application/x-unknown" },
+    }),
+  );
+  const read = byteReadResponse(frozen);
+  expect(read).not.toBe(frozen);
+  expect(Object.hasOwn(read, "text")).toBe(true);
+  expect(read.status).toBe(201);
+  expect(read.statusText).toBe("Created");
+  expect(read.headers.get("Content-Type")).toBe("application/x-unknown");
+  expect(await read.json()).toEqual({ name: "é" });
 });

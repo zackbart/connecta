@@ -77,6 +77,13 @@ describe("inbound authentication admission", () => {
     expect((await authenticate(outsider, request(), BASE, undefined, silentLogger)).admitted).toBe(true);
   });
 
+  it("INV-7: a synchronous verdict releases its slot before authenticate returns", async () => {
+    const local: InboundAuth = { kind: "local", authorize: refused };
+    const outcome = authenticate(local, request(), BASE, undefined, silentLogger);
+    expect(authenticationSnapshot().active).toBe(0);
+    expect((await outcome).admitted).toBe(true);
+  });
+
   it("INV-7: admits a burst of 24 concurrent authorizations against slow adapters", async () => {
     const finish: Array<() => void> = [];
     const slow: InboundAuth = {
