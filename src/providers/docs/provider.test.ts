@@ -1,6 +1,3 @@
-// Google Docs fixture regressions cover rendering, index paging, result bounds,
-// refusals before dispatch and write outcomes. Delegation, subjects and tokens
-// are covered by test/google-workspace-delegation.node.test.ts.
 import { beforeEach, describe, expect, it } from "vitest";
 import { googleHarness, type GoogleReply } from "../../../test/fixtures/google-provider.js";
 import { docs } from "./index.js";
@@ -9,7 +6,13 @@ import { usesCallerIdentity } from "../../connector-caller.js";
 import { createExecuteTool } from "../../execute.js";
 import { makeRegistry, silentLogger } from "../../../test/helpers.js";
 
-const harness = googleHarness(docs, { name: "docs", purpose: "Staff meeting notes", subject: "pastor@church.example" });
+const ACCESS_TOKEN = "q7J4x9N2v6C8r3L5";
+const harness = googleHarness(docs, {
+  name: "docs",
+  purpose: "Staff meeting notes",
+  subject: "pastor@church.example",
+  accessToken: ACCESS_TOKEN,
+});
 const { calls, connection, call } = harness;
 
 const BROKEN_BODY: GoogleReply = {
@@ -31,8 +34,6 @@ const OVERSIZED: GoogleReply = {
     }),
 };
 const unreadable = (payload: string): GoogleReply => ({ payload, contentType: "application/json" });
-
-// --- A document, as documents.get returns it with includeTabsContent ----------------
 
 function run(content: string, startIndex: number, link?: string) {
   return {
@@ -172,10 +173,8 @@ describe("reading a document (H9)", () => {
     expect(elements).toContainEqual({ type: "table", startIndex: 81, endIndex: 100 });
     expect(elements).toContainEqual({ type: "paragraph", startIndex: 95, endIndex: 98, row: 1, column: 1, text: "Bo" });
     expect(elements).toContainEqual({ type: "table_of_contents", startIndex: 100, endIndex: 102 });
-    // The section break is no edit target; the footnote is its own segment.
     expect(elements.some((element: any) => element.startIndex === 0)).toBe(false);
     expect(elements.some((element: any) => /bylaws/.test(element.text ?? ""))).toBe(false);
-    // Field selection cannot turn a shortened rendering into a complete-looking result.
     expect(
       await call(connection(), "get_document", {
         documentId: "doc-1",
@@ -202,6 +201,30 @@ describe("reading a document (H9)", () => {
       call(connection(), "get_document", { documentId: "doc-1", fields: ["invented"] }),
     ).rejects.toMatchObject({ code: "invalid_args" });
     expect(calls).toHaveLength(beforeInvalidFields);
+  });
+
+  it("cuts text and index previews without leaving a fragment of a sent secret or half a surrogate pair, and renders Docs' U+000B soft line break as a newline", async () => {
+    const body = (text: string) => ({
+      documentId: "doc-1",
+      tabs: [{ tabProperties: { tabId: "t.0" }, documentTab: { body: { content: [paragraph(1, [run(text, 1)])] } } }],
+    });
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+
+    harness.route = () => ({ body: body(`${"a".repeat(95)}${ACCESS_TOKEN}${"b".repeat(50)}\n`) });
+    const secret = await call(connection(), "get_document", { documentId: "doc-1", maxChars: 100 });
+    expect(secret.tabs[0].text).not.toContain(ACCESS_TOKEN.slice(0, 5));
+
+    harness.route = () => ({ body: body(`${"a".repeat(99)}😀${"b".repeat(50)}\n`) });
+    const emoji = await call(connection(), "get_document", { documentId: "doc-1", maxChars: 100 });
+    expect(emoji.tabs[0].text).not.toMatch(lone);
+
+    harness.route = () => ({ body: body(`${"a".repeat(79)}😀${"b".repeat(50)}\n`) });
+    const preview = await call(connection(), "get_document", { documentId: "doc-1", withIndexes: true });
+    expect(preview.tabs[0].elements[0].text).not.toMatch(lone);
+
+    harness.route = () => ({ body: body("one\u000btwo\n") });
+    const soft = await call(connection(), "get_document", { documentId: "doc-1" });
+    expect(soft.tabs[0].text).toContain("one\ntwo");
   });
 
   it("INV-3 INV-4: pages index rows once and binds continuation to the delegated caller", async () => {
@@ -252,8 +275,6 @@ describe("reading a document (H9)", () => {
     ])
       await expect(call(connector, "get_document", args)).rejects.toMatchObject({ code: "invalid_args" });
     expect(calls).toHaveLength(before);
-    // A real mapped provider carries the identity tag through its public factory.
-    // Both callers share the same root store and can reach the same document.
     const mapped = connection({ subject: (who: { principal?: { id: string } }) => `${who.principal?.id}@example.com` });
     expect(usesCallerIdentity(mapped)).toBe(true);
     const registry = makeRegistry([mapped]);
@@ -303,7 +324,6 @@ describe("editing a document", () => {
     const send = () =>
       call(connection(), "batch_update_document", { documentId: "doc-1", requests, requiredRevisionId: "r1" });
 
-    // Ids and counts under bulky echoes: projection alone fits.
     harness.route = () => ({
       body: {
         documentId: "doc-1",
@@ -325,7 +345,6 @@ describe("editing a document", () => {
     expect(projected.notice).toContain("The batch applied");
     expect(projected.notice).not.toMatch(/nothing was (applied|changed)/i);
 
-    // Too many even projected: the longest prefix that fits, counted.
     harness.route = () => ({
       body: {
         documentId: "doc-1",
@@ -345,7 +364,6 @@ describe("editing a document", () => {
     expect(cut.notice).toContain(`${cut.replies.length} of 100 replies`);
     expect(cut.notice).toContain("Do not repeat it");
 
-    // Small replies come back whole, with nothing added.
     harness.route = () => ({
       body: { documentId: "doc-1", replies: [{}, { createNamedRange: { namedRangeId: "kix.1" } }] },
     });
@@ -446,9 +464,7 @@ describe("failures, mapped to what the caller does next (H11)", () => {
                 title: "Minutes",
                 text: "x",
               });
-            } catch {
-              /* A caught partial create must retain its reconciliation fact. */
-            }
+            } catch {}
             return { result: "caught" };
           },
         },
@@ -464,6 +480,17 @@ describe("failures, mapped to what the caller does next (H11)", () => {
       });
       expect(calls).toHaveLength(sentBeforeProgram + 2);
     }
+  });
+
+  it("returns the title it sent, drops an over-long revision id whole, and reads Google's omitted zero count as 0", async () => {
+    harness.route = () => ({ body: { documentId: "new-1", title: "Echoed", revisionId: "r".repeat(600) } });
+    const created = await call(connection(), "create_document", { title: "Minutes" });
+    expect(created).toMatchObject({ documentId: "new-1", title: "Minutes", dropped: ["revisionId"] });
+    expect(created.revisionId).toBeUndefined();
+
+    harness.route = () => ({ body: { documentId: "doc-1", replies: [{ replaceAllText: {} }] } });
+    const replaced = await call(connection(), "replace_all_text", { documentId: "doc-1", find: "x", replaceWith: "y" });
+    expect(replaced.occurrencesChanged).toBe(0);
   });
 
   it.each([
@@ -568,11 +595,6 @@ describe("indexed Docs surface", () => {
 });
 
 describe("every inline element renders as something, or is named (H9)", () => {
-  /**
-   * One of each ParagraphElement kind in the Docs v1 Discovery document. The
-   * drift manifest digests documents.get's response schema, so a kind Google
-   * adds surfaces there before it can vanish here unnoticed.
-   */
   const KINDS: Readonly<Record<string, Record<string, unknown>>> = {
     textRun: { textRun: { content: "words" } },
     autoText: { autoText: { type: "PAGE_NUMBER" } },
@@ -619,10 +641,6 @@ describe("every inline element renders as something, or is named (H9)", () => {
   });
 });
 
-// Cases here push 9 MiB fields and replies near the 192 KiB budget through
-// whole calls: CPU-bound, with no timing behavior,
-// and seconds long even on an idle machine. A loaded one ran them past
-// vitest's 5s default, so this is a hang guard, not a speed assertion.
 describe("default reads stay within the bridge budget", { timeout: 60_000 }, () => {
   it("refuses a default read past the bridge budget, and lets an explicit one through", async () => {
     const tabs = Array.from({ length: 2_000 }, (_, index) => ({

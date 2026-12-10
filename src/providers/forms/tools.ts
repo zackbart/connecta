@@ -1,5 +1,4 @@
 import { asRecord, asArray, compact, text } from "../_shared/json.js";
-// Forms projections and revision-checked workflows on the standard provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -17,33 +16,17 @@ import { Operation } from "../../runtime/call.js";
 import { formsIndex, FORMS_REQUEST_KINDS } from "./lib/hatch.js";
 import { googleBatchGuard } from "../_shared/google/hatch.js";
 
-/** Google's own response page maximum is 5,000; a page an agent reads is not. */
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 25;
-/** A listed answer is cut here; get_response returns it whole. */
 const LIST_ANSWER_CHARS = 2_000;
-/** A form or item title or description is cut here in get_form's projection. */
 const DESCRIPTION_CHARS = 2_000;
-/** ...and bounded here in bytes, so escaped control characters cannot grow it. */
 const DESCRIPTION_BYTES = 8 * 1024;
-/** Options shown per choice question; a long dropdown says how many it hid. */
 const MAX_OPTIONS = 100;
-/** An option or grid row is cut here; forms_api_read reads it whole. */
 const MAX_LABEL_CHARS = 300;
 const MAX_LABEL_BYTES = 1024;
-/** One answer value in get_response, before it would crowd out the rest. */
 const MAX_ANSWER_CHARS = 50_000;
-/** Question ids one get_response call may name. */
 const MAX_QUESTION_IDS = 100;
-/** Requests in one batch_update_form call. */
 const MAX_REQUESTS = 100;
-/**
- * Room a filling page keeps for its own fields and its cursor. Every result
- * stays inside the shared RESULT_BUDGET_BYTES (`./google/result-size.ts`), so
- * it crosses execute_code's host bridge and a direct call alike; a page ends
- * early, with a cursor, rather than grow past it, and the complete result,
- * cursor included, is measured before it is returned.
- */
 const PAGE_RESERVE_BYTES = 4 * 1024;
 
 type JsonRecord = Record<string, any>;
@@ -52,24 +35,16 @@ function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-/** Cut text at `max` characters and say so in the text itself. Every secret the request sent
- * is replaced first: a cut through an echo leaves a fragment no later redaction finds. */
 function capped(ctx: ConnectorContext, whole: string | undefined, max: number, remedy: string): string | undefined {
   if (whole === undefined || whole.length <= max) return whole;
   const value = redactSentSecrets(ctx, whole);
   if (value.length <= max) return value;
-  // Never split a surrogate pair: a lone high surrogate before the marker
-  // would make the text ill-formed.
   let cut = value.slice(0, max);
   const last = cut.charCodeAt(cut.length - 1);
   if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
   return `${cut}\n[… ${value.length - cut.length} more characters truncated; ${remedy}]`;
 }
 
-/**
- * Text cut at `chars` characters, then held to `bytes` of JSON — quotes and
- * escapes counted — so a run of control characters cannot outgrow its place.
- */
 function bounded(ctx: ConnectorContext, value: string | undefined, chars: number, bytes: number): string | undefined {
   const cut = capped(ctx, value, chars, "use forms_api_read to read it");
   if (cut === undefined || jsonBytes(cut) <= bytes) return cut;
@@ -93,18 +68,11 @@ function base64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** What a cursor is bound to: its tool and every argument that decides its pages. */
 async function digestOf(bound: readonly unknown[]): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(bound))));
   return base64Url(hash.subarray(0, 16));
 }
 
-/**
- * A cursor of connecta's claims. An agent decodes it and no later pass reads
- * through its encoding, so Google's text enters only redacted: a page token
- * it must send back, redacted ({@link redactSentSecrets}); a value it only
- * compares, by {@link claimOf}.
- */
 function encodeCursor(
   ctx: ConnectorContext,
   tool: string,
@@ -116,15 +84,10 @@ function encodeCursor(
   );
 }
 
-/** A downstream value a cursor only compares: itself, or its digest when it holds a sent value. */
 async function claimOf(ctx: ConnectorContext, value: string): Promise<string> {
   return redactSentSecrets(ctx, value) === value ? value : `#${await digestOf(["claim", value])}`;
 }
 
-/**
- * A cursor this tool issued for these same arguments, or a refusal: one
- * carried to another form, filter, or tool would page through something else.
- */
 function decodeCursor(
   value: string,
   digest: string,
@@ -152,9 +115,6 @@ function isIndex(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-// --- Reading forms ----------------------------------------------------------------
-
-/** Google's question kinds, named as an agent would say them. */
 type QuestionType =
   | "short_text"
   | "paragraph"
@@ -188,7 +148,6 @@ function choiceOptions(ctx: ConnectorContext, choice: JsonRecord): JsonRecord {
   });
 }
 
-/** One question's id, type, and the shape of what it accepts. */
 function projectQuestion(ctx: ConnectorContext, value: unknown, rowTitle?: string): JsonRecord {
   const question = asRecord(value);
   const grading = asRecord(question["grading"]);
@@ -244,11 +203,6 @@ function projectQuestion(ctx: ConnectorContext, value: unknown, rowTitle?: strin
 
 type ItemKind = "question" | "question_group" | "page_break" | "text" | "image" | "video" | "unknown";
 
-/**
- * One item, with every question it asks under `questions`: one for a question
- * item, one per row for a grid, none for a section break or media. Answers are
- * keyed by question id, so this is the map a response is read through.
- */
 function projectItem(ctx: ConnectorContext, value: unknown): JsonRecord {
   const item = asRecord(value);
   const base = {
@@ -270,7 +224,6 @@ function projectItem(ctx: ConnectorContext, value: unknown): JsonRecord {
     return compact({
       ...base,
       kind: "question_group" satisfies ItemKind,
-      // A grid's rows share its columns: the choices are stated once, here.
       gridType: group["grid"] ? (CHOICE_TYPES[String(columns["type"])] ?? "unknown") : undefined,
       ...(group["grid"] ? choiceOptions(ctx, columns) : {}),
       questions: asArray(group["questions"]).map((question) =>
@@ -312,7 +265,6 @@ function projectForm(ctx: ConnectorContext, value: unknown): JsonRecord {
     linkedSheetId: text(form["linkedSheetId"]),
     isQuiz: asRecord(settings["quizSettings"])["isQuiz"] === true,
     emailCollection: text(settings["emailCollectionType"]),
-    // Absent on a legacy form, which has no publish settings at all.
     published: form["publishSettings"] ? publish["isPublished"] === true : undefined,
     acceptingResponses: form["publishSettings"] ? publish["isAcceptingResponses"] === true : undefined,
     itemCount: items.length,
@@ -321,14 +273,6 @@ function projectForm(ctx: ConnectorContext, value: unknown): JsonRecord {
   });
 }
 
-/**
- * An item cut to `budget` bytes. Its own text and every option and label are
- * already bounded (an item without questions stays under ~120 KiB), so only a
- * grid's rows can outgrow a page; the rows that fit are kept and the rest
- * counted in `moreQuestions`, and the page's cursor continues inside this
- * item from the first row it left out. The caller still measures what it
- * returns.
- */
 function fitItem(item: JsonRecord, budget: number): JsonRecord {
   if (jsonBytes(item) <= budget) return item;
   const questions = asArray(item["questions"]);
@@ -343,12 +287,6 @@ function fitItem(item: JsonRecord, budget: number): JsonRecord {
   return { ...item, questions: kept, moreQuestions: questions.length - kept.length };
 }
 
-/**
- * An item's questions from `from` on, for a page that continues inside it.
- * Its description and options went out with its first part; the continuation
- * carries what places the rows — its id, kind, and title — and where they
- * start, in `questionsFrom`.
- */
 function continuedItem(item: JsonRecord, from: number): JsonRecord {
   if (from === 0) return item;
   return compact({
@@ -360,17 +298,11 @@ function continuedItem(item: JsonRecord, from: number): JsonRecord {
   });
 }
 
-// --- Reading responses ------------------------------------------------------------
-
 interface QuestionLabel {
   title: string | undefined;
   order: number;
 }
 
-/**
- * Every question id in the form, labeled the way a person reads it — the
- * item's title, and the row's for a grid — in the form's own order.
- */
 function questionLabels(ctx: ConnectorContext, form: unknown): Map<string, QuestionLabel> {
   const labels = new Map<string, QuestionLabel>();
   for (const value of asArray(asRecord(form)["items"])) {
@@ -385,10 +317,6 @@ function questionLabels(ctx: ConnectorContext, form: unknown): Map<string, Quest
   return labels;
 }
 
-/**
- * A grader's feedback on one answer: its text, and the links or videos it
- * points to, each as the address a person opens and the label they were shown.
- */
 function projectFeedback(
   ctx: ConnectorContext,
   value: unknown,
@@ -440,7 +368,6 @@ function projectResponse(
     });
     return compact({
       questionId,
-      // Undefined for a question deleted since this response was submitted.
       title: labels.get(questionId)?.title,
       values: files.length > 0 && values.length === 0 ? undefined : values,
       files: files.length > 0 ? files : undefined,
@@ -449,7 +376,6 @@ function projectResponse(
       feedback: projectFeedback(ctx, grade["feedback"], maxChars, remedy),
     });
   });
-  // The form's order, then anything the form no longer asks.
   const rank = (id: string) => labels.get(id)?.order ?? Number.MAX_SAFE_INTEGER;
   answers.sort((a, b) => rank(a.questionId) - rank(b.questionId));
   return compact({
@@ -462,11 +388,6 @@ function projectResponse(
   });
 }
 
-/**
- * A response projected inside `budget` bytes: answers cut at each of `caps`
- * in turn until it fits, and if even the last does not, answers left out from
- * the end and named in `omittedQuestionIds`, for get_response to read by id.
- */
 function fitResponse(
   ctx: ConnectorContext,
   value: unknown,
@@ -500,9 +421,6 @@ function fitResponse(
   };
 }
 
-// --- Writing ----------------------------------------------------------------------
-
-/** What a batch reply says it made: the new item and its question ids. */
 function projectReplies(value: unknown): JsonRecord[] {
   return asArray(value).map((entry) => {
     const created = asRecord(asRecord(entry)["createItem"]);
@@ -515,15 +433,6 @@ function projectReplies(value: unknown): JsonRecord[] {
   });
 }
 
-/**
- * A batch's reply, inside one result. The write has already applied by the
- * time this runs, so nothing here may read as failure or as nothing changed:
- * a reply too large to return whole — a grid created with thousands of rows
- * names every row's question id — drops the question ids first and keeps each
- * created item's id, and if even that cannot fit, keeps only the counts.
- * Either way `truncated` and `note` say the batch applied and where to read
- * what was left out.
- */
 function projectBatch(formId: string, value: unknown): JsonRecord {
   const result = asRecord(value);
   const revisionId = text(asRecord(result["writeControl"])["requiredRevisionId"]);
@@ -551,7 +460,6 @@ function projectBatch(formId: string, value: unknown): JsonRecord {
   });
 }
 
-// --- Effect schemas: catalog and runtime decoding share these declarations. ---
 const pattern = (source: string) =>
   Schema.makeFilter((value: string) => new RegExp(source).test(value), { toJsonSchema: () => ({ pattern: source }) });
 const string = (description: string, max = 256) =>
@@ -652,7 +560,6 @@ const knownFailures = Effect.catchDefect((error: unknown) =>
   error instanceof ConnectorCallError ? Effect.fail(new Refusal({ error })) : Effect.die(error),
 );
 
-/** Convert internal continuation counts and text markers into S3 paths. */
 function standardResult(value: JsonRecord): JsonRecord {
   const truncated = new Set<string>(Array.isArray(value["truncated"]) ? value["truncated"] : []);
   const visit = (entry: unknown, path: string): unknown => {
@@ -718,9 +625,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
           const all = asArray(items).map(asRecord);
           const revision = yield* Effect.promise(() => claimOf(ctx, text(asRecord(form)["revisionId"]) ?? ""));
           const digest = yield* Effect.promise(() => digestOf(["get_form", formId]));
-          // A cursor names an item and, inside a grid too large for one page,
-          // the first of its questions not yet returned, so every question id
-          // is reachable by paging, however many rows one grid has.
           let start = 0;
           let from = 0;
           if (typeof args["cursor"] === "string") {
@@ -731,8 +635,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
               (c) => isIndex(c["i"]) && isIndex(c["q"]) && typeof c["r"] === "string",
               "with the same formId",
             );
-            // Items are addressed by index and rows by position, so a page of a
-            // changed form would skip or repeat them without saying so.
             const at = all[cursor["i"]];
             if (
               cursor["r"] !== revision ||
@@ -760,7 +662,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
             }
             kept.push(item);
             used += size;
-            // A grid cut short ends the page: the cursor continues inside it.
             if (item["moreQuestions"]) break;
           }
           const build = () =>
@@ -781,21 +682,16 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
                 items: kept,
               };
             });
-          // The estimate above reserved room; the complete result, cursor and
-          // all, is what has to fit.
           let result = yield* build();
           while (jsonBytes(result) > RESULT_BUDGET_BYTES && kept.length > 1) {
             kept.pop();
             result = yield* build();
           }
           if (jsonBytes(result) > RESULT_BUDGET_BYTES && kept.length === 1) {
-            // Measured with the longest cursor this page could carry.
             const room = RESULT_BUDGET_BYTES - jsonBytes({ ...result, items: [] }) - 64;
             kept[0] = fitItem(piece(start), room);
             result = yield* build();
           }
-          // A page must move forward: a continued grid that cannot fit even one
-          // row would hand back the cursor it was given.
           const first = kept[0];
           const stalled = first?.["moreQuestions"] !== undefined && asArray(first["questions"]).length === 0;
           if (jsonBytes(result) > RESULT_BUDGET_BYTES || stalled) {
@@ -848,14 +744,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
             })
             .pipe(
               Effect.catch((failure) => {
-                // Sent and not refused — no answer, a 5xx or redirect after Google received
-                // it, or a reply that broke: the form may exist, and there is no
-                // form id to re-read. Another create would make a second one, so
-                // say where to look first. The shared verdict (not retryable)
-                // stands: a create, a batch, and an info update are each not safe
-                // to send twice blind.
-                // Any phase that is neither "never sent" nor "explicitly refused"
-                // is uncertain, so a phase the shared layer adds later is too.
                 const outcome = googleOutcomeOf(failure);
                 return outcome?.dispatched === true && outcome.phase !== "refused" && outcome.phase !== "before-send"
                   ? googleFailureMessage(
@@ -916,14 +804,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
           const digest = yield* Effect.promise(() =>
             digestOf(["list_responses", formId, args["submittedAfter"] ?? null]),
           );
-          // A cursor names Google's page (its token and size) and, when a page
-          // ended early to stay inside its byte budget, the last response it
-          // returned and a fingerprint of that Google page's ordered response
-          // ids. The next call re-reads the page and continues strictly after
-          // that response only if the page is exactly as it was: Google promises
-          // neither a stable order nor a snapshot, so a reordered, grown, or
-          // shrunk page could repeat, skip, or cycle, and is refused instead.
-          // Moving to Google's next page needs none of this: its token is Google's.
           const resume =
             typeof args["cursor"] === "string"
               ? decodeCursor(
@@ -948,8 +828,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
           const size: number = resume?.["n"] ?? limit;
           const anchor: string | null = resume?.["a"] ?? null;
           const fingerprint: string | null = resume?.["h"] ?? null;
-          // The form labels the answers. Both reads are one person's view, so
-          // either failing fails the call rather than returning bare ids.
           const [form, listing] = yield* Effect.all(
             [
               readForm(formId, "form"),
@@ -974,7 +852,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
           const rows = asArray(page["responses"]);
           const idOf = (row: unknown) => text(asRecord(row)["responseId"]);
           const pageHash = yield* Effect.promise(() => digestOf(["page", ...rows.map((row) => idOf(row) ?? null)]));
-          // Each response id as a cursor names it.
           const claims = yield* Effect.promise(() => Promise.all(rows.map((row) => claimOf(ctx, idOf(row) ?? ""))));
           let start = 0;
           if (anchor !== null) {
@@ -1024,9 +901,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
           const build = () =>
             Effect.gen(function* () {
               const last = start + responses.length - 1;
-              // Rows left on Google's page: continue after the last one returned.
-              // A page that ended on an anchor with nothing after it has no
-              // response of its own to anchor on, and moves to Google's next page.
               let next: JsonRecord | undefined;
               if (start + responses.length < rows.length && responses.length > 0) {
                 const after = idOf(rows[last]) === undefined ? undefined : claims[last];
@@ -1128,8 +1002,6 @@ export function formsTools({ connection }: { connection: Connection }): ApiTool[
                 ),
               }
             : record;
-          // Whole when it fits; otherwise cut, then narrowed, with the ids left
-          // out named so a call with questionIds reads them.
           const result = fitResponse(
             ctx,
             narrowed,

@@ -1,6 +1,3 @@
-// Reviewed against Gmail Discovery revision 20261019. Mail content is requested
-// data; only send-as SMTP passwords, S/MIME private material and CSE wrapped
-// private keys are withheld.
 import { ConnectorCallError } from "../../errors.js";
 import type { SafetyOptions } from "../../http/safety.js";
 import { redact, safe, valueSafety, vendorErrors, type ValueSafetyTable } from "../_shared/rest/value-safety.js";
@@ -102,12 +99,6 @@ export const GMAIL_VALUE_SAFETY = {
 } as const satisfies ValueSafetyTable;
 
 const values = valueSafety(GMAIL_VALUE_SAFETY, () => index);
-/**
- * Mailbox data keeps its original objects: named MIME projections read the
- * encoded-field provenance the result hook attached to them, and headers,
- * bodies and links are the requested content. Settings, which can carry
- * credentials and key material, cross the reviewed table and its heuristic.
- */
 const settings = (template: string) => template.startsWith("/settings/");
 
 /** Every indexed route has a literal verdict; an unreviewed one is refused before send. */

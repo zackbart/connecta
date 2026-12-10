@@ -178,12 +178,6 @@ function isFieldName(name: string): boolean {
   return true;
 }
 
-/**
- * RFC 2045 `value *(";" attribute "=" value)` with only whitespace between
- * tokens. Comments, RFC 2231 extended or continued parameters, repeated
- * parameters and stray characters are refused: clients disagree on them, and
- * a boundary or charset read differently would hide a part from inspection.
- */
 function parseParameterized(source: string, header: string, mediaType: boolean): Parameterized {
   const unreadable = () =>
     refuse(
@@ -248,12 +242,6 @@ function isTokenCharacter(code: number): boolean {
   return code > 32 && code < 127 && !TSPECIALS.includes(String.fromCharCode(code));
 }
 
-/**
- * A delimiter line is exactly `--boundary` or `--boundary--` plus optional
- * transport padding. Any other line that begins with the delimiter is refused,
- * since clients split on it differently. The line break before a delimiter
- * belongs to the delimiter.
- */
 function splitMultipart(body: string, boundary: string): { text: string[]; parts: string[] } {
   const delimiter = `--${boundary}`;
   const sections: string[] = [];
@@ -324,7 +312,6 @@ function decodeBase64(text: string, ignoreWhitespace: boolean): string {
   }
 }
 
-/** Quoted-printable bodies, or RFC 2047 `Q` words when `word` is set. */
 function decodeQuotedPrintable(text: string, word: boolean): string {
   let decoded = "";
   let at = 0;
@@ -368,11 +355,6 @@ function decodeCharset(binary: string, charset: string): string {
   }
 }
 
-/**
- * A field value's readings, and when it holds RFC 5322 quoted-pairs, also its readings
- * with each pair read as the character it escapes, as clients read quoted strings,
- * comments and parameter values before decoding encoded words.
- */
 function fieldReadings(value: string, budget: Budget): string[] {
   const readings = headerReadings(value, budget);
   return value.includes("\\") ? [...readings, ...headerReadings(value.replace(QUOTED_PAIR, "$1"), budget)] : readings;
@@ -385,12 +367,6 @@ interface EncodedWord {
   bytes: string;
 }
 
-/**
- * A header value's readings as clients display it: RFC 2047 encoded words decoded
- * wherever they appear, and also with the whitespace between adjacent encoded
- * words removed (RFC 2047 section 6.2), so a link split across words is read
- * whole. Encoded words in a charset outside the allowlist are refused.
- */
 function headerReadings(value: string, budget: Budget): string[] {
   const words = encodedWords(value, budget);
   let spaced = "";

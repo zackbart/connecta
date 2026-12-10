@@ -1,39 +1,4 @@
 import { skill } from "./skill.generated.js";
-/**
- * Google Drive, as the signed-in Workspace user: search, read, create,
- * upload, rename, move, copy, trash and restore files, and read and change who
- * they are shared with — and nothing that deletes a file for good or hands one
- * to a new owner. Hand-written against the Drive API v3 reference
- * (https://developers.google.com/workspace/drive/api/reference/rest/v3).
- *
- * Whose Drive. In delegation mode, access is a service account with domain-wide delegation
- * (`src/providers/_shared/google/workspace.ts`): deployment config maps the admitted
- * identity to a Workspace address, and each call mints, or reuses, a token as
- * that user. Drive has no `users/me` segment to confine beneath; the token's
- * subject is what every request acts as, so a file id reaches exactly what
- * that person could open in the Drive web app, shared drives included, and no
- * argument names anyone else.
- *
- * OAuth mode (`{ oauth, authScope }`) instead uses the downstream OAuth grant
- * of each connected Google account, or one shared account, with the same
- * scopes and tool surface (`src/providers/_shared/google/kit.ts`).
- *
- * Two transports, one account. Uploads go to Drive's upload host
- * (`/upload/drive/v3`), outside the API root, so the provider builds a second
- * confined client for it rather than widening the first to all of
- * `www.googleapis.com`. Each tool uses one of the two, never both, so a
- * `subject` function still runs once per call.
- *
- * What it will not do. There is no permanent delete, no empty-trash, and no
- * ownership transfer: trash is recoverable for thirty days, and an owner change
- * is not. Every write that overwrites content, renames, moves, trashes, or
- * changes sharing is destructive and crosses the host's approval prompt.
- *
- * Drift. `src/providers/drive/drift.json` records the 64 indexed methods and the reviewed subset the
- * tools call, and `pnpm run providers:check --provider drive` reports a
- * touched contract that moved or a method that stopped accepting the scope
- * below.
- */
 import { bearer } from "../../http/oauth.js";
 import { defineApiProvider } from "../../http/provider.js";
 import {

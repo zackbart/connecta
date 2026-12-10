@@ -15,14 +15,12 @@ export const peopleIndex = new OperationIndex(openapi, {
 });
 
 const PHOTO = "/people/{peopleId}:updateContactPhoto";
-/** Writes that carry the etag a read returned; Google refuses a stale one. */
 const GUARDED = new Set([
   "/people/{peopleId}:updateContact",
   "/people:batchUpdateContacts",
   "/contactGroups/{contactGroupsId}",
 ]);
 
-/** Google's documented page-size ranges, checked before a hatch request is sent. */
 const PAGE_SIZES: Readonly<Record<string, number>> = {
   "/people/{peopleId}/connections": 1000,
   "/contactGroups": 1000,
@@ -50,8 +48,6 @@ export function peopleBinding(connection: Connection) {
       return undefined;
     },
     revisionGuarded: (call) => GUARDED.has(call.op.path),
-    // A photo travels as base64 JSON that Google decodes: its decoded bytes
-    // meet the same withheld-value admission as every other request body.
     wrapSend: (call, send) =>
       call.op.path !== PHOTO
         ? send()

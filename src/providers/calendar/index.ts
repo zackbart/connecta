@@ -1,32 +1,4 @@
 import { skill } from "./skill.generated.js";
-/**
- * Google Calendar, as the signed-in Workspace user: list calendars, list and
- * search events, read one event, query free/busy, and create, change, answer,
- * move and delete events. Hand-written against the Calendar API v3 reference
- * (https://developers.google.com/workspace/calendar/api/v3/reference).
- *
- * Whose calendars. In delegation mode, access is a service account with
- * domain-wide delegation (`src/providers/_shared/google/`): deployment config
- * maps the admitted identity to a Workspace address, and each call mints, or
- * reuses, a token as that user. `primary` and `/users/me/...` resolve to that
- * user, so the token's subject decides whose calendars a request reaches; no
- * argument names an account.
- *
- * What the hatch reaches. Every indexed Calendar method has a reviewed
- * verdict: sharing rules, calendar create/update/delete, the calendar list,
- * settings, colors, instances and import are admitted behind approval.
- * Push notification channels (every `watch` and `channels.stop`) are refused:
- * they deliver to a webhook this connection cannot receive.
- *
- * OAuth mode (`{ oauth, authScope }`) instead uses the downstream OAuth grant
- * of each connected Google account, or one shared account, with the same
- * scope and tool surface (`src/providers/_shared/google/kit.ts`).
- *
- * Drift. Google publishes a credential-free Discovery document per API.
- * `src/providers/calendar/drift.json` records every indexed method, and
- * `pnpm run providers:check --provider calendar` reports a touched contract
- * that moved or a method that stopped accepting the scope below.
- */
 import { bearer } from "../../http/oauth.js";
 import { defineApiProvider } from "../../http/provider.js";
 import {
@@ -129,8 +101,6 @@ export const calendar = defineApiProvider<CalendarOptions>({
     ],
     instructions: options.instructions,
     summary: "Load for calendar time zones, free/busy, recurring events, invitations and guest notifications.",
-    // Required: time zones, recurring instances and notification choices are
-    // conventions no schema can carry.
     required: true,
   }),
   idempotencyKey: false,

@@ -1,6 +1,3 @@
-// Google People's vendor on the provider kit: the operations the tools send,
-// the product facts the shared Google table words its failures with, and the
-// value-safety resolver over the pinned People index.
 import { Schema } from "effect";
 import { del, get, patch, post, put, vendor } from "../../http/vendor.js";
 import type { SafetyOptions } from "../../http/safety.js";
@@ -14,8 +11,6 @@ export const PEOPLE: GoogleProduct = {
   provider: "Google People",
   api: "People API",
   scopes: PEOPLE_SCOPES,
-  // A profile the user cannot see and one that does not exist both answer
-  // 404, so a 404 is not proof of absence.
   notFound: "ambiguous",
 };
 

@@ -1,6 +1,3 @@
-// Public Forms constants, kept outside the kit declarations so the published
-// entry names no Effect type.
-
 /**
  * The Forms API root. Every path the tools send sits beneath `/forms`; there
  * is no user segment, because a form is a Drive file the token's subject can

@@ -1,6 +1,3 @@
-// Google Meet's vendor on the provider kit: the operations the tools send,
-// the product facts the shared Google table words its failures with, and the
-// value-safety resolver over those operations.
 import { Schema } from "effect";
 import { get, patch, post, vendor } from "../../http/vendor.js";
 import { googleErrors, type GoogleProduct } from "../_shared/google/kit.js";
@@ -13,8 +10,6 @@ export const MEET: GoogleProduct = {
   provider: "Google Meet",
   api: "Google Meet REST API",
   scopes: MEET_SCOPES,
-  // A space or conference record the user cannot see answers like one that
-  // does not exist, so a 404 is not proof of absence.
   notFound: "ambiguous",
 };
 

@@ -1,5 +1,3 @@
-// Reviewed against Drive Discovery revision 20261020. Resource keys, decryption JWTs,
-// and vendor-generated private download destinations are permanently withheld.
 import { safe, refuse, vendorErrors, type ValueSafetyTable } from "../_shared/rest/value-safety.js";
 export const DRIVE_VALUE_SAFETY = {
   title: "Google Drive",

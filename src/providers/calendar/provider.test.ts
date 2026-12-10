@@ -1,15 +1,16 @@
-// The Google Calendar connection. Delegation, subjects, and tokens live in
-// test/google-workspace-delegation.node.test.ts; whole workflows in the provider's
-// outcome journeys. This suite covers request shapes, guest-list
-// preservation under concurrent edits, group free/busy, argument refusals,
-// withheld join secrets and hatch refusals.
 import { beforeEach, describe, expect, it } from "vitest";
 import { googleHarness, type GoogleCall } from "../../../test/fixtures/google-provider.js";
 import { calendar } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 
 const BASE = "/calendar/v3";
-const harness = googleHarness(calendar, { name: "calendar", purpose: "Team scheduling", subject: "alice@example.com" });
+const ACCESS_TOKEN = "q7J4x9N2v6C8r3L5";
+const harness = googleHarness(calendar, {
+  name: "calendar",
+  purpose: "Team scheduling",
+  subject: "alice@example.com",
+  accessToken: ACCESS_TOKEN,
+});
 const { calls, connection, call } = harness;
 beforeEach(() => {
   installOwnedTransport();
@@ -47,7 +48,6 @@ function respond(event: Event, email: string, responseStatus: string): Event {
   };
 }
 
-/** Google's documented patch: If-Match guards the version; attendeesOmitted updates named entries only. */
 function googlePatch(event: Event, c: GoogleCall): { status?: number; body: unknown; event?: Event } {
   const expected = c.headers.get("if-match");
   if (expected !== null && expected !== event.etag)
@@ -66,7 +66,6 @@ function googlePatch(event: Event, c: GoogleCall): { status?: number; body: unkn
   return { body: next, event: next };
 }
 
-/** One stored event that another guest changes right after the tool's read. */
 function concurrentEvent(change: (event: Event) => Event) {
   const google = {
     event: { ...structuredClone(INVITE), etag: '"1"' } as Event,
@@ -111,7 +110,6 @@ describe("events", () => {
     await call(connector, "quick_add_event", { text: "Lunch tomorrow at noon" });
     expect(calls[0]!.url.pathname).toBe(`${BASE}/calendars/primary/events/quickAdd`);
     expect(calls[0]!.url.searchParams.get("text")).toBe("Lunch tomorrow at noon");
-    // Omitted, Google's own default applies: nothing is sent.
     expect(calls[0]!.url.searchParams.has("sendUpdates")).toBe(false);
   });
 
@@ -142,6 +140,13 @@ describe("events", () => {
         summary: "Backwards",
         start: { date: "2026-11-21" },
         end: { date: "2026-11-20" },
+      }),
+    ).rejects.toMatchObject({ code: "invalid_args" });
+    await expect(
+      call(connector, "create_event", {
+        summary: "No offset",
+        start: { dateTime: "2026-11-20T09:00:00", timeZone: "America/New_York" },
+        end: { dateTime: "2026-11-20T10:00:00", timeZone: "America/New_York" },
       }),
     ).rejects.toMatchObject({ code: "invalid_args" });
     await expect(
@@ -290,6 +295,16 @@ describe("events", () => {
       code: "invalid_args",
     });
     expect(calls).toHaveLength(2);
+  });
+
+  it("carries no sent secret Google echoes in a page token inside the cursor", async () => {
+    harness.route = () => ({ body: { items: [], nextPageToken: `page-${ACCESS_TOKEN}` } });
+    const listed = await call(connection(), "list_events", {});
+    const cursor = String(listed.page.nextCursor);
+    const decoded = new TextDecoder().decode(
+      Uint8Array.from(atob(cursor.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)),
+    );
+    expect(decoded).not.toContain(ACCESS_TOKEN.slice(0, 8));
   });
 
   it("reads free/busy as a reviewed read-only POST; an error or a missing calendar is unknown, not free", async () => {

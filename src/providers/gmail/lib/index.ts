@@ -1,8 +1,3 @@
-// Reviewed frozen Gmail v1 inventory: all 79 indexed keys execute with literal verdicts.
-// Reads are GETs. Writes only add mail, drafts or labels, or restore from trash.
-// Anything that sends, overwrites, relabels, trashes or deletes, or changes
-// delivery, forwarding, filtering, notification, identity or security settings
-// is destructive.
 import { OperationIndex } from "../../_shared/rest/operation-index.js";
 import type { HatchDeclaration } from "../../../http/hatch.js";
 import { googlePageToken } from "../../../http/hatch-paging.js";

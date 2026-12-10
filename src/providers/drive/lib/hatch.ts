@@ -1,4 +1,3 @@
-// Full frozen inventory; every callable method has a literal reviewed verdict.
 import { record } from "../../_shared/json.js";
 import { googlePageToken } from "../../../http/hatch-paging.js";
 import { googleHatchBinding } from "../../_shared/google/hatch.js";

@@ -1,32 +1,4 @@
 import { skill } from "./skill.generated.js";
-/**
- * Google Meet, as the signed-in Workspace user: create meeting spaces and
- * change their settings, end a meeting under way, and read what happened —
- * conference records, participants and their sessions, recordings,
- * transcripts and their entries, and Gemini smart notes. Hand-written against
- * the Meet REST API v2 reference
- * (https://developers.google.com/workspace/meet/api/reference/rest).
- *
- * Whose meetings. In delegation mode, access is a service account with
- * domain-wide delegation (`src/providers/_shared/google/`): deployment config
- * maps the admitted identity to a Workspace address, and each call mints, or
- * reuses, a token as that user. Meet resource names carry no user segment, so
- * the token's subject decides what a request can reach.
- *
- * What it does not do. Meet cannot list a user's spaces; Calendar events carry
- * the meeting codes that resolve to them. Recording, transcript and smart-note
- * files live in Drive and Docs, which this connection requests no scope for.
- * Event subscriptions (the Workspace Events API) are out of scope.
- *
- * OAuth mode (`{ oauth, authScope }`) instead uses the downstream OAuth grant
- * of each connected Google account, or one shared account, with the same
- * scopes and tool surface (`src/providers/_shared/google/kit.ts`).
- *
- * Drift. Google publishes a credential-free Discovery document per API.
- * `src/providers/meet/drift.json` records the methods the tools call, and
- * `pnpm run providers:check --provider meet` reports a touched contract that
- * moved or a method that stopped accepting the scopes below.
- */
 import { bearer } from "../../http/oauth.js";
 import { defineApiProvider } from "../../http/provider.js";
 import { MEET_HATCH, meetBinding } from "./lib/hatch.js";
@@ -56,8 +28,6 @@ export type {
 
 /** Options for {@link meet}: the shared Workspace delegation options. */
 export type MeetOptions = GoogleWorkspaceOptions;
-
-// --- Construction -----------------------------------------------------------------
 
 /**
  * A maintained Google Meet connection acting as each signed-in Workspace
@@ -99,8 +69,6 @@ export const meet = defineApiProvider<MeetOptions>({
   vendor: MeetApi,
   baseUrl: (options) => options.baseUrl?.trim() || MEET_API_BASE_URL,
   maxResponseBytes: MEET_MAX_RESPONSE_BYTES,
-  // The delegated token: the subject resolves per call, and the service
-  // account mints as that user. The key was checked at construction.
   grant: (options) => googleDelegatedGrant(MEET, "meet", options),
   grantRenewal: GOOGLE_GRANT_RENEWAL,
   oauth: (options) => googleOAuth(MEET, "meet", options, [options.baseUrl?.trim() || MEET_API_BASE_URL]),
@@ -123,8 +91,6 @@ export const meet = defineApiProvider<MeetOptions>({
     ],
     instructions: options.instructions,
     summary: "Load for Meet spaces, conference attendance, recordings, transcripts and smart notes.",
-    // Required: meeting codes versus space names, the Calendar join, and the
-    // Drive/Docs artifact join are conventions no schema can carry.
     required: true,
   }),
   idempotencyKey: false,

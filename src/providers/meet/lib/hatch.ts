@@ -10,9 +10,7 @@ export const meetIndex = new OperationIndex(openapi, {
   pathMatching: "uri-template",
 });
 
-/** The largest documented Meet page (members); Google coerces larger sizes down per method. */
 const MAX_PAGE_SIZE = 500;
-/** Members batch updates: Google's documented maximum per request. */
 const MAX_MEMBER_UPDATES = 500;
 
 const LISTS = new Set(

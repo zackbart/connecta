@@ -1,6 +1,3 @@
-// Google Forms' vendor on the provider kit (C.7 step 1): the operations the
-// tools send, the product facts the shared Google table words its failures
-// with, and the value-safety resolver over those operations.
 import { Schema } from "effect";
 import { get, post, vendor } from "../../http/vendor.js";
 import { googleErrors, type GoogleProduct } from "../_shared/google/kit.js";
@@ -13,8 +10,6 @@ export const FORMS: GoogleProduct = {
   provider: "Google Forms",
   api: "Google Forms API",
   scopes: FORMS_SCOPES,
-  // A form is a Drive file: Google answers 404 alike for one that does not
-  // exist and one this user cannot open, so a 404 is not proof of absence.
   notFound: "ambiguous",
 };
 

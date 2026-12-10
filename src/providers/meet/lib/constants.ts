@@ -1,6 +1,3 @@
-// Public Meet constants, kept outside the kit declarations so the published
-// entry names no Effect type.
-
 /**
  * The Meet REST API root. Every path the tools send sits beneath `/spaces`
  * or `/conferenceRecords`; there is no user segment, because the token's

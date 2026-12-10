@@ -1,4 +1,3 @@
-// Drive's declared methods, delegated grant and two separately confined connections.
 import { Effect, Schema } from "effect";
 import { guardedClient } from "../../http/client.js";
 import { bearer, Grant, refreshOnce } from "../../http/oauth.js";
@@ -109,9 +108,6 @@ export const result: NonNullable<ConnectOptions["result"]> = (body, answer) =>
       : body,
   );
 
-// Both connections share this exact grant program and its once-per-call subject memo.
-// Only the service-account token cache's strings and expiries cross requests.
-// OAuth mode has none: both connections use the call's own OAuth grant.
 const grants = new WeakMap<object, ReturnType<typeof googleGrant> | undefined>();
 export function driveGrant(options: Readonly<DriveOptions>): ReturnType<typeof googleGrant> | undefined {
   if (!grants.has(options)) grants.set(options, googleDelegatedGrant(DRIVE, "drive", options));
@@ -125,7 +121,6 @@ export function driveOAuth(options: Readonly<DriveOptions>) {
   return googleOAuth(DRIVE, "drive", options, [apiBaseUrl(options), uploadBaseUrl(apiBaseUrl(options))]);
 }
 
-/** The upload host beside an API root: `…/drive/v3` → `…/upload/drive/v3`. */
 function uploadBaseUrl(apiBase: string): string {
   const url = new URL(apiBase);
   return `${url.origin}/upload${url.pathname.replace(/\/+$/, "")}`;
@@ -209,8 +204,6 @@ export function driveContentClient(client: GoogleClient): DriveClient {
           contentType: string | undefined;
           contentRange: string | undefined;
         };
-        // The core encoded sent-secret-safe bytes before result and value safety;
-        // only that safe representation is decoded here, never a raw response.
         const binary = data.body ? atob(data.body.base64) : "";
         const decoded = new Uint8Array(binary.length);
         for (let index = 0; index < binary.length; index += 1) decoded[index] = binary.charCodeAt(index);

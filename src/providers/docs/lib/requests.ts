@@ -1,4 +1,3 @@
-// Reviewed generally available Docs Request kinds; preview comments and suggestions remain refused.
 export const REQUEST_KINDS = [
   "addDocumentTab",
   "createDropdownDefinition",

@@ -1,8 +1,3 @@
-// The Google People connection. Delegation, subjects, tokens and OAuth mode
-// live in test/google-workspace-delegation.node.test.ts. This suite covers the
-// People-specific behavior: the search warm-up, projections, the
-// sensitive-field choice, permanent withholding, cursors, etag conflicts and
-// directory refusals.
 import { beforeEach, describe, expect, it } from "vitest";
 import { googleHarness } from "../../../test/fixtures/google-provider.js";
 import { people } from "./index.js";
@@ -11,7 +6,6 @@ import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js
 const harness = googleHarness(people, { name: "contacts", purpose: "Resolve people", subject: "alice@example.com" });
 const { calls, connection, call } = harness;
 
-/** A contact as Google returns it, with the fields the review withholds or drops. */
 const PERSON = {
   resourceName: "people/c1",
   etag: "%EgUBAgMEBQ==",
@@ -106,7 +100,6 @@ describe("the sensitive-field choice", () => {
     });
     expect(hatch.data).not.toHaveProperty("birthdays");
     expect(hatch.data).not.toHaveProperty("biographies");
-    // Permanently withheld whatever the choice.
     expect(hatch.data.clientData).toEqual([{ key: "crm-id", value: "[redacted]" }]);
     expect(hatch.data.photos[0].url).toBe("[redacted]");
     expect(JSON.stringify(dropping.usageGuide)).toContain("withholds addresses, birthdays");
@@ -127,7 +120,7 @@ describe("the sensitive-field choice", () => {
     expect(() => connection({ sensitiveFields: "all" })).toThrow(/sensitiveFields/);
   });
 
-  it("reads people/me and cuts long text with a truncated path", async () => {
+  it("reads people/me and cuts long text with a truncated path, never inside a surrogate pair", async () => {
     harness.route = () => ({
       body: { resourceName: "people/123", organizations: [{ name: "x".repeat(25_000) }] },
     });
@@ -136,6 +129,12 @@ describe("the sensitive-field choice", () => {
     expect(calls[0]!.url.pathname).toBe("/v1/people/me");
     expect(me.organizations[0].name).toMatch(/more characters truncated/);
     expect(me.truncated).toEqual(["organizations[].name"]);
+    harness.route = () => ({
+      body: { resourceName: "people/123", organizations: [{ name: `${"x".repeat(19_999)}😀${"x".repeat(10)}` }] },
+    });
+    const emoji = await call(connector, "get_person", { resourceName: "people/me", personFields: ["organizations"] });
+    expect(JSON.stringify(emoji)).not.toMatch(/\\ud83d(?!\\ude00)/i);
+    expect(emoji.organizations[0].name).toMatch(/more characters truncated/);
   });
 });
 
@@ -263,6 +262,23 @@ describe("writing contacts", () => {
       validation: { issues: [{ path: "/", expected: expect.stringContaining("at least one of name") }] },
     });
     expect(calls).toHaveLength(4);
+  });
+
+  it("advises searching before creating again only when a create may have landed", async () => {
+    const connector = connection();
+    harness.route = () => ({
+      status: 500,
+      body: { error: { code: 500, status: "INTERNAL", message: "Backend failed" } },
+    });
+    const uncertain = await call(connector, "create_contact", { name: { givenName: "Bob" } }).catch((error) => error);
+    expect(uncertain.message).toContain("create_contact makes a new contact on every call");
+
+    harness.route = () => ({
+      status: 400,
+      body: { error: { code: 400, status: "INVALID_ARGUMENT", message: "Bad name" } },
+    });
+    const refused = await call(connector, "create_contact", { name: { givenName: "Bob" } }).catch((error) => error);
+    expect(refused.message).not.toContain("create_contact makes a new contact on every call");
   });
 
   it("checks a hatch photo's decoded bytes before upload", async () => {

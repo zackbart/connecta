@@ -1,4 +1,3 @@
-/** Independent fake People state, a delegated token mint and a physical HTTP ledger; no Google account. */
 import { generateKeyPairSync, randomBytes, verify, type KeyObject } from "node:crypto";
 import { serveFetch, type Served } from "../../../../eval/support/serve.js";
 import type { Ledger } from "../../../../eval/fakes/service.js";
@@ -7,7 +6,6 @@ import type { ProviderFake } from "../../../../eval/support/provider-eval.js";
 
 type Row = Record<string, any>;
 
-/** The fixed Workspace user every call acts as. */
 const PEOPLE_SUBJECT = "alice@example.com";
 /** Values the review withholds or the default sensitive-field choice drops; none may reach an agent. */
 export const PEOPLE_PRIVATE = {
@@ -30,9 +28,7 @@ const SCOPES = [
 ];
 
 const entry = (value: Row, primary = true) => ({ ...value, metadata: { primary, source: { type: "CONTACT" } } });
-/** Person metadata naming one source with its own etag, as Google returns it. */
 const sourced = (type: string, id: string, etag: string) => ({ sources: [{ type, id, etag }], objectType: "PERSON" });
-/** The only fields Google's otherContacts.search mask accepts. */
 const OTHER_SEARCH_FIELDS = new Set(["emailAddresses", "metadata", "names", "phoneNumbers"]);
 
 function peopleState() {
@@ -76,15 +72,12 @@ function peopleState() {
       { resourceName: "contactGroups/myContacts", etag: "g1", name: "myContacts", groupType: "SYSTEM_CONTACT_GROUP" },
       { resourceName: "contactGroups/7a1b2c", etag: "g2", name: "Planning", groupType: "USER_CONTACT_GROUP" },
     ] as Row[],
-    /** Group resource name → member contact resource names. */
     members: { "contactGroups/myContacts": ["people/c1001"], "contactGroups/7a1b2c": [] } as Record<string, string[]>,
-    /** Search endpoints whose cache a warm-up (empty query) refreshed since the last write. */
     warmed: [] as string[],
     mints: [] as { subject: string; scopes: string[] }[],
   };
 }
 
-/** Word-prefix match over names and emails, as Google's contact search matches. */
 function matches(person: Row, query: string): boolean {
   const words = [
     ...(person.names ?? []).flatMap((n: Row) => String(n.displayName ?? "").split(/\s+/)),
@@ -97,7 +90,6 @@ function matches(person: Row, query: string): boolean {
     .every((part) => words.some((word) => word.startsWith(part)));
 }
 
-/** Only the requested mask's fields, as Google returns them. */
 function masked(person: Row, mask: string | null): Row {
   const fields = new Set((mask ?? "").split(",").filter(Boolean));
   return Object.fromEntries(
@@ -212,7 +204,6 @@ export class FakePeople {
         if (!s.warmed.includes(endpoint)) s.warmed.push(endpoint);
         return send({});
       }
-      // Google's search cache is stale until a warm-up request refreshes it.
       if (!s.warmed.includes(endpoint)) return send({});
       return send({
         results: rows.filter((p) => matches(p, text)).map((person) => ({ person: masked(person, mask) })),
@@ -276,7 +267,6 @@ export class FakePeople {
       };
       s.contacts.push(created);
       s.members["contactGroups/myContacts"]!.push(created.resourceName);
-      // A write leaves the search cache stale until the next warm-up.
       s.warmed = [];
       return send(masked(created, String(body.readMask ?? "")));
     }
@@ -327,7 +317,6 @@ export const evalFake: ProviderFake<FakePeople> = {
       title: "Google People",
       description: "Resolve meeting attendees across contacts, other contacts and the directory",
       url: fake.url,
-      // The deployment's delegated service account, as a deployment secret; never an agent's.
       credential: {
         label: "Service account key",
         value: JSON.stringify({

@@ -1,10 +1,3 @@
-// Reviewed against archived Forms Discovery revision 20261022.
-// Form/response bodies are user data: grading answer keys and respondent email
-// remain available. Image.contentUri is a vendor-minted temporary bearer
-// destination and is permanently withheld, including in batch.form expansions.
-// User-authored sourceUri, responderUri, video URLs and feedback links are
-// ordinary references. No generic credential URL-name rule is applied there;
-// global signing-name defense still covers free text and error bodies.
 import { safe, redact, refuse, vendorErrors, type ValueSafetyTable } from "../_shared/rest/value-safety.js";
 const imagePaths = [
   "items[].imageItem.image.contentUri",

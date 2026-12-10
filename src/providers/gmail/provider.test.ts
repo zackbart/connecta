@@ -1,8 +1,4 @@
 import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
-// Gmail fixture regressions cover MIME composition (drafts, sends, replies and
-// forwards), mailbox writes, refusals, body selection, charsets, attachments
-// and bounds. Delegation, subjects and tokens are covered
-// by test/google-workspace-delegation.node.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { requestSentSecrets } from "../../sent-secrets.js";
@@ -98,7 +94,6 @@ function decodeRaw(raw: string): string {
   return new TextDecoder().decode(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
 }
 
-/** Headers (unfolded) and the decoded text of every base64 part of a raw message. */
 function parseMime(raw: string): {
   headers: Record<string, string>;
   parts: { type: string; text: string }[];
@@ -200,6 +195,21 @@ describe("reading mail (H9, H10)", () => {
     });
     expect(calls).toHaveLength(before);
   });
+
+  it("reads the charset parameter itself, not one quoted inside another parameter", async () => {
+    route = () => ({
+      body: {
+        id: "m4",
+        payload: {
+          mimeType: "text/plain",
+          headers: [{ name: "Content-Type", value: 'text/plain; name="x; charset=utf-16"; charset=iso-8859-1' }],
+          body: { data: b64url("Café", "latin1") },
+        },
+      },
+    });
+    const result = await call(connection(), "get_message", { messageId: "m4" });
+    expect(result.body).toBe("Café");
+  });
 });
 
 describe("writing drafts", () => {
@@ -281,7 +291,6 @@ describe("writing drafts", () => {
     const mime = parseMime(calls.at(-1)!.body.message.raw);
     expect(mime.headers["In-Reply-To"]).toBe("<Valid.Token+1@example.com>");
     expect(mime.headers["References"]).toContain("<ancestor@example.com>");
-    // Valid modern and obsolete forms retain their ids, without salvaging a damaged token.
     for (const [id, references] of [
       ["<root@example.com> (comment)", "<a@example.com><b@example.com>"],
       ["(before (nested\\) comment)) <root@example.com>", "<a@example.com>, <b@example.com>"],
@@ -346,7 +355,6 @@ describe("writing drafts", () => {
     }
   });
 
-  /** An existing draft as Gmail's full format returns it. */
   function existingDraft(headers: { name: string; value: string }[], parts?: unknown[]) {
     return {
       id: "d1",
@@ -402,8 +410,6 @@ describe("writing drafts", () => {
   });
 
   it("refuses a draft nested deeper than it inspects, rather than assuming it is safe", async () => {
-    // An attachment 22 multiparts down: past the depth the guard walks, so
-    // it must refuse instead of rebuilding a message that would drop it.
     let deepest: Record<string, unknown> = {
       mimeType: "application/pdf",
       filename: "buried.pdf",
@@ -423,7 +429,6 @@ describe("writing drafts", () => {
     expect(failure.message).toContain("nested more than 20 levels");
     expect(calls.map((entry) => entry.method)).toEqual(["GET"]);
 
-    // Redaction must not hide an attachment or a kept header and allow its deletion.
     const keptHeaders = [
       { name: "Subject", value: "Kept subject" },
       { name: "References", value: "<m1@mail.example>" },
@@ -697,6 +702,66 @@ describe("sending and organizing mail", () => {
     expect(mime.parts[0]!.text).toBe("Yes, 7pm works.");
   });
 
+  it("keeps the newest 20 References ancestors on a reply", async () => {
+    const ancestors = Array.from({ length: 25 }, (_, index) => `<m${index}@mail.example>`);
+    route = (request) =>
+      sent(request) ?? {
+        body: {
+          id: "m2",
+          threadId: "t1",
+          payload: {
+            headers: [
+              { name: "Subject", value: "Thread" },
+              { name: "From", value: "ann@church.example" },
+              { name: "Message-ID", value: "<m25@mail.example>" },
+              { name: "References", value: ancestors.join(" ") },
+            ],
+          },
+        },
+      };
+    await call(connection(), "send_message", { replyToMessageId: "m2", body: "Yes." });
+    const references = parseMime(calls[1]!.body.raw).headers["References"]!.split(/\s+/);
+    expect(references).toHaveLength(20);
+    expect(references.at(-1)).toBe("<m25@mail.example>");
+    expect(references[0]).toBe("<m6@mail.example>");
+  });
+
+  it("refuses a reply whose copied Message-ID holds a withheld value, sending nothing", async () => {
+    route = (request) =>
+      sent(request) ?? {
+        body: {
+          id: "m2",
+          threadId: "t1",
+          payload: {
+            headers: [
+              { name: "Subject", value: "Thread" },
+              { name: "From", value: "ann@church.example" },
+              { name: "Message-ID", value: "<m2@[redacted]>" },
+            ],
+          },
+        },
+      };
+    const failure = await call(connection(), "send_message", { replyToMessageId: "m2", body: "Yes." }).catch(
+      (error) => error,
+    );
+    expect(failure).toMatchObject({ code: "invalid_args" });
+    expect(failure.message).toContain("malformed or withheld");
+    expect(writes()).toEqual([]);
+  });
+
+  it("refuses to forward a message whose raw bytes the sent-secret boundary withheld, sending nothing", async () => {
+    route = (request) =>
+      request.url.searchParams.get("format") === "raw"
+        ? { body: { id: "m2", raw: "[redacted]" } }
+        : { body: { id: "m2", threadId: "t1", sizeEstimate: 100, payload: { headers: [] } } };
+    const failure = await call(connection(), "forward_message", { messageId: "m2", to: ["a@church.example"] }).catch(
+      (error) => error,
+    );
+    expect(failure).toMatchObject({ code: "invalid_args" });
+    expect(failure.message).toContain("cannot be forwarded unchanged");
+    expect(writes()).toEqual([]);
+  });
+
   it("forwards the original's exact bytes as an attached message in its thread", async () => {
     const original =
       "From: Ann Elder <ann@church.example>\r\nTo: pastor@church.example\r\nSubject: Agenda\r\nMessage-ID: <m2@mail.example>\r\n" +
@@ -742,7 +807,6 @@ describe("sending and organizing mail", () => {
     expect(source).toContain('Content-Type: message/rfc822; name="Agenda.eml"');
     expect(source).toContain('Content-Disposition: attachment; filename="Agenda.eml"');
     expect(source).toContain("Content-Transfer-Encoding: 8bit");
-    // The original travels byte for byte, never re-encoded.
     expect(source).toContain(`8bit\r\n\r\n${original}--connecta-`);
 
     calls.length = 0;
@@ -1405,20 +1469,7 @@ describe("a message's own body, apart from what it carries", () => {
   });
 });
 
-// --- Worst-case result sizes ---------------------------------------------------------
-
-// Worst-case payloads pushed through whole calls: CPU-bound, with no timing
-// behavior, and seconds long even on an idle machine. A loaded one ran the
-// unbudgeted cases past vitest's 5s default, so every case here gets a hang
-// guard sized for that, not a speed assertion.
 describe("every result is deliverable both ways it can be called", { timeout: 60_000 }, () => {
-  // Inside execute_code the QuickJS bridge refuses one host result over
-  // 256 KiB (MAX_HOST_RESULT_BYTES, src/executors/quickjs-runtime.ts); through
-  // call_tool anything up to the stash (8 MiB by default) pages. A result
-  // under the bridge clears both, so that is the bound asserted here, against
-  // the most expensive strings JSON can carry: control characters (six bytes
-  // escaped), lone surrogates (six), emoji (four per two units), CJK (three),
-  // quotes and backslashes (two).
   const NASTY = '\u0001界😀\ud800"\\';
   const nasty = (length: number) => NASTY.repeat(Math.ceil(length / NASTY.length)).slice(0, length);
   const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
@@ -1458,8 +1509,6 @@ describe("every result is deliverable both ways it can be called", { timeout: 60
   it.each([["the largest explicit body cap", 100_000]])(
     "pages a 40-message worst-case thread under %s, every page under the bridge",
     async (_cap, maxBodyChars) => {
-      // Sized to stay inside the connector's 16 MB response ceiling, which a
-      // thread this hostile would otherwise hit first.
       const messages = Array.from({ length: 40 }, (_, index) =>
         hugeMessage(`m${index}`, 12_000, { attachments: 10, headerChars: 2000, labelCount: 30, filenameChars: 300 }),
       );
@@ -1481,7 +1530,6 @@ describe("every result is deliverable both ways it can be called", { timeout: 60
         expect(result.page.hasMore).toBe(cursor !== undefined);
         pages += 1;
       } while (cursor !== undefined && pages < 200);
-      // Every message exactly once, in order, however many pages it took.
       expect(seen).toEqual(messages.map((message) => message.id));
       expect(pages).toBeGreaterThan(1);
     },
@@ -1515,7 +1563,6 @@ describe("every result is deliverable both ways it can be called", { timeout: 60
     });
     for (const path of ["/messages/send", "/drafts/send"]) {
       expect(safety.reviewed!.resolve!("POST", path)).toEqual({ method: "POST", template: path });
-      // A send is a write: the read hatch refuses its literal route before auth/I/O.
       await expect(call(c, "gmail_api_read", { path })).rejects.toMatchObject({ code: "invalid_args" });
     }
     expect(calls).toEqual([]);
@@ -1575,7 +1622,6 @@ describe("every result is deliverable both ways it can be called", { timeout: 60
     expect(clippedLabels.truncated).toEqual(expect.arrayContaining(["items[]", "items[].name"]));
     expect(clippedLabels.items[0].id).toBe("valid");
 
-    // Every named read retains size provenance when fields omit the cut value.
     const longMessage = {
       id: "m1",
       threadId: "t1",
@@ -1648,8 +1694,6 @@ describe("every result is deliverable both ways it can be called", { timeout: 60
       code: "connector_call_failed",
     });
 
-    // A valid inline body may be much larger than its projected result. The
-    // encoded-field validator must stay linear instead of exhausting V8's stack.
     const bytes = 4 * 1024 * 1024;
     route = () => ({
       body: { id: "m4", payload: { mimeType: "text/plain", body: { size: bytes, data: b64url("x".repeat(bytes)) } } },
@@ -1665,7 +1709,6 @@ describe("thread cursors are bound to their thread and label lists are bounded",
   const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
   describe("thread cursors", () => {
-    /** Messages whose 60 KB bodies put three on a page at most. */
     const message = (id: string) => ({
       id,
       threadId: "t1",
@@ -1734,7 +1777,6 @@ describe("thread cursors are bound to their thread and label lists are bounded",
         poolCall("bob", "get_thread", { threadId: "t1", maxBodyChars: 100000, cursor: poolNamed.page.nextCursor }),
       ).rejects.toMatchObject({ code: "invalid_args" });
       expect(calls).toHaveLength(beforePool);
-      // Shared binding rejects hatch continuations across both delegated callers and pool owners.
       route = () => ({ body: { messages: [], nextPageToken: "mail-next" } });
       for (const delegatedCall of [actorCall, poolCall]) {
         const indexed = await delegatedCall("alice", "gmail_api_read", { path: "/messages", query: { maxResults: 1 } });
@@ -1762,14 +1804,12 @@ describe("thread cursors are bound to their thread and label lists are bounded",
         message: expect.stringContaining("thread changed"),
       });
 
-      // Insert before the anchor: resuming by position would repeat a message.
       messages = [message("m0"), ...messages];
       await expect(page({ cursor })).rejects.toMatchObject({
         code: "conflict",
         message: expect.stringContaining("Read it again from the start"),
       });
 
-      // Remove one before it: resuming by position would skip one.
       messages = messages.filter((entry) => entry.id !== "m0" && entry.id !== "m1");
       await expect(page({ cursor })).rejects.toMatchObject({ code: "conflict" });
     });
@@ -1918,7 +1958,6 @@ describe("reading carried attachments", () => {
     const content = "abcdefghij".repeat(400);
     serve({ ...attachmentFixtures.csv, body: { size: content.length, attachmentId: "text" } }, b64url(content));
     const connector = connection();
-    // A cap under the result stashes it; native paging reads it back in byte pages.
     const tools = createMetaTools(makeRegistry([connector], { maxResultBytes: 1_000 }), "https://connecta.test", {
       pagingTool: "read_result",
     });
@@ -1945,7 +1984,6 @@ describe("reading carried attachments", () => {
     const result = JSON.parse(whole);
     expect(result.content).toContain("raise maxChars or maxBytes for a direct call_tool, or open it in Gmail]");
     expect(result.content.startsWith(content.slice(0, 1_500))).toBe(true);
-    // About 1,600 three-byte page reads; the default timeout trips under a loaded parallel run.
   }, 20_000);
 
   it("keeps JSON-escaped text and long metadata inside the whole result budget", async () => {

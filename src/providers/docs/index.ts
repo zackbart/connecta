@@ -1,33 +1,4 @@
 import { skill } from "./skill.generated.js";
-/**
- * Google Docs as the signed-in Workspace user: read a document as readable
- * text with the indexes an edit needs, create one, append, insert, or replace
- * text, and send raw `documents.batchUpdate` requests behind approval.
- * Hand-written against the Docs API v1 reference
- * (https://developers.google.com/workspace/docs/api/reference/rest).
- *
- * Whose documents. In delegation mode, access is a service account with domain-wide delegation
- * (`src/providers/_shared/google/workspace.ts`): deployment config maps the admitted
- * identity to a Workspace address, and each call mints, or reuses, a token as
- * that user. Docs has no `users/me` path to confine beneath — a document id
- * addresses a Drive file — so the token's subject is the confinement: a
- * request reaches exactly the documents Drive shares with that person, and no
- * argument names anyone else.
- *
- * Why no search. Finding a document is Drive's job (`files.list` with a Docs
- * MIME type), and this connection requests only `documents`, which cannot
- * list anything. Duplicating a listing here would need a Drive scope this
- * connector deliberately does not ask for.
- *
- * OAuth mode (`{ oauth, authScope }`) instead uses the downstream OAuth grant
- * of each connected Google account, or one shared account, with the same
- * scopes and tool surface (`src/providers/_shared/google/kit.ts`).
- *
- * Drift. Google publishes a credential-free Discovery document per API.
- * `src/providers/docs/drift.json` records the three methods the tools
- * call, and `pnpm run providers:check --provider docs` reports a touched
- * contract that moved or a method that stopped accepting the scope below.
- */
 import { bearer } from "../../http/oauth.js";
 import { defineApiProvider } from "../../http/provider.js";
 import {
@@ -58,8 +29,6 @@ export type {
 
 /** Options for {@link docs}: the shared Workspace delegation options. */
 export type DocsOptions = GoogleWorkspaceOptions;
-
-// --- Construction ------------------------------------------------------------------
 
 /**
  * A maintained Google Docs connection acting as each signed-in Workspace user

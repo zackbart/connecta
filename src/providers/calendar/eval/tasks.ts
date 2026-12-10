@@ -1,4 +1,3 @@
-/** Calendar scheduling and invitation journeys, graded on independent fake state and the physical ledger. */
 import { isDeepStrictEqual as same } from "node:util";
 import { ALICE, BOB, CAROL, CONFERENCE_PIN, FREE_SLOT, INVITE_ID } from "./fake.js";
 import { deliveredValues, replyData } from "../../../../eval/tasks/correctness.js";

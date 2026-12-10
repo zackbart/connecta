@@ -1,9 +1,3 @@
-// The Google Sheets connection. Tests stub the network and pin the requests
-// each tool sends, the projections it returns, the pages and caps it reads
-// under, and the safety class of every tool — H1, H9, H10, and H11 for this
-// provider. Delegation, subjects, and tokens are
-// test/google-workspace-delegation.node.test.ts; only the no-caller refusal is
-// repeated here, because it is this connector's own front door.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -29,7 +23,6 @@ describe("reading values (H9, H10)", () => {
   const rows = (from: number, count: number) =>
     Array.from({ length: count }, (_, index) => [`r${from + index}`, from + index]);
 
-  /** Google's batchGet over a ten-row Data sheet and a two-row Other sheet. */
   function sheetData(request: GoogleCall) {
     return {
       body: {
@@ -63,7 +56,6 @@ describe("reading values (H9, H10)", () => {
       maxCells: 20,
       cursor: first.page.nextCursor,
     });
-    // The caller's own range, rewritten to start past what was returned.
     expect(calls[0]!.url.searchParams.getAll("ranges")).toEqual(["Data!A4:B10", "Other!A1:A2"]);
     expect(second.valueRanges).toEqual([
       { range: "Data!A4:B10", values: rows(4, 7), rowCount: 7 },
@@ -161,7 +153,6 @@ describe("reading values (H9, H10)", () => {
       expect(narrow).toMatchObject({ code: "invalid_args" });
       expect(narrow.message).toContain("raise maxCells to at least 3");
 
-      // The first row fits; the page stops before the one that cannot.
       const first = await call(connection(), "get_values", {
         spreadsheetId: ID,
         ranges: ["W!A1:ZZZ2"],
@@ -248,15 +239,57 @@ describe("reading values (H9, H10)", () => {
   });
 });
 
-// Worst-case sheets of 5,000-character cells paged through whole calls:
-// CPU-bound, with no timing behavior, and on a loaded host past vitest's 5s
-// default. This is a hang guard, not a speed assertion.
+describe("Google's omissions and A1 resolution", () => {
+  beforeEach(() => {
+    installOwnedTransport();
+  });
+
+  it("reads omitted zero indexes and sheet ids as 0, and quotes every sheet title, since Google resolves a bare title to a same-named range first", async () => {
+    harness.route = () => ({
+      body: {
+        spreadsheetId: ID,
+        properties: { title: "Budget" },
+        sheets: [{ properties: { title: "Sheet1", index: 0 } }],
+        namedRanges: [{ namedRangeId: "n1", name: "Totals", range: { endRowIndex: 5, endColumnIndex: 2 } }],
+      },
+    });
+    const spreadsheet = await call(connection(), "get_spreadsheet", { spreadsheetId: ID });
+    expect(spreadsheet.sheets[0].sheetId).toBe(0);
+    expect(spreadsheet.namedRanges).toEqual([
+      { namedRangeId: "n1", name: "Totals", sheetId: 0, range: "'Sheet1'!A1:B5" },
+    ]);
+  });
+
+  it("counts an empty row as one cell, so a page of empty rows still stops at maxCells", async () => {
+    harness.route = (request) => ({
+      body: {
+        spreadsheetId: ID,
+        valueRanges: request.url.searchParams
+          .getAll("ranges")
+          .map((range) => ({ range, values: Array.from({ length: 10 }, () => []) })),
+      },
+    });
+    const page = await call(connection(), "get_values", { spreadsheetId: ID, ranges: ["Data!A1:B10"], maxCells: 3 });
+    expect(page.valueRanges[0].values).toHaveLength(3);
+    expect(page.page.hasMore).toBe(true);
+  });
+
+  it("appends with INSERT_ROWS, never Google's OVERWRITE of the cells below the table", async () => {
+    harness.route = () => ({ body: { spreadsheetId: ID, updates: { updatedRange: "Log!A5:C5", updatedRows: 1 } } });
+    await call(connection(), "append_values", {
+      spreadsheetId: ID,
+      range: "Log!A:C",
+      values: [["x"]],
+      valueInputOption: "RAW",
+    });
+    expect(calls.at(-1)!.url.searchParams.get("insertDataOption")).toBe("INSERT_ROWS");
+  });
+});
+
 describe("pages that can be delivered", { timeout: 60_000 }, () => {
   const utf8 = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
-  /** Exactly what the QuickJS executor serializes to hand a host result to a program. */
   const bridged = (value: unknown) => utf8({ ok: true, value });
 
-  /** A Big sheet of `count` rows, each `width` cells of 5,000 characters that need escaping. */
   function bigSheet(count: number, width: number) {
     const cell = (row: number) => `${row}é"`.padEnd(5_000, "é");
     return (request: GoogleCall) => {
@@ -278,7 +311,6 @@ describe("pages that can be delivered", { timeout: 60_000 }, () => {
   }
 
   it("words a row past the page budget as each surface reaches the tool, in whole phrases", async () => {
-    // Three 50,000-character two-byte cells: one row is about 300 KB.
     harness.route = () => ({
       body: { valueRanges: [{ range: "Big!A1:C1", values: [Array.from({ length: 3 }, () => "é".repeat(50_000))] }] },
     });
@@ -305,8 +337,6 @@ describe("pages that can be delivered", { timeout: 60_000 }, () => {
   });
 
   it("keeps every default page under the execute_code host bridge, and pages through all of it", async () => {
-    // 3 × 5,000 two-byte characters is 30 KB a row: 40 rows overrun the bridge
-    // many times over, while 2,000 cells would have let them all through.
     harness.route = bigSheet(40, 3);
     const connector = connection();
     const args = { spreadsheetId: ID, ranges: ["Big!A1:Z40"] };
@@ -324,7 +354,6 @@ describe("pages that can be delivered", { timeout: 60_000 }, () => {
 });
 
 describe("the raw batchUpdate hatch", () => {
-  // Kit writes on Node use the owned transport that listen() installs.
   beforeEach(() => {
     installOwnedTransport();
   });
@@ -335,9 +364,6 @@ describe("the raw batchUpdate hatch", () => {
   }));
 
   it("keeps a large reply deliverable after the write applied: whole replies first, then kind, ids, and counts", async () => {
-    // Each duplicateSheet reply carries the new sheet's full properties and
-    // conditional formats: about 6 KB apiece, 600 KB in all — well past what
-    // execute_code can receive, for a write that has already happened.
     const replies = Array.from({ length: 100 }, (_, index) => ({
       duplicateSheet: {
         properties: {
@@ -450,14 +476,9 @@ describe("the raw batchUpdate hatch", () => {
 });
 
 describe("errors (H11)", () => {
-  // Kit writes on Node use the owned transport that listen() installs.
   beforeEach(() => {
     installOwnedTransport();
   });
-
-  /** A 200 whose JSON body breaks off mid-stream. */
-
-  /** A request that went out and got no answer at all. */
 
   const writes: [string, Record<string, unknown>][] = [
     ["update_values", { spreadsheetId: ID, range: "A1", values: [["x"]], valueInputOption: "RAW" }],
@@ -470,8 +491,6 @@ describe("errors (H11)", () => {
     body: { error: { code: 503, message: "The service is currently unavailable.", status: "UNAVAILABLE" } },
   });
 
-  // Writing fixed cells is an operation hint, not an idempotency key, and
-  // grants no retry credit (#902 round 11).
   it.each(writes.filter(([name]) => name === "update_values"))(
     "INV-5 INV-9: %s preserves unknown writes and private error-key classification",
     async (name, args) => {
@@ -479,8 +498,6 @@ describe("errors (H11)", () => {
       const failure = await call(connection(), name, args).catch((error) => error);
       expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false, writeOutcome: "unknown" });
       const connector = connection();
-      // Error-envelope keys feed classification before the final boundary.
-      // Private key collisions must keep rate-limit, precondition and scope advice.
       for (const row of [
         ...["reason", "errors", "error"].map((privateValue) => ({
           privateValue,
@@ -517,6 +534,4 @@ describe("errors (H11)", () => {
       }
     },
   );
-
-  /** A redirect, which the client never follows. */
 });

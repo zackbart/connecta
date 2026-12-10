@@ -1,4 +1,3 @@
-// Calendar projections and workflows on the standard provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -15,19 +14,13 @@ import { clampText } from "../_shared/google/result-size.js";
 import { asArray, asRecord, compact, text } from "../_shared/json.js";
 import { calendarIndex } from "./lib/hatch.js";
 
-/** Google's own page maximum is 2,500 events and 250 calendars; a listed row is small, so 50 stays in budget. */
 const MAX_EVENT_PAGE = 50;
 const MAX_CALENDAR_PAGE = 100;
-/** A listed title or location is held to this many JSON bytes; get_event returns more. */
 const LIST_TEXT_BYTES = 1024;
-/** get_event's description bound, in JSON bytes. */
 const DESCRIPTION_BYTES = 32 * 1024;
 const DETAIL_TEXT_BYTES = 4 * 1024;
-/** Attendees one get_event returns; a longer list is reported in truncated. */
 const MAX_ATTENDEES = 200;
-/** Calendars one free/busy query names; Google's documented maximum is 50. */
 const MAX_FREE_BUSY_CALENDARS = 50;
-/** Attendees one write may name; Google limits an event's guest list separately. */
 const MAX_NEW_ATTENDEES = 100;
 
 type JsonRecord = Record<string, any>;
@@ -43,17 +36,14 @@ const knownFailures = Effect.catchDefect((error: unknown) =>
   error instanceof ConnectorCallError ? Effect.fail(new Refusal({ error })) : Effect.die(error),
 );
 
-// --- Schemas ----------------------------------------------------------------------
-
 const described = <S extends Schema.Top>(schema: S, description: string) => schema.annotate({ description });
 const optional = <F extends Schema.Struct.Fields>(fields: F) =>
   Schema.Struct(Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, Schema.optionalKey(value)])));
 
-/** RFC 3339 with an explicit offset, as Google requires for timeMin, timeMax and dateTime. */
-const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/u;
+const RFC3339_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const dateTime = (description: string) =>
-  described(Schema.String.check(Schema.isPattern(DATE_TIME)), `${description} RFC 3339 with an offset.`);
+  described(Schema.String.check(Schema.isPattern(RFC3339_WITH_OFFSET)), `${description} RFC 3339 with an offset.`);
 
 const optionalCalendarId = Schema.optionalKey(
   described(
@@ -76,7 +66,6 @@ const timeZone = described(
   "IANA time zone, such as Europe/Zurich.",
 );
 
-// Formats are checked in each tool's check, so the compact render stays small.
 const When = Schema.Struct({
   dateTime: Schema.optionalKey(described(Schema.String, "Timed start or end, RFC 3339 with an offset.")),
   date: Schema.optionalKey(described(Schema.String, "All-day date, YYYY-MM-DD.")),
@@ -104,7 +93,6 @@ const Reminders = Schema.Struct({
   ),
 });
 
-/** Event fields a create or update may set. */
 const editable = {
   summary: Schema.optionalKey(described(Schema.String.check(isMaxChars(1024)), "Title.")),
   description: Schema.optionalKey(described(Schema.String.check(isMaxChars(8192)), "Description; HTML allowed.")),
@@ -177,8 +165,6 @@ const EventRecord = optional({
   updated: Schema.String,
   truncated: Truncated,
 });
-
-// --- Projections ------------------------------------------------------------------
 
 class Cuts {
   readonly paths: string[] = [];
@@ -299,8 +285,6 @@ function projectEvent(ctx: ConnectorContext, value: unknown, calendar?: string):
   });
 }
 
-// --- Free/busy -------------------------------------------------------------------
-
 const FreeBusyFields = {
   id: Schema.String,
   status: described(
@@ -318,7 +302,6 @@ function reasonsOf(errors: unknown): string[] {
   return asArray(errors).map((error) => text(asRecord(error)["reason"]) ?? "unknown");
 }
 
-/** One calendar's answer; a calendar Google did not answer is missing, not free. */
 function freeBusyOf(id: string, calendars: JsonRecord): JsonRecord & { status: "ok" | "error" | "missing" } {
   if (!Object.hasOwn(calendars, id)) return { id, status: "missing" };
   const entry = asRecord(calendars[id]);
@@ -332,8 +315,6 @@ function freeBusyOf(id: string, calendars: JsonRecord): JsonRecord & { status: "
     ),
   };
 }
-
-// --- Argument checks ----------------------------------------------------------------
 
 type When = { readonly dateTime?: string; readonly date?: string; readonly timeZone?: string };
 
@@ -350,7 +331,7 @@ function checkWhen(
   if (when.timeZone !== undefined && (!when.timeZone.trim() || when.timeZone.length > 100))
     problems.add(`${path}/timeZone`, "an IANA time zone name of 1–100 characters");
   if (when.dateTime !== undefined) {
-    if (DATE_TIME.test(when.dateTime) && Number.isFinite(Date.parse(when.dateTime))) return "timed";
+    if (RFC3339_WITH_OFFSET.test(when.dateTime) && Number.isFinite(Date.parse(when.dateTime))) return "timed";
     problems.add(`${path}/dateTime`, "RFC 3339 date-time with an offset, such as 2026-11-20T09:00:00-05:00");
     return undefined;
   }
@@ -399,8 +380,6 @@ function eventBody(args: JsonRecord): JsonRecord {
   });
 }
 
-// --- Tools ------------------------------------------------------------------------
-
 export function calendarTools({ connection }: { connection: Connection }): ApiTool[] {
   const client = googleClient(connection, calendarIndex);
   const calendarPath = (id: string) => `/calendars/${encodeURIComponent(id)}`;
@@ -410,7 +389,6 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
   const EVENT_TEMPLATE = "/calendars/{calendarId}/events/{eventId}";
   const readEvent = (calendar: string, event: string, options?: GoogleRequestOptions) =>
     json({ method: "GET", path: eventPath(calendar, event), template: EVENT_TEMPLATE }, options);
-  /** A vendor page token placed in a cursor the agent can decode, redacted first. */
   const nextOf = (ctx: ConnectorContext, listing: JsonRecord) => {
     const token = text(listing["nextPageToken"]);
     return token === undefined
@@ -747,9 +725,6 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
           const body = eventBody(args);
           let etag: string | undefined;
           if (args.addAttendees?.length || args.removeAttendees?.length) {
-            // Calendar replaces the whole guest list on patch: read it, keep
-            // every guest's response, change only the named ones, and send it
-            // only if the event is still the version read.
             const current = asRecord(yield* readEvent(calendar, args.eventId, { effect: "read", step: "event" }));
             if (current["attendeesOmitted"] === true)
               throw new ConnectorCallError(
@@ -814,9 +789,6 @@ export function calendarTools({ connection }: { connection: Connection }): ApiTo
               "invalid_args",
               "The user is not a guest of this event, so there is no invitation to answer.",
             );
-          // Google's participant-only update: with attendeesOmitted, a patch
-          // naming only the user's own entry changes only that response, so
-          // a guest's or the organizer's concurrent change is never sent back.
           const reply = yield* json({
             method: "PATCH",
             path: eventPath(calendar, args.eventId),

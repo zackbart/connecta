@@ -1,6 +1,5 @@
 import { routePhrases, type RoutePhrases } from "../../agent-routes.js";
 import { asRecord, asArray, compact, isRecord, text } from "../_shared/json.js";
-// Google Sheets named projections, bounded cell reads and guarded writes.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -19,31 +18,13 @@ import { sheetsIndex } from "./lib/hatch.js";
 import { SHEETS_ADMITTED_KINDS, SHEETS_REFUSED_KINDS, sheetsExternalDataProblem } from "./lib/requests.js";
 import { inputs, outputs } from "./lib/schemas.js";
 
-/** Cells per page of get_values: connecta's cap, since Sheets has no paging. */
 const DEFAULT_PAGE_CELLS = 2_000;
 const MAX_PAGE_CELLS = 10_000;
-/**
- * Bytes per page of get_values as serialized, beside the cell count: a page
- * has to be deliverable, and cells say nothing about size — 60 cells of 5,000
- * characters already outgrow the QuickJS executor's host bridge. The default
- * is the Workspace providers' shared result budget, so an execute_code
- * program always receives a default page; unlike that budget's envelope
- * allowance, maxBytes bounds the whole page, fields and cursor included. A
- * direct call_tool caller may ask for more, up to 4 MiB: base64 in the result
- * stash makes that about 5.6 MiB, under the stash's default 8 MiB, so an
- * oversized page still pages through connecta.result rather than being dropped.
- */
 const DEFAULT_PAGE_BYTES = RESULT_BUDGET_BYTES;
 const MAX_PAGE_BYTES = 4 * 1024 * 1024;
-/**
- * Characters a read keeps per cell by default. A cell holds at most 50,000
- * (Sheets' own limit), so `maxCellChars` at that ceiling always reads one whole.
- */
 const DEFAULT_CELL_CHARS = 5_000;
 const MAX_CELL_CHARS = 50_000;
-/** Rows and cells one write may carry: connecta's cap, under Google's 10 MB request. */
 const MAX_WRITE_CELLS = 50_000;
-/** Named ranges a metadata read lists before reporting a size cut. */
 const MAX_NAMED_RANGES = 200;
 
 type JsonRecord = Record<string, any>;
@@ -52,7 +33,6 @@ function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 
-/** A 0-based column index as its A1 letters: 0 → A, 26 → AA. */
 function columnLetters(index: number): string {
   let letters = "";
   for (let rest = index + 1; rest > 0; rest = Math.floor((rest - 1) / 26)) {
@@ -61,21 +41,10 @@ function columnLetters(index: number): string {
   return letters;
 }
 
-/**
- * A sheet title as A1, always single-quoted. Bare, a whole-sheet range is
- * indistinguishable from a named range of the same name — and Google resolves
- * the named range first, so `Sheet1` handed to clear_values could clear
- * something else. No named range can contain a quote, so quoted cannot.
- */
 function sheetPrefix(title: string): string {
   return `'${title.replace(/'/g, "''")}'`;
 }
 
-/**
- * A GridRange as A1, or `undefined` for a shape A1 cannot say. Google leaves
- * a zero index out of the JSON, and a missing start index means "from the
- * first", so both read as 0; a missing end means "to the edge".
- */
 function gridRangeA1(range: JsonRecord, title: string | undefined): string | undefined {
   if (title === undefined) return undefined;
   const startRow = integer(range["startRowIndex"]) ?? 0;
@@ -93,9 +62,6 @@ function gridRangeA1(range: JsonRecord, title: string | undefined): string | und
   return `${prefix}!${start}:${columnLetters(endColumn - 1)}${endRow ?? ""}`;
 }
 
-// --- Reading values ---------------------------------------------------------------
-
-/** Signed positions within the caller's ranges; the shared codec binds deployment, caller and read arguments. */
 interface ValuesCursor {
   i: number;
   s: number;
@@ -143,12 +109,6 @@ function decodeCursor(value: string, ranges: readonly string[]): ValuesCursor {
   return { i: index, s: skip };
 }
 
-/**
- * The caller's own range past its first `rows` rows, when the range says
- * where it starts: `Sheet1!C5:F100` → `Sheet1!C8:F100`, `B:D` → `B4:D`. A
- * sheet title, a named range, or R1C1 does not, and is resent whole with the
- * rows skipped instead — correct, but it re-reads what earlier pages did.
- */
 function rangeAfter(range: string, rows: number): string | undefined {
   if (rows === 0) return range;
   const match = /^(.*!)?([A-Z]+)(\d+)?:([A-Z]+)(\d+)?$/.exec(range);
@@ -162,8 +122,6 @@ function rangeAfter(range: string, rows: number): string | undefined {
   return `${prefix}${startColumn}${start}:${endColumn}${endRow ?? ""}`;
 }
 
-/** A cell as read, cut at `max` characters with a marker saying how to read the rest. Every
- * secret the request sent is replaced first: a cut through an echo leaves a fragment. */
 function cappedCell(ctx: ConnectorContext, whole: unknown, max: number, cut: { cells: number }): unknown {
   if (typeof whole !== "string" || whole.length <= max) return whole;
   const value = redactSentSecrets(ctx, whole);
@@ -172,7 +130,6 @@ function cappedCell(ctx: ConnectorContext, whole: unknown, max: number, cut: { c
   return `${value.slice(0, max)}[… ${value.length - max} more characters truncated; read this cell alone with maxCellChars up to ${MAX_CELL_CHARS} for the rest]`;
 }
 
-/** Refuse a row no page of `budget` bytes can hold, rather than overrun the cap. */
 function rowTooLarge(
   range: string,
   row: number,
@@ -186,7 +143,6 @@ function rowTooLarge(
   );
 }
 
-/** Refuse a page too small for even one range's own fields. */
 function pageTooSmall(range: string, needed: number, budget: number, phrases: RoutePhrases): ConnectorCallError {
   return new ConnectorCallError(
     "invalid_args",
@@ -201,7 +157,6 @@ function raiseBytes(needed: number, phrases: RoutePhrases): string {
     : `, or raise maxBytes to at least ${needed} (above ${DEFAULT_PAGE_BYTES}, ${phrases.onlyDirectRead}${phrases.program ? `: ${phrases.program} cannot receive it` : ""})`;
 }
 
-/** Refuse a row no page of `budget` cells can hold, rather than overrun the cap. */
 function rowTooWide(range: string, row: number, width: number, budget: number): ConnectorCallError {
   const fix =
     width <= MAX_PAGE_CELLS
@@ -213,9 +168,6 @@ function rowTooWide(range: string, row: number, width: number, budget: number): 
   );
 }
 
-// --- Writing values ---------------------------------------------------------------
-
-/** Refuse a write past connecta's per-call cell cap before anything is sent. */
 function checkWriteSize(blocks: readonly (readonly (readonly unknown[])[])[]): void {
   let cells = 0;
   for (const block of blocks) for (const row of block) cells += row.length;
@@ -237,7 +189,6 @@ function projectUpdate(value: unknown): JsonRecord {
   });
 }
 
-/** Refuse a raw request that is not exactly one known kind, unsent. */
 function checkRequestKinds(requests: readonly unknown[]): void {
   for (const request of requests)
     for (const kind of Object.keys(asRecord(request)))
@@ -256,16 +207,6 @@ function checkRequestKinds(requests: readonly unknown[]): void {
   });
 }
 
-/**
- * A write whose outcome is unknown — sent, and then anything but an answer
- * Google refused it with: a reply that broke off, no reply, a redirect, or a
- * 5xx after receiving it — told what to read before trying again, for the
- * writes where the shared "re-read before repeating it" has nothing to re-read
- * or where repeating does harm. The advice claims nothing either way; only
- * the client's own message says "probably applied", and only for a 2xx whose
- * body broke off. A refusal, and anything never sent, passes through as the
- * client mapped it.
- */
 function uncertainWrite<A>(
   connection: Connection,
   advice: string,
@@ -281,12 +222,8 @@ function uncertainWrite<A>(
   );
 }
 
-// --- Raw batchUpdate replies -----------------------------------------------------
-
-/** A string kept in a reply summary, cut so a long one cannot crowd out ids. */
 const SUMMARY_TEXT_BYTES = 256;
 
-/** The scalar fields of an object — ids, titles, counts — and nothing nested. */
 function scalarsOf(ctx: ConnectorContext, value: unknown): JsonRecord | undefined {
   const scalars: JsonRecord = {};
   for (const [key, field] of Object.entries(asRecord(value))) {
@@ -299,12 +236,6 @@ function scalarsOf(ctx: ConnectorContext, value: unknown): JsonRecord | undefine
   return Object.keys(scalars).length > 0 ? scalars : undefined;
 }
 
-/**
- * One reply reduced to its kind and the scalars an agent acts on next: a new
- * sheet's id and title, a chart's id, findReplace's counts. Google's replies
- * put those at the top of the kind's body or one object down (`properties`,
- * `chart`, `namedRange`); arrays and anything deeper are dropped.
- */
 function summarizeReply(ctx: ConnectorContext, reply: JsonRecord): JsonRecord {
   const kind = Object.keys(reply)[0];
   if (kind === undefined) return {};
@@ -316,13 +247,6 @@ function summarizeReply(ctx: ConnectorContext, reply: JsonRecord): JsonRecord {
   return compact({ kind, ...scalarsOf(ctx, body), ...compact(nested) });
 }
 
-/**
- * A batchUpdate result that can be delivered. The write has already applied,
- * so whatever does not fit is summarized, never dropped silently and never
- * reported as a failure: replies are kept whole, in order, while the ones
- * after them still fit as summaries; the rest become summaries; and a reply
- * set too large even for that leaves the counts and where to re-read.
- */
 function deliverableReplies(
   ctx: ConnectorContext,
   spreadsheetId: string,
@@ -333,7 +257,6 @@ function deliverableReplies(
   if (jsonBytes(whole) <= RESULT_BUDGET_BYTES) return whole;
   const note = `All ${requestCount} requests applied. Replies too large to return here are cut to their kind, ids, and counts; read the spreadsheet with get_spreadsheet or get_values for the rest. Do not send the requests again.`;
   const summaries = replies.map((reply) => summarizeReply(ctx, reply));
-  // What every reply from index i on costs as a summary, comma included.
   const rest = Array.from({ length: replies.length + 1 }, () => 0);
   for (let index = replies.length - 1; index >= 0; index -= 1) {
     rest[index] = rest[index + 1]! + jsonBytes(summaries[index]) + 1;
@@ -366,7 +289,6 @@ function projectSheet(value: unknown): JsonRecord {
   const properties = asRecord(asRecord(value)["properties"]);
   const grid = asRecord(properties["gridProperties"]);
   return compact({
-    // The first sheet's id is 0, which Google leaves out of the JSON.
     sheetId: integer(properties["sheetId"]) ?? 0,
     title: text(properties["title"]),
     index: integer(properties["index"]) ?? 0,
@@ -379,7 +301,6 @@ function projectSheet(value: unknown): JsonRecord {
   });
 }
 
-/** The metadata get_spreadsheet reads: no grid data, no formatting. */
 const SPREADSHEET_FIELDS = [
   "spreadsheetId",
   "spreadsheetUrl",
@@ -388,13 +309,9 @@ const SPREADSHEET_FIELDS = [
   "namedRanges(namedRangeId,name,range)",
 ].join(",");
 
-// --- Tools ------------------------------------------------------------------------
-
 export function sheetsTools({ connection }: { connection: Connection }): ApiTool[] {
   const client = googleClient(connection, sheetsIndex);
   const readOnly = { readOnlyHint: true } as const;
-  // Additive: nothing that existed is lost. Writes require a writable
-  // endpoint: call_destructive_tool or a program. The host controls approval.
   const additive = { readOnlyHint: false, destructiveHint: false } as const;
   const destructive = { readOnlyHint: false, destructiveHint: true } as const;
   const spreadsheetPath = (args: JsonRecord) => `/spreadsheets/${encodeURIComponent(String(args["spreadsheetId"]))}`;
@@ -463,8 +380,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
             typeof args["cursor"] === "string"
               ? decodeCursor(yield* boundCursor.decode("get_values", valuesCursorArgs(args), args["cursor"]), ranges)
               : { i: 0, s: 0 };
-          // Every range sent is the caller's own, or the caller's own rewritten
-          // to start further down; nothing in the cursor names a range.
           const rewritten = rangeAfter(ranges[resume.i]!, resume.s);
           const sent = [rewritten ?? ranges[resume.i]!, ...ranges.slice(resume.i + 1)];
           const skip = rewritten === undefined ? resume.s : 0;
@@ -485,9 +400,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
           const valueRanges: JsonRecord[] = [];
           const cut = { cells: 0 };
           let cells = 0;
-          // maxBytes bounds the whole page as serialized, not just its cells. The
-          // envelope is reserved first at its largest: both counts at their
-          // ceiling and the longest cursor this call could end with.
           let bytes = jsonBytes({
             spreadsheetId,
             valueRanges: [],
@@ -502,8 +414,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
           const returned = asArray(response["valueRanges"]);
           for (let index = 0; index < returned.length && next === undefined; index += 1) {
             const valueRange = asRecord(returned[index]);
-            // Rows of the caller's range earlier pages returned, and of those,
-            // how many Google sent again and this page drops.
             const before = index === 0 ? resume.s : 0;
             const dropped = index === 0 ? skip : 0;
             const rows = asArray(valueRange["values"]).slice(dropped);
@@ -515,8 +425,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
                 values: kept,
                 rowCount: kept.length,
               });
-            // This range's own fields at their largest, and the comma before it;
-            // an empty range costs them too.
             const fields =
               jsonBytes(
                 compact({
@@ -535,7 +443,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
             const kept: unknown[][] = [];
             for (const row of rows) {
               const empty = valueRanges.length === 0 && kept.length === 0;
-              // An empty row still costs one cell, so every page makes progress.
               const width = Math.max(1, asArray(row).length);
               if (cells + width > budget) {
                 if (cells === 0) throw rowTooWide(echoed, dropped + kept.length + 1, width, budget);
@@ -543,7 +450,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
               }
               const rowCut = { cells: 0 };
               const capped = asArray(row).map((cell) => cappedCell(ctx, cell, cellChars, rowCut));
-              // The row as serialized, plus the comma before it.
               const size = jsonBytes(capped) + 1;
               if (bytes + size > byteBudget) {
                 if (empty) throw rowTooLarge(echoed, dropped + 1, bytes + size, byteBudget, routePhrases(ctx));
@@ -556,8 +462,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
             }
             if (kept.length < rows.length) {
               next = { i: resume.i + index, s: before + kept.length };
-              // A range this page never reached is not reported half-read; the
-              // next page starts it.
               if (kept.length > 0) valueRanges.push(entry(kept));
               break;
             }
@@ -648,7 +552,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
         Effect.gen(function* () {
           checkWriteSize([args["values"]]);
           const response = asRecord(
-            // A second call after one that landed adds the rows twice.
             yield* uncertainWrite(
               connection,
               "Appending again would add the rows a second time if the first append landed: read the table with get_values and append only what is missing.",
@@ -658,7 +561,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
                 template: "/spreadsheets/{spreadsheetId}/values/{range}:append",
                 query: {
                   valueInputOption: args["valueInputOption"],
-                  // Pinned: OVERWRITE writes over whatever sits below the table.
                   insertDataOption: "INSERT_ROWS",
                   includeValuesInResponse: false,
                 },
@@ -707,8 +609,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
         Effect.gen(function* () {
           const titles: string[] | undefined = args["sheetTitles"];
           const spreadsheet = asRecord(
-            // A spreadsheet that may exist has no id to re-read; only its title
-            // can find it, and Sheets cannot search.
             yield* uncertainWrite(
               connection,
               "Search Drive for this title before creating it again, or a second spreadsheet results.",
@@ -776,8 +676,6 @@ export function sheetsTools({ connection }: { connection: Connection }): ApiTool
       name: "batch_update_spreadsheet",
       description:
         "Apply Sheets batchUpdate requests — formatting, merges, sorts, deleting sheets or rows, protections — atomically. This named structural workflow can destroy data.",
-      // Destructive, whatever the requests are: they can delete sheets, rows,
-      // ranges, and protections, and connecta does not read them to guess.
       annotations: destructive,
       input: inputs.batch_update_spreadsheet,
       output: outputs.batch_update_spreadsheet,

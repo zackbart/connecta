@@ -1,4 +1,3 @@
-// Google Slides named input/output contracts. Effect schemas own decoding and catalog rendering.
 import { Schema } from "effect";
 import { Integer, isMinChars, isMaxChars } from "../../../http/json-schema.js";
 

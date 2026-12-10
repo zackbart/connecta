@@ -1,7 +1,6 @@
 import { routePhrases } from "../../agent-routes.js";
 import { asRecord, asArray, compact, text } from "../_shared/json.js";
 import { decodeBase64url, encodeBase64, encodeBase64url } from "../../bytes.js";
-// Curated Gmail workflows over real Effect declarations and the standard kit boundary.
 import { Effect, Option } from "effect";
 import { defined, type ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -32,31 +31,17 @@ interface GmailToolProgram {
   readonly run: (args: JsonRecord, ctx: ConnectorContext) => Effect.Effect<unknown, HttpFailure, CallServices>;
 }
 
-/**
- * Each summary row costs one metadata read, so a page stays small. Gmail's
- * own list maximum is 500.
- */
 const MAX_PAGE_SIZE = 25;
 const DEFAULT_PAGE_SIZE = 10;
-/** Bodies are capped per message; a thread multiplies this. */
 const DEFAULT_THREAD_BODY_CHARS = 3000;
 const DEFAULT_MESSAGE_BODY_CHARS = 12000;
-/** Summary reads in flight at once for one page. */
 const SUMMARY_CONCURRENCY = 5;
-/** A full thread without attachment bodies; Gmail's message cap is 25 MB. */
 
 const MAX_RECIPIENTS = 100;
-/**
- * Connecta's own bound on a forwarded original: its raw bytes travel base64url
- * inside one JSON send request, so a larger message is forwarded in Gmail.
- */
 const MAX_FORWARD_BYTES = 3 * 1024 * 1024;
-/** Gmail cannot range-read attachment JSON, so text and binary downloads are bounded. */
 const MAX_ATTACHMENT_BYTES = 1024 * 1024;
-/** Same direct-call ceiling and minimum result budget as Drive content reads. */
 const MAX_ATTACHMENT_RESULT_BYTES = 4 * 1024 * 1024;
 type JsonRecord = Record<string, any>;
-// --- Reading messages -------------------------------------------------------------
 interface Header {
   name?: string;
   value?: string;
@@ -87,7 +72,6 @@ function decodeEntities(ctx: ConnectorContext, value: string): string {
   });
   return redactSentSecrets(ctx, decoded);
 }
-/** Readable text from an HTML part that has no plain-text sibling. */
 function htmlToText(ctx: ConnectorContext, html: string): string {
   html = redactSentSecrets(ctx, html);
   return decodeEntities(
@@ -106,8 +90,6 @@ function htmlToText(ctx: ConnectorContext, html: string): string {
 function charsetOf(ctx: ConnectorContext, part: JsonRecord): string {
   const type = header(part, "Content-Type") ?? "";
   if (redactSentSecrets(ctx, type) !== type) return "[redacted]";
-  // Consume complete parameters so a semicolon inside another quoted value
-  // cannot masquerade as a charset. MIME allows whitespace between tokens.
   const parameters = /;\s*([^=;\s]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;\s]*))/g;
   for (const match of type.matchAll(parameters)) {
     if (match[1]!.toLowerCase() === "charset") {
@@ -118,7 +100,6 @@ function charsetOf(ctx: ConnectorContext, part: JsonRecord): string {
   }
   return "utf-8";
 }
-/** Bytes as text, with an explicit notice when the declared charset is unsupported. */
 function decodeIn(
   ctx: ConnectorContext,
   part: JsonRecord,
@@ -156,32 +137,17 @@ function decodeBytes(
 function mimeOf(part: JsonRecord): string {
   return String(part["mimeType"] ?? "").toLowerCase();
 }
-/**
- * Where the message's own content ends and something it carries begins: a
- * named file, a part disposed as an attachment, or a whole forwarded message.
- * Everything beneath such a part belongs to it — an attached email's text is
- * not the message's body.
- */
 function isAttachment(part: JsonRecord): boolean {
   const mime = mimeOf(part);
   return (
     Boolean(text(part["filename"])) ||
     /^\s*attachment\b/i.test(header(part, "Content-Disposition") ?? "") ||
     mime === "message/rfc822" ||
-    // Any leaf that is not body text — an unnamed inline image, a calendar
-    // invitation — is carried content, listed rather than dropped. A text
-    // body Gmail stored apart (an attachmentId, no filename) stays a body.
     (mime !== "" && !mime.startsWith("multipart/") && !BODY_TYPES.has(mime))
   );
 }
-/** The only parts that can be a message's own body. */
 const BODY_TYPES = new Set(["text/plain", "text/html"]);
-/** How deep a payload is walked; deeper than this is refused, not guessed. */
 const MAX_PART_DEPTH = 20;
-/**
- * Walk a payload keeping ancestry: the message's own parts, in order, and the
- * attachment roots, whose subtrees are entered only for a resolved forwarded root.
- */
 function walk(
   root: JsonRecord,
   enterAttachmentRoot = false,
@@ -203,11 +169,9 @@ function walk(
   visit(root, 0);
   return { own, attachments };
 }
-/** The same plain-first selection for messages and parsed forwarded attachments. */
 function ownBody(own: JsonRecord[]): JsonRecord | undefined {
   return own.find((part) => mimeOf(part) === "text/plain") ?? own.find((part) => mimeOf(part) === "text/html");
 }
-/** Gmail stores a large body apart from the message, behind an attachment id. */
 const MAX_STORED_BODY_BYTES = 1024 * 1024;
 type BodyFormat = "text" | "html" | "none" | "unavailable";
 interface MessageBody {
@@ -216,12 +180,6 @@ interface MessageBody {
   bodyFormat: BodyFormat;
   bodyNote?: string;
 }
-/**
- * The message's own text: its first plain part, else its first HTML part as
- * text. A body Gmail stored apart from the message is fetched from the
- * attachments endpoint when it is small enough to read; otherwise the result
- * says so in `bodyFormat` and in the text, never as a silent empty body.
- */
 function readBody(
   client: GoogleClient,
   ctx: ConnectorContext,
@@ -276,7 +234,6 @@ function readBody(
       data = text(fetched["data"]);
     }
     const decoded = data ? decodeIn(ctx, chosen, data) : { text: "" };
-    // Uncut: the caller caps it, by characters and by the result's bytes.
     return {
       text: format === "html" ? htmlToText(ctx, decoded.text) : decoded.text,
       bodyFormat: format,
@@ -284,14 +241,6 @@ function readBody(
     };
   });
 }
-/**
- * Gmail's ids are short opaque tokens — message and thread ids are sixteen
- * hex digits, label ids `INBOX` or `Label_123`, attachment ids a few hundred
- * characters. One far past that is not an id this connection can use. It is
- * dropped, never cut — a cut id names nothing — and the drop is said out loud:
- * an object lists the fields it omitted in `omittedIds`, and a list counts
- * what it left out, so a missing id is never mistaken for an absent one.
- */
 const ID_BYTES = 256;
 const LABEL_ID_BYTES = 128;
 const ATTACHMENT_ID_BYTES = 1024;
@@ -299,10 +248,6 @@ function idOf(value: unknown, maxBytes = ID_BYTES): string | undefined {
   const id = text(value);
   return id !== undefined && jsonBytes(id) <= maxBytes ? id : undefined;
 }
-/**
- * The usable ids among `fields`, plus `omittedIds` naming each field Gmail
- * sent an id for that was too long to return.
- */
 function ids(fields: Record<string, [value: unknown, maxBytes?: number]>): JsonRecord {
   const kept: JsonRecord = {};
   const omitted: string[] = [];
@@ -313,9 +258,7 @@ function ids(fields: Record<string, [value: unknown, maxBytes?: number]>): JsonR
   }
   return omitted.length > 0 ? { ...kept, omittedIds: omitted } : kept;
 }
-/** At most this many label ids per message; the rest are counted. */
 const MAX_LISTED_LABELS = 20;
-/** Usable label ids, at most twenty, and how many were left out either way. */
 function labelsOf(labelIds: readonly string[]): {
   labelIds: string[];
   labelIdsOmitted?: number;
@@ -325,7 +268,6 @@ function labelsOf(labelIds: readonly string[]): {
   const omitted = labelIds.length - listed.length;
   return omitted > 0 ? { labelIds: listed, labelIdsOmitted: omitted } : { labelIds: listed };
 }
-/** Attachment rows listed per message; the rest are counted, not listed. */
 const MAX_LISTED_ATTACHMENTS = 20;
 function attachmentsOf(
   ctx: ConnectorContext,
@@ -353,7 +295,6 @@ function attachmentsOf(
     omitted: Math.max(0, all.length - MAX_LISTED_ATTACHMENTS),
   };
 }
-/** Unlike opaque ids, Gmail's root part id may be empty. */
 function partIdOf(value: unknown): string | undefined {
   return typeof value === "string" && jsonBytes(value) <= ID_BYTES ? value : undefined;
 }
@@ -361,7 +302,6 @@ function declaredSize(body: JsonRecord): number | undefined {
   const size = body["size"];
   return typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : undefined;
 }
-/** Include every descendant, even carried files that body selection will skip. */
 function forwardedSize(part: JsonRecord, depth = 0): number | undefined {
   if (depth > MAX_PART_DEPTH) return undefined;
   const body = asRecord(part["body"]);
@@ -379,7 +319,6 @@ function forwardedSize(part: JsonRecord, depth = 0): number | undefined {
   }
   return total;
 }
-/** Validate both Gmail byte counts before content can be returned as complete. */
 function attachmentBytes(
   client: GoogleClient,
   ctx: ConnectorContext,
@@ -417,7 +356,6 @@ function attachmentBytes(
           { retryable: false },
         );
     };
-    // Check the original bytes before decoding data that the privacy boundary may have changed.
     if (provenance) validateSize(provenance.originalLength);
     let bytes: Uint8Array;
     try {
@@ -431,7 +369,6 @@ function attachmentBytes(
     return { bytes, changed: provenance?.changed === true };
   });
 }
-/** Read only a carried part of a fresh message, never an arbitrary download id. */
 function readAttachment(
   client: GoogleClient,
   ctx: ConnectorContext,
@@ -456,8 +393,6 @@ function readAttachment(
       ),
     );
     const attachments = walk(asRecord(message["payload"])).attachments;
-    // partId is immutable and authoritative when supplied. An attachmentId
-    // from the previous listing may have rotated since that messages.get.
     const part = attachments.find((entry) =>
       partId !== undefined ? entry["partId"] === partId : asRecord(entry["body"])["attachmentId"] === attachmentId,
     );
@@ -512,8 +447,6 @@ function readAttachment(
           ? `This binary attachment does not fit maxBytes (${maxBytes}), which holds ${limit} attachment bytes. Raise maxBytes, up to ${MAX_ATTACHMENT_RESULT_BYTES} ${routePhrases(ctx).directOnly}, to read up to ${MAX_ATTACHMENT_BYTES} bytes. No content is returned.`
           : `This attachment exceeds the ${MAX_ATTACHMENT_BYTES}-byte download and inline cap. No content is returned; open it in Gmail.`,
       );
-    // Declared size is checked before downloading, but actual bytes are checked
-    // too: inconsistent metadata must never bypass the cap or whole-result budget.
     if (size === undefined)
       return unavailable("Gmail did not declare a valid attachment size; no content is downloaded. Open it in Gmail.");
     if (size > limit) return tooLarge();
@@ -553,7 +486,6 @@ function readAttachment(
       }
       envelope = { ...envelope, ...compact({ note: rendered.note }) };
     }
-    // Every secret the request sent is replaced before either cut below.
     if (decoded.length > maxChars || jsonBytes(decoded) > maxBytes) decoded = redactSentSecrets(ctx, decoded);
     const characters = Array.from(decoded);
     const marker = (dropped: number) =>
@@ -569,8 +501,6 @@ function readAttachment(
         contentTruncated: characters.length > maxChars,
       };
     }
-    // Reserve the longest marker, then clamp only the original prefix. A text
-    // cut by both limits still has one marker, counted in the result's budget.
     const prefix = characters.slice(0, maxChars).join("");
     const contentBudget = maxBytes - jsonBytes(envelope) + jsonBytes("");
     const kept = clampText(ctx, prefix, contentBudget - jsonBytes(marker(characters.length)) + 2, () => "");
@@ -578,18 +508,11 @@ function readAttachment(
     return { ...envelope, content, contentTruncated: true };
   });
 }
-/**
- * Per-field byte bounds, so every result is bounded by construction: a page
- * of 25 summaries, or one message beside its body, stays under
- * `RESULT_BUDGET_BYTES` however long and however encoded Google's strings are.
- */
 const FIELD_BYTES = 512;
 const HEADER_BYTES = 4 * 1024;
-/** A string cut to `maxBytes` of JSON, ending in "…" when it was cut. */
 function clipped<T extends string | undefined>(ctx: ConnectorContext, value: T, maxBytes: number): T {
   return (value === undefined ? value : clampText(ctx, value, maxBytes, () => "…")) as T;
 }
-/** Per-record clipping provenance; redaction is not a size truncation. */
 function clipper(ctx: ConnectorContext, cuts: string[]) {
   return <T extends string | undefined>(value: T, max: number, path: string): T => {
     const result = clipped(ctx, value, max);
@@ -597,8 +520,6 @@ function clipper(ctx: ConnectorContext, cuts: string[]) {
     return result;
   };
 }
-/** Cut a body at `max` characters and say so in the text itself, after replacing every
- * secret the request sent: a cut through an echo leaves a fragment nothing redacts. */
 function capped(
   ctx: ConnectorContext,
   whole: string,
@@ -625,12 +546,6 @@ function isoFromMillis(value: unknown): string | undefined {
 function labelIdsOf(message: JsonRecord): string[] {
   return asArray(message["labelIds"]).filter((id): id is string => typeof id === "string");
 }
-/**
- * One message, projected and finished into the result it belongs to, with
- * its body cut so that the finished result — measured as it will be sent, not
- * estimated — fits `budget`. `finish` shapes the message into what the tool
- * returns (a draft's wrapper, say); the identity for a bare message.
- */
 function projectMessage(
   client: GoogleClient,
   ctx: ConnectorContext,
@@ -682,10 +597,6 @@ function projectMessage(
         body: read.body,
         bodyTruncated: read.bodyTruncated,
       });
-    // Cap by the caller's characters, then by bytes: cut, measure the finished
-    // result, and cut again by exactly what it is over, until it fits. Every
-    // field is counted as sent — `false` is a byte longer than `true` — so a
-    // body at the exact boundary is not a byte over.
     const byCharacters = capped(ctx, read.text, maxBodyChars);
     const build = (body: string) =>
       finish({
@@ -704,56 +615,31 @@ function projectMessage(
       body = shorter;
       result = build(body);
     }
-    // Nothing left to cut: the metadata alone is past the budget, and the
-    // tool's final size check refuses it rather than sending it.
     return result;
   });
 }
-// --- Cursors -------------------------------------------------------------------------
-/**
- * A page cursor is bound to the call that issued it: its tool and the
- * arguments that shape the result, as a digest. Handed to another tool,
- * thread, query, or page size it is refused, never reinterpreted.
- *
- * Gmail pages its own lists (threads, drafts) with page tokens, which ride
- * inside. Connecta pages a thread's messages and the label list itself, and
- * resumes those by identity rather than position: the cursor carries how many
- * items came before and a fingerprint of their ids, in order. A message or
- * label added or removed before that point changes the fingerprint, and the
- * call answers `conflict` rather than repeating or skipping one; items added
- * after it page on normally. Every page returns at least one item, so paging
- * always ends.
- */
 interface CursorClaims {
   v: 1;
-  /** The tool that issued it. */
   t: string;
-  /** Digest of the arguments that shaped the result. */
   c: string;
-  /** Items already returned, and the fingerprint of their ids in order. */
   n?: number;
   f?: string;
-  /** Gmail's own page token. */
   p?: string;
 }
-/** Longest cursor this connection issues; the schemas accept no longer. */
 const MAX_CURSOR_LENGTH = 2048;
 async function digest(value: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
   return Array.from(bytes.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
-/** The digest naming one call: its tool and the arguments that shape its pages. */
 function callKey(tool: string, shape: Record<string, unknown>): Promise<string> {
   return digest(JSON.stringify([tool, shape]));
 }
-/** A cursor of connecta's own claims; Gmail's page token, its only downstream text, arrives redacted. */
 function encodeCursor(ctx: ConnectorContext, claims: CursorClaims): string {
   return encodeForAgent(ctx, JSON.stringify(claims), {
     url: true,
     claims: true,
   });
 }
-/** The claims of a cursor this call may resume, or a refusal saying why not. */
 function openCursor(cursor: unknown, tool: string, call: string): CursorClaims | undefined {
   if (cursor === undefined) return undefined;
   let claims: CursorClaims | undefined;
@@ -777,7 +663,6 @@ function openCursor(cursor: unknown, tool: string, call: string): CursorClaims |
   }
   return claims;
 }
-/** Where to resume in `ids`, checked against what the earlier pages saw. */
 async function resumeAt(ids: readonly string[], claims: CursorClaims | undefined, what: string): Promise<number> {
   if (!claims) return 0;
   const seen = claims.n;
@@ -810,16 +695,10 @@ async function cursorAfter(
     f: await digest(JSON.stringify(ids.slice(0, seen))),
   });
 }
-/** A page object whose cursor is as long as any this connection issues. */
 const RESERVED_PAGE = { hasMore: true, nextCursor: "x".repeat(4096) };
 function resultLimitMarker(dropped: number): string {
   return `\n[… ${dropped} more characters truncated at connecta's ${RESULT_BUDGET_BYTES / 1024} KiB per-result limit; read the rest in Gmail]`;
 }
-/**
- * Every Gmail result's last check: its whole serialized size, wrapper and
- * all, against the budget. The bounds above make a refusal here a
- * should-not-happen; it exists so nothing oversized is ever handed on.
- */
 function deliverable(tool: string, result: unknown, budget = RESULT_BUDGET_BYTES): unknown {
   const size = jsonBytes(result);
   if (size > budget) {
@@ -880,7 +759,6 @@ function projectDraftSummary(ctx: ConnectorContext, value: unknown): JsonRecord 
       : undefined,
   });
 }
-/** Run `work` over `items`, at most `limit` at a time, keeping order. */
 function mapLimited<T, R>(
   items: readonly T[],
   limit: number,
@@ -889,7 +767,6 @@ function mapLimited<T, R>(
   return Effect.all(items.map(work), { concurrency: limit });
 }
 
-/** A summary lost between listing and reading is omitted, as on the legacy client. */
 function unlessGone<T>(
   read: () => Effect.Effect<T, HttpFailure, CallServices>,
 ): Effect.Effect<T | undefined, HttpFailure, CallServices> {
@@ -907,7 +784,6 @@ function unlessGone<T>(
   );
 }
 
-// --- Writing drafts ---------------------------------------------------------------
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 const MAILBOX = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+$/;
 function refuseLineBreaks(name: string, value: string): void {
@@ -915,11 +791,6 @@ function refuseLineBreaks(name: string, value: string): void {
     throw new ConnectorCallError("invalid_args", `${name} may not contain a line break.`);
   }
 }
-/**
- * RFC 2047 encoded words for header text that is not plain ASCII. Each word
- * carries at most 45 UTF-8 bytes (60 base64 characters, 72 with its armor),
- * split only between code points, and words fold onto continuation lines.
- */
 function encodedWords(value: string): string {
   if (PRINTABLE_ASCII.test(value)) return value;
   const encoder = new TextEncoder();
@@ -939,7 +810,6 @@ function encodedWords(value: string): string {
   if (chunk) words.push(chunk);
   return words.map((word) => `=?UTF-8?B?${encodeBase64(encoder.encode(word))}?=`).join("\r\n ");
 }
-/** `Name <addr>` or `addr`, display name encoded or quoted as needed. */
 function formatAddress(field: string, raw: string): string {
   refuseLineBreaks(field, raw);
   const trimmed = raw.trim();
@@ -960,18 +830,9 @@ function formatAddress(field: string, raw: string): string {
     ? `${name} <${address}>`
     : `"${name.replace(/(["\\])/g, "\\$1")}" <${address}>`;
 }
-/** Base64 body lines of 76 characters, as RFC 2045 requires. */
 function base64Lines(value: string): string {
   return (encodeBase64(new TextEncoder().encode(value)).match(/.{1,76}/g) ?? []).join("\r\n");
 }
-/**
- * Split an address header into its mailboxes, as RFC 5322 reads it: commas
- * inside a quoted display name, an angle address, or a comment do not
- * separate, comments are dropped, and a group (`Team: a@x, b@y;`) contributes
- * its members. Each mailbox is then checked; a header that does not parse is
- * refused rather than guessed at, because a wrong split sends mail to the
- * wrong people.
- */
 function addressEntries(field: string, value: string | undefined): string[] {
   if (!value) return [];
   const entries: string[] = [];
@@ -1009,7 +870,6 @@ function addressEntries(field: string, value: string | undefined): string[] {
       angle -= 1;
       current += character;
     } else if (angle === 0 && character === ":" && !group) {
-      // A group's display name names nobody; its members follow.
       group = true;
       current = "";
     } else if (angle === 0 && character === ";" && group) {
@@ -1026,12 +886,10 @@ function addressEntries(field: string, value: string | undefined): string[] {
     throw new ConnectorCallError("invalid_args", `${field} is not a well-formed address list.`);
   }
   flush();
-  // Validate each one now, with this field's name, before anything is built.
   for (const entry of entries) formatAddress(field, entry);
   return entries;
 }
 interface Composition {
-  /** Only ever the draft's own existing sender, kept on update. */
   from: readonly string[];
   to: readonly string[];
   cc: readonly string[];
@@ -1043,13 +901,6 @@ interface Composition {
   inReplyTo: string | undefined;
   references: string | undefined;
 }
-/**
- * One RFC 5322 message, base64url-encoded as Gmail's `raw` field wants it.
- * `Date` and `Message-ID` are Gmail's to set, and so is `From` on a new draft:
- * Gmail fills it with the mailbox's own address. An update keeps the `From`
- * the draft already had — a send-as alias the user chose in Gmail — and no
- * argument can set one, so an agent cannot forge a sender.
- */
 function headerLines(message: Composition): string[] {
   const lines: string[] = [];
   for (const [name, list] of [
@@ -1074,7 +925,6 @@ function headerLines(message: Composition): string[] {
   lines.push("MIME-Version: 1.0");
   return lines;
 }
-/** The text entity: plain text alone, or plain and HTML as multipart/alternative. */
 function textEntity(message: Composition): string[] {
   const plain = [
     'Content-Type: text/plain; charset="UTF-8"',
@@ -1105,12 +955,6 @@ function refuseWithheldComposition(raw: string): void {
   const refusal = refuseWithheldRaw({ raw });
   if (refusal) throw new ConnectorCallError("invalid_args", refusal);
 }
-/**
- * A forward: the note as the first entity, then the original's exact RFC 5322
- * bytes as a `message/rfc822` attachment, so every header, body and file it
- * carried arrives unchanged. RFC 2046 section 5.2.1 permits only identity
- * encodings for that entity, so the bytes are embedded as they are.
- */
 function buildForwardMessage(message: Composition, original: Uint8Array, filename: string): string {
   let binary = "";
   for (let at = 0; at < original.length; at += 0x8000)
@@ -1143,11 +987,6 @@ function buildForwardMessage(message: Composition, original: Uint8Array, filenam
   }
   return encodeBase64url(bytes);
 }
-/**
- * The original's header block without `Bcc` or `Resent-Bcc` fields and their
- * folded continuations; every other byte, the body included, is kept as it
- * was. Blind copies are private to the sender and never travel in a forward.
- */
 function withoutBlindCopies(original: Uint8Array): Uint8Array {
   const kept: Uint8Array[] = [];
   let at = 0;
@@ -1179,7 +1018,6 @@ function withoutBlindCopies(original: Uint8Array): Uint8Array {
   return bytes;
 }
 const BLIND_COPY_FIELDS = ["bcc", "resent-bcc"];
-/** A field name is every byte before the first colon, less trailing whitespace (RFC 5322 obs-optional). */
 function isBlindCopyField(line: Uint8Array): boolean {
   const colon = line.indexOf(0x3a);
   if (colon < 0) return false;
@@ -1194,7 +1032,6 @@ function isBlindCopyField(line: Uint8Array): boolean {
 function asciiLower(byte: number): number {
   return byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte;
 }
-/** An ASCII attachment name from a subject; quoting never needs an escape. */
 function emlName(subject: string | undefined): string {
   const name = (subject ?? "")
     .replace(/[^A-Za-z0-9 ._-]+/g, " ")
@@ -1203,19 +1040,15 @@ function emlName(subject: string | undefined): string {
     .slice(0, 80);
   return `${name || "Forwarded message"}.eml`;
 }
-/** At most this many ancestors ride in References; the newest are kept. */
 const MAX_REFERENCES = 20;
 interface Threading {
   threadId: string | undefined;
   inReplyTo: string | undefined;
   references: string | undefined;
-  /** Defaults a reply takes from the message it answers. */
   subject?: string | undefined;
   recipients?: () => string[];
-  /** Gmail's estimate of the answered message's size, for a forward's bound. */
   size?: number | undefined;
 }
-/** What update_draft keeps from the draft it replaces, unless restated. */
 interface Kept extends Threading {
   from?: string[];
   to?: string[];
@@ -1223,7 +1056,6 @@ interface Kept extends Threading {
   bcc?: string[];
   replyTo?: string[];
 }
-/** Threading for a reply: the answered message's thread, ids, and sender. */
 function replyThreading(
   client: GoogleClient,
   messageId: string,
@@ -1261,8 +1093,6 @@ function replyThreading(
             ? subject
             : `${prefix}: ${subject}`,
       size: typeof message["sizeEstimate"] === "number" ? message["sizeEstimate"] : undefined,
-      // Parsed only when the caller did not name recipients, so a sender header
-      // this connection cannot read never blocks a reply addressed explicitly.
       recipients: () =>
         addressEntries(
           `The replied-to message's ${replyTo ? "Reply-To" : "From"} (pass to explicitly)`,
@@ -1271,17 +1101,9 @@ function replyThreading(
     };
   });
 }
-/** A header value read back from Gmail, unfolded before it is written again. */
 function oneLine(value: string | undefined): string | undefined {
   return value?.replace(/[\r\n]+\s*/g, " ").trim();
 }
-/**
- * A draft's id, its message id, and the thread Gmail placed it in. Gmail
- * answered 2xx, so the draft was saved whatever its answer looks like: an id
- * it sent that cannot be returned, or none at all, still reads as saved —
- * with `draftId` absent, `omittedIds` or `note` saying why, and where to find
- * it — never as a failure that invites saving it again.
- */
 function projectSavedDraft(value: unknown): JsonRecord {
   const draft = asRecord(value);
   const message = asRecord(draft["message"]);
@@ -1303,21 +1125,11 @@ function projectSavedDraft(value: unknown): JsonRecord {
 function addressList(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.map(String) : undefined;
 }
-/** The MIME types update_draft can rebuild: text, in any multipart shape. */
 const REBUILDABLE = new Set(["text/plain", "text/html", "multipart/alternative", "multipart/mixed"]);
-/**
- * What in an existing draft update_draft could not carry over, by name.
- * Gmail's update replaces the whole message, so anything the rebuilt message
- * would not contain — an attachment, an inline image, a forwarded message, a
- * calendar invitation — would be deleted for good. Such a draft is refused
- * instead.
- */
 function unrebuildable(payload: JsonRecord): string[] {
   const found: string[] = [];
   const visit = (part: JsonRecord, depth: number) => {
     const mime = mimeOf(part);
-    // A disposition the request's redaction rewrote can no longer prove the part is not carried,
-    // nor can a header whose name it rewrote: that header may be the Content-Disposition or Content-ID.
     const disposition = header(part, "Content-Disposition");
     if (
       isAttachment(part) ||
@@ -1330,8 +1142,6 @@ function unrebuildable(payload: JsonRecord): string[] {
       return;
     }
     const children = asArray(part["parts"]);
-    // Past the depth this inspects, what lies below is unknown, and unknown
-    // content is content the update could delete: refuse rather than assume.
     if (depth >= MAX_PART_DEPTH && children.length > 0) {
       found.push(`parts nested more than ${MAX_PART_DEPTH} levels deep`);
       return;
@@ -1341,11 +1151,6 @@ function unrebuildable(payload: JsonRecord): string[] {
   visit(payload, 0);
   return found;
 }
-/**
- * The message Gmail sent. Gmail answered 2xx, so the mail left whatever the
- * answer looks like: an id that cannot be carried still reads as sent, never
- * as a failure that invites sending it again.
- */
 function projectSent(value: unknown): JsonRecord {
   const message = asRecord(value);
   const sent = ids({
@@ -1362,7 +1167,6 @@ function projectSent(value: unknown): JsonRecord {
         : undefined,
   });
 }
-/** One message's labels after a change Gmail applied. */
 function projectRelabeled(value: unknown): JsonRecord {
   const message = asRecord(value);
   return compact({
@@ -1370,7 +1174,6 @@ function projectRelabeled(value: unknown): JsonRecord {
     ...labelsOf(labelIdsOf(message)),
   });
 }
-/** A thread's labels after a change: the union across its messages. */
 function projectThreadLabels(value: unknown, threadId: string): JsonRecord {
   const thread = asRecord(value);
   const messages = asArray(thread["messages"]).map(asRecord);
@@ -1418,7 +1221,6 @@ const VACATION_FIELDS = [
   "restrictToContacts",
   "restrictToDomain",
 ] as const;
-/** Gmail's vacation times are epoch milliseconds; agents read and write ISO 8601. */
 function projectVacation(value: unknown): JsonRecord {
   const settings = asRecord(value);
   return compact({
@@ -1434,7 +1236,6 @@ function millisFromIso(value: unknown): string | undefined {
     throw new ConnectorCallError("invalid_args", "A vacation time is not a valid ISO 8601 time.");
   return String(millis);
 }
-/** At least one of the named arguments, for a write that would otherwise change nothing. */
 function requireOne(args: JsonRecord, problems: ArgumentProblems, names: readonly string[], expected: string): void {
   const present = names.some((name) =>
     Array.isArray(args[name]) ? (args[name] as unknown[]).length > 0 : args[name] !== undefined,
@@ -1442,18 +1243,13 @@ function requireOne(args: JsonRecord, problems: ArgumentProblems, names: readonl
   if (!present) problems.add(`/${names[0]}`, expected);
 }
 const unique = (values: unknown): string[] => [...new Set(asArray(values).map(String))];
-// --- Tools ------------------------------------------------------------------------
-/** Each request a read sends names a step, so a deployment serving it as a write sends each once. */
 const indexedSteps = (prefix: string, count: number) =>
   Object.fromEntries(Array.from({ length: count }, (_, index) => [`${prefix}${index}`, "once" as const]));
-/** Gmail splits a conversation into a new thread past 100 messages. */
-const MAX_THREAD_MESSAGES = 100;
+const GMAIL_THREAD_SPLIT_MESSAGES = 100;
 function declarations(client: GoogleClient): GmailToolProgram[] {
   const readOnly = { readOnlyHint: true } as const;
   const bodyChars = (args: JsonRecord, fallback: number): number =>
     typeof args["maxBodyChars"] === "number" ? args["maxBodyChars"] : fallback;
-  // Gmail's own page token, carried inside a cursor bound to this call. It is redacted first:
-  // an agent decodes the cursor, and no later pass reads through its encoding.
   const gmailPage = (ctx: ConnectorContext, listing: JsonRecord, tool: string, call: string) => {
     const rawToken = listing["nextPageToken"];
     if (rawToken === undefined || rawToken === "") return { hasMore: false, nextCursor: null };
@@ -1485,8 +1281,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
   const compose = (args: JsonRecord, ctx: ConnectorContext, kept: Kept) =>
     Effect.gen(function* () {
       const reply = args["replyToMessageId"] ? yield* replyThreading(client, String(args["replyToMessageId"])) : kept;
-      // What the caller states wins; then what the draft already had; then
-      // what a reply defaults to. A new draft has nothing kept.
       const to = addressList(args["to"]);
       const raw = buildRawMessage({
         from: kept.from ?? [],
@@ -1573,7 +1367,7 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       name: "get_thread",
       writeSteps: {
         thread: "once",
-        ...indexedSteps("body", MAX_THREAD_MESSAGES),
+        ...indexedSteps("body", GMAIL_THREAD_SPLIT_MESSAGES),
       },
       description:
         "Read a Gmail thread's messages and follow page.nextCursor until page.hasMore is false. Returns headers, capped plain-text bodies and attachment metadata; use get_attachment for attachment content.",
@@ -1602,10 +1396,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
           const all = asArray(thread["messages"]);
           const ids = all.map((message) => JSON.stringify(message));
           const start = yield* Effect.promise(() => resumeAt(ids, claims, "thread"));
-          // The whole result is budgeted: the wrapper (with the longest cursor
-          // this connection issues) first, then messages and their separators
-          // until the next would not fit. A message alone is projected to fit
-          // beside the wrapper, so a page holds at least one and paging ends.
           const threadId = idOf(thread["id"]) ?? args["threadId"];
           let bytes = jsonBytes({
             id: threadId,
@@ -1682,12 +1472,7 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
             }),
           );
           const all = asArray(listing["labels"]);
-          // Gmail's labels endpoint is unpaged. Return that list once rather
-          // than re-downloading it to serve artificial ten-row pages. The
-          // ordinary result bound still applies, with explicit omissions.
           const labels: JsonRecord[] = [];
-          // A label whose id is too long to use is left out and counted, never
-          // returned with a cut id that would name nothing.
           let omitted = 0;
           let bytes = jsonBytes({
             labels: [],
@@ -1798,19 +1583,13 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
               { step: "draft" },
             ),
           );
-          // The draft was read by the id the caller passed, so that is its id
-          // whatever Gmail echoed back.
           const draftId = idOf(draft["id"]) ?? args["draftId"];
-          // A draft's message id changes on every update; the draft id does not.
-          // The body is fitted against this finished shape, wrapper and all.
           return yield* projectMessage(
             client,
             ctx,
             draft["message"],
             bodyChars(args, DEFAULT_MESSAGE_BODY_CHARS),
             RESULT_BUDGET_BYTES,
-            // Omissions name the public field: here the message's `id` is
-            // returned as `messageId`.
             ({ id, omittedIds, ...message }) =>
               compact({
                 draftId,
@@ -1828,9 +1607,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       writeSteps: { reply: "once", write: "once" },
       description:
         "Create a Gmail draft, optionally as a reply in an existing thread. It is saved, never sent: the user reviews and sends it in Gmail.",
-      // Additive: a new draft changes nothing that existed. Not read-only, so
-      // program calls require a writable endpoint; other writes use
-      // call_destructive_tool. The host controls approval.
       annotations: { readOnlyHint: false, destructiveHint: false },
       run: (args, ctx) =>
         Effect.gen(function* () {
@@ -1852,16 +1628,10 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       writeSteps: { existing: "once", reply: "once", write: "once" },
       description:
         "Replace a Gmail draft's body, keeping its sender, recipients, subject, Reply-To, and thread unless restated. Refuses a draft with attachments. Never sends it.",
-      // Destructive: Gmail replaces the draft's whole message, so the body it
-      // held — possibly typed by the user — is gone. Still a draft, never sent.
       annotations: { readOnlyHint: false, destructiveHint: true },
       run: (args, ctx) =>
         Effect.gen(function* () {
           const draftPath = `/drafts/${encodeURIComponent(args["draftId"])}`;
-          // Read the whole draft before replacing it: Gmail's update takes a
-          // whole message, so whatever the rebuilt one leaves out is deleted.
-          // Kept unless restated: From, To, Cc, Bcc, Reply-To, Subject, the
-          // thread, In-Reply-To, and References. Any other header is not.
           const existing = asRecord(
             yield* client.json(
               {
@@ -1915,7 +1685,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       writeSteps: { reply: "once", write: "once" },
       description:
         "Send an email now, new or as a threaded reply (replyToMessageId sets threadId, In-Reply-To, References and Re: subject). In a reply, omission or an empty to list uses Reply-To or From even when cc or bcc is supplied. Irreversible: a sent message cannot be recalled.",
-      // Destructive: the mail leaves the mailbox at once and cannot be unsent.
       annotations: { readOnlyHint: false, destructiveHint: true },
       check: (args, problems) =>
         requireOne(
@@ -1972,8 +1741,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
             throw new ConnectorCallError("connector_call_failed", "Gmail returned no raw message to forward.", {
               retryable: false,
             });
-          // A forward must carry exactly what was received: a value the sent-secret
-          // boundary replaced would leave the original altered, so nothing is sent.
           if (gmailRawProvenance(fetched)?.changed || raw.includes("[redacted]"))
             throw new ConnectorCallError(
               "invalid_args",
@@ -2134,7 +1901,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       name: "restore_message",
       description:
         "Restore (untrash) a trashed Gmail message with its labels. Cannot recover a message already deleted permanently.",
-      // Additive: brings back exactly what was there, losing nothing.
       annotations: { readOnlyHint: false, destructiveHint: false },
       run: (args) =>
         Effect.gen(function* () {
@@ -2232,7 +1998,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       name: "create_label",
       description:
         "Create a Gmail user label; a slash in its name nests it. Applies it to nothing: use update_message_labels or update_thread_labels.",
-      // Additive: a new label changes no message.
       annotations: { readOnlyHint: false, destructiveHint: false },
       run: (args, ctx) =>
         Effect.gen(function* () {
@@ -2337,7 +2102,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
       name: "create_filter",
       description:
         "Create a Gmail filter that labels, archives, marks read, forwards or trashes future matching messages. Never changes messages already received.",
-      // Destructive: it acts on every future match, including forwarding it out.
       annotations: { readOnlyHint: false, destructiveHint: true },
       check: (args, problems) => {
         if (!Object.values(asRecord(args["criteria"])).some((value) => value !== undefined))
@@ -2401,7 +2165,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
         requireOne(args, problems, [...VACATION_FIELDS, "startTime", "endTime"], "at least one setting to change"),
       run: (args) =>
         Effect.gen(function* () {
-          // Gmail's update replaces every setting, so unstated ones are read first and kept.
           const existing = asRecord(
             yield* client.json(
               {
@@ -2432,7 +2195,6 @@ function declarations(client: GoogleClient): GmailToolProgram[] {
   ];
 }
 
-/** Internal size provenance becomes one top-level standard report, before fields narrow it. */
 function standardResult(value: unknown, tool: GmailToolName): JsonRecord {
   const cuts = new Set<string>();
   const visit = (value: unknown, path: string): unknown => {
@@ -2457,7 +2219,6 @@ function standardResult(value: unknown, tool: GmailToolName): JsonRecord {
             ),
           );
       } else if (key === "nextCursor" && child === null) {
-        // A terminal page has no cursor.
       } else out[key] = visit(child, target(key));
     }
     return out;
@@ -2513,7 +2274,6 @@ export function gmailTools({ connection }: { connection: Connection }): ApiTool[
             const { truncated, page } = result;
             result = asRecord(selectFields(result, fields));
             if (page !== undefined) result["page"] = page;
-            // Size provenance describes the full projection even when fields omit the cut value.
             if (truncated !== undefined) result["truncated"] = truncated;
           }
           return deliverable(

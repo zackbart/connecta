@@ -1,6 +1,3 @@
-// Full frozen inventory: every indexed Calendar method has a literal reviewed
-// verdict. Only push notification channels, which deliver to a webhook this
-// connection cannot receive, are refused.
 import { googlePageToken } from "../../../http/hatch-paging.js";
 import { googleHatchBinding } from "../../_shared/google/hatch.js";
 import { OperationIndex } from "../../_shared/rest/operation-index.js";

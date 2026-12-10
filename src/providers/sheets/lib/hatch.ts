@@ -7,8 +7,6 @@ import type { RestCall } from "../../_shared/rest/kit.js";
 import { openapi } from "../openapi.generated.js";
 import { SHEETS_ADMITTED_KINDS, SHEETS_REFUSED_KINDS, sheetsExternalDataProblem } from "./requests.js";
 
-// Keep range/header nouns searchable alongside the reviewed 115-character action summary.
-// This discovery-only category changes no method, path, schema or execution verdict.
 const sheetsDiscovery = {
   ...openapi,
   tags: [...openapi.tags, "spreadsheets ranges headers", "spreadsheets.values rows headers"],
@@ -27,19 +25,16 @@ export const sheetsIndex = new OperationIndex(sheetsDiscovery, {
   pathMatching: "uri-template",
 });
 
-/** Decode range colons only. Encoded actions, ids and unreserved bytes still fail the shared backstop. */
 function sheetsPath(path: string): string {
   const match = /^(\/spreadsheets\/[A-Za-z0-9_-]+\/values\/)([^/?#]+)$/.exec(path);
   if (!match) return path;
   const tail = match[2]!;
   const action = /:(append|clear)$/.exec(tail)?.[0] ?? "";
   const range = action ? tail.slice(0, -action.length) : tail;
-  // An encoded trailing action could change the matched method; preserve its refusal.
   if (/%3a(?:append|clear)$/i.test(range)) return path;
   return `${match[1]}${range.replace(/%3a/gi, ":")}${action}`;
 }
 
-/** Same scalar, range and write-cell ceilings as the named workflows, including filter-selected writes. */
 function sheetsRequestProblem(call: Pick<RestCall, "method" | "op" | "query" | "body" | "params">): string | undefined {
   const body = record(call.body);
   if (call.op.path === "/spreadsheets/{spreadsheetId}:batchUpdate") {
@@ -127,7 +122,6 @@ export function sheetsBinding(connection: Connection) {
         "Seventeen explicitly reviewed Sheets JSON methods, seven reads including three side-effect-free POST reads; bounded scalar value writes and reviewed non-preview batch kinds, delegated subject and permanent value safety.",
       refuse: sheetsRequestProblem,
     }),
-    // A1 references supply cell addresses, not resource nouns; technical nouns in other providers stay searchable.
     searchNoun: (term: string) => !/^[a-z]{1,3}[1-9]\d*$/.test(term),
     path: sheetsPath,
   };

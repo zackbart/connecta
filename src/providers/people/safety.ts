@@ -1,22 +1,8 @@
-// Reviewed against archived People Discovery revision 20261111.
-// Names, email addresses, phone numbers, organizations and memberships are the
-// requested user data. Photo and cover-photo `url` values are vendor-minted
-// image destinations readable without the grant, and `clientData` values are
-// other applications' private storage: both are permanently withheld,
-// wherever a Person or ContactGroup appears. `userDefined` custom fields are
-// user-authored data, kept here and dropped by the deployment's default
-// sensitive-field choice. Page and sync tokens are continuations, never
-// credentials. Website, calendar and other user-entered URLs are ordinary
-// references; no generic credential URL-name rule is applied to them, and
-// global signing-name defense still covers free text and error bodies.
 import { safe, redact, under, vendorErrors, type ValueSafetyTable } from "../_shared/rest/value-safety.js";
 
-/** Paths inside one Person that the review withholds. */
 const PERSON = ["photos[].url", "coverPhotos[].url", "clientData[].value"] as const;
-/** Paths inside one ContactGroup that the review withholds. */
 const GROUP = ["clientData[].value"] as const;
 
-/** User-authored custom field values the key-name heuristic flags; the sensitive-field choice decides them. */
 const KEPT = ["userDefined[].value"] as const;
 
 const person = (reason: string, prefixes: readonly string[], keep: readonly string[] = []) =>

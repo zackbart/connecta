@@ -1,7 +1,3 @@
-// Google Calendar's vendor on the provider kit: the methods the named tools
-// send, the full indexed inventory for the manifest and hatch, the product
-// facts the shared Google table words its failures with, and the value-safety
-// resolver over the index.
 import { Schema } from "effect";
 import { del, get, patch, post } from "../../http/vendor.js";
 import { googleConnectionErrors, googleErrors, type GoogleProduct } from "../_shared/google/kit.js";
@@ -15,8 +11,6 @@ export const CALENDAR: GoogleProduct = {
   provider: "Google Calendar",
   api: "Google Calendar API",
   scopes: CALENDAR_SCOPES,
-  // Google answers 404 alike for an event or calendar that does not exist and
-  // one this user cannot see, so a 404 is not proof of absence.
   notFound: "ambiguous",
 };
 

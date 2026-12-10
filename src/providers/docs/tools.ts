@@ -1,5 +1,4 @@
 import { asRecord, asArray, compact, isRecord, text } from "../_shared/json.js";
-// Google Docs named projections and bounded writes over the provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { canonicalJson } from "../../canonical-json.js";
@@ -19,19 +18,8 @@ import { boundCursor } from "../../http/paging.js";
 import { read, write } from "../../http/tools.js";
 import * as schemas from "./lib/schemas.js";
 
-/**
- * Rendered characters kept across a document's tabs by default: at most about
- * 60 KB of JSON even in a three-byte script, so a default read crosses the
- * 256 KiB execute_code bridge with room for its index page and tab rows.
- */
 const DEFAULT_MAX_CHARS = 20_000;
-/**
- * Serialized bytes of index rows in one page. Rows are a few hundred bytes at
- * most, so a page is hundreds of them; a long document pages by cursor rather
- * than returning more than the execute_code bridge carries.
- */
 const ELEMENT_PAGE_BYTES = 64 * 1024;
-/** Characters of each index row's text preview. */
 const PREVIEW_CHARS = 80;
 type JsonRecord = Record<string, any>;
 
@@ -39,12 +27,6 @@ function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 
-/**
- * Ids Google sends back are copied into results only if a tool could take
- * them as input again — the same pattern and length the input schemas
- * enforce. Anything else is dropped whole and named in the result's
- * `dropped`, never cut: a shortened id addresses something else.
- */
 const ID_RULES = {
   documentId: { pattern: /^[A-Za-z0-9_-]+$/, max: 256 },
   revisionId: { pattern: /^\S+$/, max: 512 },
@@ -60,7 +42,6 @@ function keptId(value: unknown, kind: keyof typeof ID_RULES, name: string, dropp
   return undefined;
 }
 
-/** Titles are prose: cut to this many JSON bytes with a marker, never dropped. */
 const TITLE_BYTES = 4 * 1024;
 
 function boundedTitle(ctx: ConnectorContext, value: unknown): string | undefined {
@@ -76,16 +57,12 @@ function documentUrl(documentId: string): string {
   return `https://docs.google.com/document/d/${encodeURIComponent(documentId)}/edit`;
 }
 
-// --- Rendering a document ----------------------------------------------------------
-
-/** What one tab's rendering needs from around its body. */
 interface TabSources {
   lists: JsonRecord;
   footnotes: JsonRecord;
   inlineObjects: JsonRecord;
 }
 
-/** One index row: where a block sits, so an edit can target it. */
 interface IndexRow {
   type: "paragraph" | "table" | "table_of_contents";
   startIndex: number;
@@ -98,31 +75,18 @@ interface IndexRow {
 }
 
 interface RenderState {
-  /** The call, whose sent secrets a preview replaces before it cuts. */
   ctx: ConnectorContext;
   sources: TabSources;
-  /** Footnotes in the order the body first references them. */
   footnotes: { id: string; number: string }[];
-  /** Index rows, collected only when asked for. */
   rows: IndexRow[] | undefined;
   marks: Marks;
 }
 
-/** What a rendering noticed it could not show, shared with its footnotes. */
 interface Marks {
-  /** Rendered text includes a suggested insertion or deletion, unmarked. */
   suggested: boolean;
-  /** An element of a kind this rendering does not know was skipped. */
   unknown: boolean;
 }
 
-/**
- * What a tab holds that its text does not show, named so a reader never
- * mistakes the rendering for the whole document: headers, footers, floating
- * (positioned) images, in the inline view which text is a suggestion, and any
- * element of a kind Google added after this rendering was written. Every
- * paragraph element kind Docs v1 defines renders as something.
- */
 const NOT_RENDERED = ["headers", "footers", "positioned_objects", "suggestion_marks", "unknown_elements"] as const;
 
 const AUTO_TEXT: Readonly<Record<string, string>> = {
@@ -145,7 +109,6 @@ const HEADINGS: Readonly<Record<string, string>> = {
   HEADING_6: "###### ",
 };
 
-/** Whether a list level numbers its items, from the tab's list definitions. */
 function ordered(sources: TabSources, bullet: JsonRecord): boolean {
   const list = asRecord(sources.lists[String(bullet["listId"] ?? "")]);
   const levels = asArray(asRecord(list["listProperties"])["nestingLevels"]);
@@ -154,11 +117,6 @@ function ordered(sources: TabSources, bullet: JsonRecord): boolean {
   return glyph !== undefined && glyph !== "NONE" && glyph !== "GLYPH_TYPE_UNSPECIFIED";
 }
 
-/**
- * One paragraph element as text: a run's content, a link's text and target,
- * a person's name, a rich link's title, and a bracketed marker for what has
- * no text of its own.
- */
 function elementText(element: JsonRecord, state: RenderState): { text: string; url?: string } {
   for (const part of Object.values(element)) {
     if (part && typeof part === "object" && suggested(asRecord(part))) state.marks.suggested = true;
@@ -205,7 +163,6 @@ function elementText(element: JsonRecord, state: RenderState): { text: string; u
     return { text: AUTO_TEXT[String(asRecord(element["autoText"])["type"] ?? "")] ?? "[auto text]" };
   }
   if (element["horizontalRule"]) return { text: "---" };
-  // The API exposes no equation content, only that one is there.
   if (element["equation"]) return { text: "[equation]" };
   if (element["pageBreak"]) return { text: "[page break]" };
   if (element["columnBreak"]) return { text: "[column break]" };
@@ -215,14 +172,8 @@ function elementText(element: JsonRecord, state: RenderState): { text: string; u
   return { text: "" };
 }
 
-/** Docs' soft line break (Shift+Enter) inside one paragraph. */
 const VERTICAL_TAB = String.fromCharCode(0x0b);
 
-/**
- * A paragraph's text with its links as `[text](url)`. Adjacent runs that
- * share a link become one link, and the paragraph's own closing newline is
- * dropped; a soft line break (U+000B) becomes a newline.
- */
 function paragraphText(paragraph: JsonRecord, state: RenderState): string {
   const pieces: { text: string; url?: string }[] = [];
   for (const element of asArray(paragraph["elements"])) {
@@ -244,14 +195,12 @@ function paragraphText(paragraph: JsonRecord, state: RenderState): string {
     .replaceAll(VERTICAL_TAB, "\n");
 }
 
-/** Where to cut `value` near `max` UTF-16 units without splitting a surrogate pair. */
 function safeCut(value: string, max: number): number {
   const code = value.charCodeAt(max - 1);
   return max > 0 && code >= 0xd800 && code <= 0xdbff ? max - 1 : max;
 }
 
 function preview(ctx: ConnectorContext, value: string): { text: string; cut: boolean } {
-  // Collapsing whitespace can join a value that spans lines, so the flat text is checked too.
   const flat = redactSentSecrets(ctx, redactSentSecrets(ctx, value).replace(/\s+/g, " ").trim());
   return {
     text: flat.length > PREVIEW_CHARS ? `${flat.slice(0, safeCut(flat, PREVIEW_CHARS))}…` : flat,
@@ -259,7 +208,6 @@ function preview(ctx: ConnectorContext, value: string): { text: string; cut: boo
   };
 }
 
-/** Render structural elements as markdown-ish lines, collecting index rows. */
 function renderContent(content: unknown, state: RenderState, cell?: { row: number; column: number }): string[] {
   const lines: string[] = [];
   for (const value of asArray(content)) {
@@ -309,17 +257,14 @@ function renderContent(content: unknown, state: RenderState, cell?: { row: numbe
       });
     } else if (element["tableOfContents"]) {
       state.rows?.push(compact({ type: "table_of_contents" as const, startIndex: start, endIndex: end }));
-      // The headings it lists are rendered where they stand.
       lines.push("[Table of contents]");
     } else if (!element["sectionBreak"] && Object.keys(element).some((key) => !key.endsWith("Index"))) {
       state.marks.unknown = true;
     }
-    // A section break has no text and is not an edit target.
   }
   return lines;
 }
 
-/** One tab's body as text, with its footnotes after it. */
 function renderTab(
   ctx: ConnectorContext,
   tab: JsonRecord,
@@ -331,7 +276,6 @@ function renderTab(
   const lines = renderContent(asRecord(tab["body"])["content"], state);
   const notes = state.footnotes.map(({ id, number }) => {
     const footnote = asRecord(sources.footnotes[id]);
-    // Footnote content is its own segment: rendered, never indexed.
     const inner: RenderState = { ctx, sources, footnotes: [], rows: undefined, marks };
     return `[^${number}]: ${renderContent(footnote["content"], inner).join(" ").trim()}`;
   });
@@ -360,11 +304,6 @@ interface FlatTab {
   documentTab: JsonRecord;
 }
 
-/**
- * Every tab, depth first in the order the document shows them. A response
- * without tabs — a document read without `includeTabsContent` — is one
- * untitled tab holding the legacy top-level body.
- */
 function flattenTabs(document: JsonRecord): FlatTab[] {
   const tabs: FlatTab[] = [];
   const visit = (value: unknown, depth: number) => {
@@ -393,14 +332,11 @@ function flattenTabs(document: JsonRecord): FlatTab[] {
   return tabs;
 }
 
-/** The index just past a body's last element: insert before `endIndex - 1`. */
 function endIndexOf(body: unknown): number | undefined {
   const content = asArray(asRecord(body)["content"]);
   return integer(asRecord(content[content.length - 1])["endIndex"]);
 }
 
-/** Cut text at `max` characters, never inside a surrogate pair, and say so. Every secret the
- * request sent is replaced first: a cut through an echo leaves a fragment nothing redacts. */
 function capped(ctx: ConnectorContext, whole: string, max: number): { text: string; textTruncated: boolean } {
   if (whole.length <= max) return { text: whole, textTruncated: false };
   const value = redactSentSecrets(ctx, whole);
@@ -419,18 +355,14 @@ const SUGGESTION_MODES: Readonly<Record<string, string>> = {
   rejected: "PREVIEW_WITHOUT_SUGGESTIONS",
 };
 
-// --- Editing -----------------------------------------------------------------------
-
 function batchPath(documentId: string): string {
   return `/documents/${encodeURIComponent(documentId)}:batchUpdate`;
 }
 
-/** The revision a batchUpdate left the document at, when Google reports a usable one. */
 function revisionAfter(reply: JsonRecord, dropped: string[]): string | undefined {
   return keptId(asRecord(reply["writeControl"])["requiredRevisionId"], "revisionId", "revisionId", dropped);
 }
 
-// No cause: what it would carry is a transport, stream, or parser error that can quote the reply.
 function uncertain(message: string, ctx: ConnectorContext): unknown {
   return providerCallFailure(
     ctx,
@@ -444,28 +376,6 @@ function uncertain(message: string, ctx: ConnectorContext): unknown {
   );
 }
 
-/**
- * What a failed write did to the document, from how far the shared client
- * saw the request get (`googleOutcomeOf`) — never from an error code, which
- * the same outcome can arrive under several of.
- *
- * - `not-sent` (`before-send`): nothing left connecta. Nothing happened.
- * - `refused`: Google answered with a 4xx. Nothing applied.
- * - `unknown`: sent, and no status came back (`awaiting-response`), Google
- *   answered a 5xx (`server-error`, whatever reason it carries), Google
- *   redirected (`redirected`, never followed), or Google answered 401 and the
- *   write was not sent again (`unauthorized`). It may or may not have applied.
- * - `probably-applied` (`reading-body`): Google answered 2xx and the reply
- *   could not be used — it broke off, overflowed the ceiling, or would not
- *   parse.
- *
- * "Nothing applied" is claimed only for an observed 4xx (`refused`), never
- * for a write's 5xx — a create or an insert sent twice is two; replaceAllText can match its own
- * replacement; and a revision-guarded batch sent again after its first landed
- * is refused as `conflict`, whose advice to reapply the change would then
- * duplicate it. A failure the client did not classify is `unknown`, the
- * reading that never invites a duplicate.
- */
 type WriteOutcome = "not-sent" | "refused" | "unknown" | "probably-applied";
 
 function writeOutcome(error: unknown): WriteOutcome {
@@ -488,15 +398,6 @@ function writeOutcome(error: unknown): WriteOutcome {
   }
 }
 
-/**
- * One `documents.batchUpdate`, atomic on Google's side: every request applies
- * or none does. A write naming `requiredRevisionId` is sent revision-guarded,
- * so the shared client reads Google's own reason (FAILED_PRECONDITION or
- * ABORTED on a 400 or 409) and answers a stale revision with `conflict`.
- * Nothing here infers one: a revision read afterwards would prove nothing,
- * since a collaborator may have edited in between. See {@link writeOutcome}
- * for what every other failure means.
- */
 function batchUpdate(
   client: GoogleClient,
   documentId: string,
@@ -517,16 +418,8 @@ function batchUpdate(
     .pipe(Effect.map(asRecord));
 }
 
-/** Characters of one projected reply string: an id or a short value, never prose. */
 const REPLY_STRING_CHARS = 512;
 
-/**
- * One batchUpdate reply kept to what a later request needs: its kind, and
- * the ids and counts beneath it to two levels. A string too long to be an id
- * is dropped whole, never cut into a different one; `truncated` names
- * the projected replies. Most replies are `{}` or one id; this only
- * bites on the rare kind that echoes more.
- */
 function projectReply(value: JsonRecord, depth = 0): JsonRecord {
   const kept: JsonRecord = {};
   for (const [key, entry] of Object.entries(value)) {
@@ -541,12 +434,6 @@ function projectReply(value: JsonRecord, depth = 0): JsonRecord {
   return kept;
 }
 
-/**
- * A successful batch's result, inside the delivery budget whatever Google
- * echoed. Replies come back whole when they fit; otherwise projected to ids
- * and counts; otherwise the longest prefix that fits, so `replies[i]` still
- * answers `requests[i]`. A cut result still says the batch applied — it did.
- */
 function boundedReplies(saved: JsonRecord, replies: JsonRecord[]): JsonRecord {
   const whole = { ...saved, replies };
   if (jsonBytes(whole) <= RESULT_BUDGET_BYTES) return whole;
@@ -557,9 +444,6 @@ function boundedReplies(saved: JsonRecord, replies: JsonRecord[]): JsonRecord {
   if (jsonBytes({ ...slim, notice: notice(replies.length) }) <= RESULT_BUDGET_BYTES) {
     return { ...slim, notice: notice(replies.length) };
   }
-  // The longest prefix whose complete result — its own notice included —
-  // fits. JSON adds each element's bytes plus one comma between elements,
-  // so a candidate's size is exact without re-serializing it.
   const sizes = projected.map((reply) => jsonBytes(reply));
   const sizeWith = (count: number) =>
     jsonBytes({ ...slim, replies: [], notice: notice(count) }) +
@@ -570,30 +454,15 @@ function boundedReplies(saved: JsonRecord, replies: JsonRecord[]): JsonRecord {
   return { ...slim, replies: projected.slice(0, count), notice: notice(count) };
 }
 
-/** An edit's result: the document it addressed, and the revision it left, if usable. */
 function savedEdit(documentId: string, reply: JsonRecord): JsonRecord {
   const dropped: string[] = [];
   return compact({ documentId, revisionId: revisionAfter(reply, dropped), dropped: droppedField(dropped) });
 }
 
-// --- Tools -------------------------------------------------------------------------
-
-/**
- * Connecta's ceiling on a rendered read: inside the 8 MiB stash a
- * direct call pages from, with room for its envelope.
- */
 const MAX_READ_RESULT_BYTES = 4 * 1024 * 1024;
 
-/**
- * The one check every result passes on its way out, whatever built it. The
- * tools bound what they copy, so this is a backstop, not a plan. A read
- * stopped here refuses with its way out; a write was already applied, so it
- * is acknowledged with only its smallest facts and told not to repeat.
- */
 function delivered(name: string, args: JsonRecord, result: unknown): unknown {
   const read = name === "get_document";
-  // A default read must also cross the execute_code bridge; an explicit
-  // maxChars is for a direct call, which the stash pages.
   const explicit = read && args["maxChars"] !== undefined;
   const limit = explicit ? MAX_READ_RESULT_BYTES : RESULT_BUDGET_BYTES;
   const bytes = jsonBytes(result);
@@ -729,8 +598,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
 
           const withIndexes = args["withIndexes"] === true;
           let budget = typeof args["maxChars"] === "number" ? args["maxChars"] : DEFAULT_MAX_CHARS;
-          // Index rows form one sequence across tabs; a page is the rows from
-          // the cursor's ordinal until the byte budget is spent.
           const snapshot = withIndexes
             ? yield* Effect.promise(async () => {
                 const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalJson(document)));
@@ -813,17 +680,12 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
       writeSteps: { create: "once", initialText: "once" },
       description:
         "Create a new Google Doc in the user's My Drive root with a title and optional plain-text body. Cannot choose a folder, apply a template, or copy a document.",
-      // Additive: a new document changes nothing that existed. Not read-only,
-      // so program calls require a writable endpoint; other writes use
-      // call_destructive_tool. The host controls approval.
       annotations: { readOnlyHint: false, destructiveHint: false },
       input: schemas.CREATE_DOCUMENT_INPUT,
       output: schemas.CREATE_DOCUMENT_OUTPUT,
       run: (args, ctx) =>
         Effect.gen(function* () {
-          // Google's create takes a title and ignores any content, so a body is
-          // a second, separate edit. Creating is not idempotent: every failure
-          // that may have left a document behind says so and is not retryable.
+          // Upstream: https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/create documents.create ignores any content, so initial text is a second batchUpdate
           const title = String(args["title"]);
           const createdButUnknown = `Google Docs created the document (HTTP 2xx), but its reply could not be read, so its id is unknown. Do not create it again; find "${title}" in Drive (a Google Drive connection's search) and use that id.`;
           const created = yield* client
@@ -837,7 +699,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
               ),
             );
           const dropped: string[] = [];
-          // An id that could not be passed back is no id at all.
           const documentId = keptId(created["documentId"], "documentId", "documentId", dropped);
           if (!documentId) throw uncertain(createdButUnknown, ctx);
           yield* (yield* Recovery).record({ documentId });
@@ -851,10 +712,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
               "initialText",
             ).pipe(
               Effect.catch((cause) => {
-                // The document exists now. A retry of this call would make a
-                // second one, so the failure names it and is not retryable. Only
-                // an explicit refusal proves the text is absent; anything else
-                // sends the caller to look before appending.
                 return googleFailureMessage(connection, cause, (detail) => {
                   const sentence = /[.!?]$/.test(detail.trim()) ? detail.trim() : `${detail.trim()}.`;
                   return ["refused", "not-sent"].includes(writeOutcome(cause))
@@ -867,7 +724,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
           }
           return compact({
             documentId,
-            // The title this call sent, not Google's echo of it.
             title,
             revisionId,
             url: documentUrl(documentId),
@@ -879,7 +735,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
       name: "append_text",
       description:
         "Append plain text to the end of a Google Doc's body, or of one tab. It joins the last paragraph; start with \\n for a new one. Never removes or restyles text.",
-      // Additive: the text lands after everything that was there.
       annotations: { readOnlyHint: false, destructiveHint: false },
       input: schemas.APPEND_TEXT_INPUT,
       output: schemas.APPEND_TEXT_OUTPUT,
@@ -898,7 +753,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
       name: "insert_text",
       description:
         "Insert plain text at one UTF-16 index of a Google Doc's body, from get_document withIndexes. Inserts only; nothing existing is removed or restyled.",
-      // Additive: text goes in at a point; nothing that was there is lost.
       annotations: { readOnlyHint: false, destructiveHint: false },
       input: schemas.INSERT_TEXT_INPUT,
       output: schemas.INSERT_TEXT_OUTPUT,
@@ -917,8 +771,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
       name: "replace_all_text",
       description:
         "Replace every occurrence of a string (or regex) in a Google Doc, in all tabs or the listed ones, and report how many changed. Overwrites text; no preview.",
-      // Destructive: the matched text is gone, and a broad match can rewrite
-      // far more of the document than was meant.
       annotations: { readOnlyHint: false, destructiveHint: true },
       input: schemas.REPLACE_ALL_TEXT_INPUT,
       output: schemas.REPLACE_ALL_TEXT_OUTPUT,
@@ -945,7 +797,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
           const changed = integer(
             asRecord(asRecord(asArray(reply["replies"])[0])["replaceAllText"])["occurrencesChanged"],
           );
-          // Google omits a zero count from the reply.
           return { ...savedEdit(args["documentId"], reply), occurrencesChanged: changed ?? 0 };
         }),
     },
@@ -953,8 +804,6 @@ function toolDefinitions(connection: Connection, client: GoogleClient): DocsTool
       name: "batch_update_document",
       description:
         "Apply raw Docs API documents.batchUpdate requests to one Google Doc at a required revision, atomically: all apply or none. Always destructive; prefer named edits.",
-      // Destructive by construction: a raw request can delete ranges, restyle
-      // the whole document, or drop tables, and no schema here can tell which.
       annotations: { readOnlyHint: false, destructiveHint: true },
       input: schemas.BATCH_UPDATE_DOCUMENT_INPUT,
       output: schemas.BATCH_UPDATE_DOCUMENT_OUTPUT,
