@@ -1,11 +1,3 @@
-/**
- * Which deployment a trial runs against. `node` is the template shape
- * (SQLite, QuickJS, `listen()`); `worker` is the production shape on workerd
- * (D1, the Dynamic Worker executor, Access), booted per trial under
- * `wrangler dev`. Both serve the same composition (compose.ts), so the same
- * tasks and graders apply. A task the Worker cannot serve is refused with its
- * reason, never run, skipped or passed.
- */
 import type { Surface } from "../agent/surface.js";
 import type { WorkerGraph } from "../support/worker-graph.js";
 import type { World } from "../fakes/world.js";
@@ -28,7 +20,6 @@ function serializable(value: unknown): boolean {
   return false;
 }
 
-/** Why the Worker target cannot serve this task, or undefined when it can. */
 export function workerRefusal(task: ActiveTask, surface: Surface = "six"): string | undefined {
   if (surface === "code")
     return "the code surface arm wraps the Node deployment's fetch and QuickJS bridge (eval/deploy/code-surface.ts)";
@@ -39,7 +30,6 @@ export function workerRefusal(task: ActiveTask, surface: Surface = "six"): strin
   return undefined;
 }
 
-/** Injected fault connectors join every pool; D1 latency exists only on workerd. */
 export async function startDeployment(
   target: Target,
   world: World,
@@ -71,7 +61,6 @@ export async function startDeployment(
   );
 }
 
-/** Observed programs, refreshed from out-of-process deployments. */
 export async function observedPrograms(deployment: Deployment) {
   return deployment.observe ? await deployment.observe() : deployment.programs;
 }

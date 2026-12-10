@@ -1,4 +1,3 @@
-/** Stateful REST vendors. Only loopback HTTP, never a vendor account. */
 import { serveFetch, type Served } from "../support/serve.js";
 import type { CallRecord, Ledger } from "./service.js";
 import { randomUUID } from "node:crypto";
@@ -24,7 +23,6 @@ const HOSTS: Record<RestVendor, string[]> = {
 };
 const keyed = new Map<string, () => void>();
 
-/** Register an explicitly confined fake credential, shared by provider evals. */
 export function registerFakeRoute(key: string, url: string, hosts: string[]) {
   if (keyed.has(key)) throw new Error("Eval fake credential registered twice");
   keyed.set(key, routeFakeVendor({ hosts, owns: (value) => value === key, target: url }));
@@ -34,7 +32,6 @@ export function unregisterFakeRoute(key: string) {
   keyed.delete(key);
 }
 type Row = Record<string, any>;
-// Stripe compares parameters rather than their serialization order.
 const canonicalParams = (value: unknown): unknown =>
   Array.isArray(value)
     ? value.map(canonicalParams)
@@ -263,10 +260,13 @@ export class FakeRestService {
       const chargeRefund = this.stripeStep2 ? /^\/v1\/charges\/([^/]+)\/refunds?$/.exec(path) : null;
       if (method === "POST" && (path === "/v1/refunds" || chargeRefund)) {
         const key = String(headers["idempotency-key"] ?? "");
-        // Stripe v1 scopes keys to account and mode, not API credential.
-        const scope = JSON.stringify([headers["stripe-account"] ?? this.stripeAccount, this.stripeMode, key]);
+        const accountModeKeyScope = JSON.stringify([
+          headers["stripe-account"] ?? this.stripeAccount,
+          this.stripeMode,
+          key,
+        ]);
         const params = JSON.stringify([method, path, canonicalParams(query), canonicalParams(body)]);
-        const previous = key ? this.state.refundKeys[scope] : undefined;
+        const previous = key ? this.state.refundKeys[accountModeKeyScope] : undefined;
         if (previous) {
           if (previous.params !== params)
             return {
@@ -308,7 +308,7 @@ export class FakeRestService {
         const result = fault
           ? { status: 500, value: { error: { type: "api_error", message: "Refund outcome unknown" } } }
           : { status: 200, value: success };
-        if (key) this.state.refundKeys[scope] = { params, ...structuredClone(result) };
+        if (key) this.state.refundKeys[accountModeKeyScope] = { params, ...structuredClone(result) };
         return result;
       }
       if (method === "GET" && path === "/v1/refunds")

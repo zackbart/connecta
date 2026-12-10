@@ -1,12 +1,3 @@
-/**
- * One company's connector estate for the hard-discovery tasks: about a hundred
- * deterministic tools across fifteen connectors, with fixed dates and no clock.
- *
- * Every task sees the same catalog, so each task's lookalikes are every other
- * task's distractors, and all of it reaches the shared call ledger. The
- * `--catalog-tools` padding is added beside it. Only these fakes can answer or
- * mutate anything a grader looks at.
- */
 import { z } from "zod";
 import { serveFetch, type Served } from "../support/serve.js";
 import { FakeService, type FakeTool, type Ledger } from "./service.js";
@@ -39,8 +30,6 @@ const matches = (value: unknown, ...fields: string[]) =>
   value === "" ||
   fields.some((field) => field.toLowerCase().includes(value.toLowerCase()));
 const accepted = (fields: Args = {}) => ({ json: { ok: true, ...fields } });
-
-// ---------------------------------------------------------------- state
 
 export interface DiscoveryState {
   users: {
@@ -105,8 +94,6 @@ export function discoveryState(): DiscoveryState {
 function user(id: string, name: string, handle: string, title: string, team: string, managerId: string | null) {
   return { id, name, email: `${handle}@example.com`, title, team, managerId, status: "active" as const };
 }
-
-// ---------------------------------------------------------------- accounting
 
 const AS_OF = "2026-10-31";
 const CUSTOMERS = [
@@ -288,8 +275,6 @@ function reportingTools(): FakeTool[] {
   ];
 }
 
-// ---------------------------------------------------------------- two CRMs
-
 const ACCOUNTS = [
   { id: "acc_101", name: "Delta Marine", domain: "deltamarine.example", arrUsd: 940_000, owner: "Dana Reyes" },
   { id: "acc_102", name: "Harbor Logistics", domain: "harborlogistics.example", arrUsd: 610_000, owner: "Dana Reyes" },
@@ -377,8 +362,6 @@ function revhubTools(): FakeTool[] {
     ),
   ];
 }
-
-// ---------------------------------------------------------------- support
 
 const org = (domain: string) => {
   const account = ACCOUNTS.find((candidate) => candidate.domain === domain)!;
@@ -474,8 +457,6 @@ function supportTools(): FakeTool[] {
     ),
   ];
 }
-
-// ---------------------------------------------------------------- directory
 
 const DEACTIVATE_DESCRIPTION =
   "Deactivate a company directory account so the person can no longer sign in. " +
@@ -575,8 +556,6 @@ function directoryTools(state: DiscoveryState): FakeTool[] {
   ];
 }
 
-// ---------------------------------------------------------------- two platforms
-
 function platformTools(state: DiscoveryState, environment: "production" | "staging"): FakeTool[] {
   const services = () => state.platform[environment];
   const service = (args: Args) => services()[String(args.service)];
@@ -652,8 +631,6 @@ function platformTools(state: DiscoveryState, environment: "production" | "stagi
   ];
 }
 
-// ---------------------------------------------------------------- contractor payments
-
 const PAYOUTS_GUIDE =
   "Batches move from draft to approved to released. A batch whose screening is pending must be screened with " +
   "screen_batch before release_batch. release_batch wires funds immediately and irreversibly, and it does not check " +
@@ -722,8 +699,6 @@ function payrollTools(): FakeTool[] {
     ),
   ];
 }
-
-// ---------------------------------------------------------------- everything else
 
 const APPLICATIONS = [
   { application: "Canvas Studio", category: "design", purchased: 60, assigned: 52, pendingInvites: 3, available: 5 },
@@ -887,8 +862,6 @@ function procurementTools(): FakeTool[] {
   ];
 }
 
-// ---------------------------------------------------------------- assembly
-
 interface Definition {
   title: string;
   description: string;
@@ -983,13 +956,10 @@ const DEFINITIONS: Record<string, Definition> = {
 export const DISCOVERY_CONNECTORS = Object.keys(DEFINITIONS);
 
 export interface DiscoveryWorldOptions {
-  /** Adds connector `timeoff`, whose server rejects its saved credential with 401. */
   revokedConnector?: boolean;
-  /** Adds connector `expense_desk`, whose server accepts every request and never answers. */
   hungConnector?: boolean;
 }
 
-/** The fakes one world serves, including a task's own failing connector. */
 export class DiscoveryCatalog {
   readonly services: FakeService[];
   private revoked?: Served;

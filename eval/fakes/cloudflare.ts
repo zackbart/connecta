@@ -1,4 +1,3 @@
-/** Isolated Cloudflare step-2 fixtures; the historical #801 replies stay unchanged. */
 export const CF_NAMESPACE = "7".repeat(32);
 const CF_STEP2_ZONE = "1".repeat(32);
 export function cloudflareStep2Dns() {

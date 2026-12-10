@@ -1,4 +1,3 @@
-/** Isolated Vercel step-2 universe; historical #801 fixtures are unchanged. */
 import type { RestState } from "./rest.js";
 
 export const VERCEL_DEPLOYMENTS = Array.from({ length: 137 }, (_, i) => ({

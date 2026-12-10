@@ -1,4 +1,3 @@
-/** Native smoke composition; redirect and restart controls exist only in eval/. */
 import { createConnecta } from "@zackbart/connecta";
 import { accessTokens, AccessTokenManager } from "@zackbart/connecta/auth/access-tokens";
 import { workerExecutor } from "@zackbart/connecta/worker";
@@ -38,13 +37,10 @@ export default {
       await presetInjected(vault, env);
       installed = true;
     }
-    // Health polls can overlap while D1 is cold. Provision once rather than
-    // rotating away a token that another startup request is about to return.
     token ??= new AccessTokenManager(storage, { agents: ["eval-machine"] })
       .rotate("eval-machine", "eval-provisioning")
       .then((issued) => issued.token);
     const accessToken = await token;
-    // Local-only process controls; not a product route or configuration option.
     if (new URL(request.url).pathname === "/__eval/restart") {
       endpointReadOnly = new URL(request.url).searchParams.get("readOnly") === "true";
       await connecta?.close();

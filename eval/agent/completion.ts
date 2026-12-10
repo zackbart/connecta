@@ -1,4 +1,3 @@
-/** One completion per CLI conversation turn, shared by live and saved grading. */
 import type { Check } from "../tasks/types.js";
 import type { AgentTrace } from "./trace.js";
 

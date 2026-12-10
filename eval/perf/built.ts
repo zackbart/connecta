@@ -14,7 +14,6 @@ function newestMtime(directory: string): { path: string; ms: number } {
   return newest;
 }
 
-/** `eval:perf` measures the built package, never `src/` through tsx. */
 export function assertBuiltPackage(): void {
   const entry = join(ROOT, "dist", "index.js");
   if (!existsSync(entry)) throw new Error("eval:perf measures dist/, which is missing. Run `pnpm run build` first.");

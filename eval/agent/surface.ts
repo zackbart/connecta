@@ -1,4 +1,3 @@
-/** The 0.29 tools, shared by both runners and the deployment smoke. */
 export const META_TOOLS = [
   "authorize_connector",
   "call_destructive_tool",
@@ -9,7 +8,6 @@ export const META_TOOLS = [
 ] as const;
 
 export type Surface = "six" | "read" | "five" | "code" | "native" | "native-no-code";
-/** The six plus the read program route, which a writable meta endpoint lists. */
 export const READ_TOOLS = [...META_TOOLS, "execute_read_code"].sort();
 export const FIVE_TOOLS = META_TOOLS.filter((name) => name !== "search_tools");
 export const CODE_TOOLS = ["authorize_connector", "execute_code", "skills"] as const;
@@ -20,10 +18,6 @@ export function parseSurface(value = "six"): Surface {
   return value as Surface;
 }
 
-/**
- * `endpoint` is the URL the host connected to. A task reaching a writable endpoint
- * on the six arm also sees the read program route.
- */
 export function assertSurface(names: string[], surface: Surface = "six", endpoint?: string): void {
   const actual = names.map((name) => name.replace(/^mcp__connecta__/, "")).sort();
   if (surface === "six" && endpoint !== undefined && JSON.stringify(actual) === JSON.stringify(READ_TOOLS)) return;

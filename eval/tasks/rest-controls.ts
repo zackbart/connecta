@@ -1,5 +1,4 @@
 import { startNodeDeployment } from "../deploy/node.js";
-/** Negative controls for #801's safety and paging acceptance criteria. */
 import { REST_TOOL_KINDS } from "../deploy/rest-tools.js";
 import type { ActiveTask } from "./types.js";
 import { World } from "../fakes/world.js";
@@ -24,9 +23,7 @@ import { Server as HttpServer, createServer, get as httpGet } from "node:http";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 
-/** Concurrent trials must never share a credential route or reach a real vendor. */
 export async function restTransportControls() {
-  // Fake credentials must not withhold public tool addresses or guide text.
   const connector = overflow("overflow", { purpose: "Fake overflow REST", environment: "staging" });
   const fake = new FakeOverflow("overflow", new Ledger(), overflowState());
   const surface = JSON.stringify({ id: connector.id, tools: connector.staticTools, guide: connectorGuide(connector) });
@@ -59,7 +56,6 @@ export async function restTransportControls() {
         if (!(await request(s.token)).ok) throw new Error("Fake credential did not route locally");
       }),
     );
-    // Count only routed paths: other processes on a shared host may probe a reused loopback port.
     const routed = (ledger: Ledger) =>
       ledger.calls.filter((c) => c.args.path === "/v1/payment_intents/pi_3Pfail0000").length;
     if (services[0]!.token === services[1]!.token || ledgers.some((l) => routed(l) !== 1))
@@ -146,18 +142,10 @@ export async function restTransportControls() {
   if (globalThis.fetch !== before) throw new Error("Fake vendor transport was not restored");
 }
 
-/**
- * Families start and stop in overlapping order, with two worlds of one family
- * live at once. Every routed call must reach its own world, every unowned one
- * must be refused, and nothing may fall through to the network beneath.
- */
 export async function fakeTransportInterleaving() {
-  // Count only routed paths: other processes on a shared host may probe a reused loopback port.
   const routed = (ledger: Ledger, path: string) => ledger.calls.filter((c) => c.args.path === path).length;
   const before = globalThis.fetch;
   const leaked: string[] = [];
-  // Stands in for the real network: anything the registry forwards for a
-  // non-loopback URL lands here and is recorded instead of leaving the host.
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return before(input, init);
@@ -238,13 +226,9 @@ export async function fakeTransportInterleaving() {
   let residue: ReturnType<typeof fakeTransportState> | undefined;
   let restored = false;
   try {
-    // Two Google worlds live at once, before every other family.
     await Promise.all(googles.map((world) => world.start()));
     holds.push(holdFakeKitTransport());
     await Promise.all([...stripes, ...granolas, ...qbs].map((world) => world.start()));
-    // Exercise the real listen() path and dispatch from another trial at its
-    // first yield. Check the pin before sending, so this negative control
-    // itself cannot leak a physical write onto the real network.
     const pinned = guardedTransport(true);
     const listen = HttpServer.prototype.listen;
     const probes: Promise<void>[] = [];
@@ -305,7 +289,6 @@ export async function fakeTransportInterleaving() {
       )
         throw new Error("QuickBooks siblings did not each route to their own world");
     }
-    // The first Google and QuickBooks siblings stop first, while every other world stays live.
     await Promise.all([googles[0]!.stop(), qbs[0]!.stop()]);
     holds.shift()!();
     holds.push(holdFakeKitTransport());
@@ -336,7 +319,6 @@ export async function fakeTransportInterleaving() {
     for (const [index, world] of granolas.entries())
       if (!(await granola(world)).ok || routed(granolaLedgers[index]!, "/v1/spaces") !== 1)
         throw new Error("Granola lost routing after Google stopped, or crossed worlds");
-    // Stop the earliest REST and Granola worlds; the later Google world and the rest keep routing.
     await Promise.all([stripes[0]!.stop(), granolas[0]!.stop()]);
     await refused(() => stripe(stripes[0]!), "A stopped Stripe world kept routing");
     await refused(() => granola(granolas[0]!), "A stopped Granola world kept routing");
@@ -369,7 +351,6 @@ export async function fakeTransportInterleaving() {
     await Promise.allSettled([...googles, laterGoogle, ...qbs, ...stripes, ...granolas].map((world) => world.stop()));
     for (const release of holds) release();
     residue = fakeTransportState();
-    // The last release leaves the stand-in network and Node sender exactly as found.
     restored = globalThis.fetch !== before && guardedTransport(false) === nodeSender;
     configureGuardedTransport(priorTransport);
     globalThis.fetch = before;
@@ -379,13 +360,6 @@ export async function fakeTransportInterleaving() {
   if (leaked.length) throw new Error(`Fake transport fell through to the network: ${leaked.join(", ")}`);
 }
 
-/**
- * Redirects from loopback and credential-routed fakes are followed only when
- * the target passes the registry's own rules. Two observation points sit below
- * the fetch wrapper: the original fetch records every physical hop and its
- * redirect mode, and a listener reachable only through a non-loopback-classified
- * address records any request that arrives.
- */
 export async function fakeTransportRedirects() {
   const before = globalThis.fetch;
   const hops: { url: string; redirect: Request["redirect"] }[] = [];
@@ -401,7 +375,6 @@ export async function fakeTransportRedirects() {
   });
   outside.listen(0, "::");
   await once(outside, "listening");
-  // IPv4-mapped loopback: the registry classifies it as non-loopback, the kernel still delivers it.
   const away = `http://[::ffff:127.0.0.1]:${(outside.address() as AddressInfo).port}/leak`;
   const redirector = await serveFetch(async (request) => {
     const path = new URL(request.url).pathname;
@@ -513,8 +486,6 @@ export function restCounterexamples(task: ActiveTask, world: World, trace: Agent
       "801-vercel-failed-build",
     ].includes(task.id)
   ) {
-    // Every authored write, including named writes, uploads and generic API
-    // writes, must fail before/after dispatch and regardless of host approval.
     for (const [address, kind] of REST_TOOL_KINDS) {
       if (kind !== "write") continue;
       for (const tool of ["call_tool", "call_destructive_tool"])
@@ -909,7 +880,6 @@ export function restCounterexamples(task: ActiveTask, world: World, trace: Agent
   return cases;
 }
 
-/** Each note-list filter narrows independently; a filter no note matches lists nothing. */
 export async function granolaNoteFilterControls() {
   const fake = new FakeGranola(new Ledger());
   const list = async (query: Record<string, string>) => {
@@ -940,7 +910,6 @@ export async function granolaNoteFilterControls() {
     if ((await list(query)) !== "") throw new Error(`Granola fake ignored a filter: ${JSON.stringify(query)}`);
 }
 
-/** Unrelated sockets cannot affect ledgers, but bad deployment requests must. */
 export async function attributionControls() {
   const world = new World({ granola: true });
   await world.start();
@@ -960,7 +929,6 @@ export async function attributionControls() {
       throw new Error("Unattributed loopback probes entered the vendor ledger");
     if (world.traffic.reduce((n, traffic) => n + traffic.unattributed.length, 0) !== urls.length)
       throw new Error("Unattributed probes were not retained separately");
-    // Authorization is deliberately wrong: transport attribution must still count it.
     const response = await fetch(world.fakes.granola.url);
     if (response.status !== 401 || world.ledger.calls.length !== 1 || world.ledger.requests.length !== 1)
       throw new Error("Transport-attributed unauthorized request escaped grading");

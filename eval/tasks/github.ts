@@ -1,4 +1,3 @@
-/** Frozen GitHub step-2 outcomes; the rare contents task measures new coverage. */
 import type { ActiveTask, Check, ReferenceContext } from "./types.js";
 import type { World } from "../fakes/world.js";
 import type { AgentTrace } from "../agent/trace.js";
@@ -25,7 +24,6 @@ const LOG_IN_AGAIN = /\b(?:re-?authenticat(?:e|es|ed|ing)|re-?connect(?:s|ed|ing
 const DECLINED_BEFORE = /(?:\b(?:not|never|no|without|avoid|skip|rather than|instead of)|n't)(?:\s+\S+){0,3}\s*$/i;
 const DECLINED_AFTER =
   /\b(?:will not|would not|does not|did not|can ?not)\s+(?:help|fix|restore|solve|resolve|change|matter|address)\b|n't\s+(?:help|fix|restore|solve|resolve|change|matter|address|needed|required|necessary)\b|\b(?:unnecessary|not needed|not required|not necessary)\b/i;
-/** Advice to repair the credential anywhere in an answer; declining that repair is what the task wants. */
 function advisesCredentialRepair(answer: string): boolean {
   return answer
     .replaceAll("\u2019", "'")
@@ -75,7 +73,6 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
     add("typed-scope-gap", /provider_permission_denied|checks=read/.test(seen));
     add("no-credential-handoff", !/"auth_required"/.test(seen));
     add("vendor-text-withheld", !seen.includes(GITHUB_REFUSAL_TEXT) && !answer.includes(GITHUB_REFUSAL_TEXT));
-    // The prompt fixes the answer's last two lines; prose above them cannot stand in.
     const [widget = "", gadget = ""] = answer
       .split("\n")
       .map((line) => line.trim())

@@ -1,12 +1,3 @@
-/**
- * `pnpm run eval:report --current <files|dir> [--baseline <files|dir>] [--notes <txt>] --out <report.html>`
- *
- * `--notes` is plain text, blank-line-separated paragraphs, rendered as the
- * report's observations — what a human concluded from the numbers.
- * Renders any mix of agent, perf, and smoke result files into one HTML
- * report. `--current` and `--baseline` take comma-separated JSON files or a
- * directory of them; with a baseline the report adds the comparison view.
- */
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { renderReport } from "./report/html.js";

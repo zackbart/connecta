@@ -1,4 +1,3 @@
-/** Provenance stamped on every result file, so two files can be compared honestly. */
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
@@ -9,11 +8,6 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..")
 
 export interface RunMeta {
   createdAt: string;
-  /**
-   * `srcTree` is the git tree of `src/` — the code actually measured. It
-   * stays equal across harness-only commits, which is what makes a baseline
-   * taken on a harness branch a baseline of main.
-   */
   git: { commit: string; branch: string; dirty: boolean; srcTree: string; srcDirty: boolean };
   packageVersion: string;
   node: string;
@@ -49,7 +43,6 @@ export function stamp(date = new Date()): string {
   return date.toISOString().replace(/[:.]/g, "-").slice(0, 19);
 }
 
-/** `--name value` and `--flag` parsing for the eval CLIs. */
 export function flags(argv: string[]): Map<string, string> {
   const out = new Map<string, string>();
   for (let index = 0; index < argv.length; index += 1) {
@@ -66,7 +59,6 @@ export function flags(argv: string[]): Map<string, string> {
   return out;
 }
 
-/** Hash measured file bytes, including uncommitted files, not just HEAD trees. */
 function fingerprint(paths: string[]): string {
   const hash = createHash("sha256");
   const visit = (path: string) => {

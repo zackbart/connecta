@@ -1,10 +1,3 @@
-/**
- * A loopback HTTP server around a fetch handler, for the fake downstreams.
- *
- * Deliberately not connecta's `listen()`: the fakes stand in for somebody
- * else's service, and a harness that borrowed connecta's own adapter to host
- * them would share a bug with the thing it measures.
- */
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
@@ -18,7 +11,6 @@ export interface Served {
   close(): Promise<void>;
 }
 
-/** Attribution is transport-only and independent of vendor authentication. */
 const TRANSPORT_MARKER = "x-eval-transport-marker";
 const attributed = new Map<string, { marker: string; unattributed: { method: string; path: string }[] }>();
 
@@ -45,10 +37,8 @@ export function stampServed(request: Request): Request {
   return request;
 }
 
-/** Injected per-request latency by served port; see eval/fakes/injection.ts. */
 const latencies = new Map<number, { ms: number; requests: number; waits: number }>();
 
-/** Plain counters for exact-once injection probes, independent of host load. */
 export function servedDelayStats(url: string) {
   const state = latencies.get(Number(new URL(url).port));
   return state ? { ...state } : undefined;
@@ -59,7 +49,6 @@ function waitInjected(state: { ms: number; waits: number }) {
   return new Promise<void>((resolve) => setTimeout(resolve, state.ms));
 }
 
-/** Delay every request the fake at `url` answers by `ms`, until the release runs. */
 export function delayServed(url: string, ms: number): () => void {
   const port = Number(new URL(url).port);
   if (ms <= 0) return () => {};
@@ -74,9 +63,6 @@ export function delayServed(url: string, ms: number): () => void {
 export async function serveFetch(handler: (request: Request) => Promise<Response>, port = 0): Promise<Served> {
   const server: Server = createServer((req, res) => {
     void (async () => {
-      // A fake answers only for the address it published. Other processes on
-      // a shared host sweep `localhost:<port>`; such a probe must never reach
-      // a fake's ledger as a vendor call.
       if (req.headers.host !== `127.0.0.1:${(server.address() as AddressInfo).port}`) {
         req.resume();
         res.statusCode = 421;
@@ -143,7 +129,6 @@ export async function serveFetch(handler: (request: Request) => Promise<Response
   };
 }
 
-/** A port nobody holds right now, for a server that must know it up front. */
 export async function freePort(): Promise<number> {
   const server = createServer();
   server.listen(0, "127.0.0.1");
@@ -153,7 +138,6 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
-/** Retry only startup bind collisions; callers clean up each failed attempt before retrying. */
 export async function retryBind<T>(start: (attempt: number) => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {

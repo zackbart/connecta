@@ -1,8 +1,3 @@
-/**
- * Turn agent events into a bounded transcript and the
- * per-trial numbers the report compares. Correctness graders read the final
- * answer separately from the clipped display transcript.
- */
 import type { CallRecord, RequestRecord } from "../fakes/service.js";
 const SERVER_NAME = "connecta";
 export const toolId = (tool: string) => `mcp__${SERVER_NAME}__${tool}`;
@@ -142,7 +137,6 @@ export function parseTrace(events: StreamEvent[], turnStarts: number[], prompts:
     if (event.type === "host_exec") hostSearchCalls++;
     if (event.type === "eve_usage") {
       const usage = event.usage as Record<string, number>;
-      // Eve's input total already includes cached input.
       firstTurnInputTokens ??= usage.inputTokens;
       tokens.input += Math.max(
         0,
@@ -181,7 +175,6 @@ export function parseTrace(events: StreamEvent[], turnStarts: number[], prompts:
           firstTurnInputTokens =
             (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
         }
-        // One completed message is the answer; earlier commentary is display-only.
         finalAnswer =
           message?.phase === "commentary"
             ? ""
@@ -229,7 +222,6 @@ export function parseTrace(events: StreamEvent[], turnStarts: number[], prompts:
               ? block.content.map((raw) => {
                   const value = raw as Record<string, unknown>;
                   const source = value.source as Record<string, unknown> | undefined;
-                  // Claude represents a received MCP image in its native format.
                   return value.type === "image" && source?.type === "base64"
                     ? { type: "image", data: source.data, mimeType: source.media_type }
                     : value;
@@ -254,11 +246,10 @@ export function parseTrace(events: StreamEvent[], turnStarts: number[], prompts:
       if (typeof event.num_turns === "number") modelTurns = (modelTurns ?? 0) + event.num_turns;
       resultSubtypes.push(String(event.subtype));
       if (Array.isArray(event.permission_denials)) permissionDenials.push(...event.permission_denials);
-      // modelUsage is cumulative across the conversation; the last one wins.
-      const usage = event.modelUsage as Record<string, Record<string, number>> | undefined;
-      if (usage) {
+      const cumulativeUsage = event.modelUsage as Record<string, Record<string, number>> | undefined;
+      if (cumulativeUsage) {
         tokens = { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
-        for (const entry of Object.values(usage)) {
+        for (const entry of Object.values(cumulativeUsage)) {
           tokens.input += entry.inputTokens ?? 0;
           tokens.output += entry.outputTokens ?? 0;
           tokens.cacheRead += entry.cacheReadInputTokens ?? 0;
@@ -347,17 +338,10 @@ export function downstreamMetrics(calls: CallRecord[], requests: RequestRecord[]
   return metrics;
 }
 
-/**
- * Tool errors before the first call that reached a downstream tool successfully,
- * or every error when none did. Discovery, guides and authorization never stop
- * the count, so arms with different discovery routes stay comparable.
- */
 export function errorsBeforeFirstDownstreamSuccess(
   uses: ToolUse[],
   programs: { code: string; calls: { name: string; outcome: string }[] }[],
 ): number {
-  // Programs are observed in execution order, so each invocation pairs with the next
-  // observation of its code; a retry of identical code must not credit the earlier failure.
   let nextProgram = 0;
   const reached = (use: ToolUse): boolean => {
     if (use.tool !== "execute_code" && use.tool !== "execute_read_code")

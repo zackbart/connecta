@@ -1,4 +1,3 @@
-/** Surface-neutral CCB step-2 tasks; state/HTTP/final-answer checks stay frozen across arms. */
 import type { ActiveTask, Check, ReferenceContext } from "./types.js";
 import type { World } from "../fakes/world.js";
 import type { AgentTrace } from "../agent/trace.js";
@@ -29,11 +28,6 @@ const carriesProfile = (value: unknown): boolean =>
   isProfile(value) ||
   (Boolean(value) && typeof value === "object" && Object.values(value as object).some(carriesProfile));
 const isWrite = (address: unknown) => REST_TOOL_KINDS.get(String(address)) !== "read";
-/**
- * A successful read delivered Alice's id with her updated email. That email exists
- * only after the write, so its order is implied, and a write's own reply is excluded.
- * A program also has to have read the profile, not just returned the write's reply.
- */
 function readBackProfile(world: World, trace: AgentTrace): boolean {
   const program = (tool: string) => tool === "execute_code" || tool === "execute_read_code";
   const direct = trace.toolUses.filter((u) => !program(u.tool) && !isWrite(u.input.address));

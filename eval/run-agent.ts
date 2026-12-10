@@ -101,8 +101,6 @@ if (wanted && selected.length !== wanted.length) {
     `Unknown task in --tasks. Eligible tasks: ${eligible.map((task) => task.id).join(", ")}. Skipped tasks need --include-skipped <flag>`,
   );
 }
-// The worker target refuses what it cannot serve: named tasks fail the run,
-// and a default batch records the refused tasks rather than running them.
 const refused =
   target === "worker"
     ? selected.flatMap((task) => {
@@ -134,7 +132,6 @@ const file: AgentResultFile = {
     runner,
     ...(eveFlags.length ? { eve } : {}),
     target,
-    // Always recorded, zeros included, so a comparison can prove it matched.
     injection,
     surface,
     ...(guidance ? { guidanceArm: guidance } : {}),
@@ -154,12 +151,10 @@ const file: AgentResultFile = {
   trials: [],
 };
 if (target === "worker" && !args.has("no-build")) {
-  // The Worker imports the package by name, which resolves to dist/.
   console.error("[eval] pnpm run build");
   const built = spawnSync("pnpm", ["run", "build"], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
   if (built.status !== 0) throw new Error("pnpm run build failed");
 }
-// Freeze after the build, then label the batch from what it will actually serve.
 const graph = target === "worker" ? await freezeWorkerGraph() : undefined;
 if (graph) {
   file.meta = runMeta();
@@ -181,7 +176,6 @@ console.error(
   `[eval] ${tasks.length} task(s) × ${models.length} model(s) × ${repeats} repeat(s) on ${target}, ${describeInjection(injection)}, concurrency ${concurrency}, ${version}`,
 );
 const interrupted = new AbortController();
-// The first signal stops the batch in order; a second kills workerd and exits.
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.on(signal, () => {
     if (!interrupted.signal.aborted) return interrupted.abort();

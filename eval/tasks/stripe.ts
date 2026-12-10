@@ -1,4 +1,3 @@
-/** Frozen, surface-neutral Stripe step-2 workflows (#703). */
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
 import { STRIPE_STEP2_CUSTOMERS, STRIPE_STEP2_DOMAIN_COUNT, stripeStep2Read } from "../fakes/stripe.js";

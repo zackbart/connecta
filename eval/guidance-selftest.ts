@@ -1,4 +1,3 @@
-/** Model-free wire and guest-bridge controls for the guidance interventions. */
 import assert from "node:assert/strict";
 import { GUIDANCE_ARMS } from "./deploy/guidance.js";
 import { startNodeDeployment } from "./deploy/node.js";

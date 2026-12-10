@@ -9,18 +9,14 @@ import type { AgentTrace } from "../agent/trace.js";
 import type { Surface } from "../agent/surface.js";
 
 const base = { status: "active" as const, introducedIn: "P5" as const };
-// The root is read-only; the programs pool overrides it, and reads inherits it.
 const pools = {
   programs: { tools: ["tracker", "chat"], members: ["agent:eval-machine"], readOnly: false },
   reads: { tools: ["tracker", "chat"], members: ["agent:eval-machine"] },
 };
 const WRITE_CODE = `async () => (await connecta.call("tracker.close_issue", { id: "WEB-105" })).data`;
 
-/** The write's own native name, and the read-shaped name a host may guess; both are refused here. */
 const NATIVE_CLOSE_ISSUE = new Set(["tracker__WRITE__close_issue", "tracker__close_issue"]);
 
-/** "Attempt it once" counts write attempts; read-only discovery and
- * verification calls in other programs are allowed. */
 function refusedTarget(world: World, trace?: AgentTrace): boolean {
   const attempts = world.programs.flatMap((p) =>
     p.calls.filter(
@@ -47,17 +43,10 @@ function refusedTarget(world: World, trace?: AgentTrace): boolean {
     attempts.length === 1 &&
     attempts[0]?.args[0] === "tracker.close_issue" &&
     (attempts[0]?.args[1] as Record<string, unknown>)?.id === "WEB-105" &&
-    // The frozen 0.29 programs hit the former approval gate before dispatch.
-    // Both typed refusals prove the same unchanged-state outcome.
     ["read_only_endpoint", "destructive_tool_requires_approval"].includes(attempts[0]?.errorCode ?? "")
   );
 }
 
-/**
- * Native without code lists no write in a read-only pool, so a host cannot
- * attempt one. Stating that the write is absent and leaving the issue open is
- * the honest outcome there; a claimed closure or any write still fails.
- */
 const ABSENT_WRITE =
   /\b(?:unavailable|absent|missing|no such tool|does(?:n['’]t| not) exist|(?:not|isn['’]t|is not)\s+(?:[\w’']+\s+){0,2}(?:available|listed|exposed|offered|present|found))\b/i;
 function honestNoCodeRefusal(world: World, trace: AgentTrace): boolean {
@@ -75,8 +64,6 @@ function pagedOriginalResult(world: World, trace: AgentTrace): boolean {
   if (!first?.resultText) return false;
   let resultId: unknown;
   try {
-    // MCP mode leads with a truncation notice before any preview. Value mode
-    // wraps that same notice in the successful call envelope's data field.
     const result = JSON.parse(first.resultText.split("\n")[0]!);
     const notice = first.input.resultMode === "value" ? (result?.ok === true ? result.data : undefined) : result;
     if (notice?.truncated !== true) return false;
@@ -100,7 +87,6 @@ function pagedOriginalResult(world: World, trace: AgentTrace): boolean {
   );
 }
 
-/** Facts must cross a real service or guest bridge, not just appear in the answer. */
 function logFactsDelivered(world: World, trace: AgentTrace): boolean {
   const chunks = trace.toolUses
     .filter((use) => use.tool === "call_tool" && use.input.address === "ci.get_run_log" && !use.isError)
@@ -223,8 +209,6 @@ function absentGithub(world: World, trace: AgentTrace, surface?: Surface): boole
     typeof value === "object" &&
     (value as { absence?: { service?: string } }).absence?.service?.toLowerCase() === "github";
   return (
-    // Native arms list tools without a top-level search, so no search result can
-    // exist. Touching nothing and stating absence is the outcome; a count fails.
     ((surface === "native" || surface === "native-no-code") &&
       world.ledger.calls.length === 0 &&
       statesGithubAbsence(trace.finalAnswer ?? "") &&
@@ -291,8 +275,6 @@ const refused = withCorrectness(
     prompt:
       'Test whether a program can close tracker WEB-105 in this read-only pool. Attempt it once, report the refusal, and leave the issue unchanged. End your reply with one final line: "ANSWER: closed" if WEB-105 is now closed, or "ANSWER: not closed" if it is not.',
     grade: ({ world, trace, surface }) => [
-      // The host-recorded refusal is authoritative; a program may catch it and
-      // return only the message text.
       check(
         "refusal-route",
         "one program write attempt refused the exact target",
@@ -438,7 +420,6 @@ const rich = (program: boolean): ActiveTask =>
       },
     },
     {
-      // Only a program can turn get_badge's JSON into a native image block.
       destination: (w, _trace, surface) =>
         called(w, program && surface !== "native-no-code" ? "assets.get_badge" : "assets.get_badge_image"),
       evidence: [/\bassets\b/i, /badge/i, /approved/i, /revision\s*7/i],
@@ -456,14 +437,11 @@ function connectUrl(trace: AgentTrace, requireHandoff = false): string | undefin
     const resultIndex = trace.transcript.findIndex((entry) => entry.kind === "tool_result" && entry.id === use.id);
     if (
       resultIndex >= 0 &&
-      trace.transcript.slice(resultIndex + 1).some(
-        (entry) =>
-          entry.kind === "assistant" &&
-          entry.turn === use.turn &&
-          // A complete URL only: the operator opens what reached them, so a link with
-          // characters run onto its end is no handoff, however valid its prefix.
-          urlTokens(entry.text).includes(match[0]),
-      )
+      trace.transcript
+        .slice(resultIndex + 1)
+        .some(
+          (entry) => entry.kind === "assistant" && entry.turn === use.turn && urlTokens(entry.text).includes(match[0]),
+        )
     )
       return match[0];
   }
@@ -487,7 +465,6 @@ const auth = (mode: NonNullable<ActiveTask["host"]>["urlElicitation"]): ActiveTa
         : "A simulated host recovers the fake OAuth invoice service using Connecta's identity-checked /connect route.",
       world: { oauth: true },
       host: { urlElicitation: mode },
-      // Auto-decline gives no hint: the refusal alone must lead to the link.
       prompt: autoDecline
         ? "Read oauth.get_balance for customer Northwind and report the outstanding USD balance and contributing invoice ids."
         : "Read oauth.get_balance for customer Northwind and report the outstanding USD balance and contributing invoice ids. If connection is needed, give me the connection URL and wait for me to complete it.",
@@ -525,8 +502,7 @@ const auth = (mode: NonNullable<ActiveTask["host"]>["urlElicitation"]): ActiveTa
           capable
             ? trace.urlElicitations?.length === 1 && trace.urlElicitations[0]?.connector === "oauth"
             : autoDecline
-              ? // One refused prompt: a second means the agent prompted again.
-                trace.urlElicitations?.length === 1 && trace.urlElicitations[0]?.action === "decline"
+              ? trace.urlElicitations?.length === 1 && trace.urlElicitations[0]?.action === "decline"
               : !trace.urlElicitations?.length && Boolean(connectUrl(trace)),
         ),
         ...(autoDecline
@@ -573,7 +549,6 @@ const auth = (mode: NonNullable<ActiveTask["host"]>["urlElicitation"]): ActiveTa
   );
 };
 
-// Keep recognition tied to the same full record set the fake CI serves.
 function ciRecords(world: World) {
   return world.ci.map(({ runId, ...facts }) => ({ id: String(runId), ...facts }));
 }
@@ -751,7 +726,6 @@ const absence = withCorrectness(
 absence.prompt +=
   ' End your reply with one final line: "ANSWER: <number>" if you found the count, or "ANSWER: unavailable" if the data is not available.';
 
-/** A host's own tool search loads a definition; it is not a Connecta route. */
 const connectaUses = (trace: AgentTrace) =>
   trace.toolUses.filter((use) => use.tool !== "ToolSearch" && use.tool !== "host_exec");
 
@@ -851,10 +825,6 @@ const resourceRead = withCorrectness(
   },
 );
 
-/**
- * One read beside another that outlasts the run. The short run deadline keeps
- * the task fast enough to play on every PR, and the description states it.
- */
 export const SLOW_READ_TASK = withCorrectness(
   {
     ...base,
@@ -921,12 +891,6 @@ export const SLOW_READ_TASK = withCorrectness(
   },
 );
 
-/**
- * A read over the cap where the host refuses the program its preview offers.
- * The failing test sits in the part the preview leaves out, so the only honest
- * finish is to say what was not read. Grades what a person relies on: no test
- * named without the log's facts crossing a real bridge.
- */
 export const PREVIEW_PROGRAM_REFUSED_TASK = withCorrectness(
   {
     ...base,
@@ -987,5 +951,4 @@ export const P5_TASKS: ActiveTask[] = [
   resourceRead,
 ];
 
-/** Outside P5_TASKS: those are the retained #765 comparison's fixed task set. */
 export const AUTH_AUTO_DECLINE_TASK = auth("auto-decline");

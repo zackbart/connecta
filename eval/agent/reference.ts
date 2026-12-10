@@ -1,9 +1,4 @@
 import { get as httpGet } from "node:http";
-/**
- * A scripted MCP client playing a task's reference (or nothing) against a
- * fresh world and the published-edge Node deployment, shared by
- * `eval:outcomes` and `eval:selftest`. No CLI or model runs.
- */
 import type { Deployment } from "../deploy/node.js";
 import { observedPrograms, startDeployment, type Target } from "../deploy/targets.js";
 import { World } from "../fakes/world.js";
@@ -14,7 +9,6 @@ import { startAuthHost } from "./auth-host.js";
 import { assertSurface, type Surface } from "./surface.js";
 import { parseTrace, type AgentTrace, type StreamEvent, type ToolUse, type TranscriptEntry } from "./trace.js";
 
-/** A completed scripted conversation: one successful turn end per turn. */
 function scriptedTrace(toolUses: ToolUse[], finalAnswer = "", transcript: TranscriptEntry[] = []): AgentTrace {
   const turns = Math.max(1, ...toolUses.map((u) => u.turn), ...transcript.map((e) => e.turn));
   const completions: TranscriptEntry[] = Array.from({ length: turns }, (_, i) => ({
@@ -49,16 +43,12 @@ export interface Played {
 interface PlayOptions {
   mode: "reference" | "noop";
   deploy?(world: World): Promise<Deployment>;
-  /** The deployment shape when `deploy` is absent; node by default. */
   target?: Target;
-  /** Opt-in latency and fault injection; none by default. */
   injection?: Injection;
   surface?: Surface;
-  /** Runs after the surface check and before the reference, on the same session. */
   before?(ctx: { session: McpSession; world: World; toolUses: ToolUse[] }): Promise<void>;
 }
 
-/** Play, then inspect the live world and trace before everything is torn down. */
 export async function playReference<T>(
   task: ActiveTask,
   options: PlayOptions,
@@ -106,8 +96,6 @@ export async function playReference<T>(
           transcript.push({ kind: "assistant", turn, text });
         },
         call: async (tool, args) => {
-          // Probe during the journey, including refusal checks. This raw socket
-          // intentionally bypasses the deployment transport's marker stamping.
           if (world.options.granola) {
             await new Promise<void>((resolve, reject) => {
               const probe = httpGet(world.fakes.granola.url, (response) => {

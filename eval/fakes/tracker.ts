@@ -1,15 +1,3 @@
-/**
- * A fake issue tracker: three projects, ~40 issues, cursor paging, and properly
- * annotated reads and writes. Dates are relative to the world's clock so
- * "stale" means the same thing on every run.
- *
- * The issues nearest the 30-day line sit two days either side of it (WEB-107
- * at 32, WEB-108 at 28), never one. An agent reasons in calendar days, and a
- * cutoff built from a date rather than an instant can land up to a day past
- * the world's clock whichever way it rounds. At 31 days, WEB-107 fell on the
- * wrong side whenever the agent's local date trailed the clock's UTC date. Two
- * days keeps the task about the 30-day boundary, not about the time of day.
- */
 import { z } from "zod";
 import type { FakeTool } from "./service.js";
 
@@ -69,6 +57,16 @@ const SEED: Seed[] = [
   ["MOB-309", "open", "chore", 3, "Update the privacy manifest"],
   ["MOB-310", "open", "bug", 4, "Push notifications arrive twice", "wayne.com"],
 ];
+
+const STALE_LINE_DAYS = 30;
+const DATE_CUTOFF_MARGIN_DAYS = 2;
+const tooNearStaleLine = SEED.filter(
+  ([, , , ageDays]) => Math.abs(ageDays - STALE_LINE_DAYS) < DATE_CUTOFF_MARGIN_DAYS,
+);
+if (tooNearStaleLine.length)
+  throw new Error(
+    `Tracker seeds ${tooNearStaleLine.map(([id]) => id).join(", ")} sit within a day of the ${STALE_LINE_DAYS}-day stale line; keep every age at least ${DATE_CUTOFF_MARGIN_DAYS} days from it, because a cutoff built from a date can land a day off the world's clock.`,
+  );
 
 const PROJECTS = {
   web: { key: "WEB", name: "Web" },

@@ -1,7 +1,3 @@
-/**
- * The `eval:perf` baseline: its shape, its file format and the exact
- * comparison the gate applies.
- */
 import { COUNTERS, OPERATIONS, PHASES, type Cell, type CellCounts, type Counts } from "./matrix.js";
 
 interface BaselineCell {
@@ -12,7 +8,6 @@ export interface Baseline {
   cells: Record<string, BaselineCell>;
 }
 
-/** Every counter of each request. */
 export function baselineOf(cells: { cell: Cell; counts: CellCounts }[]): Baseline {
   return {
     cells: Object.fromEntries(
@@ -36,11 +31,6 @@ export function baselineOf(cells: { cell: Cell; counts: CellCounts }[]): Baselin
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/**
- * Every difference between a stored baseline and the current one, in both
- * directions: a cell, request, phase or counter on one side only differs, as
- * does any value. Arrays and scalars compare whole.
- */
 export function baselineDifferences(stored: unknown, current: unknown, path: string[] = []): string[] {
   const at = path.join(" ") || "baseline";
   if (isRecord(stored) && isRecord(current)) {
@@ -56,7 +46,6 @@ export function baselineDifferences(stored: unknown, current: unknown, path: str
     : [`${at}: ${JSON.stringify(stored) ?? "absent"} -> ${JSON.stringify(current) ?? "absent"}`];
 }
 
-/** One line per phase, so a baseline diff names the request that moved. */
 export function formatBaseline(baseline: Baseline): string {
   const cells = Object.entries(baseline.cells).map(([id, cell]) => {
     const operations = OPERATIONS.map(

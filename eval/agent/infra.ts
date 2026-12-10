@@ -37,18 +37,9 @@ export function infraError(events: StreamEvent[], exitCode: number | null, loade
   return undefined;
 }
 
-/**
- * Not a result: the reload revoked the host's token and dropped observed programs.
- * Agent trials serve a frozen snapshot, so a source edit in this checkout cannot do it.
- */
 export const WORKER_RELOADED =
   "Worker reloaded during the trial: its process restarted or its served snapshot changed, which rotated the host's token";
 
-/**
- * A rejected or unreachable connection at trial end means the host lost its
- * deployment mid-conversation, so the transcript does not measure the agent.
- * A slow answer proves nothing and is not treated as a loss.
- */
 export async function connectionLost(mcpUrl: string, token: string): Promise<string | undefined> {
   try {
     const response = await fetch(mcpUrl, {
@@ -71,7 +62,6 @@ export async function connectionLost(mcpUrl: string, token: string): Promise<str
   }
 }
 
-/** A reload explains a rejected token, so it wins over the loss the rejection looks like. */
 export function trialInfraFailure(
   reloaded: boolean | undefined,
   lost: string | undefined,
