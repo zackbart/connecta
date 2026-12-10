@@ -295,15 +295,6 @@ export interface ApiOptions {
   tools: ApiTool[];
 }
 
-/**
- * Three things a hand-written surface is refused for at construction rather
- * than in production: no description (discovery has nothing to route on
- * and a guess costs a call), no explicit `readOnlyHint` (connecta never infers
- * the safety class, so an unclassified tool is a deployment bug), and an
- * `inputSchema` the validator cannot compile (declaring one is optional;
- * declaring an unenforceable one is not). None of this reaches a proxied
- * catalog — the contract binds the surfaces we write, not the ones we relay.
- */
 function checkToolContract(id: string, tool: ApiTool): void {
   const address = `${id}.${tool.name}`;
   if (typeof tool.description !== "string" || tool.description.trim() === "") {
@@ -356,9 +347,6 @@ export const API_OPTIONS = optionsOf<ApiOptions>()({
     tokenRequestHeaders: strings(),
     account: optionsOf<ApiOAuthAccountCheck>()(keys("identify", "allow")),
   }),
-  // A tool's annotations stay open: MCP lets a tool carry hints Connecta
-  // does not interpret, and its schemas are JSON Schema, not options. A tool
-  // carries its handler, so it is checked in place and kept, never copied.
   tools: array(
     instance(
       optionsOf<ApiTool>()(keys("name", "description", "inputSchema", "outputSchema", "annotations", "handler")),
@@ -366,11 +354,6 @@ export const API_OPTIONS = optionsOf<ApiOptions>()({
   ),
 });
 
-/**
- * How an `api()` connector authenticates, as names and public endpoints. The
- * client id and secret, extra parameter values, and token-request header
- * values never leave the options.
- */
 function describedApiAuth(opts: ApiOptions): ConnectorAuthDescription {
   const oauth = opts.oauth;
   if (!oauth) return { mode: opts.credential ? "credential" : "none" };
@@ -420,6 +403,8 @@ export interface ApiOAuthHooks {
   /** The handler-facing accessor for one call's context; a write's request is never resent. */
   access(ctx: ConnectorContext, call: { write: boolean }): ApiOAuthAccess;
 }
+
+const callbackWorkOwnedByRequest = true;
 
 function callerForwardingFor(id: string, config: ApiForwardCaller): Readonly<ApiForwardCaller> {
   const path = `api(${JSON.stringify(id)}).forwardCaller`;
@@ -553,17 +538,16 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
           startAuth: (ctx: ConnectorContext, options?: { force?: boolean }) =>
             settleOnClose(ctx, () => oauth.startAuth(ctx, options)),
           disconnectAuth: (ctx: ConnectorContext) => settleOnClose(ctx, () => oauth.disconnectAuth(ctx)),
-          // Callback work belongs to its request, including the route's
-          // uninterruptible exchange, rather than any resource call.
           verifyState: (state: string | null, ctx: ConnectorContext) =>
-            settleOnClose(ctx, () => oauth.verifyState(state, ctx), true),
+            settleOnClose(ctx, () => oauth.verifyState(state, ctx), callbackWorkOwnedByRequest),
           verifyCallbackParameters: (params: URLSearchParams, ctx: ConnectorContext) =>
-            settleOnClose(ctx, () => oauth.verifyCallbackParameters(params, ctx), true),
+            settleOnClose(ctx, () => oauth.verifyCallbackParameters(params, ctx), callbackWorkOwnedByRequest),
           verifyCallbackIssuer: (issuer: string | null, ctx: ConnectorContext) =>
-            settleOnClose(ctx, () => oauth.verifyCallbackIssuer(issuer, ctx), true),
-          consumeAuthError: (ctx: ConnectorContext) => settleOnClose(ctx, () => oauth.consumeAuthError(ctx), true),
+            settleOnClose(ctx, () => oauth.verifyCallbackIssuer(issuer, ctx), callbackWorkOwnedByRequest),
+          consumeAuthError: (ctx: ConnectorContext) =>
+            settleOnClose(ctx, () => oauth.consumeAuthError(ctx), callbackWorkOwnedByRequest),
           finishAuth: (code: string, ctx: ConnectorContext, callbackParams: URLSearchParams) =>
-            settleOnClose(ctx, () => oauth.finishAuth(code, ctx, callbackParams), true),
+            settleOnClose(ctx, () => oauth.finishAuth(code, ctx, callbackParams), callbackWorkOwnedByRequest),
         }
       : {}),
     staticTools: defs,
@@ -577,19 +561,9 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
       wrapViewCredentials(ctx);
       enterProviderBoundary(ctx, connector);
       const tool = byName.get(name);
-      // Refusals before the handler runs are known failures: nothing was sent.
       if (!tool) {
         throw knownProviderFailure(new Error(`Unknown tool "${name}" on connector "${id}"`));
       }
-      // `await` (not a bare promise return) so a handler that throws before
-      // its first await never sits handler-less for the thenable-adoption
-      // microtask — workerd and vitest both report that gap as an unhandled
-      // rejection even though the caller catches the failure.
-      // Derived, never mutated: the registry's context stays as it was, and
-      // the call state beside it (caller, admission permit, recovery facts,
-      // sent secrets) resolves through the handler's copy. The grant sends a
-      // write once: the registry's classification of this call decides, else
-      // the rule the registry would apply to the tool (INV-1).
       const write = (callClassification(ctx) ?? classifyTool(tool)) === "write";
       const callCtx = providerCallContext(ctx, providerRequests(ctx) ? classifyTool(tool) : write ? "write" : "read");
       const handlerCtx = deriveContext<ApiHandlerContext>(callCtx, {
@@ -613,9 +587,6 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
               {
                 address: `${id}.${name}`,
                 logger: ctx.logger,
-                // Always: the schema compiled at construction, so anything that
-                // fails here is a schema that cannot be enforced, and a surface we
-                // wrote ourselves does not get to admit unvalidated input quietly.
                 failClosed: true,
               },
               { connector: id, tool },
@@ -623,16 +594,10 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
             if (invalid) throw knownProviderFailure(invalid);
           }
           handlerStarted = true;
-          // The opaque handler may await a helper, swallow its rejection, or
-          // wait elsewhere. Its boundary remains call-owned; auxiliary helpers
-          // retain their separate request ownership. Ledger settlement below
-          // must see the close reason before this call's Promise rejects.
           const native = toolEntry(tool);
           return yield* native
             ? duringViewEffect(callCtx, () => native(input, handlerCtx))
             : Effect.tryPromise({
-                // Custom handlers retain their Promise revocation bridge and
-                // synchronous entry, including their helpers' fact ordering.
                 try: () => settleOnClose(callCtx, () => Promise.resolve(tool.handler(input, handlerCtx))),
                 catch: (error) => error,
               });
@@ -640,8 +605,6 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
       );
       if (Exit.isFailure(handled)) {
         const error = causeError(handled.cause, callCtx.signal);
-        // Settled before anything is decided or reported: a request that has
-        // not left by now (a sibling awaiting its credential) never will.
         closeProviderCall(callCtx);
         if (!handlerStarted) {
           throw knownProviderFailure(
@@ -653,8 +616,6 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
                 ),
           );
         }
-        // A handler owns its destinations. ctx.baseUrl is Connecta's inbound
-        // URL, so it must never masquerade as the failed downstream host.
         const settle = (failure: unknown) =>
           redactSentSecrets(
             ctx,
@@ -662,27 +623,15 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
               dispatched: true,
               fallback: write ? "write" : "read",
               finalize: true,
-              // Only a declared provider's ledger can see every request.
               untracked: !tracksRequests(connector),
             }),
           );
-        // The request's own abort reason, by identity, is the caller's. The
-        // invocation reports it for its logical call; any other write's is
-        // settled like any other failure: it may have left.
         if (ctx.signal?.aborted === true && error === ctx.signal.reason) {
           if (!write || inLogicalCall(ctx)) throw error;
           throw settle(error);
         }
         if (error instanceof ConnectorCallError) throw settle(error);
         if (!networkErrorCode(error)) {
-          // Anything else is a runtime's, parser's, or stream's account of
-          // what the handler read (a JSON parser quotes the reply it choked
-          // on; a body stream rejects with whatever the runtime says), so it
-          // is told in connecta's words, classified as the original would
-          // have been, and rebuilt without its cause or nested errors. A
-          // handler that means the agent to read its words throws a
-          // ConnectorCallError. No host is named: connecta does not know
-          // which destination the handler read.
           const kind = errorLabel(error);
           throw settle(
             attachFailureFacts(
@@ -699,12 +648,7 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
             ),
           );
         }
-        // A handler is opaque: by the time its fetch failed it may already
-        // have sent the write, so no network code proves a write unsent.
         const unreachable = unavailableCallError(error, undefined, undefined, ctx.signal);
-        // A raw handler with no tracked requests remains opaque, as before.
-        // Once guarded requests exist, its own or a nested api() boundary's,
-        // the ledgers supply the dispatch proof.
         if (providerRequests(handlerCtx)?.length || nestedProviderRequests(handlerCtx).length)
           throw settle(unreachable);
         throw providerCallFailure(ctx, { title: opts.title ?? id }, unreachable, {
@@ -713,21 +657,15 @@ export function apiConnector(id: string, opts: ApiOptions, oauth?: ApiOAuthHooks
         });
       }
       closeProviderCall(callCtx);
-      // A write an undeclared 401 left unknown fails however its handler returned.
       const unknown = providerCallResult(handlerCtx, write ? "write" : "read");
       if (unknown) throw redactSentSecrets(ctx, unknown);
       return redactSentSecrets(ctx, handled.value);
     }).pipe(Effect.catchDefect((error) => Effect.fail(error)));
-  // This boundary's identity in a logical call, fixed now: this object with
-  // this function, never whatever the property or a copy holds by then.
   providerBoundary(connector);
-  // Its catalog is authored here, so declared route descriptions follow each request's surface.
   declaresRouteDescriptions(connector);
   registerCallEntry(connector, core);
   if (oauth)
     registerInvocationAuth(connector, async (ctx) => {
-      // The stored grant, as status reads it. Only a token about to expire is
-      // renewed, before any handler runs; nothing is sent to the API.
       if ((await settleOnClose(ctx, () => oauth.prepareCall(ctx))).state === "auth_required") {
         throw new ConnectorCallError(
           "downstream_oauth_required",

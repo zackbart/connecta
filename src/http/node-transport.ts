@@ -1,4 +1,3 @@
-// Node-only: owned undici dispatcher and Node stream adapters, reached via /node.
 import { Resolver } from "node:dns/promises";
 import type { LookupAddress } from "node:dns";
 import { learnedDestination, type LearnedRequestInit } from "../guarded-transport.js";
@@ -12,7 +11,6 @@ import { Client, ProxyAgent, type Dispatcher, type buildConnector } from "undici
 import { ConnectorCallError } from "../errors.js";
 import type { GuardedTransport } from "../guarded-transport.js";
 
-/** Each lookup owns its DNS channels; cancellation closes them before returning. */
 async function resolveAddresses(hostname: string, signal: AbortSignal): Promise<readonly LookupAddress[]> {
   const resolver = new Resolver();
   const cancel = () => resolver.cancel();
@@ -33,7 +31,6 @@ async function resolveAddresses(hostname: string, signal: AbortSignal): Promise<
   }
 }
 
-/** Observe even a misbehaving injected resolver, without holding the request open. */
 async function boundedLookup(
   lookup: (hostname: string, signal: AbortSignal) => Promise<readonly LookupAddress[]>,
   hostname: string,
@@ -62,14 +59,11 @@ async function boundedLookup(
     requestSignal?.removeEventListener("abort", abort);
     if (onAbort) controller.signal.removeEventListener("abort", onAbort);
     controller.abort();
-    // Drain the owned resolver after cancelling its channels (INV-7). Test
-    // injections may ignore cancellation, but cannot hold send() open.
     if (lookup === resolveAddresses) await resolution?.catch(() => {});
   }
 }
 
-/** Pull-based bridge: Node 22's Readable.toWeb can enqueue after Web cancellation. */
-function responseBody(body: Readable, signal: AbortSignal): ReadableStream<Uint8Array> {
+function cancelSafeWebBody(body: Readable, signal: AbortSignal): ReadableStream<Uint8Array> {
   const chunks = body[Symbol.asyncIterator]();
   let closed = false;
   return new ReadableStream({
@@ -90,8 +84,6 @@ function responseBody(body: Readable, signal: AbortSignal): ReadableStream<Uint8
     cancel() {
       closed = true;
       body.destroy();
-      // A pending next() can still settle: it checks closed before touching
-      // the canceled controller, and every iterator rejection is observed.
       void chunks.return?.().catch(() => {});
     },
   });
@@ -122,7 +114,6 @@ export function createNodeGuardedTransport(
       url.password = "";
       proxyUri = url.href;
     } catch {
-      // Configuration can contain passwords: never include the input or cause.
       throw new Error("proxy must be an absolute HTTP(S) proxy URL with no path, query or fragment.");
     }
   }
@@ -184,7 +175,6 @@ export function createNodeGuardedTransport(
             ...(pinned ? { requestTls: { servername: isIP(url.hostname) ? "" : url.hostname } } : {}),
             ...clientOptions,
             interceptors: { Agent: [], Client: [] },
-            // Neither side of CONNECT uses a Pool, interceptor or global dispatcher.
             clientFactory: (origin: NodeURL, options) => {
               const connect = (options as { connect: buildConnector.connector }).connect;
               return (tunnelClient = new Client(origin, {
@@ -192,9 +182,7 @@ export function createNodeGuardedTransport(
                 ...clientOptions,
                 connect: (parameters, callback) => {
                   const name = parameters.servername;
-                  // ProxyAgent 6 explicitly sets SNI to the proxy hostname.
-                  // Node 26 rejects IP SNI. Omit it for literal IPs; tls.connect
-                  // still checks the certificate against its connection host.
+                  // Upstream: https://nodejs.org/api/deprecations.html#dep0123-setting-the-tls-servername-to-an-ip-address Node rejects the IP servername undici's CONNECT passes
                   connect(
                     { ...parameters, ...(name ? { servername: isIP(name.replace(/^\[|\]$/g, "")) ? "" : name } : {}) },
                     callback,
@@ -210,12 +198,10 @@ export function createNodeGuardedTransport(
                 connect: (options, callback) => {
                   let settled = false;
                   connect(options, (error, socket) => {
-                    // undici 6's refused HTTP CONNECT can invoke its callback twice.
+                    // Upstream: https://github.com/nodejs/undici/blob/v6.29.1/lib/dispatcher/proxy-agent.js#L167-L173 a refused CONNECT calls back twice
                     if (settled) return;
                     settled = true;
                     if (error || !socket) {
-                      // A CONNECT reset is pre-send, never a recoverable
-                      // UND_ERR_SOCKET that Client may silently reconnect.
                       callback(new Error("Outbound proxy tunnel failed."), null);
                       return;
                     }
@@ -237,8 +223,6 @@ export function createNodeGuardedTransport(
             ...(pinned
               ? {
                   connect: {
-                    // No second resolver can replace the checked address. The Client
-                    // retains the URL hostname for SNI and certificate verification.
                     lookup: (_hostname, _options, callback) => callback(null, pinned!.address, pinned!.family),
                     autoSelectFamily: false,
                   },
@@ -258,8 +242,6 @@ export function createNodeGuardedTransport(
           path: `${url.pathname}${url.search}`,
           method: framed.method as Parameters<Client["request"]>[0]["method"],
           headers: Object.fromEntries(framed.headers),
-          // Keep serialized SDK/provider bodies sized: undici computes their exact
-          // UTF-8 Content-Length instead of using chunked transfer encoding.
           body:
             typeof init.body === "string"
               ? init.body
@@ -279,9 +261,7 @@ export function createNodeGuardedTransport(
           }
         }
         const raw = answer.body;
-        // Undici emits AbortError even for a deliberate destroy() with no
-        // consumer (HEAD or an unsupported encoding). Active Web/decode stream
-        // listeners still receive read failures; cleanup always has an observer.
+        // Upstream: https://github.com/nodejs/undici/blob/v6.29.1/lib/api/readable.js#L49-L59 destroy() before end emits RequestAbortedError
         raw.on("error", () => {});
         const close = () => {
           framed.signal.removeEventListener("abort", abort);
@@ -293,16 +273,13 @@ export function createNodeGuardedTransport(
           return new Response(null, { status: answer.statusCode, headers });
         }
         let body: Readable = raw;
-        // Native fetch decodes content encodings before exposing response bytes.
-        // Bound the number of decoders; an unsupported chain fails closed.
+        // Upstream: https://github.com/nodejs/undici/blob/v6.29.1/lib/web/fetch/index.js#L2136-L2143 fetch decodes content codings and refuses more than five
         const encodings = (headers.get("content-encoding") ?? "")
           .split(",")
           .map((value) => value.trim())
           .filter(Boolean);
         const unreadable = () => {
           raw.destroy();
-          // Preserve the physical status (notably a write's 401) even when
-          // the content encoding cannot be read. A body failure is not a lost reply.
           return new Response(
             new ReadableStream({
               start(controller) {
@@ -329,11 +306,9 @@ export function createNodeGuardedTransport(
           decode.once("close", () => previous.destroy());
           body = previous.pipe(decode);
         }
-        return new Response(responseBody(body, framed.signal), { status: answer.statusCode, headers });
+        return new Response(cancelSafeWebBody(body, framed.signal), { status: answer.statusCode, headers });
       } catch (error) {
-        // ProxyAgent destroys its destination Agent before its CONNECT Client.
-        // An unfinished CONNECT holds the former's connector open: cancel both
-        // together so a reset/abort cannot deadlock cleanup.
+        // Upstream: https://github.com/nodejs/undici/blob/v6.29.1/lib/dispatcher/proxy-agent.js#L231-L234 ProxyAgent destroys its Agent before the CONNECT Client that Agent waits on
         framed.signal.removeEventListener("abort", abort);
         await destroy();
         if (framed.signal.aborted) throw framed.signal.reason;

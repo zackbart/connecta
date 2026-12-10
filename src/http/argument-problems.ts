@@ -1,8 +1,3 @@
-// Internal provider kit. Unreachable from src/index.ts.
-//
-// A provider's own argument checks record every problem before refusing, so
-// one invalid_args carries every finding and an agent repairs the call in one
-// turn instead of one constraint per turn.
 import { ConnectorCallError, issueSummary, type ArgumentValidationIssue } from "../errors.js";
 import type { JsonSchema } from "../types.js";
 import { schemaExample } from "../validate.js";

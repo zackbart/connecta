@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { api } from "../src/connectors/api.js";
+import { api, type ApiTool } from "../src/connectors/api.js";
 import { guardedFetch } from "../src/connectors/guarded-fetch.js";
+import { CatalogService } from "../src/catalog-service.js";
 import { classifyCallError, ConnectorCallError } from "../src/errors.js";
+import { InvocationService } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import { tracksEveryRequest } from "../src/provider-call.js";
+import { classifyWriteOutcome } from "../src/write-outcome.js";
 import type { Logger } from "../src/types.js";
-import { connectorContext as ctx } from "./fixtures/misc.js";
+import { connectorContext as ctx, deferred } from "./fixtures/misc.js";
 import { activitySink, makeRegistry, required, silentLogger } from "./helpers.js";
 
 const BASE = "https://connecta.test";
@@ -75,6 +79,114 @@ describe("api() connector", () => {
     );
     expect(thrown?.message).toContain('tool "async_boom" handler failed');
   });
+
+  it("refuses an unknown tool or invalid arguments as a known failure that sent nothing", async () => {
+    for (const [name, args] of [
+      ["missing", {}],
+      ["send_email", {}],
+    ] as const) {
+      const error = await makeApi()
+        .callTool(name, args, ctx())
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      expect(classifyWriteOutcome({ ok: false, dispatched: true, error: error as never }), name).toBe("failed");
+    }
+  });
+
+  it.each([
+    ["no description", { description: " " }, "needs a non-empty description"],
+    ["no readOnlyHint", { annotations: {} }, "needs an explicit annotations.readOnlyHint"],
+    [
+      "an inputSchema the validator cannot compile",
+      { inputSchema: { $id: "urn:api-test:dup", type: "object", $defs: { clash: { $id: "urn:api-test:dup" } } } },
+      "has an inputSchema the validator cannot use",
+    ],
+  ])("refuses a tool with %s at construction", (_label, change, message) => {
+    const tool = { name: "read", description: "Read", annotations: { readOnlyHint: true }, handler: () => null };
+    expect(() => api("crm", { tools: [{ ...tool, ...change } as ApiTool] })).toThrow(message);
+  });
+
+  it("enters a custom handler synchronously within callTool", () => {
+    let entered = false;
+    const connector = api("crm", {
+      tools: [
+        {
+          name: "read",
+          description: "Read",
+          annotations: { readOnlyHint: true },
+          handler: () => {
+            entered = true;
+            return null;
+          },
+        },
+      ],
+    });
+    void connector.callTool("read", {}, ctx());
+    expect(entered).toBe(true);
+  });
+
+  it("ends a hanging handler's call when its caller leaves", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    const connector = api("crm", {
+      tools: [
+        {
+          name: "read",
+          description: "Read",
+          annotations: { readOnlyHint: true },
+          handler: () => {
+            queueMicrotask(() => controller.abort(reason));
+            return new Promise(() => {});
+          },
+        },
+      ],
+    });
+    const outcome = connector.callTool("read", {}, { ...ctx(), signal: controller.signal }).then(
+      () => "resolved",
+      (error: unknown) => error,
+    );
+    const stalled = new Promise((resolve) => setTimeout(() => resolve("stalled"), 1000));
+    await expect(Promise.race([outcome, stalled])).resolves.toBe(reason);
+  });
+
+  it("rebuilds a handler's own error without its words or cause", async () => {
+    const connector = api("crm", {
+      tools: [
+        {
+          name: "read",
+          description: "Read",
+          annotations: { readOnlyHint: true },
+          handler: async () => {
+            throw new Error("downstream said sk-quoted", { cause: new Error("sk-cause") });
+          },
+        },
+      ],
+    });
+    const error = (await connector.callTool("read", {}, ctx()).catch((e: unknown) => e)) as Error;
+    expect(error.message).not.toContain("sk-quoted");
+    expect(error).not.toHaveProperty("cause");
+  });
+
+  it("rejects a read with the caller's own abort reason, by identity", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    const connector = api("crm", {
+      tools: [
+        {
+          name: "read",
+          description: "Read",
+          annotations: { readOnlyHint: true },
+          handler: async () => {
+            controller.abort(reason);
+            throw reason;
+          },
+        },
+      ],
+    });
+    await expect(connector.callTool("read", {}, { ...ctx(), signal: controller.signal })).rejects.toBe(reason);
+  });
 });
 
 describe("api() argument validation", () => {
@@ -125,6 +237,7 @@ describe("api() transport diagnostics", () => {
       });
       const read = await connector.callTool("read", {}, ctx()).catch((error: unknown) => error);
       expect(classifyCallError(read)).toMatchObject({ code: "unavailable", retryable: true });
+      expect(JSON.stringify(classifyCallError(read))).not.toContain(ctx().baseUrl);
       const write = await connector.callTool("write", {}, ctx()).catch((error: unknown) => error);
       expect(classifyCallError(write)).toMatchObject(
         code === "AbortError"
@@ -136,6 +249,72 @@ describe("api() transport diagnostics", () => {
             },
       );
     }
+  });
+
+  it("INV-9: a sibling request still awaiting its credential when the handler fails is never sent", async () => {
+    const credential = deferred<Record<string, string>>();
+    let sent = 0;
+    const send = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.test",
+      maxResponseBytes: 1024,
+      authenticate: () => credential.promise,
+      fetch: async () => {
+        sent++;
+        return Response.json({});
+      },
+    });
+    let sibling: Promise<unknown> | undefined;
+    const connector = api("tickets", {
+      tools: [
+        {
+          name: "send",
+          description: "Send",
+          annotations: { readOnlyHint: false },
+          handler: async (_args, c) => {
+            sibling = send({ method: "POST", path: "/items" }, c, () => null).catch(() => undefined);
+            throw new ConnectorCallError("invalid_args", "Refused before sending.");
+          },
+        },
+      ],
+    });
+    await connector.callTool("send", {}, ctx()).catch(() => undefined);
+    credential.resolve({});
+    await sibling;
+    expect(sent).toBe(0);
+  });
+
+  it("INV-9: a handler's network failure after only a completed auxiliary read rules out the write", async () => {
+    const lookup = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.test",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+      fetch: async () => Response.json({}),
+    });
+    const connector = tracksEveryRequest(
+      api("tickets", {
+        tools: [
+          {
+            name: "send",
+            description: "Look up, then send",
+            annotations: { readOnlyHint: false },
+            handler: async (_args, c) => {
+              await lookup({ method: "GET", path: "/items", auxiliary: true, classification: "read" }, c, () => null);
+              throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+            },
+          },
+        ],
+      }),
+    );
+    const registry = makeRegistry([connector]);
+    const served = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
+      "tickets.send",
+      {},
+      { source: "call_destructive_tool" },
+    );
+    expect(served.ok).toBe(false);
+    expect(classifyWriteOutcome(served)).toBe("failed");
   });
 });
 

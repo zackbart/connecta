@@ -1,7 +1,9 @@
 import type { AgentRouteNames } from "../src/types.js";
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
-import { Context, Effect, Schema } from "effect";
+import { configureGuardedTransport } from "../src/guarded-transport.js";
+import { Context, Effect, Fiber, Schema } from "effect";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { attachCallClassification } from "../src/call-classification.js";
@@ -26,8 +28,8 @@ import {
   type Verdict,
   type VendorErrors,
 } from "../src/http/errors.js";
-import { catalogSchema, codePoints, isMaxChars, isMinChars } from "../src/http/json-schema.js";
-import { bearer, refreshOnce } from "../src/http/oauth.js";
+import { catalogSchema, codePoints, Integer, isMaxChars, isMinChars } from "../src/http/json-schema.js";
+import { bearer, Grant, refreshOnce } from "../src/http/oauth.js";
 import { boundCursor, lookahead } from "../src/http/paging.js";
 import { resultSafety } from "../src/http/safety.js";
 import {
@@ -43,6 +45,7 @@ import {
   Signal,
   WriteCapacity,
   RequestFacts,
+  IdempotencyKey,
   writeRequestKey,
   type CallServices,
   type Dispatch,
@@ -653,6 +656,33 @@ describe("catalog JSON Schema dialect", NODE, () => {
     expect(approximate(Schema.Array(Schema.String).check(Schema.isMaxLength(2)))).not.toThrow();
   });
 
+  it("INV-1: merges anyOf branches only where keywords cannot collide, and spells an array's items last", () => {
+    const v = (schema: Schema.Top) =>
+      (catalogSchema(Schema.Struct({ v: schema }), "input").properties as Record<string, unknown>)["v"];
+    expect(v(Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]))).toEqual({
+      type: ["string", "object"],
+    });
+    expect(v(Schema.Union([Schema.String, Schema.Array(Schema.Unknown)]))).toEqual({ type: ["string", "array"] });
+    expect(v(Schema.Union([Integer.check(Schema.isGreaterThanOrEqualTo(10)), Schema.Finite]))).toEqual({
+      anyOf: [{ type: "integer", minimum: 10 }, { type: "number" }],
+    });
+    expect(
+      JSON.stringify(v(Schema.Array(Schema.String).check(Schema.isMaxLength(3)).annotate({ description: "d" }))),
+    ).toBe('{"type":"array","maxItems":3,"description":"d","items":{"type":"string"}}');
+    const sizes = Schema.makeFilter((size: number) => [10, 25].includes(size), {
+      expected: "10 or 25",
+      toJsonSchema: () => ({ enum: [10, 25] }),
+    });
+    expect(
+      v(
+        Integer.check(Schema.isBetween({ minimum: 1, maximum: 50 }))
+          .check(sizes)
+          .annotate({ description: "d", default: 10 }),
+      ),
+    ).toEqual({ type: "integer", minimum: 1, maximum: 50, enum: [10, 25], description: "d", default: 10 });
+    expect(() => catalogSchema(Schema.Struct({ v: Schema.NumberFromString }), "input")).toThrow(/encoding/);
+  });
+
   it("INV-1 INV-11: traverses suspended input checks and refuses every unsupported AST form", () => {
     const input = Schema.Struct({ value: Schema.suspend(() => Schema.String.check(Schema.isMaxLength(3))) });
     expect(() => catalogSchema(input, "input")).toThrow(/no exact catalog spelling/);
@@ -772,6 +802,28 @@ describe("fields", () => {
   });
 });
 
+describe("sparse fields results", () => {
+  it("INV-1: drops every required keyword but keeps a property named required", () => {
+    const tool = read(acme(), {
+      name: "get_form",
+      description: "Read a form.",
+      input: Schema.Struct({}),
+      output: Schema.Struct({
+        id: Schema.String,
+        required: Schema.Boolean,
+        rules: Schema.Struct({ required: Schema.Array(Schema.String) }),
+      }),
+      fields: true,
+      run: () => Effect.succeed({ id: "f", required: true, rules: { required: [] } }),
+    });
+    const schema = tool.outputSchema as any;
+    expect(schema).not.toHaveProperty("required");
+    expect(Object.keys(schema.properties)).toEqual(["id", "required", "rules"]);
+    expect(schema.properties.rules).not.toHaveProperty("required");
+    expect(Object.keys(schema.properties.rules.properties)).toEqual(["required"]);
+  });
+});
+
 describe("paging", () => {
   it(
     "INV-5: binds an optional deployment policy separately from list filters without changing undefined cursors",
@@ -819,6 +871,38 @@ describe("paging", () => {
       expect(pages).toBe(before + 1);
     },
   );
+  it("INV-5: a bound cursor stays valid when only fields changes between pages", NODE, async () => {
+    let pages = 0;
+    const connector = apiConnector("paged", {
+      tools: [
+        list(acme(), {
+          name: "list_items",
+          description: "Items",
+          filters: { team: Schema.String },
+          row: Schema.Struct({ id: Schema.String, name: Schema.String }),
+          limit: { default: 2, max: 10, description: "Items per page" },
+          cursor: "bound",
+          page: () => {
+            pages++;
+            return Effect.succeed({
+              rows: [{ id: "item", name: "Item" }],
+              page: { hasMore: true, nextCursor: "next" },
+            });
+          },
+        }),
+      ],
+    });
+    const ctx = context();
+    const first = (await connector.callTool("list_items", { team: "alice", fields: ["id"] }, ctx)) as any;
+    expect(first.items).toEqual([{ id: "item" }]);
+    const next = (await connector.callTool("list_items", { team: "alice", cursor: first.page.nextCursor }, ctx)) as any;
+    expect(next.items).toEqual([{ id: "item", name: "Item" }]);
+    await expect(
+      connector.callTool("list_items", { team: "bob", cursor: first.page.nextCursor }, ctx),
+    ).rejects.toMatchObject({ code: "invalid_args" });
+    expect(pages).toBe(2);
+  });
+
   it("authenticates cursor payloads across storage clients and binds the tool and arguments", WORKERS, async () => {
     const storage = memoryStorage();
     const args = { organizationId: "org_1", order: "asc", limit: 5 };
@@ -1044,6 +1128,7 @@ it(
         format: "text",
         text: "é".repeat(33),
         streamed: true,
+        unending: true,
         tag: "ResponseTooLarge",
       },
     ] as const) {
@@ -1057,6 +1142,7 @@ it(
         tag?: string;
         length?: string;
         streamed?: boolean;
+        unending?: boolean;
         withheld?: boolean;
       };
       answers.push(() => {
@@ -1066,7 +1152,7 @@ it(
             ? new ReadableStream({
                 start(controller) {
                   for (const byte of bytes) controller.enqueue(new Uint8Array([byte]));
-                  controller.close();
+                  if (!test.unending) controller.close();
                 },
               })
             : test.text,
@@ -1253,6 +1339,44 @@ it(
         expect(JSON.stringify(failureRecord({}, mapped))).not.toContain("60");
       }
     }
+    for (const body of [null, "{broken"]) {
+      let classified: Classified | undefined;
+      const headerOnly: VendorErrors = {
+        ...VENDOR,
+        numericFacts: { headerCount: { header: "x-declared-count", review: "Fixture count in this exact header." } },
+        classify: [
+          (input) => {
+            classified = input;
+            return undefined;
+          },
+        ],
+      };
+      answers.push(() => new Response(body, { status: 429, headers: { "x-declared-count": "60" } }));
+      const connection = connect(ACME_API, guardedClient(OPTIONS), {
+        errors: headerOnly,
+        safety: resultSafety({
+          review: "Fixture metadata.",
+          reviewed: { redact: (value) => value, withholdsErrors: () => false },
+          sensitiveFields: { names: [], choice: "drop" },
+        }),
+      });
+      const secrets = new SentSecrets();
+      secrets.arguments(
+        { private: "60" },
+        { type: "object", properties: { private: { type: "string", writeOnly: true } } },
+      );
+      const result = await runEdge(
+        Effect.result(connection.send(keys, {})).pipe(Effect.provideContext(services("read", secrets))),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure")
+        toConnectorCallError(result.failure, headerOnly, {
+          classification: "read",
+          dispatches: [],
+          withholds: () => false,
+        });
+      expect(classified?.numbers, String(body)).toEqual({ headerCount: 60 });
+    }
     for (const inBandRefusals of [false, true]) {
       const facts = vi.fn(() => ({ reasons: ["declared"] }));
       answers.push(() => Response.json({ reasons: ["declared"] }));
@@ -1333,6 +1457,26 @@ it(
       (await runEdge(headed.send(keys, {}).pipe(Effect.provideContext(services("read", typeSecrets))))).data,
     ).toEqual({ id: "a1" });
     expect([seen?.get("content-type"), seen?.get("x-echo")]).toEqual(["application/json", "[redacted]"]);
+    const selectedTypes: Array<string | undefined> = [];
+    answers.push(() => new Response('{"id":"a1"}', { headers: { "content-type": "text/x-type" } }));
+    const typed = connect(
+      {
+        ...ACME_API,
+        binaryBodies: {
+          review: "Fixture records the type a byte decision reads.",
+          forResponse: (_status, _operation, contentType) => (selectedTypes.push(contentType), false),
+        },
+        textBodies: {
+          review: "Fixture records the type a text decision reads.",
+          forResponse: (_status, _operation, contentType) => (selectedTypes.push(contentType), "text"),
+        },
+      },
+      guardedClient(OPTIONS),
+      { errors: VENDOR, safety: plainSafety! },
+    );
+    await runEdge(typed.send(keys, {}).pipe(Effect.provideContext(services("read", typeSecrets))));
+    expect(selectedTypes).toEqual(["application/json", "application/json"]);
+    const callbackCredentials: unknown[] = [];
     for (const mode of ["bytes", "stop", "time", "empty", "failure", "defect", "abort"] as const) {
       let cancelled = false;
       let callbacks = 0;
@@ -1379,6 +1523,7 @@ it(
         timeoutMs: 5,
         stop: (chunk: Uint8Array): boolean => {
           callbacks++;
+          callbackCredentials.push(Context.getOrUndefined(Fiber.getCurrent()!.context, Credentials));
           chunk.fill(120);
           if (mode === "defect") throw new Error("stored-secret-fixture");
           if (mode === "abort") controller.abort();
@@ -1414,6 +1559,8 @@ it(
       }
       expect(cancelled, mode).toBe(mode !== "empty");
     }
+    expect(callbackCredentials.length).toBeGreaterThan(0);
+    expect(callbackCredentials.every((credentials) => credentials === undefined)).toBe(true);
     await binaryReplyEvidence();
     await encodedFieldEvidence();
   },
@@ -1494,6 +1641,8 @@ async function encodedFieldEvidence() {
     ["PGI+", "PGI+", false],
     ["PGI-", "PGI-", false],
     ["YQ==", "YQ==", false],
+    ["YR==", "YR==", false],
+    ["YR", "YR", false],
     [btoa(`<b>${secret}</b>`), btoa("<b>[redacted]</b>"), true],
     [encode(`<b>${secret}</b>`), encode("<b>[redacted]</b>"), true],
     [btoa(`\xff${secret}`), btoa("\xff[redacted]"), true],
@@ -1741,6 +1890,7 @@ function acme(
     timeoutMs?: number;
     result?: Parameters<typeof connect>[2]["result"];
     errors?: VendorErrors;
+    retryingClient?: true;
   } = {},
 ) {
   const guarded = guardedClient({
@@ -1752,7 +1902,10 @@ function acme(
     ...(options.refresh ? { authenticate: bearer } : {}),
     ...(options.authenticate ? { authenticate: options.authenticate } : {}),
   });
-  return connect(ACME_API, options.refresh ? refreshOnce(guarded as never) : guarded, {
+  const wrapped = options.retryingClient
+    ? { ...guarded, client: guarded.client.pipe(HttpClient.retry({ times: 1 })) }
+    : guarded;
+  return connect(ACME_API, options.refresh ? refreshOnce(wrapped as never) : wrapped, {
     errors: options.errors ?? VENDOR,
     safety: resultSafety({
       review: "Fixture paths share the same redaction and error policy, including unindexed paths.",
@@ -1920,30 +2073,148 @@ async function invoke(
 const STOPPED = "A second attempt to send it was stopped before it left: connecta sends a write once.";
 const UNKNOWN = "Whether the write took effect at Acme is unknown; check the target before repeating it.";
 
+describe("a kit tool's call boundary", () => {
+  it("INV-7: closes every capability its program retained once the call ends", NODE, async () => {
+    let retained!: Context.Context<Credentials | Signal>;
+    const tool = read(acme(), {
+      name: "peek",
+      description: "Peek.",
+      input: Schema.Struct({}),
+      output: Schema.Unknown,
+      run: () =>
+        Effect.context<Credentials | Signal>().pipe(
+          Effect.map((services) => {
+            retained = services;
+            return {};
+          }),
+        ),
+    });
+    expect(await tool.handler!({}, { ...context(), fetch: globalThis.fetch })).toEqual({});
+    expect(Context.get(retained, Signal)?.aborted).toBe(true);
+    await expect(runEdge(Context.get(retained, Credentials).values)).rejects.toBeInstanceOf(ConnectorCallError);
+  });
+
+  it(
+    "INV-7 INV-9: a served call its caller left settles as the interruption, not the program's later verdict",
+    NODE,
+    async () => {
+      const caller = new AbortController();
+      const connection = acme();
+      const tool = write(connection, {
+        name: "send",
+        description: "Send after the caller leaves.",
+        destructive: false,
+        input: Schema.Struct({}),
+        output: Schema.Unknown,
+        run: () =>
+          connection.sendPath(POST_ITEMS).pipe(
+            Effect.tap(() => Effect.sync(() => caller.abort(new Error("caller left")))),
+            Effect.flatMap(() =>
+              Effect.fail(new Refusal({ error: new ConnectorCallError("invalid_args", "Choose a ticket.") })),
+            ),
+          ),
+      });
+      const registry = makeRegistry([tracksEveryRequest(apiConnector("acme", { tools: [tool] }))]);
+      const outcome = await new InvocationService(registry, new CatalogService(registry, context().baseUrl)).invoke(
+        "acme.send",
+        {},
+        { source: "call_destructive_tool", requestSignal: caller.signal },
+      );
+      expect(sent).toHaveLength(1);
+      expect(outcome).toMatchObject({
+        ok: false,
+        dispatched: true,
+        error: { code: "cancelled", retryable: false, writeOutcome: "unknown" },
+      });
+    },
+  );
+
+  it(
+    "INV-5: an argument its Schema refuses after admission is a defect, never a refusal quoting it",
+    NODE,
+    async () => {
+      const tool = read(acme(), {
+        name: "peek",
+        description: "Peek.",
+        input: Schema.Struct({ id: Schema.String }),
+        output: Schema.Unknown,
+        run: () => Effect.succeed({}),
+      });
+      const failure = await Promise.resolve()
+        .then(() => tool.handler!({ id: "a", sk_live_quoted_key: 1 }, { ...context(), fetch: globalThis.fetch }))
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      expect(failure).toBeDefined();
+      expect(failure).not.toBeInstanceOf(ConnectorCallError);
+      expect(sent).toEqual([]);
+    },
+  );
+});
+
 describe("one dispatch per logical write", () => {
   it("INV-9: consumes the reservation even when asynchronous preparation fails before fetch", NODE, async () => {
     let auth = 0;
-    const connection = acme({
-      authenticate: Effect.promise(async () => {
-        auth++;
-        await Promise.resolve();
-      }).pipe(
-        Effect.flatMap(() =>
-          Effect.fail(
-            new Refusal({
-              error: new ConnectorCallError("auth_required", "No credential."),
-            }),
-          ),
+    const failing = Effect.promise(async () => {
+      auth++;
+      await Promise.resolve();
+    }).pipe(
+      Effect.flatMap(() =>
+        Effect.fail(
+          new Refusal({
+            error: new ConnectorCallError("auth_required", "No credential."),
+          }),
         ),
       ),
-    });
-    const outcome = await invoke(connection, (connection) =>
-      connection.sendPath(POST_ITEMS).pipe(Effect.retry({ times: 2 })),
     );
-    expect(sent).toEqual([]);
-    expect(auth).toBe(1);
-    expect(outcome.error).toMatchObject({ code: "auth_required", retryable: false });
-    expect((outcome.error as ConnectorCallError | undefined)?.writeOutcome).toBeUndefined();
+    const connection = acme({ authenticate: failing });
+    const direct = guardedClient({ ...OPTIONS, authenticate: failing });
+    const sends: Array<() => Effect.Effect<unknown, HttpFailure, CallServices>> = [
+      () => connection.sendPath(POST_ITEMS),
+      () => direct.client.execute(HttpClientRequest.post("/items")),
+    ];
+    for (const send of sends) {
+      auth = 0;
+      const outcome = await invoke(connection, () => send().pipe(Effect.retry({ times: 2 })));
+      expect(sent).toEqual([]);
+      expect(auth).toBe(1);
+      expect(outcome.error).toMatchObject({ code: "auth_required", retryable: false });
+      expect((outcome.error as ConnectorCallError | undefined)?.writeOutcome).toBeUndefined();
+    }
+  });
+
+  it("INV-9: a write's 401 renews its token but records no renewal once its caller has left", NODE, async () => {
+    for (const leaves of [false, true]) {
+      sent = [];
+      answers = [() => Response.json({ error: "invalid_token" }, { status: 401 })];
+      const caller = new AbortController();
+      const dispatches: Dispatch[] = [];
+      const connection = connect(ACME_API, refreshOnce(guardedClient({ ...OPTIONS, authenticate: bearer }) as never), {
+        errors: VENDOR,
+        safety: resultSafety({
+          review: "Fixture paths carry no stored values.",
+          sensitiveFields: { names: [], choice: "drop" },
+        }),
+      });
+      await runEdge(
+        connection.sendPath(POST_ITEMS).pipe(
+          Effect.result,
+          Effect.provideService(Grant, {
+            token: Effect.succeed("stale"),
+            refresh: () =>
+              Effect.sync(() => {
+                if (leaves) caller.abort(new Error("caller left"));
+                return "fresh";
+              }),
+            rejected: Effect.fail(new Refusal({ error: new ConnectorCallError("auth_required", "Rejected.") })),
+          }),
+          Effect.provideContext(services("write", undefined, dispatches).pipe(Context.add(Signal, caller.signal))),
+        ),
+      );
+      expect(sent.map(({ method, headers }) => `${method} ${headers["authorization"]}`)).toEqual(["POST Bearer stale"]);
+      expect(dispatches.map(({ request }) => request?.renewed)).toEqual([leaves ? undefined : true]);
+    }
   });
 
   it("INV-9: fresh step names under Effect.suspend/retry cannot mint write capacity", NODE, async () => {
@@ -2045,6 +2316,30 @@ describe("one dispatch per logical write", () => {
           writeSteps: { rows: { maxItems: 0, items: () => [], request: () => POST_ITEMS } },
         }),
       ).toThrow(/maxItems/);
+    },
+  );
+
+  it(
+    "INV-9: an item's declared request is fixed when capacity is set, whatever later happens to it",
+    NODE,
+    async () => {
+      const connection = acme();
+      const retained = { ...POST_ITEMS, form: { id: "a" } };
+      const tool = write(connection, {
+        name: "bulk",
+        description: "Update items.",
+        destructive: false,
+        input: Schema.Struct({}),
+        output: Schema.Unknown,
+        writeSteps: { rows: { maxItems: 1, items: () => ["a"], request: () => retained } },
+        run: () =>
+          Effect.suspend(() => {
+            retained.form.id = "b";
+            return connection.sendPath({ ...POST_ITEMS, form: { id: "b" } }, { step: "rows", item: "a" });
+          }),
+      });
+      expect((await through(tool, {})).error).toMatchObject({ code: "invalid_args" });
+      expect(sent).toEqual([]);
     },
   );
 
@@ -2280,6 +2575,58 @@ describe("one dispatch per logical write", () => {
     }
   });
 
+  it("INV-9: a client wrapper that re-executes a lost write cannot reuse its reservation", NODE, async () => {
+    answers.push(() => {
+      throw new TypeError("connection reset");
+    });
+    const outcome = await invoke(acme({ retryingClient: true }), (connection) => connection.sendPath(POST_ITEMS));
+    expect(sent).toHaveLength(1);
+    expect(outcome.error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
+  });
+
+  it(
+    "INV-9: a new attempt forgets the previous attempt's dispatch before its own preparation can fail",
+    NODE,
+    async () => {
+      const facts: { reservation?: Dispatch; dispatch?: Dispatch } = {
+        dispatch: { write: false, state: "answered", status: 401 },
+      };
+      const unauthenticated = guardedClient({
+        ...OPTIONS,
+        authenticate: Effect.fail(new Refusal({ error: new ConnectorCallError("auth_required", "No credential.") })),
+      });
+      await runEdge(
+        unauthenticated.client
+          .execute(HttpClientRequest.get("/items"))
+          .pipe(
+            Effect.provideService(RequestFacts, { effect: "call", sent: facts }),
+            Effect.provideContext(services("read")),
+            Effect.result,
+          ),
+      );
+      expect(sent).toEqual([]);
+      expect(facts.dispatch).toBeUndefined();
+    },
+  );
+
+  it("INV-9: a write refused for want of the owned sender records no physical dispatch", NODE, async () => {
+    const dispatches: Dispatch[] = [];
+    const previous = configureGuardedTransport(undefined);
+    try {
+      const result = await runEdge(
+        guardedClient(OPTIONS)
+          .client.execute(HttpClientRequest.post("/items"))
+          .pipe(Effect.result, Effect.provideContext(services("write", new SentSecrets(), dispatches))),
+      );
+      expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "Refusal" } });
+    } finally {
+      configureGuardedTransport(previous);
+    }
+    expect(sent).toEqual([]);
+    expect(dispatches).toHaveLength(1);
+    expect(dispatches[0]!.request).toBeUndefined();
+  });
+
   it("INV-9: a retried program that runs Send again is the same logical write, not a new one", NODE, async () => {
     for (const accepted of [false, true]) {
       sent = [];
@@ -2485,6 +2832,25 @@ describe("INV-5: public identifier headers", () => {
   };
   const isCredential = (secrets: SentSecrets) => secrets.filterCredentials({ note: INTERIOR }).changed;
 
+  it("the confined query and a form body register as sent, and nothing follows a redirect", async () => {
+    const redirects: Array<RequestInit["redirect"]> = [];
+    const mocked = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      redirects.push(init?.redirect);
+      return mocked(input, init);
+    }) as typeof fetch;
+    const secrets = new SentSecrets();
+    await runEdge(
+      acme()
+        .sendPath({ ...POST_ITEMS, query: { api_key: "qk-7Qm2Xv9Lp4Zt" }, form: { client_secret: "cs-Hd83kWq1Ry6c" } })
+        .pipe(Effect.provideContext(services("write", secrets))),
+    );
+    expect(sent).toHaveLength(1);
+    expect(redirects).toEqual(["manual"]);
+    for (const value of ["qk-7Qm2Xv9Lp4Zt", "cs-Hd83kWq1Ry6c"])
+      expect(secrets.filterCredentials({ note: value }).changed, value).toBe(true);
+  });
+
   it.each([["x-client-id"], ["x-user"], ["x-auth-email"]])("an undeclared %s header is a credential", async (name) => {
     expect(isCredential(await sentWith({ [name]: ID }))).toBe(true);
   });
@@ -2558,6 +2924,26 @@ describe("idempotency keys", NODE, () => {
     expect(sent.map((request) => [request.method, request.headers["idempotency-key"]])).toEqual([["POST", "create-1"]]);
     expect(outcome.error).toMatchObject({ code: "unavailable", retryable: true });
     expect((outcome.error as ConnectorCallError).writeOutcome).toBeUndefined();
+  });
+
+  it("INV-9: only the call's own request carries the key, sent visibly after secret registration", async () => {
+    for (const effect of ["call", "read"] as const) {
+      sent = [];
+      const secrets = new SentSecrets();
+      await runEdge(
+        guardedClient(OPTIONS)
+          .client.execute(HttpClientRequest.get("/items"))
+          .pipe(
+            Effect.provideService(RequestFacts, { effect }),
+            Effect.provideService(IdempotencyKey, { header: "Idempotency-Key", key: "create-Vb5nT2xq" }),
+            Effect.provideContext(services("read", secrets)),
+          ),
+      );
+      expect(sent.map((request) => request.headers["idempotency-key"])).toEqual([
+        effect === "call" ? "create-Vb5nT2xq" : undefined,
+      ]);
+      expect(secrets.filterCredentials({ note: "create-Vb5nT2xq" }).changed).toBe(false);
+    }
   });
 
   it.each(["", "  ", "line\nbreak"])("INV-9: refuses an unsendable key %j before anything leaves", async (key) => {

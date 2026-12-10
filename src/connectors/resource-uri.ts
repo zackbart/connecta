@@ -1,6 +1,3 @@
-// Deterministic inverse RFC 6570 expansion for advertised resource templates.
-// Each expression consumes up to the leftmost following literal. Ambiguous
-// boundaries are refused rather than searched again with another capture.
 const MAX_URI_LENGTH = 8192;
 const MAX_MATCH_WORK = 262_144;
 interface Variable {
@@ -134,7 +131,6 @@ function expressionCharacter({ operator, variables }: Expression, character: str
   );
 }
 
-// KMP gives a single forward scan even when a literal has repeated prefixes.
 function findLiteral(uri: string, literal: string, offset: number): number {
   const failure = Array.from({ length: literal.length }, () => 0);
   for (let index = 1, prefix = 0; index < literal.length; index++) {
@@ -236,8 +232,6 @@ function matches(uri: string, { parts, scheme, authority }: ParsedTemplate): boo
   }
   const expanded = parts.map((part) => (typeof part === "string" ? part : expand(part, candidates))).join("");
   const canonical = (text: string) => text.replace(/%[0-9a-f]{2}/gi, (value) => value.toUpperCase());
-  // Empty expressions can join literals into an authority the template did
-  // not advertise. Compare the final RFC 3986 authority after re-expansion.
   const rest = uri.slice(scheme.length);
   return (
     canonical(expanded) === canonical(uri) &&
@@ -248,9 +242,7 @@ function matches(uri: string, { parts, scheme, authority }: ParsedTemplate): boo
 }
 
 function sameHost(uri: string, scheme: string, authority: string | undefined): boolean {
-  // WHATWG special schemes can turn an RFC 3986 path into a host. A literal
-  // authority supplies the expected host, including normal port/IDNA handling;
-  // without one, WHATWG must also find no host. Parser errors stay local.
+  // Upstream: https://url.spec.whatwg.org/#special-authority-ignore-slashes-state a special scheme reads "https:/evil.com" as host evil.com
   if (authority !== undefined && /[\\\p{Cc}\p{Cf}]/u.test(authority)) return false;
   try {
     const host = authority === undefined ? "" : new URL(`${scheme}//${authority}/`).host;
@@ -261,9 +253,6 @@ function sameHost(uri: string, scheme: string, authority: string | undefined): b
 }
 
 function safePath(path: string): boolean {
-  // Inspect the RFC 3986 path before WHATWG removes dot segments. Empty
-  // captures can combine with literals to make traversal absent from any
-  // individual value. Queries and fragments do not contribute path segments.
   const end = path.search(/[?#]/);
   let value = end < 0 ? path : path.slice(0, end);
   for (let depth = 0; depth < 8; depth++) {
@@ -318,8 +307,6 @@ function safeValue(raw: string, prefix: number | undefined, path: boolean): stri
     return undefined;
   }
   let value = expanded;
-  // Check each decoding layer. Reserved paths may contain slashes, but cannot
-  // introduce URI syntax, a network path, traversal, controls or format marks.
   for (let depth = 0; depth < 8; depth++) {
     if (
       /[\\:?#&;=\p{Cc}\p{Cf}]/u.test(value) ||
@@ -341,18 +328,10 @@ function safeValue(raw: string, prefix: number | undefined, path: boolean): stri
 }
 
 function decodeNestedPercentEscapes(value: string): string {
-  // The first decode stays strict. Later layers can contain literal percent
-  // signs decoded from %25. Preserve those while decoding every remaining
-  // %HH escape, so literal data cannot hide unsafe escapes elsewhere. Invalid
-  // UTF-8 still throws and the callers keep the same eight-layer bound.
   return decodeURIComponent(value.replace(/%(?![0-9a-f]{2})/gi, "%25"));
 }
 
 function unsafeUnicode(value: string): boolean {
-  // Refuse non-ASCII separators and compatibility lookalikes of URI syntax,
-  // rather than all non-ASCII. Ordinary percent-encoded UTF-8 path segments
-  // and ASCII spaces remain valid. Inspect every decoding layer without
-  // normalizing the value used for expansion.
   for (const character of value) {
     if (character <= "\x7f") continue;
     if (/\p{Z}/u.test(character) || /[\\/:?#&;=.%@]/.test(character.normalize("NFKC"))) return true;

@@ -1,16 +1,3 @@
-// Internal provider kit. Unreachable from src/index.ts.
-//
-// `fields` narrows a result to the dot paths an agent names. It runs on the
-// result a tool already built (after value safety, the privacy projection and
-// any named projection), so it can only remove. A list narrows each item.
-//
-// Every `fields` argument states where its paths start, its anchor, in the
-// schema description, derived here from the same contract that validates it:
-// a named read's result, each item of a list's `items`, or a hatch's response
-// body in `data`. A path is checked against the published output schema as
-// deep as that schema is closed, so a path outside the declared contract is
-// refused before anything is sent. A declared path the response happens to
-// lack is never refused: absent optional values and empty lists are ordinary.
 import { isRecord } from "../json-record.js";
 import { Schema } from "effect";
 import { ConnectorCallError } from "../errors.js";
@@ -19,7 +6,6 @@ import { ArgumentProblems } from "./argument-problems.js";
 import { catalogSchema, isMaxChars, isMinChars } from "./json-schema.js";
 
 const MAX_FIELDS = 50;
-/** Choices listed in a refusal or a warning; more read as "a declared property". */
 const MAX_CHOICES = 40;
 
 /** Where a tool's `fields` paths start. */
@@ -31,7 +17,6 @@ const ANCHORS: Readonly<Record<FieldsAnchor, string>> = {
   data: "the response body in data, each item when the body is a list",
 };
 
-/** What a result can carry that its schema cannot name: the withheld marker and cuts for size. */
 const RESULT_NOTE =
   'It only narrows the result. A withheld value reads "[redacted]"; truncated lists paths cut for size, and the ids to fetch them stay.';
 
@@ -47,20 +32,11 @@ export function fieldsInput(description: string) {
     .annotate({ description });
 }
 
-/** A dot path's property names; `a[].b` and `a.b` both select `b` in each item of `a`. */
 const segments = (path: string) => path.replace(/\[\](?=\.|$)/g, "").split(".");
 
-/**
- * Collect the properties a path segment may name at a schema position into
- * `into`, false when the position is open (any key may appear: `{}`, a bare
- * object or array, a record, a reference). Arrays are transparent, as
- * selection narrows them item by item; a leaf adds nothing and stays closed.
- * Below the first segment, JSON Schema's default applies: an object is closed
- * only when it says `additionalProperties: false`. The first segment keeps the
- * declared properties of the result or item as its closed set.
- */
 function propertiesAt(node: unknown, into: Map<string, unknown[]>, root: boolean): boolean {
   if (!isRecord(node)) return node === false;
+  // Upstream: https://json-schema.org/draft/2020-12/json-schema-core#section-10.3.2.3 an object without additionalProperties: false admits any other key
   const additional = node["additionalProperties"];
   if ("$ref" in node || "allOf" in node || (additional !== undefined && additional !== false)) return false;
   const branches = [node["anyOf"], node["oneOf"]].flatMap((value) => (Array.isArray(value) ? value : []));
@@ -79,13 +55,6 @@ function propertiesAt(node: unknown, into: Map<string, unknown[]>, root: boolean
 const choices = (names: readonly string[]) =>
   names.length > 0 && names.length <= MAX_CHOICES ? `one of ${names.join(", ")}` : "a declared property";
 
-/**
- * Record every `fields` path the contract cannot carry. A JSON Schema is the
- * published shape at the anchor (a result, or a list's item), checked as deep
- * as it is closed; a set names only the first segments, which is all a hatch's
- * pinned index can promise. A finding names the entry's index, its segment
- * position and the declared properties there, never the submitted text.
- */
 function fieldsIssues(
   problems: ArgumentProblems,
   fields: readonly string[] | undefined,
@@ -100,7 +69,6 @@ function fieldsIssues(
     let nodes: unknown[] = [root];
     for (const [depth, name] of segments(field).entries()) {
       const at = new Map<string, unknown[]>();
-      // Selection keeps a scalar a path runs past, so below the first segment only a closed object refuses.
       if (!nodes.every((node) => propertiesAt(node, at, depth === 0)) || (depth > 0 && at.size === 0)) return;
       const next = at.get(name);
       if (next) {
@@ -195,24 +163,22 @@ const empty = (value: unknown) =>
 /** Warning bounds: each warning's characters, the count kept, and every kept warning's characters together. */
 export const WARNING_BUDGET = { chars: 512, warnings: 10, totalChars: 4096 } as const;
 
-/**
- * Keep warnings within WARNING_BUDGET in order, cutting a long one with an
- * ellipsis, then one count of what was omitted. Merged reviewed warnings and
- * `fields` reports share the budget.
- */
-/** At most `max` UTF-16 units, never splitting a surrogate pair. */
 function codePointSlice(text: string, max: number): string {
   const end = max > 0 && /[\uD800-\uDBFF]/.test(text[max - 1] ?? "") ? max - 1 : max;
   return text.slice(0, end);
 }
 
+/**
+ * Keep warnings within WARNING_BUDGET in order, cutting a long one with an
+ * ellipsis, then one count of what was omitted. Merged reviewed warnings and
+ * `fields` reports share the budget.
+ */
 export function boundWarnings(warnings: readonly string[]): string[] {
   const kept: string[] = [];
   let total = 0;
   for (const warning of warnings) {
     const text =
       warning.length > WARNING_BUDGET.chars ? `${codePointSlice(warning, WARNING_BUDGET.chars - 1)}…` : warning;
-    // Leave room for the omitted count.
     if (kept.length >= WARNING_BUDGET.warnings || total + text.length > WARNING_BUDGET.totalChars - 64) break;
     kept.push(text);
     total += text.length;
@@ -221,10 +187,8 @@ export function boundWarnings(warnings: readonly string[]): string[] {
   return omitted ? [...kept, `${omitted} more warning${omitted === 1 ? "" : "s"} omitted.`] : kept;
 }
 
-/** Enough declared names to repair a path; a wide contract's full list costs more than most replies. */
 const NAMED_CHARS = 160;
 
-/** Declared names listed in one warning, within its character budget. */
 function named(names: readonly string[]): string {
   let text = "";
   let shown = 0;
@@ -255,7 +219,6 @@ export function fieldsMisses(
   const flat = (values: readonly unknown[]): unknown[] =>
     values.flatMap((value) => (Array.isArray(value) ? flat(value) : [value]));
   const contract = declared.map((path) => segments(path.replace(/^\[\]\.?/, "")));
-  // Misses stopping at the same place list its names once.
   const listed = new Map<string, number>();
   return fields.flatMap((field, index) => {
     const path = segments(field);
@@ -266,7 +229,6 @@ export function fieldsMisses(
         values = flat(holders.map((value) => (value as Record<string, unknown>)[name]));
         continue;
       }
-      // Selection keeps a scalar or null a path runs past, so only an object lacking the key is a miss.
       if (!values.some(isRecord)) return [];
       const prefix = path.slice(0, depth);
       const names = [

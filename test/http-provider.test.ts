@@ -492,6 +492,52 @@ it(
   },
 );
 
+it(
+  "INV-5: a probe failure hook's own class wins; one it leaves unclassified takes the typed error's",
+  NODE,
+  async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{}", { status: 401 })),
+    );
+    for (const [described, expected] of [
+      [{ ok: false, message: "Ask the admin.", failure: "scope" }, "scope"],
+      [{ ok: false, message: "Ask the admin." }, "rejected"],
+    ] as const) {
+      const connector = defineApiProvider({ ...definition, probe: { ...definition.probe, failure: () => described } })(
+        "tickets",
+        { purpose: "Support" },
+      );
+      expect(await connector.testCredential!("candidate", connectorContext())).toEqual({
+        ok: false,
+        message: "Ask the admin.",
+        failure: expected,
+      });
+    }
+  },
+);
+
+it("INV-11: refuses a connection whose options select both a machine grant and static OAuth", NODE, () => {
+  const { credential: _credential, ...withoutCredential } = definition;
+  const both = defineApiProvider({
+    ...withoutCredential,
+    authenticate: bearer,
+    oauth: () => ({
+      authorizationEndpoint: "https://tickets.example/auth",
+      tokenEndpoint: "https://tickets.example/token",
+      clientId: "fixture",
+      apiOrigins: ["https://tickets.example"],
+    }),
+    grant: () =>
+      Effect.succeed({
+        token: Effect.succeed("machine"),
+        refresh: () => Effect.succeed("machine"),
+        rejected: Effect.fail(new Refusal({ error: new ConnectorCallError("auth_required", "Rejected.") })),
+      }),
+  });
+  expect(() => both("tickets", { purpose: "Support" })).toThrow(/selects both a machine grant and static OAuth/);
+});
+
 it("INV-7 INV-9: binds OAuth to each call and refreshes reads while sending writes once", WORKERS, async () => {
   const { credential: _credential, ...withoutCredential } = definition;
   const oauth = {

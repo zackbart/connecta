@@ -59,6 +59,19 @@ describe("built-in factory options", () => {
     expect(String(error)).not.toContain(SECRET);
     expect(reads).toBe(0);
   });
+
+  it("INV-11: refuses an api() oauth accessor before choosing a grant from it", () => {
+    let reads = 0;
+    const options = Object.defineProperty({ tools: [tool] }, "oauth", {
+      enumerable: true,
+      get() {
+        reads += 1;
+        throw new Error(SECRET);
+      },
+    });
+    expect(() => api("crm", options)).toThrow('api("crm").oauth must be a plain value, not a getter or setter.');
+    expect(reads).toBe(0);
+  });
 });
 
 describe("discriminated factory options", () => {
