@@ -1,6 +1,3 @@
-// The placeholder redaction leaves where it removed a value. Sent-secret redaction (sent-secrets.ts)
-// and REST value safety (providers/_shared/rest/value-safety.ts) write the same text.
-
 /** What a removed value reads as. */
 export const REDACTED = "[redacted]";
 
@@ -15,11 +12,8 @@ export function redactionAltered(value: unknown): boolean {
   return typeof value === "string" && value.includes(REDACTED);
 }
 
-// Numeric references may omit `;`; named HTML references have at most 31 characters. Require
-// their `;` so a real query separator such as `&amp=value` remains a separator. Legacy `amp`
-// may omit its semicolon only before the `#` of a nested numeric reference.
+// Upstream: https://html.spec.whatwg.org/multipage/named-characters.html a named reference has at most 31 characters before its `;`, and `fjlig;` decodes to `fj`
 const CHARACTER_REFERENCE = /(?:#([0-9]+);?|#x([0-9a-f]+);?|([a-z][a-z0-9]{1,30});|(amp)(?=#))/iy;
-// Named references whose decoded characters all belong to a credential's alphabet (`fjlig` is `fj`).
 const CREDENTIAL_REFERENCE = /^(?:plus|sol|equals|percnt|lowbar|underbar|fjlig)$/;
 
 /**
@@ -67,8 +61,6 @@ function referenceBodyEnd(text: string, from: number, at: number, credentialOnly
   return credentialOnly && !readable ? at : end;
 }
 
-// Without its `;`, a numeric reference's digits may run into the value's next characters (`&#47`
-// then `9` reads as `&#479`), so a short digit prefix spelling credential data counts.
 function prefixSpellsCredential(digits: string, radix: number): boolean {
   let at = 0;
   while (digits.charCodeAt(at) === 0x30) at++;
@@ -78,10 +70,6 @@ function prefixSpellsCredential(digits: string, radix: number): boolean {
   return false;
 }
 
-/**
- * A credential's data: the base64 and base64url alphabets (letters, digits, `+`, `/`, `=`, `-`,
- * `_`) and `%` escapes. A remainder of `+/` alone is still the end of a base64 value.
- */
 function credentialUnit(code: number): boolean {
   return (
     (code >= 0x30 && code <= 0x39) ||

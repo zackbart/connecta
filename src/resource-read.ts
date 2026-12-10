@@ -12,7 +12,6 @@ import type { Connector } from "./types.js";
 const encoder = new TextEncoder();
 const URI_HINT = "Use resource://<connectorId>/<encodeURIComponent(downstreamUri)> with a whole-connector grant.";
 
-/** Parse once without URL normalization or interpreting the downstream URI. */
 function resourceTarget(registry: RegistryView, raw: unknown): { connector: Connector; uri: string } {
   const invalid = () => new ConnectorCallError("invalid_args", `Invalid resource URI. ${URI_HINT}`);
   if (typeof raw !== "string" || raw.length > 8192 || encoder.encode(raw).length > 8192) throw invalid();
@@ -38,7 +37,6 @@ function resourceTarget(registry: RegistryView, raw: unknown): { connector: Conn
   return { connector, uri };
 }
 
-/** Frame skill text for a program; native resources/read keeps exact bytes and never comes here. */
 function labelSkillText(contents: unknown, connectorId: string, uri: string): unknown {
   const items = (contents as { contents?: unknown } | null)?.contents;
   if (!Array.isArray(items)) return contents;
@@ -74,7 +72,6 @@ export function readResource(
           const target = yield* Effect.try({ try: () => resourceTarget(registry, raw), catch: (error) => error });
           connector = target.connector;
           options.onResolved?.(target.connector);
-          // Await this Promise in the reader's request context, as invocation.ts does.
           yield* Effect.acquireRelease(
             Effect.suspend(() => {
               const pending = registry.admitCall(target.connector.id, {
@@ -96,7 +93,6 @@ export function readResource(
             (permit) => Effect.sync(() => permit.release()),
             { interruptible: true },
           );
-          // Downstream contents enter the guest here, so they take the full payload rules.
           const contents = yield* timed(
             (elapsed) => options.onConnectorTime?.(elapsed),
             Effect.tryPromise({

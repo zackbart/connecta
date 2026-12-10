@@ -9,15 +9,9 @@ function sourceFactsOf(annotations: ToolDef["annotations"]): SourceFacts {
   const readOnly = annotations?.readOnlyHint;
   const destructive = annotations?.destructiveHint;
   if (readOnly === true && destructive !== true) return "read";
-  // Anything but a clean read or silence counts as declared, including contradictory
-  // or malformed hints: an override must not turn an unclear statement into a read.
   return readOnly === undefined && destructive !== true ? "silent" : "declared_write";
 }
 
-// Source policy is fail-closed annotations, with silence kept apart from a
-// declared write. Deployment overrides never enter it. It is private metadata,
-// not catalog data. Keep it through host-owned clones without exposing it to
-// tools or storage.
 const sourceFacts = new WeakMap<ToolDef, SourceFacts>();
 
 const factsFor = (tool: ToolDef): SourceFacts => sourceFacts.get(tool) ?? sourceFactsOf(tool.annotations);
@@ -47,7 +41,6 @@ export function classifyTool(
   return sourceClassification(definition);
 }
 
-// Tools a deployment set to `"read-repeatable"`, private like the source facts.
 const repeatAccepted = new WeakSet<ToolDef>();
 
 export function carryToolClassification(

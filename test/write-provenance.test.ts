@@ -28,9 +28,10 @@ import { api } from "../src/connectors/api.js";
 import { guardedFetch } from "../src/connectors/guarded-fetch.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { CredentialVault } from "../src/credentials.js";
-import { classifyCallError, ConnectorCallError, resendAdvice } from "../src/errors.js";
+import { classifyCallError, ConnectorCallError, resendAdvice, WithheldTextError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { InvocationService } from "../src/invocation.js";
+import { isKnownProviderFailure } from "../src/provider-call-facts.js";
 import { delegatesEachCall, tracksEveryRequest } from "../src/provider-call.js";
 import { github } from "../src/providers/github/index.js";
 import { cloudflare } from "../src/providers/cloudflare/index.js";
@@ -93,6 +94,193 @@ describe("an error code after dispatch is no refusal", () => {
       });
     }
     expect(sent).toBe(2);
+  });
+
+  it("INV-9: a credential request still leaves after the call's dispatch deadline; the call's own request does not", async () => {
+    const real = Date.now.bind(Date);
+    let jump = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + jump);
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      sent.push(new URL(String(input)).pathname);
+      return Response.json({ token: "fixture" });
+    });
+    const lookup = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.test",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+    });
+    const connector = api("tickets", {
+      tools: [
+        {
+          name: "list",
+          description: "List",
+          annotations: { readOnlyHint: true },
+          handler: async (_args, ctx) => {
+            jump = 60_000;
+            await lookup(
+              { method: "POST", path: "/token", auxiliary: true, classification: "write" },
+              ctx,
+              (response) => response.json(),
+            );
+            return lookup({ method: "GET", path: "/items", classification: "read" }, ctx, (response) =>
+              response.json(),
+            );
+          },
+        },
+      ],
+    });
+    const registry = makeRegistry([connector]);
+    try {
+      const outcome = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
+        "tickets.list",
+        {},
+        {
+          source: "call_tool",
+          dispatchDeadline: {
+            at: Date.now() + 1_000,
+            refusal: (address) => ({ code: "timeout", message: `${address} was not sent.`, retryable: true }),
+          },
+        },
+      );
+      expect(outcome).toMatchObject({ ok: false });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(sent).toEqual(["/token"]);
+  });
+
+  it.each([false, true])(
+    "INV-9: a served write refused 409 is a known failure unless its mapper marks the outcome unknown (%s)",
+    async (marked) => {
+      vi.stubGlobal("fetch", async () => new Response(null, { status: 409 }));
+      const send = guardedFetch({
+        provider: "Tickets",
+        baseUrl: "https://tickets.test",
+        authenticate: () => ({}),
+        maxResponseBytes: 1024,
+      });
+      const connector = tracksEveryRequest(
+        api("tickets", {
+          tools: [
+            {
+              name: "create",
+              description: "Create",
+              annotations: { readOnlyHint: false },
+              handler: (_args, ctx) =>
+                send({ method: "POST", path: "/items" }, ctx, () => {
+                  throw new ConnectorCallError(
+                    "invalid_args",
+                    "Conflict.",
+                    marked ? { retryable: false, writeOutcome: "unknown" } : { retryable: false },
+                  );
+                }),
+            },
+          ],
+        }),
+      );
+      const registry = makeRegistry([connector]);
+      const served = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
+        "tickets.create",
+        {},
+        { source: "call_destructive_tool" },
+      );
+      expect(classifyWriteOutcome(served)).toBe(marked ? "unknown" : "failed");
+    },
+  );
+
+  it.each([false, true])(
+    "INV-9: a direct write that never left is a known failure unless its connector marks the outcome unknown (%s)",
+    async (marked) => {
+      let sent = 0;
+      const send = guardedFetch({
+        provider: "Tickets",
+        baseUrl: "https://tickets.test",
+        authenticate: () => {
+          throw new ConnectorCallError(
+            "auth_required",
+            "Renewal failed.",
+            marked ? { retryable: false, writeOutcome: "unknown" } : { retryable: false },
+          );
+        },
+        maxResponseBytes: 1024,
+        fetch: async () => {
+          sent++;
+          return Response.json({});
+        },
+      });
+      const error = await failure(
+        send({ method: "POST", path: "/items" }, makeRegistry([]).contextFor("tickets", BASE), () => null),
+      );
+      expect(sent).toBe(0);
+      expect(isKnownProviderFailure(error)).toBe(!marked);
+    },
+  );
+
+  it("INV-9: a direct write keyed for the vendor keeps its own retryable verdict", async () => {
+    const send = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.test",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+      fetch: async () => new Response(null, { status: 503 }),
+    });
+    const error = await failure(
+      send(
+        { method: "POST", path: "/items", idempotencyKey: "fixed-key" },
+        makeRegistry([]).contextFor("tickets", BASE),
+        () => {
+          throw new ConnectorCallError("unavailable", "Try again.", { retryable: true });
+        },
+      ),
+    );
+    expect(classifyCallError(error)).toMatchObject({ code: "unavailable", retryable: true });
+    expect(classifyCallError(error)).not.toHaveProperty("writeOutcome");
+  });
+
+  it("INV-9: a direct write the caller aborted reports that abort before any withheld retryable verdict", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller gave up");
+    const send = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.test",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+      fetch: async () => Response.json({}),
+    });
+    const ctx = makeRegistry([]).contextFor("tickets", BASE, undefined, { signal: controller.signal });
+    const error = await failure(
+      send({ method: "POST", path: "/items" }, ctx, () => {
+        controller.abort(reason);
+        throw new WithheldTextError("Withheld.", new ConnectorCallError("unavailable", "Busy.", { retryable: true }));
+      }),
+    );
+    expect((error as Error).message).toMatch(/^The caller's signal aborted this call/);
+  });
+
+  it("INV-9: a direct write the caller aborted reports that abort even when fetch rejects with its own error, as workerd does", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller gave up");
+    const send = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.test",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+      fetch: async () => {
+        controller.abort(reason);
+        throw new TypeError("The operation was aborted.");
+      },
+    });
+    const ctx = makeRegistry([]).contextFor("tickets", BASE, undefined, { signal: controller.signal });
+    const error = await failure(send({ method: "POST", path: "/items" }, ctx, () => null));
+    expect(classifyCallError(error)).toMatchObject({
+      code: "connector_call_failed",
+      retryable: false,
+      writeOutcome: "unknown",
+    });
+    expect((error as Error).message).toMatch(/^The caller's signal aborted this call/);
+    expect((error as Error).cause).toBe(reason);
   });
 
   it.each(["auth_required", "downstream_oauth_required"] as const)(
@@ -517,8 +705,22 @@ describe("an error code after dispatch is no refusal", () => {
 
     // Without complete auxiliary-read proof, a custom entry's declaration
     // and recovery facts cannot prove that a timed-out write never left.
-    for (const entry of ["custom", "api", "declared-api", "declared-auth", "declared-override"] as const) {
+    const overrides = {
+      "declared-override": "X-HTTP-Method-Override",
+      "declared-x-http-method": "X-HTTP-Method",
+      "declared-x-method-override": "X-Method-Override",
+    } as const;
+    for (const entry of [
+      "custom",
+      "api",
+      "declared-api",
+      "declared-auth",
+      "declared-override",
+      "declared-x-http-method",
+      "declared-x-method-override",
+    ] as const) {
       const declared = entry.startsWith("declared-");
+      const override = entry in overrides ? overrides[entry as keyof typeof overrides] : undefined;
       const sent: string[] = [];
       vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
         sent.push(init?.method ?? "GET");
@@ -540,14 +742,14 @@ describe("an error code after dispatch is no refusal", () => {
           await lookup({ method: "POST", path: "/token", auxiliary: true, classification: "write" }, ctx, (response) =>
             response.json(),
           );
-        if (entry === "declared-override")
+        if (override)
           await lookup(
             {
               method: "GET",
               path: "/items",
               auxiliary: true,
               classification: "read",
-              headers: { "X-HTTP-Method-Override": "POST" },
+              headers: { [override]: "POST" },
             },
             ctx,
             (response) => response.json(),
@@ -594,7 +796,7 @@ describe("an error code after dispatch is no refusal", () => {
           ? []
           : entry === "api"
             ? ["GET", "POST", "GET", "POST"]
-            : entry === "declared-override"
+            : override
               ? ["GET", "GET"]
               : ["POST", "POST"],
       );
@@ -1763,6 +1965,31 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     if (served.ok) throw new Error("expected the write to fail");
     expectNoKeyAdvice(served.error);
     expect(state.sent).toHaveLength(2);
+  });
+
+  it("INV-9: a GET carrying a method override gives a later write's key no advice", async () => {
+    const read = guardedFetch({
+      provider: "Stripe",
+      baseUrl: "https://api.stripe.com",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+    });
+    const { state, served } = await lookupThenCreate((ctx) =>
+      read(
+        {
+          method: "GET",
+          path: "/v1/customers/search",
+          query: { query: "name" },
+          classification: "read",
+          headers: { "X-HTTP-Method-Override": "POST" },
+        },
+        ctx,
+        (response) => response.json(),
+      ),
+    );
+    expect(state.sent.map((sent) => sent.method)).toEqual(["GET", "POST"]);
+    if (served.ok) throw new Error("expected the write to fail");
+    expectNoKeyAdvice(served.error);
   });
 
   it("INV-9: control: Stripe's own single keyed POST keeps its advice, direct and served", async () => {

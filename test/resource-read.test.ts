@@ -6,6 +6,7 @@ import { CredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import type { RegistryView } from "../src/registry.js";
+import { sentSecretsFor } from "../src/sent-secrets.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ConnectorContext } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
@@ -145,7 +146,7 @@ it("INV-5: custom resource values, keys, failures and later guest output redact 
       } catch (error) {
         failure = (error as { details: unknown }).details;
       }
-      return { value, failure, reconstructed: token };
+      return { value, failure, reconstructed: token, guestSawToken: JSON.stringify(value).includes(token) };
     }),
     silentLogger,
   )({ code: "async () => null" });
@@ -157,8 +158,26 @@ it("INV-5: custom resource values, keys, failures and later guest output redact 
       value: { contents: [{ text: "[redacted]", "[redacted]": "[redacted]" }] },
       failure: { code: "not_found", message: "Missing [redacted]" },
       reconstructed: "[redacted]",
+      guestSawToken: false,
     },
   });
+});
+
+it("INV-5: a secret a resource read sends reaches the guest redacted", async () => {
+  const sent = "sR7-k2Wq-9Hd4-Zt3N";
+  const { connector } = fixture({
+    async readResource(uri, ctx) {
+      sentSecretsFor(ctx).secret(sent);
+      return { contents: [{ uri, text: `signed with ${sent}` }] };
+    },
+  });
+  const output = await createExecuteTool(
+    makeRegistry([connector]),
+    BASE,
+    scriptedExecutor(async (fns) => JSON.stringify(await required(fns.read)(qualified("docs"))).includes(sent)),
+    silentLogger,
+  )({ code: "async () => null" });
+  expect(output.structuredContent).toMatchObject({ result: false });
 });
 
 it("INV-7: resource reads share connector admission and release their permit after timeout", async () => {

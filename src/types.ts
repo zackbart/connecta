@@ -1,5 +1,4 @@
 import type { CallErrorDetails } from "./errors.js";
-// Core contracts for connecta. Web-API only — no node: imports here.
 
 /** A JSON Schema object describing a tool's input. */
 export type JsonSchema = Record<string, unknown>;
@@ -74,7 +73,7 @@ export interface Logger {
 export interface ToolDef {
   /** Final verdict on a request-scoped published catalog entry. Never persisted. */
   classification?: "read" | "write";
-  name: string; // unique within the connector
+  name: string;
   description?: string;
   /** Downstream display metadata retained with the catalog. */
   title?: string;
@@ -402,7 +401,7 @@ export interface ConnectorAccount {
 export interface Connector {
   /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
-  id: string; // address prefix; [a-z0-9_-]+
+  id: string;
   /**
    * Opt in to the admitted person's inbound credential of this `kind`, as
    * `ctx.forwardedCredential`. Without it no context carries one. Agents
@@ -508,8 +507,8 @@ export interface Connector {
     name: string,
     args: unknown,
     ctx: ConnectorContext,
-    /** A fresh deep copy of the catalog definition for this dispatch. */
     options?: {
+      /** A fresh deep copy of the catalog definition for this dispatch. */
       definition?: ToolDef;
       /** Verified direct-call continuation, never populated by a program. */
       input?: { requestState?: string; inputResponses: Record<string, unknown> } | undefined;

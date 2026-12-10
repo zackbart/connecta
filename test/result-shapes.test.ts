@@ -51,6 +51,16 @@ async function invokeOnce(
 }
 
 describe("observed output schemas", () => {
+  it("never fails the read it learns from when learning throws", () => {
+    const shapes = new ObservedOutputSchemas();
+    const tool = Object.defineProperty({ ...shapeTool() }, "outputSchema", {
+      get() {
+        throw new Error("hostile definition");
+      },
+    });
+    expect(() => shapes.observe("linear", tool, { issues: [] })).not.toThrow();
+  });
+
   it("keeps field names and broad JSON types without retaining scalar values", () => {
     const shapes = new ObservedOutputSchemas();
     const tool = shapeTool();

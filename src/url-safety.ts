@@ -25,6 +25,7 @@
  */
 export type HostClass = "loopback" | "private" | "public";
 
+// Upstream: https://www.iana.org/assignments/iana-ipv4-special-registry/ the special-purpose IPv4 ranges that are not public destinations
 function classifyIpv4(octets: readonly number[]): HostClass {
   const [a = 0, b = 0, c = 0] = octets;
   if (a === 127) return "loopback";
@@ -35,12 +36,12 @@ function classifyIpv4(octets: readonly number[]): HostClass {
     (a === 192 && b === 168) ||
     (a === 169 && b === 254) ||
     (a === 100 && b >= 64 && b <= 127) ||
-    (a === 192 && b === 0 && (c === 0 || c === 2)) || // IETF protocol, documentation
-    (a === 192 && b === 88 && c === 99) || // 6to4 relay anycast
-    (a === 198 && (b === 18 || b === 19)) || // benchmarking
-    (a === 198 && b === 51 && c === 100) || // documentation
-    (a === 203 && b === 0 && c === 113) || // documentation
-    a >= 224 // multicast, reserved, broadcast
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 192 && b === 88 && c === 99) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
   ) {
     return "private";
   }
@@ -57,7 +58,6 @@ function ipv4Octets(host: string): number[] | undefined {
   return octets.every((octet) => octet <= 255) ? octets : undefined;
 }
 
-/** Eight 16-bit pieces of a bracketed IPv6 literal, or undefined. */
 function ipv6Pieces(host: string): number[] | undefined {
   const body = host.slice(1, -1);
   const halves = body.split("::");
@@ -75,39 +75,28 @@ function ipv6Pieces(host: string): number[] | undefined {
   return [...head, ...Array.from({ length: missing }, () => 0), ...tail];
 }
 
+// Upstream: https://www.iana.org/assignments/iana-ipv6-special-registry/ the special-purpose IPv6 ranges, including the IPv4 transition prefixes classified here by their embedded address
 function classifyIpv6(pieces: readonly number[]): HostClass {
   const [p0 = 0, p1 = 0, p2 = 0, p3 = 0, p4 = 0, p5 = 0, p6 = 0, p7 = 0] = pieces;
   const v4 = (high: number, low: number) => classifyIpv4([high >> 8, high & 0xff, low >> 8, low & 0xff]);
-  // A transitional form reaches, at most, the IPv4 address it carries. Only a
-  // mapped address can reach this host, so only it stays `loopback`; every
-  // other non-public carrier is `private`, keeping it out of a loopback
-  // connector's learned URLs.
   const carried = (high: number, low: number): HostClass => (v4(high, low) === "public" ? "public" : "private");
   const zeros = p0 === 0 && p1 === 0 && p2 === 0 && p3 === 0;
   if (zeros && p4 === 0) {
-    if (p5 === 0xffff) return v4(p6, p7); // ::ffff:a.b.c.d mapped
+    if (p5 === 0xffff) return v4(p6, p7);
     if (p5 === 0) {
-      if (p6 === 0 && p7 === 1) return "loopback"; // ::1
-      return carried(p6, p7); // :: and ::a.b.c.d compatible
+      if (p6 === 0 && p7 === 1) return "loopback";
+      return carried(p6, p7);
     }
   }
-  if (zeros && p4 === 0xffff && p5 === 0) return carried(p6, p7); // ::ffff:0:a.b.c.d translated
-  if (p0 === 0x64 && p1 === 0xff9b && p2 === 0 && p3 === 0 && p4 === 0 && p5 === 0) return carried(p6, p7); // NAT64
-  if (p0 === 0x2002) return carried(p1, p2); // 6to4
-  // Global unicast is 2000::/3. Outside it: unique-local, link-local,
-  // site-local, multicast, local-use NAT64, reserved. Inside it, special-purpose
-  // 2001::/23 and documentation 2001:db8::/32 and 3fff::/20 are not destinations.
+  if (zeros && p4 === 0xffff && p5 === 0) return carried(p6, p7);
+  if (p0 === 0x64 && p1 === 0xff9b && p2 === 0 && p3 === 0 && p4 === 0 && p5 === 0) return carried(p6, p7);
+  if (p0 === 0x2002) return carried(p1, p2);
   if ((p0 & 0xe000) !== 0x2000 || (p0 === 0x2001 && (p1 < 0x200 || p1 === 0xdb8)) || (p0 === 0x3fff && p1 < 0x1000)) {
     return "private";
   }
   return "public";
 }
 
-/**
- * The hostname the WHATWG parser settles on. Idempotent for a `URL.hostname`;
- * anything else — a bare IPv6 literal, a legacy IPv4 spelling — is folded the
- * same way the parser would fold it on the way to a fetch.
- */
 function canonicalHost(hostname: string): string | undefined {
   if (/[/\\?#@]/.test(hostname)) return undefined;
   const bracketed = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;

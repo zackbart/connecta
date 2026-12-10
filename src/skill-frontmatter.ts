@@ -1,13 +1,3 @@
-/**
- * The YAML subset an Agent Skills `SKILL.md` frontmatter block may use: block
- * mappings with identifier keys, block and flow sequences of scalars, plain,
- * quoted, literal and folded scalars, and comments. Plain scalars resolve as
- * the YAML 1.2 core schema does. Anything outside the subset is refused rather
- * than guessed, so a value served in a manifest always equals what a YAML
- * parser reads from the same bytes. Every path is linear in the block's size,
- * which is capped at {@link MAX_FRONTMATTER_BYTES} of UTF-8.
- */
-
 type YamlValue = string | number | boolean | null | YamlValue[] | { [key: string]: YamlValue };
 
 export const MAX_FRONTMATTER_BYTES = 32 * 1024;
@@ -36,7 +26,6 @@ export function splitFrontmatter(document: string): { yaml: string; body: string
   return { yaml, body };
 }
 
-/** Anything but printable text, space, and line breaks: tabs, controls, Unicode spaces, BOMs and unpaired surrogates. */
 function hasRefusedCharacter(source: string): boolean {
   for (let index = 0; index < source.length; index++) {
     const code = source.charCodeAt(index);
@@ -188,7 +177,6 @@ class Parser {
 
 const RESERVED_KEYS = /^(?:null|Null|NULL|true|True|TRUE|false|False|FALSE|__proto__)$/;
 
-/** An identifier key, `-` allowed after the first character, then `:` and a space or the end. */
 function splitKey(content: string): [string, string] {
   let end = 0;
   const first = content.charCodeAt(0);
@@ -201,10 +189,6 @@ function splitKey(content: string): [string, string] {
   return [key, after];
 }
 
-/**
- * The value text before a ` #` comment, with surrounding spaces removed. A quote opens a quoted scalar only where a
- * scalar starts: at the head of the value, or after `[` or `,` in a flow sequence. Inside a plain scalar it is text.
- */
 function stripComment(text: string): string {
   let flow = false;
   let scalarStart = true;
@@ -249,7 +233,6 @@ const ESCAPES: Record<string, string> = {
   "\\": "\\",
 };
 
-/** A one-line quoted scalar starting at `start`, and the index after its closing quote. */
 function quoted(text: string, start: number): [string, number] {
   const quote = text[start];
   let value = "";

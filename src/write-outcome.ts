@@ -1,9 +1,4 @@
 import { callerSignal } from "./runtime/call.js";
-// Whether a dispatched write landed, as far as anyone can know. Shared by the
-// invocation layer (which attaches recovery facts to every unknown outcome),
-// trusted-program write accounting, and every connector that must tell an
-// agent a write it sent once is not safe to repeat (INV-9). It imports only
-// classification, errors and operator facts, without depending on a provider.
 import { callClassification } from "./call-classification.js";
 import type { ConnectorContext } from "./types.js";
 import {
@@ -75,18 +70,6 @@ export function classifyWriteOutcome(outcome: {
   return "unknown";
 }
 
-/**
- * A write's retryable common failure, told as an unknown outcome (INV-9). A
- * request that is not safe to repeat (a write without an idempotency key)
- * must never be advertised as retryable after it may have reached the vendor:
- * a 5xx, a gateway's 502 to 504, a broken-off reply, or a connection lost
- * after sending. No network failure proves a write unsent: one send can hide
- * several attempts (a 421 or HTTP/2 refused-stream resend, a retrying
- * dispatcher), so a refusal on the last says nothing about the first. Other
- * failures pass through for {@link providerCallFailure} to decide, and
- * timeouts pass through for a served call's invocation to report as
- * `write_outcome_unknown`.
- */
 function unknownOutcome(vendor: { title: string }, error: unknown): unknown {
   if (error instanceof WithheldTextError) {
     if (!error.retryable || error.timeout) return error;
@@ -115,7 +98,6 @@ export function providerCallResult(
   request?: ProviderRequest,
 ): ConnectorCallError | undefined {
   if ((callClassification(ctx) ?? fallback) !== "write") return undefined;
-  // A transport inside a ledger only records; its api() boundary settles.
   if (request && providerRequests(ctx)) return undefined;
   const requests = providerRequests(ctx) ?? (request && [request]);
   if (!requests || inLogicalCall(ctx) || nestedProviderCall(ctx)) return undefined;
@@ -171,12 +153,8 @@ export function providerCallFailure(
   const served = callClassification(ctx);
   if ((served ?? facts.fallback) !== "write" && facts.request?.sourceWrite !== true) return error;
   const requests = providerRequests(ctx);
-  // Guarded transports collect facts; only api() knows when the logical call
-  // has ended. Google may add phases or recovery words in the meantime.
   if (requests && !facts.finalize) return error;
   const decided = writeFailure(ctx, vendor, error, facts, served, requests);
-  // The invocation settles Q8 over its logical call; without one, the
-  // outermost boundary does, over every ledger beneath it.
   if (inLogicalCall(ctx) || nestedProviderCall(ctx)) return decided;
   return settleWrite(
     requests ? [...requests, ...nestedProviderRequests(ctx)] : facts.request ? [facts.request] : [],
@@ -194,20 +172,13 @@ function writeFailure(
   requests: readonly ProviderRequest[] | undefined,
 ): unknown {
   if (requests) {
-    // In flight counts as sent. The call is closed, so nothing else leaves.
     const sent = (request: ProviderRequest) =>
       request.dispatched && (!request.auxiliary || request.blocksAuxiliaryProof === true);
     const dispatched = requests.filter(sent);
-    // What api() boundaries nested in the handler sent is this call's too.
     const nested = nestedProviderRequests(ctx).filter(sent);
-    // An empty or partial ledger is no proof for a handler that can send
-    // around it: nothing it saw rules out a request it did not see.
     if (dispatched.length === 0 && nested.length === 0 && !facts.untracked) return knownProviderFailure(error);
-    // A refusal or a key speaks for the call only as its one request, sent
-    // by this boundary: an inner call's verdict is never this one's.
     const sole = !facts.untracked && dispatched.length === 1 && nested.length === 0 ? dispatched[0] : undefined;
     const refusal = refusalRequest(error);
-    // An explicit unknown marker (a renewal after a 401, say) wins.
     const own =
       !(error instanceof ConnectorCallError && error.writeOutcome === "unknown") &&
       refusal !== undefined &&
@@ -218,8 +189,6 @@ function writeFailure(
     if (served === undefined && sole?.key !== undefined) return error;
     return uncertainProviderFailure({ title: dispatched[0]?.provider ?? vendor.title }, error, ctx);
   }
-  // Provenance (a): the ledger shows the request never left connecta, unless
-  // the connector itself could not tell (an explicit unknown marker).
   if (!facts.dispatched)
     return error instanceof ConnectorCallError && error.writeOutcome === "unknown"
       ? error
@@ -227,12 +196,7 @@ function writeFailure(
   const status = facts.status ?? facts.request?.status;
   const declared = facts.authBeforeExecution === true || facts.request?.authBeforeExecution === true;
   if (served === undefined) {
-    // A direct transport user may prove idempotency with a key the vendor
-    // honors. A deployment's served write verdict still requires
-    // reconciliation rather than retry advice.
     if (facts.repeatable === true) return error;
-    // Read before any code filter: a timeout or an abort, whatever its code
-    // or source, is no verdict, and no invocation will report it.
     if (timedOutOrAborted(error, ctx)) return uncertainProviderFailure(vendor, error, ctx);
     if (!(error instanceof ConnectorCallError)) {
       const converted = unknownOutcome(vendor, error);
@@ -242,12 +206,8 @@ function writeFailure(
   } else {
     if (!(error instanceof ConnectorCallError)) return unknownOutcome(vendor, error);
     if (error.writeOutcome === "unknown") return error;
-    // The served call's invocation reports it as `write_outcome_unknown`.
     if (isTimeout(error)) return error;
   }
-  // Provenance (b). An error code alone (a mapper's `rate_limited` after a
-  // 2xx, a JSON-RPC `-32602`, an output validator's `invalid_args`) is never
-  // this evidence.
   if (servedRefusal(error, status, declared)) return knownProviderFailure(error);
   const serverError = status !== undefined && status >= 500;
   if (facts.repeatable === true && error.retryable) {
@@ -271,17 +231,6 @@ function writeFailure(
   );
 }
 
-/**
- * Provenance (b), the one rule for the ledger and for a transport outside
- * one: the downstream served a refusing HTTP status (`refusedStatus`, a 4xx
- * other than 408), and its provider read that status as a refusal. A
- * provider that reads it as `unavailable` or a timeout (Stripe's 424) says
- * the outcome is not proven. A 401 proves nothing by itself: a server may act
- * on a request before it rejects the credential, so it is a refusal only where
- * the vendor's reviewed `authBeforeExecution` evidence says it authenticates
- * first. Of the maintained providers, only Stripe's API-key connector
- * declares that evidence.
- */
 function servedRefusal(error: unknown, status: number | undefined, authBeforeExecution: boolean): boolean {
   if (!refusedStatus(status)) return false;
   if (status === 401 && !authBeforeExecution) return false;
@@ -339,11 +288,6 @@ export function settleWriteResult(requests: readonly ProviderRequest[]): Connect
   ) as ConnectorCallError | undefined;
 }
 
-/**
- * The declared 401's own refusal is the failure, typed and not made unknown;
- * or no failure arrived at all (the invocation's deadline), so nothing after
- * the refusal can have run.
- */
 function standingRefusal(error: unknown, request: ProviderRequest): boolean {
   if (error === undefined) return true;
   return (
@@ -354,14 +298,6 @@ function standingRefusal(error: unknown, request: ProviderRequest): boolean {
   );
 }
 
-/**
- * The verdict of a call with an unrenewed write 401: `error` when it is an
- * authorization verdict, else the one that 401's own answer was mapped to,
- * else `auth_required`; never retryable, unknown, without a wait or advice.
- * A verdict that already accounts for the 401 keeps its words; any other
- * gains the sentence that the write was sent before the vendor rejected its
- * credential.
- */
 function unauthorizedVerdict(answer: ProviderRequest, error: unknown): ConnectorCallError {
   const base = authorizationFailure(error)
     ? error
@@ -387,24 +323,14 @@ function unauthorizedVerdict(answer: ProviderRequest, error: unknown): Connector
   );
 }
 
-/**
- * Every write 401 the call recorded was renewed: nothing is left to
- * authorize, and the outcome stays unknown. The renewed 401's own verdict,
- * or no failure at all (the invocation's deadline), reads as the renewal
- * did ({@link unsentAfterUnauthorized}); any other failure keeps its words,
- * unknown, without a retry flag or a wait.
- */
 function renewedVerdict(answers: readonly ProviderRequest[], error: unknown): ConnectorCallError {
   const own = refusalRequest(error);
   const subject = (own ?? answers[0]!).provider;
   if (error === undefined || (authorizationFailure(error) && own !== undefined && answers.includes(own)))
     return carryFailureFacts(error, unsentAfterUnauthorized(subject));
-  // Every failure, typed or not (a raw network error, an abort, a thrown
-  // string), reads as #902's unknown outcome, without a retry flag or wait.
   return withoutRetry(uncertainProviderFailure({ title: subject }, error, undefined));
 }
 
-/** An unknown outcome as it stands, without a retry flag or a wait. */
 function withoutRetry(error: ConnectorCallError): ConnectorCallError {
   if (!error.retryable && error.retryAfterMs === undefined && error.writeOutcome === "unknown") return error;
   return carryFailureFacts(
@@ -423,28 +349,15 @@ function isTimeoutCode(code: string | undefined): boolean {
   return code === "timeout" || code === "ETIMEDOUT" || code?.endsWith("_TIMEOUT") === true;
 }
 
-/** `code: "timeout"` (an SDK or connecta deadline, an HTTP 408) or a timeout errno. */
 function isTimeout(error: ConnectorCallError): boolean {
   return error.code === "timeout" || isTimeoutCode(error.details?.code);
 }
 
-/**
- * A direct caller's own abort reason, when its signal had aborted by the time
- * the failure arrived. Node's fetch rejects with that reason itself; workerd's
- * with an error of its own, so identity alone cannot tell. A served call's
- * signal is its invocation's, which reports its own deadline and cancellation.
- */
 function callerAbort(ctx: ConnectorContext): { reason: unknown } | undefined {
   const signal = callerSignal(ctx);
   return signal?.aborted === true && callClassification(ctx) === undefined ? { reason: signal.reason } : undefined;
 }
 
-/**
- * Every timeout and abort a direct write can meet: the caller's own signal
- * (an `AbortSignal.timeout` included), the SDK's request deadline and
- * connecta's own (`code: "timeout"`), and a runtime's timeout errno
- * (`ETIMEDOUT`, undici's `UND_ERR_*_TIMEOUT`) or `AbortError`.
- */
 function timedOutOrAborted(error: unknown, ctx: ConnectorContext): boolean {
   if (callerAbort(ctx) !== undefined) return true;
   if (error instanceof WithheldTextError) return error.timeout;
@@ -466,10 +379,6 @@ export function providerFailureMessage(error: ConnectorCallError, message: strin
   );
 }
 
-/**
- * Final ambiguous call verdict, including typed handler failures after 2xx
- * and the caller's own abort.
- */
 function uncertainProviderFailure(
   vendor: { title: string },
   error: unknown,
@@ -498,7 +407,6 @@ function uncertainProviderFailure(
     new ConnectorCallError(code, message, {
       retryable: false,
       writeOutcome: "unknown",
-      // Diagnostics stay with the code they describe.
       ...(error instanceof ConnectorCallError && code === error.code && error.details
         ? { details: error.details }
         : {}),
@@ -513,13 +421,6 @@ function uncertainProviderFailure(
   );
 }
 
-/**
- * A direct write the caller's own signal aborted after it may have left: a
- * `timeout` when the reason is one (`AbortSignal.timeout`), else
- * `connector_call_failed`. The reason stays the cause, since the caller wrote
- * it, and its class and timeout code stay in `details`, so the caller can
- * still tell its own abort apart on every runtime.
- */
 function callerAborted(vendor: { title: string }, error: unknown, reason: unknown): ConnectorCallError {
   const code = networkErrorCode(reason);
   const name = errorLabel(reason);
@@ -570,8 +471,6 @@ export function unsentAfterUnauthorized(
       ),
     );
   }
-  // Only the class of what renewal met: its own text may say to try again,
-  // which this write must not be told. Operator records keep its facts.
   const renewed =
     renewal === undefined
       ? "The credential is renewed for the next call, but the write"

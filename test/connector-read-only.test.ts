@@ -4,6 +4,7 @@ import { api } from "../src/connectors/api.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { memoryStorage } from "../src/storage/memory.js";
+import { classifyTool, isWriteLike } from "../src/tool-safety.js";
 import type { Connector } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { makeRegistry } from "./helpers.js";
@@ -163,4 +164,20 @@ it("INV-2 INV-4: result paging rechecks connector readOnly after a policy change
   const after = createMetaTools(registry(), BASE, { readOnly: false });
   expect((await after.readResult({ id: writeId })).isError).toBe(true);
   expect((await after.readResult({ id: readId })).isError).not.toBe(true);
+});
+
+it("a malformed read hint is a declared write that a read override cannot make a read", () => {
+  for (const readOnlyHint of ["true", 1, null]) {
+    const tool = { name: "unclear", annotations: { readOnlyHint } } as never;
+    expect(classifyTool(tool, "read"), String(readOnlyHint)).toBe("write");
+  }
+  expect(classifyTool({ name: "silent" }, "read")).toBe("read");
+});
+
+it("a served tool keeps its source's silence, so a read override never makes it replayable", async () => {
+  const connector: Connector = { id: "notes", listTools: async () => [{ name: "sync" }], callTool: async () => null };
+  const registry = makeRegistry([connector], { classification: { notes: { sync: "read" } } });
+  const [served] = await registry.getTools("notes", "https://connecta.test");
+  expect(served).toMatchObject({ classification: "read", annotations: { readOnlyHint: true } });
+  expect(isWriteLike(served!)).toBe(true);
 });

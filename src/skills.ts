@@ -45,19 +45,15 @@ export class SkillLookupError extends ConnectorCallError {}
 /** A refused skills request whose trusted message names only what the caller can see. */
 export class SkillRequestError extends ConnectorCallError {}
 
-// The meta instructions and built-in guides use the meta names: built-in guides
-// are byte-identical across deployments, and the eval code arm replaces usage.
 const WRITE_POLICY =
   "Writes need endpoint and connector access; host handles approval. Never resend a write to see its output. If its outcome is unknown, reconcile its target after recovery before a fresh write. Never rerun writing programs.";
 const READ_ONLY_POLICY = "This endpoint can't perform writes; no write route exists here.";
 const RECOVERY = "Follow nextAction when present. Pass auth links to the user or operator.";
-/** A guide can name a write step, so its notice says what happens to one. */
 const READ_ONLY_GUIDE_NOTICE =
   "This endpoint can't perform writes; guide steps that change data will be refused. No write route exists on this endpoint.";
 
 const policy = (readOnly: boolean) => (readOnly ? READ_ONLY_POLICY : WRITE_POLICY);
 
-/** Connector ids in instructions; execute_code's inventory carries the rest. */
 const INSTRUCTION_CONNECTORS_MAX_BYTES = 120;
 
 /** Entries in order, then an exact count once they pass the UTF-8 byte cap. */
@@ -105,15 +101,12 @@ export function endpointInstructions(
   return scoped + skillIndexInstructions(skillSources);
 }
 
-/** Index entries in the instructions; the `skills` tool lists the rest. */
 const SKILL_INDEX_MAX_BYTES = 1_024;
 
 type IndexedSource = Pick<BoundSkillSource, "id" | "index">;
 
-/** Rendered indexes by the first visible source, which belongs to one deployment, then by the sorted visible ids. */
 const renderedIndexes = new WeakMap<IndexedSource, Map<string, string>>();
 
-/** The configured index of every source the caller sees, so an agent reads a matching skill before the work. */
 function skillIndexInstructions(sources: readonly IndexedSource[]): string {
   if (sources.length === 0) return "";
   let rendered = renderedIndexes.get(sources[0]!);
@@ -151,7 +144,6 @@ const inventoryWords = (text: string) =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
 
-/** Text that only respells what its entry already shows ("Google Calendar" for google_calendar) adds nothing. */
 function addsInformation(shown: string, text: string): boolean {
   const words = inventoryWords(text);
   const shownWords = inventoryWords(shown);
@@ -160,7 +152,6 @@ function addsInformation(shown: string, text: string): boolean {
 
 const DANGLING_TAIL = /(?:[\s,;:.\-–—(/&+]+|\s(?:and|or|with|for|to|of|over|via|in|on|by|the|a|an))$/iu;
 
-/** Cut before the outermost parenthesis a clip left open, then drop trailing separators and joining words. */
 function wholeClauses(text: string): string {
   const open: number[] = [];
   for (let index = 0; index < text.length; index++) {
@@ -173,7 +164,6 @@ function wholeClauses(text: string): string {
   return body;
 }
 
-/** Clips on a whole token and a whole clause, so text with nothing that fits leaves nothing to show. */
 const inventoryNote = (text: string, maxBytes: number) => {
   const clipped = boundedEchoText(text, maxBytes);
   if (clipped === text) return text;
@@ -224,7 +214,6 @@ export function connectorInventoryTitle(connector: ConnectorInventoryFacts): str
   return title && addsInformation(connector.id, title) ? inventoryNote(title, 45) : undefined;
 }
 
-/** Leading words that repeat the start of `lead`, as "Billing v4 API" repeats the title "Billing", are dropped when they close every parenthesis they open. */
 function withoutRepeatedLead(text: string, lead: string): string {
   const leadWords = inventoryWords(lead);
   const tokens = text.split(" ");
@@ -298,12 +287,6 @@ export function hasConnectorGuides(connectors: readonly Connector[]): boolean {
   return connectors.some((connector) => connectorGuide(connector) !== undefined);
 }
 
-/**
- * The built-in usage guide is byte-identical across deployments, so an agent
- * that has read it once in a task never needs an equivalent deployment-local
- * copy. Guide-free deployments still pay no fixed tool-description cost: the
- * conditional notes in meta-tools.ts remain absent.
- */
 function usageSkill(): string {
   return USAGE_SKILL;
 }
@@ -346,14 +329,6 @@ const AVAILABLE_SKILLS = [
   },
 ] as const;
 
-/**
- * Namespace for operator-authored per-connector guides. Built-in skill names
- * are bare identifiers and never contain ":", so `connector:<id>` cannot
- * collide with one — not even when a connector's id is literally "usage".
- * Canonical skill URIs and the prefixed compatibility alias reach connector
- * guides. A bare connector id reaches its guide too, unless it is a built-in
- * skill name: built-ins always win, so nothing shadows them.
- */
 const CONNECTOR_SKILL_PREFIX = "connector:";
 
 /** The skill name that fetches `connector`'s guide. */
@@ -361,7 +336,6 @@ export function connectorSkillName(connectorId: string): string {
   return `${CONNECTOR_SKILL_PREFIX}${connectorId}`;
 }
 
-/** The guide as authored, or undefined when the connector declares none (or a blank one). */
 function authoredGuide(connector: ConnectorInventoryFacts): string | undefined {
   const guide = connector.usageGuide;
   const content = typeof guide === "string" ? guide : guide?.content;
@@ -381,13 +355,10 @@ export function connectorGuide(connector: ConnectorInventoryFacts): string | und
 /** Discovery budget for one connector-guide summary, including an ellipsis. */
 export const GUIDE_SUMMARY_LENGTH = 120;
 
-/** A `---`/`***`/`___` rule, which also opens and closes YAML frontmatter. */
 const RULE_RE = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
 
-/** A fenced code block's delimiter. */
 const FENCE_RE = /^\s*(?:```|~~~)/;
 
-/** Markdown blocks that end a paragraph without a blank physical line. */
 const HEADING_RE = /^\s*#{1,6}/;
 const LIST_ITEM_RE = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/;
 const SETEXT_UNDERLINE_RE = /^\s*=+\s*$/;
@@ -395,26 +366,17 @@ const TABLE_DELIMITER_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/
 const OPENS_CLAUSE_RE = /^(?:The|A|An)\b/u;
 const ARTICLE_RE = /^(?:the|a|an)\b/u;
 
-/**
- * Markup that carries no summary text of its own: horizontal rules, HTML
- * comments, and table rows. Skipped so a guide that opens with one is
- * summarized by its first real line instead of by punctuation.
- */
 const NOT_SUMMARY_RE = /^\s*(?:<!--|\|)|^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
 
-/** A standard Markdown table starts with a pipe-bearing row and delimiter. */
 function startsTable(lines: string[], index: number): boolean {
   const header = lines[index] ?? "";
   const delimiter = lines[index + 1] ?? "";
   return header.includes("|") && TABLE_DELIMITER_RE.test(delimiter);
 }
 
-/** True when a sentence-looking period belongs to an abbreviation. */
 function isAbbreviation(text: string, end: number): boolean {
   const token = text.slice(0, end).match(/\S+$/u)?.[0] ?? "";
-  // These introduce an example or restatement even before a capitalized word.
   if (/^(?:e\.g|i\.e)\.$/iu.test(token)) return true;
-  // An initial or title belongs to the proper name that follows it.
   if (/^[A-Z]\.$/u.test(token)) return true;
   if (/^(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St)\.$/iu.test(token)) return true;
 
@@ -422,11 +384,6 @@ function isAbbreviation(text: string, end: number): boolean {
     return false;
   }
 
-  // Initialisms can end a sentence or extend a name ("U.S. East region").
-  // The mistakes are asymmetric: a false ending presents a fragment as a
-  // complete thought, while a missed ending gets an honest ellipsis. Count
-  // the period only with narrow evidence of a new clause: an article in one
-  // of its first two words. This is grammar evidence, not a starter-word list.
   const following = text.slice(end).match(/^[)\]}'"”’]*\s+(\S+)(?:\s+(\S+))?/u);
   if (!following) return false;
   const [, nextWord, afterNext] = following;
@@ -437,7 +394,6 @@ function isAbbreviation(text: string, end: number): boolean {
   return !startsClause;
 }
 
-/** Drop a leading YAML frontmatter block — metadata, not summary text. */
 function withoutFrontmatter(lines: string[]): string[] {
   let start = 0;
   while (start < lines.length && (lines[start] ?? "").trim() === "") start++;
@@ -453,11 +409,6 @@ export function normalizeGuideSummary(summary: string): string | undefined {
   return normalized === "" ? undefined : normalized;
 }
 
-/**
- * Shorten a normalized summary at the strongest readable boundary available.
- * A complete sentence needs no ellipsis; clause and word cuts do, so discovery
- * never presents an unfinished fragment as the guide's complete thought.
- */
 function boundedSummary(summary: string): string | undefined {
   const normalized = normalizeGuideSummary(summary);
   if (!normalized) return undefined;
@@ -473,7 +424,6 @@ function boundedSummary(summary: string): string | undefined {
     if (match[0].startsWith(".") && isAbbreviation(normalized, punctuationEnd)) {
       continue;
     }
-    // Do not mistake another short fragment for a useful complete thought.
     if (end >= 24) sentenceEnd = end;
   }
   if (sentenceEnd > 0) return normalized.slice(0, sentenceEnd);
@@ -483,7 +433,6 @@ function boundedSummary(summary: string): string | undefined {
   const clauseBoundary = /[,;:](?=\s)|\s[—–-](?=\s)/g;
   for (const match of available.matchAll(clauseBoundary)) {
     const end = match.index ?? 0;
-    // Prefer a clause only when it retains most of the discovery budget.
     if (end >= 80) clauseEnd = end;
   }
   if (clauseEnd > 0) {
@@ -506,12 +455,6 @@ function boundedSummary(summary: string): string | undefined {
   return `${normalized.slice(0, hardEnd)}…`;
 }
 
-/**
- * One thought describing a guide for the cheap list view: the first meaningful
- * paragraph, joined across physical lines, with headings and the connector
- * description as fallbacks when the guide opens with markup alone.
- */
-/** Where an undecorated guide summary came from. */
 type GuideSummarySource = "configured" | "paragraph" | "heading" | "fallback";
 
 function summarizeGuide(connector: Connector, guide: string): { summary: string; source: GuideSummarySource } {
@@ -544,8 +487,6 @@ function summarizeGuide(connector: Connector, guide: string): { summary: string;
     if (raw.trim() === "" || NOT_SUMMARY_RE.test(raw)) continue;
     const heading = HEADING_RE.test(raw);
     const line = raw
-      // `\s*` (not `\s+`) so a bare `#` strips to nothing and is skipped, and
-      // an unspaced `#Heading` is still read as a heading.
       .replace(/^\s*#{1,6}\s*/, "")
       .replace(/^\s*[-*+]\s+/, "")
       .replace(/\s+/g, " ")
@@ -592,11 +533,7 @@ export function undecoratedGuideSummary(
   const guide = connectorGuide(connector);
   if (!guide) return undefined;
   const configured =
-    typeof connector.usageGuide === "object"
-      ? // Registry construction rejects over-budget configured summaries. Keep
-        // normalization here so direct Connector callers see the same text.
-        boundedSummary(connector.usageGuide.summary ?? "")
-      : undefined;
+    typeof connector.usageGuide === "object" ? boundedSummary(connector.usageGuide.summary ?? "") : undefined;
   if (configured !== undefined) return { summary: configured, source: "configured" };
   const original = typeof connector.usageGuide === "string" ? connector.usageGuide : connector.usageGuide?.content;
   return summarizeGuide(connector, original ?? guide);
@@ -667,15 +604,11 @@ function sharedGuideSummary(accounts: readonly Connector[]): string {
   return first.readOnly === true ? boundedSummary(`Read-only. ${summary}`)! : summary;
 }
 
-/**
- * ChatGPT's importer accepts at most five skills, so the first page is exactly its budget; Claude Code reads at
- * most 20 pages, so five per page already reaches its 100-skill cap.
- */
-const SKILL_PAGE_SIZE = 5;
+const CHATGPT_SKILL_IMPORT_LIMIT = 5;
+const SKILL_PAGE_SIZE = CHATGPT_SKILL_IMPORT_LIMIT;
 const MAX_SKILL_CATALOG_BYTES = 8 * 1024 * 1024;
 const SUPPORTING_FILES_MAX_BYTES = 1_000;
 const SOURCE_ROOT = "skill://connecta/skills/";
-/** Connector ids and former guide names keep their meaning as bare names; a source skill takes its qualified name. */
 const LEGACY_GUIDE_NAME = /^connector-[0-9a-f]{48}$/;
 const encoder = new TextEncoder();
 const PRIVATE = { resultType: "complete" as const, ttlMs: 0, cacheScope: "private" as const };
@@ -690,17 +623,12 @@ interface SkillRecord {
   source?: { id: string; name: string; files: Map<string, SkillSourceFile> };
 }
 
-/** A source file's URI: each path segment percent-encoded under the skill's root. */
 function sourceFileUri(sourceId: string, skill: string, path: string): string {
   return `${SOURCE_ROOT}${sourceId}/${skill}/${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 const skillRoot = (record: SkillRecord) => record.entry.uri.slice(0, -"SKILL.md".length);
 
-/**
- * A manifest's files by decoded path relative to the skill root, `SKILL.md`
- * included. A path two manifest entries decode to selects neither.
- */
 function manifestFiles(record: SkillRecord): Map<string, string> {
   const files = new Map<string, string>([["SKILL.md", record.entry.uri]]);
   if (record.entry.resources === "dynamic") return files;
@@ -723,7 +651,6 @@ function manifestFiles(record: SkillRecord): Map<string, string> {
 
 const SOURCE_UNAVAILABLE = () => new ConnectorCallError("unavailable", "Skill source is unavailable.");
 
-/** Checks a source's complete snapshot and maps it to records in skill-name order. */
 function sourceRecords(source: BoundSkillSource, snapshot: SkillSourceSnapshot): SkillRecord[] {
   const skills = snapshot?.skills;
   if (!Array.isArray(skills) || skills.length > MAX_SKILLS) throw SOURCE_UNAVAILABLE();
@@ -787,7 +714,6 @@ function localRecord(name: string, uri: string, description: string, content: st
   return { entry: { uri, frontmatter: { name, description }, resources: "dynamic" }, content, aliases };
 }
 
-/** A local record's text after the frontmatter block Connecta wrote ahead of it. */
 function localSkillBody(text: string): string {
   const close = text.indexOf("\n---\n", 3);
   return close === -1 ? text : text.slice(close + "\n---\n".length).replace(/^\n/, "");
@@ -883,7 +809,6 @@ const localRecordsNative = /* @__PURE__ */ registerAuth(
         const covered = (accounts ?? [connector]).map(({ id }) => identityOf.get(id)!);
         const description = accounts ? sharedGuideSummary(accounts) : connectorGuideSummary(connector)!;
         const authored = accounts ? sharedGuideText(accounts) : authoredGuide(connector)!;
-        // One read-only notice: the endpoint's already covers its connections.
         const notice = readOnly
           ? READ_ONLY_GUIDE_NOTICE
           : connector.readOnly === true
@@ -921,7 +846,6 @@ const localRecordsNative = /* @__PURE__ */ registerAuth(
   },
 );
 
-/** Canonical identities win; an alias shared by different guides is ambiguous. */
 function localLookup(records: readonly SkillRecord[], key: string): SkillRecord | undefined {
   const canonical = new Map<string, SkillRecord>();
   for (const record of records) {
@@ -971,8 +895,6 @@ export function downstreamSkillUri(connectorId: string, uri: string): string {
   )
     throw new ConnectorCallError("unavailable", "Downstream skill URI is not a supported file URI.");
   const authority = match[1]!.split("://")[1];
-  // A skill may root at the authority, e.g. skill://review/SKILL.md.
-  // Repeating it as a path segment preserves the Agent Skills directory name.
   const mapped = `skill://downstream/${encodeURIComponent(connectorId)}/${encodeURIComponent(match[1]!)}${authority ? `/${encodeURIComponent(authority)}` : ""}${match[2]}`;
   if (mapped.length > 32_768) throw new ConnectorCallError("unavailable", "Downstream skill URI exceeds its bound.");
   return mapped;
@@ -1237,19 +1159,13 @@ export class SkillsRegistry {
 
   private missing(name: string): ConnectorCallError {
     const guides = this.registry.listConnectors().filter((connector) => connectorGuide(connector) !== undefined);
-    // The recovery message exposes these guide names even though no skill was
-    // read. Keep their visibility bindings if a guest catches and returns it.
     for (const connector of guides) this.options.onRead?.(connector, "local");
     const available = ["usage", ...guides.map((connector) => connectorSkillName(connector.id)), "investigate"].join(
       ", ",
     );
-    // Caller-authored URI/error text never enters operator records. Preserve
-    // legacy guidance without allowing a missing name to probe a hidden view.
     const id = name.startsWith(CONNECTOR_SKILL_PREFIX) ? name.slice(CONNECTOR_SKILL_PREFIX.length) : name;
     const connector = this.registry.getConnector(id);
     if (connector) this.options.onRead?.(connector, "local");
-    // Skill names resolve a bare id with a guide before reaching here; a
-    // resource URI read does not.
     const message = connector
       ? connectorGuide(connector) === undefined
         ? `Connector "${boundedEchoText(id)}" has no usage guide.`
@@ -1403,8 +1319,6 @@ export class SkillsRegistry {
                 if (typeof content.text !== "string") throw SOURCE_UNAVAILABLE();
                 return (splitFrontmatter(content.text)?.body ?? content.text) + note;
               }
-              // Connecta prepends frontmatter to local guides for native SKILL.md; a
-              // tool reader wants only the body. Downstream files keep their bytes.
               if (!record.files && typeof content.text === "string") return localSkillBody(content.text);
               const origin = record.files ? `${downstreamOrigin(record.connector!.id)}\n\n` : "";
               if (typeof content.text === "string") return origin + content.text + note;
@@ -1443,7 +1357,6 @@ export class SkillsRegistry {
                 self.bindGuide(local);
                 const record = yield* upwardStep(authCall<SkillRecord>(withManifest, [local]));
                 self.assertSafe([record]);
-                // A connector guide is operator-authored payload, like a downstream file; built-in guides are Connecta's own.
                 const text = record.connector
                   ? sentSecretsForRequest(self.scope).redact(record.content!)
                   : record.content!;
@@ -1489,8 +1402,6 @@ export class SkillsRegistry {
                   ),
                 ]),
               );
-              // Structural fields and preserved digests cannot be repaired by the
-              // output boundary after this read has sent another credential.
               yield* upwardStep(authInvoke<SkillRecord[]>(self, "records", []));
               if (!Array.isArray(contents) || contents.length !== 1 || contents[0]?.uri !== originalUri)
                 throw new ConnectorCallError("unavailable", "Downstream skill read returned unexpected files.");
@@ -1507,7 +1418,6 @@ export class SkillsRegistry {
               if (bytes > MAX_SKILL_BYTES)
                 throw new ConnectorCallError("unavailable", "Downstream skill file exceeds the byte bound.");
               self.options.onRead?.(record.connector, "downstream");
-              // Downstream file contents take the request's full payload rules before any reader sees them.
               const clean = sentSecretsForRequest(self.scope).redact(content);
               return { ...self.cacheHints, contents: [{ ...clean, uri } as ConnectorSkillResourceContents] };
             }),
@@ -1630,7 +1540,6 @@ export class SkillsRegistry {
                 self.assertSafe([record]);
                 return record;
               }
-              // A non-skill URI never starts a downstream resource request or listing.
               if (!uri.startsWith("skill://downstream/")) {
                 const sourced = yield* upwardStep(self.sourceLookup(uri));
                 if (!sourced) throw self.missing(uri);
@@ -1670,8 +1579,6 @@ export class SkillsRegistry {
               if (records.length > MAX_SKILLS)
                 throw new ConnectorCallError("unavailable", "Skills listing exceeds its byte or entry bound.");
               let catalogBytes = utf8Length(JSON.stringify(records.map((record) => record.entry)));
-              // Bounded sequential connector reads avoid unbounded fan-out and finish
-              // cleanup before a later connector's failure can end the whole listing.
               for (const connector of self.registry.listConnectors()) {
                 if (!connector.downstreamSkills || !self.registry.canReadConnectorSkills(connector.id)) continue;
                 const entries = yield* upwardStep(
@@ -1726,8 +1633,6 @@ export class SkillsRegistry {
               ) {
                 throw new ConnectorCallError("unavailable", "Skills listing exceeds its byte or entry bound.");
               }
-              // Keep the old investigation guide behind every connector and downstream
-              // guide, where it cannot consume one of the first five import slots.
               const investigate = records.findIndex((record) => record.aliases.includes("investigate"));
               if (investigate >= 0) records.push(records.splice(investigate, 1)[0]!);
               self.assertSafe(records);

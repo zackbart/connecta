@@ -11,6 +11,7 @@ import type { Connector, KVStorage } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { BASE, registry, textOf } from "./fixtures/meta-tools.js";
 import { activitySink, calcConnector, makeRegistry, required, silentLogger } from "./helpers.js";
+import { previewResult } from "../src/result-preview.js";
 
 function pageOf(result: { content: { text: string }[] }): {
   offset: number;
@@ -1679,5 +1680,20 @@ describe("previews of reads over the cap", () => {
     expect(notice).not.toHaveProperty("rows");
     expect(JSON.stringify(value).startsWith(body)).toBe(true);
     expect(logged).toContain("[connecta] result paging unavailable");
+  });
+});
+
+describe("previewResult", () => {
+  const rows = (count: number) => Array.from({ length: count }, (_, id) => ({ id, note: "x".repeat(80) }));
+
+  it("keeps a list under a __proto__ key as data in the view", () => {
+    const text = `{"__proto__":${JSON.stringify(rows(50))}}`;
+    const body = JSON.parse(required(previewResult(text, "json", 10_000)).body) as object;
+    expect(Object.hasOwn(body, "__proto__")).toBe(true);
+  });
+
+  it("cuts a text view only between UTF-8 characters", () => {
+    const preview = required(previewResult(`a${"é".repeat(2_000)}`, "text", 10_000));
+    expect(preview.body).not.toContain("\uFFFD");
   });
 });

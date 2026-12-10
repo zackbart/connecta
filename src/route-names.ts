@@ -1,13 +1,6 @@
 import type { RouteSurface } from "./agent-routes.js";
 import type { AgentRouteNames } from "./types.js";
 
-/**
- * `meta`: the six meta-tools. `read-route`: those plus `execute_read_code`, which
- * then takes read follow-ups, so they cost no write approval. `code`: in-program
- * wording, selected only by the eval code arm. `native` and `native-code`: native
- * pools without and with `execute_code`.
- */
-
 const NAMES: Readonly<Record<RouteSurface, AgentRouteNames>> = {
   meta: Object.freeze({
     search: "search_tools",

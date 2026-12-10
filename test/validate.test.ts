@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ConnectorCallError } from "../src/errors.js";
 import type { JsonSchema } from "../src/types.js";
-import { normalizeToolInput, validateToolInput } from "../src/validate.js";
+import { compileValidator, normalizeToolInput, schemaExample, validateToolInput } from "../src/validate.js";
 import { spyLogger } from "./fixtures/misc.js";
 import { silentLogger } from "./helpers.js";
 
@@ -119,6 +119,72 @@ describe("validateToolInput", () => {
     }
   });
 
+  it("never recompiles a schema an earlier call could not compile into a working validator", () => {
+    const schema = {
+      $id: "urn:connecta-test:recompile",
+      type: "object",
+      $defs: { clash: { $id: "urn:connecta-test:recompile" } },
+    } as JsonSchema;
+    expect(validateToolInput(schema, {}, { address: "acme.recompile", logger: silentLogger })).toBeNull();
+    expect(() => compileValidator(schema, { address: "acme.recompile" })).toThrow(
+      "an earlier call could not evaluate it",
+    );
+  });
+
+  it("INV-6: renders no schema literal when argument sensitivity cannot be resolved", () => {
+    const properties = {
+      c: { const: "const-SENTINEL" },
+      p: { type: "string", pattern: "^pattern-SENTINEL$" },
+    };
+    const branchSensitive = {
+      anyOf: [{ properties: { s: { writeOnly: true } } }, { properties: { t: { type: "string" } } }],
+    };
+    const resolved = validateToolInput({ type: "object", properties } as JsonSchema, { c: "x", p: "y" }, OPTS);
+    expect(JSON.stringify(resolved?.validation?.issues)).toMatch(/SENTINEL/);
+    const unresolved = validateToolInput(
+      { type: "object", properties, ...branchSensitive } as JsonSchema,
+      { c: "x", p: "y" },
+      OPTS,
+    );
+    expect(unresolved?.validation?.issues.map((issue) => issue.path)).toEqual(["/c", "/p"]);
+    expect(JSON.stringify([unresolved?.message, unresolved?.validation])).not.toMatch(/SENTINEL/);
+  });
+
+  it("lists nested findings before a root finding the validator reports first", () => {
+    const error = validateToolInput(
+      { type: "object", properties: { x: { type: "string" } }, minProperties: 3 },
+      { x: 1 },
+      OPTS,
+    );
+    expect(error?.validation?.issues.map((issue) => issue.path)).toEqual(["/x", "/"]);
+  });
+
+  it("states a dependency's requirements only outside alternatives", () => {
+    const dependency = { dependentRequired: { a: ["b"] } };
+    const base = { type: "object", properties: { x: { type: "string" } }, required: ["x"] };
+    const always = validateToolInput({ ...base, allOf: [dependency] } as JsonSchema, {}, OPTS);
+    expect(always?.validation?.conditionalRequirements).toEqual([
+      { path: "/", condition: { required: ["a"] }, required: ["b"] },
+    ]);
+    const branch = validateToolInput({ ...base, anyOf: [dependency, { required: ["z"] }] } as JsonSchema, {}, OPTS);
+    expect(branch?.validation).not.toHaveProperty("conditionalRequirements");
+  });
+
+  it("builds an example for a key a branch requires from the type its parent declares", () => {
+    const schema: JsonSchema = {
+      type: "object",
+      properties: { id: { type: "string" }, count: { type: "integer" } },
+      allOf: [{ required: ["id"] }],
+    };
+    expect(schemaExample(schema).example).toEqual({ id: "<id>" });
+  });
+
+  it("offers no example that is valid only before it is serialized for the agent", () => {
+    const example = schemaExample({ type: "object", allOf: [{ required: ["ghost"] }] });
+    expect(example).not.toHaveProperty("example");
+    expect(example.exampleUnavailable).toBeDefined();
+  });
+
   it("evaluates dependentSchemas and unevaluatedProperties from 2020-12 schemas", () => {
     const schema: JsonSchema = {
       type: "object",
@@ -198,6 +264,8 @@ describe("validateToolInput", () => {
     expect(normalized.rows[1]).toBeUndefined();
     expect(Object.getPrototypeOf(normalized.rows[0])).toBeNull();
     expect(Object.keys(normalized.rows[0])).toEqual(["value"]);
+    const json = { rows: [{ value: "kept" }], cursor: null };
+    expect(normalizeToolInput(json)).toBe(json);
   });
 });
 

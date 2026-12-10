@@ -859,6 +859,12 @@ describe("server open routes", () => {
       expect(location.search).toBe("?next=%2Fcredentials");
     }
   });
+
+  it("upgrades an old /ui bookmark to the Connections entry point in one redirect", async () => {
+    const res = await makeDeployment().fetch(new Request("http://connecta.test/ui?tab=1"));
+    expect(res.status).toBe(308);
+    expect(res.headers.get("location")).toBe(`${BASE}/?tab=1`);
+  });
 });
 
 describe("clerk metadata routes (no network)", () => {

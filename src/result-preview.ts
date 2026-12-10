@@ -1,20 +1,10 @@
-/**
- * Schema-aware views of direct reads past their cap, as pure functions of redacted
- * text. Presentation only: the stash and what a program sees stay byte-identical
- * to the full result, and everything shown here also appears in it, unchanged.
- * Rules: documentation/meta-tools.md#previews-of-reads-over-the-cap.
- */
-
 import { isRecord } from "./json-record.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-/** Bytes of whole rows a view shows. */
 const ROW_BYTES = 1_500;
-/** One row can pass ROW_BYTES up to this, so a wide list still shows its shape. */
 const FIRST_ROW_BYTES = 3_000;
-/** Everything outside the list stays whole, or the read is not a list. */
 const REST_BYTES = 1_024;
 const TEXT_HEAD_BYTES = 1_200;
 const TEXT_TAIL_BYTES = 800;
@@ -22,7 +12,6 @@ const MIN_ROWS = 3;
 const MAX_ROW_DEPTH = 3;
 const MAX_KEYS = 40;
 const MAX_KEY_CHARS = 64;
-/** Rows sampled for key names. */
 const KEY_SAMPLE_ROWS = 50;
 
 export interface ResultPreview {
@@ -53,7 +42,6 @@ interface RowsLocation {
   bytes: number;
 }
 
-/** The largest list of records within MAX_ROW_DEPTH keys of the root. */
 function dominantRows(root: unknown): RowsLocation | undefined {
   let best: RowsLocation | undefined;
   const visit = (node: unknown, path: string[]) => {
@@ -75,7 +63,6 @@ function withRows(root: unknown, path: readonly string[], rows: unknown[]): unkn
   if (!path.length) return rows;
   const [head, ...tail] = path as [string, ...string[]];
   const record = root as Record<string, unknown>;
-  // Computed keys define own properties, so a key named __proto__ stays data.
   return { ...record, [head]: withRows(record[head], tail, rows) };
 }
 
@@ -89,7 +76,6 @@ function rowKeys(rows: readonly unknown[]): string[] {
   return [...keys].slice(0, MAX_KEYS);
 }
 
-/** JavaScript that reads `path` from a parsed value; a program runs it, so it must be exact. */
 function accessor(path: readonly string[]): string {
   return path.map((key) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`)).join("");
 }
@@ -97,7 +83,6 @@ function accessor(path: readonly string[]): string {
 function rowsPreview(parsed: object, total: number, cap: number): ResultPreview | undefined {
   const found = dominantRows(parsed);
   if (!found || found.bytes * 2 < total) return undefined;
-  // The bytes outside the list; the ways it can be spelled do not change them.
   const rest = byteLength(JSON.stringify(withRows(parsed, found.path, [])));
   if (rest > REST_BYTES) return undefined;
   const firstRowBytes = Math.min(FIRST_ROW_BYTES, cap - rest);
@@ -111,7 +96,6 @@ function rowsPreview(parsed: object, total: number, cap: number): ResultPreview 
     used += size;
   }
   const count = found.rows.length;
-  // An empty list would read as a list with no rows, and a whole one needs no sample.
   if (!shown.length || shown.length === count) return undefined;
   const keys = rowKeys(found.rows);
   const path = found.path.length ? accessor(found.path).replace(/^\./, "") : "(root)";
@@ -132,7 +116,6 @@ function lineCount(text: string): number {
   return lines;
 }
 
-/** Whether a byte continues a UTF-8 character rather than starting one. */
 const continues = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
 
 function textPreview(text: string, reading: string, cap: number): ResultPreview | undefined {
@@ -156,7 +139,6 @@ function textPreview(text: string, reading: string, cap: number): ResultPreview 
   };
 }
 
-/** Parts of a JSON number token whose exact value is the same however it is spelled. */
 function exactValue(token: string): string | undefined {
   const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(token);
   if (!match) return undefined;
@@ -170,17 +152,11 @@ function exactValue(token: string): string | undefined {
   return `${match[1]}${digits.slice(start, end)}e${Number(match[4] ?? 0) - fraction.length + digits.length - end}`;
 }
 
-/** Whether JSON.parse then JSON.stringify keeps this token's value, including its sign and range. */
 function keepsNumber(token: string): boolean {
   const printed = String(Number(token));
   return printed === token || exactValue(printed) === exactValue(token);
 }
 
-/**
- * Whether every number in text JSON.parse has already accepted survives parsing.
- * Both a view and the offered program parse it, so one lossy number anywhere,
- * inside or outside the rows, declines the view. Strings are skipped, not read.
- */
 function keepsNumbers(json: string): boolean {
   let at = 0;
   while (at < json.length) {

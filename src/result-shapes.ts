@@ -1,3 +1,4 @@
+import { bestEffort } from "./failure.js";
 import type { JsonSchema, ToolDef } from "./types.js";
 
 const OBSERVATION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -278,7 +279,7 @@ export class ObservedOutputSchemas {
   }
 
   observe(connectorId: string, definition: ToolDef, value: unknown): void {
-    try {
+    bestEffort(() => {
       const key = this.cacheKey(connectorId, definition);
       if (definition.outputSchema) {
         this.entries.delete(key);
@@ -309,8 +310,6 @@ export class ObservedOutputSchemas {
         expiresAt: Date.now() + OBSERVATION_TTL_MS,
         schema: merged,
       });
-    } catch {
-      // Observation is an optimization. A provider success stays successful.
-    }
+    });
   }
 }
