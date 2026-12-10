@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  boundedEchoText,
+  clampedRecordName,
   classifyCallError,
   ConnectorCallError,
   echoedCallArgs,
@@ -52,6 +54,17 @@ describe("sensitive argument echoes", () => {
     args.public = "mutated";
     expect(echoed).toEqual({ args: { public: "original" }, argsRedacted: true });
     expect(echoedCallArgs({ ...args, public: "x".repeat(600) }, schema)).toEqual({ argsRedacted: true });
+  });
+});
+
+describe("echo budget", () => {
+  it("caller text and caller arguments share one 512-byte echo budget", () => {
+    const fits = "a".repeat(512);
+    expect(boundedEchoText(fits)).toBe(fits);
+    expect(boundedEchoText(`${fits} b`)).toBe(`${fits}…`);
+    const argsAt = (bytes: number) => ({ s: "x".repeat(bytes - '{"s":""}'.length) });
+    expect(echoedCallArgs(argsAt(512))).toEqual({ args: argsAt(512) });
+    expect(echoedCallArgs(argsAt(513))).toEqual({});
   });
 });
 
@@ -214,4 +227,49 @@ it("INV-6: runtime facts classify transport errors independently of prose", () =
     });
     expect(classifyCallError(new Error(message))).toMatchObject({ code: "connector_call_failed", retryable: false });
   }
+});
+
+describe("clampedRecordName", () => {
+  it("cuts on a character boundary, never inside a multi-byte character", () => {
+    const clamped = clampedRecordName(`a${"é".repeat(100)}`, 128);
+    expect(clamped).toBe(`a${"é".repeat(63)}…`);
+    expect(clamped).not.toContain("\uFFFD");
+  });
+});
+
+describe("ConnectorCallError bounds", () => {
+  it("keeps at most 20 whole conflict entries, dropping a long name or a non-whole or negative number whole", () => {
+    const longest = "k".repeat(128);
+    const current: Record<string, number> = { negative: -1, fraction: 1.5, ["k".repeat(129)]: 1, [longest]: 2 };
+    for (let index = 0; index < 25; index++) current[`v${index}`] = index;
+    const kept = new ConnectorCallError("conflict", "Changed first", { current }).current;
+    expect(kept).toEqual({
+      [longest]: 2,
+      ...Object.fromEntries(Array.from({ length: 19 }, (_, index) => [`v${index}`, index])),
+    });
+  });
+
+  it("keeps a retry wait only as whole non-negative milliseconds", () => {
+    const wait = (retryAfterMs: number) =>
+      new ConnectorCallError("rate_limited", "Slow down", { retryAfterMs }).retryAfterMs;
+    expect(wait(1_500.7)).toBe(1_500);
+    expect(wait(0)).toBe(0);
+    expect(wait(-5)).toBeUndefined();
+    expect(wait(Number.POSITIVE_INFINITY)).toBeUndefined();
+  });
+
+  it("drops accepted keys before the example or a finding to fit 4 KiB", () => {
+    const issues = [
+      { path: "/a", expected: "string" },
+      { path: "/b", expected: "number" },
+    ];
+    const validation = new ConnectorCallError("invalid_args", "Bad arguments", {
+      validation: {
+        issues,
+        acceptedKeys: Array.from({ length: 600 }, (_, index) => `key_${index}`),
+        example: { a: "x", b: 1 },
+      },
+    }).validation;
+    expect(validation).toEqual({ issues, example: { a: "x", b: 1 }, truncated: true });
+  });
 });

@@ -25,34 +25,14 @@ export type OAuthCallbackReason =
   | "account_not_listed"
   | "account_unverified";
 
-/**
- * How a page reads at a glance: `ok` for a stored grant, `declined` for a
- * consent a person turned down on purpose, `problem` for everything that
- * failed. The page pairs each with a shape and a label, never color alone.
- */
 type OAuthCallbackTone = "ok" | "declined" | "problem";
 
 interface OAuthCallbackOutcome {
   status: number;
   tone: OAuthCallbackTone;
-  /**
-   * The page heading. `{name}` is the connector's title (or id), and appears
-   * only in outcomes that set `namesConnector`.
-   */
   heading: string;
-  /**
-   * `{product}` is the deployment's product name; `{expected}` the account(s)
-   * the deployment allows this person, from its configuration, and never the
-   * account the person actually signed in with.
-   */
   message: string;
-  /** Absent only for success, which has nothing to fix. */
   fix?: FixPromptSpec;
-  /**
-   * Whether the page may name the connector: only after the state check proved
-   * the flow was one this deployment started for it. Every outcome reachable
-   * before that point renders the same bytes whatever id the URL carried.
-   */
   namesConnector?: boolean;
 }
 
@@ -225,7 +205,6 @@ export function oauthCallbackOutcome(
   };
 }
 
-/** A connector's title when it has a usable one, otherwise its id. */
 function displayName(connector: { id: string; title?: string | undefined }): string {
   const title = typeof connector.title === "string" ? connector.title.trim() : "";
   return title || connector.id;

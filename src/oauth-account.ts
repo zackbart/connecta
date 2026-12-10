@@ -1,15 +1,3 @@
-// Which downstream account a downstream OAuth consent may bind (#1381).
-//
-// An `api()` OAuth connector may declare `oauth.account`: a hook that learns,
-// from a verified source, the account a code exchange signed into, and the
-// accounts the deployment allows. Core runs the check in the callback, after
-// the code exchange and before the grant is stored, so a refused account
-// leaves no tokens behind. The allowed accounts are deployment config, read
-// once at construction; nothing a request sends can widen them.
-//
-// Pure: rules, parsing and matching. `src/auth/static-oauth.ts` runs the
-// check; `src/routes/oauth.ts` renders a refusal.
-
 import { ConfigError } from "./config-schema.js";
 import { validIdentityReference } from "./identity.js";
 import type { AuthenticatedIdentity } from "./types.js";
@@ -83,7 +71,6 @@ export interface ApiOAuthAccountCheck {
   allow: OAuthPersonalAccounts;
 }
 
-/** A rule after construction: lowercased and trimmed. */
 type ParsedRule = { kind: "address"; address: string } | { kind: "domain"; domain: string };
 
 /** A checked restriction, ready to match. */
@@ -95,14 +82,12 @@ export interface AccountRestriction {
   readonly people?: readonly PersonRules[];
 }
 
-/** One person's rules: a bare id (needing the deployment's namespace) or an explicit reference. */
 interface PersonRules {
   readonly person: string | { readonly namespace: string; readonly id: string };
   readonly rules: readonly ParsedRule[];
 }
 
 const EVERYONE = "*";
-/** A DNS name: labels of letters, digits and hyphens, with a dot. */
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -111,12 +96,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === null || Object.getPrototypeOf(proto) === null;
 }
 
-/** `{ domain }` and nothing else. */
 function isDomainRule(value: unknown): value is { domain: unknown } {
   return isPlainRecord(value) && Object.keys(value).length === 1 && Object.hasOwn(value, "domain");
 }
 
-/** `{ person, accounts }` and nothing else. */
 function isPersonEntry(value: unknown): value is { person: unknown; accounts: unknown } {
   return (
     isPlainRecord(value) &&
@@ -130,7 +113,6 @@ function isRules(value: unknown): boolean {
   return typeof value === "string" || (Array.isArray(value) && !value.some(isPersonEntry)) || isDomainRule(value);
 }
 
-/** A person reference as pool members take it, with `"*"`; never an agent. */
 function parsePerson(value: unknown, at: string): PersonRules["person"] {
   if (typeof value === "string") {
     if (value === EVERYONE) return value;
@@ -238,7 +220,6 @@ export function allowedAccounts(
 
 const principalKey = (namespace: string, id: string) => `${namespace}\n${id}`;
 
-/** Each restriction's people by `{ namespace, id }`, once `createConnecta` resolved them. */
 const resolutions = new WeakMap<AccountRestriction, ReadonlyMap<string, readonly ParsedRule[]>>();
 
 /**
@@ -277,10 +258,6 @@ export function resolveAccountPeople(
   resolutions.set(restriction, resolved);
 }
 
-/**
- * The people a restriction names. Before `createConnecta` resolves it, only
- * explicit `{ namespace, id }` entries count: a bare id matches nobody.
- */
 function peopleOf(restriction: AccountRestriction): ReadonlyMap<string, readonly ParsedRule[]> {
   const resolved = resolutions.get(restriction);
   if (resolved) return resolved;
@@ -290,11 +267,6 @@ function peopleOf(restriction: AccountRestriction): ReadonlyMap<string, readonly
   return explicit;
 }
 
-/**
- * The rules that apply to the person connecting, or undefined when none do.
- * A person matches on namespace and id both: the same id in another namespace
- * is someone else, who gets `"*"` or nothing.
- */
 function rulesFor(
   restriction: AccountRestriction,
   identity: Readonly<AuthenticatedIdentity> | undefined,
@@ -305,13 +277,11 @@ function rulesFor(
   return own ?? restriction.everyone;
 }
 
-/** Whether one verified account satisfies one rule; case-insensitive. */
 function matches(rule: ParsedRule, account: OAuthAccount): boolean {
   if (rule.kind === "address") return account.address.trim().toLowerCase() === rule.address;
   return typeof account.domain === "string" && account.domain.trim().toLowerCase() === rule.domain;
 }
 
-/** The expected account(s) for one person, as words for the callback page. */
 function expectedText(rules: readonly ParsedRule[]): string {
   const words = rules.map((rule) => (rule.kind === "address" ? rule.address : `an account in ${rule.domain}`));
   return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} or ${words.at(-1)}`;

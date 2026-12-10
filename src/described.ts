@@ -1,8 +1,3 @@
-// Small, allowlisting builders shared by every `Connector.describe()` and by
-// `describeConfig()` itself. Each one copies named fields of known types and
-// nothing else, so a value that carries a secret — a URL's userinfo or query,
-// a header's value, a function's source — has no path into a description.
-
 import type { ConnectorToolDescription, DescribedEndpoint, JsonSchema, ToolAnnotations, ToolDef } from "./types.js";
 
 /**
@@ -74,10 +69,6 @@ function describedAnnotations(value: unknown): ToolAnnotations | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/**
- * A JSON Schema as plain data. Schemas are declared in source and describe
- * arguments, never hold them; the round trip drops anything that is not JSON.
- */
 function describedSchema(value: unknown): JsonSchema | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   try {

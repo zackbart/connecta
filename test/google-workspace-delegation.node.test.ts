@@ -66,7 +66,9 @@ import { identityStorageKey } from "../src/identity.js";
 import { workspaceSubjectOf } from "../src/workspace-subject.js";
 import {
   accountRefusalOf,
+  accountRestriction,
   accountRestrictionOf,
+  admitAccount,
   OAuthAccountRefusedError,
   OAuthAccountUnverifiedError,
   resolveAccountPeople,
@@ -3255,6 +3257,22 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       ).catch(() => undefined);
       expect((await connector.status!(alice())).state).toBe("auth_required");
       expect(await connector.status!(alice())).not.toHaveProperty("account");
+    });
+
+    it("admits no one by a bare id until construction resolves its namespace", NODE, () => {
+      const restriction = accountRestriction(
+        { identify: async () => ({ address: "alice@org.example" }), allow: { alice: "alice@org.example" } },
+        "personal",
+        "oauth.account",
+      );
+      const alice = {
+        actor: { kind: "test", id: "alice", namespace: "https://identity.test" },
+        principal: { namespace: "https://identity.test", id: "alice" },
+        interactive: true,
+      };
+      expect(() => admitAccount(restriction, alice, { address: "alice@org.example" })).toThrow(
+        OAuthAccountRefusedError,
+      );
     });
 
     it("matches a person on namespace and id both", NODE, async () => {

@@ -15,7 +15,11 @@ import { activityHistory } from "../src/activity.js";
 import { inputRetryKeys, negotiationKeys, resultKeys, scopes } from "../src/storage/keys.js";
 import { seedGrant } from "./fixtures/oauth.js";
 import { readNegotiation } from "../src/connectors/negotiation-cache.js";
-import { bindDownstreamContinuation, clearDownstreamContinuation } from "../src/downstream-input-context.js";
+import {
+  assertNoPrivateStateEchoes,
+  bindDownstreamContinuation,
+  clearDownstreamContinuation,
+} from "../src/downstream-input-context.js";
 import { privateArgumentCases, PRIVATE_MARKER } from "./fixtures/private-arguments.js";
 import type { JsonSchema } from "../src/types.js";
 
@@ -740,6 +744,57 @@ describe("downstream input relay", { tags: ["node"] }, () => {
       expect(result.resultType).not.toBe("input_required");
       expect(result.structuredContent.error).toMatchObject({ code, retryable: false });
     }
+  });
+
+  it("INV-5: keeps a minted relay state whole when its sealed bytes happen to hold a sent credential", async () => {
+    const flow = setup();
+    const seal = flow.vault.seal!.bind(flow.vault);
+    vi.spyOn(flow.vault, "seal").mockImplementation(async (...args) => `${await seal(...args)}${SECRET}`);
+    const first = (await flow.rpc()).result;
+    expect(first.resultType).toBe("input_required");
+    expect(atob(first.requestState.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))).toContain(SECRET);
+  });
+
+  it("INV-4 INV-5: relays a URL acknowledgement, a decline and a cancel without form content", async () => {
+    for (const [url, action] of [
+      [true, "accept"],
+      [false, "decline"],
+      [false, "cancel"],
+    ] as const) {
+      const flow = setup(url ? { url: "https://downstream.test/approve?nonce=123" } : {});
+      const first = (await flow.rpc()).result;
+      const key = Object.keys(first.inputRequests)[0]!;
+      const retry = (
+        await flow.rpc({ state: first.requestState, responses: { [key]: { action, content: { name: "Ada" } } } })
+      ).result;
+      expect(retry.isError, JSON.stringify(retry)).toBeFalsy();
+      expect(flow.call).toHaveBeenLastCalledWith("read", { id: 1 }, OPAQUE, { question: { action } });
+    }
+  });
+
+  it("INV-4 INV-5: refuses a private state echoed with different percent-escape case", () => {
+    expect(() => assertNoPrivateStateEchoes("see a%2Fb", ["a%2fb"])).toThrow(
+      "The downstream response exposes private continuation state.",
+    );
+  });
+
+  it("INV-4 INV-5: a privacy check that cannot read the value refuses it without the reader's diagnostic", () => {
+    const unreadable = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error("PRIVATE_READER_DIAGNOSTIC");
+        },
+      },
+    );
+    let thrown: unknown;
+    try {
+      assertNoPrivateStateEchoes(unreadable, ["state"]);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({ code: "input_required_invalid" });
+    expect(String((thrown as Error).message)).not.toContain("PRIVATE_READER_DIAGNOSTIC");
   });
 
   it("INV-4 INV-5: forwards HTTPS URLs as downstream-provided and refuses unsafe or credential-bearing URLs", async () => {

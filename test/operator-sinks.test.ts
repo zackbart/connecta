@@ -18,13 +18,17 @@ import { createMetaTools } from "../src/meta-tools.js";
 import {
   attachFailureFacts,
   carryFailureFacts,
+  classifiedFailure,
   describeFailure,
+  errorLabel,
   failureRecord,
+  labelErrorClass,
   logFailure,
   type FailureRecord,
   type FailureSubject,
 } from "../src/operator-record.js";
 import { Registry } from "../src/registry.js";
+import { SentSecrets } from "../src/sent-secrets.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, JsonSchema, Logger, ToolDef } from "../src/types.js";
 import { activitySink, createTestConnecta, makeRegistry } from "./helpers.js";
@@ -443,6 +447,41 @@ describe("the operator record", () => {
     expect(failureRecord({}, new DOMException("x", "PlantedName7f3a9c")).errorClass).toBe("DOMException");
     expect(failureRecord({}, { name: "TypeError", message: planted("shape") }).errorClass).toBeUndefined();
     expect(describeFailure("svc", named)).toBe('Connector "svc" failed (Error).');
+  });
+
+  it("INV-5: a labelled class keeps its label as its instances' name through redaction", () => {
+    class Labelled7f3a9c extends Error {
+      override name = "Labelled7f3a9c";
+    }
+    labelErrorClass(Labelled7f3a9c, "Labelled7f3a9c");
+    const secrets = new SentSecrets();
+    secrets.secret("Labelled7f3a9c");
+    const redacted = secrets.redact(new Labelled7f3a9c("refused Labelled7f3a9c"));
+    expect(redacted.message).not.toContain("Labelled7f3a9c");
+    expect(redacted.name).toBe("Labelled7f3a9c");
+  });
+
+  it("INV-6: reads a plain object as a classification only when connecta vouched for it", () => {
+    expect(failureRecord({}, { code: "timeout", retryable: true }).code).toBeUndefined();
+    expect(failureRecord({}, classifiedFailure({ code: "timeout", message: "x", retryable: true })).code).toBe(
+      "timeout",
+    );
+  });
+
+  it("INV-6: a rebuilt error keeps the class of the original it already carries", () => {
+    const rebuilt = carryFailureFacts(new TypeError("x"), new ConnectorCallError("unavailable", "x"));
+    carryFailureFacts(new RangeError("y"), rebuilt);
+    expect(failureRecord({}, rebuilt).errorClass).toBe("TypeError");
+  });
+
+  it("INV-6: errorLabel labels nothing, and throws nothing, for a proxy or a DOMException without its internal slot", () => {
+    const trap = new Proxy(new Error("x"), {
+      getPrototypeOf() {
+        throw new Error(planted("trap"));
+      },
+    });
+    expect(errorLabel(trap)).toBeUndefined();
+    expect(errorLabel(Object.create(DOMException.prototype))).toBeUndefined();
   });
 
   it("INV-6: copies only the subject's listed fields, each checked", () => {

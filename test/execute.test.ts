@@ -75,6 +75,20 @@ describe("execute_code intake", () => {
     expect(JSON.stringify(result)).not.toContain("éééé");
     expect(executor.seen).toEqual([]);
   });
+
+  it("refuses source whose UTF-16 length is over the cap without encoding it", async () => {
+    const executor = fakeExecutor({ result: 42 });
+    const handler = createExecuteTool(makeRegistry([calcConnector]), BASE, executor, silentLogger);
+    const code = `async () => "${"x".repeat(1_000_000)}"`;
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    try {
+      const result = await handler({ code });
+      expect(result.structuredContent).toMatchObject({ error: { code: "invalid_args" } });
+      expect(encode.mock.calls.some(([input]) => input === code)).toBe(false);
+    } finally {
+      encode.mockRestore();
+    }
+  });
 });
 
 describe("a run's held reads", () => {
@@ -213,6 +227,59 @@ describe("buildSandboxProviders", () => {
     })) as { total: number };
     expect(result.total).toBe(7);
     expect(maxActive).toBe(2);
+  });
+
+  it("E1/X11: a typed failure too large for the executor bridge crosses with only its code, message and retry facts", async () => {
+    const properties = Object.fromEntries(
+      Array.from({ length: 200 }, (_, i) => [`f${i}_${"x".repeat(200)}`, { type: "string", enum: ["a".repeat(200)] }]),
+    );
+    const wide: Connector = connectorWith({
+      id: "wide",
+      kind: "mcp",
+      tools: [
+        {
+          name: "read",
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: "object", properties, required: Object.keys(properties), additionalProperties: false },
+        },
+      ],
+      call: async () => "unreached",
+    });
+    const connecta = connectaProvider(await buildSandboxProviders(makeRegistry([wide]), BASE, silentLogger));
+    const failure = (await required(connecta.fns.call)("wide.read", { ["y".repeat(200)]: 1 }).catch(
+      (error: unknown) => error,
+    )) as InvocationFailure;
+    expect(failure.details.code).toBe("invalid_args");
+    expect(Object.keys(failure.details).sort()).toEqual(["code", "message", "retryable"]);
+    expect(JSON.stringify(failure.details).length).toBeLessThanOrEqual(3_700);
+  });
+
+  it("INV-7: a host call the program abandons and the run's end cancels leaves no rejection unhandled, which workerd reports a microtask later", async () => {
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", record);
+    try {
+      const slow: Connector = connectorWith({
+        id: "slow",
+        kind: "api",
+        tools: [{ name: "read", annotations: { readOnlyHint: true } }],
+        call: () => new Promise(() => {}),
+      });
+      const out = await createExecuteTool(
+        makeRegistry([slow]),
+        BASE,
+        scriptedExecutor(async (fns) => {
+          void required(fns.call)("slow.read", {});
+          return "done";
+        }),
+        silentLogger,
+      )({ code: "async () => 1" });
+      expect(out.structuredContent?.result).toBe("done");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", record);
+    }
   });
 
   it("applies the ordinary discovery count limits inside code mode", async () => {
@@ -569,6 +636,13 @@ describe("execute_code run deadline", () => {
     expect(out.isError, JSON.stringify(out.structuredContent)).toBeFalsy();
     expect(seen).toEqual([{ data: { done: true }, format: "json" }]);
     expect(calls).toBe(1);
+  });
+
+  it("INV-11: refuses a lifecycle brand that is not brandExecutor's non-enumerable data descriptor", () => {
+    const execute = async () => ({ result: undefined });
+    const forged = { execute, [Symbol.for("connecta.executor")]: { version: 1, lifecycle: "self-managed" } };
+    expect(() => assertExecutor(forged)).toThrow("ConnectaConfig.executor must declare its lifecycle");
+    expect(() => assertExecutor(customExecutor({ execute }, { lifecycle: "self-managed" }))).not.toThrow();
   });
 
   it("INV-11: refuses an unusable deadlineMs and carries a usable one through both wrappers", () => {

@@ -1,5 +1,3 @@
-// Payload-free operator failure records. See ARCHITECTURE.md, "Errors and records".
-
 import { carryProviderFailure } from "./provider-call-facts.js";
 import { followRedactedCopies, keepErrorName } from "./redaction-identity.js";
 import {
@@ -12,7 +10,6 @@ import {
 import type { ConnectorStatus, Logger } from "./types.js";
 import { bestEffort } from "./failure.js";
 
-/** Where in connecta's work a failure happened. Closed, so it carries no prose. */
 type FailureStep =
   | "MCP handshake"
   | "tools/list"
@@ -84,7 +81,6 @@ const STATUS_STATES: ReadonlySet<string> = new Set([
   "credential_required",
   "error",
 ]);
-/** A status state, or `failed` for a status that could not be read at all. */
 const STATES: ReadonlySet<string> = new Set([...STATUS_STATES, "failed"]);
 
 /** Inbound denial facts, never identity text or provider diagnostics. */
@@ -157,27 +153,14 @@ const AUTH_DENIAL_REASONS: ReadonlySet<AuthDenialReason> = new Set([
 
 const AUTHORIZATION_HEADER_KINDS: ReadonlySet<string> = new Set(["absent", "bearer", "invalid"]);
 
-/** The registry's connector id grammar (src/registry.ts). */
 const CONNECTOR_ID_RE = /^[a-z0-9_-]{1,64}$/;
-/** MCP's tool name grammar (SEP-986). */
-const TOOL_NAME_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+const SEP_986_TOOL_NAME_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const LABEL_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 
-/** What stands in for a name connecta could not vouch for. */
 const UNLISTED_TOOL = "<unlisted>";
-/**
- * A catalog entry whose name breaks MCP's tool-name grammar. MCP does not
- * require that grammar and real servers ship spaced or non-ASCII names, so
- * the catalog keeps such a tool callable (src/connector-access.ts); only its
- * name stays out of records.
- */
 const WITHHELD_TOOL = "<withheld>";
 const UNKNOWN_CONNECTOR = "<unknown>";
 
-// ---------------------------------------------------------------------------
-// Error class labels, by identity
-
-/** Prototype → label. Labels are literals in source, never read from an error. */
 const labels = new Map<object, string>();
 const labelNames = new Set<string>(["DOMException", "AbortError", "TimeoutError"]);
 
@@ -190,7 +173,6 @@ export function labelErrorClass(ctor: { readonly prototype: object }, label: str
   if (!LABEL_RE.test(label)) throw new TypeError(`Invalid error class label "${label}"`);
   labels.set(ctor.prototype, label);
   labelNames.add(label);
-  // A label is a literal and the class's own name, so redaction keeps it as its instances' name.
   keepErrorName(ctor, label);
 }
 
@@ -209,7 +191,6 @@ for (const [ctor, label] of [
   labelErrorClass(ctor, label);
 }
 
-/** The two DOMException names a record tells apart; any other is `DOMException`. */
 const DOM_EXCEPTION_LABELS: ReadonlySet<string> = new Set(["AbortError", "TimeoutError"]);
 
 /**
@@ -232,14 +213,9 @@ export function errorLabel(failure: unknown): string | undefined {
       const label = labels.get(proto);
       if (label) return label;
     }
-  } catch {
-    // A proxy, or a DOMException-shaped object without its internal slot.
-  }
+  } catch {}
   return undefined;
 }
-
-// ---------------------------------------------------------------------------
-// Facts attached by identity
 
 interface IdentityLookupFact {
   outcome: "timeout" | "rejected" | "cancelled";
@@ -280,7 +256,6 @@ export interface FailureFacts {
 }
 
 interface CarriedFacts extends FailureFacts {
-  /** The label of the original behind a rebuilt error. */
   errorClass?: string;
 }
 
@@ -321,10 +296,6 @@ function defined<K extends string, V>(key: K, value: V | undefined): { [P in K]?
   return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
 }
 
-/**
- * Facts attached to failures by identity, never as properties: nothing about
- * the failure's own shape changes, and nothing a caller can see grows.
- */
 const attached = followRedactedCopies(new WeakMap<object, CarriedFacts>());
 
 /** Note what connecta knows about `failure` for any record made of it later. */
@@ -341,14 +312,10 @@ export function carryFailureFacts<T>(from: unknown, to: T): T {
   if (to === null || typeof to !== "object") return to;
   const facts = from !== null && typeof from === "object" ? attached.get(from) : undefined;
   const errorClass = errorLabel(from);
-  // A class carried here already (the original behind a rebuilt error) wins.
   const carried = { ...(errorClass ? { errorClass } : {}), ...facts };
   attached.set(to, { ...carried, ...attached.get(to) });
   return to;
 }
-
-// ---------------------------------------------------------------------------
-// The record
 
 /** What a failure record may be about. Only these fields are read. */
 export interface FailureSubject {
@@ -419,7 +386,7 @@ function connectorId(value: unknown): string | undefined {
  * catalog use it too, so a withheld name appears nowhere an operator reads.
  */
 export function recordedToolName(entry: { readonly name: string }): string {
-  return typeof entry.name === "string" && TOOL_NAME_RE.test(entry.name) ? entry.name : WITHHELD_TOOL;
+  return typeof entry.name === "string" && SEP_986_TOOL_NAME_RE.test(entry.name) ? entry.name : WITHHELD_TOOL;
 }
 
 function checkedSubject(subject: FailureSubject): object {
@@ -440,11 +407,6 @@ function checkedSubject(subject: FailureSubject): object {
   };
 }
 
-/**
- * Classifications connecta computed (`CallErrorDetails` it built), by
- * identity. A plain object is read as one only when registered here: a thrown
- * object shaped like a classification is just a thrown object.
- */
 const classifications = followRedactedCopies(new WeakSet<object>());
 
 /** Vouch for `details` as a classification connecta itself computed. */
@@ -453,7 +415,6 @@ export function classifiedFailure<T extends CallErrorDetails>(details: T): T {
   return details;
 }
 
-/** The typed classification `failure` carries. */
 function classification(failure: unknown): object {
   let typed: { code?: unknown; retryable?: unknown; details?: unknown } | undefined;
   if (failure instanceof ConnectorCallError) typed = failure;
@@ -550,7 +511,6 @@ export type FailureEvent =
   | "Clerk request denied"
   | "Clerk authentication failed";
 
-/** What is logged in place of a record `failureRecord` did not build. */
 const REJECTED_RECORD = Object.freeze({ record: "<rejected>" });
 
 /**
@@ -587,14 +547,6 @@ export function describeFailure(connectorId: string, failure: unknown): string {
   return `Connector "${record.connector}"${where} failed${status}${oauth}${kind ? ` (${kind})` : ""}.`;
 }
 
-// ---------------------------------------------------------------------------
-// Status provenance
-
-/**
- * Status objects connecta wrote: the state and message it approved, as
- * snapshots taken when it wrote them, and the failure behind an error status.
- * The object itself stays mutable, so nothing is ever read back from it.
- */
 interface OwnStatus {
   readonly state: ConnectorStatus["state"];
   readonly resourceTemplateRefusals?: ConnectorStatus["resourceTemplateRefusals"];

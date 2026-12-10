@@ -1,8 +1,6 @@
 import { executorName, isAdmittingExecutor } from "./executor-admission.js";
 import type { AdmittingExecutor, Executor } from "./types.js";
 
-// Symbol.for and a data descriptor survive duplicate packages and minification.
-// This is a construction contract, not a security boundary against host config.
 const EXECUTOR_BRAND = Symbol.for("connecta.executor");
 type ExecutorLifecycle = "leased" | "self-managed";
 

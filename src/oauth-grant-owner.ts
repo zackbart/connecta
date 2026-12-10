@@ -1,6 +1,5 @@
 interface GrantTag {
   readonly owner: string;
-  /** The one grant the group shares; connectors built for another grant never match it. */
   readonly grant: object;
 }
 

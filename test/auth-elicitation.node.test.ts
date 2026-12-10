@@ -733,6 +733,44 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
       expect(forcedStarts(...pairing.flows)).toBe(1);
     });
 
+    it("INV-4 INV-9: a reset claimed at once outlives the retry window plus the last link's lifetime", async () => {
+      const pairing = pair();
+      const { links, last } = await rounds(pairing, 1);
+      const start = Date.now();
+      const now = vi.spyOn(Date, "now");
+      now.mockReturnValue(start);
+      expect((await pairing.asking.browser(links[0]!)).status).toBe(302);
+      vi.spyOn(pairing.other.connector, "status").mockResolvedValueOnce({ state: "auth_required" });
+      now.mockReturnValue(start + 9 * 60_000 + 50_000);
+      const next = (
+        await pairing.other.rpc("authorize_connector", args, { state: last.requestState, action: "accept" })
+      ).result;
+      now.mockReturnValue(start + 24 * 60_000 + 40_000);
+      expect((await pairing.other.browser(LINK(next))).status).toBe(302);
+      expect(forcedStarts(...pairing.flows)).toBe(1);
+    });
+
+    it("INV-4 INV-9: a reset whose start outlasts its link still settles, so a later round's link is not stuck", async () => {
+      const pairing = pair();
+      const { links, last } = await rounds(pairing, 1);
+      const start = Date.now();
+      const now = vi.spyOn(Date, "now");
+      now.mockReturnValue(start + 5 * 60_000);
+      const next = (
+        await pairing.other.rpc("authorize_connector", args, { state: last.requestState, action: "accept" })
+      ).result;
+      const startAuth = vi.mocked(pairing.asking.connector.startAuth!);
+      const begin = startAuth.getMockImplementation()!;
+      startAuth.mockImplementationOnce(async (...call) => {
+        now.mockReturnValue(start + 16 * 60_000);
+        return begin(...call);
+      });
+      now.mockReturnValue(start + 14 * 60_000);
+      expect((await pairing.asking.browser(links[0]!)).status).toBe(400);
+      expect((await pairing.other.browser(LINK(next))).status).toBe(302);
+      expect(forcedStarts(...pairing.flows)).toBe(1);
+    });
+
     it("INV-4 INV-9: a later link during the completion status check cannot reset or strand the flow", async () => {
       const pairing = pair();
       const { asking, other } = pairing;

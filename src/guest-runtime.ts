@@ -14,8 +14,6 @@ export function isolateGuestProgram(code: string): { program: string; wrapper: s
   if (!code.startsWith(prefix + callback) || !code.endsWith(suffix)) return undefined;
   return {
     program: code.slice(prefix.length, -1),
-    // Only this fixed wrapper enters the private runner module. Matching text
-    // inside an arbitrary body/string is guest data, never a trusted wrapper.
     wrapper: `${prefix}__connecta_user_program)`,
   };
 }
@@ -68,11 +66,6 @@ export function guestPromiseInitializer(): string {
 })()`;
 }
 
-/**
- * The frozen namespace, joined from the registry. A `wrapped` or `emission`
- * function uses the initializer's local of the same name; an alias shares one
- * function object. Only guest source enters this string.
- */
 const GUEST_NAMESPACE = (() => {
   const before: string[] = [];
   const entries = ["__proto__: null"];
@@ -277,7 +270,6 @@ export function programError(
   code: string,
 ) {
   const text = typeof raw.message === "string" ? raw.message : "Program failed.";
-  // Executors may report "TypeError: …" as the message itself; name it once.
   const prefix = /^([A-Za-z]*Error): /.exec(text)?.[1];
   const name =
     typeof raw.name === "string" && ERROR_NAMES.has(raw.name)
@@ -287,11 +279,8 @@ export function programError(
         : "Error";
   const message = prefix === name ? text.slice(name.length + 2) : text;
   const stack = typeof raw.stack === "string" ? raw.stack : "";
-  // Compare QuickJS/V8 locations to the wrapper baseline after the source.
   const location = /:(\d+)(?::\d+)?\)?(?:\n|$)/.exec(stack);
   const baseline = typeof raw.baseline === "string" ? /:(\d+)(?::\d+)?\)?(?:\n|$)/.exec(raw.baseline) : null;
-  // Workers publish only the user callback in this module, with one prefix line.
-  // Its trusted wrapper and baseline live in a separate, private module scope.
   const workerLocation = /connecta-guest\.js:(\d+):\d+/.exec(stack);
   const line =
     typeof raw.line === "number" && Number.isFinite(raw.line)

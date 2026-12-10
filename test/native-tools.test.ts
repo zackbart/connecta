@@ -255,7 +255,7 @@ describe("native tool surface", () => {
     await c.close();
   });
 
-  it("lists reads as <connector>__<tool> and writes as <connector>__WRITE__<tool>, annotated from their classification", async () => {
+  it("lists reads as <connector>__<tool> and writes as <connector>__WRITE__<tool>, the tool last because Eve shows only a name's last __ segment, annotated from their classification", async () => {
     const { connecta, token } = await admitted();
     for (const modern of [true, false]) {
       const listed = await rpc(connecta, token, "native", "tools/list", {}, modern);
@@ -1227,7 +1227,7 @@ describe("native tool surface", () => {
     expect(meta.result.instructions).toBe(endpointInstructions(undefined, undefined, false, ["crm"], true));
   });
 
-  it("refuses a pool over the 1,000-tool native cap with a JSON-RPC error", async () => {
+  it("refuses a pool over the 1,000-tool native cap with a JSON-RPC error, since Eve 0.83 reads only the first tools/list page", async () => {
     const storage = memoryStorage();
     const connecta = createTestConnecta({
       connectors: [

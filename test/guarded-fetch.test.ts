@@ -497,6 +497,17 @@ describe("Retry-After", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("refuses a date Date.parse would read loosely, accepting only the HTTP-date shape", () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("Wed, 16 Sep 2026 12:00:00 GMT"));
+    try {
+      for (const value of ["2026-09-16T12:00:05Z", "16 Sep 2026 12:00:05", "Sep 17 2026"]) {
+        expect(retryAfterMs(new Headers({ "retry-after": value }))).toBeUndefined();
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe("guarded fetch diagnostics and bodies without streams", () => {

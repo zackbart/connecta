@@ -7,8 +7,6 @@ import { requestOwner } from "./runtime/request-scope.js";
 import { cloneTool, sourceClassification } from "./tool-safety.js";
 import type { Connector, ConnectorContext, ToolDef } from "./types.js";
 
-// Only built-in factories register local credential checks. This hook is not
-// part of Connector, and a replacement callTool cannot inherit its proof.
 const checks = new WeakMap<
   Connector,
   {
@@ -68,15 +66,12 @@ export async function classificationDigest(definition: ToolDef): Promise<string>
     );
     return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
   } catch {
-    // A digest refusal blocks recovery, not an ordinary call.
     return "";
   }
 }
 
 /** Called by the host immediately before callTool, using its private scope. */
 export function recordCallEntry(scope: object, call: Omit<EnteredCall, "definition">, definition: ToolDef): void {
-  // Snapshot synchronously. Recovery hashes this private copy only when it
-  // needs a replay binding, without changing ordinary admission or completion.
   requestFor(scope).entered.push({ ...call, definition: cloneTool(definition) });
 }
 

@@ -1,6 +1,3 @@
-// Typed failure contract for connector tool calls. Web-API only — no node:
-// imports here.
-
 import type { ExecutorAdmissionErrorCode } from "./executor-admission.js";
 import type { JsonSchema } from "./types.js";
 import { redactCallArguments } from "./argument-redaction.js";
@@ -23,22 +20,7 @@ export type ConnectorCallErrorCode =
   | "rate_limited"
   | "unavailable"
   | "invalid_args"
-  /**
-   * Provider-owned absence: the caller re-addresses rather than waiting,
-   * re-authorizing, or repairing arguments, and a program looping over ids can
-   * continue past it where `connector_call_failed` would abort. Map a status
-   * here only where the provider distinguishes absence from a permission gap —
-   * where one status covers both, the honest
-   * code stays `connector_call_failed` or `auth_required` with a message that
-   * states the ambiguity (H11).
-   */
   | "not_found"
-  /**
-   * The write named a base version or revision that is no longer current:
-   * someone else changed the thing first. The caller re-reads, reapplies its
-   * change, and retries with the base `current` reports — repeating the same
-   * call can never succeed, and waiting will not help either.
-   */
   | "conflict"
   | "resource_template_ambiguous"
   | "resource_match_budget_exceeded"
@@ -202,34 +184,8 @@ function boundedIssueText(value: string, maxChars: number): { value: string; tru
   };
 }
 
-/**
- * How many bytes of the caller's own arguments an error envelope will echo
- * back to it. Small on purpose: an error result is not size-guarded the way a
- * *result* is, so an unbounded echo turns a 50 KB argument object into a 100 KB
- * refusal against a deployment that capped results at 1 KB — twice over, since
- * the payload lands in both the text content and `structuredContent`. The agent
- * already holds what it sent; the echo is a convenience, never the record.
- */
-// One budget shared by the argument and text echoes, so a caller cannot make a
-// refusal larger by splitting what it sent across the two.
 const MAX_ECHOED_BYTES = 512;
 
-/**
- * The same budget spent on caller-authored *text* — the address it mistyped,
- * the discovery query derived from it — rather than on its arguments.
- *
- * Text is clamped where {@link echoedCallArgs} drops: an address is the thing
- * the refusal exists to correct, so a refusal that named nothing would be
- * useless, while a clipped one still carries the prefix that identifies the
- * mistake. The marker says it was clipped, so nothing reads a clamped address
- * as the address that was sent. Arguments get the opposite rule because they
- * end at a human approving one specific call.
- *
- * The number is not cosmetic. An error result is not size-guarded the way a
- * result is, and every echoed byte lands twice (text content *and*
- * `structuredContent`), so an unbounded address turned a 50 KB typo into a
- * 200 KB refusal against a deployment that capped results at 1 KB.
- */
 const echoEncoder = new TextEncoder();
 const echoDecoder = new TextDecoder();
 
@@ -271,8 +227,6 @@ export function boundedEchoText(value: string, maxBytes: number = MAX_ECHOED_BYT
 export function clampedRecordName(value: string, maxBytes: number): string {
   const bytes = echoEncoder.encode(value);
   if (bytes.length <= maxBytes) return value;
-  // Never split a codepoint: walk back off UTF-8 continuation bytes (10xxxxxx)
-  // so the clamp cannot manufacture a replacement character.
   let end = Math.max(0, maxBytes);
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
   return `${echoDecoder.decode(bytes.slice(0, end))}…`;
@@ -388,12 +342,6 @@ export function issueSummary(issues: readonly ArgumentValidationIssue[]): string
     .join("; ");
 }
 
-/**
- * Bound argument findings into the one recovery envelope. A legacy `repair`
- * contributes its received types and schema facts. The envelope is capped at
- * 4 KiB: optional detail goes first, then the example, then trailing findings,
- * so what remains is always whole.
- */
 function boundedValidation(
   details: ArgumentValidationDetails | undefined,
   repair: ArgumentRepairDetails | undefined,
@@ -444,27 +392,17 @@ function boundedValidation(
   return result;
 }
 
-/** Optional transport diagnostics; never a URL path or raw runtime message. */
 interface UnavailableDetails {
-  /**
-   * An error class label: a guest program's, or the class of the caller's own
-   * abort reason behind a direct write whose outcome is unknown. Returned to
-   * the agent, never operator records.
-   */
   name?: string;
   line?: number | null;
   hint?: string;
-  /** Host-measured call deadline diagnostics; operation may contain caller text. */
   operation?: string;
   stage?: string;
   elapsedMs?: number;
   deadlineMs?: number;
-  /** A call refused unsent for want of time: what was left, and the least it needed. */
   remainingMs?: number;
   minimumMs?: number;
-  /** HTTP(S) origin only, at most 253 UTF-8 bytes. */
   host?: string;
-  /** Validated network errno or `timeout`, at most 32 bytes. */
   code?: string;
 }
 
@@ -495,7 +433,6 @@ function networkCode(value: unknown): string | undefined {
   return typeof value === "string" && value.length <= 32 && NETWORK_ERROR_CODES.has(value) ? value : undefined;
 }
 
-/** An error class label, as `errorLabel` reports one. */
 const ERROR_CLASS = /^[A-Z][A-Za-z]{0,63}$/;
 
 function sanitizedUnavailableDetails(details: UnavailableDetails | undefined): UnavailableDetails | undefined {
@@ -616,15 +553,9 @@ export function isConnectorCallErrorCode(value: unknown): value is ConnectorCall
   return typeof value === "string" && Object.hasOwn(RETRYABLE_BY_CODE, value);
 }
 
-/** Entries a conflict's `current` map may carry. */
 const MAX_CURRENT_ENTRIES = 20;
 const MAX_CURRENT_KEY_CHARS = 128;
 
-/**
- * Where each thing a conflicting write touched stands now: short names to
- * whole non-negative numbers, at most 20 of them. Anything else is dropped
- * whole rather than clipped, because a truncated key names a different thing.
- */
 function boundedCurrent(
   current: Readonly<Record<string, number>> | undefined,
 ): Readonly<Record<string, number>> | undefined {
@@ -641,7 +572,6 @@ function boundedCurrent(
   return Object.freeze(Object.fromEntries(entries.slice(0, MAX_CURRENT_ENTRIES)));
 }
 
-/** Non-negative integer milliseconds, or undefined for anything else. */
 function normalizeRetryAfterMs(value: number | undefined): number | undefined {
   if (value === undefined) return undefined;
   if (!Number.isFinite(value) || value < 0) return undefined;
@@ -703,7 +633,6 @@ export class ConnectorCallError extends Error {
       retryAfterMs?: number;
       cause?: unknown;
       validation?: ArgumentValidationDetails;
-      /** @deprecated Pass these facts in `validation`; they are folded into it. */
       repair?: ArgumentRepairDetails;
       details?: UnavailableDetails;
       current?: Readonly<Record<string, number>>;
@@ -867,8 +796,6 @@ export function framingError(code: ClassificationCode, message: string): CallErr
   };
 }
 
-// Advice to send a call again, kept beside its failure and never inside the
-// failure's message. See resendAdvice.
 const resendAdvices = followRedactedCopies(new WeakMap<object, string>());
 
 /**
@@ -891,8 +818,6 @@ export function resendAdviceOf(from: unknown): string | undefined {
   return from !== null && typeof from === "object" ? resendAdvices.get(from) : undefined;
 }
 
-// Advice that reusing an idempotency key cannot repeat the write, kept apart
-// from the failure's message and its other resend advice. See keyResendAdvice.
 const keyAdvices = followRedactedCopies(new WeakMap<object, KeyResendAdvice>());
 export interface KeyResendAdvice {
   /** The key the advice names, as it was sent. */

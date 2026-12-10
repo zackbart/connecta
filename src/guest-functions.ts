@@ -9,34 +9,29 @@
  * test compiles the joined declaration against it.
  */
 export const GUEST_FUNCTIONS = [
-  /** Searches the catalog and returns one flat page of `{ tools }`. */
   {
     name: "search",
     budget: "hostCall",
     declaration:
       'search(args?: { query?: string; connector?: string; limit?: number; offset?: number; includeSchemas?: Schemas; fullDescriptions?: boolean; safety?: "readOnly" | "approvalRequired" | "all"; includeSchemaKeys?: boolean }): Promise<{ tools: (Tool & { classification?: "read" | "write" | undefined })[]; catalogErrors: { connector: string; code: string; message: string; stale?: true }[]; absence?: { message: string }; readyCalls?: { address: string; args: { path: string } }[]; hasMore: boolean; nextOffset?: number }>;',
   },
-  /** Describes exact addresses, one entry per address in order. */
   {
     name: "describe",
     budget: "hostCall",
     declaration:
       "describe(args?: { address?: string; addresses?: string[]; format?: Schemas; fullDescriptions?: boolean }): Promise<{ tools: (Tool & { error?: string })[] }>;",
   },
-  /** Calls one tool and inlines transfer pages and native content. */
   {
     name: "call",
     budget: "hostCall",
     wrapped: true,
     declaration: "call(address: string, args?: unknown, options?: { timeoutMs?: number }): Promise<Result>;",
   },
-  /** Reads one advertised resource URI. */
   {
     name: "read",
     budget: "hostCall",
     declaration: "read(uri: string): Promise<{ contents: { uri: string; text?: string; blob?: string }[] }>;",
   },
-  /** Reads a retained result whole, or pages it by page or UTF-8 byte offset. */
   {
     name: "result",
     budget: "hostCall",
@@ -45,7 +40,6 @@ export const GUEST_FUNCTIONS = [
     declaration:
       "result(id: string | Paged, options: { all: true }): Promise<Data>;\nresult(id: string | Paged, options?: { page?: number; offset?: number; maxBytes?: number }): Promise<{ text: string; hasMore: boolean; nextOffset?: number }>;",
   },
-  /** Fetches a skill's text by exact name, or one file it lists by relative path. */
   {
     name: "skill",
     budget: "hostCall",
@@ -53,19 +47,16 @@ export const GUEST_FUNCTIONS = [
     alias: { name: "skills", note: "models write connecta.skills, the top-level tool's name." },
     declaration: "skill(name: string, options?: { file?: string }): Promise<{ text: string }>;",
   },
-  /** Reports the run's remaining host calls, writes, and time to send calls. */
   {
     name: "budget",
     budget: "none",
     declaration: "budget(): Promise<{ hostCallsLeft: number; writesLeft: number; msLeft?: number }>;",
   },
-  /** Forwards a content block to the client; needs no await. */
   {
     name: "emit",
     budget: "emission",
     declaration: "emit(block: Block | Native | (Data & { content: Native[] })): PromiseLike<void>;",
   },
-  /** Tells the host a program read a result field off an unawaited call. */
   {
     name: "unawaited",
     budget: "once",
@@ -73,54 +64,28 @@ export const GUEST_FUNCTIONS = [
   },
 ] as const satisfies readonly GuestFunction[];
 
-/**
- * One guest function, under a one-line JSDoc purpose. `budget` is how the
- * host admits each call before its implementation runs, and it fixes the
- * wrapper the guest runtime installs.
- */
 type GuestFunction =
   | (GuestFunctionBase & {
-      /**
-       * Spends one host call on entry (M7, L4). Returns a Promise whose result
-       * fields mark an unawaited read (#1191).
-       */
       budget: "hostCall";
-      /** Wrap the runtime's local function of this name instead of `provider.<name>`. */
       wrapped?: true;
-      /** Bounded by hostCallTimeoutMs; a timeout names this starting stage. */
       deadline?: string;
-      /** A second, undeclared namespace name for the same function. */
       alias?: { name: string; note: string };
       declaration: string;
     })
   | (GuestFunctionBase & {
-      /**
-       * Spends no host call and has no attempt cap: it only reads the run's
-       * own counters, so calling it changes nothing it reports.
-       */
       budget: "none";
       declaration: string;
     })
   | (GuestFunctionBase & {
-      /**
-       * Spends no host call; the emission collector and an attempt cap bound it.
-       * Returns a tracked thenable whose unhandled rejection fails the run.
-       */
       budget: "emission";
       declaration: string;
     })
   | (GuestFunctionBase & {
-      /**
-       * Spends no host call; the first call per run is accepted and a second
-       * ends the run. Called only by the runtime, never on the namespace.
-       */
       budget: "once";
-      /** Names the bound in the run-ending refusal. */
       label: string;
     });
 
 interface GuestFunctionBase {
-  /** `connecta.<name>` in the guest and the provider function the host binds. */
   name: string;
 }
 

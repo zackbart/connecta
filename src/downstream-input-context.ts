@@ -67,8 +67,6 @@ export function assertNoPrivateStateEchoes(value: unknown, states: string[]): vo
   const refused = () =>
     new ConnectorCallError("input_required_invalid", "The downstream response exposes private continuation state.");
   try {
-    // Literal matching avoids constructing a regex from a 64 KiB opaque value.
-    // There is no credential length floor, and percent hex is case insensitive.
     const percent = (text: string) => text.replace(/%[0-9a-f]{2}/gi, (hex) => hex.toUpperCase());
     const forms = new Set<string>();
     for (const state of states)
@@ -130,7 +128,6 @@ export function assertNoPrivateStateEchoes(value: unknown, states: string[]): vo
     };
     if (visit(value)) throw refused();
   } catch {
-    // A privacy-check failure must never expose a matcher diagnostic or state.
     throw refused();
   }
 }

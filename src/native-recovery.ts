@@ -39,8 +39,6 @@ export function nativeRecovery(result: unknown, wireName?: string): unknown {
       ? nativeCallAction(action, error.code, wireName)
       : { host: "search", purpose: action.purpose };
   }
-  // Recovery text already uses the native wording: native pools build it with
-  // native route names. Only the address in retry text becomes the wire name.
   if (wireName && typeof error.operation === "string" && typeof error.retry === "string")
     error.retry = error.retry.replaceAll(error.operation, wireName);
   return {

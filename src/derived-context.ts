@@ -1,4 +1,3 @@
-// The Promise bridge shares its service entry only through explicit derivation.
 import { deriveView } from "./runtime/call.js";
 import type { ConnectorContext } from "./types.js";
 export function deriveContext<T extends ConnectorContext = ConnectorContext>(

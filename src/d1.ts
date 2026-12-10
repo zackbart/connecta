@@ -1,9 +1,3 @@
-// `@zackbart/connecta/d1`: connecta's storage on Cloudflare Workers.
-//
-// One D1 database holds everything: `d1Storage(db)` is the deployment's
-// `KVStorage`, and `d1ActivityStore(db)` its activity history. Both create
-// their tables on first use, so binding the database is the whole setup.
-
 import { d1Driver } from "./storage/d1-driver.js";
 import type { ActivityStore } from "./activity.js";
 import type { KVStorage } from "./types.js";

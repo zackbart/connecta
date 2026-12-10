@@ -6,6 +6,9 @@ import { encryptedCredentialVault } from "../src/credentials.js";
 import { createConnecta, customExecutor } from "../src/index.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
+import { operatorUi } from "../src/ui.js";
+import { fakeClerkAuth } from "./fixtures/http.js";
+import { CLERK_OPTIONS } from "./fixtures/ui.js";
 
 const executor = customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" });
 
@@ -351,6 +354,80 @@ describe("default logger", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("construction warnings", () => {
+  const warnings = (config: Record<string, unknown>): string[] => {
+    const warn = vi.fn();
+    unsafeCreateConnecta({
+      readOnly: false,
+      executor,
+      connectors: [],
+      logger: { debug() {}, info() {}, warn, error() {} },
+      ...config,
+    });
+    return warn.mock.calls.map((args) => args.map(String).join(" "));
+  };
+  const oauth: Connector = {
+    id: "crm",
+    listTools: async () => [],
+    callTool: async () => null,
+    startAuth: async () => ({ state: "auth_required", authorizationUrl: "https://crm.example/authorize" }),
+    finishAuth: async () => {},
+  };
+  const clerk = (frontendApiUrl: string) => fakeClerkAuth({ ...CLERK_OPTIONS, frontendApiUrl });
+
+  it("names an unset publicUrl when OAuth or inbound auth derives URLs from the request", () => {
+    expect(warnings({ connectors: [oauth] }).some((line) => line.includes("publicUrl is unset"))).toBe(true);
+    expect(
+      warnings({ connectors: [oauth], publicUrl: "https://connecta.example" }).some((line) =>
+        line.includes("publicUrl is unset"),
+      ),
+    ).toBe(false);
+  });
+
+  it("names an OAuth callback with no verifyState, which the route refuses", () => {
+    expect(warnings({ connectors: [oauth] }).some((line) => line.includes('"crm" has an OAuth callback with no'))).toBe(
+      true,
+    );
+    expect(
+      warnings({ connectors: [{ ...oauth, verifyState: async () => true }] }).some((line) =>
+        line.includes("OAuth callback with no"),
+      ),
+    ).toBe(false);
+  });
+
+  it("names a credential test hook that cannot test the declared shape", () => {
+    const mismatched: Connector = {
+      id: "notes",
+      listTools: async () => [],
+      callTool: async () => null,
+      credential: { label: "Token" },
+      testCredentials: async () => ({ ok: true }),
+    };
+    expect(
+      warnings({ connectors: [mismatched] }).some((line) => line.includes('"notes" cannot test its credential')),
+    ).toBe(true);
+  });
+
+  it("names branding values the page drops, since the page renders its default without them", () => {
+    const lines = warnings({
+      ui: operatorUi({ branding: { productUrl: "javascript:alert(1)", theme: { accent: "red;}" } } }),
+    });
+    expect(lines.some((line) => line.includes("branding productUrl dropped"))).toBe(true);
+    expect(lines.some((line) => line.includes("accent must be a hex color"))).toBe(true);
+  });
+
+  it("names a dropped uiAuth URL only for the first provider that offers one, the one the page renders", () => {
+    const uiAuthDropped = (auth: unknown[]) =>
+      warnings({
+        auth,
+        maintainers: [{ namespace: "https://clerk.example.com", id: "alice" }],
+        publicUrl: "https://connecta.example",
+      }).some((line) => line.includes("uiAuth.frontendApiUrl"));
+    expect(uiAuthDropped([clerk("http://clerk.example.com")])).toBe(true);
+    expect(uiAuthDropped([clerk("https://clerk.example.com"), clerk("http://clerk.example.com")])).toBe(false);
   });
 });
 

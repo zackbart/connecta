@@ -1,3 +1,5 @@
+const CLERK_CAPTCHA_ORIGIN = "https://challenges.cloudflare.com";
+
 /** Common headers for HTML, including script-free status and error pages. */
 export function htmlSecurityHeaders(
   initial: HeadersInit,
@@ -5,11 +7,8 @@ export function htmlSecurityHeaders(
 ): Headers {
   const headers = new Headers(initial);
   const { clerkOrigin, nonce } = options;
-  // Clerk's CAPTCHA host is exact and only admitted with a validated loader
-  // origin. No wildcard or general HTTPS script permission is needed.
   const scripts =
-    `${nonce ? `'nonce-${nonce}' ` : ""}'self'` +
-    (clerkOrigin ? ` ${clerkOrigin} https://challenges.cloudflare.com` : "");
+    `${nonce ? `'nonce-${nonce}' ` : ""}'self'` + (clerkOrigin ? ` ${clerkOrigin} ${CLERK_CAPTCHA_ORIGIN}` : "");
   if (!headers.has("Content-Security-Policy")) {
     headers.set(
       "Content-Security-Policy",
@@ -17,7 +16,7 @@ export function htmlSecurityHeaders(
         (clerkOrigin
           ? `; connect-src 'self' ${clerkOrigin}; img-src 'self' https://img.clerk.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'`
           : "") +
-        (clerkOrigin ? "; frame-src https://challenges.cloudflare.com" : ""),
+        (clerkOrigin ? `; frame-src ${CLERK_CAPTCHA_ORIGIN}` : ""),
     );
   }
   if (headers.get("Content-Security-Policy")!.includes("frame-ancestors 'none'")) {

@@ -1,11 +1,10 @@
 import { resolveMaxResultBytes, type RegistryView } from "./registry.js";
 
-// Claude Code tool `_meta` keys: https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool
-// and https://code.claude.com/docs/en/mcp#mark-a-tool-to-load-upfront-or-stay-deferred
+// Upstream: https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool Claude Code's `anthropic/maxResultSizeChars` key, its 50,000-character default and 500,000 ceiling
+// Upstream: https://code.claude.com/docs/en/mcp#mark-a-tool-to-load-upfront-or-stay-deferred Claude Code's `anthropic/alwaysLoad` key
 const HOST_INLINE_RESULT_CHARS = 50_000;
 const HOST_RESULT_CEILING_CHARS = 500_000;
 
-/** Room past a tool's capped text for a truncation notice or page header, error facts, notes and counts. */
 const RESULT_ENVELOPE_CHARS = 8_192;
 
 export const ALWAYS_LOAD_META = { "anthropic/alwaysLoad": true } as const;

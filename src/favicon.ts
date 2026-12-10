@@ -1,4 +1,3 @@
-/** Build a dependency-free 32px ICO matching the default SVG "C" mark. */
 function buildIco(): Uint8Array {
   const size = 32;
   const directoryLength = 22;
@@ -10,22 +9,28 @@ function buildIco(): Uint8Array {
   const ico = new Uint8Array(directoryLength + imageLength);
   const view = new DataView(ico.buffer);
 
-  view.setUint16(0, 0, true); // reserved
-  view.setUint16(2, 1, true); // image type: icon
-  view.setUint16(4, 1, true); // image count
+  const reserved = 0;
+  const iconImageType = 1;
+  const imageCount = 1;
+  const colorPlanes = 1;
+  const bitsPerPixel = 32;
+  view.setUint16(0, reserved, true);
+  view.setUint16(2, iconImageType, true);
+  view.setUint16(4, imageCount, true);
   ico[6] = size;
   ico[7] = size;
-  view.setUint16(10, 1, true); // color planes
-  view.setUint16(12, 32, true); // bits per pixel
+  view.setUint16(10, colorPlanes, true);
+  view.setUint16(12, bitsPerPixel, true);
   view.setUint32(14, imageLength, true);
   view.setUint32(18, directoryLength, true);
 
   const dib = directoryLength;
   view.setUint32(dib, bitmapHeaderLength, true);
   view.setInt32(dib + 4, size, true);
-  view.setInt32(dib + 8, size * 2, true); // color image + transparency mask
-  view.setUint16(dib + 12, 1, true);
-  view.setUint16(dib + 14, 32, true);
+  const colorAndMaskHeight = size * 2;
+  view.setInt32(dib + 8, colorAndMaskHeight, true);
+  view.setUint16(dib + 12, colorPlanes, true);
+  view.setUint16(dib + 14, bitsPerPixel, true);
   view.setUint32(dib + 20, colorLength, true);
 
   const pixels = dib + bitmapHeaderLength;
