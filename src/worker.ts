@@ -262,7 +262,7 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
               // no lexical access to initialization or RPC dispatchers.
               const programName = guest ? "__connecta_user_program" : "__connecta_program";
               const imports =
-                'import Runner from "./connecta-runner.js";\n' + `import program from "./connecta-guest.js";\n`;
+                'import Runner from "./connecta-runner.js";\nimport program from "./connecta-guest.js";\n';
               const wrapper = guest ? `    const __connecta_program = (${guest.wrapper});\n` : "";
               const hardening = `
 const builtinAllowed = name => typeof name === "string" && name !== "module" && name !== "node:module" && name !== "process" && name !== "node:process";

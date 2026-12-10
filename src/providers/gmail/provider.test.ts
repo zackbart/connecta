@@ -2,7 +2,7 @@ import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // Gmail fixture regressions cover MIME composition (drafts, sends, replies and
 // forwards), mailbox writes, refusals, body selection, charsets, attachments
 // and bounds. Delegation, subjects and tokens are covered
-// by test/google-workspace-delegation.test.ts.
+// by test/google-workspace-delegation.node.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { requestSentSecrets } from "../../sent-secrets.js";

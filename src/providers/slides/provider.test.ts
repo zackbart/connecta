@@ -1,7 +1,7 @@
 import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // Google Slides fixture regressions cover paging, cursor binding, result bounds,
 // translation, refusals and write outcomes. Delegation, subjects and tokens
-// are covered by test/google-workspace-delegation.test.ts.
+// are covered by test/google-workspace-delegation.node.test.ts.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

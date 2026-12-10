@@ -3,7 +3,7 @@ import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // each tool sends, the projections it returns, the pages and caps it reads
 // under, and the safety class of every tool — H1, H9, H10, and H11 for this
 // provider. Delegation, subjects, and tokens are
-// test/google-workspace-delegation.test.ts; only the no-caller refusal is
+// test/google-workspace-delegation.node.test.ts; only the no-caller refusal is
 // repeated here, because it is this connector's own front door.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";

@@ -1,3 +1,4 @@
+// Node-only: races two real node:sqlite connections over one database file.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/bytes.js";
 import { encryptedCredentialVault } from "../src/credentials.js";

@@ -43,9 +43,7 @@ export class BrowserStorage extends Context.Service<BrowserStorage, BrowserStora
           try {
             if (value === null) localStorage.removeItem(tokenKey);
             else localStorage.setItem(tokenKey, value);
-          } catch {
-            return;
-          }
+          } catch {}
         },
         readNavHint: () => {
           try {
@@ -59,9 +57,7 @@ export class BrowserStorage extends Context.Service<BrowserStorage, BrowserStora
           try {
             if (hint === null) sessionStorage.removeItem(NAV_HINT_KEY);
             else sessionStorage.setItem(NAV_HINT_KEY, JSON.stringify(hint));
-          } catch {
-            return;
-          }
+          } catch {}
         },
       }),
     ),

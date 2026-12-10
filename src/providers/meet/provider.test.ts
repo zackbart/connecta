@@ -1,6 +1,6 @@
 import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // The Google Meet connection. Delegation, subjects, tokens and OAuth mode live
-// in test/google-workspace-delegation.test.ts. This suite covers Meet's own
+// in test/google-workspace-delegation.node.test.ts. This suite covers Meet's own
 // behavior: resource-name requests, filters, cursors, settings masks, cuts and
 // hatch admission.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

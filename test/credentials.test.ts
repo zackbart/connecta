@@ -79,8 +79,8 @@ describe("storedCredentialShape", () => {
     },
   ];
 
-  for (const testCase of cases) {
-    it(testCase.name, () => {
+  for (const { name, ...testCase } of cases) {
+    it(name, () => {
       const result = storedCredentialShape(testCase.declaration, testCase.stored);
       expect(result.state).toBe(testCase.state);
       if (result.state === "mismatch") {

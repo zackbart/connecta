@@ -122,7 +122,7 @@ function main() {
     writeFileSync(file, changelog.slice(0, insertion) + section + changelog.slice(insertion));
     for (const entry of entries) unlinkSync(entry.file);
   } catch (error) {
-    throw new Error(`Changelog assembly failed: ${error.message}. Recover with: ${recovery}`);
+    throw new Error(`Changelog assembly failed: ${error.message}. Recover with: ${recovery}`, { cause: error });
   }
   console.log(
     `Assembled ${entries.length} fragments into ${version}. Review and commit CHANGELOG.md and the deletions.`,

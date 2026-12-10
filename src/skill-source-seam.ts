@@ -251,9 +251,7 @@ export function bindSkillSources(
           source: source.id,
           code: declared.has(code) ? code : "unknown",
         });
-      } catch {
-        return;
-      }
+      } catch {}
     };
     const bound: BoundSkillSource = Object.freeze({
       id: source.id,

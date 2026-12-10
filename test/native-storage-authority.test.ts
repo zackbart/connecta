@@ -121,7 +121,7 @@ describe("current storage authority", () => {
         const { store, shells, nativeCalls, prototype } = fixture(inherited),
           view = namespace(store);
         const receiver = inherited ? prototype : store;
-        const saved = Reflect.get(receiver, key) as Function;
+        const saved = Reflect.get(receiver, key) as (...args: unknown[]) => unknown;
         const decorated = vi.fn(function (this: KVStorage, ...values: unknown[]) {
           return Reflect.apply(saved, this, values);
         });

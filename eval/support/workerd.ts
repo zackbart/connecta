@@ -331,7 +331,7 @@ export async function wranglerDev(options: {
         await waitForHealth(origin, proc.child, proc.output, bootMs);
       } catch (error) {
         await stopProcess(proc.child);
-        throw new Error(`${String(error)}\n${proc.output()}`);
+        throw new Error(`${String(error)}\n${proc.output()}`, { cause: error });
       }
     });
   } catch (error) {
@@ -367,7 +367,7 @@ export async function wranglerDev(options: {
           await waitForHealth(origin, live.child, live.output, bootMs);
         } catch (error) {
           await stopProcess(live.child);
-          throw new Error(`${String(error)}\n${live.output()}`);
+          throw new Error(`${String(error)}\n${live.output()}`, { cause: error });
         }
       });
     },

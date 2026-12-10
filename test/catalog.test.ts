@@ -43,7 +43,7 @@ describe("compactSchema const", () => {
     };
 
     const rendered = compactSchema(schema);
-    expect(rendered).toBe('{ type: "emoji", emoji: string } | ' + '{ type: "external", external: { url: string } }');
+    expect(rendered).toBe('{ type: "emoji", emoji: string } | { type: "external", external: { url: string } }');
     expect(rendered).toContain('"emoji"');
     expect(rendered).toContain('"external"');
   });

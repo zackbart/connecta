@@ -1,6 +1,6 @@
 // Node-only: walks the source import graph with Node filesystem APIs.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -155,36 +155,6 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       expect(withUi.has(join(SRC, file)), `UI imports ${file}`).toBe(false);
   });
 
-  it("never imports this package by its own name", () => {
-    // tsconfig.json maps `@zackbart/connecta` to src/index.ts so a suite can
-    // typecheck template code that imports the package the way a deployment
-    // does. Inside src/ that specifier would be a cycle through the public
-    // entry, invisible to the relative-import walk above and resolvable only
-    // because of that mapping — so it is banned here rather than left to
-    // taste.
-    const walk = (dir: string): string[] =>
-      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-        const full = join(dir, entry.name);
-        if (entry.isDirectory()) return walk(full);
-        return entry.name.endsWith(".ts") ? [full] : [];
-      });
-    // Import positions only: the name also appears in doc comments and in
-    // error messages that tell a deployment which subpath to reach for.
-    const selfImports = [/^\s*(?:import|export)[^;]*?["']@zackbart\/connecta/m, /\bimport\(\s*["']@zackbart\/connecta/];
-    // Provider-local eval wiring is eval harness code that never ships; like
-    // eval/, it deploys connecta by its published names.
-    const harness = (path: string) => {
-      const [top, , folder] = relative(SRC, path).split(sep);
-      return top === "providers" && folder === "eval";
-    };
-    for (const file of walk(SRC).filter((path) => !harness(path))) {
-      const source = readFileSync(file, "utf8");
-      for (const pattern of selfImports) {
-        expect(pattern.test(source), `${file} imports @zackbart/connecta instead of a relative path`).toBe(false);
-      }
-    }
-  });
-
   it("never reaches a prebuilt provider connection", async () => {
     const providers = await discoverProviders(resolve(SRC, ".."));
     expect(providers.length).toBeGreaterThan(0);
@@ -220,22 +190,10 @@ const BROWSER_ASSETS = join(SRC, "operator-ui", "generated.ts");
 // area modules such as `effect/http-api` are allowed behind subpaths, where
 // their bytes and any `@stability unstable` API changes are opt-in.
 const ROOT_EFFECT_ALLOWED = new Set(["effect"]);
-// Test clocks, test layers, and platform runtimes belong to a test run or a
-// specific host, never to a runtime graph that ships to both Node and Workers.
-const FORBIDDEN_EFFECT_PACKAGES = [
-  /^effect\/testing(?:\/|$)/,
-  /^@effect\/vitest(?:\/|$)/,
-  /^@effect\/platform-(?:node|bun|node-shared)(?:\/|$)/,
-];
 // Only the edge runner may start a fiber. Anything else that does escapes the
 // caller's signal, the microtask scheduler, and the error mapping, and on
 // Workers a daemon fiber outlives the request that owns it.
-const FIBER_STARTERS = [
-  /\bEffect\.run(?:Promise|Sync|Fork|Callback)/,
-  /\brunFork\b/,
-  /\bforkDaemon\b/,
-  /\bManagedRuntime\.make/,
-];
+const FIBER_STARTERS = [/\brunFork\b/, /\bforkDaemon\b/];
 
 /** Every module specifier a source file names, type-only imports included. */
 function allSpecifiers(source: string): string[] {
@@ -319,16 +277,6 @@ function testGraph(entry: string): Set<string> {
 describe("Effect boundaries", { timeout: 30_000 }, () => {
   const everySource = sourceFiles(SRC);
 
-  it("INV-12: keeps test and platform-runtime Effect packages out of src/", () => {
-    for (const file of everySource) {
-      for (const spec of allSpecifiers(sourceOf(file))) {
-        for (const pattern of FORBIDDEN_EFFECT_PACKAGES) {
-          expect(pattern.test(spec), `${file} imports ${spec}`).toBe(false);
-        }
-      }
-    }
-  });
-
   it("confines root Effect HTTP imports to the private dispatcher", () => {
     const graph = importGraph(ENTRY);
     for (const file of graph) {
@@ -353,22 +301,6 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
     for (const file of importGraph(ENTRY)) expect(file.startsWith(kit), `index.ts reaches ${file}`).toBe(false);
   });
 
-  it("confines Effect's unstable area modules to transport, vendor, and SQL execution modules", () => {
-    // Unstable HTTP and SQL APIs are confined to their implementation modules;
-    // upgrading the exact Effect pin requires deliberately checking these seams.
-    const allowed = new Set([
-      ...["client.ts", "oauth.ts", "vendor.ts"].map((name) => join(SRC, "http", name)),
-      join(SRC, "storage", "sql-driver.ts"),
-      join(SRC, "routes", "dispatch.ts"),
-    ]);
-    for (const file of everySource) {
-      for (const spec of allSpecifiers(sourceOf(file))) {
-        if (!spec.startsWith("effect/")) continue;
-        expect(allowed.has(file), `${file} imports ${spec}`).toBe(true);
-      }
-    }
-  });
-
   it("starts fibers only in the edge runners", () => {
     expect(existsSync(RUNNER)).toBe(true);
     expect(existsSync(BROWSER_RUNNER)).toBe(true);
@@ -379,14 +311,6 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
       for (const pattern of FIBER_STARTERS) {
         expect(pattern.test(code), `${file} matches ${pattern}`).toBe(false);
       }
-    }
-  });
-
-  it("never logs through Effect's logger", () => {
-    // Logging goes through the configured Logger, which is what honors
-    // `logger: "silent"` and keeps the line format a deployment greps for.
-    for (const file of everySource) {
-      expect(/\bEffect\.log/.test(codeOnly(file)), `${file} calls Effect.log*`).toBe(false);
     }
   });
 

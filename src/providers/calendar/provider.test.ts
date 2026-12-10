@@ -1,6 +1,6 @@
 import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // The Google Calendar connection. Delegation, subjects, and tokens live in
-// test/google-workspace-delegation.test.ts; whole workflows in the provider's
+// test/google-workspace-delegation.node.test.ts; whole workflows in the provider's
 // outcome journeys. This suite covers request shapes, guest-list
 // preservation under concurrent edits, group free/busy, argument refusals,
 // withheld join secrets and hatch refusals.

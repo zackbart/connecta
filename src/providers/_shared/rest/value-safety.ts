@@ -1606,7 +1606,7 @@ function resourcePass(
       let copy = out[partial];
       if (!isRecord(copy)) continue;
       for (const path of [...(innerRule.paths ?? []), ...(innerRule.withheld ?? [])]) copy = applyPath(copy, path);
-      out = { ...out, [partial]: copy };
+      out[partial] = copy;
     }
   }
   const rule = typed(value, resources.key, resources.rules, any);

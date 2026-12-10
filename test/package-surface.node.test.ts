@@ -271,7 +271,7 @@ describe("public package boundary", () => {
     expect(resolved, "@cloudflare/codemode is not in the lockfile").toBeTruthy();
     expect(
       satisfiesCaretRange(resolved ?? "", published ?? ""),
-      `locked @cloudflare/codemode ${resolved} is outside the published ` + `peer range ${published}`,
+      `locked @cloudflare/codemode ${resolved} is outside the published peer range ${published}`,
     ).toBe(true);
     // A range in the manifest and a different one in the prose a deployment
     // follows is the same drift one file over.
