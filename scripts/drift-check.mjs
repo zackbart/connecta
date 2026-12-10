@@ -795,7 +795,7 @@ async function main() {
         findings: unrecorded.map((key) => ({
           ...parseOperation(key),
           kind: "operation-unrecorded",
-          detail: `${key}: the provider sends this operation, but no endpoint row records its contract`,
+          detail: `${key}: the provider sends this operation, but no endpoint row records its contract; add { "operation": "${key}" } to an endpoints check, then run pnpm run providers:check --record --provider ${provider}`,
         })),
       });
     }

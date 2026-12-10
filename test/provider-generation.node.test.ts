@@ -269,7 +269,7 @@ describe("provider folder generation", () => {
     const before = snapshot(root);
     const result = run(root);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`src/providers/alpha: missing required file ${file}`);
+    expect(result.stderr).toContain(`src/providers/alpha: missing ${file};`);
     expect(snapshot(root)).toEqual(before);
   });
 

@@ -253,9 +253,12 @@ async function loadDefinition(provider, skills) {
     !Number.isSafeInteger(baselineGzip) ||
     baselineGzip < 0 ||
     Object.keys(rest).length > 0 ||
-    (note !== undefined && typeof note !== "string")
+    (note !== undefined && (typeof note !== "string" || !note.startsWith(`./providers/${provider.name} `)))
   )
-    fail(provider.name, "definition requires valid bundle baselineGzip and optional note, and no cap");
+    fail(
+      provider.name,
+      `definition requires bundle.baselineGzip (the gzip bytes pnpm run check:bundle reports for ./providers/${provider.name} after pnpm run build), an optional note starting "./providers/${provider.name} ", and no cap`,
+    );
   if (
     definition.readme !== undefined &&
     (typeof definition.readme !== "string" || !definition.readme.trim() || /[\r\n]/.test(definition.readme))

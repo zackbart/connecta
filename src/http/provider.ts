@@ -125,6 +125,7 @@ interface ApiProviderDefinition<O extends ProviderOptions> extends Omit<Provider
   readonly connectionErrors?: (options: Readonly<O>) => VendorErrors<any>;
   readonly safety: (options: Readonly<O>) => SafetyOptions;
   readonly result?: ConnectOptions["result"];
+  /** Capture declared classifier facts on successful responses too; set it only when `result` classifies an in-band refusal from them. */
   readonly inBandRefusals?: ConnectOptions["inBandRefusals"];
   readonly probe: {
     /** A candidate problem returned before authentication or dispatch. */

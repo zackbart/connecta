@@ -110,7 +110,7 @@ export function validateRecord(record, name) {
     record.provider === name &&
     Array.isArray(record.checks) &&
     record.checks.length >
-      0, `${name}'s drift record requires version 1 or 2, matching provider, and non-empty checks`);
+      0, `${name}'s drift record requires version 1 or 2, matching provider, and non-empty checks; with nothing to automate, add a manual check with an https source, a reason and lastVerified`);
   if (record.version === DRIFT_VERSION) validateGenerated(record);
 }
 
