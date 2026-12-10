@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { dirname, relative, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   PENDING,
@@ -32,6 +32,17 @@ const MEMBER_LISTS = {
   TSEnumDeclaration: (node) => node.members ?? [],
 };
 const SKIPPED_KEYS = new Set(["init", "value", "decorators"]);
+const FUNCTION_LIKE = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "TSDeclareFunction",
+  "TSMethodSignature",
+  "TSFunctionType",
+  "TSConstructorType",
+  "TSCallSignatureDeclaration",
+  "TSConstructSignatureDeclaration",
+]);
 
 function exportedAnchors(program, visitorKeys) {
   const anchors = new Set();
@@ -43,6 +54,7 @@ function exportedAnchors(program, visitorKeys) {
   const visitTypes = (node) => {
     if (!node || typeof node.type !== "string") return;
     for (const member of MEMBER_LISTS[node.type]?.(node) ?? []) anchors.add(member.range[0]);
+    if (FUNCTION_LIKE.has(node.type)) for (const param of node.params) anchors.add(param.range[0]);
     for (const key of visitorKeys[node.type] ?? []) {
       if (SKIPPED_KEYS.has(key)) continue;
       const value = node[key];
@@ -67,17 +79,14 @@ function exportedAnchors(program, visitorKeys) {
 }
 
 function reportStalePending(context) {
-  const tracked = new Set(
-    execFileSync("git", ["ls-files", "-z", "--", ...PENDING], { cwd: root, encoding: "utf8" }).split("\0"),
-  );
   const { text } = context.sourceCode;
   for (const file of PENDING) {
-    if (tracked.has(file) && SOURCE.test(file) && !exemptFile(file)) continue;
+    if (SOURCE.test(file) && !exemptFile(file) && existsSync(join(root, file))) continue;
     const at = text.indexOf(JSON.stringify(file));
     const start = context.sourceCode.getLocFromIndex(at);
     context.report({
       loc: { start, end: { line: start.line, column: start.column + file.length + 2 } },
-      message: `PENDING names ${file}, which is not a tracked source file the rule checks: remove the entry.`,
+      message: `PENDING names ${file}, which is not a source file the rule checks: remove the entry.`,
     });
   }
 }
