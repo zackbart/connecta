@@ -3,9 +3,8 @@ import { encryptedCredentialVault } from "../../src/credentials.js";
 import { ConnectorCallError } from "../../src/errors.js";
 import { memoryStorage } from "../../src/storage/memory.js";
 import type { Connector, Executor } from "../../src/types.js";
-import { createTestConnecta, required } from "../helpers.js";
+import { createTestConnecta, required, TEST_VAULT_KEY } from "../helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./http.js";
-import { CREDENTIAL_KEY } from "./ui.js";
 
 export const HANDOFF_BASE = "https://connecta.test";
 export const SHORT_CONNECT_LINK = /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/;
@@ -27,7 +26,7 @@ export function handoffFixture(options: {
   executor?: Executor;
 } = {}) {
   const storage = memoryStorage();
-  const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+  const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
   const sign = vi.spyOn(vault, "signOAuthHandoff");
   let connected = false;
   let state = "";

@@ -26,11 +26,10 @@ import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { modernRequest } from "./fixtures/client-identity.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { activitySink, createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
+import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const SECRET = "zq7-echo/+with=encoding";
-const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -471,7 +470,7 @@ describe("call-scoped sent credentials", () => {
   });
 
   it("INV-5: a vault-backed matcher handles 10,000 rows without recompiling for each string", async () => {
-    const vault = new CredentialVault(memoryStorage(), KEY);
+    const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
     const values = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`key${i}`, `${SECRET}-${i}`]));
     await vault.setAll("bench", values, "test-user");
     const ctx = connectorContext();
@@ -522,7 +521,7 @@ describe("call-scoped sent credentials", () => {
 
   it("INV-5: custom connector errors are redacted before classification truncates their diagnostic", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("custom", SECRET, "test-user");
     const escaped = SECRET.split("")
       .map((char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
@@ -550,7 +549,7 @@ describe("call-scoped sent credentials", () => {
     async (form) => {
       const token = 'credential/"with-escapes';
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("remote", token, "test-user");
       const serialized = JSON.stringify({
         echo: form === "fragment" ? token.slice(3, -3) : token,
@@ -794,7 +793,7 @@ describe("call-scoped sent credentials", () => {
     "INV-5 INV-6: api credential slots redact %s diagnostics and query-key echoes",
     async (kind) => {
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("api", SECRET, "test-user");
       vi.stubGlobal("fetch", async (input: string | URL) => {
         expect(new URL(input).searchParams.get("api_key")).toBe(SECRET);

@@ -15,13 +15,20 @@ import { providerCallContext, providerRequests } from "../src/provider-call.js";
 import { oauthFlowKeys, oauthGrantKeys, scopes } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ConnectorContext, InboundAuth, KVStorage } from "../src/types.js";
-import { createTestConnecta, fetchTestUiDetails, makeRegistry, required, silentLogger } from "./helpers.js";
+import {
+  createTestConnecta,
+  fetchTestUiDetails,
+  makeRegistry,
+  required,
+  silentLogger,
+  TEST_VAULT_KEY,
+} from "./helpers.js";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { inMemoryDownstream, throwingTransport } from "./fixtures/downstream-mcp.js";
 import { connectorContext as ctx, deferred } from "./fixtures/misc.js";
 import { bindCallback, callbackAuth, consentKey, oauthVault, seedGrant, storedGrant } from "./fixtures/oauth.js";
-import { CLERK_OPTIONS, CREDENTIAL_KEY } from "./fixtures/ui.js";
+import { CLERK_OPTIONS } from "./fixtures/ui.js";
 
 beforeEach(() => {
   installOwnedTransport();
@@ -78,7 +85,7 @@ const scope = (storage: KVStorage, sealer?: ReturnType<typeof vaultOAuthSealer>)
   attachOAuthSealer({ ...ctx(storage), requestScope: {} }, sealer);
 /** A pending consent's URL is stored only sealed, so Continue needs a sealing vault. */
 const flowSealer = () =>
-  vaultOAuthSealer(new CredentialVault(memoryStorage(), CREDENTIAL_KEY), "svc", undefined, silentLogger);
+  vaultOAuthSealer(new CredentialVault(memoryStorage(), TEST_VAULT_KEY), "svc", undefined, silentLogger);
 const connector = () => remoteMcp("svc", { url: mcpUrl, auth: { type: "oauth" }, versionNegotiation: "legacy" });
 const clientOf = (url: string | undefined) => new URL(required(url)).searchParams.get("client_id");
 const stateOf = (url: string | undefined) => required(new URL(required(url)).searchParams.get("state") ?? undefined);
@@ -1794,7 +1801,7 @@ describe("remoteMcp() dispatched refresh grants", () => {
   type Sealer = ReturnType<typeof vaultOAuthSealer>;
 
   const sealer = (): Sealer =>
-    vaultOAuthSealer(new CredentialVault(memoryStorage(), CREDENTIAL_KEY), "svc", undefined, silentLogger);
+    vaultOAuthSealer(new CredentialVault(memoryStorage(), TEST_VAULT_KEY), "svc", undefined, silentLogger);
   const client = { client_id: "connecta-client", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" };
 
   /** A grant at `https://auth.example` holding `refresh-old`, sealed when `seal` is given. */
@@ -2217,7 +2224,7 @@ describe("remoteMcp() early renewal before dispatch", () => {
   const layouts = ["plaintext", "sealed"] as const;
   const sealerFor = (layout: (typeof layouts)[number]): Sealer | undefined =>
     layout === "sealed"
-      ? vaultOAuthSealer(new CredentialVault(memoryStorage(), CREDENTIAL_KEY), "svc", undefined, silentLogger)
+      ? vaultOAuthSealer(new CredentialVault(memoryStorage(), TEST_VAULT_KEY), "svc", undefined, silentLogger)
       : undefined;
   const client = { client_id: "connecta-client", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" };
   const tokens = (expiresIn?: number) => ({

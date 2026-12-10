@@ -1,10 +1,15 @@
-import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // Google Drive fixture regressions cover bounded/ranged reads, cursors,
 // size guards, uploads and refusals. Delegation, subjects and tokens are covered
 // by test/google-workspace-delegation.node.test.ts, including both transports.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  googleHarness,
+  type GoogleCall,
+  type GoogleReply,
+  type GoogleRoute,
+} from "../../../test/fixtures/google-provider.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { drive } from "./index.js";
 import { driveIndex } from "./lib/hatch.js";
@@ -14,10 +19,10 @@ import candidates from "./evidence/value-safety.json";
 import source from "./evidence/openapi.json";
 import { accessTokens } from "../../access-tokens.js";
 import { issueAgentToken } from "../../../test/helpers/agent-tokens.js";
-import { readJsonRpc } from "../../../test/fixtures/http.js";
+import { mcpRpc, readJsonRpc } from "../../../test/fixtures/http.js";
 import { memoryStorage } from "../../storage/memory.js";
 import { createTestConnecta, makeRegistry, silentLogger } from "../../../test/helpers.js";
-import type { AuthenticatedIdentity, Connector, ConnectorContext } from "../../types.js";
+import type { AuthenticatedIdentity, Connector } from "../../types.js";
 
 // The final-size guard is the last word on every result, and every source is
 // budgeted before it, so nothing ordinary reaches it. The sizing module passes
@@ -32,98 +37,16 @@ vi.mock("../_shared/google/result-size.js", async (importOriginal) => {
 });
 
 const ACCESS_TOKEN = "q7J4x9N2v6C8r3L5";
-const TOKEN_URL = "https://oauth2.googleapis.com/token";
-
-interface ApiCall {
-  url: URL;
-  method: string;
-  headers: Headers;
-  /** A JSON body, parsed. */
-  body: any;
-  /** A raw body, as bytes. */
-  raw: Uint8Array | undefined;
-}
-
-interface Reply {
-  status?: number;
-  /** JSON body. */
-  body?: unknown;
-  /** Text or bytes body, sent as is with `contentType`. */
-  payload?: string | Uint8Array;
-  contentType?: string;
-  /** A streamed body, for reads that must stop early or replies that break. */
-  stream?: ReadableStream<Uint8Array>;
-  /** Response headers beyond the content type. */
-  headers?: Record<string, string>;
-  /** Send nothing back at all: the connection fails after the request left. */
-  network?: true;
-}
-
-type Route = (call: ApiCall) => Reply | undefined;
-
-const calls: ApiCall[] = [];
-let tokenCalls = 0;
-let sharedStorage = memoryStorage();
-let route: Route = () => undefined;
-const realFetch = globalThis.fetch;
-
+const harness = googleHarness(drive, {
+  name: "files",
+  purpose: "Church staff documents",
+  subject: "pastor@church.example",
+  accessToken: ACCESS_TOKEN,
+});
+const { calls, connection, context, call } = harness;
 beforeEach(() => {
-  sharedStorage = memoryStorage();
   sizing.oversized = undefined;
-  calls.length = 0;
-  tokenCalls = 0;
-  route = () => undefined;
-  globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
-    const url = String(input);
-    if (url === TOKEN_URL) {
-      tokenCalls += 1;
-      return Response.json({ access_token: ACCESS_TOKEN, expires_in: 3599 });
-    }
-    const call: ApiCall = {
-      url: new URL(url),
-      method: init.method ?? "GET",
-      headers: new Headers(init.headers),
-      body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
-      raw: init.body instanceof Uint8Array ? init.body : undefined,
-    };
-    calls.push(call);
-    const reply = route(call) ?? {};
-    if (reply.network) throw new TypeError("fetch failed: connection reset");
-    const headers = { "Content-Type": reply.contentType ?? "application/octet-stream", ...reply.headers };
-    if (reply.stream) return new Response(reply.stream, { status: reply.status ?? 200, headers });
-    if (reply.payload !== undefined) {
-      return new Response(reply.payload, { status: reply.status ?? 200, headers });
-    }
-    if (reply.status === 204) return new Response(null, { status: 204 });
-    return Response.json(reply.body ?? {}, {
-      status: reply.status ?? 200,
-      ...(reply.headers ? { headers: reply.headers } : {}),
-    });
-  }) as unknown as typeof fetch;
 });
-
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-let accounts = 0;
-function connection(overrides: Record<string, unknown> = {}): Connector {
-  accounts += 1;
-  return drive("files", {
-    purpose: "Church staff documents",
-    serviceAccount: { clientEmail: `drive-${accounts}@project.iam.gserviceaccount.com`, privateKey: PRIVATE_KEY },
-    subject: "pastor@church.example",
-    ...overrides,
-  } as Parameters<typeof drive>[1]);
-}
-
-function context(): ConnectorContext {
-  return { storage: sharedStorage, logger: silentLogger, baseUrl: "https://connecta.example" };
-}
-
-function call(connector: Connector, name: string, args: Record<string, unknown> = {}, ctx = context()): Promise<any> {
-  return connector.callTool(name, args, ctx) as Promise<any>;
-}
 
 const GOOGLE_ERROR = (code: number, reason: string, message: string) => ({
   status: code,
@@ -133,7 +56,7 @@ const GOOGLE_ERROR = (code: number, reason: string, message: string) => ({
 const serialized = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
 describe("reading content", () => {
-  function metadata(file: Record<string, unknown>): Route {
+  function metadata(file: Record<string, unknown>): GoogleRoute {
     return (request) =>
       request.url.searchParams.get("fields") ? { body: { id: "f1", name: "F", ...file } } : undefined;
   }
@@ -141,7 +64,7 @@ describe("reading content", () => {
   it("words a byte-bound cut as each surface reaches the tool, in whole phrases", async () => {
     // Two-byte characters: the result's bytes bind before maxChars does.
     const meta = metadata({ mimeType: "text/plain", size: "300000" });
-    route = (request) => meta(request) ?? { payload: "é".repeat(150_000), contentType: "text/plain" };
+    harness.route = (request) => meta(request) ?? { payload: "é".repeat(150_000), contentType: "text/plain" };
     const raise = async (routes: AgentRouteNames) => {
       const result = await call(
         connection(),
@@ -165,7 +88,7 @@ describe("reading content", () => {
     installOwnedTransport();
     const meta = metadata({ mimeType: "application/vnd.google-apps.document", capabilities: { canDownload: true } });
     const message = "Request refused.";
-    route = (request) => meta(request) ?? GOOGLE_ERROR(403, "exportSizeLimitExceeded", message);
+    harness.route = (request) => meta(request) ?? GOOGLE_ERROR(403, "exportSizeLimitExceeded", message);
     const failure = await call(connection(), "get_file_content", { fileId: "f1" }).catch((error) => error);
     expect(failure).toMatchObject({
       code: "connector_call_failed",
@@ -176,7 +99,7 @@ describe("reading content", () => {
 
     // Identical status and prose with a different reason gets its own verdict.
     calls.length = 0;
-    route = (request) => meta(request) ?? GOOGLE_ERROR(403, "domainPolicy", message);
+    harness.route = (request) => meta(request) ?? GOOGLE_ERROR(403, "domainPolicy", message);
     const policy = await call(connection(), "get_file_content", { fileId: "f1" }).catch((error) => error);
     expect(policy).toMatchObject({ code: "provider_permission_denied", retryable: false });
     expect(policy.message).toContain("domain policy");
@@ -195,7 +118,7 @@ describe("reading content", () => {
       ["get_file", { fileId: "f1" }, "name"],
       ["get_file_content", { fileId: "f1", maxChars: 2 }, "content"],
     ] as const) {
-      route = (request) =>
+      harness.route = (request) =>
         request.url.searchParams.get("alt") === "media"
           ? { payload: "abcdef", contentType: "text/plain" }
           : {
@@ -233,7 +156,7 @@ describe("reading content", () => {
       { method: "POST", path: "/files", query: { uploadType: "media" }, body: { name: "x" } },
     ]) {
       calls.length = 0;
-      const before = tokenCalls;
+      const before = harness.tokenCalls;
       const error = await call(connector, "drive_api_write", args).catch((e) => e);
       expect(error).toMatchObject({ code: "invalid_args" });
       if (args.path === "/files/f1/permissions") expect(error.message).toContain("share_file");
@@ -242,7 +165,7 @@ describe("reading content", () => {
           "transferOwnership is outside the Drive hatch: explicit ownership transfer and administrator authority are unavailable. Moving an item into a shared drive can still transfer its ownership to that drive.",
         );
       expect(calls).toEqual([]);
-      expect(tokenCalls).toBe(before);
+      expect(harness.tokenCalls).toBe(before);
     }
     for (const [tool, args] of [
       ["get_file", { fileId: "generateCseToken" }],
@@ -266,9 +189,9 @@ describe("reading content", () => {
           },
         }),
       },
-    ] as Reply[]) {
+    ] as GoogleReply[]) {
       calls.length = 0;
-      route = () => reply;
+      harness.route = () => reply;
       const error = await call(connector, "move_file", { fileId: "f1", folderId: "root" }).catch((e) => e);
       expect(error.message).not.toMatch(/outcome is unknown|may have been applied/);
       expect(error.writeOutcome).toBeUndefined();
@@ -278,14 +201,14 @@ describe("reading content", () => {
       ).toEqual(["GET"]);
     }
     calls.length = 0;
-    route = () => ({ body: { "pa[redacted]rents": ["old-1"] } });
+    harness.route = () => ({ body: { "pa[redacted]rents": ["old-1"] } });
     await expect(call(connector, "move_file", { fileId: "f1", folderId: "root" })).rejects.toMatchObject({
       code: "connector_call_failed",
     });
     expect(calls.map((c) => c.method)).toEqual(["GET"]);
     for (const parents of [[], ["old-1"], ["root"], undefined]) {
       calls.length = 0;
-      route = (r) =>
+      harness.route = (r) =>
         r.method === "GET"
           ? { body: parents === undefined ? {} : { parents } }
           : GOOGLE_ERROR(500, "backendError", "Move failed");
@@ -296,7 +219,7 @@ describe("reading content", () => {
     }
     for (const parents of [["[redacted]"], [`old-${ACCESS_TOKEN}-parent`], "[redacted]", null]) {
       calls.length = 0;
-      route = () => ({ body: { parents } });
+      harness.route = () => ({ body: { parents } });
       const error = await call(connector, "move_file", { fileId: "f1", folderId: "root" }).catch((e) => e);
       expect(error).toMatchObject({ code: "connector_call_failed" });
       expect(error.writeOutcome).toBeUndefined();
@@ -317,19 +240,19 @@ describe("reading content", () => {
       { mimeType: "text/plain", capabilities: { canDownload: "[redacted]" } },
     ]) {
       calls.length = 0;
-      route = () => ({ body: metadata });
+      harness.route = () => ({ body: metadata });
       await expect(call(connector, "get_file_content", { fileId: "f1" })).rejects.toMatchObject({
         code: "connector_call_failed",
       });
       expect(calls).toHaveLength(1);
     }
     calls.length = 0;
-    route = () => ({ body: { mimeType: "application/vnd.google-apps.folder", driveId: ACCESS_TOKEN } });
+    harness.route = () => ({ body: { mimeType: "application/vnd.google-apps.folder", driveId: ACCESS_TOKEN } });
     await expect(call(connector, "list_folder_items", { folderId: "folder1" })).rejects.toMatchObject({
       code: "connector_call_failed",
     });
     expect(calls).toHaveLength(1);
-    route = () => ({
+    harness.route = () => ({
       body: {
         id: "f1",
         resourceKey: "private",
@@ -343,10 +266,12 @@ describe("reading content", () => {
     const safe = await call(connector, "drive_api_read", { path: "/files/f1" });
     expect(JSON.stringify(safe)).not.toContain("private");
     expect(safe.data.appProperties.label).toBe("ok");
-    route = () => ({ body: { drives: [{ id: "sd1", backgroundImageLink: "https://example.com/private-image" }] } });
+    harness.route = () => ({
+      body: { drives: [{ id: "sd1", backgroundImageLink: "https://example.com/private-image" }] },
+    });
     const sharedDrives = await call(connector, "drive_api_read", { path: "/drives" });
     expect(sharedDrives.data.drives).toEqual([{ id: "sd1", backgroundImageLink: "[redacted]" }]);
-    route = () => ({ body: { revisions: [], nextPageToken: "more" } });
+    harness.route = () => ({ body: { revisions: [], nextPageToken: "more" } });
     const first = await call(connector, "drive_api_read", {
       path: "/files/f1/revisions",
       query: { fields: "revisions(id)" },
@@ -354,7 +279,7 @@ describe("reading content", () => {
     });
     expect(first.page.hasMore).toBe(true);
     expect(calls.at(-1)!.url.searchParams.get("fields")).toBe("revisions(id),nextPageToken");
-    route = () => ({ body: { revisions: [{ id: "v1", modifiedTime: "2026-01-01T00:00:00Z" }] } });
+    harness.route = () => ({ body: { revisions: [{ id: "v1", modifiedTime: "2026-01-01T00:00:00Z" }] } });
     const last = await call(connector, "drive_api_read", {
       path: "/files/f1/revisions",
       query: { fields: "revisions(id)" },
@@ -382,28 +307,12 @@ describe("reading content", () => {
     const rpc = async (pool: string, method: string, params: Record<string, unknown>) =>
       readJsonRpc(
         await app.fetch(
-          new Request(`https://connecta.example/agent/${pool}`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json, text/event-stream",
-              Authorization: `Bearer ${token}`,
-              "MCP-Protocol-Version": "2026-07-28",
-              "Mcp-Method": method,
-              ...(typeof params["name"] === "string" ? { "Mcp-Name": params["name"] } : {}),
-            },
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: 1,
-              method,
-              params: {
-                ...params,
-                _meta: {
-                  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                  "io.modelcontextprotocol/clientCapabilities": {},
-                },
-              },
-            }),
+          mcpRpc(method, params, {
+            baseUrl: "https://connecta.example",
+            agentPool: pool,
+            token,
+            id: 1,
+            modern: true,
           }),
         ),
       );
@@ -411,7 +320,7 @@ describe("reading content", () => {
       const catalog = await rpc("reads", "tools/list", {});
       expect(catalog.result.tools.some((t: any) => t.name === "files__drive_api_read")).toBe(true);
       expect(catalog.result.tools.some((t: any) => t.name === "files__WRITE__drive_api_write")).toBe(false);
-      route = () => ({ body: { id: "f1", name: "Review.pdf" } });
+      harness.route = () => ({ body: { id: "f1", name: "Review.pdf" } });
       calls.length = 0;
       const read = await rpc("native", "tools/call", {
         name: "files__drive_api_read",
@@ -438,7 +347,7 @@ describe("reading content", () => {
   });
 
   /** The body a range-honoring server sends for this request's Range header. */
-  function ranged(request: ApiCall, body: Uint8Array): Uint8Array {
+  function ranged(request: GoogleCall, body: Uint8Array): Uint8Array {
     const range = /^bytes=0-(\d+)$/.exec(request.headers.get("range") ?? "");
     return range ? body.subarray(0, Number(range[1]) + 1) : body;
   }
@@ -475,7 +384,7 @@ describe("reading content", () => {
     const total = 17 * 1024 * 1024;
     const { stream, seen, CHUNK } = lazyBody(total, 0x61);
     const meta = metadata({ mimeType: "text/plain", size: "5" });
-    route = (request) =>
+    harness.route = (request) =>
       meta(request) ?? { stream, contentType: "text/plain", headers: { "Content-Length": String(total) } };
     const result = await call(connection(), "get_file_content", { fileId: "f1", maxChars: 10 });
     expect(result.truncated).toContain("content");
@@ -491,7 +400,7 @@ describe("reading content", () => {
     // Metadata said one byte; the download is 2 MiB.
     const body = new Uint8Array(2 * 1024 * 1024).fill(7);
     const meta = metadata({ mimeType: "application/pdf", size: "1" });
-    route = (request) =>
+    harness.route = (request) =>
       meta(request) ?? {
         status: honors ? 206 : 200,
         payload: honors ? ranged(request, body) : body,
@@ -510,7 +419,7 @@ describe("reading content", () => {
 
   it("fails a 416 that does not say the file is empty", async () => {
     const meta = metadata({ mimeType: "text/plain", size: "5" });
-    route = (request) =>
+    harness.route = (request) =>
       meta(request) ?? {
         ...GOOGLE_ERROR(416, "requestedRangeNotSatisfiable", "Request range not satisfiable"),
         headers: { "Content-Range": "bytes */9" },
@@ -554,7 +463,7 @@ describe("every default result crosses into execute_code", { timeout: 60_000 }, 
       id: `r${index}`,
       name: worst(1_000),
     }));
-    route = (request) =>
+    harness.route = (request) =>
       request.url.searchParams.get("pageToken") === "second"
         ? { body: { files: [{ id: "last" }] } }
         : { body: { files: rows, nextPageToken: "second" } };
@@ -589,7 +498,7 @@ describe("every default result crosses into execute_code", { timeout: 60_000 }, 
 describe("an empty name search for a file id", () => {
   const FILE_ID = "1Xk9bQ2vR7mT4pL0sW3yZ8cN5dF6gH1jK";
   const searchFiles = (query: string, files: unknown[] = [], nextPageToken?: string) => {
-    route = (request) =>
+    harness.route = (request) =>
       request.url.pathname.endsWith("/files")
         ? { body: { files, ...(nextPageToken ? { nextPageToken } : {}) } }
         : undefined;
@@ -643,7 +552,7 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
 
   /** The first page, and its mid-page cursor, read with Drive's original order. */
   async function firstPage(connector: Connector, args: Record<string, unknown> = {}) {
-    route = () => ({ body: { files: rowsOf(ids), nextPageToken: "second" } });
+    harness.route = () => ({ body: { files: rowsOf(ids), nextPageToken: "second" } });
     const first = await call(connector, "search_files", { ...SMALL, ...args });
     expect(first.items.length).toBeGreaterThan(0);
     expect(first.items.length).toBeLessThan(ids.length);
@@ -656,7 +565,7 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
   ])("fails conflict, returning nothing, when the page comes back %s", async (_how, change) => {
     const connector = connection();
     const first = await firstPage(connector);
-    route = () => ({ body: { files: rowsOf(change([...ids])), nextPageToken: "second" } });
+    harness.route = () => ({ body: { files: rowsOf(change([...ids])), nextPageToken: "second" } });
     const failure = await call(connector, "search_files", { ...SMALL, cursor: first.page.nextCursor }).catch(
       (error) => error,
     );
@@ -667,7 +576,7 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
   it("INV-3: refuses cursors from another tool, arguments or delegated caller before any request", async () => {
     const connector = connection();
     const mid = (await firstPage(connector, { query: "name contains 'r'" })).page.nextCursor;
-    route = () => ({ body: { files: rowsOf(ids.slice(0, 3)), nextPageToken: "second" } });
+    harness.route = () => ({ body: { files: rowsOf(ids.slice(0, 3)), nextPageToken: "second" } });
     const boundary = (await call(connector, "search_files", { limit: 3 })).page.nextCursor;
     calls.length = 0;
     for (const [name, args] of [
@@ -690,7 +599,7 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
     const delegated = connection({
       subject: (who: AuthenticatedIdentity) => `${who.principal?.id}@org.example`,
     });
-    const registry = makeRegistry([delegated], { storage: sharedStorage });
+    const registry = makeRegistry([delegated], { storage: harness.storage });
     const callerContext = (id: string) =>
       registry
         .scoped({
@@ -706,7 +615,7 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
           },
         })
         .contextFor("files", "https://connecta.example");
-    route = (request) => {
+    harness.route = (request) => {
       const continued = request.url.searchParams.has("pageToken");
       const id = continued ? "second" : "first";
       return {
@@ -728,7 +637,7 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
       expect(first.items.map((item: any) => item.id)).toEqual(["first"]);
       expect(first.page.nextCursor).toBeTypeOf("string");
       const continuation = { ...args, cursor: first.page.nextCursor };
-      const before = { tokens: tokenCalls, requests: calls.length };
+      const before = { tokens: harness.tokenCalls, requests: calls.length };
       await expect(call(delegated, name, continuation, callerContext("bob"))).rejects.toMatchObject({
         code: "invalid_args",
       });
@@ -736,7 +645,7 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
       await expect(call(delegated, name, { ...args, cursor: unsigned }, callerContext("alice"))).rejects.toMatchObject({
         code: "invalid_args",
       });
-      expect({ tokens: tokenCalls, requests: calls.length }).toEqual(before);
+      expect({ tokens: harness.tokenCalls, requests: calls.length }).toEqual(before);
       for (const presentation of [
         { maxBytes: 65_536, fields: ["id"] },
         { maxBytes: 131_072, fields: name === "list_permissions" ? ["id", "role"] : ["id", "name"] },
@@ -754,7 +663,7 @@ describe("nothing is lost silently, and nothing outgrows its result", () => {
   describe("the final-size guard", () => {
     it("refuses an oversized read rather than return it", async () => {
       sizing.oversized = (value) => (value as any)?.id === "huge";
-      route = () => ({ body: { id: "huge" } });
+      harness.route = () => ({ body: { id: "huge" } });
       const failure = await call(connection(), "get_file", { fileId: "huge" }).catch((error) => error);
       expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false });
       expect(failure.message).toContain("nothing is returned");
@@ -765,7 +674,7 @@ describe("nothing is lost silently, and nothing outgrows its result", () => {
       const restore = installOwnedTransport();
       try {
         sizing.oversized = (value) => (value as any)?.trashed === true;
-        route = () => ({ body: { id: "f1", trashed: true } });
+        harness.route = () => ({ body: { id: "f1", trashed: true } });
         const failure = await call(connection(), "trash_file", { fileId: "f1" }).catch((error) => error);
         expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false });
         expect(failure.message).toContain("trash_file applied");
@@ -785,13 +694,13 @@ describe("nothing is lost silently, and nothing outgrows its result", () => {
       const prefix = "a".repeat(1_100);
       const page = (suffix: string) =>
         Array.from({ length: 100 }, (_, index) => ({ id: `${prefix}${suffix}${index}`, name: "n".repeat(1_900) }));
-      route = () => ({ body: { files: page("x"), nextPageToken: "more" } });
+      harness.route = () => ({ body: { files: page("x"), nextPageToken: "more" } });
       const connector = connection();
       const first = await call(connector, "search_files", { limit: 100, maxBytes: 65_536 });
       // Malformed ids are left out of the rows and named, never cut to match.
       expect(first.items[0].id).toBeUndefined();
       expect(first.items[0].truncated).toContain("id");
-      route = () => ({ body: { files: page("y"), nextPageToken: "more" } });
+      harness.route = () => ({ body: { files: page("y"), nextPageToken: "more" } });
       await expect(
         call(connector, "search_files", { limit: 100, maxBytes: 65_536, cursor: first.page.nextCursor }),
       ).rejects.toMatchObject({ code: "conflict" });

@@ -18,7 +18,7 @@ import { bindDiscoveryEndpoint } from "../src/discovery-health.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { sha256Hex } from "../src/bytes.js";
 import { connectorWith } from "./fixtures/connectors.js";
-import { makeRegistry } from "./helpers.js";
+import { makeRegistry, TEST_VAULT_KEY } from "./helpers.js";
 import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { sentSecretsForRequest } from "../src/sent-secrets.js";
@@ -30,7 +30,7 @@ const BASE = "https://connecta.test";
 describe("request-scoped catalog cache", () => {
   it("performs zero additional storage get/list calls on unchanged repeat searches", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     const connectors = ["records", "notes"].map((id) =>
       connectorWith({
         id,
@@ -136,7 +136,7 @@ describe("request-scoped catalog cache", () => {
 
   it.each(["invalidate", "set", "clear"])("revalidates credentials mid-request (%s)", async (operation) => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("records", "old-credential", "alice");
     const registry = makeRegistry(
       [
@@ -265,7 +265,7 @@ describe("request-scoped catalog cache", () => {
   });
   it("keeps private lexical visibility and cache partitions separate across fresh principal requests", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("private", "alice-token", "test", "alice");
     await vault.set("private", "bob-token", "test", "bob");
     const registry = makeRegistry(

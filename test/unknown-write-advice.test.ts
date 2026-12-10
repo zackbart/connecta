@@ -25,7 +25,7 @@ import type { AgentRouteNames, Connector, Executor } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { resendWording } from "./fixtures/resend-wording.js";
 import { PRIVATE_KEY } from "./fixtures/rsa.js";
-import { makeRegistry, silentLogger } from "./helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.example";
 
@@ -64,7 +64,7 @@ function catchingProgram(registry: ReturnType<typeof makeRegistry>, address: str
 
 async function vaulted(connectors: Connector[], id: string) {
   const storage = memoryStorage();
-  const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+  const vault = new CredentialVault(storage, TEST_VAULT_KEY);
   await vault.set(id, "sk_test_fixture", "fixture");
   return makeRegistry(connectors, { storage, credentialVault: vault });
 }

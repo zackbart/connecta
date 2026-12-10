@@ -51,7 +51,7 @@ import {
 import { requestSentSecrets } from "../../src/sent-secrets.js";
 import { memoryStorage } from "../../src/storage/memory.js";
 import type { Connector, ConnectorContext, Executor } from "../../src/types.js";
-import { makeRegistry, silentLogger } from "../helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "../helpers.js";
 
 const script = (await import(new URL("../../scripts/value-safety.mjs", import.meta.url).href)) as {
   VALUE_SAFETY_FORMAT: number;
@@ -791,7 +791,7 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
         for (const readOnly of [false, true]) {
           const connector = harness.connector();
           const storage = memoryStorage();
-          const credentialVault = new CredentialVault(storage, btoa("k".repeat(32)));
+          const credentialVault = new CredentialVault(storage, TEST_VAULT_KEY);
           await credentialVault.set(connector.id, credential, "operator");
           const writer = api("pins", {
             tools: [

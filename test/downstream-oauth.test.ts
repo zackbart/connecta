@@ -7,10 +7,9 @@ import { vaultOAuthSealer, type OAuthStateSealer } from "../src/oauth-sealing.js
 import { memoryStorage } from "../src/storage/memory.js";
 import { OAUTH_FLOW_TTL_SECONDS, oauthConnectKeys, oauthFlowKeys, oauthGrantKeys } from "../src/storage/keys.js";
 import type { KVStorage, Logger } from "../src/types.js";
-import { required, silentLogger } from "./helpers.js";
+import { required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { deferred, spyLogger } from "./fixtures/misc.js";
 import { consentKey, storedGrant } from "./fixtures/oauth.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 
 // The provider over layout 3: one grant record per owner (`oauth:grant`) and
 // one flow record per consent (`oauth:flow:<sha256(state)>`). The refresh coordinator and remoteMcp()'s
@@ -51,7 +50,7 @@ function provider(
 }
 
 function sealerFor(
-  key = CREDENTIAL_KEY,
+  key = TEST_VAULT_KEY,
   logger: Logger = silentLogger,
   connectorId = "svc",
   owner?: string,
@@ -730,7 +729,7 @@ describe("KvOAuthProvider sealed state", () => {
     const envelope = JSON.parse(sealed) as { sealed: string };
     await storage.set(GRANT, JSON.stringify({ ...envelope, sealed: flip(envelope.sealed) }));
     const tampered = spyLogger();
-    expect(await provider(storage, { sealer: sealerFor(CREDENTIAL_KEY, tampered.logger) }).tokens()).toBeUndefined();
+    expect(await provider(storage, { sealer: sealerFor(TEST_VAULT_KEY, tampered.logger) }).tokens()).toBeUndefined();
     expect(tampered.warnings()).toHaveLength(1);
 
     // A tampered verifier refuses its callback.
@@ -738,7 +737,7 @@ describe("KvOAuthProvider sealed state", () => {
     const flow = JSON.parse(required((await storage.get(key)) ?? undefined)) as { record: string };
     await storage.set(key, JSON.stringify({ ...flow, record: flip(flow.record) }));
     const consent = spyLogger();
-    expect(await provider(storage, { sealer: sealerFor(CREDENTIAL_KEY, consent.logger) }).verifyState(state)).toBe(
+    expect(await provider(storage, { sealer: sealerFor(TEST_VAULT_KEY, consent.logger) }).verifyState(state)).toBe(
       false,
     );
     expect(consent.warnings().join("\n")).toMatch(/"svc" has a sealed OAuth consent/);
@@ -758,8 +757,8 @@ describe("KvOAuthProvider sealed state", () => {
     expect(await provider(storage, { sealer: sealerFor() }).tokens()).toEqual(tokens);
 
     for (const sealer of [
-      sealerFor(CREDENTIAL_KEY, silentLogger, "other"),
-      sealerFor(CREDENTIAL_KEY, silentLogger, "svc", "owner-a"),
+      sealerFor(TEST_VAULT_KEY, silentLogger, "other"),
+      sealerFor(TEST_VAULT_KEY, silentLogger, "svc", "owner-a"),
     ]) {
       const elsewhere = memoryStorage();
       await elsewhere.set(GRANT, raw);
@@ -809,7 +808,7 @@ describe("retired OAuth layouts", () => {
         delete: vi.fn(backing.delete),
       };
       const logger = spyLogger();
-      const sealer = sealerFor(CREDENTIAL_KEY, logger.logger);
+      const sealer = sealerFor(TEST_VAULT_KEY, logger.logger);
       const open = vi.spyOn(sealer, "open");
       const p = provider(storage, { sealer });
       await expect(p.tokens(ctxA)).resolves.toBeUndefined();

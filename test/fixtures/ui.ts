@@ -4,13 +4,11 @@ import { machineAuth } from "../helpers/machine-auth.js";
 import { api } from "../../src/connectors/api.js";
 import { memoryStorage } from "../../src/storage/memory.js";
 import type { Connector } from "../../src/types.js";
-import { createTestConnecta, silentLogger } from "../helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "../helpers.js";
 import { fakeClerkAuth } from "./http.js";
 
 export const TOKEN = "test-token-123";
 export const BASE = "https://connecta.test";
-export const CREDENTIAL_KEY =
-  "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
 
 export const CLERK_OPTIONS = {
   frontendApiUrl: "https://clerk.example.com",
@@ -56,7 +54,7 @@ export function makeCredentialConnecta() {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage,
     publicUrl: BASE,
-    vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
   });
   return { connecta, storage };
 }
@@ -100,7 +98,7 @@ export function makeMultiCredentialConnecta() {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage,
     publicUrl: BASE,
-    vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
   });
   return { connecta, storage };
 }
@@ -129,7 +127,7 @@ export function makeFieldsWithSingleHookConnecta() {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage: memoryStorage(),
     publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     logger: silentLogger,
   });
   return { connecta, testCredential };
@@ -153,7 +151,7 @@ export function makeSingleWithFieldsHookConnecta() {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage: memoryStorage(),
     publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     logger: silentLogger,
   });
   return { connecta, testCredentials };
@@ -194,7 +192,7 @@ export function makeBothHooksConnecta(shape: CredentialShape) {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage: memoryStorage(),
     publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
   });
   return { connecta, testCredential, testCredentials };
 }
@@ -230,7 +228,7 @@ export function makeShapeDriftConnecta(
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage,
     publicUrl: BASE,
-    vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
   });
   return { connecta, testCredential, testCredentials };
 }

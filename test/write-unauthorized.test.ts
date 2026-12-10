@@ -21,7 +21,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
 import { classifyWriteOutcome } from "../src/write-outcome.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
-import { makeRegistry, required, silentLogger } from "./helpers.js";
+import { makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const SENTENCE =
@@ -103,7 +103,7 @@ function tickets(statuses: Record<string, number>, authBeforeExecution?: Evidenc
 /** A registry holding `connector`'s fixture credential. */
 async function registryFor(connector: Connector, values: Record<string, string> = { value: "fixture-secret" }) {
   const storage = memoryStorage();
-  const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+  const vault = new CredentialVault(storage, TEST_VAULT_KEY);
   await vault.setAll(connector.id, values, "fixture");
   return makeRegistry([connector], { storage, credentialVault: vault });
 }
@@ -330,7 +330,7 @@ describe("a write answered 401", () => {
     async (caught) => {
       const { connector, sent } = tickets({ "/tickets": 401 });
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.setAll("tickets", { value: "fixture-secret" }, "fixture");
       const registry = makeRegistry([connector], { storage, credentialVault: vault });
       const execute = createExecuteTool(

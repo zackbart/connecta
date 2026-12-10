@@ -29,7 +29,7 @@ import { gmail } from "../src/providers/gmail/index.js";
 import { accessTokenKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, InboundAuth, KVStorage } from "../src/types.js";
-import { createTestConnecta, silentLogger } from "./helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth, TEST_MACHINE_NAMESPACE } from "./helpers/machine-auth.js";
 import {
   expectMemberViewWithholds,
@@ -39,7 +39,6 @@ import {
 
 const BASE = "https://connecta.test";
 const NAMESPACE = "https://directory.test";
-const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const PEOPLE = ["alice", "bob", "lin", "carol", "dave"] as const;
 const LABELS: Record<string, string> = { alice: "Alice Example", bob: "Bob Example" };
 
@@ -173,7 +172,7 @@ async function team(
   } = {},
 ) {
   const storage: KVStorage = options.storage ?? memoryStorage();
-  const vault = encryptedCredentialVault(storage, KEY);
+  const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
   const app = deploy({
     ...(options.probeTimeoutMs ? { discovery: { probeTimeoutMs: options.probeTimeoutMs } } : {}),
     connectors: [wiki(), oauthConnector("mail", "personal"), notes(), calendar, api("hidden", { tools: [] })],
@@ -290,7 +289,7 @@ describe("operator contract v2 server", () => {
       storage,
       auth: people(),
       maintainers: ["alice"],
-      vault: encryptedCredentialVault(storage, KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       pools: { team: { tools: ["checked", "unchecked", "remote", "notes"], members: ["bob"] } },
     });
     const send = sender(app);
@@ -330,7 +329,7 @@ describe("operator contract v2 server", () => {
       storage,
       auth: people(),
       maintainers: ["alice"],
-      vault: encryptedCredentialVault(storage, KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       pools: { team: { tools: ["restricted"], members: ["bob"] } },
     });
     const send = sender(app);
@@ -534,7 +533,7 @@ describe("operator contract v2 server", () => {
 
   it("INV-4 INV-5 INV-6: matrix runsAs covers every variant, from real config", async () => {
     const storage = memoryStorage();
-    const vault = encryptedCredentialVault(storage, KEY);
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
     const open = Object.assign(remoteMcp("open_mcp", { url: "https://open.example/mcp" }), {
       status: async () => ({ state: "ok" as const }),
       listTools: async () => [],
@@ -635,7 +634,7 @@ describe("operator contract v2 server", () => {
 
   it("INV-7: a stalled vault never hangs the maintainer matrix; its cells read conservatively", async () => {
     const storage = memoryStorage();
-    const vault = encryptedCredentialVault(storage, KEY);
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
     const app = deploy({
       connectors: [api("vaulted", { credential: { label: "API key" }, tools: [] }), notes()],
       auth: people(),

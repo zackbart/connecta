@@ -1,5 +1,6 @@
 // Node-only: walks the template and example trees and runs the Node template's
 // configuration, which opens a SQLite file and a QuickJS pool.
+import { TEST_VAULT_KEY } from "./helpers.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -30,7 +31,6 @@ const readWorker = (...segments: string[]) => readFileSync(join(WORKER, ...segme
 
 /** A syntactically valid Clerk publishable key; nothing here contacts Clerk. */
 const PUBLISHABLE_KEY = "pk_test_" + Buffer.from("example.clerk.accounts.dev$", "utf8").toString("base64");
-const VAULT_KEY = Buffer.alloc(32, 7).toString("base64");
 
 describe("deployment shapes", () => {
   // Alchemy deploys the Worker; wrangler.jsonc stays for `wrangler dev`.
@@ -129,7 +129,7 @@ describe("deployment shapes", () => {
           CLERK_PUBLISHABLE_KEY: PUBLISHABLE_KEY,
           CLERK_SECRET_KEY: "sk_test_template",
           CONNECTA_MAINTAINERS: "user_one, user_two",
-          CONNECTA_CREDENTIAL_KEY: VAULT_KEY,
+          CONNECTA_CREDENTIAL_KEY: TEST_VAULT_KEY,
           CONNECTA_ACTIVITY: "on",
         }),
         logger: "silent",
@@ -233,7 +233,7 @@ describe("deployment shapes", () => {
     expect(quiet.limits.discovery).toMatchObject({ catalogZeroTtlSeconds: { source: "config", value: 300 } });
     await off.close();
     const on = createConnecta({
-      ...workerConfig(env({ CREDENTIAL_ENCRYPTION_KEY: VAULT_KEY, CONNECTA_ACTIVITY: "on" })),
+      ...workerConfig(env({ CREDENTIAL_ENCRYPTION_KEY: TEST_VAULT_KEY, CONNECTA_ACTIVITY: "on" })),
       logger: "silent",
     });
     expect(on.describeConfig().modules).toMatchObject({

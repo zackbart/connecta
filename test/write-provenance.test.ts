@@ -45,7 +45,7 @@ import { writeStateOf } from "../src/program-writes.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { googleOptions } from "./fixtures/provider-options.js";
 import { PRIVATE_KEY } from "./fixtures/rsa.js";
-import { makeRegistry, silentLogger } from "./helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.example";
 
@@ -487,7 +487,7 @@ describe("an error code after dispatch is no refusal", () => {
             pin: { accountIds: ["0123456789abcdef0123456789abcdef"] },
           });
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("tickets", "cf_7z9ob83m4p6x2q0l", "fixture");
       const registry = makeRegistry([connector], { storage, credentialVault: vault });
       const address = githubLookup ? "tickets.github_api_write" : "tickets.cloudflare_api_write";
@@ -1032,7 +1032,7 @@ describe("refusal evidence holds only for its whole logical call", () => {
     });
     const connector = stripe("billing", { purpose: "Review", auth: { type: "apiKey" }, mode: "sandbox" });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("billing", "sk_test_fixture", "fixture");
     return { state, connector, storage, vault };
   }
@@ -1141,7 +1141,7 @@ describe("a logical call's identities are captured when they run", () => {
     });
     const connector = stripe("billing", { purpose: "Review", auth: { type: "apiKey" }, mode: "sandbox" });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("billing", "sk_test_fixture", "fixture");
     return { state, connector, storage, vault };
   }
@@ -1308,7 +1308,7 @@ describe("a logical call's identities are bound to the objects that own them", (
     });
     const connector = stripe("billing", { purpose: "Review", auth: { type: "apiKey" }, mode: "sandbox" });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("billing", "sk_test_fixture", "fixture");
     return { state, connector, storage, vault };
   }
@@ -1517,7 +1517,7 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     });
     const connector = stripe("billing", { purpose: "Review", auth: { type: "apiKey" }, mode: "sandbox" });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("billing", "sk_test_fixture", "fixture");
     return { state, connector, storage, vault };
   }
@@ -1813,7 +1813,7 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     const storage = memoryStorage();
     const registry = makeRegistry([connector], {
       storage,
-      credentialVault: new CredentialVault(storage, btoa("k".repeat(32))),
+      credentialVault: new CredentialVault(storage, TEST_VAULT_KEY),
     });
     const error = await failure(
       connector.callTool("stripe_api_write", create("a"), registry.contextFor("billing", BASE)),

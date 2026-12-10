@@ -6,10 +6,9 @@ import * as z from "zod";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import { createTestConnecta, required } from "./helpers.js";
+import { createTestConnecta, required, TEST_VAULT_KEY } from "./helpers.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { connectorContext, guestErrorText, guestFailureFacts, spyLogger } from "./fixtures/misc.js";
 import { operatorUi } from "../src/ui.js";
 import { activityHistory } from "../src/activity.js";
@@ -69,7 +68,7 @@ function setup(
   } = {},
 ) {
   const storage = options.storage ?? memoryStorage();
-  const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+  const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
   const logs: unknown[] = [];
   const { logger } = spyLogger();
   for (const method of ["debug", "info", "warn", "error"] as const)

@@ -88,9 +88,8 @@ import { encryptedCredentialVault } from "../src/credentials.js";
 import type { AuthenticatedIdentity, Connector, ConnectorContext, InboundAuth, KVStorage } from "../src/types.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { sharedGuides } from "../src/skills.js";
-import { activitySink, createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
+import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { GOOGLE_PRODUCTS, googleAccount, type GoogleAccountOptions } from "../src/google-account.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
@@ -4114,7 +4113,7 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         storage,
         publicUrl: BASE,
         logger: "silent",
-        vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+        vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       });
       const asBob = (url: string) => connecta.fetch(new Request(url, { headers: { Cookie: "__session=bob" } }));
       try {
@@ -4190,7 +4189,7 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         storage,
         publicUrl: BASE,
         logger: "silent",
-        vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+        vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       });
       try {
         for (const [method, path] of [

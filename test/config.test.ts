@@ -1,3 +1,4 @@
+import { TEST_VAULT_KEY } from "./helpers.js";
 import { describe, expect, it, vi } from "vitest";
 import { ConfigError } from "../src/config-schema.js";
 import type { CredentialVault } from "../src/credential-contract.js";
@@ -415,7 +416,7 @@ describe("vault sealing with OAuth connectors", () => {
 
   it("accepts the shipped encrypted vault beside an OAuth connector", async () => {
     const storage = memoryStorage();
-    const vault = encryptedCredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
     await deployment(vault, [connector("crm", true)]).close();
   });
 });

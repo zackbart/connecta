@@ -1,79 +1,19 @@
-import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // The Google Calendar connection. Delegation, subjects, and tokens live in
 // test/google-workspace-delegation.node.test.ts; whole workflows in the provider's
 // outcome journeys. This suite covers request shapes, guest-list
 // preservation under concurrent edits, group free/busy, argument refusals,
 // withheld join secrets and hatch refusals.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { googleHarness, type GoogleCall } from "../../../test/fixtures/google-provider.js";
 import { calendar } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
-import { memoryStorage } from "../../storage/memory.js";
-import { silentLogger } from "../../../test/helpers.js";
-import type { Connector, ConnectorContext } from "../../types.js";
 
-const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const BASE = "/calendar/v3";
-
-interface ApiCall {
-  url: URL;
-  method: string;
-  headers: Headers;
-  body: any;
-}
-
-type Route = (call: ApiCall) => { status?: number; body?: unknown } | undefined;
-
-const calls: ApiCall[] = [];
-let route: Route = () => undefined;
-const realFetch = globalThis.fetch;
-
+const harness = googleHarness(calendar, { name: "calendar", purpose: "Team scheduling", subject: "alice@example.com" });
+const { calls, connection, call } = harness;
 beforeEach(() => {
-  calls.length = 0;
-  route = () => undefined;
-  globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
-    const url = String(input);
-    if (url === TOKEN_URL) return Response.json({ access_token: "token", expires_in: 3599 });
-    const call: ApiCall = {
-      url: new URL(url),
-      method: init.method ?? "GET",
-      headers: new Headers(init.headers),
-      body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
-    };
-    calls.push(call);
-    const reply = route(call) ?? {};
-    return reply.status === 204
-      ? new Response(null, { status: 204 })
-      : Response.json(reply.body ?? {}, { status: reply.status ?? 200 });
-  }) as unknown as typeof fetch;
   installOwnedTransport();
 });
-
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-let accounts = 0;
-function connection(overrides: Record<string, unknown> = {}): Connector {
-  accounts += 1;
-  return calendar("calendar", {
-    purpose: "Team scheduling",
-    serviceAccount: { clientEmail: `calendar-${accounts}@project.iam.gserviceaccount.com`, privateKey: PRIVATE_KEY },
-    subject: "alice@example.com",
-    ...overrides,
-  } as Parameters<typeof calendar>[1]);
-}
-
-let storage = memoryStorage();
-beforeEach(() => {
-  storage = memoryStorage();
-});
-function context(): ConnectorContext {
-  return { storage, logger: silentLogger, baseUrl: "https://connecta.example" };
-}
-
-function call(connector: Connector, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  return connector.callTool(name, args, context()) as Promise<any>;
-}
 
 const INVITE = {
   id: "evt1",
@@ -108,7 +48,7 @@ function respond(event: Event, email: string, responseStatus: string): Event {
 }
 
 /** Google's documented patch: If-Match guards the version; attendeesOmitted updates named entries only. */
-function googlePatch(event: Event, c: ApiCall): { status?: number; body: unknown; event?: Event } {
+function googlePatch(event: Event, c: GoogleCall): { status?: number; body: unknown; event?: Event } {
   const expected = c.headers.get("if-match");
   if (expected !== null && expected !== event.etag)
     return {
@@ -130,7 +70,7 @@ function googlePatch(event: Event, c: ApiCall): { status?: number; body: unknown
 function concurrentEvent(change: (event: Event) => Event) {
   const google = {
     event: { ...structuredClone(INVITE), etag: '"1"' } as Event,
-    route: (c: ApiCall) => {
+    route: (c: GoogleCall) => {
       if (c.method === "GET") {
         const read = structuredClone(google.event);
         google.event = { ...change(google.event), etag: '"2"' };
@@ -146,7 +86,7 @@ function concurrentEvent(change: (event: Event) => Event) {
 
 describe("events", () => {
   it("creates an event with a Meet request, and sends invitations only as asked", async () => {
-    route = (c) =>
+    harness.route = (c) =>
       c.method === "POST" ? { body: { ...INVITE, id: "new1", hangoutLink: "https://meet.google.com/x" } } : undefined;
     const connector = connection();
     const result = await call(connector, "create_event", {
@@ -212,7 +152,8 @@ describe("events", () => {
   });
 
   it("answers an invitation with Google's participant-only patch, naming no other guest", async () => {
-    route = (c) => (c.method === "GET" ? { body: INVITE } : { body: googlePatch({ ...INVITE, etag: '"1"' }, c).body });
+    harness.route = (c) =>
+      c.method === "GET" ? { body: INVITE } : { body: googlePatch({ ...INVITE, etag: '"1"' }, c).body };
     const result = await call(connection(), "respond_to_event", {
       eventId: "evt1",
       response: "accepted",
@@ -229,7 +170,7 @@ describe("events", () => {
 
   it("never reverts a guest's answer saved between the read and the user's own answer", async () => {
     const google = concurrentEvent((event) => respond(event, "carol@example.com", "accepted"));
-    route = google.route;
+    harness.route = google.route;
     await call(connection(), "respond_to_event", { eventId: "evt1", response: "declined", comment: "Out that day" });
     expect(calls.map((c) => c.method)).toEqual(["GET", "PATCH"]);
     expect(google.event.attendees).toEqual([
@@ -241,12 +182,12 @@ describe("events", () => {
 
   it("answers even when Google cut the guest list, and refuses an event the user is not invited to", async () => {
     const connector = connection();
-    route = () => ({ body: { ...INVITE, attendees: [INVITE.attendees[0]] } });
+    harness.route = () => ({ body: { ...INVITE, attendees: [INVITE.attendees[0]] } });
     await expect(call(connector, "respond_to_event", { eventId: "evt1", response: "declined" })).rejects.toMatchObject({
       code: "invalid_args",
     });
     expect(calls.map((c) => c.method)).toEqual(["GET"]);
-    route = (c) =>
+    harness.route = (c) =>
       c.method === "GET"
         ? { body: { ...INVITE, attendeesOmitted: true, attendees: [INVITE.attendees[1]] } }
         : { body: { ...INVITE, attendeesOmitted: true, attendees: c.body.attendees } };
@@ -258,7 +199,7 @@ describe("events", () => {
   });
 
   it("adds and removes guests without replacing the others' responses, against the version read", async () => {
-    route = (c) =>
+    harness.route = (c) =>
       c.method === "GET" ? { body: { ...INVITE, etag: '"7"' } } : { body: { ...INVITE, attendees: c.body.attendees } };
     await call(connection(), "update_event", {
       calendarId: "team@example.com",
@@ -282,7 +223,7 @@ describe("events", () => {
 
   it("reports a guest-list change that raced another edit as a conflict, sent once and never replayed", async () => {
     const google = concurrentEvent((event) => respond(event, "carol@example.com", "accepted"));
-    route = google.route;
+    harness.route = google.route;
     const refusal = await call(connection(), "update_event", {
       eventId: "evt1",
       addAttendees: [{ email: "dave@example.com" }],
@@ -296,7 +237,7 @@ describe("events", () => {
   });
 
   it("refuses a guest-list change when Google returns no ETag to guard it", async () => {
-    route = () => ({ body: INVITE });
+    harness.route = () => ({ body: INVITE });
     await expect(
       call(connection(), "update_event", { eventId: "evt1", removeAttendees: ["carol@example.com"] }),
     ).rejects.toMatchObject({ code: "connector_call_failed" });
@@ -304,7 +245,7 @@ describe("events", () => {
   });
 
   it("withholds conference join secrets and keeps the join link", async () => {
-    route = () => ({ body: INVITE });
+    harness.route = () => ({ body: INVITE });
     const connector = connection();
     const event = await call(connector, "get_event", { eventId: "evt1" });
     expect(event).toMatchObject({ meetLink: "https://meet.google.com/abc-defg-hij", organizer: "bob@example.com" });
@@ -317,7 +258,7 @@ describe("events", () => {
   });
 
   it("lists occurrences by default and pages with a bound cursor", async () => {
-    route = (c) =>
+    harness.route = (c) =>
       c.url.searchParams.get("pageToken") === "page-2"
         ? { body: { items: [{ id: "evt2", summary: "Two", start: { date: "2026-11-21" } }] } }
         : { body: { items: [INVITE], nextPageToken: "page-2" } };
@@ -352,7 +293,7 @@ describe("events", () => {
   });
 
   it("reads free/busy as a reviewed read-only POST; an error or a missing calendar is unknown, not free", async () => {
-    route = () => ({
+    harness.route = () => ({
       body: {
         timeMin: "2026-11-20T14:00:00.000Z",
         timeMax: "2026-11-20T17:00:00.000Z",
@@ -384,7 +325,7 @@ describe("events", () => {
 
   it("expands a group into its members' busy intervals and keeps group and member failures", async () => {
     const busy = { start: "2026-11-20T15:00:00Z", end: "2026-11-20T15:30:00Z" };
-    route = () => ({
+    harness.route = () => ({
       body: {
         groups: {
           "team@example.com": { calendars: ["bob@example.com", "carol@example.com"] },
@@ -440,7 +381,7 @@ describe("the hatch", () => {
         call(connector, "calendar_api_write", { method: "POST", path, body: { id: "c", type: "web_hook" } }),
       ).rejects.toMatchObject({ code: "invalid_args" });
     expect(calls).toHaveLength(0);
-    route = () => ({ body: { id: "user:bob@example.com", role: "reader" } });
+    harness.route = () => ({ body: { id: "user:bob@example.com", role: "reader" } });
     const shared = await call(connector, "calendar_api_write", {
       method: "POST",
       path: "/calendars/primary/acl",

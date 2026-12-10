@@ -13,7 +13,6 @@ import { deriveContext } from "../src/derived-context.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { tracksEveryRequest } from "../src/provider-call.js";
 import {
@@ -47,7 +46,7 @@ import { callEntry } from "../src/runtime/call-entry.js";
 import { runEdge } from "../src/runtime/run.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
-import { makeRegistry, required } from "./helpers.js";
+import { makeRegistry, required, TEST_VAULT_KEY } from "./helpers.js";
 import type { ConnectorContext } from "../src/types.js";
 import type { RegistryView } from "../src/registry.js";
 
@@ -81,7 +80,7 @@ describe("live call services (B.1)", () => {
       let view!: ConnectorContext;
       let services!: ReturnType<typeof viewServices>;
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("crm", "call-services-secret-123", "alice");
       const registry = makeRegistry(
         [
@@ -686,7 +685,7 @@ describe("native registry and request entry (D.1)", () => {
       );
       const connector = api("crm", { credential: { label: "Token" }, tools: [tool] });
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("crm", "native-secret-123456", "alice");
       const registry = makeRegistry([connector], { storage, credentialVault: vault });
       const catalog = new CatalogService(registry, BASE, { requestScope: scope });
@@ -776,7 +775,7 @@ describe("native registry and request entry (D.1)", () => {
 
   it("INV-5 INV-6: native credential checks retain the Promise boundary's withheld read failure", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     const malformed = Object.defineProperty({}, "value", {
       enumerable: true,
       get: () => {

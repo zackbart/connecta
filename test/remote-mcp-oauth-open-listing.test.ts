@@ -16,8 +16,7 @@ import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext, deferred } from "./fixtures/misc.js";
 import { oauthVault, seedGrant, storedGrant } from "./fixtures/oauth.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
-import { createTestConnecta, fetchTestUiDetails, required, silentLogger } from "./helpers.js";
+import { createTestConnecta, fetchTestUiDetails, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 // #1111: a downstream that answers `initialize` and `tools/list` without
 // credentials and challenges only `tools/call`, naming a per-tool
@@ -144,7 +143,7 @@ function openListing(
 
 type Sealer = ReturnType<typeof vaultOAuthSealer>;
 const sealer = (): Sealer =>
-  vaultOAuthSealer(new CredentialVault(memoryStorage(), CREDENTIAL_KEY), "svc", undefined, silentLogger);
+  vaultOAuthSealer(new CredentialVault(memoryStorage(), TEST_VAULT_KEY), "svc", undefined, silentLogger);
 const scope = (storage: KVStorage, seal?: Sealer): ConnectorContext =>
   attachOAuthSealer({ ...connectorContext(storage), requestScope: {} }, seal);
 const connector = () => remoteMcp("svc", { url: mcpUrl, auth: { type: "oauth" }, authScope: "personal" });

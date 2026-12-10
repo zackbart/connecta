@@ -18,8 +18,7 @@ import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { guestErrorText, guestFailureFacts, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { closeConnectorScope } from "../src/connector-scope.js";
 import { seedGrant } from "./fixtures/oauth.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
-import { activitySink, createTestConnecta, makeRegistry, required, silentLogger } from "./helpers.js";
+import { activitySink, createTestConnecta, makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 beforeEach(() => {
   installOwnedTransport();
@@ -522,7 +521,7 @@ async function authRecoveryRow(surface: "program" | "call_tool") {
   const app = createTestConnecta({
     connectors: [flow.connector],
     storage: flow.storage,
-    vault: encryptedCredentialVault(flow.storage, CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(flow.storage, TEST_VAULT_KEY),
     publicUrl: BASE,
     logger: "silent",
     auth: [fakeClerkAuth({ token: "alice", userId: "alice" })],
