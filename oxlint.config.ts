@@ -22,7 +22,6 @@ const AREA_FILES = [
 const RUNNERS = ["src/runtime/run.ts", "src/operator-ui/app/run.ts"];
 const CONSOLE_FILES = ["src/config.ts", "src/node.ts", "src/executors/quickjs.ts"];
 const GENERATED = ["src/auth/clerk-sdk/generated.ts", "src/page-styles.ts"];
-const NO_COMMENTS = ["packages/**", "scripts/**"];
 
 const builtins = builtinModules.filter((name) => /^[a-z]/.test(name) && !name.includes("/"));
 const builtin = (message: string): Pattern => ({ regex: `^(node:|(${builtins.join("|")})(/|$))`, message });
@@ -100,6 +99,7 @@ const edgeAuthEffect = "@zackbart/edge-auth has no dependencies: use WebCrypto a
 
 export default defineConfig({
   plugins: ["typescript", "unicorn", "oxc", "promise", "node", "vitest"],
+  jsPlugins: ["./scripts/oxlint-plugin.mjs"],
   categories: { correctness: "error" },
   rules: {
     "promise/no-callback-in-promise": "off",
@@ -128,6 +128,7 @@ export default defineConfig({
     "unicorn/no-thenable": "error",
     "unicorn/no-useless-spread": "error",
     "unicorn/prefer-set-has": "error",
+    "connecta/no-comments": "error",
   },
   overrides: [
     { files: ["test/**/*.test.ts"], rules: { "no-restricted-imports": restrict([], [nodeInTest]) } },
@@ -190,7 +191,6 @@ export default defineConfig({
         ),
       },
     },
-    { files: NO_COMMENTS, jsPlugins: ["./scripts/oxlint-plugin.mjs"], rules: { "connecta/no-comments": "error" } },
     {
       files: ["packages/edge-auth/src/**"],
       rules: {

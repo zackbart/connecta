@@ -148,6 +148,7 @@ export function renderUiHtml(
   uiAuth?: UiAuthConfig,
   mcpUrl = "/mcp",
   branding?: ConnectaBranding,
+  /** @deprecated Scripts load from same-origin assets; ignored. */
   _nonce?: string,
   page: OperatorPage = "endpoints",
 ): string {
