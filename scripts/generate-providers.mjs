@@ -99,13 +99,12 @@ async function providerInventory(source, providers) {
   const end = "<!-- provider-inventory:end -->";
   const entries = [];
   for (const provider of providers) {
-    const { name, definition, tools, conventionToolBlocks = {}, driftData } = provider;
+    const { definition, tools, conventionToolBlocks = {}, driftData } = provider;
     const display = definition.readme ?? definition.title;
     const setup = display
       .toLowerCase()
       .replace(/[^\p{L}\p{N}_ -]/gu, "")
       .replace(/ /g, "-");
-    const evidence = `https://github.com/zackbart/connecta/tree/main/src/providers/${name}`;
     const readPin = async (file) => JSON.parse(await readFile(join(provider.directory, "evidence", file), "utf8"));
     let pin;
     try {
@@ -146,11 +145,9 @@ async function providerInventory(source, providers) {
         "",
         `[Setup](#${setup}). **API source:** ${provenance}`,
         "",
-        ...["Named reads", "Named writes", "API reads", "API writes"].map(
-          (group) => `- **${group}:** ${groups.get(group)?.sort().join(", ") ?? "None"}.`,
-        ),
-        "",
-        `**Contributor evidence (optional):** [contracts, adapters and review](${evidence}).`,
+        ...["Named reads", "Named writes", "API reads", "API writes"]
+          .filter((group) => groups.has(group))
+          .map((group) => `- **${group}:** ${groups.get(group).sort().join(", ")}.`),
         "",
         "</details>",
       ].join("\n"),

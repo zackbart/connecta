@@ -3681,7 +3681,7 @@ account endpoint called with the fresh access token; never use an unverified
 claim. `domain` is an organization domain the provider attests, such as
 Google's `hd`. Throw when the account cannot be learned. The maintained Google
 providers supply `identify` and take the rules as `accounts`
-([Google allowed accounts](./providers.md#gmail)).
+([Google allowed accounts](./providers.md#allowed-google-accounts)).
 
 `allow` takes rules: an address, `{ domain }`, or a list of them. Any one rule
 allows the account. A shared connector takes the one account's rules. A
