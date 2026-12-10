@@ -181,12 +181,13 @@ function declaredBindings(stored: StoredCredential, config: ConnectorCredentialC
  * Why `stored` cannot be resolved, found without asking any source: a
  * personal credential holding a binding, or a declared field bound to a
  * source this deployment no longer configures or whose syntax or allowlist
- * no longer admits the reference.
+ * no longer admits the reference. Only an `operator` reading names a removed
+ * source's id.
  */
 export function unresolvableBinding(
   sources: SecretSources | undefined,
   stored: StoredCredential,
-  options: { config: ConnectorCredentialConfig; personal: boolean },
+  options: { config: ConnectorCredentialConfig; personal: boolean; operator?: boolean },
 ): ConnectorCallError | undefined {
   const bound = declaredBindings(stored, options.config);
   if (bound.length === 0) return undefined;
@@ -202,7 +203,9 @@ export function unresolvableBinding(
     if (!source) {
       return new ConnectorCallError(
         "auth_required",
-        `Credential field "${field}" is bound to secret source "${binding.source}", which this deployment does not configure. An operator must configure that source or replace the reference.`,
+        options.operator
+          ? `Credential field "${field}" is bound to secret source "${binding.source}", which this deployment does not configure. An operator must configure that source or replace the reference.`
+          : `Credential field "${field}" is bound to a secret source this deployment does not configure. An operator must configure that source or replace the reference.`,
         { retryable: false },
       );
     }

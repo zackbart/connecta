@@ -322,12 +322,24 @@ export function refusedNotice(action: DownstreamAction, connectorId: string, pro
  * `error` can name a vault failure or echo validation detail, so none of it
  * is shown; the status is enough to say what to do next.
  */
+/** A refused secret reference, by the route's problem code. */
+const REFERENCE_REFUSAL_COPY: Readonly<Record<string, string>> = {
+  secret_reference_invalid:
+    "Not saved. A reference isn't in its source's format. Check that it starts with the source's scheme and names its vault.",
+  secret_reference_not_allowed: "Not saved. A reference points outside what its source may read for this deployment.",
+  secret_source_unknown: "Not saved. A chosen secret source is no longer configured. Refresh the page.",
+  secret_references_unsupported: "Not saved. This deployment's credential storage doesn't keep references.",
+};
+
 function credentialRefusedCopy(
   action: "credential_save" | "credential_remove",
   status: number | undefined,
   problem: unknown,
 ): string {
   if (problem === "credential_mismatch") return PROBLEM_COPY.credential_mismatch;
+  if (typeof problem === "string" && Object.hasOwn(REFERENCE_REFUSAL_COPY, problem)) {
+    return REFERENCE_REFUSAL_COPY[problem]!;
+  }
   const verb = action === "credential_save" ? "saved" : "removed";
   if (status === 400 || status === 413 || status === 415) {
     return action === "credential_save"

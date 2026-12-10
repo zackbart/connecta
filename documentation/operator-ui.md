@@ -482,6 +482,29 @@ credential form offers **Test and save** and, after a failed test, **Save withou
 testing**. The member form saves without a test and offers Test when
 `manage.actions` includes `test`.
 
+A shared credential's detail row carries `credential.secretSources:
+[{ id, title, scheme }]` when the deployment configures
+[secret sources](./auth.md#read-a-credential-from-a-secret-source) and its
+vault stores bindings; personal credentials and the member page never get it.
+With it, each field of the maintainer's form has a **Value**/**Reference**
+switch. **Reference** shows a source select, listing sources by title, and a
+reference input whose placeholder is the source's `<scheme>:`. A bound field
+opens on **Reference** filled in. A field bound to a source the deployment no
+longer offers opens with no source chosen ("<source id> (not configured)") and
+an empty reference, and the page refuses to save until a source is chosen or
+the field switches to **Value**, so a binding never moves to another source
+unasked. Fields switch independently, so a save may mix values and bindings.
+The route's binding refusals (`problem: "secret_source_unknown"`,
+`"secret_reference_invalid"`, `"secret_reference_not_allowed"`,
+`"secret_references_unsupported"`) show the page's own sentence, and a source
+that produced no value shows its `failure: "source"` message. The form is
+read-only while a test or save is in flight. **Save without testing** appears
+only after a `retryable` failure of Test and save, and saves the exact
+candidate that test ran on. Every other answer, a standalone **Test**
+included, clears it, and so does any edit or a form that no longer matches the
+tested candidate when the answer lands or the button is clicked; a withdrawn
+offer sends nothing.
+
 Unreadable credential metadata uses `configured: null`, including named fields,
 and renders as unavailable with a retry prompt. It does not claim that the slot
 is empty.

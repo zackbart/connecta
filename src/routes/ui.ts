@@ -189,7 +189,7 @@ function connectorDetail(context: RouteContext, id: string): Effect.Effect<Respo
         serverInfo: opts.config.serverInfo,
         activityContext: operatorActivityContext(context, authz),
         credentialVault: opts.config.vault,
-        secretSourceTitles: new Map((opts.config.secretSources ?? []).map((source) => [source.id, source.title])),
+        secretSources: opts.config.secretSources,
         activityEnabled,
         credentialManagement,
         defer,

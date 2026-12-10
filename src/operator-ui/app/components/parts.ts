@@ -209,6 +209,7 @@ export const SegmentedControl = <M, T extends string>(
     readonly value: T;
     readonly options: ReadonlyArray<SegmentOption<T>>;
     readonly select: (value: T) => M;
+    readonly disabled?: boolean | undefined;
   },
 ) =>
   h.div
@@ -221,6 +222,7 @@ export const SegmentedControl = <M, T extends string>(
           .key(option.value)
           .attr("type", "button")
           .attr("aria-pressed", option.value === options.value ? "true" : "false")
+          .disabled(options.disabled === true)
           .on("click", options.select(option.value))
           .children(
             option.label,

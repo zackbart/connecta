@@ -581,7 +581,7 @@ describe("resolving bound credentials", () => {
     ["a deadline", { entry: { hang: true }, timeoutMs: 20 }, "unavailable", true],
   ];
   it.each(failures)(
-    "maps %s to %s, naming source and field but never the reference",
+    "maps %s to %s, naming the field and any configured source but never the reference",
     async (_label, setup, code, retryable) => {
       const source = fakeSecretSource({
         ...(setup.allow ? { allow: setup.allow } : {}),
@@ -592,7 +592,10 @@ describe("resolving bound credentials", () => {
       const { error } = await call(registry);
       expect(error).toMatchObject({ code, retryable });
       expect(error!.message).toContain("apiKey");
-      expect(error!.message).toContain(setup.sources === "none" ? '"fake"' : "Fake store");
+      if (setup.sources === "none") {
+        expect(error!.message).toMatch(/bound to a secret source this deployment does not configure/);
+        expect(error!.message).not.toContain("fake");
+      } else expect(error!.message).toContain("Fake store");
       expect(error!.message).not.toContain("crm/api-key");
       expect(error!.message).not.toMatch(SOURCE_TEXT);
     },
@@ -653,6 +656,7 @@ describe("resolving bound credentials", () => {
     const status = await registry.statusFor("crm", BASE, scope);
     expect(status).toMatchObject({ state: "auth_required", message: expect.stringContaining('"apiKey"') });
     expect(await registry.credentialDriftFor("crm", scope)).toMatch(/"apiKey"/);
+    if (setup === "removed") expect(status.message).toContain('"fake"');
     expect(JSON.stringify(status)).not.toContain("crm/api-key");
     expect(textOf(await createMetaTools(registry, BASE).authorizeConnector({ connector: "crm" }))).not.toMatchObject({
       recovery: "ready",
@@ -734,9 +738,10 @@ describe("binding credentials through the operator routes", () => {
       sources?: SecretSource[];
       connectors?: Connector[];
       access?: Pick<Parameters<typeof createTestConnecta>[0], "maintainers" | "pools">;
+      storage?: KVStorage;
     } = {},
   ) {
-    const storage = memoryStorage();
+    const storage = options.storage ?? memoryStorage();
     const source = fakeSecretSource({
       entries: { [REFERENCE]: RESOLVED, "fake://team/wrong": "a-wrong-secret-value", "fake://team/locked": "locked" },
     });
@@ -826,16 +831,24 @@ describe("binding credentials through the operator routes", () => {
     "refuses an unknown source, a malformed reference and one outside the allowlist at save (verify %s)",
     async (verify) => {
       const { connecta, source, storage } = app();
-      for (const [binding, message] of [
-        [{ source: "missing", reference: REFERENCE }, /unknown secret source/],
-        [{ source: "fake", reference: "not a reference" }, /not valid for secret source "Fake store"/],
-        [{ source: "fake", reference: PRIVATE }, /does not allow that reference/],
-        [{ source: "fake", reference: "fake://team/../private/crm" }, /not valid/],
-        [{ source: "fake", reference: "fake://team/%2e%2e/private/crm" }, /not valid/],
+      for (const [binding, message, problem] of [
+        [{ source: "missing", reference: REFERENCE }, /unknown secret source/, "secret_source_unknown"],
+        [
+          { source: "fake", reference: "not a reference" },
+          /not valid for secret source "Fake store"/,
+          "secret_reference_invalid",
+        ],
+        [{ source: "fake", reference: PRIVATE }, /does not allow that reference/, "secret_reference_not_allowed"],
+        [{ source: "fake", reference: "fake://team/../private/crm" }, /not valid/, "secret_reference_invalid"],
+        [{ source: "fake", reference: "fake://team/%2e%2e/private/crm" }, /not valid/, "secret_reference_invalid"],
+        [{ source: "fake", reference: "  " }, /needs a reference/, "secret_reference_invalid"],
       ] as const) {
         const response = await put(connecta, "/ui/credentials/vaulted", { binding, verify });
         expect(response.status).toBe(400);
-        expect(((await response.json()) as { error: string }).error).toMatch(message);
+        const body = (await response.json()) as { error: string; problem: string };
+        expect(body.error).toMatch(message);
+        if (binding.reference.trim()) expect(body.error).not.toContain(binding.reference);
+        expect(body.problem).toBe(problem);
       }
       expect(source.calls).toEqual([]);
       expect(await storage.list("")).not.toContain(credentialKeys.credential("vaulted"));
@@ -950,6 +963,28 @@ describe("binding credentials through the operator routes", () => {
     expect(source.calls).toEqual([REFERENCE, REFERENCE]);
   });
 
+  it("the Test route names a removed source's id to the operator while the agent's call stays generic", async () => {
+    const { connecta: before, storage } = app();
+    await put(before, "/ui/credentials/vaulted", { binding: { source: "fake", reference: REFERENCE }, verify: "skip" });
+    const { connecta } = app({ storage, sources: [] });
+    const response = await credentialRequest(connecta, "/ui/credentials/vaulted/test", { method: "POST" });
+    const answer = (await response.json()) as Record<string, unknown>;
+    expect(answer).toEqual({
+      ok: false,
+      failure: "source",
+      message:
+        'Credential field "value" is bound to secret source "fake", which this deployment does not configure. An operator must configure that source or replace the reference.',
+      retryable: false,
+    });
+    expect(JSON.stringify(answer)).not.toContain(REFERENCE);
+    expect(tested).toEqual([]);
+
+    const { registry } = await boundRegistry({ sources: [] });
+    const { error } = await call(registry);
+    expect(error!.message).toMatch(/bound to a secret source this deployment does not configure/);
+    expect(error!.message).not.toContain("fake");
+  });
+
   it("the Test route refuses a personal credential's binding at resolution", async () => {
     class PersonalBindingVault extends CredentialVault {
       override async snapshot(connectorId: string, owner?: string) {
@@ -1014,6 +1049,36 @@ describe("binding credentials through the operator routes", () => {
       verify: "skip",
     });
     expect(response.status).toBe(400);
-    expect(((await response.json()) as { error: string }).error).toMatch(/does not store secret references/);
+    expect(await response.json()).toEqual({
+      error: "this credential vault does not store secret references",
+      problem: "secret_references_unsupported",
+    });
+    const data = await uiDetails(connecta);
+    expect(data.connectors.find((connector) => connector.id === "vaulted")!.credential).not.toHaveProperty(
+      "secretSources",
+    );
+  });
+
+  const uiDetails = async (connecta: ReturnType<typeof createTestConnecta>) =>
+    (await (
+      await fetchTestUiDetails(
+        connecta,
+        new Request(`${BASE}/ui/data`, { headers: { Authorization: "Bearer clerk-token" } }),
+      )
+    ).json()) as { connectors: Array<{ id: string; credential?: Record<string, unknown> }> };
+
+  it("offers a maintainer the configured sources on a shared credential's card only, without their allowlists", async () => {
+    const { connecta, source } = app();
+    const data = await uiDetails(connecta);
+    const card = (id: string) => data.connectors.find((connector) => connector.id === id)?.credential;
+    expect(card("vaulted")!.secretSources).toEqual([{ id: "fake", title: "Fake store", scheme: "fake" }]);
+    expect(card("notes")).toBeDefined();
+    expect(card("notes")).not.toHaveProperty("secretSources");
+    expect(source.calls).toEqual([]);
+
+    const none = await uiDetails(app({ sources: [] }).connecta);
+    expect(none.connectors.find((connector) => connector.id === "vaulted")!.credential).not.toHaveProperty(
+      "secretSources",
+    );
   });
 });
