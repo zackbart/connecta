@@ -1,5 +1,3 @@
-// Web-API only, like the rest of the core: Node and workerd read a body alike.
-
 const decoder = new TextDecoder();
 
 /**
@@ -21,8 +19,6 @@ const decoder = new TextDecoder();
  */
 export function byteReadResponse(response: Response): Response {
   if (!Object.isExtensible(response)) {
-    // A custom fetch that froze its response: shadow a copy instead, which
-    // keeps everything but `url` and `redirected`.
     return byteReadResponse(
       new Response(response.body, {
         status: response.status,

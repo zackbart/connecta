@@ -1,5 +1,4 @@
 import type { Connector, ConnectorCredentialConfig } from "./types.js";
-/** Which hook a testable credential is checked with. */
 type CredentialTestMode = "single" | "multiple";
 
 /** Operator-safe explanation shared by every surface that detects shape drift. */
@@ -71,7 +70,6 @@ export function storedCredentialShape(
   };
 }
 
-/** How many leftover field names an advisory names before it summarizes. */
 const UNDECLARED_SAMPLE = 5;
 
 /**

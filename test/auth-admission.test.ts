@@ -159,6 +159,40 @@ describe("inbound authentication admission", () => {
     }
   });
 
+  it("INV-7: a grant that reaches a caller who already left returns its slot and invokes nothing", async () => {
+    const gate = blocking();
+    const leaving = new AbortController();
+    let grantThenLeave: (() => void) | undefined;
+    class LeavesAfterGrant<T> extends Promise<T> {
+      override finally(settled?: (() => void) | null): Promise<T> {
+        return super.finally(() => {
+          settled?.();
+          grantThenLeave?.();
+        });
+      }
+    }
+    const handOff = vi.mocked(gate.provider.authorize);
+    handOff.mockImplementationOnce(
+      () => new LeavesAfterGrant<AuthResult>((resolve) => gate.finish.push(resolve)) as Promise<AuthResult>,
+    );
+    const pending: Promise<unknown>[] = Array.from({ length: 16 }, () => gate.start());
+    try {
+      const waiting = gate.start(leaving.signal);
+      expect(authenticationSnapshot()).toMatchObject({ active: 16, queued: 1 });
+      grantThenLeave = () => leaving.abort();
+      gate.finish.shift()!(refused());
+      const left = await waiting.then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      expect(left).toBe(leaving.signal.reason);
+      expect(handOff).toHaveBeenCalledTimes(16);
+      expect(authenticationSnapshot()).toMatchObject({ active: 15, queued: 0 });
+    } finally {
+      await drain(gate, pending);
+    }
+  });
+
   it("INV-7: MCP, operator APIs, and agent storage share the bound across deployments", async () => {
     const gate = blocking();
     const pending = Array.from({ length: 32 }, () => gate.start());

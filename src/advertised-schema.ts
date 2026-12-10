@@ -78,9 +78,8 @@ export function openOutputSchema<Input, Output>(
   };
 }
 
-// Gemini CLI adds this to every tool's schema and forwards it in the call's arguments:
-// https://github.com/google-gemini/gemini-cli/blob/4ed06ed0ddc523a6d356a4ad35ddfea331041888/packages/core/src/tools/tools.ts#L546-L575
-// https://github.com/google-gemini/gemini-cli/blob/4ed06ed0ddc523a6d356a4ad35ddfea331041888/packages/core/src/tools/mcp-tool.ts#L414-L421
+// Upstream: https://github.com/google-gemini/gemini-cli/blob/4ed06ed0ddc523a6d356a4ad35ddfea331041888/packages/core/src/tools/tools.ts#L546-L575 Gemini CLI adds wait_for_previous to every tool's schema
+// Upstream: https://github.com/google-gemini/gemini-cli/blob/4ed06ed0ddc523a6d356a4ad35ddfea331041888/packages/core/src/tools/mcp-tool.ts#L414-L421 and forwards it in the call's arguments
 const HOST_CONTROL_KEYS: readonly string[] = ["wait_for_previous"];
 
 export function withoutHostControlKeys<T>(value: T, declared: (key: string) => boolean = () => false): T {

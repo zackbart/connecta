@@ -5,6 +5,7 @@ import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
 import { attachCallClassification } from "../src/call-classification.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
+import { byteReadResponse } from "../src/byte-read-response.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { classifyCallError, ConnectorCallError } from "../src/errors.js";
 import { InvocationService } from "../src/invocation.js";
@@ -1121,4 +1122,9 @@ describe("ProtocolError payloads at every SDK exit", () => {
       await connector.closeScope!(context);
     }
   });
+});
+
+it("reads a frozen downstream response's text through its bytes", async () => {
+  const frozen = Object.freeze(new Response('{"name":"é"}', { headers: { "Content-Type": "application/x-unknown" } }));
+  expect(await byteReadResponse(frozen).json()).toEqual({ name: "é" });
 });
