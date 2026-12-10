@@ -291,9 +291,7 @@ function statusFailure(response: Response): SyncFailure {
 async function discard(response: Response): Promise<void> {
   try {
     await response.body?.cancel();
-  } catch {
-    return;
-  }
+  } catch {}
 }
 
 async function readBounded(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {

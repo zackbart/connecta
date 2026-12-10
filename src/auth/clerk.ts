@@ -271,7 +271,7 @@ function normalizeOAuthClientIds(value: readonly string[] | undefined): Readonly
   for (const id of value) {
     if (typeof id !== "string" || !/^[\x21-\x7e]+$/.test(id) || id === "*") {
       throw new Error(
-        "clerkAuth: `allowedOAuthClientIds` entries must be nonempty, " + "non-wildcard client IDs without whitespace.",
+        "clerkAuth: `allowedOAuthClientIds` entries must be nonempty, non-wildcard client IDs without whitespace.",
       );
     }
   }

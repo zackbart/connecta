@@ -798,7 +798,7 @@ it("front-loads configured scope and guidance within the instructions budget", a
 describe("meta-tool results under advertised output schemas", () => {
   it("INV-3: every result path of a tool declaring an outputSchema conforms or carries its JSON in text alone", async () => {
     const storage = memoryStorage();
-    let connected = false;
+    const connected = false;
     const authRequired = () => new ConnectorCallError("auth_required", "PRIVATE_DOWNSTREAM");
     const service: Connector = {
       id: "service",

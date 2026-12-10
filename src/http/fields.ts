@@ -72,8 +72,8 @@ function propertiesAt(node: unknown, into: Map<string, unknown[]>, root: boolean
     return root || additional === false;
   }
   if (branches.length || node["items"] !== undefined || "enum" in node || "const" in node) return true;
-  const types = [node["type"]].flat();
-  return node["type"] !== undefined && !types.includes("object") && !types.includes("array");
+  const types = new Set([node["type"]].flat());
+  return node["type"] !== undefined && !types.has("object") && !types.has("array");
 }
 
 const choices = (names: readonly string[]) =>

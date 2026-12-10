@@ -1,7 +1,7 @@
 import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // Google Docs fixture regressions cover rendering, index paging, result bounds,
 // refusals before dispatch and write outcomes. Delegation, subjects and tokens
-// are covered by test/google-workspace-delegation.test.ts.
+// are covered by test/google-workspace-delegation.node.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { docs } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";

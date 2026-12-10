@@ -946,10 +946,10 @@ export function activitySummary(events: UiActivityEvent[]): string {
 // A pause and an approval are neither success nor failure: each gets its own
 // class, and the stylesheet paints neither as an error. Nothing has emitted
 // either since issue #672 removed program pauses, but older rows carry them.
-const ACTIVITY_OUTCOMES = ["success", "error", "timeout", "cancelled", "paused", "approved"];
+const ACTIVITY_OUTCOMES = new Set(["success", "error", "timeout", "cancelled", "paused", "approved"]);
 
 export function activityOutcomeClass(outcome: string): string {
-  return ACTIVITY_OUTCOMES.includes(outcome) ? outcome : "error";
+  return ACTIVITY_OUTCOMES.has(outcome) ? outcome : "error";
 }
 
 /** Each outcome as a badge: a word a person reads, and a tone that is never alone. */

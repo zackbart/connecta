@@ -1800,10 +1800,9 @@ export function slidesTools({ connection }: { connection: Connection }): ApiTool
             }) -
             64;
           const limit = typeof args["limit"] === "number" ? args["limit"] : DEFAULT_THREADS;
-          let shown: { threads: JsonRecord[]; next: { i: number; j?: number; o?: number } | undefined };
           const places = anchorPlaces(pages);
           const threads = comments.map((thread) => threadParts(ctx, thread, places));
-          shown = threadRows(threads, { i: cursor?.i ?? 0, j: cursor?.j ?? 0, o: cursor?.o ?? 0 }, limit, room);
+          const shown = threadRows(threads, { i: cursor?.i ?? 0, j: cursor?.j ?? 0, o: cursor?.o ?? 0 }, limit, room);
           const next = shown.next
             ? encodeCursor(ctx, {
                 k: "comments",

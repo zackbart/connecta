@@ -704,7 +704,7 @@ export class InvocationService {
                       "Only if the validation above is not enough: inspect the schema.",
                     ),
                   }),
-              retry: `Correct the listed arguments and retry ` + `${target.connector.id}.${target.toolName}.`,
+              retry: `Correct the listed arguments and retry ${target.connector.id}.${target.toolName}.`,
             };
           case "not_found":
             if (unknownWrite) return error;

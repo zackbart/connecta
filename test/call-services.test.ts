@@ -27,7 +27,6 @@ import {
   openRequest,
   serviceFor,
   viewServices,
-  type CallLease,
 } from "../src/runtime/call.js";
 import { CatalogService, DiscoveryPolicyError } from "../src/catalog-service.js";
 import { InvocationService } from "../src/invocation.js";
@@ -109,8 +108,6 @@ describe("live call services (B.1)", () => {
     "INV-7: closing the %s promptly settles paused credentials and budget through a registry view",
     WORKERS,
     async (boundary) => {
-      let lease!: CallLease;
-      let view!: ConnectorContext;
       const seen: AbortSignal[] = [];
       const scope = {};
       const paused = (signal: AbortSignal) => {
@@ -119,8 +116,8 @@ describe("live call services (B.1)", () => {
       };
       const registry = makeRegistry([fixture(async () => ({}))]);
       const operation = registry.contextFor("crm", BASE, scope);
-      lease = callFromContext(operation, "read", { credentials: paused, charge: paused });
-      view = contextView(
+      const lease = callFromContext(operation, "read", { credentials: paused, charge: paused });
+      const view = contextView(
         lease,
         deriveContext(operation, { credential: { get: async () => null, getAll: async () => null } }),
       );

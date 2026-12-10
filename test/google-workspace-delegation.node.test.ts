@@ -1,3 +1,4 @@
+// Node-only: runs each simulated request in its own node:async_hooks context.
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { docs } from "../src/providers/docs/index.js";
 import { drive } from "../src/providers/drive/index.js";

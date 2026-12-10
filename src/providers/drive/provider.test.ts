@@ -1,7 +1,7 @@
 import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // Google Drive fixture regressions cover bounded/ranged reads, cursors,
 // size guards, uploads and refusals. Delegation, subjects and tokens are covered
-// by test/google-workspace-delegation.test.ts, including both transports.
+// by test/google-workspace-delegation.node.test.ts, including both transports.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

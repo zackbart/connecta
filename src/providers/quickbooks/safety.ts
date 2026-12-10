@@ -186,7 +186,7 @@ const REPORT_KEYS = new Set([
   "type",
   "group",
 ]);
-const ENTITIES = ["Customer", "Vendor", "Account", "Item", "Invoice", "Bill", "Payment", "BillPayment"];
+const ENTITIES = new Set(["Customer", "Vendor", "Account", "Item", "Invoice", "Bill", "Payment", "BillPayment"]);
 const COMPANY_KEYS = [
   "Id",
   "SyncToken",
@@ -239,7 +239,7 @@ function quickbooksWithholds(template: string) {
     const [root, ...rest] = template === "/query" && names[0] === "QueryResponse" ? names.slice(1) : names;
     if (template === "/query" && names[0] !== "QueryResponse") return true;
     if (root === undefined) return false;
-    return !ENTITIES.includes(root) || recordPath(rest) === "dropped";
+    return !ENTITIES.has(root) || recordPath(rest) === "dropped";
   };
 }
 
@@ -268,14 +268,14 @@ export function quickbooksSafety(options: Readonly<QuickBooksOptions>): SafetyOp
           return {
             QueryResponse: Object.fromEntries(
               Object.entries(query)
-                .filter(([key]) => ENTITIES.includes(key) && Array.isArray(query[key]))
+                .filter(([key]) => ENTITIES.has(key) && Array.isArray(query[key]))
                 .map(([key, rows]) => [key, (rows as unknown[]).map(safeRecord)]),
             ),
           };
         }
         return Object.fromEntries(
           Object.entries(root)
-            .filter(([key]) => ENTITIES.includes(key))
+            .filter(([key]) => ENTITIES.has(key))
             .map(([key, record]) => [key, safeRecord(record)]),
         );
       },

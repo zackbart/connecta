@@ -59,7 +59,7 @@ try {
   for (const runtime of [process.version]) {
     const before = { bodies, reads, tunnels };
     let result;
-    try { result = await run(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source], { cwd, env: { ...process.env, NODE_EXTRA_CA_CERTS: `${dir}/ca.pem` }, timeout: 20_000 }); } catch (error) { console.error(JSON.stringify({runtime,phase:'child failed',stderr:error.stderr,code:error.code})); throw new Error('TLS smoke child failed'); }
+    try { result = await run(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source], { cwd, env: { ...process.env, NODE_EXTRA_CA_CERTS: `${dir}/ca.pem` }, timeout: 20_000 }); } catch (error) { console.error(JSON.stringify({runtime,phase:'child failed',stderr:error.stderr,code:error.code})); throw new Error('TLS smoke child failed', { cause: error }); }
     assert.deepEqual(JSON.parse(result.stdout), { statuses: [421, 'reset', 503, 200], dispatched: 4 });
     assert.equal(bodies-before.bodies, 3);
     assert.equal(reads-before.reads, 1);

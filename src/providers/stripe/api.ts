@@ -272,13 +272,15 @@ export const STRIPE_VERDICTS: HatchDeclaration["verdicts"] = Object.fromEntries(
 export const STRIPE_PAGES: NonNullable<HatchDeclaration["pages"]> = Object.fromEntries(
   stripeIndex.ops.flatMap((op) => {
     if (op.method !== "GET" || STRIPE_VERDICTS[`GET ${op.path}`] !== "read") return [];
-    const parameters = stripeIndex
-      .contract(op)
-      .parameters.filter((p) => p.in === "query")
-      .map((p) => p.name);
-    return parameters.includes("starting_after")
-      ? [[`GET ${op.path}`, parameters.includes("ending_before") ? [stripePage, stripeBackwardPage] : stripePage]]
-      : parameters.includes("page")
+    const parameters = new Set(
+      stripeIndex
+        .contract(op)
+        .parameters.filter((p) => p.in === "query")
+        .map((p) => p.name),
+    );
+    return parameters.has("starting_after")
+      ? [[`GET ${op.path}`, parameters.has("ending_before") ? [stripePage, stripeBackwardPage] : stripePage]]
+      : parameters.has("page")
         ? [[`GET ${op.path}`, op.path.startsWith("/v2/") ? stripeV2Page : stripeSearchPage]]
         : [];
   }),

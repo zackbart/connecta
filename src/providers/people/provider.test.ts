@@ -1,6 +1,6 @@
 import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // The Google People connection. Delegation, subjects, tokens and OAuth mode
-// live in test/google-workspace-delegation.test.ts. This suite covers the
+// live in test/google-workspace-delegation.node.test.ts. This suite covers the
 // People-specific behavior: the search warm-up, projections, the
 // sensitive-field choice, permanent withholding, cursors, etag conflicts and
 // directory refusals.
