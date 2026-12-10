@@ -67,9 +67,9 @@ function exportedAnchors(program, visitorKeys) {
     if (statement.type === "ExportNamedDeclaration" && statement.declaration) {
       anchors.add(statement.range[0]);
       visitTypes(statement.declaration);
-    } else if (statement.type === "ExportDefaultDeclaration") {
+    } else if (statement.type === "ExportDefaultDeclaration" || statement.type === "TSExportAssignment") {
       anchors.add(statement.range[0]);
-      visitTypes(statement.declaration);
+      visitTypes(statement.declaration ?? statement.expression);
     } else if (DECLARATION_NAMES[statement.type]?.(statement).some((name) => localExports.has(name))) {
       anchors.add(statement.range[0]);
       visitTypes(statement);

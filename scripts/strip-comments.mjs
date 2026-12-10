@@ -134,7 +134,8 @@ function exportedAnchors(source) {
     }
     if (ts.isFunctionLike(node)) for (const parameter of node.parameters) anchors.add(parameter.getStart(source));
     ts.forEachChild(node, (child) => {
-      if (ts.isBlock(child) || child === node.initializer || METHOD_LIKE.has(child.kind)) return;
+      if (ts.isBlock(child) || child === node.initializer || (ts.isClassLike(node) && METHOD_LIKE.has(child.kind)))
+        return;
       visitTypes(child);
     });
   };
