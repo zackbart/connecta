@@ -1337,12 +1337,17 @@ describe("write accounting's authorization handoff", () => {
       error: { message: string; unknownWrites: { message?: string }[] };
     };
 
-  it("INV-9: a tool's own words lead the unknown-write result once, not again in its entry", () => {
+  it("INV-9: the first tool's own words lead the unknown-write result once, not again in its entry", () => {
     const writes = new ProgramWrites();
     writes.begin()(answeredWrite);
+    writes.begin()({
+      ...answeredWrite,
+      failure: { ...answeredWrite.failure, address: "tickets.close", text: "Confirm it" },
+    });
     const { error } = finished(writes);
     expect(error.message).toMatch(/^tickets\.update answered: Approve it\n/);
-    expect(error.unknownWrites[0]!.message).toBeUndefined();
+    expect(error.message).not.toContain("Confirm it");
+    expect(error.unknownWrites.map((entry) => entry.message)).toEqual([undefined, "Confirm it"]);
   });
 
   it("INV-5 INV-9: an authorization handoff keeps the lead over another write's tool words", () => {

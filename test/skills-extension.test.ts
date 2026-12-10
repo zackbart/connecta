@@ -120,6 +120,12 @@ it("INV-4: prioritizes usage and required guides within five-entry skill pages",
   await expect(registry.list("forged")).rejects.toMatchObject({ code: "invalid_args" });
 });
 
+it("INV-4: keeps investigate behind downstream skills, out of the first import slots", async () => {
+  const registry = new SkillsRegistry(makeRegistry([guided("a"), guided("b"), downstream()]), BASE);
+  const first = await registry.list();
+  expect(first.skills.map((s) => s.frontmatter.name)).toEqual(["usage", "a", "b", "review", "investigate"]);
+});
+
 it("INV-4 INV-5: isolates skill disclosure across principals, pools and tool-only pools", async () => {
   const touched: string[] = [];
   const person = (id: string) => ({ namespace: "https://clerk.skills.test", id });

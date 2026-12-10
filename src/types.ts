@@ -508,6 +508,7 @@ export interface Connector {
     args: unknown,
     ctx: ConnectorContext,
     options?: {
+      /** A fresh deep copy of the catalog definition for this dispatch. */
       definition?: ToolDef;
       /** Verified direct-call continuation, never populated by a program. */
       input?: { requestState?: string; inputResponses: Record<string, unknown> } | undefined;

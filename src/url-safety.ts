@@ -75,7 +75,7 @@ function ipv6Pieces(host: string): number[] | undefined {
   return [...head, ...Array.from({ length: missing }, () => 0), ...tail];
 }
 
-// Upstream: https://www.iana.org/assignments/iana-ipv6-special-registry/ the special-purpose IPv6 ranges and IPv4 transition forms that are not public destinations
+// Upstream: https://www.iana.org/assignments/iana-ipv6-special-registry/ the special-purpose IPv6 ranges, including the IPv4 transition prefixes classified here by their embedded address
 function classifyIpv6(pieces: readonly number[]): HostClass {
   const [p0 = 0, p1 = 0, p2 = 0, p3 = 0, p4 = 0, p5 = 0, p6 = 0, p7 = 0] = pieces;
   const v4 = (high: number, low: number) => classifyIpv4([high >> 8, high & 0xff, low >> 8, low & 0xff]);
