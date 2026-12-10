@@ -4,6 +4,7 @@
 // answers only for an instance whose read method is exactly that method; a
 // subclass or instance override is always called itself, as is any other vault.
 import type { CredentialBindings, CredentialVault } from "./credential-contract.js";
+import { ConnectorCallError } from "./errors.js";
 import type { RequestReads } from "./runtime/request-reads.js";
 import type { ConnectorCredentialValues } from "./types.js";
 
@@ -57,7 +58,8 @@ export interface StoredCredential {
  * The stored values and bindings of one save. A vault without bindings
  * answers through `getAll`. A vault that offers references answers through
  * `snapshot`, except that a built-in vault whose `getAll` is overridden
- * answers an unbound credential through that override.
+ * answers an unbound credential through that override, once a fresh
+ * snapshot taken after it shows no save in between.
  */
 export async function readStoredCredential(
   vault: CredentialVault,
@@ -71,15 +73,26 @@ export async function readStoredCredential(
     const values = await reader.getAll(connectorId, owner);
     return values && { values, bindings: {} };
   }
-  const snapshot = await reader.snapshot(connectorId, owner);
-  const bindings = snapshot?.bindings ?? {};
   const registered = readers.get(vault);
-  if (Object.keys(bindings).length === 0 && registered && vault.getAll !== registered.canonical.getAll) {
+  const overridden = registered !== undefined && vault.getAll !== registered.canonical.getAll;
+  let snapshot = await reader.snapshot(connectorId, owner);
+  for (let attempt = 1; ; attempt++) {
+    const bindings = snapshot?.bindings ?? {};
+    if (!overridden || Object.keys(bindings).length > 0) return snapshot && { values: snapshot.values, bindings };
+    if (attempt > OVERRIDE_READ_ATTEMPTS) {
+      throw new ConnectorCallError("unavailable", "The stored credential kept changing while it was read.", {
+        retryable: true,
+      });
+    }
     const values = await reader.getAll(connectorId, owner);
-    return values && { values, bindings: {} };
+    const after = await credentialReads(vault, reads, true).snapshot(connectorId, owner);
+    if (after?.metadata.revision === snapshot?.metadata.revision) return values && { values, bindings: {} };
+    snapshot = after;
   }
-  return snapshot && { values: snapshot.values, bindings };
 }
+
+/** A built-in vault's `getAll` override is read between two snapshots until both describe one save. */
+const OVERRIDE_READ_ATTEMPTS = 3;
 
 const candidates = new WeakMap<object, StoredCredential>();
 

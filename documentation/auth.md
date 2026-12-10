@@ -268,10 +268,13 @@ Rules:
 - Only declared fields are resolved. A binding left on a field the connector
   no longer declares is ignored, so a retired source does not break it.
 - Resolution honors the call's signal and the source's `timeoutMs` (default
-  10000).
+  10000). A credential Test resolves bound fields before the
+  `discovery.probeTimeoutMs` deadline starts, so that deadline times only the
+  service, and a store past its own deadline answers `failure: "source"`.
 - Shape checks (status pre-checks, drift, the operator page's credential
   card, and `authorize_connector`'s readiness) count a bound field as present
-  without asking the store. Status and drift report `auth_required` with the
+  without asking the store. `authorize_connector` counts a stored value as
+  present only when it is a nonempty string. Status and drift report `auth_required` with the
   reason, still without asking the store, when a declared field's binding
   names a source the deployment no longer configures, a reference its source
   no longer admits, or sits on a personal credential. A status

@@ -139,11 +139,11 @@ function readResolution(
   reference: string,
   signal: AbortSignal,
 ): Promise<string> {
+  if (signal.aborted) return Promise.reject(new ResolutionFailed("cancelled"));
   const key = `${source.id}\n${reference}`;
   let shared = memo.get(key);
   if (!shared) memo.set(key, (shared = startResolution(request, source, reference)));
   const resolution = shared;
-  if (signal.aborted) return Promise.reject(new ResolutionFailed("cancelled"));
   resolution.readers++;
   return new Promise<string>((resolve, reject) => {
     let left = false;

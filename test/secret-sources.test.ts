@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
 import type { CredentialVault as Vault } from "../src/credential-contract.js";
-import { offersReferences } from "../src/credential-reads.js";
+import { offersReferences, readStoredCredential } from "../src/credential-reads.js";
 import { storedCredentialShape } from "../src/credential-rules.js";
 import { checkSecretSource, CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { credentialSaveTestNotice, credentialTestNotice } from "../src/operator-ui/view.js";
-import { requestOwner } from "../src/runtime/request-scope.js";
+import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
 import { runEdge } from "../src/runtime/run.js";
 import { resolveCredential, secretSourceMap } from "../src/secret-resolution.js";
 import { admitReference, SecretSourceError, type SecretSource } from "../src/secret-source.js";
@@ -416,6 +416,17 @@ describe("resolving bound credentials", () => {
     expect(source.calls).toEqual([REFERENCE]);
   });
 
+  it("a reader that left before resolution starts never starts the source", async () => {
+    const source = fakeSecretSource({ entries: { [REFERENCE]: RESOLVED } });
+    const read = reader(source, {});
+    const left = new AbortController();
+    left.abort();
+    await expect(read(left.signal)).rejects.toMatchObject({ code: "unavailable", retryable: true });
+    expect(source.calls).toEqual([]);
+    await expect(read()).resolves.toMatchObject({ apiKey: RESOLVED });
+    expect(source.calls).toEqual([REFERENCE]);
+  });
+
   it("the last reader leaving stops the source, and the request never asks it again", async () => {
     const source = fakeSecretSource({ entries: { [REFERENCE]: { hang: true } } });
     const read = reader(source, {});
@@ -497,6 +508,39 @@ describe("resolving bound credentials", () => {
       { storage, credentialVault: vault, secretSources: secretSourceMap([source]) },
     );
     expect(await call(registry)).toEqual({ alice: true, first: true });
+  });
+
+  it("a built-in vault whose getAll delegates to super never pairs one save's values with another's bindings", async () => {
+    let concurrent: "bind" | "replace" | undefined = "bind";
+    class SavingVault extends CredentialVault {
+      override async getAll(connectorId: string, owner?: string) {
+        if (concurrent === "bind") {
+          concurrent = undefined;
+          await super.setBound(
+            connectorId,
+            { email: "bob@example.com" },
+            { apiKey: { source: "fake", reference: REFERENCE } },
+            "bob",
+            owner,
+          );
+        } else if (concurrent === "replace") {
+          await super.setAll(connectorId, { email: "bob@example.com", apiKey: "sk_plain_2Kd9wQ4rTz" }, "bob", owner);
+        }
+        return super.getAll(connectorId, owner);
+      }
+    }
+    const vault = new SavingVault(memoryStorage(), CREDENTIAL_KEY);
+    await vault.setAll("crm", { email: "alice@example.com", apiKey: "sk_plain_7Vb3nQ8xLp" }, "alice");
+    expect(await readStoredCredential(vault, requestReads({}), "crm", undefined, true)).toEqual({
+      values: { email: "bob@example.com" },
+      bindings: { apiKey: { source: "fake", reference: REFERENCE } },
+    });
+    await vault.setAll("crm", { email: "alice@example.com", apiKey: "sk_plain_7Vb3nQ8xLp" }, "alice");
+    concurrent = "replace";
+    await expect(readStoredCredential(vault, requestReads({}), "crm", undefined, true)).rejects.toMatchObject({
+      code: "unavailable",
+      retryable: true,
+    });
   });
 
   it("refuses a binding on a personal credential at resolution without asking the source", async () => {
@@ -622,6 +666,22 @@ describe("resolving bound credentials", () => {
       recovery: "ready",
     });
     expect(source.calls).toEqual([]);
+  });
+
+  it("authorize_connector does not count an empty stored value as present", async () => {
+    class BlankingVault extends CredentialVault {
+      override async getAll() {
+        return { email: "", apiKey: RESOLVED };
+      }
+    }
+    const storage = memoryStorage();
+    const vault = new BlankingVault(storage, CREDENTIAL_KEY);
+    await vault.setAll("crm", { email: "alice@example.com", apiKey: RESOLVED }, "alice");
+    const registry = makeRegistry([crm()], { storage, credentialVault: vault });
+    expect(await registry.credentialReadyFor("crm", {})).toBe(false);
+    expect(textOf(await createMetaTools(registry, BASE).authorizeConnector({ connector: "crm" }))).not.toMatchObject({
+      recovery: "ready",
+    });
   });
 
   it("INV-5: a resolved value is redacted from a retained result read back through connecta.result", async () => {
@@ -802,6 +862,51 @@ describe("binding credentials through the operator routes", () => {
     }
     expect(tested).toEqual([]);
   });
+
+  it.each([
+    ["Test", "/ui/credentials/vaulted/test", "POST", undefined],
+    [
+      "Test and save",
+      "/ui/credentials/vaulted",
+      "PUT",
+      { binding: { source: "fake", reference: "fake://team/slow" }, verify: "test" },
+    ],
+  ] as const)(
+    "%s reports a source that outlives the probe deadline as the store's, retryable, and records nothing",
+    async (_label, path, method, body) => {
+      const source = fakeSecretSource({ timeoutMs: 120, entries: { "fake://team/slow": { hang: true } } });
+      const storage = memoryStorage();
+      const connecta = createTestConnecta({
+        connectors: [single()],
+        auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
+        storage,
+        publicUrl: BASE,
+        vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+        secretSources: [source],
+        discovery: { probeTimeoutMs: 20 },
+      });
+      tested.length = 0;
+      if (method === "POST") {
+        await put(connecta, "/ui/credentials/vaulted", {
+          binding: { source: "fake", reference: "fake://team/slow" },
+          verify: "skip",
+        });
+      }
+      const before = await Promise.all((await storage.list("")).map((key) => storage.get(key)));
+      const response = await credentialRequest(
+        connecta,
+        path,
+        body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { method },
+      );
+      expect(await response.json()).toMatchObject({
+        failure: "source",
+        message: expect.stringMatching(/did not answer for credential field "value" before its deadline/),
+        retryable: true,
+      });
+      expect(await Promise.all((await storage.list("")).map((key) => storage.get(key)))).toEqual(before);
+      expect(tested).toEqual([]);
+    },
+  );
 
   it("the page shows a secret source's own reason, offering an unverified save only when it may pass", () => {
     const locked = 'Secret source "Fake store" is locked, so credential field "value" could not be read.';

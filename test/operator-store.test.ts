@@ -2242,6 +2242,20 @@ describe("cached admission and scoped observations (#1113)", () => {
     },
   );
 
+  it.each([
+    [{ failure: "source", message: "Refused.", retryable: false }, null],
+    [{ failure: "source", message: "Locked.", retryable: true }, "crm"],
+    [{ failure: "rejected" }, "crm"],
+    [{ failure: "timeout" }, "crm"],
+  ])("a failed test-then-save %j offers saving unverified to %s", async (answer, untested) => {
+    const { store, fetchMock } = await ready();
+    fetchMock.mockImplementation(async (path: string) =>
+      path === "/ui/credentials/crm" ? Response.json({ saved: false, ...answer }) : Response.json(row("crm")),
+    );
+    await store.saveCredential("crm", { value: "secret" }, "test");
+    expect(store.getState().credentialUntested).toBe(untested);
+  });
+
   it("a slow detail after admission fails only its connector; siblings publish and late data cannot undo a newer mutation", async () => {
     const { store, fetchMock, paths } = await ready();
     const pending = deferred<Response>();

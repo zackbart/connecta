@@ -259,6 +259,11 @@ export function credentialTestNotice(
       });
 }
 
+/** Whether a refused test-then-save may be saved unverified: a secret source's refusal only when retrying could pass. */
+export function credentialSaveMaySkipTest(answer: { failure?: unknown; retryable?: unknown } | null): boolean {
+  return answer?.failure !== "source" || answer.retryable === true;
+}
+
 /**
  * A save whose candidate failed its test: nothing was stored. When the
  * service or secret source may only be down, the copy says the value can be
@@ -271,7 +276,7 @@ export function credentialSaveTestNotice(
   const source = sourceFailureOf(answer);
   const failed = credentialFailureOf(answer);
   const anyway = source
-    ? answer?.retryable === true
+    ? credentialSaveMaySkipTest(answer)
     : failed === "unreachable" || failed === "timeout" || failed === "failed";
   return failure(
     `Not saved. ${source ?? CREDENTIAL_FAILURE_COPY[failed]}${anyway ? " You can save it anyway, unverified." : ""}`,

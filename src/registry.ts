@@ -1339,13 +1339,18 @@ export class Registry implements RegistryView {
   /**
    * The stored credential's shape, and whether its declared bindings could
    * be resolved here, from the request's memoized read and without asking
-   * any secret source. Undefined for a connector without a credential slot.
+   * any secret source. A valid credential is `ready` when every declared
+   * field is bound or holds a nonempty value. Undefined for a connector
+   * without a credential slot.
    */
   private storedCredentialState(
     id: string,
     requestScope: object | undefined,
   ): Effect.Effect<
-    { state: "missing" | "valid" } | { state: "mismatch" | "unresolvable"; message: string } | undefined,
+    | { state: "missing" }
+    | { state: "valid"; ready: boolean }
+    | { state: "mismatch" | "unresolvable"; message: string }
+    | undefined,
     unknown
   > {
     const connector = this.connectors.get(id);
@@ -1365,7 +1370,14 @@ export class Registry implements RegistryView {
           config: credential,
           personal: connector.authScope === "personal",
         });
-        return refused ? { state: "unresolvable" as const, message: refused.message } : { state: "valid" as const };
+        if (refused) return { state: "unresolvable" as const, message: refused.message };
+        const declared = credential.fields?.length ? credential.fields.map((field) => field.name) : ["value"];
+        const ready = declared.every(
+          (field) =>
+            Object.hasOwn(stored!.bindings, field) ||
+            (typeof stored!.values[field] === "string" && stored!.values[field]!.length > 0),
+        );
+        return { state: "valid" as const, ready };
       }),
     );
   }
@@ -1818,7 +1830,7 @@ export class Registry implements RegistryView {
         ),
       credentialReadyFor: (self, id, requestScope) =>
         self.storedCredentialState(id, requestScope).pipe(
-          Effect.map((stored) => stored?.state === "valid"),
+          Effect.map((stored) => stored?.state === "valid" && stored.ready),
           Effect.orElseSucceed(() => false),
         ),
       statusFor: (self, id, baseUrl, requestScope = {}, callOptions = {}, scope) =>

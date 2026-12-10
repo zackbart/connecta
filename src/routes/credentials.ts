@@ -201,16 +201,18 @@ function credentialRequest(
 
     /**
      * Run the connector's test hook on `candidate` — the stored credential or
-     * an unsaved candidate, which stays in this request's memory — under the
-     * deployment's probe deadline. The test's context reads `candidate`, never
-     * the vault: bound fields are resolved first, inside that deadline, and
-     * the hook and `ctx.credential` both see the resolved values, resolved
-     * once. Settles to an outcome and never fails: whatever goes wrong is the
-     * test's result, not the route's. A secret source that cannot produce a
-     * value settles to `source` with the resolution's own message, which
-     * names the source and field and never the reference or the store's
-     * text; the vendor is not asked. Each run gets its own context and
-     * request scope, so concurrent tests share no connection.
+     * an unsaved candidate, which stays in this request's memory. Bound
+     * fields are resolved first, under each source's own deadline and before
+     * the deployment's probe deadline starts, so a slow source is never
+     * reported as the vendor's timeout. The test's context reads `candidate`,
+     * never the vault, and the hook and `ctx.credential` both see the
+     * resolved values, resolved once. Settles to an outcome and never fails:
+     * whatever goes wrong is the test's result, not the route's. A secret
+     * source that cannot produce a value settles to `source` with the
+     * resolution's own message, which names the source and field and never
+     * the reference or the store's text; the vendor is not asked. Each run
+     * gets its own context and request scope, so concurrent tests share no
+     * connection.
      *
      * Otherwise only the class leaves. A hook's message, and anything it
      * throws, can quote the downstream's reply, and that reply can quote the
@@ -219,25 +221,38 @@ function credentialRequest(
      * a failure's class.
      */
     const runTest = (mode: "single" | "multiple", candidate: StoredCredential) => {
+      const request = {};
+      readCandidateIn(request, candidate);
+      return Effect.tryPromise({
+        try: async (signal) =>
+          (await registry.contextFor(connectorId, baseUrl, request, { signal }).credential!.getAll())!,
+        catch: (error) => error,
+      }).pipe(
+        Effect.matchEffect({
+          onFailure: (error): Effect.Effect<TestOutcome> => {
+            if (error instanceof ConnectorCallError) {
+              return Effect.succeed({ failure: "source", message: error.message, retryable: error.retryable });
+            }
+            logFailure(opts.config.logger, "credential test threw", failureRecord({ connector: connectorId }, error));
+            return Effect.succeed(credentialFailureClass(error));
+          },
+          onSuccess: (values) => runHook(mode, request, values),
+        }),
+        Effect.map((outcome): TestOutcome => {
+          if (outcome !== "ok")
+            logFailure(opts.config.logger, "credential test failed", failureRecord({ connector: connectorId }));
+          return outcome;
+        }),
+      );
+    };
+    const runHook = (mode: "single" | "multiple", request: object, values: ConnectorCredentialValues) => {
       const timeoutError = new Error("credential test timed out");
       return withDeadlineEffect(
         (signal) => {
-          const request = {};
-          readCandidateIn(request, candidate);
           const ctx = registry.contextFor(connectorId, baseUrl, request, { signal });
           const releaseCleanup = claimConnectorScopeCleanup(ctx, connectorId);
           return Effect.tryPromise({
             try: async (): Promise<TestOutcome> => {
-              let values: ConnectorCredentialValues;
-              try {
-                values = (await ctx.credential!.getAll())!;
-              } catch (error) {
-                if (signal.reason === timeoutError) return "timeout";
-                if (error instanceof ConnectorCallError) {
-                  return { failure: "source", message: error.message, retryable: error.retryable };
-                }
-                throw error;
-              }
               const result =
                 mode === "multiple"
                   ? await connector.testCredentials!(values, ctx)
@@ -265,11 +280,6 @@ function credentialRequest(
           if (error === timeoutError) return Effect.succeed("timeout" as const);
           logFailure(opts.config.logger, "credential test threw", failureRecord({ connector: connectorId }, error));
           return Effect.succeed(credentialFailureClass(error));
-        }),
-        Effect.map((outcome): TestOutcome => {
-          if (outcome !== "ok")
-            logFailure(opts.config.logger, "credential test failed", failureRecord({ connector: connectorId }));
-          return outcome;
         }),
       );
     };
