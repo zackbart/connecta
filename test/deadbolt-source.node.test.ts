@@ -1,4 +1,5 @@
 // Node-only: runs a fake deadbolt executable as a child process.
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,13 +13,23 @@ const FAKE = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-dea
 const VALUE = "sk_live_fake_0123456789";
 const REFERENCE = "deadbolt://agents/crm/credential";
 const CANARY = "STDERR-CANARY-7f3a";
+const AGENTS_ID = `0a${"1".repeat(62)}`;
+const PRIVATE_ID = `cafe${"2".repeat(60)}`;
+const VAULTS = [
+  { id: AGENTS_ID, name: "agents" },
+  { id: PRIVATE_ID, name: "private" },
+];
+const PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
 const homes: string[] = [];
 
+type StatusOutcome = "ok" | "locked" | "hang" | "garbled" | number;
 type Store = {
-  locked?: boolean;
+  locked?: boolean | "read";
+  quickUnlock?: boolean;
   refuse?: boolean;
-  status?: number | "hang";
-  items?: Record<string, string | { hang?: true; bytes?: number; raw?: number[]; exit?: number }>;
+  status?: StatusOutcome | StatusOutcome[];
+  vaults?: { id: string; name: string }[];
+  items?: Record<string, string | { hang?: true; bytes?: number; raw?: number[]; exit?: number; kind?: "otp" }>;
 };
 type Call = { argv: string[]; env: Record<string, string>; stdinBytes: number };
 
@@ -29,6 +40,7 @@ function fakeStore(store: Store, options: Partial<DeadboltSourceOptions> = {}) {
     join(home, "store.json"),
     JSON.stringify({
       stderr: CANARY,
+      vaults: VAULTS,
       ...store,
       items: { "agents/crm/credential": VALUE, "agents/slow/credential": { hang: true }, ...store.items },
     }),
@@ -36,8 +48,9 @@ function fakeStore(store: Store, options: Partial<DeadboltSourceOptions> = {}) {
   const source = deadboltSource({
     id: "deadbolt",
     allow: ["agents"],
+    fields: ["credential", "api token"],
     command: FAKE,
-    env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, DEADBOLT_HOME: home },
+    env: { PATH, HOME: home, DEADBOLT_HOME: home },
     ...options,
   });
   const calls = (): Call[] =>
@@ -47,8 +60,10 @@ function fakeStore(store: Store, options: Partial<DeadboltSourceOptions> = {}) {
           .split("\n")
           .map((line) => JSON.parse(line) as Call)
       : [];
+  const reads = () => calls().filter((call) => call.argv.includes("read"));
+  const unlocks = () => existsSync(join(home, "unlocks.jsonl"));
   const pids = () => JSON.parse(readFileSync(join(home, "pids.json"), "utf8")) as { child: number; grandchild: number };
-  return { home, source, calls, pids };
+  return { home, source, calls, reads, unlocks, pids };
 }
 
 function alive(pid: number): boolean {
@@ -111,41 +126,62 @@ describe("deadboltSource", () => {
     expect(() => assertSecretSources([source])).not.toThrow();
   });
 
-  it("runs read with an argument list, -n and -- before the reference, stdin closed", async () => {
+  it("runs read with an argument list naming the vault by its full id, stdin closed", async () => {
     const reference = "deadbolt://agents/CRM production key/api token";
     const { source, calls } = fakeStore({ items: { "agents/CRM production key/api token": VALUE } });
     await expect(source.resolve(reference, live())).resolves.toBe(VALUE);
-    const [call] = calls();
-    expect(call!.argv).toEqual(["read", "-n", "--", reference]);
-    expect(call!.stdinBytes).toBe(0);
+    expect(calls().map((call) => call.argv)).toEqual([
+      ["--passphrase-stdin", "status", "--json"],
+      ["--passphrase-stdin", "read", "-n", "--", `deadbolt://${AGENTS_ID}/CRM production key/api token`],
+    ]);
+    expect(calls().every((call) => call.stdinBytes === 0)).toBe(true);
   });
 
   it("gives the CLI a minimal environment with the UI off and no passphrase", async () => {
-    const path = `${dirname(process.execPath)}:/usr/bin:/bin`;
     const { home, calls } = fakeStore({});
     const passed = deadboltSource({
       id: "deadbolt",
       allow: ["agents"],
+      fields: ["credential"],
       command: FAKE,
       env: {
-        PATH: path,
+        PATH,
         HOME: "/home/alice",
         DEADBOLT_HOME: home,
         XDG_RUNTIME_DIR: "/run/user/1000",
         DEADBOLT_PASSPHRASE: "never-passed-on",
         DEADBOLT_NO_UI: "0",
+        SSH_CONNECTION: "203.0.113.1 50000 203.0.113.2 22",
         CONNECTA_CREDENTIAL_KEY: "never-passed-on",
         NODE_OPTIONS: "--require=/nonexistent.js",
       },
     });
     await expect(passed.resolve(REFERENCE, live())).resolves.toBe(VALUE);
-    expect(calls()[0]!.env).toEqual({
-      PATH: path,
-      HOME: "/home/alice",
-      DEADBOLT_HOME: home,
-      XDG_RUNTIME_DIR: "/run/user/1000",
-      DEADBOLT_NO_UI: "1",
+    for (const call of calls()) {
+      expect(call.env).toEqual({
+        PATH,
+        HOME: "/home/alice",
+        DEADBOLT_HOME: home,
+        XDG_RUNTIME_DIR: "/run/user/1000",
+        DEADBOLT_NO_UI: "1",
+      });
+    }
+  });
+
+  it("never lets a status or a read unlock the store, Touch ID included", async () => {
+    const { home, source, calls, unlocks } = fakeStore({ locked: "read", quickUnlock: true });
+    const bare = spawnSync(FAKE, ["read", "-n", "--", `deadbolt://${AGENTS_ID}/crm/credential`], {
+      env: { PATH, HOME: home, DEADBOLT_HOME: home, DEADBOLT_NO_UI: "1" },
+      stdio: ["ignore", "pipe", "ignore"],
     });
+    expect(bare.status).toBe(0);
+    expect(unlocks()).toBe(true);
+    rmSync(join(home, "unlocks.jsonl"));
+    rmSync(join(home, "calls.jsonl"));
+    expect((await failureOf(source.resolve(REFERENCE, live()))).failure).toBe("locked");
+    expect(unlocks()).toBe(false);
+    expect(calls().length).toBe(2);
+    expect(calls().every((call) => call.argv[0] === "--passphrase-stdin")).toBe(true);
   });
 
   it("kills the CLI and its process group when the call aborts", async () => {
@@ -194,12 +230,37 @@ describe("deadboltSource", () => {
   });
 
   it.each([
-    ["a locked store (exit 3)", { locked: true }, REFERENCE, "locked"],
+    ["a locked store", { locked: true }, REFERENCE, "locked"],
+    ["a store that locks before the read (exit 3)", { locked: "read" }, REFERENCE, "locked"],
     ["a refusing daemon (exit 4)", { refuse: true }, REFERENCE, "refused"],
     ["no matching entry in an unlocked store", {}, "deadbolt://agents/absent/credential", "not_found"],
     ["an ambiguous item in an unlocked store", {}, "deadbolt://agents/twice/credential", "not_found"],
-    ["a failed read while status reports it locked", { status: 3 }, "deadbolt://agents/absent/credential", "locked"],
-    ["a failed read while status fails", { status: 1 }, "deadbolt://agents/absent/credential", "unreachable"],
+    ["a status that fails before the read", { status: 1 }, REFERENCE, "unreachable"],
+    ["a status that is not JSON", { status: "garbled" }, REFERENCE, "unreachable"],
+    [
+      "a failed read, then a locked store",
+      { status: ["ok", "locked"] },
+      "deadbolt://agents/absent/credential",
+      "locked",
+    ],
+    [
+      "a failed read, then a failing status",
+      { status: ["ok", 1] },
+      "deadbolt://agents/absent/credential",
+      "unreachable",
+    ],
+    [
+      "a failed read, then garbled status",
+      { status: ["ok", "garbled"] },
+      "deadbolt://agents/absent/credential",
+      "unreachable",
+    ],
+    [
+      "a failed read, then the vault gone",
+      { status: ["ok", "ok"], vaults: [VAULTS[0]!] },
+      "deadbolt://agents/absent/credential",
+      "not_found",
+    ],
     [
       "an unexpected exit",
       { items: { "agents/odd/credential": { exit: 7 } } },
@@ -217,13 +278,23 @@ describe("deadboltSource", () => {
     expect((await failureOf(source.resolve(reference, live()))).failure).toBe(failure);
   });
 
-  it("asks status only after a failed read, and never for a value", async () => {
+  it("asks status before the read and again only after a failed one, never for a value", async () => {
     const { source, calls } = fakeStore({});
     await failureOf(source.resolve("deadbolt://agents/absent/credential", live()));
     expect(calls().map((call) => call.argv)).toEqual([
-      ["read", "-n", "--", "deadbolt://agents/absent/credential"],
-      ["status", "--json"],
+      ["--passphrase-stdin", "status", "--json"],
+      ["--passphrase-stdin", "read", "-n", "--", `deadbolt://${AGENTS_ID}/absent/credential`],
+      ["--passphrase-stdin", "status", "--json"],
     ]);
+  });
+
+  it("kills a status that never answers at the deadline", async () => {
+    const { source, pids, home, reads } = fakeStore({ status: "hang" }, { timeoutMs: 1_000 });
+    expect((await failureOf(source.resolve(REFERENCE, live()))).failure).toBe("unreachable");
+    expect(reads()).toEqual([]);
+    expect(existsSync(join(home, "pids.json"))).toBe(true);
+    const { child, grandchild } = pids();
+    await until(() => !alive(child) && !alive(grandchild));
   });
 
   it("reports a missing executable as unreachable", async () => {
@@ -231,15 +302,60 @@ describe("deadboltSource", () => {
     expect((await failureOf(source.resolve(REFERENCE, live()))).failure).toBe("unreachable");
   });
 
-  it("refuses one-time password fields without running the CLI", async () => {
-    const { source, calls } = fakeStore({ items: { "agents/github/otp": "12345678" } });
-    for (const field of ["otp", "OTP", "totp", "TOTP"]) {
+  it("selects the vault by exact name, never by a prefix of another vault's id", async () => {
+    const { source, reads } = fakeStore(
+      { items: { "private/crm/credential": "sk_private_0123456789" } },
+      { allow: ["agents", "cafe"] },
+    );
+    expect(source.check("deadbolt://cafe/crm/credential").ok).toBe(true);
+    expect((await failureOf(source.resolve("deadbolt://cafe/crm/credential", live()))).failure).toBe("not_found");
+    expect(reads()).toEqual([]);
+
+    const byId = fakeStore({}, { allow: [AGENTS_ID] });
+    await expect(byId.source.resolve(`deadbolt://${AGENTS_ID}/crm/credential`, live())).resolves.toBe(VALUE);
+
+    for (const vaults of [
+      [VAULTS[0]!, { id: `0b${"3".repeat(62)}`, name: "agents" }],
+      [VAULTS[0]!, { id: `0c${"4".repeat(62)}`, name: AGENTS_ID }],
+    ]) {
+      const odd = fakeStore({ vaults });
+      expect((await failureOf(odd.source.resolve(REFERENCE, live()))).failure).toBe("refused");
+      expect(odd.reads()).toEqual([]);
+    }
+  });
+
+  it("reads only the fields the operator named, whatever kind Deadbolt gives them", async () => {
+    const { source, calls } = fakeStore({ items: { "agents/github/code": { kind: "otp" } } });
+    for (const field of ["code", "otp", "OTP", "totp", "TOTP", "Credential"]) {
       const reference = `deadbolt://agents/github/${field}`;
-      expect(source.check(reference).ok).toBe(false);
+      expect(source.check(reference).ok, reference).toBe(false);
       expect(admitReference(source, reference)).toBe("invalid");
       expect((await failureOf(source.resolve(reference, live()))).failure).toBe("refused");
     }
-    expect(source.check("deadbolt://agents/github/otp-backup").ok).toBe(true);
+    expect(calls()).toEqual([]);
+    const base = { id: "deadbolt", allow: ["agents"], command: FAKE, env: { PATH } };
+    for (const fields of [undefined, [], ["otp"], ["TOTP"], [" credential"], ["a/b"], [1]]) {
+      expect(() => deadboltSource({ ...base, fields: fields as string[] }), JSON.stringify(fields)).toThrow(
+        /deadboltSource fields/,
+      );
+    }
+  });
+
+  it("refuses whitespace and invisible characters Deadbolt would trim or read differently", async () => {
+    const { source, calls } = fakeStore({ items: { "agents/github/otp": { kind: "otp" } } });
+    for (const reference of [
+      "deadbolt://agents/github/credential\u0085",
+      "deadbolt://agents/github/credential\u00a0",
+      "deadbolt://agents/github/credential\u3000",
+      "deadbolt://agents/github/credential\u2028",
+      "deadbolt://agents/github/credential\ufeff",
+      "deadbolt://agents\u200b/github/credential",
+      "deadbolt://agents/git\u00a0hub/credential",
+      "deadbolt://agents/github/otp\u0085",
+    ]) {
+      expect(source.check(reference).ok, JSON.stringify(reference)).toBe(false);
+      expect((await failureOf(source.resolve(reference, live()))).failure).toBe("refused");
+    }
     expect(calls()).toEqual([]);
   });
 
@@ -276,8 +392,8 @@ describe("deadboltSource", () => {
     expect(calls()).toEqual([]);
   });
 
-  it("refuses an allow list that names no vault at construction", () => {
-    const base = { id: "deadbolt", command: FAKE };
+  it("refuses an allow list, fields or env that leave the source unbounded at construction", () => {
+    const base = { id: "deadbolt", command: FAKE, fields: ["credential"], env: { PATH } };
     for (const allow of [
       [],
       ["deadbolt://"],
@@ -286,12 +402,18 @@ describe("deadboltSource", () => {
       [" agents"],
       ["op://agents/"],
       ["a%2Fb"],
+      ["deadbolt://agents/crm/credential/"],
+      ["deadbolt://agents/beef/"],
+      ["deadbolt://agents/C0FFEE/"],
     ]) {
       expect(() => deadboltSource({ ...base, allow }), JSON.stringify(allow)).toThrow(/deadboltSource allow/);
     }
     expect(() => deadboltSource({ ...base, allow: ["agents"], timeoutMs: 0 })).toThrow(/timeoutMs/);
     expect(() => deadboltSource({ ...base, allow: ["agents"], command: " " })).toThrow(/command/);
-    const source = deadboltSource({ ...base, allow: ["agents", "deadbolt://shared/crm/"] });
+    expect(() =>
+      deadboltSource({ ...base, allow: ["agents"], env: undefined as unknown as Record<string, string> }),
+    ).toThrow(/env/);
+    const source = deadboltSource({ ...base, allow: ["agents", "deadbolt://shared/crm/", "deadbolt://shared/bee/"] });
     expect(source).toMatchObject({ id: "deadbolt", title: "Deadbolt", scheme: "deadbolt", timeoutMs: 10_000 });
   });
 });

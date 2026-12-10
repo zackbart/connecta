@@ -57,7 +57,7 @@
     },
     "./deadbolt": {
       "types": "./dist/deadbolt.d.ts",
-      "import": "./dist/deadbolt.js"
+      "node": "./dist/deadbolt.js"
     },
     "./d1": {
       "types": "./dist/d1.d.ts",

@@ -42,7 +42,7 @@ const WORKER_EXAMPLE = "examples/worker";
 /** `./dist/x.js` in the exports map → `src/x.ts`. */
 function sourceFor(subpath) {
   const target = manifest.exports?.[subpath];
-  const file = typeof target === "string" ? target : target?.import;
+  const file = typeof target === "string" ? target : (target?.import ?? target?.node);
   if (typeof file !== "string" || !file.startsWith("./dist/")) {
     throw new Error(`exports[${subpath}] has no ./dist/ import target`);
   }
