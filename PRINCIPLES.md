@@ -29,7 +29,8 @@ The invariants are the contracts tests must defend.
 Revisable by a PR that makes the case: one deployment serves one tenant; nothing
 installs connectors at runtime. Inbound human auth is Clerk or Cloudflare
 Access. Access is Workers-only; Node uses Clerk. Machine clients use `cta_` tokens or
-explicitly bound Vercel OIDC workloads on agent endpoints.
+explicitly bound Vercel OIDC workloads on agent endpoints; there are no static
+bearer secrets.
 
 ## Invariants
 
@@ -45,7 +46,7 @@ links the executable checks.
 - **INV-2: Writes respect the endpoint.** Before validation or dispatch, a
   read-only endpoint refuses writes outside its exact `writes` grants, a
   read-only connector refuses all its writes, and a read program refuses
-  effective or source writes; a writable endpoint runs writes only on
+  effective or source writes except an explicit `read-repeatable` override; a writable endpoint runs writes only on
   write-annotated routes. See
   [writable and read-only endpoints](./documentation/auth.md#writable-and-read-only-endpoints)
   and [read programs](./documentation/meta-tools.md#read-programs).

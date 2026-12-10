@@ -56,7 +56,9 @@ a placeholder or bump a version to work around a failed publish.
    uncommitted change to those paths came from the failed assembly.
 7. Review the assembled section, commit it with the deleted fragments, run
    `pnpm run release:check` again, and get the PR reviewed.
-8. After merge, confirm every package exists on npm, tag the merge commit
+8. After merge, confirm with the owner that every package whose new version
+   publish.yml must publish exists on npm and has a trusted publisher that
+   allows direct publish; a missing one fails mid-release. Then tag the merge commit
    `v<version>`, and publish a GitHub Release with that version's `CHANGELOG.md`
    section. To finish a partial or failed publish, rerun publish.yml with
    `workflow_dispatch` and the existing tag; never retag.

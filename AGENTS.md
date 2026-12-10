@@ -25,8 +25,9 @@ provider, MCP spec, release or CI work, read the matching skill in
 
 ## Setup
 
-- pnpm only. `npm` is right only where a deployment installs the published
-  package: `templates/`, `bin/` and operator instructions.
+- pnpm only; never commit a `package-lock.json`. `npm` is right only where a
+  deployment installs the published package: `templates/`, `bin/` and operator
+  instructions.
 - The full workspace needs Node 24. Core alone runs on Node 22.13 or later with
   `pnpm --filter @zackbart/connecta install --frozen-lockfile`.
 - Write `pnpm run <script> --flag`; pnpm passes a `--` to the script literally.
