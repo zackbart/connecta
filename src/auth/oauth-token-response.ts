@@ -4,11 +4,6 @@ import { labelErrorClass } from "../operator-record.js";
 import { runEdge } from "../runtime/run.js";
 import { authCall, authFlow, authInvoke, authProgram, registerAuth } from "./native.js";
 
-// The token endpoint's answers as downstream OAuth classifies them and the SDK
-// gets to parse them: a refresh's re-consent verdict, and every failure
-// rebuilt from its OAuth `error` code alone, so nothing else a token endpoint
-// wrote reaches the SDK's console output.
-
 /** The `grant_type` of a token request, or undefined for any other request. */
 export function tokenGrantType(init: RequestInit | undefined): string | undefined {
   if ((init?.method ?? "GET").toUpperCase() !== "POST") return undefined;
@@ -118,8 +113,6 @@ const readRefreshResponseNative = /* @__PURE__ */ registerAuth(
           if (done) break;
           size += value.byteLength;
           if (size > MAX_TOKEN_RESPONSE_BYTES) {
-            // A cloned body's cancellation can await its sibling. Cancel both,
-            // without making the refusal wait for the provider to finish sending.
             void reader.cancel().catch(() => {});
             void response.body?.cancel().catch(() => {});
             throw new OversizedTokenResponse();
@@ -137,10 +130,7 @@ const readRefreshResponseNative = /* @__PURE__ */ registerAuth(
 );
 
 /** A dispatched fingerprint has only a committed outcome or a re-consent verdict. */
-export type RefreshFailure =
-  | { kind: "dead" }
-  /** A waiter exhausted its deadline without changing the grant. */
-  | { kind: "contended" };
+export type RefreshFailure = { kind: "dead" } | { kind: "contended" };
 
 function oauthErrorCode(body: unknown): string | undefined {
   if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
@@ -148,12 +138,6 @@ function oauthErrorCode(body: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
-/**
- * The OAuth `error` codes a token-endpoint failure may carry to the SDK, each
- * with the only description it will ever see beside it. RFC 6749's error
- * codes, RFC 8707's, and RFC 9449's: the SDK decides its control flow on the
- * code, so the code is all that has to survive.
- */
 const SDK_TOKEN_ERROR_DESCRIPTIONS: Readonly<Record<string, string>> = {
   invalid_request: "The authorization server refused the token request.",
   invalid_client: "The authorization server refused the client.",
@@ -168,15 +152,6 @@ const SDK_TOKEN_ERROR_DESCRIPTIONS: Readonly<Record<string, string>> = {
   use_dpop_nonce: "The authorization server requires a DPoP nonce.",
 };
 
-/**
- * A token-endpoint failure as the SDK gets to parse it: the OAuth `error`
- * code, a fixed description, the status, and `Retry-After`, and nothing else
- * the server wrote. Since client 2.1.0 the SDK writes a failure's description
- * to `console.warn` when it restarts or falls through to consent, and a body
- * that is no OAuth error at all goes there raw. A token endpoint that echoes
- * the form it refused would put the refresh token and client secret in the
- * host's console, below any logger the deployment configured.
- */
 function sdkTokenFailure(original: Response, code: string, status = original.status): Response {
   void original.body?.cancel().catch(() => {});
   const retryAfter = original.headers.get("retry-after");
@@ -216,9 +191,7 @@ const sdkSafeTokenResponseNative = /* @__PURE__ */ registerAuth(
       try {
         parsed = (yield authCall(readRefreshResponse, [response])) as unknown;
       } catch (error) {
-        // Too large to be a token response: the step fails as that, typed.
         if (error instanceof OversizedTokenResponse) throw error;
-        // Not JSON: only the status is left.
         return sdkTokenFailure(response, "server_error");
       }
       if (response.ok && sdkAcceptsOAuthTokens(parsed)) {
@@ -273,13 +246,10 @@ const refreshResponseOutcomeNative = /* @__PURE__ */ registerAuth(
         try {
           const body = (yield authCall(readRefreshResponse, [response, signal, false])) as unknown;
           if (body && typeof body === "object" && ("access_token" in body || "refresh_token" in body)) {
-            // A provider issuing tokens while reporting failure may have rotated.
             throw new Error("OAuth refresh failure response may contain a rotation.");
           }
           code = oauthErrorCode(body);
         } catch (error) {
-          // Complete non-JSON failures still require re-consent. A lost body or
-          // evidence of issued tokens cannot prove a committed outcome.
           if (!(error instanceof SyntaxError)) throw error;
         }
         const failure = new Error(`OAuth refresh failed with HTTP ${response.status}.`);
@@ -293,12 +263,8 @@ const refreshResponseOutcomeNative = /* @__PURE__ */ registerAuth(
           ),
         };
       }
-      // A successful HTTP status may have consumed the token even when its
-      // body cannot be read or parsed. The coordinator refuses the fingerprint.
       const parsed = (yield authCall(readRefreshResponse, [response, signal, false])) as unknown;
       if (sdkAcceptsOAuthTokens(parsed)) {
-        // An `issuer` names the server a grant is bound to, and only the client
-        // stamps it — never the server answering, as the SDK's own parse agrees.
         const { issuer: _ignored, ...tokens } = parsed as OAuthTokens;
         return { tokens };
       }

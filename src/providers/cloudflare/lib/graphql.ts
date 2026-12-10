@@ -1,9 +1,3 @@
-// Read-only admission for Cloudflare's GraphQL Analytics API. A document is
-// tokenized by the GraphQL lexical grammar (strings, block strings, comments
-// and commas are skipped as the spec skips them) and its top-level
-// definitions are walked, so a `mutation` hidden in a string, a comment, or
-// after an anonymous query is still found, and anything that is not a query
-// or a fragment is refused. Nothing here does I/O.
 import { ConnectorCallError } from "../../../errors.js";
 
 interface Token {
@@ -161,7 +155,6 @@ export function inspectGraphqlQuery(
   if (tokens.length === 0) refuse("The GraphQL document is empty.");
   let index = 0;
   let operations = 0;
-  // Skip one balanced group starting at `index` (an opener); returns the index after its closer.
   const skipGroup = (start: number): number => {
     const stack: string[] = [];
     for (let at = start; at < tokens.length; at += 1) {
@@ -175,8 +168,6 @@ export function inspectGraphqlQuery(
     }
     return refuse("The GraphQL document has unbalanced brackets.");
   };
-  // From a definition keyword, consume the header (name, variables,
-  // directives) and its selection set.
   const skipDefinition = (start: number): number => {
     for (let at = start; at < tokens.length; at += 1) {
       const token = tokens[at]!;
@@ -189,7 +180,6 @@ export function inspectGraphqlQuery(
     }
     return refuse("A GraphQL definition has no selection set.");
   };
-  // Each top-level definition's token range, for the strict checks below.
   const definitions: { kind: "query" | "fragment"; name: string | undefined; start: number; end: number }[] = [];
   const nameAfter = (at: number): string | undefined => {
     const token = tokens[at];
@@ -240,9 +230,6 @@ export function inspectGraphqlQuery(
     return names;
   };
   if (options.strict) {
-    // One operation, so every variable default belongs to the query that
-    // runs; and every fragment reachable from it, defined, used, and acyclic,
-    // so the fields checked below are exactly the fields that execute.
     if (operations !== 1) refuse("A pinned connector sends one query operation per GraphQL document.");
     const operation = definitions.find((definition) => definition.kind === "query")!;
     if (options.operationName !== undefined && options.operationName !== operation.name) {
@@ -294,14 +281,11 @@ export function inspectGraphqlQuery(
   const unscopedFields: string[] = [];
   const UNRESOLVED = Symbol("unresolved");
 
-  // Variable declarations (`$zoneTag: String! = "…"`) are not filters; record
-  // their defaults so a variable resolves as the server would resolve it.
   const defaults = new Map<string, unknown>();
   const declared = new Set<number>();
   const resolveVariable = (name: string): unknown =>
     Object.hasOwn(variables, name) ? variables[name] : defaults.has(name) ? defaults.get(name) : UNRESOLVED;
 
-  /** Parse one GraphQL input value at `at`, resolving variables; returns the value and the index after it. */
   const parseValue = (at: number): { value: unknown; end: number } => {
     const token = tokens[at];
     if (token === undefined) return { value: UNRESOLVED, end: at };
@@ -356,11 +340,6 @@ export function inspectGraphqlQuery(
     }
   }
 
-  /**
-   * Validate one `zones` or `accounts` field's resolved `filter`: an object
-   * whose only keys are the tag equality or `_in`, with string values. Each
-   * field is checked on its own, so a valid alias cannot carry an unpinned one.
-   */
   const checkField = (field: string, filter: unknown): void => {
     const prefix = field === "zones" ? "zone" : "account";
     if (filter === UNRESOLVED || typeof filter !== "object" || filter === null || Array.isArray(filter)) {
@@ -397,7 +376,6 @@ export function inspectGraphqlQuery(
     const previous = tokens[at - 1]?.value;
     const next = tokens[at + 1];
     if (previous === "$" || previous === "on" || previous === "...") continue;
-    // `zones: accounts(…)` aliases, and object keys inside arguments.
     if (next?.kind === "punct" && next.value === ":") continue;
     if (next?.kind !== "punct" || next.value !== "(") {
       unscopedFields.push(token.value);

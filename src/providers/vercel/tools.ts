@@ -1,5 +1,4 @@
 import { compact, isRecord, nonBlankText, record } from "../_shared/json.js";
-// Curated Vercel metadata and bounded logs through kit-owned call services.
 import { Effect, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -98,7 +97,6 @@ const ENV_SCHEMA: JsonSchema = {
 };
 const ENV_FIELDS = fieldsContract("item", ENV_SCHEMA, "Values cannot be restored.");
 
-/** Deliberately omits `value`, even though redaction already removed it. */
 function envMetadata(value: unknown): JsonRecord {
   const variable = record(value);
   return compact({

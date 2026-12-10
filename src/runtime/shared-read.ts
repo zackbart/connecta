@@ -1,6 +1,3 @@
-// Request-local catalog reads own their signal. Each reader waits under its own
-// cancellation; the read is cancelled only when no reader remains (INV-7).
-
 import { Deferred, Effect, Exit } from "effect";
 import { forkRequest } from "./run.js";
 import { requestOwner } from "./request-scope.js";
@@ -64,9 +61,6 @@ export class SharedRead<A> {
     this.onEnd(succeeded);
   }
 
-  // Cancel the read for good. After this it is no longer joinable: whatever
-  // it eventually settles with still reaches the readers already waiting, but
-  // its owner has evicted it and a newcomer starts afresh.
   private cancel(reason: unknown): void {
     if (this.ended) return;
     this.controller.abort(reason);
@@ -100,9 +94,6 @@ export class SharedRead<A> {
     });
   }
 
-  // Fails with the reader's abort reason when other readers remain; when it is
-  // the last, forwards the abort to the read and never completes, leaving the
-  // read's own answer to win the race.
   private leftBy(signal: AbortSignal): Effect.Effect<never, unknown> {
     return Effect.callback<never, unknown>((resume) => {
       const onAbort = () => {

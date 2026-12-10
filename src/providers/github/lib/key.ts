@@ -1,7 +1,5 @@
 import { encodeBase64url } from "../../../bytes.js";
 
-// GitHub downloads PKCS#1 PEMs. WebCrypto imports PKCS#8, so wrap the RSA
-// sequence without interpreting or reserializing its private integers.
 function sequence(tag: number, content: Uint8Array): Uint8Array<ArrayBuffer> {
   let length = content.length;
   const octets: number[] = [];

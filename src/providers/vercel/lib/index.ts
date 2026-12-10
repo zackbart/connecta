@@ -1,6 +1,3 @@
-// Reviewed discovery supplements for gaps in the pinned vendor's prose.
-// Paths, classifications and response properties remain the pin's; local
-// record-count limits are explicitly narrowed to positive integers.
 import type { OpenApiData } from "../../_shared/rest/operation-index.js";
 
 const SUMMARIES: Readonly<Record<string, string>> = {
@@ -95,8 +92,6 @@ export function discoveryIndex(data: OpenApiData): OpenApiData {
   for (const row of details.o)
     if (row)
       for (const parameter of row[0]) {
-        // A record-count limit is a positive whole number even where the pin
-        // says only "number". Preserve a documented maximum; invent none.
         if (parameter[0] === "limit") {
           let node = parameter[3] as Record<string, unknown>;
           while (typeof node["$"] === "number") node = details.d[node["$"]] as Record<string, unknown>;

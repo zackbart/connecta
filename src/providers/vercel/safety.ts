@@ -190,45 +190,6 @@ const absent = {
     ],
   },
 };
-// Vercel's reviewed value-safety table, on the
-// shared mechanism in `../_shared/rest/value-safety.ts`.
-//
-// No tool response, success or error, returns a credential (API, service, or
-// bypass tokens, signing secrets, deploy-hook and other bearer URLs, private
-// keys, authorization verifiers, auth headers) or a stored secret value
-// (environment variables, Global Config items), unless a reviewed named tool
-// exists to return it. Three layers, strongest first:
-//
-// 1. Refuse by operation. `scripts/value-safety.mjs` flags every operation in
-//    the pinned spec whose response may carry one (committed as
-//    `value-safety.candidates.json`); each needs a verdict here, and
-//    `value-safety.node.test.ts` runs the shared harness over this table.
-// 2. Reviewed field paths for `redact` verdicts, applied to every success body
-//    on every path (generic tools, HEAD data, named tools, logs, uploads)
-//    before cursors or `select` read it. Every reviewed operation, and every
-//    one whose request accepts a credential-named field, also answers
-//    failures with fixed messages, never the vendor's text.
-// 3. The shared key-name heuristic, defense in depth only, over every body:
-//    any subtree under a credential-named key, labelled key/value records
-//    whose label is credential-named, environment-variable containers, and
-//    URLs with userinfo or credential query parameters.
-//
-// Residual risk: a secret a person typed into a free-text
-// name, description, log line, or identifier is out of scope.
-
-// Embedded URL verdict: reviewed paths + global signing parameters.
-// Evidence: pinned index/candidates sha256:5a702fd2dc76 identify deployment
-// reads/creation/listing, build events and runtime logs; the operation/path
-// list below scans errorMessage, deployments.errorMessage, payload.text/text
-// and message respectively, both lists and individual named-stream rows.
-// All vendor error text is scanned too. These diagnostics can have false
-// positives for ordinary code/key links. Deployment meta, descriptions and
-// other application content retain generic query parameters byte for byte.
-// Literal X-Amz-/X-Goog- Signature/Credential/Security-Token values are
-// withheld in every string. Existing structured-capability rules still apply.
-// The full pinned response document was reviewed on 2026-10-19, including
-// CI failureReason and task recommendations: no vendor-minted bearer links
-// are documented there. This is not a Vercel-wide host policy.
 
 import {
   redact,
@@ -239,24 +200,20 @@ import {
   type ValueSafetyVerdict,
 } from "../_shared/rest/value-safety.js";
 
-/** A refusal's reason reads as a sentence about the operation: "It mints …". */
 const refuse = (reason: string): ValueSafetyVerdict => refusal(`It ${reason}`);
 
-/** A project object: env values, deploy hooks, and protection-bypass secrets. */
 const PROJECT = [
   "env[].value",
   "env[].vsmValue",
   "env[].legacyValue",
   "link.deployHooks[].url",
   "protectionBypass@keys",
-  // Header, cookie, and query conditions on internal and firewall routes.
   "internalRoutes[].has[?header].value",
   "internalRoutes[].missing[?header].value",
   "security.firewallRoutes[].has[?header].value",
   "security.firewallRoutes[].missing[?header].value",
   "security.firewallRoutes[].response_has[?header].value",
 ];
-/** Project metadata whose names contain a credential word. */
 const PROJECT_ALLOW = [
   "protectionBypass",
   "oidcTokenConfig",
@@ -281,18 +238,10 @@ const DRAIN_REASON =
   "Drains store destination credentials (headers, URLs whose path or query can be a bearer secret) and a signing secret.";
 const WEBHOOK = ["secret", "origin:url"];
 const WEBHOOK_REASON = "Webhooks carry a signing secret and a destination URL whose path can be a bearer secret.";
-/** Route rules: a transform that sets a credential-named header carries the credential in `args`. */
-/**
- * Route rules: every header, cookie, or query transform's `args` and every
- * header, cookie, or query condition's `value` go, whatever the target key's
- * form (a string, or a predicate object such as `{ eq: "Authorization" }`);
- * a header-name list would always miss one (`X-Auth-Key`).
- */
 const ROUTE_TRANSFORMS = [
   "transforms[].args",
   "has[?header].value",
   "missing[?header].value",
-  // Headers a route sets, and the locale cookie it reads (its name is credential vocabulary).
   "headers{}",
   "locale.cookie",
 ];
@@ -312,26 +261,17 @@ const EDGE_ITEMS =
 const MINT = "mints a credential and returns it in cleartext.";
 const MODEL_CONFIG = "AI Gateway routing configuration; its descriptions mention tokens as model usage units.";
 const KMS_POLICY = "Issuer policies name environments and claims; signing keys stay with Vercel.";
-/** A firewall rule's header, cookie, and query conditions: their values can be credentials (an `X-Auth-Key` match). */
 const FIREWALL_CONDITIONS = [
   "conditionGroup[].conditions[?header].value",
   "conditionGroup[].conditions[?header].values",
 ];
-/** Every firewall config shape: rules, rulesets, and top-level conditions, active, draft, and versions. */
 const FIREWALL = under(["rules[]", "rulesets[]", "conditions[]"], FIREWALL_CONDITIONS);
 const BYPASS_CONDITIONS = ["condition", "conditionGroup[].conditions[?header].value"];
 const FIREWALL_REASON =
   "Firewall rules match header, cookie, and query values, which can be credentials a rule checks for (an X-Auth-Key).";
 const TEAM_INVITE = "Teams carry inviteCode, which lets its holder join the team (visible to owners).";
 
-/**
- * The reviewed verdict for every flagged operation, keyed `METHOD /path`.
- * `refuse` is never sent by the generic tools; named tools that need one of
- * these operations project it themselves (value-safe environment variables).
- */
 const VALUE_SAFETY: Readonly<Record<string, ValueSafetyVerdict>> = {
-  // Re-pin 4a06e85c: withhold the entire extensible API-key subtree, including
-  // arbitrary metadata/leakedUrl, rather than exempting a credential object.
   "PATCH /api-keys/{apiKeyID}/quota": redact(
     "Changes a budget, not an API key; withhold the complete API-key metadata subtree and retain quota facts.",
     ["apiKey"],
@@ -571,7 +511,6 @@ const VALUE_SAFETY: Readonly<Record<string, ValueSafetyVerdict>> = {
   "PATCH /v9/projects/{idOrName}": redact(PROJECT_REASON, PROJECT, PROJECT_ALLOW),
   "PATCH /v9/projects/{idOrName}/env/{id}": redact(ENV_REASON, PROJECT_ENV),
   "DELETE /v9/projects/{idOrName}/env/{id}": redact(ENV_REASON, PROJECT_ENV),
-  // Flagged by description or a transfer/claim/invite family (round 3).
   "POST /projects/{idOrName}/transfer-request": refuse(
     "returns a code that lets another team claim the project for 24 hours.",
   ),

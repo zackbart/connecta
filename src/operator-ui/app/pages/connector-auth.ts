@@ -30,7 +30,7 @@ import {
   StateBlock,
   SummaryRow,
 } from "../components/parts.js";
-import { CredentialForm } from "../components/credential-form.js";
+import { CredentialForm, initialReferences } from "../components/credential-form.js";
 import { opaque } from "../components/projection.js";
 import type { PreparedOAuth } from "../services/controller.js";
 import { OperatorController } from "../services/controller.js";
@@ -40,9 +40,11 @@ import {
   AskConfirm,
   CancelConfirm,
   EditCredential,
+  EditedCredential,
   RefreshConnector,
   RefuseCredential,
   RequestPageWrite,
+  WithdrawUntested,
 } from "./connector-commands.js";
 
 const OAuthMode = Schema.Literals(["continue", "restart"]);
@@ -78,6 +80,9 @@ export const ConnectorAuthMessage = UiSchema.TaggedEnum({
   ClickedRemoveCredential: {},
   HeldCredentialCandidate: { candidate: CandidateHandle, verify: Verify },
   RefusedCredentialCandidate: { copy: Schema.String },
+  SwitchedCredentialField: { field: Schema.String, source: Schema.NullOr(Schema.String) },
+  EditedCredentialForm: {},
+  WithdrewUntestedCredential: {},
 });
 type Message = typeof ConnectorAuthMessage.Type;
 type H = Html.H<Message>;
@@ -210,7 +215,15 @@ const Bound = (h: H, binding: UiCredentialBinding, updatedAt: string | undefined
 const StoredValue = (h: H, stored: { lastFour?: string; updatedAt?: string; binding?: UiCredentialBinding }) =>
   stored.binding ? Bound(h, stored.binding, stored.updatedAt) : Masked(h, stored.lastFour, stored.updatedAt);
 
-const CredentialCard = (h: H, props: ConnectorAuthProps, credential: Credential) => {
+/** Which credential fields the open form binds to a secret source, and to which. */
+const FormModel = Schema.Struct({ references: Schema.Record(Schema.String, Schema.String) });
+type FormModel = typeof FormModel.Type;
+
+const formModel = (connector: UiConnector): FormModel => ({
+  references: connector.credential ? initialReferences(connector.credential) : {},
+});
+
+const CredentialCard = (h: H, props: ConnectorAuthProps, credential: Credential, model: FormModel) => {
   const { connector } = props;
   const id = connector.id;
   const name = connector.title || id;
@@ -316,6 +329,13 @@ const CredentialCard = (h: H, props: ConnectorAuthProps, credential: Credential)
             held: (candidate, verify) => ConnectorAuthMessage.HeldCredentialCandidate({ candidate, verify }),
             refused: (copy) => ConnectorAuthMessage.RefusedCredentialCandidate({ copy }),
             cancel: ConnectorAuthMessage.ClickedEditCredential({ connector: null }),
+            edited: ConnectorAuthMessage.EditedCredentialForm(),
+            withdrawn: ConnectorAuthMessage.WithdrewUntestedCredential(),
+            references: model.references,
+            switched:
+              connector.authScope === "personal"
+                ? undefined
+                : (field, source) => ConnectorAuthMessage.SwitchedCredentialField({ field, source }),
           })
         : null,
       NoticeWithFix(h, `credentialNotice-${id}`, props.credentialNotice),
@@ -342,11 +362,11 @@ const OAuthConfirm = (h: H, props: ConnectorAuthProps, name: string, action: "oa
 export const ConnectorAuthNoDeps = Html.component({
   name: "ConnectorAuth",
   props: ConnectorAuthProps,
-  model: Schema.Null,
+  model: FormModel,
   message: ConnectorAuthMessage,
   restore: false,
 }).make({
-  init: () => null,
+  init: ($) => formModel($.props.connector),
   update: {
     CompletedPrepareOAuth: ($, { mode, prepared }) =>
       $.run(write(PageWrite.StartOAuth({ connector: $.props.connector.id, mode, prepared }))),
@@ -354,15 +374,23 @@ export const ConnectorAuthNoDeps = Html.component({
     ClickedDisconnect: ($) => $.run(write(PageWrite.DisconnectOAuth({ connector: $.props.connector.id }))),
     ClickedCancelConfirm: ($, { focus }) => $.run(CancelConfirm.make({ focus })),
     ClickedRefresh: ($) => $.run(RefreshConnector.make({ connector: $.props.connector.id })),
-    ClickedEditCredential: ($, { connector }) => $.run(EditCredential.make({ connector })),
+    ClickedEditCredential: ($, { connector }) =>
+      (connector ? $.evolve(formModel($.props.connector)) : $).run(EditCredential.make({ connector })),
     ClickedTestCredential: ($) => $.run(write(PageWrite.TestCredential({ connector: $.props.connector.id }))),
     ClickedRemoveCredential: ($) => $.run(write(PageWrite.RemoveCredential({ connector: $.props.connector.id }))),
     HeldCredentialCandidate: ($, { candidate, verify }) =>
       $.run(write(PageWrite.SaveCredential({ connector: $.props.connector.id, candidate, verify }))),
     RefusedCredentialCandidate: ($, { copy }) =>
       $.run(RefuseCredential.make({ connector: $.props.connector.id, copy })),
+    SwitchedCredentialField: ($, { field, source }) => {
+      const { [field]: _previous, ...rest } = $.model.references;
+      const next = $.evolve({ references: source === null ? rest : { ...rest, [field]: source } });
+      return $.props.untested ? next.run(EditedCredential.make({ connector: $.props.connector.id })) : next;
+    },
+    EditedCredentialForm: ($) => $.run(EditedCredential.make({ connector: $.props.connector.id })),
+    WithdrewUntestedCredential: ($) => $.run(WithdrawUntested.make({ connector: $.props.connector.id })),
   },
-  view: (h) => {
+  view: (h, model) => {
     const props = h.props;
     const { connector, failure } = props;
     const id = connector.id;
@@ -450,7 +478,7 @@ export const ConnectorAuthNoDeps = Html.component({
           ),
         oauthConfirm ? OAuthConfirm(h, props, name, oauthConfirm) : null,
         NoticeWithFix(h, `oauthNotice-${id}`, props.oauthNotice),
-        connector.credential ? CredentialCard(h, props, connector.credential) : null,
+        connector.credential ? CredentialCard(h, props, connector.credential, model) : null,
       );
   },
 });
@@ -461,6 +489,8 @@ export const ConnectorAuth = ConnectorAuthNoDeps.pipe(
     AskConfirm.layer,
     CancelConfirm.layer,
     EditCredential.layer,
+    EditedCredential.layer,
+    WithdrawUntested.layer,
     RefreshConnector.layer,
     RefuseCredential.layer,
   ]),

@@ -815,6 +815,18 @@ describe("Node listen adapter", () => {
       expect(calls()).toBe(1);
       await connecta.close();
     });
+
+    it("INV-4: never extends the response ceiling for a host arrival stamp in the future", async () => {
+      const { connecta, calls } = stalled();
+      const started = Date.now();
+      const context = { waitUntil: () => {}, requestArrivedAt: started + 60_000 };
+      const request = new Request("http://127.0.0.1/mcp", { method: "POST", headers, body: call });
+      const body = (await (await connecta.fetch(request, undefined, context)).json()) as any;
+      expect(body.result.structuredContent.error.code).toBe("write_outcome_unknown");
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(calls()).toBe(1);
+      await connecta.close();
+    });
   });
 
   it("propagates a real MCP socket disconnect into execute_code host calls", async () => {

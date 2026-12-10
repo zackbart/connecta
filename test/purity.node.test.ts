@@ -123,6 +123,7 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
     expect(graph.has(deadboltSource)).toBe(false);
     expect(graph.has(d1Storage)).toBe(false);
     expect(graph.has(sqlStorage)).toBe(false);
+    expect(graph.has(join(SRC, "storage", "sql-driver.ts"))).toBe(false);
     // The D1 subpath must stay loadable on Workers.
     for (const file of importGraph(d1Storage)) {
       expect(/from\s+["']node:/.test(readFileSync(file, "utf8")), `${file} via /d1`).toBe(false);
@@ -140,6 +141,7 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       "activity.ts",
       "access-tokens.ts",
       "routes/access-tokens.ts",
+      "routes/operator.ts",
       "github-skills.ts",
     ])
       expect(graph.has(join(SRC, file)), file).toBe(false);
@@ -162,6 +164,16 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
     expect(providers.length).toBeGreaterThan(0);
     for (const provider of providers) {
       expect(graph.has(provider.index), `${provider.name} is reachable from index.ts`).toBe(false);
+    }
+  });
+
+  it("builds Vercel workload credentials on Web APIs, with no vendor SDK or platform module", () => {
+    const own = allSpecifiers(readFileSync(join(SRC, "auth", "vercel-agent.ts"), "utf8"));
+    expect(own.filter((spec) => !spec.startsWith("."))).toEqual(["@zackbart/edge-auth"]);
+    for (const file of importGraph(join(SRC, "auth", "vercel-agent.ts"))) {
+      for (const spec of allSpecifiers(readFileSync(file, "utf8"))) {
+        expect(spec, file).not.toMatch(/^(?:cloudflare:|@vercel\/|node:)/);
+      }
     }
   });
 

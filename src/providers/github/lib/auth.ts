@@ -29,7 +29,6 @@ interface Installation {
   owner: string;
   all: boolean;
   organization: boolean;
-  /** GitHub's own record of what this installation holds; absent when unreadable. */
   permissions?: Readonly<Record<string, string>>;
   expires: number;
 }
@@ -58,7 +57,6 @@ function boundedSet<T>(map: Map<string, T>, key: string, value: T): void {
 
 const ACCESS: Readonly<Record<string, number>> = { read: 1, write: 2, admin: 3 };
 
-/** Well-formed entries only; an empty or malformed record proves nothing. */
 function heldPermissions(value: unknown): Readonly<Record<string, string>> | undefined {
   const held = Object.entries(record(value)).filter(
     (entry): entry is [string, string] => typeof entry[1] === "string" && ACCESS[entry[1]] !== undefined,
@@ -66,10 +64,6 @@ function heldPermissions(value: unknown): Readonly<Record<string, string>> | und
   return held.length > 0 ? Object.fromEntries(held) : undefined;
 }
 
-/**
- * Requested permissions the installation's own record lacks, the only evidence
- * that names a refused mint a permission gap. Metadata read is implicit for every App.
- */
 function missingPermissions(installation: Installation, requested: Permissions): Permissions | undefined {
   const held = installation.permissions;
   if (!held) return undefined;
@@ -80,14 +74,9 @@ function missingPermissions(installation: Installation, requested: Permissions):
 }
 
 export class AppAuth {
-  // These maps retain completed scalar values, never a request promise,
-  // signal, transport, response, or crypto import promise. No disk tokens.
   private readonly installations = new Map<string, Installation>();
   private readonly tokens = new Map<string, Token>();
   private readonly repositories = new Map<string, Repository>();
-  // Configured grants bind once for this provider's lifetime, independent of
-  // expiring name lookups and key rotation. Never evict or silently rebind a
-  // grant to a new repository that reuses its name. At most 100 config entries.
   private readonly grants = new Map<string, number>();
   private readonly orgInstallations = new Map<string, number>();
   private readonly configuredDer?: Uint8Array<ArrayBuffer>;
@@ -168,7 +157,6 @@ export class AppAuth {
       ctx,
       async (response) => {
         if (!response.ok) {
-          // Dispose of the body without interpreting error text or Content-Type.
           await response.prefix(0);
           if (rejectedToken(response.status, response.headers)) this.invalidate(bearer);
           const failure = withClassifierFacts(
@@ -275,8 +263,6 @@ export class AppAuth {
       );
     }
     ctx.signal?.throwIfAborted();
-    // Compare-and-set by entry identity. A slower request cannot overwrite a
-    // completed mapping installed by another request while it was paging.
     const current = this.installations.get(cacheKey);
     const resolved = current !== previous ? (current ?? found) : found;
     if (this.policy.repositories(owner) === undefined) {
@@ -303,9 +289,7 @@ export class AppAuth {
     const cacheKey = `${prefix}${owner}/${name}`;
     const previous = this.repositories.get(cacheKey);
     if (previous && previous.expires > Date.now()) return previous;
-    // GitHub requires an installation token for /installation/repositories.
-    // Mint with the App JWT, metadata only, and never give this resolver token
-    // to the hosted server or a caller-selected REST operation.
+    // Upstream: https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation only an installation access token can list the installation's repositories
     const resolver = await this.mint(owner, installation, key, undefined, { metadata: "read" }, ctx, owner, "resolver");
     const found = new Map<string, Repository>();
     const configured = this.policy.scopes.filter((scope) => scope.repo?.startsWith(`${owner}/`));
@@ -344,8 +328,6 @@ export class AppAuth {
         );
     }
     ctx.signal?.throwIfAborted();
-    // Commit only complete, uncancelled reads. An earlier completed binding
-    // wins even if a slower read observed the old name before a rename.
     for (const grant of configured) {
       const repo = found.get(grant.repo!);
       if (!this.grants.has(grant.repo!) && repo) this.grants.set(grant.repo!, repo.id);
@@ -385,7 +367,6 @@ export class AppAuth {
         "invalid_args",
         "This repository name now identifies a different repository outside its bound grant.",
       );
-    // An exact grant's restrictions survive a rename beneath an org grant.
     for (const scope of this.policy.scopes) {
       if (scope.repo && this.grants.get(scope.repo) === repo.id) {
         if (
@@ -404,7 +385,6 @@ export class AppAuth {
     permissions: Permissions,
     ctx: ConnectorContext,
   ): Promise<string> {
-    // All routes, including discovery, validate scope before touching a key.
     owner = this.policy.owner(owner);
     if (repos)
       for (const repo of repos)
@@ -426,7 +406,6 @@ export class AppAuth {
         ids.push(repo.id);
       }
     const repositorySet = names ? [...new Set(ids)].sort((a, b) => a - b) : undefined;
-    // Each name is now bound to a repository this installation returned.
     const named = names && names.length <= MAX_NAMED ? names.map((name) => `${owner}/${name}`).join(", ") : owner;
     return this.mint(owner, installation, key, repositorySet, permissions, ctx, named);
   }
@@ -473,8 +452,6 @@ export class AppAuth {
         ),
       );
     } catch (error) {
-      // Re-resolve on the next call, never replay this call. Fence a slow
-      // failure so it cannot erase another request's newer installation.
       const ownerKey = `${key.fingerprint}:${owner}`;
       if (this.installations.get(ownerKey) === installation) this.installations.delete(ownerKey);
       throw error;

@@ -1307,6 +1307,23 @@ describe("the in-memory token cache", () => {
     ]);
   });
 
+  it("counts a token's lifetime from before its request left, not from a slow answer", NODE, async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const slow = deferred();
+    tokenReplies.push(slow.reply);
+    const connector = mailbox();
+    const ctx = () => context(identity("alice"));
+    const first = labels(connector, ctx());
+    await vi.waitFor(() => expect(tokenCalls).toHaveLength(1));
+    now += 20 * 60_000;
+    slow.release(tokenResponse("token-1", 3600));
+    await first;
+    now = 1_800_000_000_000 + 3_540_000;
+    await labels(connector, ctx());
+    expect(tokenCalls).toHaveLength(2);
+  });
+
   it("keys by subject and scope set, and shares across connectors on one account", NODE, async () => {
     const owner = account();
     const first = mailbox({}, owner);

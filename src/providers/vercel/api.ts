@@ -1,5 +1,4 @@
 import { nonBlankText, record } from "../_shared/json.js";
-// Vercel's pinned contract, authentication, failures and value-safety boundary.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError, tokenPrefix } from "../../errors.js";
 import type { ConnectorUsageGuide } from "../../types.js";
@@ -27,7 +26,6 @@ import type { VercelTokenOptions } from "./index.js";
 import { pinAdmission, pinOptions, pinQuery, pinRoute, readPinnedTeam, type VercelTeamPin } from "./lib/pin.js";
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 export const READ_CAP_MS = 60_000;
-/** POSTs that only read, admitted by `vercel_api_read`. */
 const READ_POSTS: readonly RestReadPost[] = [
   ["POST", "/v2/observability/query", "Runs an Observability metrics query; Vercel persists nothing."],
   ["POST", "/v1/registrar/domains/availability", "Checks availability for a list of domains; buys nothing."],
@@ -46,11 +44,6 @@ function truthy(value: unknown): boolean {
   return value === true || value === 1 || (typeof value === "string" && /^(?:1|true)$/i.test(value.trim()));
 }
 
-/**
- * Error codes a secret-family failure may name: Vercel's documented generic
- * codes and its environment-variable conflicts. Anything else is withheld,
- * since a code is vendor text too.
- */
 const REVIEWED_CODES: ReadonlySet<string> = new Set([
   "bad_request",
   "forbidden",
@@ -89,7 +82,6 @@ export const vercelErrors: VendorErrors = {
   },
   provider: "Vercel",
   facts: (body) => ({
-    // Shape-only fact: no variable names, values or vendor prose survive here.
     envRejected:
       Array.isArray(record(body)["failed"]) &&
       (record(body)["failed"] as unknown[]).length > 0 &&
@@ -169,9 +161,6 @@ export const vercelErrors: VendorErrors = {
 };
 class VercelIndex extends OperationIndex {
   override search(query: string, options: Parameters<OperationIndex["search"]>[1]): Operation[] {
-    // A custom environment is a container, not a variable. Only variable-specific
-    // summaries participate in a variable-phrase search; other query words keep
-    // the shared partial-match behavior.
     const operations = super.search(query, options);
     const variablePhrase = /\b(?:environment variables?|env vars?)\b/i;
     return variablePhrase.test(query) ? operations.filter((op) => variablePhrase.test(op.summary)) : operations;
@@ -214,7 +203,6 @@ const runtimeLogs = get("runtimeLogs", "/v1/projects/:projectId/deployments/:dep
 export const named = [currentUser, teams, projects, projectEnv, upsertEnv, updateEnv, buildLogs, runtimeLogs];
 const canonicalTemplate = (path: string) => path.replace(/:([^/]+)/g, "{$1}");
 
-/** Exact operation/media pairs from the pin; named logs also accept bounded equivalents. */
 const LOG_PATHS = new Set([
   "/v3/deployments/{idOrUrl}/events",
   "/v1/projects/{projectId}/deployments/{deploymentId}/runtime-logs",
@@ -304,7 +292,6 @@ export function safety() {
 export function defaultTeam(options: Readonly<VercelTokenOptions>): string | undefined {
   return typeof options.teamId === "string" ? options.teamId.trim() || undefined : undefined;
 }
-/** Query parameter names each operation declares, by index row. */
 const queryNames = new Map<number, ReadonlySet<string>>();
 
 function queryNamesOf(operations: OperationIndex, op: Operation): ReadonlySet<string> {
@@ -591,7 +578,6 @@ const continuation = (next: unknown, call: Parameters<HatchPageAdapter["next"]>[
   typeof next === "string" && /^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/)/i.test(next.trim())
     ? { hasMore: true as const }
     : timestampPage.next({ pagination: { next } }, call);
-/** Only indexed parameters and documented response continuation names opt in. */
 const paginationPage = (param: string, timestamp = false): HatchPageAdapter => ({
   ...timestampPage,
   param,

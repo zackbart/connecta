@@ -1,5 +1,3 @@
-// Private auth programs. Promise methods are SDK/custom edges; owned programs
-// compose directly by function identity, including inherited implementations.
 import { Cause, Context, Effect, Exit, Scheduler } from "effect";
 import { getNativeStorage } from "../runtime/native-storage.js";
 import { causeError, detach, fromSignal, runEdge } from "../runtime/run.js";
@@ -107,8 +105,6 @@ export function authValue<A = any>(
   }).pipe(Effect.catchDefect(Effect.fail));
 }
 
-// Keep the platform wait separate from the synchronous service lookup.
-// Accounting remains attached to the actual platform promise's settlement.
 function awaitAuthPromise<A>(pending: Promise<A>): Effect.Effect<A, unknown> {
   return Effect.tryPromise({ try: () => pending, catch: (error) => error });
 }
@@ -142,8 +138,6 @@ export function authStorage<A = any>(
     const operation = native
       ? authValue<A>(() => (Reflect.get(native, key) as AnyFunction).apply(native, args))
       : authInvoke<A>(storage, key, args);
-    // Ownership transfer and native/custom storage submission are one JS
-    // reaction, including D2's lazy typed wrapper. Actual I/O can still wait.
     const submitted = beforeSubmit ? authSubmission(operation, beforeSubmit) : operation;
     if (!native) return submitted;
     return Effect.flatMap(Effect.serviceOption(AuthenticationWork), (work) =>
@@ -192,8 +186,6 @@ function authSubmission<A>(operation: Effect.Effect<A, unknown>, beforeSubmit: (
     };
     return Effect.suspend(() => {
       submitting = true;
-      // Resume ordinary scheduling before any pending I/O can continue. This
-      // gate covers only submission's current JS reaction, including throws.
       queueMicrotask(() => {
         submitting = false;
       });

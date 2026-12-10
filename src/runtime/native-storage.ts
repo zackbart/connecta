@@ -1,5 +1,3 @@
-// Optional native capabilities, with no SQL or platform implementation imports.
-// Custom KVStorage implementations continue through the existing Promise lift.
 import { Effect } from "effect";
 import type { KVStorage } from "../types.js";
 import type { ActivityListOptions, ActivityPage, ActivityStore, ToolCallActivityEvent } from "../activity.js";
@@ -40,9 +38,6 @@ export interface NativeActivityStore {
   list(options: ActivityListOptions): Effect.Effect<ActivityPage, unknown>;
 }
 
-// Match the custom Promise-store lift: operation construction, validation and
-// decoding throws are ordinary failures with the exact thrown value. Interrupt
-// reasons stay interrupts; catchDefect never recovers cancellation.
 const typed = <A>(operation: () => Effect.Effect<A, unknown>): Effect.Effect<A, unknown> =>
   Effect.suspend(operation).pipe(Effect.catchDefect((error) => Effect.fail(error)));
 
@@ -50,7 +45,6 @@ const storage = new WeakMap<KVStorage, NativeStorage>();
 const storageMethods = new WeakMap<KVStorage, Pick<KVStorage, "get" | "set" | "delete" | "list" | "compareAndSet">>();
 const activity = new WeakMap<ActivityStore, NativeActivityStore>();
 
-/** Recheck identity when the operation runs, even for an already-selected program. */
 function current<A>(
   receiver: object,
   key: string,
@@ -86,7 +80,6 @@ export function registerNativeStorage(edge: KVStorage, native: NativeStorage): K
       ? (hash) => typed(() => (getNativeStorage(edge) ? native.accessToken!(hash) : Effect.succeed(undefined)))
       : undefined,
     get: (key) => current(edge, "get", own.get, [key], () => native.get(key)),
-    // A replaced `get` answers each key itself, in order, as before.
     ...(getMany
       ? {
           getMany: (keys: readonly string[]) =>

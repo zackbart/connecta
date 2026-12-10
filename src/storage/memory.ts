@@ -4,7 +4,7 @@ import { noteStorageWrite, observeStorageWrites } from "../runtime/request-reads
 
 interface Entry {
   value: string;
-  exp?: number; // epoch ms
+  exp?: number;
 }
 
 /** In-memory KV store with expiry. The default for dev and Node. */
@@ -32,8 +32,6 @@ export function memoryStorage(): KVStorage {
     if (exp !== undefined && !Number.isFinite(exp)) {
       throw new RangeError("ttlSeconds must produce a finite expiration timestamp");
     }
-    // Rotate through at most 16 existing keys. Live entries cannot keep an
-    // expired tail resident forever, and no request starts a background job.
     for (let i = 0; i < 16; i++) {
       const next = sweep.next();
       if (next.done) {
@@ -47,7 +45,6 @@ export function memoryStorage(): KVStorage {
       ...(exp !== undefined ? { exp } : {}),
     });
   };
-  // Each write settles synchronously, so one note covers it (request-reads.ts).
   const root = {};
   return observeStorageWrites(
     {
@@ -76,8 +73,6 @@ export function memoryStorage(): KVStorage {
           })
           .sort();
       },
-      // Atomic because nothing between the read and the write yields: the body
-      // runs to completion before any other call on this map can start.
       async compareAndSet(key, expected, next, opts) {
         validateStorageKey(key);
         noteStorageWrite(root, key);

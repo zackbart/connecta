@@ -1,6 +1,3 @@
-// Exact pin 843eae2f: these 16 integer path parameters declare minimum: 0
-// with exclusiveMinimum: true. Enforce the strict bound locally; the pin and
-// compiled index remain unchanged.
 export const EXCLUSIVE_PATH_IDS: Readonly<Record<string, readonly string[]>> = {
   "POST /accounts/{account_id}/cloudforce-one/v2/brand-protection/queries/{query_id}/matches/{domain_id}/dismiss": [
     "query_id",

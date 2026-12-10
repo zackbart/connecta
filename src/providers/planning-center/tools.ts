@@ -1,5 +1,4 @@
 import { asRecord, compact } from "../_shared/json.js";
-// Curated Planning Center workflows over the standard provider kit.
 import { Effect, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -58,12 +57,10 @@ function record(
   required: readonly string[] = ["id"],
 ): Schema.Codec<any> {
   const out = struct(properties, required);
-  // The legacy catalog explicitly spells empty required arrays on output records.
   return required.length ? out : emptyRequired(out);
 }
 const input = (properties: Record<string, Schema.Codec<any>>, required: readonly string[] = []) =>
   struct(properties, required);
-// Preserve the explicit legacy additive annotation while the kit owns the verdict.
 const additive: typeof write = (connection, spec) => {
   const tool = write(connection, spec);
   tool.annotations = { readOnlyHint: false, destructiveHint: false };
@@ -87,8 +84,6 @@ function orderProperty(values: readonly string[]): Schema.Codec<any> {
     description: "Sort attribute; a leading '-' reverses it.",
   });
 }
-
-// --- Output records ---------------------------------------------------------
 
 const PERSON_SUMMARY: Record<string, Schema.Codec<any>> = {
   id: STRING,
@@ -200,8 +195,6 @@ const DONATION_SCHEMA = record({
   designations: DESIGNATIONS,
 });
 
-// --- Projections ------------------------------------------------------------
-
 function primaryOf(rows: Resource[], key: string): string | null {
   const primary = rows.find((row) => attribute(row, "primary") === true) ?? rows[0];
   const value = attribute(primary, key);
@@ -267,8 +260,6 @@ function cardRecord(card: Resource, index: Included): JsonRecord {
 }
 
 function noteRecord(note: Resource, index: Included): JsonRecord {
-  // `include=category` sideloads what the resource itself calls
-  // `note_category`; the flat `note_category_id` settles it either way.
   const category =
     related(note, "category", index) ??
     related(note, "note_category", index) ??
@@ -336,10 +327,6 @@ function donationRecord(donation: Resource, index: Included): JsonRecord {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Tools
-// ---------------------------------------------------------------------------
-
 interface ListToolSpec {
   name: string;
   description: string;
@@ -352,7 +339,6 @@ interface ListToolSpec {
   project: (resource: Resource, index: Included) => JsonRecord;
 }
 
-/** One native JSON:API page, with includes projected before fields selection. */
 function listTool(connection: Connection, call: Call, defaultPageSize: number, spec: ListToolSpec): ApiTool {
   return standardList(connection, {
     name: spec.name,
@@ -406,7 +392,6 @@ function segment(value: unknown): string {
   return encodeURIComponent(String(value));
 }
 
-/** The single resource a response carries, or a refusal to invent one. */
 function created(document: unknown, what: string): Effect.Effect<Resource, Refusal> {
   return Effect.gen(function* () {
     const resource = resources(asRecord(document)["data"])[0];
@@ -419,7 +404,6 @@ function created(document: unknown, what: string): Effect.Effect<Resource, Refus
   });
 }
 
-/** `where[a][b][gte]` and `[lt]` for a half-open range on a (nested) attribute. */
 function range(attribute: readonly string[], after: unknown, before: unknown): Query {
   const key = `where[${attribute.join("][")}]`;
   return {
@@ -473,16 +457,13 @@ function personAttributes(args: JsonRecord): JsonRecord {
 
 const WORKFLOW_CARD_ACTIONS = ["promote", "go_back", "skip_step", "snooze", "unsnooze", "remove", "restore"];
 
-/** Each product's named tools: what `excludeApps` removes. */
 interface Tools {
   apps: Record<PlanningCenterApp, ApiTool[]>;
 }
 
 function tools(connection: Connection, call: Call, defaultPageSize: number): Tools {
   const list = (spec: ListToolSpec) => listTool(connection, call, defaultPageSize, spec);
-  // --- Hatches --------------------------------------------------------------
 
-  // --- People ---------------------------------------------------------------
   const people: ApiTool[] = [
     read(connection, {
       fields: true,
@@ -820,7 +801,6 @@ function tools(connection: Connection, call: Call, defaultPageSize: number): Too
     }),
   ];
 
-  // --- Services -------------------------------------------------------------
   const services: ApiTool[] = [
     list({
       name: "list_service_types",
@@ -1054,7 +1034,6 @@ function tools(connection: Connection, call: Call, defaultPageSize: number): Too
     }),
   ];
 
-  // --- Groups ---------------------------------------------------------------
   const groups: ApiTool[] = [
     list({
       name: "list_groups",
@@ -1152,16 +1131,12 @@ function tools(connection: Connection, call: Call, defaultPageSize: number): Too
     }),
   ];
 
-  // --- Check-Ins (read-only product) -----------------------------------------
   const checkIns: ApiTool[] = [];
 
-  // --- Calendar (events read-only) ------------------------------------------
   const calendar: ApiTool[] = [];
 
-  // --- Registrations (read-only product) ------------------------------------
   const registrations: ApiTool[] = [];
 
-  // --- Giving (reads; money moves only through pco_api_write) ---------------
   const giving: ApiTool[] = [
     list({
       name: "list_donations",
@@ -1205,7 +1180,6 @@ function tools(connection: Connection, call: Call, defaultPageSize: number): Too
     }),
   ];
 
-  // --- Webhooks -------------------------------------------------------------
   const webhooks: ApiTool[] = [];
   return {
     apps: {

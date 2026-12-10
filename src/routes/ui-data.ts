@@ -14,13 +14,14 @@ import { bindActivityRequest } from "../activity-request.js";
 import { resolveDiscoveryConcurrency } from "../concurrency.js";
 import type { DeferredWork } from "../connector-scope.js";
 import type { CredentialVault } from "../credential-contract.js";
-import { credentialReads } from "../credential-reads.js";
+import { credentialReads, offersReferences } from "../credential-reads.js";
 import { credentialTestRule, describeUndeclaredCredentialFields, storedCredentialShape } from "../credential-rules.js";
 import { readVerification } from "../credential-verification.js";
 import { failureRecord, failureStatus, logFailure, recordedToolName, statusFailure } from "../operator-record.js";
 import type {
   CredentialManagementCapability,
   UiConnector,
+  UiSecretSource,
   UiData,
   UiTool,
   UiVerification,
@@ -44,8 +45,8 @@ export interface UiDataOptions {
   activityContext?: import("../activity.js").ActivityRequestContext | undefined;
   serverInfo: { name: string; version: string };
   credentialVault?: CredentialVault | undefined;
-  /** Secret source titles by id, for bound credential fields. */
-  secretSourceTitles?: ReadonlyMap<string, string> | undefined;
+  /** The configured secret sources, shown on bound fields and offered by a shared credential's form. */
+  secretSources?: ReadonlyArray<UiSecretSource> | undefined;
   activityEnabled: boolean;
   credentialManagement: CredentialManagementCapability;
   defer?: DeferredWork | undefined;
@@ -263,6 +264,7 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
       // where a click can succeed (src/credentials.ts).
       const testRule = credentialTestRule(c);
       type FieldMetadata = NonNullable<NonNullable<Awaited<ReturnType<CredentialVault["metadata"]>>>["fields"]>[string];
+      const sourceTitle = (id: string) => options.secretSources?.find((source) => source.id === id)?.title ?? null;
       // A bound field shows where it is read from, never a masked value.
       const stored = (fieldMetadata: FieldMetadata | undefined) =>
         fieldMetadata?.binding
@@ -270,7 +272,7 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
               updatedAt: fieldMetadata.updatedAt,
               binding: {
                 source: fieldMetadata.binding.source,
-                sourceTitle: options.secretSourceTitles?.get(fieldMetadata.binding.source) ?? null,
+                sourceTitle: sourceTitle(fieldMetadata.binding.source),
                 reference: fieldMetadata.binding.reference,
               },
             }
@@ -297,6 +299,9 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
         label: declared.label,
         ...(declared.description ? { description: declared.description } : {}),
         ...(declared.placeholder ? { placeholder: declared.placeholder } : {}),
+        ...(c.authScope !== "personal" && options.secretSources?.length && offersReferences(vault)
+          ? { secretSources: options.secretSources.map(({ id, title, scheme }) => ({ id, title, scheme })) }
+          : {}),
       };
       return attempt(async (): Promise<UiConnector["credential"]> => {
         // Memoized per request: the card only displays what the drift and

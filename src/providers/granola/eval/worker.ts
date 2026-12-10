@@ -1,4 +1,3 @@
-/** Local smoke only: published Worker/D1 deployment and fixed-origin fake interception. */
 import { createConnecta } from "@zackbart/connecta";
 import { granola } from "@zackbart/connecta/providers/granola";
 import { accessTokens, AccessTokenManager } from "@zackbart/connecta/auth/access-tokens";

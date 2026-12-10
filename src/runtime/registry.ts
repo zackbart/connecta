@@ -1,5 +1,3 @@
-// Private native programs for the published Promise registry. Static class
-// blocks install them without adding members to its published declaration.
 import { Effect } from "effect";
 import type { Registry, RegistryView } from "../registry.js";
 

@@ -1,4 +1,3 @@
-// Reviewed v2 pin 2f532bfdcd2c. Resource GETs and the 15 results POSTs read; other admitted actions are destructive.
 import type { HatchDeclaration } from "../../../http/hatch.js";
 export const CCB_VERDICTS = {
   "DELETE /events/{id}": "destructive",

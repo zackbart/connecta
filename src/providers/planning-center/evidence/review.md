@@ -8,6 +8,7 @@ before it can be reviewed.
 
 - Publishing `generate_download_url` mints a private signed link with no declared fields; signature-parameter rules cannot cover opaque path or token links.
 - Webhooks `rotate_secret` returns a new signing key that is always withheld, so the receiver could never be updated.
+- While a product is excluded, People lists, rules, conditions and results are refused: a list evaluates its conditions, Giving ones included, at read time. Workflow cards are stored People records and stay readable.
 
 ## Value safety
 

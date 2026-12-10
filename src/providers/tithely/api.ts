@@ -1,34 +1,5 @@
 import { Routes, routePhrases } from "../../agent-routes.js";
 import { asRecord, asArray, text } from "../_shared/json.js";
-// Tithe.ly's giving API (v1) as a kit vendor: the operations,
-// what its statuses mean, its credential, its in-band refusal, the probe, and
-// the value-safety review. Facts from the per-operation reference at
-// https://docs.tithe.ly/reference/introduction, each marked where it is
-// observation instead:
-//
-// - **HTTP Basic auth**, public key as user and private key as password.
-// - **Envelopes vary by operation.** Lists answer `{status, type, data: []}`;
-//   single reads and writes answer `{status, <kind>_id, type, object}`; the
-//   reference's charge examples show a bare object.
-// - **Refusals arrive as HTTP 200** `{status: "fail", reason}` with no code.
-//   The reference documents no error shape at all; this one comes from the
-//   recorded fixtures of the third-party Omnipay driver
-//   (github.com/elvanto/omnipay-tithely), which also confirms the charge
-//   envelope and form-encoded request bodies. Treat it as well-supported
-//   observation, not contract.
-// - **Writes are form-encoded.** Each operation snippet declares an
-//   `application/json` body (ReadMe's default), but every curl sample sends
-//   `-d field=value`, and so does the Omnipay driver.
-// - **Cursor pagination** by id: `starting_after` / `ending_before` with
-//   `limit` (default 10; the charges page documents a maximum of 100) and
-//   `order_by` DESC|ASC. No `has_more` is returned.
-// - **Not targeted:** an undocumented v2 (`https://tithe.ly/api/v2`) exists
-//   but is not public. The guarded client confines every path below
-//   `/api/v1`, so the hatch cannot reach it either.
-//
-// Drift: there is no combined specification, but each reference page served
-// as `.md` embeds a one-operation OpenAPI 3.1 snippet; drift.json names the
-// page of every operation declared here.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError, resendAdvice } from "../../errors.js";
 import { Refusal, type HttpFailure, type VendorErrors } from "../../http/errors.js";
@@ -39,12 +10,6 @@ import { del, form, get, post, Summary, vendor } from "../../http/vendor.js";
 import { vendorIndex } from "../../http/vendor-index.js";
 import type { ConnectorCredentialConfig, ConnectorCredentialValues } from "../../types.js";
 
-// --- Operations ------------------------------------------------------------------
-
-// Request contracts follow each operation's reference page; the hatch's index
-// is derived from these declarations, so they are the one operation list.
-// Success schemas describe the documented records leniently, for the manifest
-// and hatch search only: every key is optional and nothing decodes with them.
 const loose = <F extends Schema.Struct.Fields>(fields: F) =>
   Schema.Struct(Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, Schema.optionalKey(value)])));
 const Address = loose({
@@ -129,11 +94,7 @@ const Single = (id: string, record: Schema.Top) =>
 const Rows = (record: Schema.Top) =>
   Schema.Struct({ ...Envelope.fields, data: Schema.optionalKey(Schema.Array(record)) });
 const Note = Schema.Struct({ ...Envelope.fields, note: Schema.optionalKey(Schema.String) });
-// A charge answer arrives either way: the reference documents the bare record for retrieve,
-// create, quick charge and refund, and Tithe.ly has also answered in the single-record envelope.
-// The hatch admits `fields` roots from both.
 const ChargeAnswer = Schema.Union([ChargeRecord, Single("charge_id", ChargeRecord)]);
-// Key annotations survive the form and query encodings the manifest renders.
 const described = <S extends Schema.Top>(schema: S, description: string) =>
   schema.pipe(Schema.annotateKey({ description }));
 const field = (description: string) => described(Schema.String, description);
@@ -167,8 +128,6 @@ const AccountLogin = {
   last_name: field("Last name."),
 };
 
-// The named reads. Path parameters keep the reference's names, so the manifest
-// spells each operation as its page does.
 export const listOrganizations = get("listOrganizations", "/organizations-list", {
   query: PageQuery,
   success: Rows(OrganizationRecord),
@@ -190,7 +149,6 @@ const getAccount = get("getAccount", "/accounts/:account_id", {
   success: Single("account_id", AccountRecord),
 }).annotate(Summary, "Retrieve a donor account");
 export const listCharges = get("listCharges", "/charges-list", {
-  // Field order is wire order: the filters, then the paging fields.
   query: {
     ...ScopeQuery,
     created_after: described(Schema.optionalKey(Integer), "Only charges created after this Unix time."),
@@ -392,8 +350,6 @@ export const DEFAULT_PAGE_SIZE = 25;
  */
 export const MAX_PAGE_SIZE = 99;
 
-// --- Credential --------------------------------------------------------------------
-
 export const KEY_PAIR_CREDENTIAL: ConnectorCredentialConfig = {
   label: "Tithe.ly API keys",
   description:
@@ -416,13 +372,6 @@ export const KEY_PAIR_CREDENTIAL: ConnectorCredentialConfig = {
   ],
 };
 
-/**
- * Refuse a pair that cannot be right before it costs a request: a missing
- * half, keys swapped between the fields, or a header-unsafe character. Only
- * the obvious mismatches: a key without either prefix is passed through,
- * because Tithe.ly has never promised the prefix and a stricter check would
- * lock out a key format it later introduces.
- */
 function keyPairProblem(values: ConnectorCredentialValues | null): string | { publicKey: string; privateKey: string } {
   const publicKey = values?.["publicKey"]?.trim() ?? "";
   const privateKey = values?.["privateKey"]?.trim() ?? "";
@@ -478,8 +427,6 @@ export const probe = {
   },
 };
 
-// --- Failures ----------------------------------------------------------------------
-
 function detailFor(payload: unknown, status: number): string {
   const root = asRecord(payload);
   const error = root["error"];
@@ -507,8 +454,6 @@ export const errors: VendorErrors = {
   facts: () => ({}),
   detail: ({ body, status }) => detailFor(body, status),
   unreadable: "Tithe.ly returned a successful response that is not JSON.",
-  // Reviewed meanings for the generated Errors convention: an unknown id answers 404 or an in-band
-  // fail, neither of which tells absence from reach, and Tithe.ly documents no conflict.
   meanings: { unknownId: "connector_call_failed", provesAbsence: false, conflicts: [] },
   statuses: {
     401: () => ({
@@ -522,8 +467,6 @@ export const errors: VendorErrors = {
       words: (detail) =>
         `${detail} Tithe.ly refused the request: the key pair may not reach this resource, or API access may not be enabled for this environment. Tithe.ly does not say which. Ask the account administrator to grant API access to this resource and environment.`,
     }),
-    // Not `not_found`: nothing documents whether an id outside this key's
-    // reach answers 404 too, so absence cannot be told from a permission gap.
     404: () => ({
       code: "connector_call_failed",
       retryable: false,
@@ -555,8 +498,6 @@ export const result = (body: unknown): Effect.Effect<unknown, HttpFailure> => {
   );
 };
 
-// --- Value safety --------------------------------------------------------------------
-
 /** A request flag: this lean organization read keeps the payout bank's currency (see `tithelySafety`). */
 export const PAYOUT_CURRENCY = { payoutCurrency: true } as const;
 
@@ -575,7 +516,6 @@ export function tithelySafety(sensitiveFields: SafetyOptions["sensitiveFields"])
   return {
     review: "Tithe.ly's API returns no credential or stored secret; its sensitive fields are personal data.",
     reviewed: {
-      // The hatch's index names each path's canonical operation; only typed sends carry projection flags.
       resolve: (method, path) => ({ method, template: TITHELY_INDEX.resolve(method, path).op.path }),
       withholdsErrors: () => false,
       redact: (body, operation) => {
@@ -590,8 +530,6 @@ export function tithelySafety(sensitiveFields: SafetyOptions["sensitiveFields"])
     sensitiveFields,
   };
 }
-
-// --- Shared readers ------------------------------------------------------------------
 
 const failed = (error: ConnectorCallError) => Effect.fail(new Refusal({ error }));
 

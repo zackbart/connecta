@@ -1,3 +1,4 @@
+import { authorizationParamsFor } from "../src/auth/oauth-authorization-params.js";
 import { beforeEach as beforeTransportTest } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 
@@ -472,6 +473,23 @@ describe("downstream OAuth best practice", () => {
       expect(request.form.has("access_type")).toBe(false);
       expect(request.form.has("prompt")).toBe(false);
     }
+  });
+
+  it.each([
+    "response_type",
+    "Response_Mode",
+    "client_id",
+    "client_secret",
+    "redirect_uri",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+    "scope",
+    "resource",
+    "request",
+    "request_uri",
+  ])("refuses an authorization parameter the authorization request owns: %s", (name) => {
+    expect(() => authorizationParamsFor({ [name]: "x" }, "auth.authorizationParams")).toThrow(`may not set "${name}"`);
   });
 
   it("INV-5: an operator's Google authorization parameter wins over the offline default", async () => {

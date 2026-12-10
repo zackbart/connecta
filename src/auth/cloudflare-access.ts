@@ -54,8 +54,6 @@ function unavailable(
   };
 }
 
-// Access service credentials can pass the edge, but connecta machines must
-// present a cta_ token to the machine provider instead.
 function forbidden(error = "Cloudflare Access human identity required"): AuthResult {
   return {
     ok: false,
@@ -63,7 +61,6 @@ function forbidden(error = "Cloudflare Access human identity required"): AuthRes
   };
 }
 
-/** One human from `getIdentity()` (`user_uuid`) or a verified assertion (`sub`), `email` as fallback. */
 function human(identity: unknown, id: "user_uuid" | "sub", assertion?: string): AuthResult {
   if (!identity || typeof identity !== "object" || Array.isArray(identity)) return forbidden();
   const fields = identity as Record<string, unknown>;
@@ -71,7 +68,6 @@ function human(identity: unknown, id: "user_uuid" | "sub", assertion?: string): 
     fields.service_token_status === true ||
     identityString(fields, "service_token_id") ||
     identityString(fields, "common_name") ||
-    // A service token's assertion names its client in `common_name` and has an empty `sub`.
     (id === "sub" && (fields.common_name !== undefined || fields.sub === ""))
   )
     return forbidden();
@@ -196,10 +192,6 @@ let isolateCold = true;
 const lookupSettled = () => {
   lookups--;
 };
-// getIdentity() is a JS RPC call to Access's binding Worker. workerd holds
-// that call open until the caller disposes its result, so dispose every
-// result once it settles, a late one included. Its plain identity fields stay
-// readable, and a failed disposer never changes the auth outcome.
 const disposeIdentity = (identity: unknown) => {
   if (typeof identity === "object" && identity !== null) {
     bestEffort(() => {
@@ -302,8 +294,6 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
                       throw error;
                     }
                   }
-                  // Only a rejected identity lookup retries. A hung lookup never
-                  // overlaps a second one; this sleep shares the original deadline.
                   yield Effect.sleep(100 + Math.floor(Math.random() * 151));
                 }
               }),
@@ -317,7 +307,7 @@ export function cloudflareAccessAuth(options?: CloudflareAccessOptions): Inbound
             inFlight: lookups,
           });
         }
-        // Access binds ctx.access.aud to its Worker application at the edge.
+        // Upstream: https://developers.cloudflare.com/workers/configuration/cloudflare-access/ Access sets ctx.access.aud to the application that admitted the request
         return withContextForwardable(human(identity, "user_uuid"), request, identity, access.aud, verifier);
       });
     }),

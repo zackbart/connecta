@@ -2,8 +2,6 @@ import type { CallErrorDetails } from "../errors.js";
 import type { ExecuteResult } from "../types.js";
 import type { QuickJsRuntimeOptions } from "./quickjs-runtime.js";
 
-// Result messages remain bounded even when a full return travels in chunks.
-// The host's presentation guard stashes the completed value after assembly.
 export const MAX_QUICKJS_IPC_BYTES = 1024 * 1024;
 /** Aggregate result transport bound, independent of per-message IPC and log caps. */
 export const MAX_QUICKJS_RESULT_BYTES = 64 * 1024 * 1024;

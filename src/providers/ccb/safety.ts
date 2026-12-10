@@ -1,5 +1,3 @@
-// Reviewed against the exact CCB v2 public pin 2f532bfdcd2c.
-// Generic signing-name defense applies to free text; opaque file destinations are reviewed by response shape.
 import type { ValueSafetyTable } from "../_shared/rest/value-safety.js";
 export const CCB_VALUE_SAFETY = {
   "title": "CCB",

@@ -1,5 +1,3 @@
-// KvOAuthProvider's OAuthClientProvider hooks: what the SDK reads and saves
-// for client registration, discovery, tokens and the PKCE verifier.
 import type {
   OAuthClientInformationContext,
   OAuthClientInformationMixed,
@@ -111,22 +109,14 @@ export const sdkHookMethods = {
           let sameOrigin = false;
           try {
             sameOrigin = new URL(state.resourceMetadataUrl).origin === this.clientOptions.resourceOrigin;
-          } catch {
-            // A malformed legacy URL is no more usable than a foreign one.
-          }
+          } catch {}
           if (!sameOrigin) {
-            // Never hand the SDK a legacy foreign URL or its resource
-            // document. Keep the issuer binding for callbacks, but force
-            // same-origin resource discovery on every SDK path. This read
-            // does not mutate the stored grant.
             state = { ...state };
             delete state.resourceMetadataUrl;
             delete state.resourceMetadata;
           }
         }
         this.assertCredentialFree(state, body);
-        // Bind consent to durable discovery until the SDK saves a new
-        // state. A same-origin metadata 404 can leave the cache unchanged.
         this.consentDiscovery = body.discovery;
         return state;
       }.bind(this),
@@ -173,7 +163,6 @@ export const sdkHookMethods = {
       function* (this: KvOAuthProvider) {
         if (this.signal?.aborted) throw aborted(this.signal);
         if (this.refreshFailure?.kind === "dead") throw this.authorizationRefused();
-        // The coordinator stored this refresh already, or handed on another's.
         if (this.storedRefresh !== undefined && tokens.access_token === this.storedRefresh) return;
         const refreshConsent =
           this.exchangeConsent &&
@@ -250,9 +239,6 @@ export const sdkHookMethods = {
             { quiet: true },
           ])) as boolean;
         }
-        // The SDK invalidates after a refused refresh and then starts over, which
-        // on `invalid_client` means registering a new client. A passive request
-        // must not begin authorization, so it ends here, as auth_required.
         if (!this.allowAuthorization && this.refreshFailure?.kind === "dead") {
           throw this.authorizationRefused();
         }

@@ -1,16 +1,6 @@
 import type { OperatorConnectorOverlay, OperatorUiContractV2 } from "./contract.js";
 import type { ConnectorSignals, OperatorState } from "./view.js";
 
-/**
- * Connector health as the page shows it, steadied across detail reads. A
- * connector whose `/ui/data` row is `loading` is being read again; until that
- * read settles, every view keeps the verdict it last showed for that
- * connector instead of an intermediate one. Other connectors update as their
- * own reads settle, so one slow read never holds back the rest. Pure, so a
- * test steps through a refresh without a browser.
- */
-
-/** What one connector's verdict is read from: its live row and a failed detail read on this page. */
 interface HealthEvidence {
   live: OperatorConnectorOverlay;
   failed: boolean;
@@ -39,7 +29,6 @@ type HealthState = Pick<OperatorState, "generation" | "contract" | "data" | "con
 export function steadyHealth(state: HealthState, previous: SteadyHealth | null): SteadyHealth {
   const same = previous?.generation === state.generation ? previous : null;
   const contract = state.contract?.role === "maintainer" && state.data ? state.contract : null;
-  // No contract on screen: keep what was shown until the next one arrives.
   if (!contract || !state.data) return same ?? { generation: state.generation, rows: Object.create(null) };
   const reading = new Set(state.data.connectors.filter((c) => c.status === "loading").map((c) => c.id));
   const held: Readonly<Record<string, HealthEvidence>> = same?.rows ?? Object.create(null);

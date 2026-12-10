@@ -1,7 +1,6 @@
 /** Cloudflare's v4 REST base. Override only for a proxy or a test double. */
 export const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
 
-/** The two key schemes Cloudflare's v4 API accepts. */
 type CloudflareKeyAuth = "apiToken" | "globalApiKey";
 
 /** Accounts and zones a connector may touch; everything else is refused. */

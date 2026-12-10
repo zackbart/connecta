@@ -7,7 +7,7 @@ import { stashLedgerKeys } from "../src/storage/keys.js";
 import * as storageRuntime from "../src/runtime/storage.js";
 import { silentLogger } from "./helpers.js";
 import { runEdge } from "../src/runtime/run.js";
-import { nativeSqlDriver } from "../src/storage/sql-driver.js";
+import { nativeSqlDriver, sqlPromise } from "../src/storage/sql-driver.js";
 import * as sqlStores from "../src/storage/sql.js";
 import { InvalidActivityCursorError } from "../src/activity.js";
 import { deferred } from "./fixtures/misc.js";
@@ -272,5 +272,7 @@ export function sqlEffectContract(open: () => Promise<SqlFixture>): void {
     expect(spans).toEqual([]);
     await db.exec("DROP TRIGGER fail_secret");
     expect(await runEdge(native.get("secret-key"))).toBe("secret-value");
+    const exit = await Effect.runPromiseExit(sqlPromise(() => Promise.reject(new Error("secret-value"))));
+    expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).not.toContain("secret-value");
   });
 }

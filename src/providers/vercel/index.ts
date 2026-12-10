@@ -24,23 +24,14 @@ import { vercelTools } from "./tools.js";
 import { skill } from "./skill.generated.js";
 export { VERCEL_API_BASE_URL } from "./lib/config.js";
 interface VercelCommonOptions {
-  /** Human-readable display name; defaults identify the implementation. */
   title?: string;
-  /** Downstream auth ownership. Defaults to one shared deployment grant. */
   authScope?: "shared" | "personal";
-  /** Which Vercel account or team this connection operates, and for whom. */
   purpose: string;
-  /** Account-specific conventions appended to the maintained provider guide. */
   instructions?: string;
-  /** Optional per-runtime downstream call-admission policy. */
   callAdmission?: ConnectorCallAdmissionPolicy;
-  /** Connector-specific inline result limit; omit to inherit the deployment. */
   maxResultBytes?: number;
-  /** Serve only read-classified tools on every endpoint. Defaults to false. */
   readOnly?: boolean;
-  /** The account of a product this connector reaches, for display; see `Connector.account`. */
   account?: NonNullable<ProviderOptions["account"]>;
-  /** Who may see this connector; see `Connector.members`. Omit for everyone its endpoints admit. */
   members?: NonNullable<ProviderOptions["members"]>;
 }
 
@@ -71,11 +62,9 @@ const COMMON = {
   callAdmission: CALL_ADMISSION,
 };
 
-/** The closed options vercel() accepts, selected by `auth.type`; see `assertKnownOptions`. */
 const VERCEL_OPTIONS = variants(
   ["auth", "type"],
   {
-    // The never-typed keys stay out of the shape, so the walk refuses them by name.
     oauth: { ...COMMON, auth: optionsOf<{ type: "oauth" }>()(keys("type")) },
     token: optionsOf<VercelTokenOptions>()({
       ...COMMON,

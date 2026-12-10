@@ -112,7 +112,6 @@ export const quickbooks = defineApiProvider<QuickBooksOptions>({
       read: "Only reviewed record, company and report reads. Use search_records for bounded structured queries; raw SQL is refused.",
     }),
   },
-  // The existing common option defaults writable elsewhere. This provider requires explicit opt-in.
   tagConnector: (connector, options) => {
     Object.defineProperty(connector, "readOnly", {
       value: options.readOnly !== false,

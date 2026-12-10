@@ -1,16 +1,3 @@
-// The Effect face of downstream call admission (src/call-admission.ts).
-//
-// ConnectorCallAdmissionController is a published class whose declaration —
-// private member names included — ships, so its Effect program cannot hang
-// off a new field or method. As with AdmissionController (see
-// src/runtime/admission.ts), the class hands that program here from a static
-// block: the one place outside its instance methods that may read its private
-// bookkeeping, and one that emits nothing into the `.d.ts`.
-//
-// The two controllers stay separate on purpose: request admission
-// bounds executor work, this bounds calls to one downstream connector, and a
-// shared queue between them was refused.
-
 import { Effect } from "effect";
 import type { CallAdmissionError, CallAdmissionPermit, ConnectorCallAdmissionController } from "../call-admission.js";
 import type { ConnectorCallAdmissionInput } from "../types.js";
@@ -20,12 +7,6 @@ export interface CallAdmissionRequest extends Readonly<ConnectorCallAdmissionInp
   signal?: AbortSignal | undefined;
 }
 
-/**
- * Runs the synchronous admission checks when called — counters, partition
- * derivation, the budget, an immediate grant or refusal — and returns an
- * effect that at most waits for a queued slot. `now` is the clock the rolling
- * window and queue-wait accounting read for this caller.
- */
 type CallAdmissionProgram = (
   controller: ConnectorCallAdmissionController,
   request: CallAdmissionRequest,
@@ -52,8 +33,6 @@ export function chargeCallBudget(
   );
 }
 
-// What the live Clock reads, looked up on every call rather than bound once,
-// so a Date faked after a caller queued (vitest's setSystemTime) still counts.
 const liveNow = (): number => Date.now();
 
 /**

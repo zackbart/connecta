@@ -1,9 +1,5 @@
 import { ConfigError } from "../config-schema.js";
 
-/**
- * Protocol and security fields cannot be supplied through remote MCP extensions.
- * `response_mode` stays reserved: callbacks arrive only as GET query parameters.
- */
 const RESERVED = new Set([
   "response_type",
   "response_mode",
@@ -50,15 +46,9 @@ export function authorizationParamsFor(value: unknown, path: string): ReadonlyAr
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** Google's authorization server, whose issuer is this exact origin. */
 const GOOGLE_AUTHORIZATION_ORIGIN = "https://accounts.google.com";
 
-/**
- * `access_type=offline` makes Google return a refresh token on first
- * authorization; without it a grant dies with its first access token.
- * `prompt=consent` makes Google issue one again when an already-granted user
- * reconnects or re-consents.
- */
+// Upstream: https://developers.google.com/identity/protocols/oauth2/web-server#offline Google issues a refresh token only with access_type=offline, and again on reconsent only with prompt=consent
 const GOOGLE_DEFAULTS: ReadonlyArray<readonly [string, string]> = [
   ["access_type", "offline"],
   ["prompt", "consent"],

@@ -1,6 +1,3 @@
-// Native SQL service, private to the /d1 and /sqlite import graphs.
-// SqlClient services and Statement operations execute reads and writes. Atomic
-// batches retain the public platform metadata and structural D1 compatibility.
 import { Effect, Stream } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
@@ -17,8 +14,6 @@ export interface NativeSqlDriver {
   batch(statements: readonly SqlStatement[]): Effect.Effect<number[], unknown>;
 }
 
-// SQL errors carry no driver cause or parameters, even inside tracing. Recover
-// the original thrown object only at the private SQL boundary, as before.
 const causes = new WeakMap<SqlError, unknown>();
 function sqlError(cause: unknown): SqlError {
   const error = new SqlError({ reason: new UnknownError({ cause: undefined, message: "SQL operation failed" }) });
@@ -63,8 +58,6 @@ export function effectSqlDriver(leaves: {
     executeValuesUnprepared: values,
     executeStream: () => Stream.fail(sqlError(new Error("SQL streaming is not supported"))),
   };
-  // This Effect constructs a fresh client and its services inside every
-  // operation. No request-owned object, scope or promise is memoized here.
   const client = SqlClient.make({
     driver: "connecta",
     acquirer: Effect.succeed(connection),
@@ -74,9 +67,6 @@ export function effectSqlDriver(leaves: {
     spanAttributes: [],
   }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
   const protect = <A>(effect: Effect.Effect<A, SqlError>): Effect.Effect<A, unknown> =>
-    // The yield precedes physical execution, never an atomic transaction.
-    // Statement execution creates SQL spans; disable tracing before it starts,
-    // and unwrap only after the private SQL operation has completed.
     Effect.andThen(Effect.yieldNow, effect).pipe(
       Effect.withTracerEnabled(false),
       Effect.mapError(original),
@@ -89,8 +79,6 @@ export function effectSqlDriver(leaves: {
       operation((sql) => Effect.map(sql.unsafe(statement.sql, statement.params), (rows) => rows as Row[])),
     run: (statement) =>
       operation((sql) => sql.unsafe(statement.sql, statement.params).raw as Effect.Effect<number, SqlError>),
-    // One native transaction returns exact per-statement metadata. This
-    // capability is not SqlClient.withTransaction, which D1 does not support.
     batch: (statements) => protect(Effect.suspend(() => leaves.batch(statements))),
   };
 }

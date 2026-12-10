@@ -1369,6 +1369,7 @@ export class Registry implements RegistryView {
         const refused = unresolvableBinding(this.opts.secretSources, stored!, {
           config: credential,
           personal: connector.authScope === "personal",
+          operator: true,
         });
         if (refused) return { state: "unresolvable" as const, message: refused.message };
         const declared = credential.fields?.length ? credential.fields.map((field) => field.name) : ["value"];

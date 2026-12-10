@@ -1,49 +1,18 @@
 import { isRecord } from "../json.js";
 import { asRecord } from "../json.js";
-/**
- * A Google service account acting as itself or for Workspace users through
- * domain-wide delegation: the key, signed JWT-bearer assertions and short-lived
- * access tokens. Shared by Workspace providers and the optional /google helper.
- *
- * Why not the vault. One key serves every Workspace connector a deployment
- * declares — Gmail, Drive, Docs — and it is a deployment secret in the same
- * sense as an OAuth client secret: an environment variable or Worker secret,
- * read at construction. A per-connector operator slot would ask a human to
- * paste the same key six times and would still not say whose mailbox to open.
- *
- * Why no library. `google-auth-library` is Node-bound and the OAuth client in
- * the MCP SDK is the wrong grant. RS256 over Web Crypto is a page of code, so
- * the signing path runs unchanged on Node and Workers and the provider bundles
- * pull in nothing new.
- *
- * Tokens live in memory only, keyed by service account, subject, and scope
- * set, for at most the hour Google grants and never past a minute before
- * expiry. Nothing here writes to storage, and nothing here logs: not the key,
- * not an assertion, not a token. An error message names the service account
- * and the scopes — both are configuration a reader needs to fix the grant —
- * and never the material that proves it.
- */
 import { encodeBase64url } from "../../../bytes.js";
 import { guardedFetch, retryAfterMs, type GuardedTransport } from "../../../connectors/guarded-fetch.js";
 import { ConnectorCallError, resendAdvice, resendAdviceOf, type ConnectorCallErrorCode } from "../../../errors.js";
 import type { ConnectorContext } from "../../../types.js";
 
-/** Google's OAuth 2.0 token endpoint, and the JWT audience it requires. */
 const GOOGLE_TOKEN_ORIGIN = "https://oauth2.googleapis.com";
 const GOOGLE_TOKEN_URL = `${GOOGLE_TOKEN_ORIGIN}/token`;
 const JWT_BEARER_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
-/** Google refuses an assertion that lives longer than an hour. */
+// Upstream: https://developers.google.com/identity/protocols/oauth2/service-account#jwtcontents Google refuses an assertion whose exp is more than an hour after iat
 const ASSERTION_LIFETIME_SECONDS = 3600;
-/** A cached token is replaced this long before Google says it expires. */
 const REFRESH_MARGIN_MS = 60_000;
-/**
- * Distinct (account, subject, scopes) tokens held at once. Past it the oldest
- * goes first: a deployment with more simultaneous delegated users than this
- * re-mints, which costs a round trip, not correctness.
- */
 const MAX_CACHED_TOKENS = 512;
-/** A token response is a few hundred bytes; anything near this is not one. */
 const TOKEN_RESPONSE_BYTES = 64 * 1024;
 
 /**
@@ -78,7 +47,6 @@ export interface ServiceAccountKey {
 const PEM = /-----BEGIN PRIVATE KEY-----([\s\S]*?)-----END PRIVATE KEY-----/;
 
 function decodedKey(owner: string, pem: string): Uint8Array<ArrayBuffer> {
-  // A key pasted into an environment variable often keeps the JSON escapes.
   const normalized = pem.replace(/\\n/g, "\n").trim();
   if (/-----BEGIN RSA PRIVATE KEY-----/.test(normalized)) {
     throw new Error(
@@ -101,9 +69,6 @@ function decodedKey(owner: string, pem: string): Uint8Array<ArrayBuffer> {
   for (let index = 0; index < binary.length; index += 1) {
     der[index] = binary.charCodeAt(index);
   }
-  // A truncated paste, another file, or another algorithm is cheaper to refuse
-  // here than to discover on the first call — and a key that only fails at
-  // use can hide behind a token another key already minted.
   const modulusBits = rsaPkcs8ModulusBits(der);
   if (modulusBits === undefined) {
     throw new Error(
@@ -118,9 +83,8 @@ function decodedKey(owner: string, pem: string): Uint8Array<ArrayBuffer> {
   return der;
 }
 
-/** Google issues 2048-bit service-account keys; RS256 wants no less. */
+// Upstream: https://www.rfc-editor.org/rfc/rfc7518.html#section-3.3 RS256 requires an RSA key of 2048 bits or larger
 const MIN_RSA_BITS = 2048;
-/** rsaEncryption, 1.2.840.113549.1.1.1, as its DER content octets. */
 const RSA_ENCRYPTION_OID = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 
 interface Tlv {
@@ -129,7 +93,6 @@ interface Tlv {
   end: number;
 }
 
-/** One DER tag-length-value at `offset`, or undefined if it does not fit. */
 function tlv(der: Uint8Array, offset: number, limit = der.length): Tlv | undefined {
   if (offset + 2 > limit) return undefined;
   const tag = der[offset]!;
@@ -137,7 +100,6 @@ function tlv(der: Uint8Array, offset: number, limit = der.length): Tlv | undefin
   let start = offset + 2;
   if (length & 0x80) {
     const octets = length & 0x7f;
-    // Indefinite lengths are BER, not DER; four octets is 4 GiB.
     if (octets === 0 || octets > 4 || start + octets > limit) return undefined;
     length = 0;
     for (let index = 0; index < octets; index += 1) length = length * 256 + der[start + index]!;
@@ -147,16 +109,6 @@ function tlv(der: Uint8Array, offset: number, limit = der.length): Tlv | undefin
   return end > limit ? undefined : { tag, start, end };
 }
 
-/**
- * The modulus size of a PKCS#8 `PrivateKeyInfo` wrapping an RSA key, or
- * undefined for anything else. Walks exactly the structure RFC 5208 and RFC
- * 8017 define — version 0, the rsaEncryption algorithm identifier with NULL
- * parameters, and an octet string holding exactly the nine integers of a
- * two-prime `RSAPrivateKey` — and requires every structure to be consumed
- * whole, so a well-formed key of another algorithm, a PKCS#1 body in PKCS#8
- * armor, altered parameters, trailing bytes, and a truncated paste are all
- * refused here rather than by Google on the first call.
- */
 function rsaPkcs8ModulusBits(der: Uint8Array): number | undefined {
   const info = tlv(der, 0);
   if (!info || info.tag !== 0x30 || info.end !== der.length) return undefined;
@@ -175,7 +127,6 @@ function rsaPkcs8ModulusBits(der: Uint8Array): number | undefined {
   ) {
     return undefined;
   }
-  // rsaEncryption's parameters are exactly NULL, and nothing follows them.
   const parameters = tlv(der, oid.end, algorithm.end);
   if (
     !parameters ||
@@ -187,7 +138,6 @@ function rsaPkcs8ModulusBits(der: Uint8Array): number | undefined {
   }
   const wrapped = tlv(der, algorithm.end, info.end);
   if (!wrapped || wrapped.tag !== 0x04) return undefined;
-  // PKCS#8 allows one optional [0] attributes set after the key; nothing else.
   let tail = wrapped.end;
   if (tail < info.end) {
     const attributes = tlv(der, tail, info.end);
@@ -197,7 +147,6 @@ function rsaPkcs8ModulusBits(der: Uint8Array): number | undefined {
   if (tail !== info.end) return undefined;
   const key = tlv(der, wrapped.start, wrapped.end);
   if (!key || key.tag !== 0x30 || key.end !== wrapped.end) return undefined;
-  // version (0: two primes, no otherPrimeInfos), n, e, d, p, q, dP, dQ, qInv
   const integers: Tlv[] = [];
   let at = key.start;
   for (let index = 0; index < 9; index += 1) {
@@ -271,11 +220,8 @@ export function parseServiceAccount(owner: string, input: unknown): ServiceAccou
   return { clientEmail, clientId, der: decodedKey(owner, privateKey) };
 }
 
-// --- Signing --------------------------------------------------------------------
-
 const encoder = new TextEncoder();
 
-/** One import per key per isolate; a failed import is retried, not cached. */
 const signingKeys = new WeakMap<ServiceAccountKey, Promise<CryptoKey>>();
 
 function signingKey(account: ServiceAccountKey): Promise<CryptoKey> {
@@ -296,7 +242,6 @@ function signingKey(account: ServiceAccountKey): Promise<CryptoKey> {
   return key;
 }
 
-/** The RS256 JWT-bearer assertion for one subject and scope set. */
 async function signAssertion(
   account: ServiceAccountKey,
   subject: string | undefined,
@@ -321,19 +266,15 @@ async function signAssertion(
   return `${input}.${encodeBase64url(new Uint8Array(signature))}`;
 }
 
-// --- Token exchange --------------------------------------------------------------
-
 const tokenTransport: GuardedTransport = guardedFetch({
   auxiliary: true,
   provider: "Google OAuth",
   baseUrl: GOOGLE_TOKEN_ORIGIN,
   headers: { Accept: "application/json" },
   maxResponseBytes: TOKEN_RESPONSE_BYTES,
-  // The assertion in the body is the authentication; there is no header.
   authenticate: () => ({}),
 });
 
-/** The token endpoint's OAuth `error` codes this module names back. */
 const TOKEN_ERROR_CODES: ReadonlySet<string> = new Set([
   "invalid_request",
   "invalid_client",
@@ -348,23 +289,11 @@ const TOKEN_ERROR_CODES: ReadonlySet<string> = new Set([
   "temporarily_unavailable",
 ]);
 
-/**
- * What the token endpoint answered, in connecta's words: the step, the host,
- * the status, and the OAuth `error` code when it is one of the known codes.
- * Google's `error_description` is withheld. It is an authorization server's
- * text, and the rule for those holds here as in `remoteMcp()`: whatever such
- * a server writes may echo what it was sent, so none of it reaches an agent
- * or a log, however benign Google's has been.
- */
 function tokenAnswer(status: number, code: unknown): string {
   const named = typeof code === "string" && TOKEN_ERROR_CODES.has(code) ? ` with OAuth error ${code}` : "";
   return ` The token request to ${GOOGLE_TOKEN_ORIGIN} was answered HTTP ${status}${named}; its description is withheld.`;
 }
 
-/**
- * Map a refused token request to what fixes it. The codes are RFC 6749's and
- * Google documents what each means for a delegated assertion.
- */
 function tokenFailure(
   account: ServiceAccountKey,
   scopes: readonly string[],
@@ -477,24 +406,11 @@ async function mint(
           }),
         );
       }
-      // Measured from before the request left, so a slow answer only ever
-      // shortens the token's life here, never lengthens it.
       return { accessToken, expiresAt: issuedAt + expiresIn * 1000 };
     },
   );
 }
 
-// --- Cache -----------------------------------------------------------------------
-
-/**
- * What a mint in flight tells the callers waiting on it: plain data, settled
- * by the owner inside its own request. A follower never reads the owner's
- * signal, response, or error object — on Workers those belong to the owner's
- * request, and touching them from another throws "Cannot perform I/O on behalf
- * of a different request". Only a verdict from Google is shared; anything
- * else, the owner's cancellation included, is `abandoned`, and the follower
- * mints for itself.
- */
 type FlightOutcome =
   | { kind: "token"; minted: Minted }
   | {
@@ -502,22 +418,17 @@ type FlightOutcome =
       code: ConnectorCallErrorCode;
       message: string;
       retryAfterMs: number | undefined;
-      /** The refusal's resend advice, a segment of its own (`resendAdvice`). */
       advice: string | undefined;
     }
   | { kind: "abandoned" };
 
 interface Flight {
-  /** Never rejects; resolved by the owner, in the owner's request. */
   outcome: Promise<FlightOutcome>;
-  /** Epoch ms after which no follower waits on this flight any longer. */
   deadline: number;
 }
 
-/** The longest a follower waits on another caller's mint. */
 const FLIGHT_WAIT_MS = 30_000;
 
-/** Errors carrying Google's own answer, the only failures a flight shares. */
 const verdicts = new WeakSet<ConnectorCallError>();
 
 function verdict(error: ConnectorCallError): ConnectorCallError {
@@ -525,7 +436,6 @@ function verdict(error: ConnectorCallError): ConnectorCallError {
   return error;
 }
 
-/** Module-level and in memory only: tokens never touch storage. */
 const tokens = new Map<string, Minted>();
 const flights = new Map<string, Flight>();
 
@@ -536,11 +446,6 @@ export interface DelegatedTokenRequest {
   scopes: readonly string[];
 }
 
-/**
- * The key's own identity, a SHA-256 of its DER. Part of every cache key, so a
- * rotated key — or a replacement that would not sign — never answers with a
- * token another key minted for the same service account.
- */
 const keyIdentities = new WeakMap<ServiceAccountKey, Promise<string>>();
 
 function keyIdentity(account: ServiceAccountKey): Promise<string> {
@@ -555,7 +460,6 @@ function keyIdentity(account: ServiceAccountKey): Promise<string> {
 }
 
 async function cacheKey({ account, subject, scopes }: DelegatedTokenRequest): Promise<string> {
-  // Workspace addresses are case-insensitive; scope order is not a new grant.
   return JSON.stringify([
     account.clientEmail,
     await keyIdentity(account),
@@ -574,12 +478,6 @@ function remember(key: string, minted: Minted): void {
   }
 }
 
-/**
- * Wait on another caller's flight under this caller's own terms: its own
- * signal, its own timer to the flight's deadline, and a promise created here,
- * so the continuation runs in this caller's request whichever request settles
- * the flight. Rejects only with this caller's own abort reason.
- */
 function follow(flight: Flight, signal: AbortSignal | undefined): Promise<FlightOutcome> {
   return new Promise<FlightOutcome>((resolve, reject) => {
     if (signal?.aborted) {

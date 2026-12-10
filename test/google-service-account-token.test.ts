@@ -184,6 +184,21 @@ describe("Google service-account request tokens", () => {
     },
   );
 
+  it("refuses an RSA key below RS256's 2048-bit minimum at construction", async () => {
+    const pair = (await crypto.subtle.generateKey(
+      { name: "RSASSA-PKCS1-v1_5", modulusLength: 1024, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const der = new Uint8Array((await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer);
+    const privateKey = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`;
+    const opts = options();
+    const account = opts.serviceAccount as { clientEmail: string };
+    expect(() =>
+      googleServiceAccountToken({ ...opts, serviceAccount: { clientEmail: account.clientEmail, privateKey } }),
+    ).toThrow(ConfigError);
+  });
+
   it("validates at construction without exposing credential values", () => {
     const opts = options();
     for (const override of [

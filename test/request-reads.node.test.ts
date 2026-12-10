@@ -417,6 +417,24 @@ describe("request read memo", () => {
     expect(loads).toEqual(["k", "other", "k", "k", "k", "k"]);
   });
 
+  it("drops every key an atomic multi-key write touches", async () => {
+    const { loads, read, storage } = counting(counted().storage());
+    await storage.set("a", "a1");
+    await storage.set("b", "b1");
+    const reads = new RequestReads();
+    await read(reads, storage, "a");
+    await read(reads, storage, "b");
+    await runEdge(
+      getNativeStorage(storage)!.setMany!([
+        ["a", "a2"],
+        ["b", "b2"],
+      ]),
+    );
+    expect(await read(reads, storage, "a")).toBe("a2");
+    expect(await read(reads, storage, "b")).toBe("b2");
+    expect(loads).toEqual(["a", "b", "a", "b"]);
+  });
+
   it("batches physical keys across views and preserves fresh and overlapping-write observations", async () => {
     const d1 = counted();
     const storage = d1.storage();

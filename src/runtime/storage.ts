@@ -1,24 +1,3 @@
-// The Storage service, as the registry's programs use it.
-//
-// KVStorage stays Promise-shaped: it is what a deployment author implements,
-// and nobody should need Effect to write a storage adapter. The operations
-// below compose a registered built-in native program, or lift one custom
-// adapter call, using the Storage service. Failures retain the original thrown
-// object so warnings keep the same checked facts.
-//
-// Which Storage a program sees is the registry's decision, not the runtime's.
-// The Connecta runtime (src/runtime/services.ts) is keyed by the root
-// Registry, and that is the wrong key here: a personal registry's storage is
-// the root's namespaced to `principal:<key>:`, so handing its programs the
-// runtime's Storage would read and write another partition. Each Registry —
-// root, personal, or one a test built from plain arguments — therefore
-// provides its own storage and logger to the programs it runs
-// (`runOnPartition`). For the root registry those are the very values the
-// runtime holds, because createConnecta passes the same two objects to both.
-// A scoped view holds no storage of its own: it reaches Storage through the
-// registry it delegates to, and the result stash is always the root's,
-// because its capacity is deployment-wide.
-
 import { Context, Effect } from "effect";
 import type { KVStorage, Logger as LoggerShape } from "../types.js";
 import { runEdge } from "./run.js";
@@ -31,8 +10,6 @@ export function storageGet(key: string): Effect.Effect<string | null, unknown, S
     (storage) =>
       getNativeStorage(storage)?.get(key) ??
       Effect.tryPromise({
-        // Promise.resolve keeps an adapter that answers synchronously working,
-        // as `await` did; a synchronous throw is caught either way.
         try: () => Promise.resolve(storage.get(key)),
         catch: (error) => error,
       }),
@@ -108,15 +85,11 @@ export function storageList(prefix: string): Effect.Effect<string[], unknown, St
   );
 }
 
-/** The storage partition and logger one registry owns. */
 interface Partition {
   readonly storage: KVStorage;
   readonly logger: LoggerShape;
 }
 
-// One context per partition object, built on first use. A registry's options
-// object lives exactly as long as the registry, so the WeakMap never holds a
-// partition past its owner.
 const partitions = new WeakMap<Partition, Context.Context<Storage | Logger>>();
 
 function partitionContext(partition: Partition): Context.Context<Storage | Logger> {
