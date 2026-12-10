@@ -379,7 +379,7 @@ function mcpFailure(error, endpoint, failedPostStatus, overflowed, agent) {
       `MCP 401 from ${endpoint}: the agent token was refused. A token issued before agents admits only after ` +
         "it is bound once to its agent: on the Node template run `npm run adopt-token` to list adoptable token ids, " +
         "then `npm run adopt-token -- <token-id> <agent>` (elsewhere, AccessTokenManager.adopt). " +
-        "Otherwise rotate the agent's token.",
+        "Otherwise check that CONNECTA_TOKEN is the agent's current token before rotating it.",
     );
   }
   if (failedPostStatus !== undefined) return new DoctorFailure(`MCP ${failedPostStatus} from ${endpoint}.`);

@@ -3,14 +3,25 @@
 ## Support floor
 
 These docs support upgrades from 0.52.0 or later. A deployment below 0.52.0
-first upgrades to the latest 0.52.x by following the migration guides and the
-full changelog at the
-[v0.63.0 tag](https://github.com/zackbart/connecta/tree/v0.63.0/documentation),
-then follows this page. A deployment that still holds Node JSON state, Workers
-KV state or layout-2 OAuth grants must complete those conversions on 0.37.1
-first, as `migration-retired-layouts.md` at that tag describes: later releases
-cannot read that state and treat such a grant as absent, so the connection must
-be authorized again.
+first upgrades to the latest 0.52.x with the
+[full changelog](https://github.com/zackbart/connecta/blob/v0.63.0/CHANGELOG.md)
+and the migration guides at the v0.63.0 tag, then follows this page. Links in
+those files that go through `main` no longer resolve; open the same path at the
+tag. The guides:
+
+- [Retired layout migrations](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/migration-retired-layouts.md): Node JSON
+  state, Workers KV state and layout-2 OAuth grants must be converted on 0.37.1
+  first. Later releases cannot read that state and treat such a grant as
+  absent, so the connection must be authorized again.
+- [Migration to 0.33](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/migration-0.33.md) and
+  [0.34](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/migration-0.34.md): maintainers, pool members, agents and agent
+  endpoints.
+- [Provider auth migration](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/provider-auth-migration.md) (0.31),
+  [provider migration for 0.29](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/provider-migration-0.29.md) and
+  [for 0.35](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/provider-migration-0.35.md), and
+  [hosted MCP presets](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/hosted-mcp-migration.md) (0.35).
+- [Split mixed pools](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/pool-membership-upgrade.md) (0.39) and
+  [move people to plain `/mcp`](https://github.com/zackbart/connecta/blob/v0.63.0/documentation/plain-mcp-upgrade.md) (0.52).
 
 ## Upgrade from 0.52.0 or later
 
@@ -21,8 +32,9 @@ be authorized again.
    The opening paragraphs also name changes that can stop an upgrade without a
    breaking mark.
 2. Bump the exact pin: `npm install --save-exact @zackbart/connecta@<version>`.
-   A deployment that installs `effect` or any `@effect/*` package itself pins
-   each to exactly the target's Effect version
+   A deployment that installs `effect` itself pins it, and
+   `@effect/platform-node` and `@effect/sql-d1` wherever it installs them (an
+   Alchemy Worker installs all three), to exactly the target's Effect version
    (`npm view @zackbart/connecta@<version> dependencies.effect`) in the same
    change, then confirms `npm ls effect` shows one copy. A Node deployment
    installs the target's `undici` peer at its exact version
