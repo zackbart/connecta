@@ -2,7 +2,6 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "unicorn", "oxc", "promise", "node", "vitest"],
   "categories": { "correctness": "error" },
-  "ignorePatterns": ["src/auth/clerk-sdk/generated.ts", "src/page-styles.ts"],
   "rules": {
     "promise/no-callback-in-promise": "off",
     "promise/valid-params": "off",
@@ -59,12 +58,22 @@
               {
                 "name": "@zackbart/connecta",
                 "message": "Import the module by its relative path: inside src/ the package name is a cycle through the public entry."
+              },
+              {
+                "name": "effect",
+                "importNames": ["ManagedRuntime"],
+                "message": "Import named modules (import { Effect } from \"effect\"): a namespace import hides fiber starters and Effect.log from lint, and only src/runtime/run.ts owns a ManagedRuntime."
+              },
+              {
+                "name": "node:module",
+                "importNames": ["createRequire"],
+                "message": "src/ is ESM: use import or import()."
               }
             ],
             "patterns": [
               { "regex": "^@zackbart/connecta/", "message": "Import the module by its relative path inside src/." },
               {
-                "regex": "^(effect/testing|@effect/vitest|@effect/platform-(node|bun|node-shared))(/|$)",
+                "regex": "^(effect/testing|@effect/vitest|@effect/platform(-[a-z-]+)?)(/|$)",
                 "message": "Test and platform-runtime Effect packages never ship in src/ (INV-12): keep them in test/."
               },
               {
@@ -214,9 +223,25 @@
             "object": "console",
             "property": "debug",
             "message": "Log through the configured Logger: console ignores logger: \"silent\"."
+          },
+          {
+            "object": "console",
+            "property": "trace",
+            "message": "Log through the configured Logger: console ignores logger: \"silent\"."
+          },
+          {
+            "object": "console",
+            "property": "dir",
+            "message": "Log through the configured Logger: console ignores logger: \"silent\"."
+          },
+          {
+            "object": "console",
+            "property": "table",
+            "message": "Log through the configured Logger: console ignores logger: \"silent\"."
           }
         ],
-        "node/no-process-env": "error"
+        "node/no-process-env": "error",
+        "no-restricted-globals": ["error", { "name": "require", "message": "src/ is ESM: use import or import()." }]
       }
     },
     {
@@ -229,12 +254,22 @@
               {
                 "name": "@zackbart/connecta",
                 "message": "Import the module by its relative path: inside src/ the package name is a cycle through the public entry."
+              },
+              {
+                "name": "effect",
+                "importNames": ["ManagedRuntime"],
+                "message": "Import named modules (import { Effect } from \"effect\"): a namespace import hides fiber starters and Effect.log from lint, and only src/runtime/run.ts owns a ManagedRuntime."
+              },
+              {
+                "name": "node:module",
+                "importNames": ["createRequire"],
+                "message": "src/ is ESM: use import or import()."
               }
             ],
             "patterns": [
               { "regex": "^@zackbart/connecta/", "message": "Import the module by its relative path inside src/." },
               {
-                "regex": "^(effect/testing|@effect/vitest|@effect/platform-(node|bun|node-shared))(/|$)",
+                "regex": "^(effect/testing|@effect/vitest|@effect/platform(-[a-z-]+)?)(/|$)",
                 "message": "Test and platform-runtime Effect packages never ship in src/ (INV-12): keep them in test/."
               },
               {
@@ -260,12 +295,22 @@
               {
                 "name": "@zackbart/connecta",
                 "message": "Import the module by its relative path: inside src/ the package name is a cycle through the public entry."
+              },
+              {
+                "name": "effect",
+                "importNames": ["ManagedRuntime"],
+                "message": "Import named modules (import { Effect } from \"effect\"): a namespace import hides fiber starters and Effect.log from lint, and only src/runtime/run.ts owns a ManagedRuntime."
+              },
+              {
+                "name": "node:module",
+                "importNames": ["createRequire"],
+                "message": "src/ is ESM: use import or import()."
               }
             ],
             "patterns": [
               { "regex": "^@zackbart/connecta/", "message": "Import the module by its relative path inside src/." },
               {
-                "regex": "^(effect/testing|@effect/vitest|@effect/platform-(node|bun|node-shared))(/|$)",
+                "regex": "^(effect/testing|@effect/vitest|@effect/platform(-[a-z-]+)?)(/|$)",
                 "message": "Test and platform-runtime Effect packages never ship in src/ (INV-12): keep them in test/."
               },
               {
@@ -293,12 +338,22 @@
               {
                 "name": "@zackbart/connecta",
                 "message": "Import the module by its relative path: inside src/ the package name is a cycle through the public entry."
+              },
+              {
+                "name": "effect",
+                "importNames": ["ManagedRuntime"],
+                "message": "Import named modules (import { Effect } from \"effect\"): a namespace import hides fiber starters and Effect.log from lint, and only src/runtime/run.ts owns a ManagedRuntime."
+              },
+              {
+                "name": "node:module",
+                "importNames": ["createRequire"],
+                "message": "src/ is ESM: use import or import()."
               }
             ],
             "patterns": [
               { "regex": "^@zackbart/connecta/", "message": "Import the module by its relative path inside src/." },
               {
-                "regex": "^(effect/testing|@effect/vitest|@effect/platform-(node|bun|node-shared))(/|$)",
+                "regex": "^(effect/testing|@effect/vitest|@effect/platform(-[a-z-]+)?)(/|$)",
                 "message": "Test and platform-runtime Effect packages never ship in src/ (INV-12): keep them in test/."
               },
               {
@@ -320,12 +375,22 @@
               {
                 "name": "@zackbart/connecta",
                 "message": "Import the module by its relative path: inside src/ the package name is a cycle through the public entry."
+              },
+              {
+                "name": "effect",
+                "importNames": ["ManagedRuntime"],
+                "message": "Import named modules (import { Effect } from \"effect\"): a namespace import hides fiber starters and Effect.log from lint, and only src/runtime/run.ts owns a ManagedRuntime."
+              },
+              {
+                "name": "node:module",
+                "importNames": ["createRequire"],
+                "message": "src/ is ESM: use import or import()."
               }
             ],
             "patterns": [
               { "regex": "^@zackbart/connecta/", "message": "Import the module by its relative path inside src/." },
               {
-                "regex": "^(effect/testing|@effect/vitest|@effect/platform-(node|bun|node-shared))(/|$)",
+                "regex": "^(effect/testing|@effect/vitest|@effect/platform(-[a-z-]+)?)(/|$)",
                 "message": "Test and platform-runtime Effect packages never ship in src/ (INV-12): keep them in test/."
               },
               {
@@ -343,10 +408,21 @@
         "no-restricted-imports": [
           "error",
           {
-            "paths": [],
+            "paths": [
+              {
+                "name": "effect",
+                "importNames": ["ManagedRuntime"],
+                "message": "Import named modules (import { Effect } from \"effect\"): a namespace import hides fiber starters and Effect.log from lint, and only src/runtime/run.ts owns a ManagedRuntime."
+              },
+              {
+                "name": "node:module",
+                "importNames": ["createRequire"],
+                "message": "src/ is ESM: use import or import()."
+              }
+            ],
             "patterns": [
               {
-                "regex": "^(effect/testing|@effect/vitest|@effect/platform-(node|bun|node-shared))(/|$)",
+                "regex": "^(effect/testing|@effect/vitest|@effect/platform(-[a-z-]+)?)(/|$)",
                 "message": "Test and platform-runtime Effect packages never ship in src/ (INV-12): keep them in test/."
               },
               {
@@ -427,6 +503,52 @@
             "object": "console",
             "property": "debug",
             "message": "Log through the configured Logger: console ignores logger: \"silent\"."
+          },
+          {
+            "object": "console",
+            "property": "trace",
+            "message": "Log through the configured Logger: console ignores logger: \"silent\"."
+          },
+          {
+            "object": "console",
+            "property": "dir",
+            "message": "Log through the configured Logger: console ignores logger: \"silent\"."
+          },
+          {
+            "object": "console",
+            "property": "table",
+            "message": "Log through the configured Logger: console ignores logger: \"silent\"."
+          }
+        ],
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@zackbart/connecta",
+                "message": "Import the module by its relative path: inside src/ the package name is a cycle through the public entry."
+              },
+              {
+                "name": "node:module",
+                "importNames": ["createRequire"],
+                "message": "src/ is ESM: use import or import()."
+              }
+            ],
+            "patterns": [
+              { "regex": "^@zackbart/connecta/", "message": "Import the module by its relative path inside src/." },
+              {
+                "regex": "^(effect/testing|@effect/vitest|@effect/platform(-[a-z-]+)?)(/|$)",
+                "message": "Test and platform-runtime Effect packages never ship in src/ (INV-12): keep them in test/."
+              },
+              {
+                "regex": "^effect/",
+                "message": "Effect's unstable area modules are confined to src/http/{client,oauth,vendor}.ts, src/storage/sql-driver.ts and src/routes/dispatch.ts: import from \"effect\" or route through one of those modules."
+              },
+              {
+                "regex": "^(node:|(assert|async_hooks|buffer|child_process|cluster|console|constants|crypto|dgram|diagnostics_channel|dns|domain|events|fs|http|http2|https|inspector|module|net|os|path|perf_hooks|process|punycode|querystring|readline|repl|stream|string_decoder|sys|timers|tls|trace_events|tty|url|util|v8|vm|wasi|worker_threads|zlib)(/|$))",
+                "message": "src/ runs on Workers: only src/node.ts, src/sqlite.ts, src/executors/quickjs.ts, src/http/node-transport.ts import Node builtins. Use a Web API, or move the code behind one of those subpaths."
+              }
+            ]
           }
         ]
       }
@@ -435,6 +557,137 @@
     {
       "files": ["src/config.ts", "src/node.ts", "src/executors/quickjs.ts"],
       "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "Effect",
+            "property": "runPromise",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runPromiseWith",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runPromiseExit",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runPromiseExitWith",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runSync",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runSyncWith",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runSyncExit",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runSyncExitWith",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runFork",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runForkWith",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runCallback",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "runCallbackWith",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts start fibers: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "forkDaemon",
+            "message": "A daemon fiber outlives its request (INV-7): use forkRequest or forkOwned from src/runtime/run.ts."
+          },
+          {
+            "object": "ManagedRuntime",
+            "property": "make",
+            "message": "Only src/runtime/run.ts and src/operator-ui/app/run.ts own a runtime: call runEdge or detach from src/runtime/run.ts."
+          },
+          {
+            "object": "Effect",
+            "property": "log",
+            "message": "Log through the configured Logger so logger: \"silent\" holds."
+          },
+          {
+            "object": "Effect",
+            "property": "logTrace",
+            "message": "Log through the configured Logger so logger: \"silent\" holds."
+          },
+          {
+            "object": "Effect",
+            "property": "logDebug",
+            "message": "Log through the configured Logger so logger: \"silent\" holds."
+          },
+          {
+            "object": "Effect",
+            "property": "logInfo",
+            "message": "Log through the configured Logger so logger: \"silent\" holds."
+          },
+          {
+            "object": "Effect",
+            "property": "logWarning",
+            "message": "Log through the configured Logger so logger: \"silent\" holds."
+          },
+          {
+            "object": "Effect",
+            "property": "logError",
+            "message": "Log through the configured Logger so logger: \"silent\" holds."
+          },
+          {
+            "object": "Effect",
+            "property": "logFatal",
+            "message": "Log through the configured Logger so logger: \"silent\" holds."
+          },
+          {
+            "object": "Effect",
+            "property": "logWithLevel",
+            "message": "Log through the configured Logger so logger: \"silent\" holds."
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/auth/clerk-sdk/generated.ts", "src/page-styles.ts"],
+      "rules": {
+        "node/no-process-env": "off",
+        "prefer-const": "off",
+        "no-unused-expressions": "off",
+        "eqeqeq": "off",
+        "no-unused-vars": "off",
+        "constructor-super": "off",
+        "typescript/no-inferrable-types": "off",
+        "preserve-caught-error": "off",
+        "unicorn/no-useless-fallback-in-spread": "off",
+        "typescript/ban-ts-comment": "off",
+        "oxc/no-accumulating-spread": "off",
+        "no-unreachable": "off",
+        "no-cond-assign": "off",
         "no-restricted-properties": [
           "error",
           {
