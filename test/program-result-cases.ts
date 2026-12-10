@@ -8,9 +8,9 @@ import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools, releaseStashedResult } from "../src/meta-tools.js";
 import { PROGRAM_RESULT_INLINE_BYTES } from "../src/program-result.js";
 import { routeNames } from "../src/route-names.js";
-import { HeldResults, type HeldResult } from "../src/result-seal.js";
+import { HeldResults, sealHeldResults, type HeldResult } from "../src/result-seal.js";
 import { PendingWork } from "../src/runtime/request-scope.js";
-import { sentSecretsFor, sentSecretsForRequest } from "../src/sent-secrets.js";
+import { SentSecrets, sentSecretsFor, sentSecretsForRequest } from "../src/sent-secrets.js";
 import { Registry, type RegistryView } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { resultKeys, scopes } from "../src/storage/keys.js";
@@ -2196,4 +2196,91 @@ export async function checkReclaimAfterSealingBegan(): Promise<void> {
   expect(held.close().map(({ id }) => id)).toEqual(["kept"]);
   await Effect.runPromise(releaseStashedResult(registry, held, "kept", 3));
   expect(releaseResult).toHaveBeenCalledTimes(1);
+}
+
+export async function checkLateRegistrationStopsSealing(): Promise<void> {
+  const secrets = sentSecretsForRequest({});
+  const held = new HeldResults(secrets, new PendingWork());
+  const ids = Array.from({ length: 9 }, (_, index) => `entry-${index}`);
+  for (const id of ids) {
+    const text = id === ids.at(-1) ? `kept ${LATE_SECRET}` : "kept-clean";
+    held.add({
+      id,
+      binding: "e30=",
+      total: text.length,
+      chunkBytes: text.length,
+      cap: text.length,
+      first: btoa(text),
+      chunks: 1,
+      passed: secrets.revision,
+      binary: false,
+      format: "text",
+      write: false,
+      expiresAtMs: Date.now() + 60_000,
+    });
+  }
+  const inner = memoryStorage();
+  let registered = false;
+  const storage: KVStorage = {
+    ...inner,
+    async set(key, value, options) {
+      if (!registered) {
+        registered = true;
+        secrets.add(LATE_SECRET);
+      }
+      return inner.set(key, value, options);
+    },
+  };
+  const outcome = await Effect.runPromise(sealHeldResults(held, storage, Date.now() + 10_000));
+  expect(registered).toBe(true);
+  expect([...outcome.published]).toEqual(["entry-0"]);
+  expect(outcome.refused).toBe(8);
+  for (const id of ids.slice(1))
+    expect(await inner.get(resultKeys.chunk(id, 0))).toMatch(/^connecta-result-refused-v4:/);
+}
+
+const heldText = (id: string, chunks: readonly string[], passed: number, format: "json" | "text"): HeldResult => {
+  const total = chunks.join("").length;
+  return {
+    id,
+    binding: "e30=",
+    total,
+    chunkBytes: chunks[0]!.length,
+    cap: total,
+    first: btoa(chunks[0]!),
+    chunks: chunks.length,
+    passed,
+    binary: false,
+    format,
+    write: false,
+    expiresAtMs: Date.now() + 60_000,
+  };
+};
+
+export async function checkGrownSetRefusesMissingChunk(): Promise<void> {
+  const secrets = sentSecretsForRequest({});
+  const held = new HeldResults(secrets, new PendingWork());
+  held.add(heldText("evicted", ["kept-", "tail"], secrets.revision, "text"));
+  secrets.add(LATE_SECRET);
+  const storage = memoryStorage();
+  const outcome = await Effect.runPromise(sealHeldResults(held, storage, Date.now() + 10_000));
+  expect(outcome.published.size).toBe(0);
+  expect(outcome.refused).toBe(1);
+  expect(await storage.get(resultKeys.chunk("evicted", 0))).toMatch(/^connecta-result-refused-v4:/);
+}
+
+export async function checkGrownSetRefusesStructuredChange(): Promise<void> {
+  class StructuredOnly extends SentSecrets {
+    override changes(value: unknown): boolean {
+      return JSON.stringify(value).includes("split");
+    }
+  }
+  const secrets = new StructuredOnly();
+  const held = new HeldResults(secrets, new PendingWork());
+  held.add(heldText("structured", ['{"part":"split"}'], secrets.revision, "json"));
+  held.add(heldText("plain", ['{"part":"whole"}'], secrets.revision, "json"));
+  secrets.add(LATE_SECRET);
+  const outcome = await Effect.runPromise(sealHeldResults(held, memoryStorage(), Date.now() + 10_000));
+  expect([...outcome.published]).toEqual(["plain"]);
+  expect(outcome.refused).toBe(1);
 }

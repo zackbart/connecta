@@ -1,11 +1,3 @@
-// Internal provider kit. Unreachable from src/index.ts.
-//
-// The standard hatch validates every request against an operation index. A
-// vendor with a pinned OpenAPI document compiles one at generation time; a
-// kit vendor without one (its reference is per-page prose, as Tithe.ly's is)
-// derives it here from its own declarations, through `manifest(vendor)`. The
-// vendor stays the one operation list: what the typed client sends, what drift
-// checks compare and what the hatch admits are the same declarations.
 import { record } from "../json-record.js";
 import {
   OperationIndex,
@@ -18,26 +10,21 @@ import { manifest, type Vendor } from "./vendor.js";
 type Json = Record<string, unknown>;
 
 const METHODS = ["get", "head", "post", "put", "patch", "delete"] as const;
-/** How the manifest renders a number carried in a query or form string. */
-const NUMERIC_STRING = "^[+-]?\\d*\\.?\\d+(?:[Ee][+-]?\\d+)?$";
+const MANIFEST_NUMBER_PATTERN = "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?$";
 
-/** Compact one manifest schema into the index's node form, resolving local references. */
 function node(schema: unknown, components: Json, seen: ReadonlySet<string> = new Set()): SchemaNode {
   const source = record(schema);
   const ref = typeof source["$ref"] === "string" ? source["$ref"] : undefined;
   if (ref !== undefined) {
     const name = ref.replace(/^#\/components\/schemas\//, "");
-    // A recursive reference stops validating below itself rather than looping.
     return seen.has(name) ? { x: 1 } : node(components[name], components, new Set([...seen, name]));
   }
   const out: { -readonly [K in keyof SchemaNode]: SchemaNode[K] } = {};
   const type = source["type"];
-  // A numeric query or form string is a number to the caller; the transport stringifies it.
-  if (type === "string" && source["pattern"] === NUMERIC_STRING) out.t = "number";
+  if (type === "string" && source["pattern"] === MANIFEST_NUMBER_PATTERN) out.t = "number";
   else if (typeof type === "string" || Array.isArray(type)) out.t = type as string | string[];
   if (Array.isArray(source["enum"])) out.e = source["enum"];
   if (typeof source["description"] === "string") out.d = source["description"];
-  // A property's key annotation renders as an `allOf` member beside its encoded type.
   for (const member of Array.isArray(source["allOf"]) ? source["allOf"] : []) {
     if (out.d === undefined && typeof record(member)["description"] === "string")
       out.d = record(member)["description"] as string;
@@ -56,7 +43,6 @@ function node(schema: unknown, components: Json, seen: ReadonlySet<string> = new
   return out;
 }
 
-/** Every property path a schema declares, local references resolved once each. */
 function propertyPaths(
   schema: unknown,
   components: Json,
@@ -109,7 +95,6 @@ export function vendorIndex(
         .map(record)
         .filter((param) => param["in"] === "path" || param["in"] === "query")
         .map((param) => {
-          // The parameter row carries the description once, beside its schema.
           const { d, ...schema } = node(param["schema"], components);
           const description = typeof param["description"] === "string" ? param["description"] : d;
           return [

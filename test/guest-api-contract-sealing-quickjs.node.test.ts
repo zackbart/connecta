@@ -3,6 +3,9 @@
 import { afterAll, describe, it, vi } from "vitest";
 import { quickJsExecutor } from "../src/executors/quickjs.js";
 import {
+  checkGrownSetRefusesMissingChunk,
+  checkGrownSetRefusesStructuredChange,
+  checkLateRegistrationStopsSealing,
   checkReclaimAfterSealingBegan,
   checkRetainedResultsPassFinalSet,
   checkRetainedResultsSameRunAndCost,
@@ -33,6 +36,18 @@ describe("guest API contract (QuickJS executor)", () => {
     it(`[S11, R4a] INV-5: ${title}`, () => check(executor), 60_000);
   }
   it("[L6, R4a]: sealing owns an entry from the moment it begins", checkReclaimAfterSealingBegan);
+  it(
+    "INV-5: a secret registered while sealing writes headers leaves every later entry unpublished",
+    checkLateRegistrationStopsSealing,
+  );
+  it(
+    "INV-5: an entry the set grew past is refused when a chunk it stored has expired",
+    checkGrownSetRefusesMissingChunk,
+  );
+  it(
+    "INV-5: an entry the set grew past is refused when structured redaction would change it, even if its text passes",
+    checkGrownSetRefusesStructuredChange,
+  );
   it("INV-5: at every step of sealing another request reads only what sealing published", async () => {
     await checkRetainedResultsUnreadableWhileSealing(executor);
   }, 60_000);
