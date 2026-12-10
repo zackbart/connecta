@@ -1,9 +1,5 @@
-// Contributor drift digests. The default inline representation is unchanged.
-// ref-graph-v1 hashes structural nodes once; strongly connected reference
-// components are one deterministic unit, so recursive expansion stays bounded.
 import { createHash } from "node:crypto";
 const PROSE_KEYS = new Set(["description", "summary", "example", "examples", "externalDocs", "title", "deprecated"]);
-/** Follow a local JSON pointer; anything else stays a reference. */
 function pointer(document, ref) {
   if (!ref.startsWith("#/")) return undefined;
   let node = document;
@@ -15,16 +11,6 @@ function pointer(document, ref) {
   return node;
 }
 
-/**
- * Inline the operation's local `$ref`s and drop prose.
- *
- * Both providers keep their real request and response shapes in shared
- * components, so an unresolved reference would make the digest blind to exactly
- * the changes it exists to catch. A reference already on the resolution stack —
- * a block that contains blocks, a schema that contains itself — is left as a
- * reference: that is a cycle, not a contract, and the alternative is a
- * traversal that never ends.
- */
 function inline(document, value, stack = []) {
   if (Array.isArray(value)) {
     return value.map((item) => inline(document, item, stack));
@@ -51,7 +37,6 @@ function inline(document, value, stack = []) {
   return out;
 }
 
-/** Deterministic JSON: sorted keys, so key order is not a contract change. */
 function canonicalize(value) {
   if (Array.isArray(value)) return value.map(canonicalize);
   if (value === null || typeof value !== "object") return value;
@@ -63,17 +48,6 @@ function canonicalize(value) {
   );
 }
 
-/**
- * Digest one operation's contract: what a caller may send, and what a
- * successful call returns. Failure responses are excluded — an error body is
- * H11's business, mapped from the status, not from a schema — and so is prose.
- *
- * Each response is inlined *before* its `content` is read. A whole response
- * object is frequently a reference — Cloudflare writes several of the ones
- * connecta touches as `{"$ref": "#/components/responses/…"}` — and a reference
- * has no `content` key of its own, so reading through it first would digest the
- * entire response contract as `null` and go blind to exactly what it watches.
- */
 export function contractDigest(document, operation, algorithm) {
   if (algorithm === "ref-graph-v1") return referenceGraph(document)(operation);
   if (algorithm !== undefined) throw new Error(`Unknown contract digest algorithm: ${algorithm}`);
@@ -119,7 +93,6 @@ function referenceGraph(document) {
     [...children].sort().forEach(discover);
   };
   [...refsIn(document)].sort().forEach(discover);
-  // Tarjan: every cycle is hashed once, independently of the operation that enters it.
   let ordinal = 0;
   const numbers = new Map(),
     low = new Map(),
@@ -201,9 +174,7 @@ function referenceGraph(document) {
           rest.length === 0
             ? hashRef(ref, inside)
             : isCyclic(ref)
-              ? // Cyclic targets stay references even at a sibling-bearing entry.
-                // Inside their SCC, hashRef returns a cycle reference, never an expansion.
-                sha(["ref-siblings", hashRef(ref, inside), hashValue(Object.fromEntries(rest), inside)])
+              ? sha(["ref-siblings", hashRef(ref, inside), hashValue(Object.fromEntries(rest), inside)])
               : hashValue({ ...shallow(pointer(document, ref)), ...Object.fromEntries(rest) }, inside);
       } else digest = sha(["object", entries(value).map(([key, item]) => [key, hashValue(item, inside)])]);
     }

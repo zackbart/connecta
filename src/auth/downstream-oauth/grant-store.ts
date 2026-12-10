@@ -315,7 +315,7 @@ export const grantStoreMethods = {
             (this.sealer ?? console).warn(
               `[connecta] connector "${this.connectorId}" has an unsupported pre-layout-3 OAuth grant; ` +
                 "treating it as absent. Connect again to authorize, or restore a backup and run the " +
-                "OAuth migration on Connecta 0.37.1 before upgrading.",
+                "OAuth migration on Connecta 0.37.1 before upgrading (documentation/upgrading.md).",
             );
         }
         const grant = (yield authInvoke(this, "openGrant", [raw, signal])) as Grant;

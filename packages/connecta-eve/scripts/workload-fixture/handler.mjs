@@ -61,8 +61,6 @@ export async function handle(
       },
     );
     if (url.pathname === "/agent/assistant" && url.searchParams.get("cancel") === "1") {
-      // The original platform Request goes straight to Connecta. Neither
-      // cancelling our response reader nor closing the app fabricates abort.
       const work = (async () => {
         try {
           const response = await app.fetch(request);

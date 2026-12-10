@@ -33,8 +33,6 @@ import {
 
 afterEach(() => vi.useRealTimers());
 
-// Only the authored module rows are fixtures. Eve itself builds the definitions,
-// session frames, memo scopes, installed slots and parked-call versions.
 function eveSession(definitions: {
   connection?: DynamicSentinel;
   instructions?: DynamicSentinel;
@@ -94,7 +92,6 @@ function eveSession(definitions: {
     release() {
       forgetSessionLive(sessionId);
     },
-    /** The system prompt Eve hands the model for this step. */
     async system() {
       return renderSystem(await (await draft()).system());
     },
@@ -113,7 +110,6 @@ function eveSession(definitions: {
 }
 
 const url = "https://connecta.example.com";
-// What the helper prepends when a server advertises no endpoint facts.
 const guided = (text: string) =>
   `Connecta guidance:\nConnecta tools are deferred: call eve__tool({ name: "connecta__<tool>", input }). Connecta tool names in nextAction omit "connecta__".\n${text}`;
 
@@ -155,7 +151,6 @@ it("evaluates the pool every model call and fences a parked call when its connec
   expect(session.connection().url).toBe(`${url}/agent/assistant`);
   expect(session.connection().instanceId).not.toBe(first.instanceId);
   expect(changedSinceOffered(parked, { version: session.version() })).toBe(true);
-  // Rebuilding a connection does not capture its bearer token.
   const auth = session.connection().authorization;
   if (!auth || typeof auth === "function" || !auth.getToken) throw new Error("Missing auth");
   const request = { principal: { type: "app" as const }, connection: { url: session.connection().url } };
@@ -259,7 +254,6 @@ it("gives each selected pool its own surface and roster under one named connecti
   expect(alice).toContain('Scope to this connection with "assistant_tools__"');
   expect(alice).toContain("Connectors: notes.");
   pool = "assistant";
-  // Eve keeps each dynamic instruction in a section of its own.
   expect((await session.system()).at(-1)).toBe(alice);
   const shared = await session.evaluate();
   expect(shared).toContain("assistant_tools__execute_code");
@@ -294,7 +288,6 @@ it("keeps TTL and the 30-second failure backoff per endpoint", async () => {
   pool = "notes_alice";
   failing = true;
   expect(await session.evaluate("turn_3")).toContain("notes_alice 1");
-  // Alice's expired guidance failed to refresh; assistant's TTL is still valid.
   pool = "assistant";
   expect(await session.evaluate("turn_4")).toContain("assistant 1");
   expect(fetches.get("assistant")).toBe(1);
@@ -328,7 +321,7 @@ it("lets the selector memoize its own lifetime independently in each factory", a
     }),
   });
   await session.evaluate();
-  expect(lookups).toBe(2); // Eve memo scopes belong to each definition, not to the shared selector.
+  expect(lookups).toBe(2);
   pool = "assistant";
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + 1);
@@ -367,7 +360,6 @@ it("fails the turn for an invalid or throwing selector, even after cached guidan
       failure = invalid;
       await expect(session.evaluate()).rejects.toBeInstanceOf(DefinitionFailedError);
     }
-    // An empty selected name must not turn into a request to the base URL.
     const empty = eveSession(
       kind === "connection"
         ? {
@@ -376,7 +368,6 @@ it("fails the turn for an invalid or throwing selector, even after cached guidan
         : { instructions: connectaInstructions({ url, pool: () => "" }) },
     );
     await expect(empty.evaluate()).rejects.toThrow("must match");
-    // Neither may a selector that returns nothing at runtime.
     const missing = (() => undefined) as unknown as () => string;
     const absent = eveSession(
       kind === "connection"

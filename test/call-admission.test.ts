@@ -80,6 +80,17 @@ describe("connector call admission controller", () => {
     expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0 });
   });
 
+  it("frees a permit's slot once however often it is released", async () => {
+    const admission = new ConnectorCallAdmissionController("limited", policy({ maxConcurrency: 2 }));
+    const first = await admission.acquire({ toolName: "read", args: {} });
+    const second = await admission.acquire({ toolName: "read", args: {} });
+    first.release();
+    first.release();
+    expect(admission.snapshot()).toMatchObject({ active: 1 });
+    second.release();
+    expect(admission.snapshot()).toMatchObject({ active: 0 });
+  });
+
   it("refuses an expired waiter when the event loop delays its timeout", async () => {
     const admission = new ConnectorCallAdmissionController(
       "limited",

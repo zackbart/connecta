@@ -196,7 +196,7 @@ describe("an error code after dispatch is no refusal", () => {
                   new ConnectorCallError(code, "The request failed.", {
                     retryable: code === "unavailable",
                     ...(explicitMarker ? { writeOutcome: "unknown" } : {}),
-                  }),
+                  } as ConstructorParameters<typeof ConnectorCallError>[2]),
                   "Retry this call later.",
                 );
               },

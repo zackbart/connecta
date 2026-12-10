@@ -4,13 +4,9 @@ import { fileURLToPath } from "node:url";
 
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Provider-local eval wiring (eval/support/provider-eval.ts): file → the export it must declare. */
 export const EVAL_FILES = { "fake.ts": "evalFake", "tasks.ts": "evalTasks", "deploy.ts": "evalDeploy" };
-/** The optional dedicated `worker-<name>` smoke composition. */
 export const EVAL_WORKER = "worker.ts";
 
-// Discovery reads files only. Definitions and fixtures are loaded by consumers
-// after the generated skill modules have been computed.
 export async function discoverProviders(root = repositoryRoot) {
   const directory = join(root, "src", "providers");
   const entries = await readdir(directory, { withFileTypes: true });
@@ -27,11 +23,13 @@ export async function discoverProviders(root = repositoryRoot) {
     const required = ["index.ts", "SKILL.md", "drift.json", "fixtures.ts"];
     const files = await readdir(folder);
     const test = files.includes("provider.test.ts") ? "provider.test.ts" : "provider.node.test.ts";
-    for (const file of [...required, test]) {
-      if (!files.includes(file) || !(await stat(join(folder, file))).isFile()) {
-        throw new Error(`src/providers/${entry.name}: missing required file ${file}`);
-      }
-    }
+    const missing = [];
+    for (const file of [...required, test])
+      if (!files.includes(file) || !(await stat(join(folder, file))).isFile()) missing.push(file);
+    if (missing.length > 0)
+      throw new Error(
+        `src/providers/${entry.name}: missing ${missing.join(", ")}; every provider has index.ts, SKILL.md, drift.json, fixtures.ts and provider.test.ts (or provider.node.test.ts), then run pnpm run providers:generate`,
+      );
     let evals;
     if (files.includes("eval")) {
       const present = await readdir(join(folder, "eval"));

@@ -1,3 +1,4 @@
+// @module-tag node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport, specTypeSchemas } from "@modelcontextprotocol/client";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
@@ -915,96 +916,100 @@ describe("SQL-backed SDK catalog cache", () => {
     },
   );
 
-  it("INV-7 INV-8: an ended listing stops publication and cleanup without starving a live concurrent listing", async () => {
-    const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
-    const root = f.registry();
-    const requestScope = {};
-    const base = root.contextFor(f.id, BASE, requestScope);
-    await f.connector.status!(base);
-    closers.push(() => f.connector.closeScope!(base));
-    const entered = deferred<void>();
-    const release = deferred<void>();
-    const finished = deferred<void>();
-    const settled = deferred<void>();
-    const listTools = f.connector.listTools.bind(f.connector);
-    let calls = 0;
-    vi.spyOn(f.connector, "listTools").mockImplementation(async (ctx) => {
-      const first = ++calls === 1;
-      try {
-        return await listTools(ctx);
-      } finally {
-        if (first) settled.resolve();
-      }
-    });
-    const set = f.store.set.bind(f.store);
-    let chunks = 0;
-    vi.spyOn(f.store, "set").mockImplementation(async (key, ...args) => {
-      if (key.includes(":chunk:") && !key.includes(":refresh-digest:") && ++chunks === 1) {
-        entered.resolve();
-        await release.promise;
+  it(
+    "INV-7 INV-8: an ended listing stops publication and cleanup without starving a live concurrent listing",
+    { tags: ["workers"] },
+    async () => {
+      const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
+      const root = f.registry();
+      const requestScope = {};
+      const base = root.contextFor(f.id, BASE, requestScope);
+      await f.connector.status!(base);
+      closers.push(() => f.connector.closeScope!(base));
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const finished = deferred<void>();
+      const settled = deferred<void>();
+      const listTools = f.connector.listTools.bind(f.connector);
+      let calls = 0;
+      vi.spyOn(f.connector, "listTools").mockImplementation(async (ctx) => {
+        const first = ++calls === 1;
         try {
-          return await set(key, ...args);
+          return await listTools(ctx);
         } finally {
-          finished.resolve();
+          if (first) settled.resolve();
         }
+      });
+      const set = f.store.set.bind(f.store);
+      let chunks = 0;
+      vi.spyOn(f.store, "set").mockImplementation(async (key, ...args) => {
+        if (key.includes(":chunk:") && !key.includes(":refresh-digest:") && ++chunks === 1) {
+          entered.resolve();
+          await release.promise;
+          try {
+            return await set(key, ...args);
+          } finally {
+            finished.resolve();
+          }
+        }
+        return set(key, ...args);
+      });
+      vi.useFakeTimers();
+      let endedSignal: AbortSignal | undefined;
+      let liveSignal: AbortSignal | undefined;
+      const ended = withDeadline(
+        (signal) => {
+          endedSignal = signal;
+          return f.connector.listTools(root.contextFor(f.id, BASE, requestScope, { signal }));
+        },
+        { timeoutMs: 100, timeoutError: new Error("Ended listing") },
+      );
+      const rejected = expect(ended).rejects.toThrow("Ended listing");
+      await entered.promise;
+      const live = withDeadline(
+        (signal) => {
+          liveSignal = signal;
+          return f.connector.listTools(root.contextFor(f.id, BASE, requestScope, { signal }));
+        },
+        { timeoutMs: 2_000, timeoutError: new Error("Live listing starved") },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        await rejected;
+        expect(endedSignal?.aborted).toBe(true);
+        expect(liveSignal).not.toBe(endedSignal);
+        // The live listing must complete while the old storage write is blocked.
+        await expect(live).resolves.toHaveLength(1);
+        expect(f.listings()).toBe(2);
+        expect(chunks).toBe(3);
+        const before = await Promise.all(
+          (await f.store.list(responseCacheKeys.prefix(f.id)))
+            .filter((key) => !key.includes(":chunk:"))
+            .map(async (key) => [key, await f.store.get(key)]),
+        );
+        release.resolve();
+        await finished.promise;
+        await settled.promise;
+        await ended.catch(() => {});
+        const after = await Promise.all(
+          (await f.store.list(responseCacheKeys.prefix(f.id)))
+            .filter((key) => !key.includes(":chunk:"))
+            .map(async (key) => [key, await f.store.get(key)]),
+        );
+        expect(after).toEqual(before);
+        expect(chunks).toBe(3);
+        await f.connector.listTools(root.contextFor(f.id, BASE, requestScope));
+        expect(f.listings()).toBe(2);
+      } finally {
+        release.resolve();
+        vi.useRealTimers();
+        await finished.promise;
+        await settled.promise;
+        await ended.catch(() => {});
+        await live.catch(() => {});
       }
-      return set(key, ...args);
-    });
-    vi.useFakeTimers();
-    let endedSignal: AbortSignal | undefined;
-    let liveSignal: AbortSignal | undefined;
-    const ended = withDeadline(
-      (signal) => {
-        endedSignal = signal;
-        return f.connector.listTools(root.contextFor(f.id, BASE, requestScope, { signal }));
-      },
-      { timeoutMs: 100, timeoutError: new Error("Ended listing") },
-    );
-    const rejected = expect(ended).rejects.toThrow("Ended listing");
-    await entered.promise;
-    const live = withDeadline(
-      (signal) => {
-        liveSignal = signal;
-        return f.connector.listTools(root.contextFor(f.id, BASE, requestScope, { signal }));
-      },
-      { timeoutMs: 2_000, timeoutError: new Error("Live listing starved") },
-    );
-    try {
-      await vi.advanceTimersByTimeAsync(100);
-      await rejected;
-      expect(endedSignal?.aborted).toBe(true);
-      expect(liveSignal).not.toBe(endedSignal);
-      // The live listing must complete while the old storage write is blocked.
-      await expect(live).resolves.toHaveLength(1);
-      expect(f.listings()).toBe(2);
-      expect(chunks).toBe(3);
-      const before = await Promise.all(
-        (await f.store.list(responseCacheKeys.prefix(f.id)))
-          .filter((key) => !key.includes(":chunk:"))
-          .map(async (key) => [key, await f.store.get(key)]),
-      );
-      release.resolve();
-      await finished.promise;
-      await settled.promise;
-      await ended.catch(() => {});
-      const after = await Promise.all(
-        (await f.store.list(responseCacheKeys.prefix(f.id)))
-          .filter((key) => !key.includes(":chunk:"))
-          .map(async (key) => [key, await f.store.get(key)]),
-      );
-      expect(after).toEqual(before);
-      expect(chunks).toBe(3);
-      await f.connector.listTools(root.contextFor(f.id, BASE, requestScope));
-      expect(f.listings()).toBe(2);
-    } finally {
-      release.resolve();
-      vi.useRealTimers();
-      await finished.promise;
-      await settled.promise;
-      await ended.catch(() => {});
-      await live.catch(() => {});
-    }
-  });
+    },
+  );
 
   it.each([
     { ttl: 1, min: 2, max: 4, expected: 2_000 },
@@ -1215,7 +1220,7 @@ describe("SQL-backed SDK catalog cache", () => {
     },
   );
 
-  it("INV-8: incomplete SQL writes are misses and never hide a live failure", async () => {
+  it("INV-8: incomplete SQL writes are misses and never hide a live failure", { tags: ["workers"] }, async () => {
     const f = await fixture({ ttl: 60_000 });
     const original = f.store.set.bind(f.store);
     vi.spyOn(f.store, "set").mockImplementation((key, ...args) =>
@@ -1396,6 +1401,7 @@ describe("SQL-backed SDK catalog cache", () => {
 
   it.each(["deadline"] as const)(
     "INV-7 INV-8: starts no cache I/O after %s while a chunk write is pending",
+    { tags: ["workers"] },
     async (ending) => {
       const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
       const entered = deferred<void>();
@@ -1673,6 +1679,7 @@ it("INV-1 INV-8: a request relists a failed or stale revalidation once, and keep
 
 it.each(["error", "transient"] as const)(
   "INV-1 INV-8: a request reads another isolate's newer catalog before reusing its failed or stale revalidation (%s)",
+  { tags: ["workers"] },
   async (failure) => {
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -2043,7 +2050,7 @@ describe("stale catalog listing", () => {
     for (const write of writes) expect(write).not.toHaveBeenCalled();
   });
 
-  it("removes a superseded revision's chunks when a newer catalog is published", async () => {
+  it("removes a superseded revision's chunks when a newer catalog is published", { tags: ["workers"] }, async () => {
     const f = await fixture({ ttl: 1_000 });
     const time = clock();
     const root = f.registry();
@@ -2058,7 +2065,7 @@ describe("stale catalog listing", () => {
     expect((await chunks()).length).toBe(published);
   });
 
-  describe("revision hints", () => {
+  describe("revision hints", { tags: ["workers"] }, () => {
     // Two isolates over one database: each has its own storage instance, so
     // its own revision hints and request memos, and the same deployment key.
     async function isolates() {
@@ -2747,6 +2754,7 @@ describe("stale catalog listing", () => {
 
   it.each(["this isolate", "another isolate"])(
     "INV-5 INV-8: an invalidation from %s during a hanging probe retires what was peeked before it",
+    { tags: ["workers"] },
     async (from) => {
       const f = await fixture({ ttl: 1_000 });
       const time = clock();
@@ -2782,7 +2790,7 @@ describe("stale catalog listing", () => {
     expect(page.catalogErrors[0]?.stale).toBeUndefined();
   });
 
-  it("INV-7: concurrent failures start one refresh, whichever settles last", async () => {
+  it("INV-7: concurrent failures start one refresh, whichever settles last", { tags: ["workers"] }, async () => {
     const f = await fixture({ ttl: 1_000 });
     const time = clock();
     const root = f.registry();
@@ -2830,7 +2838,7 @@ describe("stale catalog listing", () => {
     expect(f.listings() - listed).toBe(1);
   });
 
-  it("INV-7: only one of two requests claims a record neither of them saw", async () => {
+  it("INV-7: only one of two requests claims a record neither of them saw", { tags: ["workers"] }, async () => {
     const f = await fixture({ ttl: 1_000 });
     const slot = (): HealthSlot => ({
       storage: f.store,
@@ -2845,15 +2853,19 @@ describe("stale catalog listing", () => {
     expect(claims.filter(Boolean)).toHaveLength(1);
   });
 
-  it("INV-7: a claim over an older catalog generation's record leases the current generation", async () => {
-    const f = await fixture({ ttl: 1_000 });
-    const key = `conn:${f.id}:discovery-claim-generation`;
-    const old = JSON.stringify({ v: 1, code: "timeout", observedAt: 1, retryAt: 2, generation: "before" });
-    await f.store.set(key, old);
-    const slot: HealthSlot = { storage: f.store, key, logger: silentLogger, generation: "after", raw: old };
-    expect(await runEdge(claimDiscoveryProbe(slot, Date.now() + 5_000, { refresh: true }))).toBe(true);
-    expect(JSON.parse((await f.store.get(key))!)).toMatchObject({ generation: "after", refresh: true });
-  });
+  it(
+    "INV-7: a claim over an older catalog generation's record leases the current generation",
+    { tags: ["workers"] },
+    async () => {
+      const f = await fixture({ ttl: 1_000 });
+      const key = `conn:${f.id}:discovery-claim-generation`;
+      const old = JSON.stringify({ v: 1, code: "timeout", observedAt: 1, retryAt: 2, generation: "before" });
+      await f.store.set(key, old);
+      const slot: HealthSlot = { storage: f.store, key, logger: silentLogger, generation: "after", raw: old };
+      expect(await runEdge(claimDiscoveryProbe(slot, Date.now() + 5_000, { refresh: true }))).toBe(true);
+      expect(JSON.parse((await f.store.get(key))!)).toMatchObject({ generation: "after", refresh: true });
+    },
+  );
 
   it.each([
     ["claim", 2, 0],
@@ -2960,6 +2972,7 @@ it("INV-9 INV-8: an explicit zero-TTL refresh removes a previous reusable listin
 
 it.each(["zero-TTL write", "cleanup delete"] as const)(
   "INV-8: a %s removes an older catalog published after the listing read the slot as missing",
+  { tags: ["workers"] },
   async (removal) => {
     const store = await storage();
     const id = `race_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -3258,43 +3271,47 @@ describe("pre-connect cached catalogs", () => {
     expect(refreshed[1]! + refreshed[2]!).toBe(1);
   });
 
-  it("INV-7: concurrent searches over an expired catalog list it at once and start one refresh between them", async () => {
-    const d = await deployment();
-    const real = Date.now.bind(Date);
-    let offset = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
-    await d.search();
-    offset += 301_000;
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    for (const downstream of d.downstreams) downstream.control.held = held;
-    const deferred: Promise<unknown>[] = [];
-    const pages = await Promise.all(
-      Array.from({ length: 4 }, () => d.search(undefined, { defer: (work) => void deferred.push(work) })),
-    );
-    for (const page of pages) expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
-    // Every search that read no lease scheduled a refresh; only one claim per connector dispatched.
-    const listings = d.listings();
-    release();
-    for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
-    expect(d.listings() - listings).toBe(3);
-    // A search while a refresh holds the lease lists stale and asks nothing, reported as not asked.
-    let hold!: () => void;
-    const again = new Promise<void>((resolve) => (hold = resolve));
-    offset += 301_000;
-    for (const downstream of d.downstreams) downstream.control.held = again;
-    const tails: Promise<unknown>[] = [];
-    await d.search(undefined, { defer: (work) => void tails.push(work) });
-    await waitFor(async () => (await d.health()).length === 3);
-    const during = await d.search(undefined, { defer: (work) => void tails.push(work) });
-    expect(names(during)).toEqual(["crm_read", "notes_read", "tickets_read"]);
-    for (const error of during.catalogErrors) {
-      expect(error).toMatchObject({ code: "not_asked", stale: true });
-      expect(error.retryAfterMs).toBeGreaterThan(0);
-    }
-    hold();
-    for (let settled = 0; settled < tails.length; settled++) await tails[settled];
-  });
+  it(
+    "INV-7: concurrent searches over an expired catalog list it at once and start one refresh between them",
+    { tags: ["workers"] },
+    async () => {
+      const d = await deployment();
+      const real = Date.now.bind(Date);
+      let offset = 0;
+      vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+      await d.search();
+      offset += 301_000;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      for (const downstream of d.downstreams) downstream.control.held = held;
+      const deferred: Promise<unknown>[] = [];
+      const pages = await Promise.all(
+        Array.from({ length: 4 }, () => d.search(undefined, { defer: (work) => void deferred.push(work) })),
+      );
+      for (const page of pages) expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+      // Every search that read no lease scheduled a refresh; only one claim per connector dispatched.
+      const listings = d.listings();
+      release();
+      for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
+      expect(d.listings() - listings).toBe(3);
+      // A search while a refresh holds the lease lists stale and asks nothing, reported as not asked.
+      let hold!: () => void;
+      const again = new Promise<void>((resolve) => (hold = resolve));
+      offset += 301_000;
+      for (const downstream of d.downstreams) downstream.control.held = again;
+      const tails: Promise<unknown>[] = [];
+      await d.search(undefined, { defer: (work) => void tails.push(work) });
+      await waitFor(async () => (await d.health()).length === 3);
+      const during = await d.search(undefined, { defer: (work) => void tails.push(work) });
+      expect(names(during)).toEqual(["crm_read", "notes_read", "tickets_read"]);
+      for (const error of during.catalogErrors) {
+        expect(error).toMatchObject({ code: "not_asked", stale: true });
+        expect(error.retryAfterMs).toBeGreaterThan(0);
+      }
+      hold();
+      for (let settled = 0; settled < tails.length; settled++) await tails[settled];
+    },
+  );
 
   it("INV-7: a program's stale refreshes start once it has ended, and a refusal they find retires the catalog", async () => {
     const d = await deployment();
@@ -4015,7 +4032,7 @@ describe("pre-connect cached catalogs", () => {
   });
 });
 
-it("reuses only frozen validated JSON after fresh storage checks, without WeakRef", async () => {
+it("reuses only frozen validated JSON after fresh storage checks, without WeakRef", { tags: ["workers"] }, async () => {
   const store = await storage();
   const id = `reuse_${crypto.randomUUID().replaceAll("-", "")}`;
   const open = () => catalogClientOptions(connectorContext(store), id, "configuration", "grant");
@@ -4063,7 +4080,7 @@ it("reuses only frozen validated JSON after fresh storage checks, without WeakRe
   expect(await read()).toBeUndefined();
 });
 
-it("never accepts warm facts when the generation rotates during the chunk read", async () => {
+it("never accepts warm facts when the generation rotates during the chunk read", { tags: ["workers"] }, async () => {
   const backing = await storage();
   const id = `rotation_${crypto.randomUUID().replaceAll("-", "")}`;
   let rotate = false;
@@ -4142,7 +4159,7 @@ it("reuses warm partitions in rotation past four owners and does not reuse publi
   expect(validate).toHaveBeenCalledTimes(owners.length);
 });
 
-it("evicts the least recently used validated catalog at the byte budget", async () => {
+it("evicts the least recently used validated catalog at the byte budget", { tags: ["workers"] }, async () => {
   const read = await publicCatalogReader("x".repeat(1400 * 1024));
   const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
   const validates = async (owner: string) => {

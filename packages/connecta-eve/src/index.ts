@@ -143,8 +143,6 @@ export function connectaConnection(options: ConnectaConnectionOptions) {
   if (typeof pool === "function" || options.when) {
     return defineDynamicConnection(async (ctx) => {
       if (!(await enabled(options.when, ctx))) return null;
-      // Only a static `pool` may be omitted; connectaEndpoint validates it. A
-      // selector must name a valid pool, or the turn fails instead of using the base URL.
       let selected = pool as string | undefined;
       if (typeof pool === "function") {
         selected = await pool(ctx);
@@ -160,12 +158,7 @@ export function connectaConnection(options: ConnectaConnectionOptions) {
   return connectionDefinition(options, connectaEndpoint(pool === undefined ? rest : { ...rest, pool }));
 }
 
-/**
- * Eve matches these words against every search query, and a short word also
- * matches longer query words ("use" hits "users"), so this avoids common stems.
- */
 const DEFAULT_DESCRIPTION = "Connecta integration gateway.";
-/** "Company tools through Connecta" and other strings any Connecta connection could claim. */
 const GENERIC_DESCRIPTION =
   /\b(?:tools?|services?|integrations?|apps?)\s+(?:through|via|from|using|on|in|with)\s+connecta\b|^\W*(?:(?:the|our|all|my|company|connecta|mcp|tools?|services?|integrations?|connections?|gateway|server|access|through|via|using)\W*)*$/i;
 
@@ -203,12 +196,10 @@ async function enabled(when: ConnectaPredicate | undefined, ctx: DynamicContext)
   }
 }
 
-/** The neutral endpoint facts Connecta advertises in `capabilities.extensions`. */
 interface EndpointFacts {
   surface: "meta" | "native";
   executeCode: boolean;
   executeReadCode: boolean;
-  /** The server's effective policy; only `true` drops write guidance. */
   readOnly: boolean;
   connectors: {
     id: string;
@@ -218,7 +209,6 @@ interface EndpointFacts {
   }[];
 }
 
-/** Older servers omit the extension; anything malformed reads the same way. */
 function endpointFacts(value: unknown): EndpointFacts | undefined {
   const facts = value as Partial<EndpointFacts> | null | undefined;
   if (facts?.surface !== "meta" && facts?.surface !== "native") return undefined;
@@ -256,14 +246,12 @@ const words = (text: string) =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
 
-/** Detail degrades before names do, as the server's own inventory does. */
 function connectorRoster(facts: EndpointFacts, prefix: string, maxBytes: number): string {
   const fits = (line: string) => new TextEncoder().encode(line).length <= maxBytes;
   type Listed = EndpointFacts["connectors"][number];
   const entry = ({ id, readFirst }: Listed, note?: string) => {
     const notes = [
       ...(note ? [note] : []),
-      // A native tool's description already carries its guide pointer.
       ...(readFirst && facts.surface === "meta" ? [`read first: ${prefix}skills { name: "${readFirst}" }`] : []),
     ];
     return notes.length ? `${id} (${notes.join("; ")})` : id;
@@ -296,11 +284,6 @@ function connectorRoster(facts: EndpointFacts, prefix: string, maxBytes: number)
   return fits(line) ? line : "";
 }
 
-/**
- * How Eve's deferred catalog reaches this endpoint's tools. Connecta's own text
- * names tools as MCP lists them; Eve adds the connection prefix and hides them
- * behind `eve__tool`, and its search covers listed tools only.
- */
 function eveGuide(connection: string, facts: EndpointFacts | undefined, rosterMaxBytes: number): string {
   const prefix = `${connection}__`;
   if (!facts) {
@@ -319,11 +302,9 @@ function eveGuide(connection: string, facts: EndpointFacts | undefined, rosterMa
   return `Connecta tools are deferred. Search with eve__search for the operation and connector. Scope to this connection with "${prefix}". Pass the search result's exact tool name to eve__tool and supply input matching its TypeScript signature.${facts.readOnly ? "" : ` Writes have a WRITE marker in their names.`} Connecta tool names in nextAction omit "${prefix}".${facts.executeCode ? ` For several, dependent or reduced calls, go straight to ${prefix}execute_code with { code: "async () => { ... }" }, using each tool's Program address.` : ""} If all tools for a granted connector are missing, call ${prefix}authorize_connector with { connector: '<id>' } unless nextAction already supplies a handoff. Give the user or operator the returned URL and instructions. If recovery is unavailable, relay the instructions without promising a link. Search again after repair on the next turn. Eve lists tools again every turn, so a repair needs no reconnect.${roster ? ` Connectors: ${roster}.` : ""}`;
 }
 
-/** Release lines a helper and server must share; a patch difference is compatible. */
 const releaseLine = (version: unknown) =>
   typeof version === "string" ? /^(\d+\.\d+)\./.exec(version)?.[1] : undefined;
 
-/** An endpoint may embed credentials or a token in its URL, path included; logs get only its origin. */
 function loggableEndpoint(endpoint: string): string {
   try {
     return new URL(endpoint).origin;
@@ -332,18 +313,15 @@ function loggableEndpoint(endpoint: string): string {
   }
 }
 
-/** A deployment that renamed its server may version it independently, so only `connecta` is compared. */
 function warnOnVersionSkew(endpoint: string, server: { name?: unknown; version?: unknown } | undefined): void {
   if (server?.name !== "connecta") return;
   const line = releaseLine(server.version);
   if (line === undefined || line === releaseLine(CONNECTA_VERSION)) return;
-  // The version is remote text, so only its validated numeric line reaches logs.
   console.warn(
     `[connecta-eve] Helper ${CONNECTA_VERSION} and Connecta ${line}.x at ${loggableEndpoint(endpoint)} are different releases. Install the helper matching your server.`,
   );
 }
 
-/** Headers for a guidance request. The caller's extras can never replace what the request itself needs. */
 async function guidanceHeaders(options: Pick<ConnectaEndpointOptions, "headers">, own: Record<string, string>) {
   const extra = typeof options.headers === "function" ? await options.headers() : options.headers;
   const headers = new Headers(extra);
@@ -357,7 +335,6 @@ interface EndpointGuidance {
   server: { name?: unknown; version?: unknown } | undefined;
 }
 
-/** Connecta's MCP `instructions` and endpoint facts for one endpoint, or null when unavailable. */
 async function instructionRequest(
   options: ConnectaInstructionsOptions,
   endpoint: string,
@@ -396,7 +373,7 @@ async function instructionRequest(
   });
   if (!response.ok) return null;
   const text = await response.text();
-  // Streamable HTTP answers as JSON or as one SSE `data:` event.
+  // Upstream: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http a POST answers as one JSON body or as an SSE stream of `data:` events.
   const json = text.trimStart().startsWith("{")
     ? text
     : text
@@ -426,8 +403,6 @@ async function fetchConnectaInstructions(
   endpoint: string,
   signal: AbortSignal,
 ): Promise<EndpointGuidance | null> {
-  // Only a completed discovery response can justify legacy negotiation.
-  // Network failures and timeouts propagate to the resolver's fail-open path.
   const discovered = await instructionRequest(options, endpoint, "server/discover", signal);
   return discovered ?? instructionRequest(options, endpoint, "initialize", signal);
 }
@@ -468,11 +443,8 @@ export function connectaInstructions(options: ConnectaInstructionsOptions = {}) 
         state.versionChecked = true;
         warnOnVersionSkew(endpoint, guidance.server);
       }
-      // Eve's half comes first: it says how to read every name in Connecta's own text.
       fresh = guidance && `${eveGuide(connection, guidance.facts, rosterMaxBytes)}\n${guidance.instructions}`;
     } catch {
-      // Eve's cancellation is not an endpoint failure: rethrowing keeps it out
-      // of the memo and the backoff, which every session of this resolver shares.
       signal.throwIfAborted();
       fresh = null;
     }
@@ -489,7 +461,6 @@ export function connectaInstructions(options: ConnectaInstructionsOptions = {}) 
       validatePool(selected);
       endpoint = connectaEndpoint({ ...rest, pool: selected });
     } else {
-      // Static configuration errors have always omitted optional guidance.
       try {
         endpoint = connectaEndpoint(pool === undefined ? rest : { ...rest, pool });
       } catch {
@@ -574,7 +545,6 @@ export function connectaSkill(options: ConnectaSkillOptions) {
               .join("\n") || null
           );
         } catch {
-          // Endpoint failures omit optional guidance; turn cancellation still propagates.
           abortSignal.throwIfAborted();
           return null;
         }

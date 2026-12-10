@@ -636,7 +636,7 @@ that removes migrations. The current `/d1` subpath provides `d1Storage` and
 migration types, and this example no longer includes the copy script/config.
 Use the 0.37.1 package's Worker example under maintenance, verify the copy,
 mark cutover, and open every owner's OAuth grant on that bridge release.
-Follow [Retired layout migrations](https://github.com/zackbart/connecta/blob/main/documentation/migration-retired-layouts.md)
+Follow [the support floor](https://github.com/zackbart/connecta/blob/main/documentation/upgrading.md#support-floor)
 for the required order and recovery. Never copy stale KV into a live database.
 
 ## Activity history (optional)

@@ -13,6 +13,7 @@ import { withDeadlineEffect } from "./runtime/run.js";
 import type { SentSecrets } from "./sent-secrets.js";
 import { resultKeys } from "./storage/keys.js";
 import type { KVStorage } from "./types.js";
+import { orAbsent } from "./failure.js";
 
 // A BOM is payload here, as it is on every page of the same bytes.
 const dec = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
@@ -112,11 +113,7 @@ function bytesOf(encoded: readonly string[], total: number): Uint8Array {
  * Structured redaction joins text blocks, so a form split across two of them is found. */
 function passesSet(secrets: SentSecrets, text: string, format: "json" | "text"): boolean {
   if (format === "json") {
-    try {
-      if (secrets.changes(JSON.parse(text))) return false;
-    } catch {
-      // A value JSON renders as text, such as `undefined`, takes the text check alone.
-    }
+    if (orAbsent(() => secrets.changes(JSON.parse(text)))) return false;
   }
   return secrets.text(text) === text;
 }

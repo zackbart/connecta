@@ -133,7 +133,7 @@ Upgrading from the pre-SQLite JSON state format requires importing it with
 Connecta 0.37.1 before installing the release that removes migrations. The
 current package has no `importStateFile` or `connecta migrate-state`; SQLite
 never reads `.connecta-state.json`. Follow the installed package's
-`documentation/migration-retired-layouts.md`, including opening every OAuth
+`documentation/upgrading.md`, including opening every OAuth
 grant on 0.37.1, before changing the pin.
 
 A build with no lockfile in the context resolves the pinned Connecta version
@@ -327,6 +327,6 @@ Upgrading from v0.23 does not require rotating managed `cta_…` tokens. Import
 same persistent storage namespace. From 0.33 `maintainers` and pool `members`
 replace `identity.connectorAccess` and every `grant`, and maintainers replace
 the four `identity` management permissions; delete them and the `identity`
-section, and follow the package's `documentation/migration-0.33.md`. From 0.33 a stored token admits only once it is bound to a
+section, and follow the package's `documentation/upgrading.md`. From 0.33 a stored token admits only once it is bound to a
 declared agent: follow "Tokens issued before agents" above. See the package's
 `documentation/auth.md` for the migration and storage requirements.

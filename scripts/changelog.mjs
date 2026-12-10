@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 const types = ["added", "changed", "fixed", "removed", "security"];
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-// Deliberately a small frontmatter format, not a general YAML parser.
 function parseFragment(text, file) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
   if (!match) throw new Error(`${file}: expected --- frontmatter and an entry body`);

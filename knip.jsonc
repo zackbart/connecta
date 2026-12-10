@@ -53,6 +53,7 @@
         "scripts/audit-provider-media.mjs",
         "scripts/audit-vercel-media.mjs",
         "scripts/prune-declarations.mjs",
+        "scripts/strip-comments.mjs",
         "scripts/provider-smoke.generated.mjs",
         "test/**/*.test.ts",
         // providers:generate dynamically reads this fixture's conventionToolBlocks.

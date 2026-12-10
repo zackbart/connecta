@@ -3,7 +3,8 @@ import { type Claims, checkHeader, checkTime, decodeJwt, readClock, validClockSk
 
 export const defaultJwtClockSkewSeconds = 30;
 
-interface Rs256JwtOptions {
+/** Keys from `jwksUrl` through the shared cache, or from `keys`. */
+export type Rs256JwtConfig = {
   /** Leeway for `nbf`, in seconds (default `defaultJwtClockSkewSeconds`); `exp` has none. Anything but a finite number of at least 0 refuses every token. */
   readonly clockSkewSeconds?: number;
   /** How the JWKS is fetched (default `globalThis.fetch`). */
@@ -12,14 +13,10 @@ interface Rs256JwtOptions {
   readonly timeoutMs?: number;
   /** The current time in ms (default `Date.now`). */
   readonly now?: () => number;
-}
-
-/** Keys from `jwksUrl` through the shared cache, or from `keys`. */
-export type Rs256JwtConfig = Rs256JwtOptions &
-  (
-    | { readonly jwksUrl: string; readonly keys?: KeyResolver }
-    | { readonly jwksUrl?: string; readonly keys: KeyResolver }
-  );
+} & (
+  | { readonly jwksUrl: string; readonly keys?: KeyResolver }
+  | { readonly jwksUrl?: string; readonly keys: KeyResolver }
+);
 
 export type JwtFailureReason =
   | "not_configured"

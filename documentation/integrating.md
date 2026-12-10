@@ -134,9 +134,8 @@ caller can see are grouped. To add an account, add its connector; there is no de
 
 ## Maintained integrations
 
-Import a provider individually from its published subpath. For removed presets
-or a provider's former hosted mode, use the
-[hosted MCP migration guide](./hosted-mcp-migration.md).
+Import a provider individually from its published subpath. For a vendor's
+hosted MCP server, use [Hosted vendor MCP servers](#hosted-vendor-mcp-servers).
 
 The [human README](../README.md#what-you-can-connect) lists available
 integrations. In the installed package, `dist/providers/<name>/index.d.ts`
@@ -411,23 +410,6 @@ perform a bounded read. Add negative checks for target restrictions and writes
 when authoring a handler or provider. Follow repository verification policy
 when changing package code.
 
-## Contributor reference
-
-### Implementation and evidence
-
-To implement a maintained provider in Connecta itself, follow the repository's
-[add-provider skill](https://github.com/zackbart/connecta/blob/main/.claude/skills/add-provider/SKILL.md)
-and [AGENTS.md](https://github.com/zackbart/connecta/blob/main/AGENTS.md).
-
-Factory contracts live in [remote MCP](https://github.com/zackbart/connecta/blob/main/src/connectors/remote-mcp.ts),
-[API connector](https://github.com/zackbart/connecta/blob/main/src/connectors/api-connector.ts),
-and [provider construction](https://github.com/zackbart/connecta/blob/main/src/provider.ts).
-[Remote tests](https://github.com/zackbart/connecta/blob/main/test/remote-mcp.test.ts),
-[API tests](https://github.com/zackbart/connecta/blob/main/test/api-connector.test.ts),
-[provider contracts](https://github.com/zackbart/connecta/blob/main/test/provider-contracts.test.ts),
-and the [write-once tests](https://github.com/zackbart/connecta/blob/main/test/remote-mcp-write-once.test.ts)
-check shared behavior. Provider-specific tests remain beside each provider.
-
 ## Connect an Eve agent
 
 Use [`@zackbart/connecta-eve`](https://github.com/zackbart/connecta/blob/main/packages/connecta-eve/README.md)
@@ -437,3 +419,80 @@ supported Node and Eve versions, the two agent files, token environment variable
 optional write approval and Vercel OIDC token source. Configure the server's
 [agent and pool membership](./auth.md#issue-rotate-or-revoke-an-agent-token)
 before connecting.
+
+## Hosted vendor MCP servers
+
+Connect a vendor's hosted MCP server with `remoteMcp()` as in
+[Another remote MCP server](#another-remote-mcp-server). Where a maintained
+provider covers the same vendor's API, keep that connector and give the hosted
+connection its own id; a new id inherits no credentials or grants, so connect
+it as the intended owner and grant only exact tool addresses checked against
+the live catalog. Set `requireHttps: true`. `remoteMcp()` defaults to shared
+auth: set `authScope: "personal"` for per-person grants. A hosted server
+classifies from its live annotations; where the list below names a tool that
+must stay non-read and its hints mark it read, set an exact `"write"` or
+`"hidden"` override in `ConnectaConfig.classification`.
+
+```ts
+import { remoteMcp } from "@zackbart/connecta";
+
+const tickets = remoteMcp("tickets_hosted", {
+  url: "https://mcp.linear.app/mcp",
+  requireHttps: true,
+  description: "Issue tracking",
+  authScope: "personal",
+  auth: { type: "oauth" },
+});
+```
+
+- **Basecamp:** `https://mcp.basecamp.com/mcp`, OAuth only, with
+  `auth: { type: "oauth", scope: "full mcp offline_access" }`. Basecamp
+  restricts dynamic registration for HTTPS callbacks, so it needs CIMD: a public
+  HTTPS `publicUrl` its authorization server can fetch without interactive edge
+  sign-in, or an external `auth.clientMetadataUrl`; see
+  [client registration](./auth.md#downstream-oauth-client-registration).
+- **Intercom:** `https://mcp.intercom.com/mcp`, or
+  `https://mcp.eu.intercom.com/mcp` for an EU workspace; never substitute one
+  region for the other. OAuth, or a credential sent as `Authorization: Bearer`.
+  A non-loopback OAuth callback must be allowlisted by Intercom support. Fin
+  Operator needs teammate OAuth; a static token is not equivalent. The REST
+  API is the separate [`intercom()` provider](./providers.md#intercom).
+- **Linear:** `https://mcp.linear.app/mcp`, or `https://mcp.linear.app/mcp/readonly`,
+  which grants only `read` downstream; connector `readOnly` is a separate local
+  restriction. OAuth, or a personal API key sent as `Authorization: Bearer`.
+- **RevenueCat:** `https://mcp.revenuecat.ai/mcp`. OAuth, or an API v2 secret
+  key sent as `Authorization: Bearer`. Keep one connection per project key.
+- **Wispr Flow:** `https://api.wisprflow.ai/connect/mcp`, OAuth only, with
+  `scope: "openid offline_access"` unless the deployment chose another. Personal
+  and work accounts hold separate content.
+- **Stripe:** `https://mcp.stripe.com/`, OAuth only; one grant can reach live
+  and sandbox accounts. No call admission is applied by default; to stay within
+  25 calls per second and four concurrent calls, set
+  `callAdmission: { rules: [{ maxConcurrency: 4, queueTimeoutMs: 5000, retryAfterMs: 1000, budget: { kind: "rolling-window", maxCalls: 25, windowMs: 1000 } }] }`.
+  Keep `stripe_analytics` non-read: it can create query runs.
+- **Vercel:** `https://mcp.vercel.com`, OAuth only, from an MCP client Vercel
+  has approved; the grant, not `teamId`, decides which teams it reaches. Keep
+  `filter_project_envs` and `get_project_env` (decrypted environment values)
+  and `get_access_to_vercel_url` (its URL is a credential) `"hidden"`, and
+  `cancel_deployment` non-read.
+- **Cloudflare:** `https://mcp.cloudflare.com/mcp`, OAuth only. The API
+  provider's `accountId`, `zoneId` and `pin` do not constrain it; authorize the
+  intended account. Check `execute`'s live annotations and override it when
+  they mark it read.
+- **GitHub:** `https://api.githubcopilot.com/mcp/` with `redirects: "none"`.
+  Use `auth: { type: "request", token }` with a token the deployment mints,
+  renews and confines itself, or a separately scoped static token as
+  `auth: { type: "credential", header: "Authorization", scheme: "Bearer" }`.
+  `github()`'s App identity, repository `scopes` and guards do not apply to
+  this connection. Top-level `headers` `X-MCP-Toolsets` and `X-MCP-Tools`
+  select vendor tools and confer no repository permission.
+- **Notion:** `https://mcp.notion.com/mcp`, OAuth acting as the authorizing
+  user; an API integration token does not replace it. Keep
+  `notion-delete-databases` and `notion-delete-pages` non-read.
+- **Mixpanel:** `https://mcp.mixpanel.com/mcp`, `https://mcp-eu.mixpanel.com/mcp`
+  or `https://mcp-in.mixpanel.com/mcp`, matching the project's region. OAuth,
+  or a service account as
+  `auth: { type: "credential", header: "Authorization", scheme: "Bearer Basic", credential: { label: "Service account" } }`
+  with the `username:secret` pair in its vault slot; `remoteMcp()` base64-encodes
+  it, and plain `Basic` or `Bearer` is not equivalent. Keep `Get-Experiment`
+  non-read: it can persist results and conclude an experiment.

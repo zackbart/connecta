@@ -1,15 +1,5 @@
 import { canonicalDiscovery, discoveryRefs, discoveryMethods } from "./google-discovery.mjs";
 import { contractDigest } from "./drift-contract.mjs";
-// Credential-free maintainer tooling. Provider folders own vendor evidence in
-// versioned drift.json records; no deployment module reads these records.
-// Version 2 (scripts/drift-record.mjs) reads
-// endpoint rows keyed by an `operation` from `generated.operations`. Version 1
-// endpoint/manual rows stay readable for historical drift records.
-// Reports are advisory (exit 0), including parser/network failures and required
-// manual reviews. --strict exits 1 for findings; invocation errors exit 2.
-// Only --record with an explicit --provider selection updates endpoint digests,
-// revisions and latest-published evidence. It never changes pins, check config,
-// or runtime code.
 import { STALE_AFTER_DAYS, serializeDrift } from "./drift-record.mjs";
 import {
   DRIFT_VERSION,
@@ -31,31 +21,6 @@ import { fileURLToPath } from "node:url";
 
 const repositoryRoot = resolvePath(dirname(fileURLToPath(import.meta.url)), "..");
 const defaultProviderDirectory = resolvePath(repositoryRoot, "src/providers");
-
-/**
- * @typedef {{type: "endpoints", specification: object, endpoints: object[], scopes?: string[]} |
- * {type: "versioned-endpoints", specifications: object, endpoints: object[]} |
- * {type: "manual", source: string, rationale: string, evidence?: object} |
- * {type: "openapi-index", source: "evidence/openapi.json"}} DriftCheck
- * @typedef {{version: 1, provider: string, checks: DriftCheck[]}} DriftRecord
- *
- * Version 2 changes these, and every checker reads a v2 check through
- * `checkView` in the version-1 shape above: `manual` names `reason` and a
- * `lastVerified` day; endpoint rows carry `operation` (and
- * `page` for ReadMe operation pages) in place of `method` and `path`;
- * `openapi-index` reads `evidence/openapi.json`.
- * @typedef {{version: 2, provider: string, generated: {operations: string[], evidence: Record<string, string>}, checks: object[]}} DriftRecordV2
- */
-
-/**
- * Prose and vendor extensions, dropped before a contract is digested.
- *
- * A reworded description is P1's business and a churning `x-fern-*` hint is
- * nobody's. What survives is the part a hand-written provider is written
- * against: what it may send and what it gets back. `deprecated` is stripped
- * here too, but not ignored: it is recorded as its own field on the manifest
- * row so the check can report the transition rather than the state.
- */
 
 function usage(message) {
   if (message) console.error(`drift:check: ${message}`);
@@ -147,7 +112,6 @@ function checkMode(type) {
   return "records";
 }
 
-/** Discover only direct provider folders carrying drift.json; shared code is absent. */
 async function discoverRecords(directory) {
   const providers = [];
   const entries =
@@ -190,9 +154,8 @@ function validateSelection(options, providers) {
   for (const provider of requested) {
     const entry = known.get(provider);
     if (!entry) usage(`unknown provider: ${provider}`);
-    if (entry.error) continue; // Invalid evidence must still get a structured report.
+    if (entry.error) continue;
     const modes = new Set(entry.record.checks.map((check) => checkMode(check?.type)));
-    // --specs reports a version-2 manifest's unrecorded operations even without an endpoint check.
     if (entry.record.version === DRIFT_VERSION && entry.record.generated.operations.length > 0) modes.add("specs");
     if (modes.has("records")) continue;
     if (![...modes].some((mode) => options[mode])) {
@@ -224,7 +187,6 @@ function validateSelection(options, providers) {
   }
 }
 
-/** A recorded endpoint row in its version-2 spelling. */
 function operationRow({ method, path, page, specRevision, deprecated, contract, ...rest }) {
   return {
     operation: `${method} ${path}`,
@@ -236,17 +198,6 @@ function operationRow({ method, path, page, specRevision, deprecated, contract, 
   };
 }
 
-/**
- * Assemble one document for a provider that publishes no combined spec.
- *
- * Tithe.ly's reference is a ReadMe site: each operation page, served as `.md`,
- * embeds a one-operation OpenAPI 3.1 snippet under "# OpenAPI definition". The
- * manifest lists those pages, and their `paths` merge here into the shape
- * every other provider's document already has, so the comparison below needs
- * no special case. A snippet that uses `$ref` is refused rather than digested:
- * its components would not survive the merge, and a reference digested as an
- * unresolved pointer would go blind to the change it exists to catch.
- */
 async function loadOperationPages(provider, base, pages) {
   if (pages.length === 0) {
     throw new ParserError(`${provider}'s manifest lists no reference pages`);
@@ -314,7 +265,6 @@ async function loadSpecification(provider, manifest, options) {
     const parsed = JSON.parse(bytes.toString("utf8"));
     return {
       source: pin.documentation,
-      // A pinned Discovery original reads as Discovery, exactly as a live one does.
       document:
         manifest.specification.format === "google-discovery"
           ? discoveryDocument(provider, parsed)
@@ -322,8 +272,6 @@ async function loadSpecification(provider, manifest, options) {
     };
   }
   const source = options.specSources.get(provider) ?? manifest.specification.url;
-  // A provider documented page by page reads a page base, URL or directory; a
-  // `.json` override is a combined document like any other provider's.
   if (manifest.specification.format === "readme-operation-pages" && !source.endsWith(".json")) {
     const base = /^https?:\/\//.test(source) || source.endsWith("/") ? source : `${source}/`;
     return {
@@ -341,14 +289,6 @@ async function loadSpecification(provider, manifest, options) {
   };
 }
 
-/**
- * A Google Discovery document in the shape the comparison reads: `paths`
- * keyed by `/<servicePath><flatPath>` and lower-case method, each operation's
- * parameters sorted by name, its request and response as JSON content, and
- * the document's `revision` as the version. The method's accepted OAuth scopes
- * ride along as `x-scopes`, which the digest ignores like every extension and
- * the scope check reads.
- */
 function discoveryDocument(provider, discovery) {
   if (
     discovery === null ||
@@ -388,12 +328,6 @@ function discoveryDocument(provider, discovery) {
   };
 }
 
-/**
- * Under domain-wide delegation the provider's scopes are a grant an admin made
- * once, so a touched method that stops accepting all of them fails for every
- * user at once. The finding is the state, not a transition: unlike a
- * deprecation, there is nothing to acknowledge — the provider has to change.
- */
 function scopeFindings(manifest, document) {
   if (!Array.isArray(manifest.scopes)) return [];
   const findings = [];
@@ -441,11 +375,6 @@ function operationFor(document, endpoint) {
   return { operation };
 }
 
-/**
- * Compare a pinned operation index with the vendor's current document. The
- * pin is a digest of exact bytes, so any change is drift to review; accepting
- * it is `providers:spec -- --provider <name> --record` after moving the pin.
- */
 async function checkOpenApiIndex(provider, check, options) {
   let source;
   const directory = resolvePath(options.providerDirectory, provider);
@@ -510,8 +439,6 @@ async function checkOpenApiIndex(provider, check, options) {
     };
   }
   let version;
-  // A vendored pin digests a document only published in
-  // another format; the reviewed JSON conversion lives beside it.
   if (source.vendored !== true) {
     try {
       version = JSON.parse(text)?.info?.version;
@@ -554,11 +481,6 @@ function checkSpecProvider(provider, manifest, specification) {
   };
 }
 
-/**
- * The touched-endpoint comparison itself. `documentFor` names the document,
- * the path within it, and the revision each row is checked against — one for
- * every row of a single-document provider, one per product for Planning Center.
- */
 function checkEndpoints(endpoints, documentFor) {
   const findings = [];
   const recorded = [];
@@ -572,7 +494,7 @@ function checkEndpoints(endpoints, documentFor) {
     if (!document) {
       recorded.push(endpoint);
       continue;
-    } // Failed product already has a finding.
+    }
     const { missing, operation } = operationFor(document, { ...endpoint, path });
     if (missing) {
       findings.push({
@@ -583,17 +505,10 @@ function checkEndpoints(endpoints, documentFor) {
             ? "the published specification no longer documents this path"
             : "the published specification no longer documents this method on this path",
       });
-      // Keep the row: a maintainer decides whether the provider moved the
-      // endpoint or connecta has to stop calling it. Recording its absence
-      // would delete the only evidence the check has.
       recorded.push(endpoint);
       continue;
     }
     const digest = contractDigest(document, operation, contractAlgorithm);
-    // The finding is the *transition*, not the state. A deprecation a
-    // maintainer has already read and recorded is not news on every subsequent
-    // release, and a check that can never reach its own "no drift" state is a
-    // check nobody reads. `--record` stores the flag; both directions report.
     const deprecated = operation.deprecated === true;
     if (deprecated !== (endpoint.deprecated === true)) {
       findings.push({
@@ -625,7 +540,6 @@ function checkEndpoints(endpoints, documentFor) {
   return { findings, recorded };
 }
 
-/** Non-beta versions a Planning Center documentation graph lists, newest first. */
 function publishedVersions(index) {
   const versions = index?.data?.relationships?.versions?.data;
   if (!Array.isArray(versions)) throw new ParserError("documentation graph has no versions array");
@@ -636,13 +550,6 @@ function publishedVersions(index) {
     .reverse();
 }
 
-/**
- * Planning Center: every pinned product is checked for a newer published
- * version, and every touched endpoint against the OpenAPI document of the
- * version its product is pinned to. Only products a named tool touches are
- * downloaded; the rest are version-checked alone, because the hatches send
- * their pins too.
- */
 async function checkVersionedProvider(provider, manifest, options) {
   const findings = [];
   const specifications = {};
@@ -696,7 +603,6 @@ async function checkVersionedProvider(provider, manifest, options) {
     const app = productOf(endpoint.path);
     return {
       document: documents.get(app),
-      // The document's server is `/<app>/v2`, so its paths start below it.
       path: endpoint.path.slice(`/${app}/v2`.length),
       revision: manifest.specifications[app].version,
     };
@@ -709,10 +615,6 @@ async function checkVersionedProvider(provider, manifest, options) {
     specifications,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Published MCP references
-// ---------------------------------------------------------------------------
 
 async function loadPublished(provider, label, source) {
   let text;
@@ -737,10 +639,6 @@ async function loadPublished(provider, label, source) {
   }
   return text;
 }
-
-// ---------------------------------------------------------------------------
-// Reporting
-// ---------------------------------------------------------------------------
 
 function printSpec(result, recorded) {
   console.log(
@@ -781,8 +679,6 @@ async function main() {
     const endpointChecks = record.checks.filter(
       (check) => check?.type === "endpoints" || check?.type === "versioned-endpoints",
     );
-    // A manifest operation no endpoint row records is a finding (D4) at the
-    // provider's level: it holds with no endpoint check, or one that fails.
     const covered = new Set(
       endpointChecks
         .flatMap((check) => (Array.isArray(check?.endpoints) ? check.endpoints : []))
@@ -795,7 +691,7 @@ async function main() {
         findings: unrecorded.map((key) => ({
           ...parseOperation(key),
           kind: "operation-unrecorded",
-          detail: `${key}: the provider sends this operation, but no endpoint row records its contract`,
+          detail: `${key}: the provider sends this operation, but no endpoint row records its contract; add { "operation": "${key}" } to an endpoints check, then run pnpm run providers:check --record --provider ${provider}`,
         })),
       });
     }
@@ -815,7 +711,6 @@ async function main() {
           const result = versioned
             ? await checkVersionedProvider(provider, check, options)
             : checkSpecProvider(provider, check, specification);
-          // Failed parsing/network checks never write partial evidence or erase pins.
           const recordable = !result.findings.some((finding) =>
             ["parser-error", "unavailable", "version-mismatch"].includes(finding.kind),
           );
@@ -846,7 +741,6 @@ async function main() {
             ...(v2 ? { lastVerified: check.lastVerified } : {}),
             findings: [
               { kind: "manual-required", detail: check.rationale },
-              // Advisory only: a gate that failed as the calendar moved would break main with no change.
               ...(age > STALE_AFTER_DAYS
                 ? [
                     {

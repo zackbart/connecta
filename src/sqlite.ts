@@ -18,6 +18,7 @@ import {
   type SqlStatement,
   sqlStorage,
 } from "./storage/sql.js";
+import { bestEffort } from "./failure.js";
 
 export type SqliteActivityOptions = SqlActivityOptions;
 
@@ -42,11 +43,7 @@ export function openSqlite(path: string): DatabaseSync {
     path = resolve(path);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     closeSync(openSync(path, "a", 0o600));
-    try {
-      chmodSync(path, 0o600);
-    } catch {
-      // Non-POSIX filesystem — leave the mode as it is.
-    }
+    bestEffort(() => chmodSync(path, 0o600));
   }
   const db = new DatabaseSync(path);
   db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
@@ -87,11 +84,7 @@ function sqliteDriver(database: SqliteDatabase): SqlDriver {
             db.exec("COMMIT");
             return changes;
           } catch (error) {
-            try {
-              db.exec("ROLLBACK");
-            } catch {
-              /* Preserve the original failure. */
-            }
+            bestEffort(() => db.exec("ROLLBACK"));
             throw error;
           }
         }),

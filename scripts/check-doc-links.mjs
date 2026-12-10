@@ -5,7 +5,6 @@ import { activeLines, markdownLinks, unescapeTarget } from "./markdown-links.mjs
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ignoredDirectories = new Set([".claude", ".git", ".wrangler", "coverage", "dist", "node_modules"]);
-// Historical release notes preserve links to paths from older releases.
 const historicalLinkAllowlist = new Set(["CHANGELOG.md"]);
 
 function usage(message) {
@@ -49,8 +48,6 @@ function displayPath(root, path) {
   return shown.split(sep).join("/");
 }
 
-// Agent state under .claude/ (nested worktrees, settings) is not documentation;
-// its checked-in skills are.
 async function walkFiles(root, directory = root, only = undefined) {
   const entries = await readdir(directory, { withFileTypes: true });
   const paths = [];
@@ -115,11 +112,6 @@ function decodeTargetPart(value) {
   }
 }
 
-// A link into the repository on github.com is how packed Markdown points at a
-// path the tarball does not ship (#378), so it is a local target wearing a URL:
-// resolve it back to the checkout and hold it to the same existence check a
-// relative link gets. `raw.` and `/raw/` are the image forms — the README hero
-// is served from one — and resolve to the same file.
 function repositoryPathFor(url) {
   if (url.hostname === "github.com") {
     return url.pathname.match(/^\/zackbart\/connecta\/(?:blob|tree|raw)\/main\/(.+)$/)?.[1];
@@ -302,6 +294,22 @@ async function checkStructure(root, markdownCache, errors) {
       markdownCache.set(path, source);
     }
     const headings = headingsFor(source);
+    const lines = activeLines(source);
+    lines.forEach(({ number, text }, index) => {
+      const next = lines[index + 1];
+      const heading =
+        /^ {0,3}#{1,6}\s/.test(text) ||
+        (next?.number === number + 1 && text.trim() !== "" && /^ {0,3}(=+|-+)\s*$/.test(next.text));
+      if (heading && /contributor/i.test(text)) {
+        addError(
+          errors,
+          root,
+          path,
+          number,
+          `contributor heading "${text.trim()}" in a shipped guide; move contributor material to ARCHITECTURE.md or beside its tests`,
+        );
+      }
+    });
     const duplicate = headings.find((heading) =>
       headings.some((candidate) => candidate.line < heading.line && candidate.baseSlug === heading.baseSlug),
     );

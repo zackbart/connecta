@@ -1,8 +1,4 @@
-/**
- * Eve 1.0.1 stopped publishing declarations for internal modules its entry
- * points do not reach (https://github.com/vercel/eve/pull/6464). These types
- * restate the rc.10 declarations of the internals the tests drive.
- */
+// Upstream: https://github.com/vercel/eve/pull/6464 Eve 1.0.1 stopped publishing declarations for internals its entry points do not reach, so these restate the rc.10 declarations the tests drive.
 import type { Approval, ApprovalContext, ApprovalPolicy } from "eve/tools/approval";
 import type { ContextContainer } from "../node_modules/eve/dist/src/context/container.js";
 import type { ContextReader } from "../node_modules/eve/dist/src/context/key.js";

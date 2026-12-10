@@ -62,7 +62,7 @@ Its separate pre-auth request buffer defaults to 4 MiB, matching core's
 authenticated `admission.requests.maxBodyBytes` default. To accept larger MCP
 bodies, configure both core and `listen(..., { maxBodyBytes })`; a smaller
 platform, proxy or adapter cap still wins. See
-[request body limits](./architecture.md#admission-in-two-places).
+[request admission and body limits](./operating.md#request-admission-and-body-limits).
 `listen(..., { maxInFlightBodyBytes })` caps the body bytes all in-flight
 requests hold together, counted from the first chunk until the response finishes
 or the client leaves. It defaults to 64 MiB, or `maxBodyBytes` when that is
@@ -207,10 +207,10 @@ Configuration selects optional factories through explicit slots:
 | `accessTokens` | `accessTokens(storage)` from `@zackbart/connecta/auth/access-tokens` | Stored machine-token authentication                |
 
 Omitting an optional module leaves its implementation inactive. Invalid or
-unknown configuration refuses construction; do not catch it and silently
-fall back. [Configuration](./architecture.md#configuration) owns validation
-and `describeConfig()`, and [optional modules](./architecture.md#optional-deployment-modules)
-owns their composition contracts.
+unknown configuration, at any depth, refuses construction with an error naming
+its path; do not catch it and silently fall back. `describeConfig()` returns a
+secret-free snapshot of the resolved configuration: header values, keys, client
+secrets, credentials, URL userinfo, queries and fragments never appear in it.
 
 Enable `encryptedCredentialVault(storage, key)` before persisting downstream
 OAuth credentials. With no vault, OAuth grants are stored as plaintext. A
@@ -530,137 +530,7 @@ paste a token or raw downstream failure body into a committed diagnostic log.
 
 ## Upgrade an existing deployment
 
-Bump the exact package pin, read the [changelog](../CHANGELOG.md) for every
-intervening release (releases before 0.52.0 are in the
-[full history](https://github.com/zackbart/connecta/blob/v0.63.0/CHANGELOG.md)), and apply the relevant migration before startup. `init`
-does not merge changes into an existing deployment.
-
-A custom vault without `seal` and `open` now refuses construction when any
-connector has OAuth. Before upgrading, add both methods or switch to
-`encryptedCredentialVault(storage, key)`. Existing plaintext grants are sealed on
-first read; see [OAuth state at rest](./auth.md#downstream-oauth-state-at-rest).
-
-A deployment using `clerkAuth` must set a fixed URL before upgrading:
-`ConnectaConfig.publicUrl`, or `clerkAuth({ publicUrl })`. Startup otherwise fails
-with a configuration error. Use the origin clients reach, because tokens' `resource`
-must match it exactly; see
-[Clerk OAuth tokens](./auth.md#clerk-oauth-tokens-and-operator-sessions).
-
-Upgrading to 0.62.0 moves Connecta to Effect 4.1.7. A deployment that
-installs Effect itself must install `effect@4.1.7` at an exact version, and
-`@effect/platform-node` and `@effect/sql-d1` at `4.1.7` wherever it installs
-them, such as the Alchemy Worker stack. Confirm `npm ls effect` shows one
-resolved copy. Alchemy `2.0.0-beta.87` accepts it unchanged.
-
-Upgrading to 0.57.0 moves Connecta to Effect 4.1.5. A deployment that installs
-Effect itself must install `effect@4.1.5`, `@effect/platform-node@4.1.5` and
-`@effect/sql-d1@4.1.5` at exact versions. An Alchemy Worker deployment must also
-move Alchemy in the same change, because earlier Alchemy betas import
-`effect/Crypto`, which Effect 4.1 removed: install `alchemy@2.0.0-beta.87` and
-`@alchemy.run/cloudflare@2.0.0-beta.87`, and change `alchemy/Cloudflare` imports
-to `@alchemy.run/cloudflare`. The
-[Worker example](../examples/worker/README.md)'s install command carries the
-current pin; for a release from 0.57.0 through 0.61.0, install the `4.1.5`
-versions above in its place. Confirm `npm ls effect` shows one resolved copy. Code that calls `cloudflareAccessAuth({ assertion }).authorize()`
-directly must redact the result's new `forwardable` credential before logging or
-serializing it.
-
-Before upgrading past 0.37.1 with pre-0.29 state, follow
-[Retired layout migrations](./migration-retired-layouts.md). Version 0.37.1 is
-the last bridge for KV → D1, JSON → SQLite, and OAuth layout-2 conversions.
-
-For an existing Node deployment, add the Node entry's pinned optional peer
-before starting the upgraded package: `npm install --save-exact undici@6.29.1`.
-The current Node template already declares this dependency.
-
-For Node upgrades, retain the template's `listen` entrypoint and apply the
-[Node transport and proxy requirements](#start-on-node).
-
-An existing deployment may optionally add `catalogZeroTtlSeconds` to its `discovery` configuration; the current template and Worker example use 300. Choose a value no greater than `catalogMaxTtlSeconds`. See [Compose capabilities and access](#compose-capabilities-and-access) for the freshness tradeoff.
-
-Before upgrading to 0.55.0 or later, check tool input schemas for an
-`x-mcp-header` declaration on a parameter of type `number`. A static tool that
-declares one, in an `api()` connector or a provider, now fails construction, so
-the deployment does not start. A remote MCP server or custom connector that
-lists one has its whole tool listing refused, and its tools are no longer
-served. Give the parameter the type `string`, `integer` or `boolean`, or remove
-the declaration: in the deployment's own tools before upgrading, and on the
-downstream server for a remote one.
-
-Starting in 0.55.0, on Node, a downstream tool whose `outputSchema` cannot be compiled,
-such as one whose `$id` or `$ref` has an invalid URI scheme, still appears in
-search, and a call to it fails before dispatch as `connector_call_failed`.
-Correct the schema on the downstream server; changing the call's arguments does
-not help.
-
-A Node deployment that copies the current template's npm scripts starts reading
-`.env` in `start`, `rotate-token` and `adopt-token`. A variable already set in the process environment still wins; every
-other variable in the file now takes effect, including `CONNECTA_DATABASE`,
-which selects the SQLite file. Before restarting with the new scripts, read the
-`.env` beside the deployment and remove or correct any stale value.
-
-Authenticated MCP bodies now default to 4 MiB through
-`admission.requests.maxBodyBytes`; Node's separate pre-auth buffer also defaults
-to 4 MiB. Configure both core and `listen(..., { maxBodyBytes })` if a deployment
-must accept larger bodies. Smaller platform or proxy limits still apply.
-
-Gmail connections now request full mailbox access and both settings scopes
-(`https://mail.google.com/`, `https://www.googleapis.com/auth/gmail.settings.basic`
-and `https://www.googleapis.com/auth/gmail.settings.sharing`) and can send,
-delete and change settings by default. What works before the re-grant depends
-on the mode:
-
-- **Delegation mode:** the token request names every configured scope, so every
-  Gmail call, reads included, fails `provider_permission_denied` until the
-  domain-wide delegation entry grants the three new scopes. Avoid the outage by
-  adding them before upgrading: a Workspace super administrator opens Admin
-  console → Security → Access and data control → API controls → Domain-wide
-  delegation, edits the service account's client id entry, and adds the three
-  scopes while keeping `gmail.readonly`, `gmail.compose` and the other Workspace
-  products' scopes. Changes can take up to 24 hours. After the upgrade is
-  serving, remove `gmail.readonly` and `gmail.compose` from the entry.
-- **OAuth mode:** an existing `gmail.readonly` and `gmail.compose` grant keeps
-  working after the upgrade for reading mail, labels, filters and settings
-  through the named reads, and `gmail.compose` already authorizes
-  `messages.send`, `drafts.send` and `drafts.delete`. Sending, replying,
-  forwarding, `send_draft`, `delete_draft` and draft creation and updates
-  therefore work immediately, without a new consent. Relabeling, archiving,
-  marking read, starring, trash and restore, permanent deletes, label and filter
-  changes, the vacation responder and other settings, and message import and
-  insert fail `provider_permission_denied` until the connection reconnects and
-  consents to the new scopes. Each person reconnects a personal connection, and
-  a maintainer reconnects a shared one, from the member Connect page or the
-  `authorize_connector` handoff. An External consent screen may need Google's
-  verification for these scopes.
-
-To keep an agent from sending or deleting, set `readOnly: true` on the Gmail
-connection or list only the tools it may use in its pool; see
-[Gmail](./providers.md#gmail).
-
-After a dispatched write reports an unknown outcome, read the target before
-making another write. Programs retain that outcome even when guest code catches
-the error; see [Writes](./code-mode.md#writes). Provider
-continuations now bind their connection, credential owner and read arguments;
-connections with caller-dependent downstream identities also bind the admitted
-caller and pool owner. Follow each provider's migration rules for old cursors.
-No database conversion or agent-token rotation is required solely for 0.35.0.
-
-Native pools and code-off result paging are optional; existing pools keep the
-meta-tool surface. See [Native tool surface](./meta-tools.md#native-tool-surface).
-Vercel workload admission and the separate Eve helper are also opt-in; existing
-agent tokens keep working. See [Vercel workload credentials](./auth.md#vercel-workload-credentials)
-and [Eve agents](./meta-tools.md#eve-agents).
-
-- [0.52 cutover: move people to plain `/mcp`](./plain-mcp-upgrade.md) before starting a deployment that lists a maintainer in a pool or a person in several pools; both now throw at construction, and `/mcp/<pool>` answers 404.
-- [Provider migration for 0.35](./provider-migration-0.35.md) collects provider upgrade actions for 0.35.0, including removal of Infisical, Notion, and Mixpanel factories.
-- [Migration to 0.34](./migration-0.34.md) covers the Overview landing page, Endpoints at `/endpoints`, default browser titles, and Workspace discovery in owner-less agent pools. No storage migration or token rotation is needed from 0.33.
-- [0.39 cutover: split mixed pools](./pool-membership-upgrade.md) before starting a deployment that lists people and agents together; mixed membership now throws at construction.
-- [Migration to 0.33](./migration-0.33.md) maps every removed access option to `maintainers`, pool `members`, and `agents`, moves agents to `/agent/<pool>`, and covers pool owners, token revisions, operator contract v2 with its operator route changes, and the pre-auth listen fix.
-- [Tokens issued before agents](./auth.md#agent-tokens-and-upgrading-from-earlier-tokens) stop admitting until each machine's token is bound once to a declared agent with `npm run adopt-token -- <token-id> <agent>` (Node) or `AccessTokenManager.adopt`, which keeps its secret. Human-bound tokens stay refused; issue those agents new tokens. Pool members name `"agent:<name>"` instead of matching token record ids.
-- [Retired layout migrations](./migration-retired-layouts.md) requires completing Node JSON → SQLite, Workers KV → D1, and every OAuth layout-2 grant conversion on 0.37.1 before upgrading. The new package no longer supplies those migrations.
-- [Worker deployments on Wrangler](../examples/worker/README.md#moving-a-wrangler-deployed-worker-to-alchemy) move to Alchemy once, adopting the Worker, D1 database, and Access applications so the script tag and Access AUD stay unchanged.
-- [Notion, Vercel, and Cloudflare for 0.29](./provider-migration-0.29.md) records historical defaults and retained API tool names.
-- [Executor wiring](./code-mode.md#deploy-time-capability) requires branded shipped executors or a self-managed custom executor.
+Follow [Upgrading a deployment](./upgrading.md).
 
 ## Recover a cursor signing key
 
@@ -683,34 +553,3 @@ The next paged call creates one replacement key atomically. Do not print or
 inspect its value. Outstanding cursors signed with the old key fail
 `invalid_args`; start each affected search, details walk or list at its first
 page. Other deployment state and credentials remain in the database.
-
-## Contributor reference
-
-### Host surface evaluation
-
-A paired Worker evaluation compared the three surfaces on the same 23 tasks
-with two models: Claude Sonnet 5.5 at five repeats and GPT-6-Luna at three
-([notes](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/notes-surface-decision-w5-1.md)).
-Treat its results as guidance from that run, not a guarantee for other models:
-
-- **Keep `execute_code` on native pools.** Sonnet runs in a host without its
-  own code mode. With code off, its result paging took about twice the turns
-  and about 14 times the input tokens (a median of about 280,000 against
-  20,000), and it passed no more tasks.
-- **`executeCode: false` is a reasonable opt-in for hosts with their own code
-  mode.** Under Codex code mode it matched native's pass rate. It used fewer
-  tokens on joins and more on paging.
-- **The meta surface remains the default.** Native is the token-efficient
-  opt-in. It used fewer input tokens and less wall time at a similar pass
-  rate, but it did not take fewer turns.
-
-### Implementation and evidence
-
-Check the [CLI](https://github.com/zackbart/connecta/blob/main/bin/connecta.mjs),
-[Node configuration](../templates/node/src/connecta.config.ts), and
-[Worker configuration](../examples/worker/src/connecta.config.ts) when changing
-setup. [Deployment-shape tests](https://github.com/zackbart/connecta/blob/main/test/deployment-shapes.node.test.ts),
-[config tests](https://github.com/zackbart/connecta/blob/main/test/config.test.ts),
-and [package smoke](https://github.com/zackbart/connecta/blob/main/scripts/check-package.mjs)
-check the deployment and published package boundaries. Repository verification
-requirements remain in AGENTS.md.

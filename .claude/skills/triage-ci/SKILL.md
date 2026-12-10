@@ -18,7 +18,7 @@ Rerun one job by its database ID (`gh run rerun <run-id> --job <id>`) and keep
 - **Visual mismatch.** Visual tests never retry. Download the
   `playwright-report` artifact and compare the `*-actual.png`, `*-expected.png`
   and `*-diff.png` files. An intentional change needs reviewed Linux Chromium
-  baselines; follow [operator-tests](../../../documentation/operator-tests.md).
+  baselines; follow [test/browser/README.md](../../../test/browser/README.md).
 - **Chromium install.** Read the failing sub-step of the
   [install-chromium action](../../../.github/actions/install-chromium/action.yml)
   before rerunning the job. For a failed Publish, rerun publish.yml with

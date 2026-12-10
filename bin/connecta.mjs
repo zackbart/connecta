@@ -369,11 +369,19 @@ async function healthResponse(response) {
 
 const NATIVE_LISTING_CAP = /This endpoint has (\d{1,9}) tools, over the (\d{1,9})-tool native listing cap\./;
 
-function mcpFailure(error, endpoint, failedPostStatus, overflowed) {
+function mcpFailure(error, endpoint, failedPostStatus, overflowed, agent) {
   for (let cause = error, depth = 0; cause && depth < 8; cause = cause.cause, depth++) {
     if (cause instanceof DoctorFailure) return cause;
   }
   if (overflowed) return new DoctorFailure(`Response from ${endpoint} exceeds ${MCP_BYTE_LIMIT} bytes.`);
+  if (agent && failedPostStatus === 401) {
+    return new DoctorFailure(
+      `MCP 401 from ${endpoint}: the agent token was refused. A token issued before agents admits only after ` +
+        "it is bound once to its agent: on the Node template run `npm run adopt-token` to list adoptable token ids, " +
+        "then `npm run adopt-token -- <token-id> <agent>` (elsewhere, AccessTokenManager.adopt). " +
+        "Otherwise check that CONNECTA_TOKEN is the agent's current token before rotating it.",
+    );
+  }
   if (failedPostStatus !== undefined) return new DoctorFailure(`MCP ${failedPostStatus} from ${endpoint}.`);
   const cap = typeof error?.message === "string" ? NATIVE_LISTING_CAP.exec(error.message) : null;
   if (cap) {
@@ -641,7 +649,7 @@ async function checkMcp({ health, executorName, agent, pool, token, authHeaders,
       }
     }
   } catch (error) {
-    throw mcpFailure(error, endpoint, failedPostStatus, overflowed);
+    throw mcpFailure(error, endpoint, failedPostStatus, overflowed, agent);
   } finally {
     await client.close();
   }

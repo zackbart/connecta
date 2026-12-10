@@ -825,6 +825,7 @@ describe("retired OAuth layouts", () => {
       expect(warnings).toContain("unsupported pre-layout-3 OAuth grant");
       expect(warnings).toContain("Connect again to authorize");
       expect(warnings).toContain("0.37.1");
+      expect(warnings).toContain("documentation/upgrading.md");
       expect(warnings).not.toContain(secret);
       // Fresh consent replaces the absent grant; old keys cannot be resurrected by reset.
       await p.saveTokens(tokens, ctxA);

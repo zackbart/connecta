@@ -19,8 +19,7 @@ credential contracts; use [deployment setup](./deploying.md) for runnable steps.
 | Review browser or downstream URL boundaries                         | [Origins](#origins), [advertised URLs](#urls-a-downstream-advertises), [one server per grant](#one-server-per-grant)                                                                                                                                                                                                                                                       |
 
 [Credential recognition and admission](#credential-recognition-and-admission)
-defines refusal precedence.
-[Source and tests](#source-and-tests) points to the implementation. Migration
+defines refusal precedence. Migration
 sections describe upgrade procedures, not additional auth modes to enable.
 
 ## Add a person
@@ -1769,7 +1768,7 @@ stable namespaced principal. For one that can see it, connector storage, vault
 records, OAuth generations, and observed result shapes are
 partitioned under an opaque SHA-256 identity key. Remote catalog cache keys
 include that owner and the admitted pool, plus the keyed credential digest and
-OAuth epoch (see [cache keys](./architecture.md#storage-credentials-and-connectors)); refreshes coalesce within
+OAuth epoch; refreshes coalesce within
 one owner, and another owner's epoch cannot retire them. Keep namespaces and
 principal ids stable across upgrades, since changing either selects different
 partitions. Literal `auth: { type: "headers" }` keeps its secret in deployment
@@ -1841,7 +1840,7 @@ names the unsupported layout and the need to Connect again or migrate on
 0.37.1. The check inspects key names only, never old credential values, and
 leaves them untouched. Existing layout-3 records remain readable even with an
 obsolete cleanup marker. Complete every owner's grant migration on 0.37.1
-before upgrading, or reconnect afterward; follow [Retired layout migrations](./migration-retired-layouts.md).
+before upgrading, or reconnect afterward; see the [support floor](./upgrading.md#support-floor).
 
 ## Starting, restarting, and disconnecting
 
@@ -2236,8 +2235,8 @@ fingerprint stays blocked.
 
 No authorization, token, registration, or discovery server's text reaches an
 agent: it can echo the request or plant words for an agent. No server's text
-reaches a log, status message, or activity row at all
-([records](./architecture.md#errors-and-records)). A failed
+reaches a log, status message, or activity row at all: those receive
+payload-free records of classified facts. A failed
 OAuth flow names its step, the host of that flow's own last request (each flow
 keeps its own, so concurrent calls never borrow one), and for a refused
 registration the status and a registered OAuth `error` code. Google's delegated
@@ -2315,7 +2314,7 @@ Payload rules apply where downstream or guest data enters: downstream results
 and errors, resource reads, connector usage guides and downstream skill files,
 program returns, logs, and emits, and relayed input prompts. Matching covers
 whole values and fragments split across adjacent output fields; see
-[Errors and records](./architecture.md#errors-and-records) for the algorithm.
+[output redaction limits](#output-redaction-limits).
 
 A maintained provider's parsed vendor JSON has every value redacted on arrival
 and keeps its object keys until the connector returns, so the provider's value
@@ -2520,8 +2519,57 @@ against the floor even when no warning appears.
 Connecta's own messages never quote credential values, regardless of length.
 The index and automata are cached until the secret set changes, and an empty set skips matching. Redaction
 runs before JSON unwrapping or joining text blocks, on final serialized text and every
-structured value, and before result paging, emits, and program outputs/errors/logs. See
-[the agent boundary](./architecture.md#errors-and-records).
+structured value, and before result paging, emits, and program outputs/errors/logs.
+
+### Output redaction limits
+
+The guarantee is K = 8 UTF-16 units, with exactly these limits:
+
+- Fragment-indexed forms match by any run of eight consecutive units in checked
+  fields and the encoding views below. Pieces shorter than eight units match
+  only where adjacent: neighbouring leaves (array items, text blocks) and one
+  source's runs in a provider (one Slides shape's text runs, one Docs
+  document's text). Non-adjacent short pieces survive, such as two seven-unit
+  halves of a value in two Slides shapes with other leaves between them.
+- Object keys are checked on their own and never join the value projection.
+  A value split between a key and its value, each piece under eight units,
+  survives; a piece of eight or more is matched in either place.
+- Private values of one to three units match whole field values only; four to
+  seven also as substrings; eight and more also by every eight-unit run.
+- Every output-bound string goes through the same checks: leaves, keys,
+  scalars, binary fields, cursor claims, Connecta's own encodings, provider
+  output, bounded reads and structural refusals.
+- Only verified plain data is returned as it stands; everything else is a copy
+  of checked data properties. A `Proxy` (which only in-process code can build)
+  or code on an error class's prototype can answer a later read differently;
+  the guarantee covers what redaction read. An array with a `toJSON` accessor
+  is withheld without running it.
+
+The encoding lattice is exactly this:
+
+- Text views of every string: the raw text; one layer of JSON escapes decoded;
+  percent escapes decoded; and, whenever a `+` appears, the form decoding.
+  Text matching also reads through up to eight JSON escape layers and matches
+  registered percent forms.
+- In every text view, base64 and base64url runs (maximal spans of
+  `A-Z a-z 0-9 + / - _`, up to two `=` of padding) are decoded from their
+  first unit: a whole view from six units, a run inside one from six units
+  when a four-to-seven-unit private value is registered and otherwise eleven.
+- Decoded bytes are matched as bytes, as UTF-8 when a form is not ASCII, and
+  through their own JSON escapes. Typed-array bytes are checked as bytes,
+  through their JSON escapes, as UTF-8 and through the base64 they carry.
+  Every decode is charged to the call's work budget; content the budget cannot
+  check is withheld.
+- Out of scope: two or more text-layer decodes chained (percent inside JSON
+  escapes, two JSON layers before base64); base64 of base64; a base64 encoding
+  glued to preceding alphabet units with no separator, such as a path segment
+  after `/`; HTML entities; compression; custom alphabets; encryption; bytes
+  written as a JSON array of numbers; and one encoding split across separate
+  leaves. Raw text and JSON escapes match across adjacent leaves, but base64
+  decoding works within each string.
+- Redaction removes echoes of values Connecta sent. A downstream already holds
+  them and can return them in a form outside this lattice; redaction is not a
+  defense against a downstream that reshapes a value on purpose.
 
 ## URLs a downstream advertises
 
@@ -3440,7 +3488,7 @@ authentication. Changing from an external document to the self-hosted URL needs
 one Disconnect and reconnect because tokens belong to the old client ID.
 Basecamp restricts DCR for HTTPS callbacks, so its generic `remoteMcp()` entry
 needs a public HTTPS deployment or an external document. Preserve its client
-identity when following the [hosted MCP migration guide](./hosted-mcp-migration.md).
+identity; see [Hosted vendor MCP servers](./integrating.md#hosted-vendor-mcp-servers).
 
 For a pre-registered client, use:
 
@@ -4307,154 +4355,3 @@ obtained without these parameters holds no refresh token; Disconnect and
 reconnect it once.
 Live Google consent and project-specific permissions still need verification
 against the operator's project.
-
-## Contributor reference
-
-### INV-5 output redaction limits
-
-The output boundary's guarantee is K = 8 units, and these are its exact limits:
-
-- The fragment matcher checks runs of eight consecutive UTF-16 units of
-  fragment-indexed registered forms in checked output fields and the supported
-  encoding views below. Whole-only identifiers, public authentication framing
-  and fixed protocol framing follow the rules above.
-- Pieces shorter than eight units are matched only where they are adjacent:
-  the projection joins neighbouring leaves (array items, text blocks), and
-  provider lanes join one source's runs (one Slides shape's text runs, one Docs document's text). Pieces shorter than eight
-  units that are not adjacent, such as the two seven-unit halves of a fourteen-
-  unit value in two Slides shapes with other leaves between them, survive: they
-  are indistinguishable from ordinary text without redacting ordinary words.
-- Object keys are checked on their own and never join the value projection, so
-  a key never separates two adjacent values. A value split between a key and
-  its value with each piece shorter than eight units, such as a seven-unit key
-  holding a seven-unit value, survives like any other non-adjacent pieces; a
-  piece of eight or more units is still matched in either place.
-- Private values of one to three units match whole field values only; four to
-  seven also as substrings; eight and more also by every eight-unit run.
-- One checker (`checked()` in `src/sent-secrets.ts`) applies everything below
-  to every output-bound string: leaves, keys, scalars, declared binary, typed
-  binary, cursor claims and Connecta's own encodings, provider lanes, bounded
-  reads and structural refusals. Its matching steps run only inside it; a
-  serialized container's cross-token scan, which can only withhold it whole, is
-  the one other reader of the fragment index.
-- A Proxy, which only in-process code can construct, can answer a later read
-  differently from the one redaction made; the guarantee covers what redaction
-  read. So can code on an error class's prototype, which its copy keeps so that
-  classification still sees its class; JSON calls none of it once `toJSON` is
-  shadowed. Only verified plain data is returned as it stands; everything else
-  is a copy of checked data properties, and every value is JSON data, a fresh
-  `Uint8Array`, or an error copy.
-- Without a callable `toJSON`, the array projection reads only indices. A
-  `toJSON` accessor causes the array to be withheld without running the accessor.
-
-The encoding lattice is exactly this, and anything outside it is out of scope:
-
-- Text views of every string, whether a leaf, a key, a declared binary field or
-  a cursor claim: the raw text; one layer of JSON escapes decoded
-  (`\uXXXX` and `\" \\ \/ \b \f \n \r \t`); percent escapes decoded; and
-  the form decoding, a `+` read as a space with any percent escapes decoded,
-  generated whenever a `+` appears. Text matching itself also reads
-  through up to eight JSON escape layers and matches registered percent forms.
-- In every text view, base64 and base64url runs are decoded. A run is a maximal
-  span of `A-Z a-z 0-9 + / - _`, decoded from its first unit; up to two `=`
-  after it are padding and are never counted. A whole view is decoded from six
-  units; a run inside one from `SHORT_RUN_UNITS` = 6 under payload rules with a
-  four-to-seven-unit private value registered, otherwise `FRAGMENT_RUN_UNITS` = 11.
-- Derivation: a run of L units decodes to floor(3L/4) bytes, so p bytes that start
-  a bytes into the encoding (alignment a = 0, 1 or 2) need L >= ceil(4(a + p)/3),
-  least at a = 0. The smallest piece a payload pass matches is a short value,
-  four units and so at least four bytes: ceil(16/3) = 6. Otherwise it is K = 8
-  units, at least eight bytes: ceil(32/3) = 11. Padding follows the run, so a
-  padded and an unpadded encoding decode alike.
-- Decoded bytes are matched as bytes, as UTF-8 when a form is not ASCII, and
-  through their own JSON escapes within the eight-layer limit. Every decode is
-  charged to the call's work budget, and content the budget cannot check is
-  withheld.
-- Bytes, decoded or held by a typed array, are checked as bytes, through their
-  JSON escapes, as UTF-8, and through the base64 they carry. Text views are
-  views of strings: bytes that need a percent or form decoding before their
-  base64 shows are two decodes chained, outside the lattice.
-- Out of scope: two or more text-layer decodes chained (percent escapes inside
-  JSON escapes, or two JSON layers before base64); base64 of base64 (decoded
-  content is searched for base64 up to three levels deep, but the guarantee does
-  not depend on it); a base64 encoding glued to preceding alphabet units with no
-  separator, such as a path segment after `/`, which decodes misaligned; HTML
-  entities; compression; custom alphabets; encryption; bytes written as a
-  JSON array of numbers; and one encoding split across separate leaves, such as
-  the base64 of a value cut into array items. Raw text and JSON escapes are
-  matched across adjacent leaves, but base64 and base64url decoding operates
-  within each string.
-- The boundary removes echoes of values Connecta sent. A downstream already
-  holds what it was sent and can always return it in a form outside this
-  lattice, so redaction is not a defense against a downstream that reshapes a
-  value on purpose.
-
-### Source and tests
-
-[`scripts/build-clerk-sdk.mjs`](https://github.com/zackbart/connecta/blob/main/scripts/build-clerk-sdk.mjs) verifies the
-upstream version and source hash, applies the transport and diagnostic hooks,
-and regenerates the adapter with its license notices. `check:clerk-sdk` checks
-freshness in both verification loops. Updating the locked Clerk SDK requires a
-deliberate adapter update and the real-SDK Node and Workers auth tests.
-
-`test/secret-sources.test.ts` covers secret sources: the conformance suite,
-bindings in the vault record, the reference rules, the shared per-request
-resolution and its cancellation, redaction and write refusal of resolved
-values (retained results included), the failure mapping, shape, status, drift
-and readiness checks without source calls, and the binding and Test routes.
-`test/deadbolt-source.node.test.ts` runs `deadboltSource()` against a fake CLI
-(`test/fixtures/fake-deadbolt.mjs`): the conformance suite, its arguments and
-environment, process-group kills on abort and deadline (a hanging status
-included), output bounds, the exit-code and status mapping, the refusal of any
-unlock, exact vault selection against id prefixes, the field allowlist, the
-whitespace Deadbolt trims, and the explicit vault.
-`test/package-surface.node.test.ts` checks that a Workers-condition bundle
-cannot resolve the `./deadbolt` export.
-
-`test/remote-mcp-principal-forwarding.test.ts` covers principal and caller
-forwarding on Node and workerd; `test/cloudflare-access-auth.test.ts` covers
-the attached Access credential. `test/sent-secrets.test.ts` checks error and
-encoding behavior, and `test/provider-privacy-journey.node.test.ts` checks
-credential echoes across direct, guest, failure and recovery paths.
-
-`test/identity-write-journey.node.test.ts`
-checks real HTTP identity, pool and personal credential isolation;
-`test/identity-scope.test.ts` retains handoff, callback and admission-revocation
-fault probes. `src/storage/keys.ts` owns credential key families.
-
-Inbound adapters live in [src/auth](https://github.com/zackbart/connecta/tree/main/src/auth);
-[auth routes](https://github.com/zackbart/connecta/blob/main/src/routes/oauth.ts)
-own connection handoffs and callbacks. Check [inbound auth tests](https://github.com/zackbart/connecta/blob/main/test/inbound-auth.test.ts),
-[Clerk organization tests](https://github.com/zackbart/connecta/blob/main/test/clerk-organization.test.ts)
-and their [workerd counterpart](https://github.com/zackbart/connecta/blob/main/test/clerk-organization-workerd.test.ts),
-[Access tests](https://github.com/zackbart/connecta/blob/main/test/cloudflare-access-auth.test.ts),
-and [identity-scope tests](https://github.com/zackbart/connecta/blob/main/test/identity-scope.test.ts)
-for credential precedence and disclosure boundaries.
-
-Downstream OAuth implementation and evidence are in
-[downstream-oauth.ts](https://github.com/zackbart/connecta/blob/main/src/auth/downstream-oauth.ts),
-its [seam modules](https://github.com/zackbart/connecta/tree/main/src/auth/downstream-oauth),
-[static-oauth.ts](https://github.com/zackbart/connecta/blob/main/src/auth/static-oauth.ts),
-[OAuth connect tests](https://github.com/zackbart/connecta/blob/main/test/oauth-connect.test.ts),
-and [API OAuth tests](https://github.com/zackbart/connecta/blob/main/test/api-oauth.test.ts).
-Use the test pointers within each section for narrower failure cases.
-
-### Authentication execution (contributor)
-
-Built-in authentication and downstream OAuth use private native programs behind
-the same Promise adapter and SDK contracts. Recognition still selects one
-verifier, and a refusal never falls back to another identity provider. Native
-operations use the existing request owner; cancellation cannot make a closed
-caller consume a refresh result or send another resource request. Once the
-claim CAS is submitted, the bounded refresh coordinator completes independently
-and commits a successful rotation under the existing epoch and spent-token
-rules. Code exchange does not acquire that coordinator ownership.
-
-Authentication capacity remains charged until the underlying uncancellable work
-settles or collection proves that work unreachable. Abandonment alone never
-releases capacity. A native
-refactor does not change membership cache TTLs, audience/resource bindings,
-agent namespaces, credential partitions, OAuth transport policy or the rule of
-one physical attempt per credential-bearing POST. See the
-[native auth implementation](./architecture.md#native-auth-programs-contributor)
-for contributor boundaries and retained Promise leaves.

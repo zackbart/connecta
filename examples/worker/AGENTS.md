@@ -71,7 +71,7 @@ tokens, upgrading, and diagnosis with `connecta doctor` to their procedures.
   a KV namespace, a second database, or a copied storage adapter; connecta
   creates its own tables. Pre-0.29 Workers KV state must be copied on
   Connecta 0.37.1 before upgrading past that bridge release; follow the installed
-  package's `documentation/migration-retired-layouts.md`. The current example
+  package's `documentation/upgrading.md`. The current example
   includes no KV copy script or binding.
 - Add application logic only inside deliberate `api()` connector handlers.
   Do not copy or modify Connecta package internals here.

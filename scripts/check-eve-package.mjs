@@ -38,7 +38,6 @@ try {
       },
     }),
   );
-  // Only this exact, real Eve release is admitted in the isolated consumer.
   await writeFile(
     join(work, "pnpm-workspace.yaml"),
     `minimumReleaseAgeExclude:\n  - eve@${manifest.devDependencies.eve}\n`,
@@ -79,8 +78,6 @@ try {
   `,
   );
   run(process.execPath, ["smoke.mjs"], work);
-  // Check emitted declarations as TS so skipLibCheck cannot conceal broken
-  // imports or drifting Eve symbols in our own public API.
   await writeFile(join(work, "contract.ts"), await readFile(join(helper, "dist/index.d.ts"), "utf8"));
   await writeFile(
     join(work, "check.ts"),

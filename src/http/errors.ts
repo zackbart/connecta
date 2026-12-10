@@ -141,11 +141,12 @@ type Presence = Readonly<Record<string, { readonly present: boolean; readonly no
 type PresenceReview = Readonly<
   Record<string, { readonly path: readonly string[]; readonly content: "string" | "text" }>
 >;
-type NumericFormat = "integer" | "seconds" | "epoch-seconds" | "retry-after";
-type NumericReview = {
+type DelayFormat = "seconds" | "epoch-seconds" | "retry-after";
+type NumericFormat = "integer" | DelayFormat;
+type NumericReview<Format extends NumericFormat | undefined = NumericFormat | undefined> = {
   readonly review: string;
   /** Delay formats yield milliseconds, capped at 24 hours; integer is the default. */
-  readonly format?: NumericFormat;
+  readonly format?: Format;
 } & (
   | { readonly path: readonly string[]; readonly header?: never }
   | { readonly header: string; readonly path?: never }
@@ -232,19 +233,24 @@ export interface VendorErrors<F extends Facts = Facts> {
   /**
    * Closed public values that classification may preserve before sent-secret
    * redaction, by fact name. Undeclared values are absent from that fact.
-   * Wording always reads facts from the redacted body instead.
+   * Wording always reads facts from the redacted body instead. Declare every
+   * value a body rule in `classify` or `statuses` compares, from constants the
+   * rule shares, or the rule stops matching once redaction touches the value.
    */
-  readonly factVocabulary?: Readonly<Record<string, readonly Fact[]>>;
+  readonly factVocabulary?: { readonly [Name in keyof F & string]?: readonly Fact[] };
   /** Structural text facts only: never exposes the string, including on withheld operations. */
   readonly presence?: PresenceReview;
   /**
    * Exact numeric body paths or lowercase headers read before redaction.
    * Only nonnegative integers (or retry-after HTTP-dates) survive parsing.
-   * Name the standard Retry-After delay `retryAfterMs` to supply the kit's hint.
-   * That name requires an explicit delay format, never the default integer format.
+   * Declare every number a classifier or retry rule reads here, with its review.
+   * Name the standard Retry-After delay `retryAfterMs` to supply the kit's hint; every
+   * maintained provider declares `retryAfterMs: { header: "retry-after", format: "retry-after", review }`.
    * Wording reads these sources separately from the redacted response.
    */
-  readonly numericFacts?: Readonly<Record<string, NumericReview>>;
+  readonly numericFacts?: Readonly<Record<string, NumericReview>> & {
+    readonly retryAfterMs?: NumericReview<DelayFormat> & { readonly format: DelayFormat };
+  };
   /** Reviewed recovery ids may need more than the default eight display tokens; never changes classification. */
   readonly displayFacts?: Readonly<Record<string, { readonly maxItems: number; readonly review: string }>>;
   /** Response headers rules and wording may read, by lowercase name. Every other header is invisible. */
@@ -252,7 +258,8 @@ export interface VendorErrors<F extends Facts = Facts> {
   /**
    * Longest `headers` value rules and wording may read, default 128. A longer
    * reviewed limit suits a header whose long values (a signed URL) the rules
-   * parse rather than repeat. Every other limit stays in force.
+   * parse strictly rather than repeat; wording may repeat only a name the rule
+   * checked. Every other limit stays in force.
    */
   readonly maxHeaderChars?: number;
   /** One detail line for the reader, built after classification. */

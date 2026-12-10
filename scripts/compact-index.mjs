@@ -1,7 +1,3 @@
-// Lossless physical encoding only. Keep the compiler's existing schema sharing,
-// and intern complete parameter rows, including descriptions and every flag.
-// Repeated short schema fragments already compress well under ordinary gzip;
-// sharing the larger parameter rows also removes repetition beyond its window.
 export function compactIndex(data) {
   const { d, o } = JSON.parse(data.details);
   const parameters = [];

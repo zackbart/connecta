@@ -1,5 +1,3 @@
-// Same ephemeral RSA/JWKS substitution as the original #1040 local runner.
-// These signatures are local controls, never evidence of Vercel issuance.
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { exchangeVercelOidcToken } from "@vercel/oidc";
@@ -124,7 +122,6 @@ try {
       { nbf: Math.floor(Date.now() / 1000) + 120 },
     ]) {
       const value = await token(changes);
-      // Prove each negative's signature without trusting endpoint execution order.
       const [header, body, signature] = value.split(".");
       assert.equal(
         await crypto.subtle.verify(

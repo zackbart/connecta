@@ -10,6 +10,7 @@ import type { AuthResult, ForwardableCredential, InboundAuth, InboundAuthRuntime
 import { runEdge } from "../runtime/run.js";
 import { authCall, AuthenticationWork, authFlow, authMethod } from "./native.js";
 import { jwksKeys, keyResolver, validJwtTime, type JwksLookup } from "./jwks-keys.js";
+import { bestEffort } from "../failure.js";
 
 function identityString(identity: Record<string, unknown>, field: string): string | undefined {
   const value = identity[field];
@@ -201,12 +202,10 @@ const lookupSettled = () => {
 // readable, and a failed disposer never changes the auth outcome.
 const disposeIdentity = (identity: unknown) => {
   if (typeof identity === "object" && identity !== null) {
-    try {
+    bestEffort(() => {
       const dispose = Reflect.get(identity, Symbol.dispose);
       if (typeof dispose === "function") dispose.call(identity);
-    } catch {
-      /* The identity read does not depend on disposal. */
-    }
+    });
   }
   return identity;
 };
