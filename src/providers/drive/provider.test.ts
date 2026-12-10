@@ -19,7 +19,7 @@ import candidates from "./evidence/value-safety.json";
 import source from "./evidence/openapi.json";
 import { accessTokens } from "../../access-tokens.js";
 import { issueAgentToken } from "../../../test/helpers/agent-tokens.js";
-import { readJsonRpc } from "../../../test/fixtures/http.js";
+import { mcpRpc, readJsonRpc } from "../../../test/fixtures/http.js";
 import { memoryStorage } from "../../storage/memory.js";
 import { createTestConnecta, makeRegistry, silentLogger } from "../../../test/helpers.js";
 import type { AuthenticatedIdentity, Connector } from "../../types.js";
@@ -307,28 +307,12 @@ describe("reading content", () => {
     const rpc = async (pool: string, method: string, params: Record<string, unknown>) =>
       readJsonRpc(
         await app.fetch(
-          new Request(`https://connecta.example/agent/${pool}`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json, text/event-stream",
-              Authorization: `Bearer ${token}`,
-              "MCP-Protocol-Version": "2026-07-28",
-              "Mcp-Method": method,
-              ...(typeof params["name"] === "string" ? { "Mcp-Name": params["name"] } : {}),
-            },
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: 1,
-              method,
-              params: {
-                ...params,
-                _meta: {
-                  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                  "io.modelcontextprotocol/clientCapabilities": {},
-                },
-              },
-            }),
+          mcpRpc(method, params, {
+            baseUrl: "https://connecta.example",
+            agentPool: pool,
+            token,
+            id: 1,
+            modern: true,
           }),
         ),
       );

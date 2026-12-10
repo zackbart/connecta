@@ -18,7 +18,7 @@ import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { scriptedExecutor, watchTransferMemory } from "./fixtures/misc.js";
 import { seedGrant } from "./fixtures/oauth.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
-import { activitySink, silentLogger } from "./helpers.js";
+import { activitySink, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import type { Connector, ConnectorContext, Executor, KVStorage } from "../src/types.js";
 
 const BASE = "https://program-results.test";
@@ -760,7 +760,7 @@ function retainedRegistry(storage: KVStorage, { echoed, onUse, credentialRead, o
       return "unused";
     },
   };
-  const vaultStore = new CredentialVault(memoryStorage(), btoa("k".repeat(32)));
+  const vaultStore = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
   vaultStore.getAll = async () => {
     reading();
     await credentialRead?.();
@@ -1230,7 +1230,7 @@ export const retainedSealingCases: Record<string, (executor: Executor) => Promis
   "a refresh's client secret counts when the run seals (remote)": remoteRefreshCase("client-secret"),
   "a typed array from an api() handler is refused once a second connector grows the set": async (executor) => {
     const original = { bytes: new TextEncoder().encode(LATE_SECRET), PAD };
-    const vault = new CredentialVault(memoryStorage(), btoa("k".repeat(32)));
+    const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
     vault.getAll = async () => ({ value: LATE_SECRET });
     const registry = new Registry(
       [

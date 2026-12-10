@@ -106,29 +106,19 @@ function deployment(options: Partial<Parameters<typeof createTestConnecta>[0]> =
   });
 }
 
-function post(path: string, token: string | undefined, body: unknown, headers: Record<string, string> = {}): Request {
-  return new Request(`${BASE}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...headers,
-    },
-    body: JSON.stringify(body),
-  });
-}
+const post = (
+  path: string,
+  token: string | undefined,
+  method: string,
+  params: unknown,
+  headers?: Record<string, string>,
+) => mcpRpc(method, params, { path, id: 1, ...(token ? { token } : {}), ...(headers ? { headers } : {}) });
 
-const LIST = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
 const listTools = (c: Deployment, path: string, token?: string, headers?: Record<string, string>, ctx?: unknown) =>
-  c.fetch(post(path, token, LIST, headers), undefined, ctx);
+  c.fetch(post(path, token, "tools/list", {}, headers), undefined, ctx);
 
 const rpc = async (c: Deployment, path: string, token: string, name: string, args: unknown) =>
-  (await readJsonRpc(
-    await c.fetch(
-      post(path, token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-    ),
-  )) as any;
+  (await readJsonRpc(await c.fetch(post(path, token, "tools/call", { name, arguments: args })))) as any;
 
 const searchText = async (c: Deployment, path: string, token: string) =>
   JSON.stringify(await rpc(c, path, token, "search_tools", { query: "team data", limit: 50 }));
@@ -234,12 +224,7 @@ describe("agent endpoint admission", () => {
     // The listed person still reaches "wiki" through their own pool.
     const person = await readJsonRpc(
       await c.fetch(
-        post("/mcp", "bob", {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "call_tool", arguments: { address: "wiki.read", args: {} } },
-        }),
+        post("/mcp", "bob", "tools/call", { name: "call_tool", arguments: { address: "wiki.read", args: {} } }),
       ),
     );
     expect((person as any).result.isError).toBeFalsy();
@@ -839,12 +824,7 @@ describe("human endpoints refuse agent tokens", () => {
 
 async function searchTextWithContext(c: Deployment, path: string, token: string, ctx: unknown): Promise<string> {
   const response = await c.fetch(
-    post(path, token, {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "search_tools", arguments: { query: "team data", limit: 50 } },
-    }),
+    post(path, token, "tools/call", { name: "search_tools", arguments: { query: "team data", limit: 50 } }),
     undefined,
     ctx,
   );

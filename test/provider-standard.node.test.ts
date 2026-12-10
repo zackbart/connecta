@@ -17,7 +17,7 @@ import { quickJsExecutor } from "../src/executors/quickjs.js";
 import { fieldsProblem } from "../src/http/fields.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { connection } from "./fixtures/github-api.js";
-import { makeRegistry, silentLogger } from "./helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import {
   authoredTools,
   driftViolations,
@@ -341,7 +341,7 @@ describe("refusal echo sweep (A2)", () => {
     const leaks: string[] = [];
     const sweep = async (connectors: Connector[], calls: Array<{ address: string; args: unknown; write: boolean }>) => {
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       for (const connector of connectors)
         await vault.setAll(connector.id, { value: "token", email: "operator@example.com" }, "fixture");
       const registry = makeRegistry(connectors, { storage, credentialVault: vault });

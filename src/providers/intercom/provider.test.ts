@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
-import { readJsonRpc } from "../../../test/fixtures/http.js";
+import { mcpRpc, readJsonRpc } from "../../../test/fixtures/http.js";
 import { issueAgentToken } from "../../../test/helpers/agent-tokens.js";
-import { createTestConnecta, makeRegistry, silentLogger } from "../../../test/helpers.js";
+import { createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "../../../test/helpers.js";
 import { accessTokens } from "../../access-tokens.js";
 import type { ConnectorCaller } from "../../connector-caller.js";
 import { CredentialVault } from "../../credentials.js";
@@ -12,7 +12,6 @@ import { intercom, type IntercomOptions } from "./index.js";
 
 const TOKEN = "dG9rOmZpeHR1cmUtaW50ZXJjb20tdG9rZW4=";
 const CONVERSATION = "123456789";
-const VAULT_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 interface Sent {
   readonly url: URL;
@@ -516,7 +515,7 @@ describe("intercom", () => {
 
   it("lets a pool grant the reads alone or one exact write address alone", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, VAULT_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll("support", { value: TOKEN }, "operator");
     const connector = intercom("support", {
       purpose: "Customer support",
@@ -539,28 +538,12 @@ describe("intercom", () => {
     const rpc = async (pool: string, method: string, params: Record<string, unknown>) =>
       readJsonRpc(
         await app.fetch(
-          new Request(`https://connecta.example/agent/${pool}`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json, text/event-stream",
-              Authorization: `Bearer ${token}`,
-              "MCP-Protocol-Version": "2026-07-28",
-              "Mcp-Method": method,
-              ...(typeof params["name"] === "string" ? { "Mcp-Name": params["name"] } : {}),
-            },
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: 1,
-              method,
-              params: {
-                ...params,
-                _meta: {
-                  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                  "io.modelcontextprotocol/clientCapabilities": {},
-                },
-              },
-            }),
+          mcpRpc(method, params, {
+            baseUrl: "https://connecta.example",
+            agentPool: pool,
+            token,
+            id: 1,
+            modern: true,
           }),
         ),
       );

@@ -12,6 +12,8 @@ import { CatalogService } from "../src/catalog-service.js";
 import { InvocationService } from "../src/invocation.js";
 import type { RegistryView } from "../src/registry.js";
 
+export const TEST_VAULT_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+
 /** Minimal executor for server tests that do not exercise generated code. */
 const stubExecutor: Executor = {
   execute: async () => ({ result: null }),

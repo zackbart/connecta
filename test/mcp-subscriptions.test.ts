@@ -8,28 +8,12 @@ const BASE = "https://connecta.test";
 const TOKEN = "subscription-test";
 
 function rpc(era: "modern" | "legacy", method: string, params: Record<string, unknown>, id: number): Request {
-  const request = mcpRpc(
-    method,
-    era === "modern"
-      ? {
-          ...params,
-          _meta: {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {},
-          },
-        }
-      : params,
-    { id, token: TOKEN },
-  );
-  request.headers.set("MCP-Protocol-Version", era === "modern" ? "2026-07-28" : "2025-06-18");
-  if (era === "modern") {
-    request.headers.set("Mcp-Method", method);
-    if (params.arguments && typeof params.arguments === "object" && "address" in params.arguments) {
-      request.headers.set("Mcp-Param-Address", String(params.arguments.address));
-    }
-    if (typeof params.name === "string") request.headers.set("Mcp-Name", params.name);
-  }
-  return request;
+  if (era === "legacy")
+    return mcpRpc(method, params, { id, token: TOKEN, headers: { "MCP-Protocol-Version": "2025-06-18" } });
+  const args = params.arguments;
+  const address =
+    args && typeof args === "object" && "address" in args ? { "Mcp-Param-Address": String(args.address) } : {};
+  return mcpRpc(method, params, { id, token: TOKEN, modern: true, headers: address });
 }
 
 function deployment() {

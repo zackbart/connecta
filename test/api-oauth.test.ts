@@ -36,7 +36,6 @@ const BASE = "https://connecta.test";
 const AUTHORIZE = "https://oauth.provider.test/oauth/authorize";
 const TOKEN = "https://api.provider.test/oauth/token";
 const API = "https://api.provider.test";
-const SEAL_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 describe("OAuth handoff lifetime", () => {
   it.each(["personal", "shared"] as const)("does not reapply a completed restart link for %s", async (authScope) => {
@@ -50,7 +49,7 @@ describe("OAuth handoff lifetime", () => {
       publicUrl: BASE,
       auth: callbackAuth,
       maintainers: [CLERK_OPTIONS.userId],
-      vault: new CredentialVault(storage, SEAL_KEY),
+      vault: new CredentialVault(storage, CREDENTIAL_KEY),
       logger: "silent",
     });
     try {
@@ -157,7 +156,7 @@ describe("OAuth handoff lifetime", () => {
       publicUrl: BASE,
       auth: callbackAuth,
       maintainers: [CLERK_OPTIONS.userId],
-      vault: new CredentialVault(storage, SEAL_KEY),
+      vault: new CredentialVault(storage, CREDENTIAL_KEY),
       logger: "silent",
     });
     try {
@@ -754,7 +753,7 @@ describe("api() oauth callback exchange", () => {
       publicUrl: BASE,
       auth: callbackAuth,
       maintainers: [CLERK_OPTIONS.userId],
-      vault: new CredentialVault(storage, SEAL_KEY),
+      vault: new CredentialVault(storage, CREDENTIAL_KEY),
       logger: "silent",
     });
     try {
@@ -857,7 +856,7 @@ describe("api() oauth callback exchange", () => {
       maintainers: ["operator"],
       storage,
       publicUrl: BASE,
-      vault: new CredentialVault(storage, SEAL_KEY),
+      vault: new CredentialVault(storage, CREDENTIAL_KEY),
     });
     try {
       const startResponse = await connecta.fetch(
@@ -1893,7 +1892,7 @@ describe("api() oauth replay is for reads only", () => {
         ],
       });
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, SEAL_KEY);
+      const vault = new CredentialVault(storage, CREDENTIAL_KEY);
       await vault.setAll("notes", { value: "fixture-secret" }, "fixture");
       const viaTransport = JSON.parse(
         (
@@ -2207,7 +2206,10 @@ describe("api() oauth ownership", () => {
     const provider = fakeProvider();
     install(provider);
     const connector = ccb({ authScope: "personal" });
-    const registry = makeRegistry([connector], { storage, credentialVault: new CredentialVault(storage, SEAL_KEY) });
+    const registry = makeRegistry([connector], {
+      storage,
+      credentialVault: new CredentialVault(storage, CREDENTIAL_KEY),
+    });
     const key = await identityStorageKey({ namespace: "synthetic", id: "alice" });
     const alice = () => registry.scoped({ connectorIds: "all", principalKey: key }).contextFor("ccb", BASE);
     await authorize(connector, alice, provider, "alice");

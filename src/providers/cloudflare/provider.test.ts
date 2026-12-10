@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectorContext } from "../../../test/fixtures/misc.js";
-import { makeRegistry } from "../../../test/helpers.js";
+import { makeRegistry, TEST_VAULT_KEY } from "../../../test/helpers.js";
 import { attachCallClassification } from "../../call-classification.js";
 import { CredentialVault } from "../../credentials.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -506,7 +506,7 @@ describe("cloudflare() over a key", () => {
         ],
       };
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.setAll("cf", { value: "cf-token-123" }, "operator");
       const registry = makeRegistry([connector], { storage, credentialVault: vault });
       respond = (request) =>

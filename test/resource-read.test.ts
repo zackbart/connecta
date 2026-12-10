@@ -10,7 +10,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ConnectorContext } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
-import { makeRegistry, required, silentLogger } from "./helpers.js";
+import { makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const qualified = (id: string, uri = "docs://manual/start") => `resource://${id}/${encodeURIComponent(uri)}`;
@@ -88,7 +88,7 @@ it.each([undefined, "resource://docs@other/docs%3A%2F%2Fmanual", "resource://doc
 );
 
 it("INV-3, INV-4: resource URI and extra arguments cannot change the personal credential owner", async () => {
-  const vault = new CredentialVault(memoryStorage(), btoa("r".repeat(32)));
+  const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
   await vault.set("docs", "pR7-m2Qx-9vLk-4Wz8", "operator", "admitted-owner");
   const getAll = vi.spyOn(vault, "getAll");
   const { connector } = fixture({
@@ -131,7 +131,7 @@ it("INV-5: custom resource values, keys, failures and later guest output redact 
       return { contents: [{ uri, text: credential, [token]: btoa(token) }] };
     },
   });
-  const vault = new CredentialVault(memoryStorage(), btoa("r".repeat(32)));
+  const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
   await vault.set("docs", token, "operator");
   const registry = makeRegistry([connector], { credentialVault: vault });
   const output = await createExecuteTool(

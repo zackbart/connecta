@@ -13,13 +13,12 @@ import { memberPage } from "../src/operator-ui/member-page.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { operatorUi } from "../src/ui.js";
 import type { Connector, InboundAuth, ToolDef } from "../src/types.js";
-import { readJsonRpc } from "./fixtures/http.js";
+import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
-import { createTestConnecta, silentLogger } from "./helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const NAMESPACE = "https://identity.test";
-const ENCRYPTION_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 type User = "alice" | "bob" | "carol" | "dave" | "erin";
 
@@ -55,13 +54,7 @@ const rpc = async (
   args: unknown,
 ) =>
   readJsonRpc(
-    await c.fetch(
-      request(path, user, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-      }),
-    ),
+    await c.fetch(mcpRpc("tools/call", { name, arguments: args }, { path, token: user, id: 1 })),
   ) as Promise<any>;
 
 async function wire(response: Response) {
@@ -268,15 +261,7 @@ describe("maintainers and plain /mcp", () => {
       });
     }
     // No new disclosure: the same caller's execute_code description names the same roster.
-    const listing = (await readJsonRpc(
-      await c.fetch(
-        request("/mcp", "bob", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-        }),
-      ),
-    )) as any;
+    const listing = (await readJsonRpc(await c.fetch(mcpRpc("tools/list", {}, { token: "bob", id: 1 })))) as any;
     const description = listing.result.tools.find((tool: { name: string }) => tool.name === "execute_code").description;
     expect(description).toContain(
       'Connectors: notes, crm* (Customer records). *Read connecta.skill("connector:<id>") before its first call.',
@@ -341,15 +326,7 @@ describe("maintainers and plain /mcp", () => {
       executor: scriptedExecutor(async () => null),
       pools: { team: { tools: ["notes.search", "wiki"], members: ["bob"] } },
     });
-    const listed = (await readJsonRpc(
-      await app.fetch(
-        request("/mcp", "bob", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-        }),
-      ),
-    )) as any;
+    const listed = (await readJsonRpc(await app.fetch(mcpRpc("tools/list", {}, { token: "bob", id: 1 })))) as any;
     expect(listed.result.tools.find((tool: { name: string }) => tool.name === "execute_code").description).toMatch(
       /^Connectors: notes, wiki\.$/m,
     );
@@ -373,17 +350,7 @@ describe("maintainers and plain /mcp", () => {
     });
     const seen = async (user: User) => {
       const send = async (method: string, params: unknown) =>
-        (
-          (await readJsonRpc(
-            await c.fetch(
-              request("/mcp", user, {
-                method: "POST",
-                headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-              }),
-            ),
-          )) as any
-        ).result;
+        ((await readJsonRpc(await c.fetch(mcpRpc(method, params, { token: user, id: 1 })))) as any).result;
       const listed = await send("tools/list", {});
       const initialized = await send("initialize", {
         protocolVersion: "2025-11-25",
@@ -505,14 +472,7 @@ describe("maintainers and plain /mcp", () => {
       pools: { team: { tools: ["wiki"], members: [{ namespace: NAMESPACE, id: "alice" }] } },
       logger: silentLogger,
     });
-    const anonymous = (path: string) =>
-      c.fetch(
-        new Request(`${BASE}${path}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-        }),
-      );
+    const anonymous = (path: string) => c.fetch(mcpRpc("tools/list", {}, { path, id: 1 }));
     expect((await anonymous("/mcp")).status).toBe(200);
     const declared = await wire(await anonymous("/mcp/team"));
     expect(declared.status).toBe(404);
@@ -541,7 +501,7 @@ describe("maintainers and plain /mcp", () => {
       storage,
       agents: ["bot"],
       accessTokens: accessTokens(storage),
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       publicUrl: BASE,
       logger: silentLogger,
       activity: (await import("../src/activity.js")).activityHistory({
@@ -713,7 +673,7 @@ describe("shared auth is maintainers' alone", () => {
       maintainers: ["alice"],
       // Membership alone must never reach shared auth; only maintainers administer it.
       pools: { team: { tools: ["shared.read", "oauth"], members: ["bob"] } },
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       storage,
       publicUrl: BASE,
       logger: silentLogger,
@@ -774,7 +734,7 @@ describe("pool members connect their own personal connectors", () => {
         mine: { tools: ["oauth"], members: ["bob"] },
         other: { tools: ["elsewhere"], members: ["carol"] },
       },
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       storage,
       publicUrl: BASE,
       logger: silentLogger,
@@ -843,7 +803,7 @@ describe("connector members narrow visibility (#1377)", () => {
       auth: users(),
       maintainers: ["alice"],
       storage,
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       publicUrl: BASE,
       logger: silentLogger,
       activity: (await import("../src/activity.js")).activityHistory({
@@ -929,15 +889,7 @@ describe("connector members narrow visibility (#1377)", () => {
     }
     // A native pool lists none of its tools for a non-member.
     const native = async (user: string) =>
-      readJsonRpc(
-        await c.fetch(
-          request("/mcp", user, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-          }),
-        ),
-      ) as Promise<any>;
+      readJsonRpc(await c.fetch(mcpRpc("tools/list", {}, { token: user, id: 1 }))) as Promise<any>;
     const outsider = JSON.stringify(await native("erin"));
     expect(outsider).toContain("wiki");
     expect(outsider).not.toContain("journal");
@@ -1017,7 +969,7 @@ describe("connector members narrow visibility (#1377)", () => {
     const c = deployment({
       connectors: [account!, mail!],
       storage,
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       pools: { team: { tools: ["work_gmail"], members: ["bob", "carol"] } },
     });
     const page = async (user: User) =>
@@ -1165,17 +1117,8 @@ describe("pools serve exactly their tools", () => {
         tool.callable,
       ]);
     const list = async (user: User) =>
-      (
-        (await readJsonRpc(
-          await c.fetch(
-            request("/mcp", user, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-            }),
-          ),
-        )) as any
-      ).result.tools as Array<{ name: string; annotations?: { destructiveHint?: boolean } }>;
+      ((await readJsonRpc(await c.fetch(mcpRpc("tools/list", {}, { token: user, id: 1 })))) as any).result
+        .tools as Array<{ name: string; annotations?: { destructiveHint?: boolean } }>;
 
     const meta = await list("bob");
     expect(meta.map((tool) => tool.name)).toContain("call_destructive_tool");
@@ -1534,7 +1477,7 @@ describe("member references at construction", () => {
       auth: users(),
       maintainers: ["alice"],
       pools: { team: { tools: ["shared"], members: ["bob"] } },
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       storage,
       publicUrl: BASE,
       logger: silentLogger,

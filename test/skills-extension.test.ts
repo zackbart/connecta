@@ -23,7 +23,7 @@ import { MAX_SKILL_BYTES } from "../src/skill-source-seam.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, KVStorage } from "../src/types.js";
 import extSkillsSchema from "./fixtures/ext-skills/schema.json";
-import { createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
+import { createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { Effect } from "effect";
 import { parseFrontmatter } from "../src/skill-frontmatter.js";
@@ -94,29 +94,12 @@ async function rpc(
   token?: string,
 ) {
   const response = await c.fetch(
-    new Request(BASE + path, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        "Mcp-Method": method,
-        "MCP-Protocol-Version": "2026-07-28",
-        ...(method === "resources/read" ? { "Mcp-Name": String(params.uri) } : {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method,
-        params: {
-          ...params,
-          _meta: {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": { name: "skills-test", version: "1" },
-          },
-        },
-      }),
+    mcpRpc(method, params, {
+      path,
+      id: 1,
+      modern: true,
+      clientInfo: { name: "skills-test", version: "1" },
+      ...(token ? { token } : {}),
     }),
   );
   return response.json() as Promise<any>;
@@ -1780,7 +1763,6 @@ function monorepo(extra: Record<string, FixtureFile> = {}): Record<string, Fixtu
 }
 
 /** One deployment's storage behind a fixture GitHub API; `isolate()` is another process sharing it. */
-const VAULT_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 async function githubDeployment(options: Partial<GitHubSkillsOptions> = {}, { vault = true } = {}) {
   const fixture = githubSkillsApi();
@@ -1847,7 +1829,7 @@ async function githubDeployment(options: Partial<GitHubSkillsOptions> = {}, { va
     },
     error: (...args: unknown[]) => logs.push(args),
   };
-  const credentialVault = vault ? new CredentialVault(inner, VAULT_KEY) : undefined;
+  const credentialVault = vault ? new CredentialVault(inner, TEST_VAULT_KEY) : undefined;
   const isolate = (overrides: Partial<GitHubSkillsOptions> = {}) =>
     makeRegistry([], {
       storage,
@@ -2867,7 +2849,7 @@ it("keeps a GitHub source's token out of activity records end to end", async () 
     connectors: [guided("crm")],
     logger: silentLogger,
     storage,
-    vault: encryptedCredentialVault(storage, VAULT_KEY),
+    vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
     activity: activityHistory({ operations: true, store: { record: (event) => void rows.push(event) } }),
     skills: [githubSkills("team", { repo: REPO, path: SKILLS_PATH, ref: "main", token: TOKEN })],
   });

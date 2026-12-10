@@ -18,6 +18,7 @@ import {
   makeRegistry,
   required,
   silentLogger,
+  TEST_VAULT_KEY,
 } from "./helpers.js";
 
 beforeEach(() => {
@@ -26,7 +27,6 @@ beforeEach(() => {
 
 const BASE = "https://connecta.test";
 const URL_UNDER_TEST = "https://downstream.test/mcp";
-const CREDENTIAL_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 /** One captured downstream request: who it claimed to be, and what it asked. */
 interface Captured {
@@ -370,7 +370,7 @@ describe("remoteMcp() credential auth — a value a header cannot carry", () => 
       auth: { type: "credential" },
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("down", MALFORMED, "user_1");
     const registry = makeRegistry([connector], {
       storage,
@@ -436,7 +436,7 @@ describe("remoteMcp() credential auth — the Test action", () => {
         connector.testCredential = (value, ctx) => testCredential(value, { ...ctx });
       }
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("down", "stored-secret", "operator");
       const connecta = createTestConnecta({
         connectors: [connector],
@@ -502,7 +502,7 @@ describe("remoteMcp() credential auth — through the deployment", () => {
       auth: { type: "credential" },
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     const registry = makeRegistry([connector], {
       storage,
       credentialVault: vault,
@@ -534,7 +534,7 @@ describe("remoteMcp() credential auth — through the deployment", () => {
       },
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("down", "do-not-return-this-secret", "user_1");
     const mt = createMetaTools(makeRegistry([connector], { storage, credentialVault: vault }), BASE, {
       credentialHandoffUrl: new URL("/", BASE).toString(),
@@ -661,7 +661,7 @@ describe("remoteMcp() downstream OAuth — sealed at rest through the deployment
     const connecta = createTestConnecta({
       connectors: [remoteMcp("svc", { url: URL_UNDER_TEST, auth: { type: "oauth" } })],
       storage,
-      vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       auth: operator,
       maintainers: ["user_1"],
       publicUrl: BASE,
@@ -784,7 +784,7 @@ describe("remoteMcp() credential auth — test then save", () => {
   async function deployment(versionNegotiation: "legacy" | "auto") {
     const connector = remoteMcp("down", { url: URL_UNDER_TEST, auth: { type: "credential" }, versionNegotiation });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("down", STORED, "operator");
     const logged: unknown[] = [];
     const logger = {

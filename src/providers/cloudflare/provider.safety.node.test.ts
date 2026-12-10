@@ -8,7 +8,7 @@ import { connectorContext } from "../../../test/fixtures/misc.js";
 import { describeValueSafety } from "../../../test/fixtures/value-safety.js";
 import { cloudflare } from "./index.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { makeRegistry, silentLogger } from "../../../test/helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "../../../test/helpers.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { CredentialVault } from "../../credentials.js";
 import { createExecuteTool } from "../../execute.js";
@@ -84,7 +84,7 @@ describe("INV-5: a program on a Global API Key connection", () => {
   const writes = async (...records: Record<string, unknown>[]) => writesAs(EMAIL, ...records);
   const writesAs = async (email: string, ...records: Record<string, unknown>[]) => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll("cf", { email, apiKey: API_KEY }, "operator");
     const connector = cloudflare("cf", {
       purpose: "Legacy estate",

@@ -11,9 +11,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { BASE, connectorIds, registry, type SearchResult, textOf } from "./fixtures/meta-tools.js";
-import { activitySink, authConnector, calcConnector, makeRegistry, required } from "./helpers.js";
-
-const CREDENTIAL_KEY = Buffer.alloc(32, 11).toString("base64");
+import { activitySink, authConnector, calcConnector, makeRegistry, required, TEST_VAULT_KEY } from "./helpers.js";
 
 describe("skills", () => {
   const NOTES_GUIDE = `# Notes usage
@@ -336,7 +334,7 @@ describe("stored credential drift", () => {
       call: async (_name, _args, ctx) => ctx.credential!.getAll(),
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll("drift", { apiKey: "old-key" }, "user_1");
     const registry = makeRegistry([connector], {
       storage,
@@ -474,7 +472,7 @@ describe("authorize_connector", () => {
       ],
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll(
       "static",
       {

@@ -4,13 +4,12 @@ import { machineAuth } from "../helpers/machine-auth.js";
 import { api } from "../../src/connectors/api.js";
 import { memoryStorage } from "../../src/storage/memory.js";
 import type { Connector } from "../../src/types.js";
-import { createTestConnecta, silentLogger } from "../helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "../helpers.js";
 import { fakeClerkAuth } from "./http.js";
 
 export const TOKEN = "test-token-123";
 export const BASE = "https://connecta.test";
-export const CREDENTIAL_KEY =
-  "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+export const CREDENTIAL_KEY = TEST_VAULT_KEY;
 
 export const CLERK_OPTIONS = {
   frontendApiUrl: "https://clerk.example.com",

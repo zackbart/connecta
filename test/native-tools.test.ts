@@ -150,31 +150,7 @@ async function rpc(
   modern = true,
   capabilities: object = {},
 ) {
-  const headers = new Headers({
-    "Content-Type": "application/json",
-    Accept: "application/json, text/event-stream",
-    Authorization: `Bearer ${token}`,
-  });
-  let body: Record<string, unknown> = { jsonrpc: "2.0", id: 1, method, params };
-  if (modern) {
-    headers.set("MCP-Protocol-Version", "2026-07-28");
-    headers.set("Mcp-Method", method);
-    const name = (params as { name?: unknown }).name;
-    if (typeof name === "string") headers.set("Mcp-Name", name);
-    body = {
-      ...body,
-      params: {
-        ...params,
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": capabilities,
-        },
-      },
-    };
-  }
-  return readJsonRpc(
-    await c.fetch(new Request(`${BASE}/agent/${pool}`, { method: "POST", headers, body: JSON.stringify(body) })),
-  );
+  return readJsonRpc(await c.fetch(mcpRpc(method, params, { agentPool: pool, token, id: 1, modern, capabilities })));
 }
 
 async function admitted() {
@@ -276,19 +252,7 @@ describe("native tool surface", () => {
       logger: silentLogger,
     });
     const send = async (method: string, params: object) =>
-      readJsonRpc(
-        await c.fetch(
-          new Request(`${BASE}/mcp`, {
-            method: "POST",
-            headers: {
-              Authorization: "Bearer bob",
-              "Content-Type": "application/json",
-              Accept: "application/json, text/event-stream",
-            },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-          }),
-        ),
-      );
+      readJsonRpc(await c.fetch(mcpRpc(method, params, { token: "bob", id: 1 })));
     const listed = await send("tools/list", {});
     expect(listed.result.tools.map((t: { name: string }) => t.name)).toContain("notes__read");
     expect(listed.result.tools.map((t: { name: string }) => t.name)).not.toContain("execute_code");
