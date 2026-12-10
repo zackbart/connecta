@@ -4,13 +4,9 @@ import { fileURLToPath } from "node:url";
 
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Provider-local eval wiring (eval/support/provider-eval.ts): file → the export it must declare. */
 export const EVAL_FILES = { "fake.ts": "evalFake", "tasks.ts": "evalTasks", "deploy.ts": "evalDeploy" };
-/** The optional dedicated `worker-<name>` smoke composition. */
 export const EVAL_WORKER = "worker.ts";
 
-// Discovery reads files only. Definitions and fixtures are loaded by consumers
-// after the generated skill modules have been computed.
 export async function discoverProviders(root = repositoryRoot) {
   const directory = join(root, "src", "providers");
   const entries = await readdir(directory, { withFileTypes: true });

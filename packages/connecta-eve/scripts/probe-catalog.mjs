@@ -1,5 +1,3 @@
-// Local, real-Eve contract probe. Requires built core/helper and Node 24.
-// A deterministic LanguageModelV4 transport drives Eve; no model quality claim.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -10,6 +8,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+const eveDynamicEvaluate = Symbol.for("eve.dynamic");
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -38,9 +38,6 @@ const save = (name, value) => writeFile(join(output, name), `${JSON.stringify(va
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, encoding: "utf8", timeout: 180_000 });
 await mkdir(output, { recursive: true });
 
-// Same public Eve/client + dev-server recipe as the retained 40-tool harness.
-// This transport exercises the public LanguageModel interface accepted by
-// defineAgent. Usage is deliberately unknown: bytes are not token estimates.
 const modelSource = `
 export default {
   specificationVersion: "v4", provider: "connecta-offline", modelId: "scripted-contract-v1", supportedUrls: {},
@@ -85,7 +82,6 @@ async function boot(consumer, url, token, transport) {
   const { Client } = await import(pathToFileURL(require.resolve("eve/client")));
   const eveRoot = join(consumer, "node_modules/eve");
   const port = await unusedPort();
-  // Do not inherit any gateway/model credentials from the invoking shell.
   const env = Object.fromEntries(
     ["PATH", "HOME", "TMPDIR", "LD_PRELOAD"].filter((key) => process.env[key]).map((key) => [key, process.env[key]]),
   );
@@ -139,7 +135,6 @@ async function boot(consumer, url, token, transport) {
   }
 }
 
-/** The claims the helper's guide makes about Eve, read from what real Eve sent. */
 function assertEveContract({ modelRequests, sequence, surface, tool, wire }) {
   for (const { prompt } of modelRequests) {
     const system = prompt
@@ -153,7 +148,6 @@ function assertEveContract({ modelRequests, sequence, surface, tool, wire }) {
       surface === "meta" ? /eve__search sees only Connecta's routing tools/ : /"connecta__<connector>__WRITE__<tool>"/,
     );
   }
-  // Tool results sit in later requests, keyed by the probe's own call ids.
   const results = new Map(
     modelRequests
       .at(-1)
@@ -169,7 +163,6 @@ function assertEveContract({ modelRequests, sequence, surface, tool, wire }) {
     return output.value;
   };
   if (surface === "meta") {
-    // Only tools named connecta__<routing tool>, never a downstream operation.
     const downstream = searchOf(tool(0));
     assert.deepEqual(downstream.results, [], "A downstream name must not match on a meta pool");
     assert.equal(downstream.searched, 7, "Eve searched the routing tools, not an empty catalog");
@@ -199,7 +192,6 @@ async function cell(consumer, count, surface) {
   const wire = [];
   const tool = (index) => `lookup_${String(index).padStart(4, "0")}`;
   const address = (index) => `crm.${tool(index)}`;
-  // Stable arithmetic fixture, seed 1040, realistic bounded input schemas.
   const value = (index, args) => ({
     id: args.id,
     index,
@@ -340,8 +332,7 @@ async function cell(consumer, count, surface) {
         memos.set(memoKey, await fn({ idempotencyKey: memoKey, abortSignal: new AbortController().signal }));
       return memos.get(memoKey);
     };
-    // Eve keys a defineDynamic() function by this registered symbol.
-    const evaluate = (id) => guidance[Symbol.for("eve.dynamic")]({ memo, turn: { id, status: "running", input: [] } });
+    const evaluate = (id) => guidance[eveDynamicEvaluate]({ memo, turn: { id, status: "running", input: [] } });
     const instructions = await evaluate("probe_1");
     assert.match(instructions.content, /Seeded CRM/);
     const guidanceMs = performance.now() - guidanceStart;
@@ -408,7 +399,6 @@ async function cell(consumer, count, surface) {
     assert.equal(paged.bytes, surface === "native" ? 24_000 : 12_000);
     assert.equal(paged.hasMore, true);
     assert.equal(ledger.length, 10, "Paging must never re-dispatch the original call");
-    // Retain genuine model inputs/results as evidence. No synthetic event log.
     const modelRequests = [];
     const transportErrors = [];
     const sequence =
@@ -416,7 +406,6 @@ async function cell(consumer, count, surface) {
         ? [
             ["eve__search", { query: "connecta__call_tool" }],
             ["connecta__call_tool", { address: address(count - 1), args: { id: "eve-read" }, resultMode: "value" }],
-            // A downstream name: the guide promises this search reaches routing tools only.
             ["eve__search", { query: tool(0) }],
             ["eve__search", { query: "connecta__execute_code" }],
             [
@@ -429,7 +418,6 @@ async function cell(consumer, count, surface) {
         : [
             ["eve__search", { query: `connecta__crm__${tool(count - 1)}` }],
             [`connecta__crm__${tool(count - 1)}`, { id: "eve-read" }],
-            // The guide's scoped search and write name, both through eve__tool.
             ["eve__search", { query: "connecta__crm__WRITE__" }],
             [`connecta__crm__WRITE__${tool(1)}`, { id: "eve-write" }],
             ...(surface === "native-code"
@@ -484,12 +472,10 @@ async function cell(consumer, count, surface) {
     const eveStart = performance.now();
     const signal = AbortSignal.timeout(90_000);
     const created = await eve.client.sessions.create({ message: "Run the deterministic catalog contract.", signal });
-    // The stream reads through the delivery's settlement, so it ends with it.
     const events = [];
     const streamed = (async () => {
       for await (const event of created.delivery.stream({ signal })) events.push(event);
     })();
-    // Await both together so a failed stream read cannot reject unhandled.
     const [result] = await Promise.all([created.delivery.result({ signal }), streamed]);
     const eveTurnMs = performance.now() - eveStart;
     await save(`${surface}-${count}-attempt.json`, {

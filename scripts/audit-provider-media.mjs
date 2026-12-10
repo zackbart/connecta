@@ -1,10 +1,9 @@
-// Enumerate non-JSON success media without moving a provider's pin.
-// Usage: node scripts/audit-provider-media.mjs <provider> <exact-pin-document>
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 
 const [provider, file] = process.argv.slice(2);
-if (!/^[a-z-]+$/.test(provider ?? "") || !file) throw Error("Supply a provider and its exact pinned document.");
+if (!/^[a-z-]+$/.test(provider ?? "") || !file)
+  throw Error("Usage: node scripts/audit-provider-media.mjs <provider> <exact-pin-document>");
 const pin = JSON.parse(readFileSync(new URL(`../src/providers/${provider}/evidence/openapi.json`, import.meta.url)));
 const bytes = readFileSync(file);
 if (`sha256:${createHash("sha256").update(bytes).digest("hex")}` !== pin.digest) throw Error("Wrong pin.");

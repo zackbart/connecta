@@ -1,17 +1,7 @@
-// The offline structure of a drift.json record for
-// version 2. One validator serves `providers:check` (drift-check.mjs), the
-// provider-standard suite (test/provider-standard.ts, on Node and workerd) and
-// `providers:generate`, which refuses a record before writing it, so a
-// record the generator accepts is one `providers:check` can read. Pure: no
-// filesystem, network, or clock beyond the caller's `today`.
-
 export const DRIFT_VERSION = 2;
-/** An operation key: `"METHOD /path"`, the kit manifest's spelling. */
 const OPERATION = /^(GET|HEAD|POST|PUT|PATCH|DELETE) (\/\S*)$/;
-/** Evidence that is malformed before any vendor is read. */
 export class EvidenceError extends Error {}
 
-/** A supplemental pin names a sibling document, never a path or primary evidence. */
 export function supplementalDocument(pin) {
   return typeof pin === "string" &&
     /^[a-z][a-z0-9-]*\.json$/.test(pin) &&
@@ -20,7 +10,6 @@ export function supplementalDocument(pin) {
     : undefined;
 }
 
-/** The exact evidence inventory the generator hashes and offline rules expect. */
 export function hashedEvidence(files) {
   return files
     .filter((file) => {
@@ -57,7 +46,6 @@ export function validSupplementalPin(pin) {
   );
 }
 
-/** A composition names reviewed sibling pins and literal API prefixes, never a combined public URL. */
 export function validOpenApiComposition(source) {
   return (
     source !== null &&
@@ -84,18 +72,15 @@ export function validOpenApiComposition(source) {
   );
 }
 
-/** `{ method, path }` of an operation key, or undefined when it is not one. */
 export function parseOperation(key) {
   const match = typeof key === "string" ? OPERATION.exec(key) : null;
   return match ? { method: match[1], path: match[2] } : undefined;
 }
 
-/** Whole days from a `YYYY-MM-DD` day to `now`, in UTC. */
 export function daysSince(day, now = new Date()) {
   return Math.floor((now.getTime() - Date.parse(`${day}T00:00:00Z`)) / 86_400_000);
 }
 
-/** `/people/v2/people/{person_id}` → `people`; the version segment is fixed. */
 export function productOf(path) {
   return /^\/([a-z-]+)\/v2(?:\/|$)/.exec(path)?.[1];
 }
@@ -104,7 +89,6 @@ function require(condition, detail) {
   if (!condition) throw new EvidenceError(detail);
 }
 
-/** A record's version, provider, and non-empty checks; version 2 adds its generated block. */
 export function validateRecord(record, name) {
   require((record?.version === 1 || record?.version === DRIFT_VERSION) &&
     record.provider === name &&
@@ -114,7 +98,6 @@ export function validateRecord(record, name) {
   if (record.version === DRIFT_VERSION) validateGenerated(record);
 }
 
-/** D2 checks; folder context also verifies provider kind and evidence-file coverage. */
 export function generatedProblems(recordValue, { files } = {}) {
   const found = [];
   const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -146,13 +129,11 @@ export function generatedProblems(recordValue, { files } = {}) {
   return found;
 }
 
-/** A version-2 record's generated block, which only providers:generate writes. */
 function validateGenerated(record) {
   const problems = generatedProblems(record);
   require(problems.length === 0, problems.join("; "));
 }
 
-/** Reject version-2 evidence that keeps a version-1 shape. */
 function validateV2Check(record, check, today) {
   require(check && typeof check === "object", "check must be an object");
   const keys = new Set();
@@ -195,13 +176,6 @@ function validateV2Check(record, check, today) {
   }
 }
 
-/**
- * A check as the version-1 checkers read it. Version 2 keeps no hand-typed
- * lists, so its endpoint rows and reference pages come from
- * the generated block and the rows.
- * `today` is the `YYYY-MM-DD` day a manual check is checked
- * against.
- */
 export function checkView(record, check, { today = new Date().toISOString().slice(0, 10) } = {}) {
   if (record.version !== DRIFT_VERSION) return check;
   validateV2Check(record, check, today);
@@ -220,11 +194,6 @@ export function checkView(record, check, { today = new Date().toISOString().slic
   return check;
 }
 
-/**
- * Reject missing vendor evidence before network access; config is never
- * guessed. `recording` admits an endpoint row whose contract `--record` has
- * not yet written.
- */
 export function validateCheck(check, recording, version = 1) {
   const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
   const strings = (value) =>
@@ -293,11 +262,6 @@ export function validateCheck(check, recording, version = 1) {
   }
 }
 
-/**
- * Every structural problem `providers:check` would report for a record
- * before reading a vendor, as `checks[<index>]: <detail>` (or the detail
- * alone for the record itself). Empty when the record is readable.
- */
 export function driftRecordProblems(record, name, { today, recording = false } = {}) {
   try {
     validateRecord(record, name);

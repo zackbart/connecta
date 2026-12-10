@@ -40,7 +40,7 @@ test(
       const first = start(false);
       const pid = await first.ready;
       const second = start(false);
-      await second.ready; // same-checkout readers proceed while the first is live
+      await second.ready;
       const lock = join(dir, "node_modules/.cache/connecta-eval-runtime.flock");
       assert.equal(spawnSync("flock", ["-n", "-x", lock, "true"]).status, 1, "build must be excluded by readers");
       const build = start(true);
@@ -49,19 +49,19 @@ test(
         acquired = true;
       });
       const separate = start(true, other);
-      await separate.ready; // another checkout never queues behind this one
+      await separate.ready;
       assert.equal(acquired, false, "exclusive build entered while eval readers were active");
       second.child.stdin.end();
       await second.exited;
       assert.equal(acquired, false, "build entered while one reader remained");
-      process.kill(pid, "SIGKILL"); // kill the actual OS lock holder, bypassing all exit hooks
+      process.kill(pid, "SIGKILL");
       await first.exited;
       const buildPid = await build.ready;
       assert.equal(spawnSync("flock", ["-n", "-s", lock, "true"]).status, 1, "eval must be excluded by a build");
       process.kill(buildPid, "SIGKILL");
       await build.exited;
       const successor = start(true);
-      await successor.ready; // no stale owner directory or 30-minute delay
+      await successor.ready;
       successor.child.stdin.end();
       separate.child.stdin.end();
       await Promise.all([successor.exited, separate.exited]);
@@ -102,7 +102,6 @@ test("a command retains its lease after wrapper SIGKILL", { timeout: 30_000 }, a
       "wrapper death must not unlock a still-running command",
     );
     process.kill(Number(pid), "SIGKILL");
-    // Wait for the kernel to close the dying command's descriptors.
     let status;
     for (let attempt = 0; attempt < 100; attempt++) {
       status = spawnSync("flock", ["-n", "-x", lock, "true"]).status;

@@ -96,8 +96,6 @@ test("printed git command restores byte-identical committed inputs after a parti
         readFileSync(join(root, file)),
       ]),
     );
-    // Patch the actual CLI's filesystem boundary without relying on platform
-    // permissions or immutable-file support. The first unlink must land.
     const fault = join(root, "fault.mjs");
     writeFileSync(
       fault,
@@ -135,7 +133,6 @@ syncBuiltinESMExports();
       if (!interrupted) assert.ok(result.stderr.includes(`Recover with: ${recovery}`));
       assert.equal(readdirSync(join(root, ".changes")).includes("a.md"), false);
       assert.match(readFileSync(join(root, "CHANGELOG.md"), "utf8"), /## 0\.29\.0/);
-      // Restore both index and worktree, even if the partial state was staged.
       git("add", "CHANGELOG.md", ".changes");
       git(...recovery.split(" ").slice(1));
       assert.deepEqual(readdirSync(join(root, ".changes")).sort(), names);

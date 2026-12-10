@@ -16,7 +16,6 @@ const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 const rootManifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const templateManifest = JSON.parse(await readFile(join(root, "templates", "node", "package.json"), "utf8"));
 
-/** Run inside the generated image, using only installed public entrypoints. */
 async function checkContainerTransport() {
   const assert = (await import("node:assert/strict")).default;
   const { createServer } = await import("node:http");
@@ -90,7 +89,6 @@ async function checkContainerTransport() {
   console.log("container owned transport: undici 6.29.1; one physical write after 421, 503 and reset");
 }
 
-/** Exercise the packed adapters, including absolute CAS insert and update. */
 async function checkAbsoluteExpiry(storage) {
   if (storage.capabilities?.absoluteExpiry !== true) throw new Error("missing absoluteExpiry capability");
   const future = Date.now() + 60_000;
@@ -143,8 +141,6 @@ async function assertInstallScriptsApproved(directory, manifest) {
   for (const [path, entry] of Object.entries(lock.packages ?? {})) {
     if (!path || !entry?.hasInstallScript) continue;
     const installedManifestPath = join(directory, path, "package.json");
-    // Lockfiles retain optional packages for every platform. A package npm did
-    // not install here cannot run a script here and has no manifest to inspect.
     if (!existsSync(installedManifestPath)) continue;
     const installedManifest = JSON.parse(await readFile(installedManifestPath, "utf8"));
     const declaresInstallScript = ["preinstall", "install", "postinstall"].some(
@@ -186,8 +182,6 @@ function expectFailure(command, args, cwd, expected, env = {}, timeout = 10_000)
   }
 }
 
-// Release-order comparison over `major.minor.patch`, which is all the peer
-// ranges and the registry's version list need.
 function compareVersions(left, right) {
   const parse = (value) => value.split("-")[0].split(".").map(Number);
   const [a, b] = [parse(left), parse(right)];
@@ -222,9 +216,7 @@ async function waitForHealth(url, child, output) {
         signal: AbortSignal.timeout(500),
       });
       if (response.ok) return;
-    } catch {
-      // Startup is still in progress.
-    }
+    } catch {}
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
   }
   throw new Error(`Generated deployment did not become healthy within 15s:\n${output()}`);
@@ -247,9 +239,7 @@ async function waitForContainerHealth(url, timeoutMs, describe) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1_000) });
       if (response.ok) return;
-    } catch {
-      // The container is still starting.
-    }
+    } catch {}
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
   }
   throw new Error(`Generated container did not become healthy within ${timeoutMs}ms:\n` + describe());
@@ -305,9 +295,6 @@ try {
   const edgeAuthArchive = join(work, edgeAuth.filename);
   const edgeAuthOverride = (spec = `file:${edgeAuthArchive}`) => ({ "@zackbart/edge-auth": spec });
   const paths = new Set(packed.files.map((file) => file.path));
-  // The generated operator UI bundle is an internal string constant no export
-  // reaches, so the build prunes its declaration with every other unreachable
-  // one (scripts/prune-declarations.mjs). Packed, it means pruning stopped.
   if (paths.has("dist/operator-ui/generated.d.ts")) {
     throw new Error(
       "Packed package ships dist/operator-ui/generated.d.ts; the build should have pruned it as unreachable",
@@ -321,7 +308,6 @@ try {
   }
   const testFile = [...paths].find((path) => path.startsWith("test/"));
   if (testFile) throw new Error(`Packed package ships repository-only ${testFile}`);
-  // Provider-local eval wiring (src/providers/<name>/eval/) is harness code.
   const harness = [...paths].find((path) => /^dist\/providers\/[^/]+\/eval\//.test(path));
   if (harness) throw new Error(`Packed package ships provider eval wiring ${harness}`);
 
@@ -377,11 +363,6 @@ try {
     }
   }
   for (const path of paths) {
-    // The tarball is built output, not a checkout (#346). No code export
-    // leaves dist/ — only the manifest data export resolves to the package
-    // root (#374) — so src/ served nothing but the source and declaration
-    // maps that pointed back at it, and both went with it. A packed .map is
-    // therefore either dangling or a sign the build config drifted back.
     if (
       path.startsWith("src/") ||
       path.endsWith(".map") ||
@@ -390,22 +371,12 @@ try {
     ) {
       throw new Error(`Source-only file leaked into the package: ${path}`);
     }
-    // The hero image is 230 KB of README decoration. npmjs.com resolves the
-    // README's relative image path against the repository, so the package page
-    // still renders it without every install paying for it (#346).
     if (path.startsWith("assets/")) {
       throw new Error(`README-only asset leaked into the package: ${path}`);
     }
-    // Two deployment shapes, no third: the Node one is the template (Docker
-    // files included), the Worker one is the example. A packed examples/node
-    // or examples/docker means a redundant scaffold grew back (#344).
     if (path.startsWith("examples/node/") || path.startsWith("examples/docker/")) {
       throw new Error(`Redundant deployment scaffold leaked into ${path}`);
     }
-    // A Cloudflare-named connector or storage path fails anywhere in the
-    // package, `dist/` and `examples/` alike (#377). The supported platform
-    // storage is the explicit `/d1` and `/sqlite` subpaths; Workers KV is no
-    // longer supported, so no KV adapter may grow back under either tree.
     if (
       path.includes("connectors/cloudflare") ||
       path.includes("storage/cloudflare") ||
@@ -415,10 +386,6 @@ try {
       throw new Error(`Platform-specific implementation leaked into ${path}`);
     }
   }
-  // Every guide that exists ships. A `!documentation/...` negation in `files`
-  // is how one silently stops shipping, and an excluded guide is worse than a
-  // missing one: the guides that do ship link to it, and a consumer has no git
-  // history to recover it from (#346).
   for (const guide of await readdir(join(root, "documentation"))) {
     if (!guide.endsWith(".md")) continue;
     if (!paths.has(`documentation/${guide}`)) {
@@ -428,14 +395,6 @@ try {
       );
     }
   }
-  // Knowing which guides ship is not knowing whether the ones that ship point
-  // somewhere a consumer can follow. A packed doc linking an unpacked file is
-  // the same defect one indirection out — the reader clicks and lands nowhere
-  // (#346) — and so is one linking `test/`, `scripts/`, or the README hero,
-  // none of which the tarball carries (#378). The rule those all answer to
-  // lives in check-doc-links --packed
-  // and reads the same packed list this pack just produced; a link the tarball
-  // cannot satisfy either ships its target or becomes a github.com URL.
   const packedManifest = join(work, "packed-paths.txt");
   await writeFile(packedManifest, [...paths].join("\n"));
   run(
@@ -657,8 +616,6 @@ try {
 `,
   );
   run(npm, ["install", "--ignore-scripts", "--omit=optional", archive], work);
-  // The declarations a consumer compiles against, as installed: no Effect
-  // type anywhere under dist/, reachable or not, and nothing left unpruned.
   run(
     process.execPath,
     [join(root, "scripts", "check-declarations.mjs"), "--dist", join(work, "node_modules", "@zackbart", "connecta")],
@@ -670,8 +627,6 @@ try {
       throw new Error("Packed gate declarations reference consumer Clerk types: " + declaration);
     }
   }
-  // One Effect, at the exact pinned version. A second copy means two
-  // runtimes whose fibers, services, and errors do not recognize each other.
   const effectPin = rootManifest.dependencies?.effect ?? "";
   const installedEffect = JSON.parse(
     await readFile(join(work, "node_modules", "effect", "package.json"), "utf8"),
@@ -713,9 +668,6 @@ try {
     throw new Error("Initializer did not link CLAUDE.md to AGENTS.md");
   }
 
-  // The Worker example has no initializer. A deployment copies it out of the
-  // tarball with the README's commands, and its renamed `gitignore` must keep
-  // Alchemy's plaintext local state and every local secret file out of git.
   if (packed.filename !== `zackbart-connecta-${packed.version}.tgz`) {
     throw new Error(`The Worker README's copy step names a different tarball than ${packed.filename}`);
   }
@@ -740,7 +692,6 @@ try {
     await mkdir(dirname(join(workerCopy, path)), { recursive: true });
     await writeFile(join(workerCopy, path), "secret\n");
   }
-  // Only the copy's own .gitignore counts, never this machine's global excludes.
   const untracked = run(
     "git",
     ["-c", `core.excludesFile=${devNull}`, "ls-files", "--others", "--exclude-standard"],
@@ -754,16 +705,12 @@ try {
     if (!untracked.includes(kept)) throw new Error(`Copied Worker example ignores ${kept}`);
   }
 
-  // Substitute the tarball under test for the registry pin, then exercise the
-  // generated deployment exactly as a consumer would.
   generatedPackage.dependencies["@zackbart/connecta"] = `file:${archive}`;
   generatedPackage.overrides = edgeAuthOverride();
   await writeFile(join(work, "generated-deployment", "package.json"), JSON.stringify(generatedPackage, null, 2) + "\n");
   const generatedRoot = join(work, "generated-deployment");
   run(npm, ["install", "--ignore-scripts"], generatedRoot);
   await assertInstallScriptsApproved(generatedRoot, generatedPackage);
-  // Deployments point their own agent guidance at this installed path for the
-  // agent pool layout, and the generated AGENTS.md names it (#837 P7).
   const layoutReference = "node_modules/@zackbart/connecta/documentation/auth.md#organizing-an-agents-pools";
   const installedAuthGuide = await readFile(join(generatedRoot, layoutReference.split("#")[0]), "utf8");
   if (!/^### Organizing an agent's pools$/m.test(installedAuthGuide)) {
@@ -773,9 +720,6 @@ try {
     throw new Error("Generated AGENTS.md does not point at the installed agent pool layout");
   }
   run(npm, ["run", "typecheck"], generatedRoot);
-  // The published configuration contract, compiled the way a consumer
-  // compiles it: ConnectaConfig is derived from one schema, so its shape is
-  // checked by the type checker rather than by scraping declaration text.
   await writeFile(
     join(generatedRoot, "src", "config-contract.ts"),
     [
@@ -896,8 +840,6 @@ try {
   if (!generatedEntry.includes(configImport)) {
     throw new Error("Generated entry no longer imports src/connecta.config.ts");
   }
-  // A variant configuration beside the real one, started by a copy of the
-  // entry that imports it instead.
   const writeVariant = async (name, config) => {
     await writeFile(join(generatedRoot, "src", `${name}.config.ts`), config);
     await writeFile(
@@ -906,8 +848,6 @@ try {
     );
     return `src/${name}.ts`;
   };
-  // Strip the comment with the line it annotates; leaving it orphaned above a
-  // deleted executor would make the fixture read as a deliberate omission.
   const executorLine =
     "    // Required: model-written programs run in a bounded QuickJS child.\n    executor: quickJsExecutor(),\n";
   if (!generatedConfig.includes(executorLine)) {
@@ -975,8 +915,6 @@ try {
       }
     }
   };
-  // The npm scripts must take PORT, the database path and doctor's token from
-  // .env alone; the default ./.connecta.sqlite must never appear.
   const generatedEnvFile = join(generatedRoot, ".env");
   const defaultDatabase = join(generatedRoot, ".connecta.sqlite");
   const envFileDatabase = join(generatedRoot, "env-file-state.sqlite");
@@ -1085,12 +1023,8 @@ try {
     await rm(generatedEnvFile, { force: true });
   }
 
-  // Exercise the installed package and real QuickJS with an original v0.23
-  // secret. Only the template's access-token module, over the existing
-  // database, can admit this doctor request; CONNECTA_TOKEN has no server role.
   const legacyTokens = JSON.parse(await readFile(join(root, "test", "fixtures", "access-tokens-v023.json"), "utf8"));
   const legacyState = join(generatedRoot, "legacy-token-state.sqlite");
-  // These supported token records already live in SQLite; the pre-SQLite importer is retired.
   run(
     process.execPath,
     [
@@ -1131,7 +1065,6 @@ try {
   try {
     await waitForHealth(`http://127.0.0.1:${legacyPort}/health`, legacyDeployment, () => legacyOutput);
     await assertClosed(`http://127.0.0.1:${legacyPort}`);
-    // Tokens from before agents refuse until trusted provisioning binds one.
     for (const entry of [legacyTokens.bound, legacyTokens.unbound]) {
       if (legacyDoctor(entry.token).status === 0) throw new Error("A token issued before agents admitted unbound");
     }
@@ -1164,11 +1097,6 @@ try {
     await rm(generatedEnvFile, { force: true });
   }
 
-  // The generated deployment is also the container: `connecta init` ships the
-  // Dockerfile and Compose file, so the source that just answered over tsx has
-  // to answer again from `docker compose up` (#344). Docker is not a
-  // prerequisite for running a release check on a laptop, but CI has it and
-  // must not quietly skip the shape it is verifying.
   if (!dockerReady()) {
     if (process.env.CI || process.env.CONNECTA_REQUIRE_DOCKER === "1") {
       throw new Error(
@@ -1193,14 +1121,7 @@ try {
     generatedPackage.dependencies["@zackbart/connecta"] = `file:./${packed.filename}`;
     generatedPackage.overrides = edgeAuthOverride(`file:./${edgeAuth.filename}`);
     await writeFile(join(generatedRoot, "package.json"), JSON.stringify(generatedPackage, null, 2) + "\n");
-    // `connecta init` leaves no lockfile, and the local install above wrote one
-    // pinned to a tarball outside the build context. Remove it so the image
-    // resolves exactly what a freshly initialized project resolves.
     await rm(join(generatedRoot, "package-lock.json"), { force: true });
-    // The pin now points at a tarball that is not on the registry yet, so the
-    // build context has to carry it — the same substitution the local run
-    // above makes, one line earlier in the image. Everything else about the
-    // shipped Dockerfile is exercised unmodified.
     const dockerfilePath = join(generatedRoot, "Dockerfile");
     const dockerfile = await readFile(dockerfilePath, "utf8");
     const manifestCopy = "COPY package.json package-lock.json* ./\n";
@@ -1216,8 +1137,6 @@ try {
     );
 
     const containerPort = await freePort();
-    // Inject a static value only in the smoke fixture to prove even an
-    // inherited CONNECTA_TOKEN cannot become server authentication.
     const staticEnvOverride = join(generatedRoot, "static-env.override.yml");
     await writeFile(
       staticEnvOverride,
@@ -1297,8 +1216,6 @@ try {
         composeEnv,
       );
       assertContainerDoctor(legacyTokens.unbound.token);
-      // A trusted one-shot container, using the installed package API and the
-      // service's named volume, exactly as the template documents.
       const containerToken = provisionedToken(
         run(
           "docker",
@@ -1356,7 +1273,6 @@ try {
         ).trim(),
       );
 
-      // Stop with an admitted, running sandbox rather than only an idle pool.
       const activeProgram = fetch(`http://127.0.0.1:${containerPort}/agent/local-machine`, {
         method: "POST",
         headers: {
@@ -1460,23 +1376,11 @@ try {
       throw new Error(`Packed executor declarations are missing: ${declaration}`);
     }
   }
-  for (const dependency of [
-    "@clerk/backend",
-    // Declaring the Workers executor as an optional peer (#376) publishes a
-    // range without putting the package in anyone's install; a default
-    // install still resolves no executor at all.
-    "@cloudflare/codemode",
-    "quickjs-emscripten",
-    "undici",
-    "yaml",
-  ]) {
+  for (const dependency of ["@clerk/backend", "@cloudflare/codemode", "quickjs-emscripten", "undici", "yaml"]) {
     if (existsSync(join(work, "node_modules", dependency))) {
       throw new Error(`Optional peer ${dependency} was installed with core`);
     }
   }
-  // The Cloudflare connection is hand-written fetch, not an SDK wrapper: the
-  // provider SDK must be absent even as a transitive install, and smoke.mjs
-  // still constructs the connector below.
   if (existsSync(join(work, "node_modules", "cloudflare"))) {
     throw new Error("Cloudflare SDK was installed with the package");
   }
@@ -1516,11 +1420,6 @@ try {
   );
   run(process.execPath, ["optional.mjs"], work);
 
-  // A Workers deployment installs its executor by hand, so the peer range in
-  // the manifest is the only thing that can tell it whether this release
-  // supports the version it picked (#376). Prove both directions against the
-  // registry rather than trusting the declaration: an unsupported version has
-  // to stop the install, and a supported one has to install in silence.
   const codemodeRange = rootManifest.peerDependencies?.["@cloudflare/codemode"];
   if (!codemodeRange) {
     throw new Error(

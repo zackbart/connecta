@@ -1,4 +1,3 @@
-// Optional contributor fixture; run the reviewed official runner outside this checkout.
 import { createTestConnecta, silentLogger } from "../test/helpers.js";
 import { api } from "../src/connectors/api.js";
 import { listen } from "../src/node.js";

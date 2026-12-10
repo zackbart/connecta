@@ -14,7 +14,6 @@ const source = `// Generated from package.json by scripts/generate-version.mjs.
 export const CONNECTA_VERSION = ${JSON.stringify(version)};
 `;
 const check = process.argv.includes("--check");
-// Worker evals bundle src/ under wrangler's watcher, which reloads on any write.
 for (const path of ["src/version.ts", "bin/version.mjs", "packages/connecta-eve/src/version.ts"]) {
   const target = new URL(path, root);
   if ((await readFile(target, "utf8").catch(() => undefined)) === source) continue;
