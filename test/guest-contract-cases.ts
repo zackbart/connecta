@@ -910,15 +910,15 @@ export async function checkDispatchGateAfterAuth(executor: Executor): Promise<vo
 
 export async function checkDispatchGateAfterCatalog(executor: Executor): Promise<void> {
   const now = Date.now.bind(Date);
-  const clockJump = vi.spyOn(Date, "now");
+  const clockJumpSinceWorkerdHoldsTimeStillThroughSyncWork = vi.spyOn(Date, "now");
   const run = async (first: string) => {
-    clockJump.mockImplementation(now);
+    clockJumpSinceWorkerdHoldsTimeStillThroughSyncWork.mockImplementation(now);
     const calls: string[] = [];
     const stalled: Connector = {
       id: "stalled",
       kind: "api",
       async listTools() {
-        clockJump.mockImplementation(() => now() + 1_800);
+        clockJumpSinceWorkerdHoldsTimeStillThroughSyncWork.mockImplementation(() => now() + 1_800);
         return [readOnly("read"), { name: "write", annotations: { readOnlyHint: false } }];
       },
       async callTool(name) {
@@ -959,7 +959,7 @@ export async function checkDispatchGateAfterCatalog(executor: Executor): Promise
       next,
     });
   } finally {
-    clockJump.mockRestore();
+    clockJumpSinceWorkerdHoldsTimeStillThroughSyncWork.mockRestore();
   }
 }
 

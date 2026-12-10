@@ -16,6 +16,8 @@ interface Exchange {
 
 export default async function setup(project: TestProject) {
   const unreachable = "http://127.0.0.1:0";
+  if (new URL(unreachable).port !== "0")
+    throw new Error("Keep the unreachable origin on port zero: listen(0) never allocates it, so no fixture can reuse it.");
   const unreachableCode = await fetch(unreachable).then(
     () => {
       throw new Error("The transport fixture's unreachable origin answered.");

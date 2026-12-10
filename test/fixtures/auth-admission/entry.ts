@@ -10,7 +10,7 @@ interface Env {
 let windowHeld = false;
 let windowClosed = true;
 let enforcing = false;
-function enforceWindow(ctx: ExecutionContext) {
+function endInvocationAfterWaitUntilAsProductionDoesAndMiniflareDoesNot(ctx: ExecutionContext) {
   if (enforcing) return;
   enforcing = true;
   const prototype = Object.getPrototypeOf(ctx) as ExecutionContext;
@@ -30,7 +30,7 @@ const sentinels =
   typeof FinalizationRegistry === "function"
     ? new FinalizationRegistry<string>((name) => finalized.add(name))
     : undefined;
-function collect() {
+function collectFromTimerTaskSoTheConservativeStackScanIsShallow() {
   const gc = (globalThis as { gc?: () => void }).gc;
   if (typeof gc !== "function") throw new Error("workerd runs without --expose-gc");
   return new Promise<void>((resolve) => setTimeout(() => resolve(gc()), 0));
@@ -72,7 +72,7 @@ function connecta(env: Env): Connecta {
 
 const handler = {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    enforceWindow(ctx);
+    endInvocationAfterWaitUntilAsProductionDoesAndMiniflareDoesNot(ctx);
     return connecta(env).fetch(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
@@ -127,7 +127,7 @@ export const control = {
         .then(() => sentinel);
       ctx.waitUntil(Promise.race([held, new Promise((resolve) => setTimeout(resolve, Number(url.searchParams.get("ms") ?? 500)))]));
     } else if (url.pathname === "/collect") {
-      await collect();
+      await collectFromTimerTaskSoTheConservativeStackScanIsShallow();
       await new Promise((resolve) => setTimeout(resolve, 10));
       return Response.json({ finalized: [...finalized] });
     } else if (url.pathname === "/scheduled") {

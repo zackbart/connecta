@@ -603,25 +603,28 @@ describe("KvOAuthProvider sealed state", () => {
     await p.saveClientInformation(client, ctxA);
     const { state, url } = await publish(p, "secret-verifier");
     const key = await consentKey(state);
-    const { epoch, at } = JSON.parse(required((await storage.get(key)) ?? undefined)) as { epoch: string; at: number };
-    await storage.set(
-      key,
-      JSON.stringify({
-        connectaOAuthFlow: 1,
-        epoch,
-        at,
-        url,
-        binding: {
-          issuer: ISSUER,
-          tokenEndpoint: previousDiscovery.authorizationServerMetadata!.token_endpoint,
-          issRequired: true,
-          discovery: await oauthStateDigest(JSON.stringify(previousDiscovery)),
-          clientId: client.client_id,
-        },
-        verifier: await sealer.seal(`${key}:${epoch}`, "secret-verifier"),
-        sealed: true,
-      }),
-    );
+    const writtenToday = JSON.parse(required((await storage.get(key)) ?? undefined)) as { epoch: string; at: number };
+    const { epoch, at } = writtenToday;
+    const writtenBy040 = {
+      connectaOAuthFlow: 1,
+      epoch,
+      at,
+      url,
+      binding: {
+        issuer: ISSUER,
+        tokenEndpoint: previousDiscovery.authorizationServerMetadata!.token_endpoint,
+        issRequired: true,
+        discovery: await oauthStateDigest(JSON.stringify(previousDiscovery)),
+        clientId: client.client_id,
+      },
+      verifier: await sealer.seal(`${key}:${epoch}`, "secret-verifier"),
+      sealed: true,
+    };
+    expect(
+      writtenToday,
+      "Spell the 0.40.0 record out by hand: only its verifier was sealed and its digest covered the whole discovery JSON",
+    ).not.toMatchObject({ url, binding: { discovery: writtenBy040.binding.discovery } });
+    await storage.set(key, JSON.stringify(writtenBy040));
     const reader = provider(storage, { sealer: sealerFor() });
     expect(await reader.pendingAuthorizationUrl()).toBe(url);
     expect(await reader.verifyState(state)).toBe(true);
