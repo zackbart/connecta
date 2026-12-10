@@ -26,9 +26,8 @@ Use this reference for exact guest behavior or executor implementation.
 | Emit incremental output                     | [emit](#connectaemit), [emitted output](#emitted-output)                                                                                         |
 | Handle errors, writes, or cancellation      | [Errors](#errors), [retries](#retry-semantics), [limits](#cancellation-and-limits), [writes](#writes), [activity](#activity)                     |
 
-Clause IDs remain stable, including retired IDs. Check current behavior against
-source and the verification table; do not reuse a retired clause to introduce
-new behavior.
+Clause IDs remain stable, including retired IDs; do not reuse a retired clause
+to introduce new behavior.
 
 ## Deploy-time capability
 

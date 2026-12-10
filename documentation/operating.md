@@ -158,8 +158,9 @@ its outcome stays unknown. Inspect the target before repeating the call.
 
 Deployment code sets these under `admission` in `createConnecta`. Each value is
 a whole number; one outside its bounds refuses construction with its
-configuration path. `describeConfig().limits` reports each resolved value and
-its source.
+configuration path. `describeConfig()` reports each resolved request value
+and its source under `limits.requests`, and the program pool under
+`executor.admission`, which reads `"executor"` when the executor owns its pool.
 
 | Setting                             | Default   | Bounds                                                                               |
 | ----------------------------------- | --------- | ------------------------------------------------------------------------------------ |
@@ -178,8 +179,11 @@ An executor that implements `acquire()` owns its
 own pool: `admission.code` is then ignored and construction logs a warning.
 
 A request takes its permit before authentication and holds it until its
-response body completes, the caller leaves, or `maxDurationMs` ends, so set
-that above the longest request the deployment serves, streaming responses
+response body completes, the caller leaves, or `maxDurationMs` ends. The one
+exception is a request whose `Mcp-Method` header names `subscriptions/listen`:
+it takes no permit until its body is read after authentication, and a body that
+confirms a modern listen never takes one and is answered HTTP 404 with JSON-RPC
+`-32601`. Set `maxDurationMs` above the longest request the deployment serves, streaming responses
 included. A queued program also holds its request permit while it waits.
 
 The body bound applies after authentication and endpoint admission: a body

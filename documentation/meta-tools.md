@@ -235,8 +235,10 @@ one above `catalogMaxTtlSeconds`), and the bound above becomes that effective TT
 `min(max(catalogZeroTtlSeconds, catalogMinTtlSeconds), catalogMaxTtlSeconds)`.
 `discovery.catalogTtlSeconds` defaults to 300; `catalogMinTtlSeconds` (0) and
 `catalogMaxTtlSeconds` (86,400) bound every positive hint, with
-min <= max <= 86,400. Resource and resource-template listings are never floored
-and need an unexpired positive hint. A relisting that fails transiently on its
+min <= max <= 86,400. Resource and resource-template listings follow the same
+default and bounds, so raising `catalogMinTtlSeconds` also lengthens their
+reuse, but `catalogZeroTtlSeconds` never applies to them: a resource listing
+sent with `ttlMs: 0` is never reused, and resources have no stale fallback. A relisting that fails transiently on its
 first page may resolve the call against the last complete catalog in the same
 auth partition for up to five minutes past its expiry, so while a downstream
 cannot list, the bound extends by at most five minutes. Partial listings and

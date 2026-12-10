@@ -524,6 +524,12 @@ export const missing: [Exclude<keyof GuestApi, keyof Compact>] extends [never] ?
     60_000,
   );
 
+  it("gives every guest function a one-line purpose", () => {
+    const source = readFileSync(join(ROOT, "src", "guest-functions.ts"), "utf8");
+    const documented = [...source.matchAll(/^ {2}\/\*\* .+ \*\/\n {2}\{\n {4}name: "(\w+)"/gm)].map((m) => m[1]);
+    expect(documented).toEqual(GUEST_FUNCTIONS.map((fn) => fn.name));
+  });
+
   it("refuses an authored block the host would reject", () => {
     const program = (block: string) => `${GUEST_API_DECLARATION}\nconnecta.emit(${block});`;
     expect(diagnostics(program('{ type: "image", data: "aGk=", mimeType: "image/png" }'))).toEqual([]);
