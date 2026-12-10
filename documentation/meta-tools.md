@@ -616,7 +616,9 @@ read after it checks the directory's Git tree, so a commit that does not touch
 `path` changes nothing. An unchanged check is one request. A push therefore
 appears on the first skills read more than `freshFor` seconds after the
 previous check (five minutes by default), unless the request's time or the
-platform's budget cuts the sync short; later reads resume it. A sync must
+platform's budget cuts the sync short; later reads resume it. A publish whose
+storage write stalls past the sync's lease can leave the older revision marked
+fresh for one extra `freshFor`. A sync must
 finish within the discovery probe timeout (`discovery.probeTimeoutMs`) less a
 small reserve. A cold first sync costs about 3 requests, plus one per `path`
 segment and one per distinct file. Pick a subtree small enough for GitHub to
@@ -651,7 +653,9 @@ oversized, or a blob not matching its SHA), `path_not_found`, `truncated_tree`,
 `file_too_large`, `credential_in_file`, `storage`, `snapshot_unreadable`,
 `manifest_too_large`. The next check waits for GitHub's `retry-after` or
 rate-limit reset (one minute when unusable, at most a day; one minute after an
-ordinary 403), else `freshFor`. With no stored snapshot the source is
+ordinary 403), else `freshFor`. A wait whose storage write is still pending or
+fails when the lease expires can let one more request reach GitHub inside
+GitHub's wait. With no stored snapshot the source is
 unavailable as [above](#deployment-skill-sources) and the next read tries again.
 
 **Credentials.** The token is sent only to `https://api.github.com` as
