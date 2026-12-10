@@ -5,13 +5,13 @@
     "https://modelcontextprotocol.io/extensions/overview",
     "https://modelcontextprotocol.io/specification/draft/changelog"
   ],
-  "scope": "Current connecta behavior, not SDK capability alone. Supported means the described scope has tests; partial names its gaps. Planned includes work deferred outside the rework's scope and unimplemented optional core features. #703 decisions may be superseded by a later record.",
+  "scope": "Current connecta behavior, not SDK capability alone. Supported features have executable evidence. Partial features name their gaps. Planned is intended work; declined is a deliberate exclusion.",
   "features": [
     {
       "id": "json-rpc",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic",
-      "notes": "SDK serves both eras. Connecta-owned admission, origin/access, pool, and deadline refusals use JSON-RPC error bodies with application codes outside reserved ranges and omitted unknown request IDs validated against the modern SDK schema; auth-adapter-owned refusal bodies remain adapter-defined pending Phase 3 inbound auth.",
+      "notes": "Auth-adapter-owned refusal bodies are adapter-defined rather than JSON-RPC error bodies.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": [
         "test/server.test.ts",
@@ -24,21 +24,18 @@
       "id": "version-negotiation",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning",
-      "notes": "SDK auto negotiation upward and downstream, with explicit known-legacy opt-out.",
       "evidence": ["test/server.test.ts", "test/remote-mcp.test.ts", "test/doctor-cli.node.test.ts"]
     },
     {
       "id": "request-metadata",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic#_meta",
-      "notes": "SDK envelope clientCapabilities and clientInfo are bound to request-local meta-tool context. Direct and program activity retain only allowlisted ASCII client name/version facts, bounded to 64/32 characters. Invalid facts are absent at the record, SQL write/read, and operator UI boundaries; capabilities and other metadata never enter activity.",
       "evidence": ["test/server.test.ts", "test/mcp-core.test.ts"]
     },
     {
       "id": "stateless-requests",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic#statelessness",
-      "notes": "Fresh upward server and request-local downstream clients; legacy session cleanup stays request-scoped. Concurrent stateless requests share only isolate-level admission queues, which wake each queued request, call, and execute_code program in its own request and async context, whichever request released the slot.",
       "evidence": [
         "test/remote-mcp.test.ts",
         "test/server.test.ts",
@@ -50,21 +47,19 @@
       "id": "icons",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic#icons",
-      "notes": "Legacy initialize and modern server/discover preserve configured title, websiteUrl, and icons.",
       "evidence": ["test/server.test.ts", "test/mcp-core.test.ts"]
     },
     {
       "id": "server-discovery",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/discover",
-      "notes": "server/discover advertises supported modern revisions, tools and skill resources capabilities, the served Skills extension map, the caller-scoped dev.connecta/endpoint vendor extension on discovery and legacy initialize, configured server identity, and private one-hour cache hints.",
       "evidence": ["test/server.test.ts", "test/mcp-core.test.ts", "test/identity-scope.test.ts"]
     },
     {
       "id": "streamable-http",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http",
-      "notes": "Fetch-native HTTP supports both eras, private cache hints, address x-mcp-header declarations, and JSON-RPC route refusals. Auth-adapter-owned refusal bodies remain adapter-defined pending Phase 3 inbound auth. A remoteMcp connector may send its downstream transport through a deployment fetch, such as a Workers service binding, confined to its configured origin and redirect policy.",
+      "notes": "Auth-adapter-owned refusal bodies are adapter-defined rather than JSON-RPC error bodies.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": [
         "test/server.test.ts",
@@ -77,14 +72,14 @@
       "id": "stdio",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio",
-      "notes": "The prescribed deployments expose fetch/HTTP; no connecta stdio entrypoint.",
+      "notes": "Deployments expose fetch/HTTP only; there is no stdio entrypoint.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "authorization",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization",
-      "notes": "Clerk binds JWT and opaque OAuth tokens to the canonical MCP resource and owns its protected-resource challenge with scopes. Cloudflare Access is supported for humans on direct Worker invocations through edge-validated application AUD and ctx.access; Node uses Clerk. Machines are agents declared in code, each with one stored cta_ token that rotates with immediate cutover; static bearer is removed. Downstream auth and auth elicitation follow-ups remain in #707. Pre-layout-3 OAuth grants are refused as absent with a credential-free operator warning; migrate on 0.37.1 or reauthorize. Maintainers listed in code receive the whole catalog at plain /mcp and alone reach the maintainer operator routes after auth; maintainers belong to no pool, and every other person is listed in at most one pool, which plain /mcp serves them; each named pool admits only its static members and serves exactly its tools, agents at /agent/<pool>, and every /mcp/<anything> path is the MCP 404 before auth. Agent endpoints accept only cta_ tokens, ignore Access context, answer a machine-only Bearer challenge, and publish no protected-resource metadata; every other spelling of the agent namespace is refused before auth, and human endpoints refuse cta_. Protected-resource metadata stays public for credential-free OAuth discovery.",
+      "notes": "Only Clerk takes part in MCP OAuth authorization; Cloudflare Access (Workers only) and agent cta_ tokens authenticate outside it, and agent endpoints publish no protected-resource metadata.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": [
         "test/server.test.ts",
@@ -102,21 +97,19 @@
       "id": "authorization-server-discovery",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery",
-      "notes": "Downstream discovery persists across callbacks and binds grants to the validated issuer.",
       "evidence": ["test/downstream-oauth.test.ts"]
     },
     {
       "id": "client-registration",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration",
-      "notes": "Self-hosted CIMD defaults on configured public HTTPS deployments, with DCR fallback and issuer-bound pre-registered remoteMcp clients. Status reports the selected path. The draft revision's changelog moves the Client ID Metadata Document reference from draft-ietf-oauth-client-id-metadata-document-00 to -03 and requires implementations that support CIMD to follow -03. No regression yet checks the self-hosted document against -03.",
       "evidence": ["test/downstream-auth-best-practice.test.ts"]
     },
     {
       "id": "authorization-security",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations",
-      "notes": "PKCE, state, issuer, origin, and Clerk resource-audience binding have regressions. Callback errors require validated state and issuer, then atomically consume the consent and discard its verifier. Disconnect attempts advertised RFC 7009 revocation after local removal; failures are typed and payload-free. Downstream request auth never passes an inbound token through: opt-in principal forwarding gives the deployment's resolver only the admitted person's reference (agents only when accepted), refuses other callers before resolving, and never reuses a client across principals. Challenged downstream resource_metadata must share the configured remoteMcp resource origin (parsed scheme, host, and port); status, starts, and live calls refuse foreign challenges before SDK discovery without exposing challenged hosts. All SDK discovery reads, including callbacks and unchallenged flows, discard foreign cached resource metadata and rediscover same-origin, retaining issuer binding. Same-origin paths and Google per-tool metadata remain accepted. Passive OAuth MCP requests require a credential after the SDK token read regardless of provider replacement; missing tokens return typed recovery before fetch. Verified unsent writes count as failed through private request provenance, while dispatched writes retain ambiguous outcomes. Explicit authorization challenges, setup and refresh flows remain supported.",
+      "notes": "No claim beyond the PKCE, state, issuer, origin, audience-binding, token-passthrough and revocation behavior in the evidence files.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": [
         "test/downstream-oauth.test.ts",
@@ -133,7 +126,6 @@
       "id": "tools-list",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
-      "notes": "The current meta-tools are listed, with execute_read_code on writable meta endpoints; downstream pages assemble complete catalogs. Host-specific tool _meta hints (anthropic/alwaysLoad on one meta entry tool, anthropic/maxResultSizeChars derived from configured result caps) are config-derived and non-normative.",
       "evidence": [
         "test/server.test.ts",
         "test/remote-mcp-pagination.test.ts",
@@ -145,7 +137,6 @@
       "id": "tools-call",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
-      "notes": "Direct and program calls work; both direct-call tools declare the address parameter header. The three structured-only meta-tools declare an open outputSchema; native-content direct-call tools omit it. A native pool binds each wire name to the tool's classification and takes the route the name selects, so a client's resent read name is refused before dispatch once the tool is a write. Maintained-provider hostile HTTP acknowledgements remain failures even after a vendor commits; a subsequent read reconciles state without replaying the physical write.",
       "evidence": [
         "test/meta-tools-call.test.ts",
         "test/native-tools.test.ts",
@@ -160,7 +151,6 @@
       "id": "tool-annotations",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
-      "notes": "Read/write routing fails closed. A readOnly endpoint or connector lists write tools in search_tools results and describe with callable: false, omits them from a native pool's tools/list, and refuses every write call with read_only_endpoint. execute_code's annotations follow the endpoint, and the client owns approval.",
       "evidence": [
         "test/execute.test.ts",
         "test/identity-write-journey.node.test.ts",
@@ -171,7 +161,6 @@
       "id": "tool-input-schema",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
-      "notes": "Validate tool arguments locally before dispatch. Recovery echoes omit writeOnly values at nested properties, array items and prefixes, local references, and allOf. Ambiguous alternatives, unresolved references, unsupported sensitivity rules, and traversal limits withhold args with argsRedacted; explicit retries require original arguments.",
       "evidence": [
         "test/meta-tools-call.test.ts",
         "test/errors.test.ts",
@@ -183,7 +172,6 @@
       "id": "tool-output-schema",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
-      "notes": "Downstream structured output is SDK-validated across every catalog page. The three structured-only meta-tools advertise open output schemas (required keys and top-level types) that successful structured content satisfies, and the server validates each successful result against the full contract before sending it; both SDK edges exempt isError responses, but some hosts validate them too, so an error result either satisfies the advertised schema or carries its JSON in content alone. Direct-call tools omit outputSchema because default-mode successes return native content; value-mode and error envelopes still mirror complete JSON. A downstream outputSchema is compiled by the SDK's runtime validator: Ajv with fast-uri 3.1.8 on Node, @cfworker/json-schema on Workers. Node refuses to compile a $id or $ref with an invalid URI scheme, which Workers compiles and validates, and a $ref that resolves only through a percent-encoded slash, which Workers compiles but fails when validation reaches the reference. On Node such a call is refused before dispatch as a non-retryable connector_call_failed that names the operator as the one to fix the downstream schema.",
       "evidence": [
         "test/remote-mcp-pagination.test.ts",
         "test/meta-tool-schemas.test.ts",
@@ -194,7 +182,6 @@
       "id": "tool-content",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
-      "notes": "Default-mode direct-call successes preserve downstream content and bounded notice-first previews, omit structuredContent, and carry format in _meta[\"dev.connecta/format\"] and a declared connector account in _meta[\"dev.connecta/account\"]. Value-mode and error results carry complete data in structuredContent and serialized JSON in content. Guest emission permits text, image and audio only; internal result pages retain their text and paging fields. Program calls transparently reconstruct bounded oversized values through the same stash and return larger values as format:paged handles for connecta.result(handle, { page?, offset?, maxBytes? }); completed writes remain successful and are never repeated for output.",
       "evidence": [
         "test/remote-mcp.test.ts",
         "test/execute-emit.test.ts",
@@ -206,7 +193,7 @@
       "id": "resources",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/resources",
-      "notes": "Programs read downstream resources with connector-qualified connecta.read URIs, whole-connector grants, request-scoped auth, admission, deadlines and credential redaction. Remote reads require exact advertised resources or bounded, traversal-safe RFC 6570 template matches from complete paginated, host-auth-partitioned inventories. Skill-only upward resources/list and resources/read use the caller-view skills registry, including deployment skill source files, with private five-minute hints for local-only views and zero TTL when downstream skills are enabled. Program-facing listing/template discovery and subscriptions remain unimplemented; no general upward resource proxy is claimed.",
+      "notes": "Upward resources serve skills only, and programs cannot list resources, discover templates or subscribe.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": [
         "test/resource-read.test.ts",
@@ -219,14 +206,14 @@
       "id": "prompts",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/prompts",
-      "notes": "Deferred by #703's Deferred row; no prompts advertised today.",
+      "notes": "No prompts are advertised.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "elicitation",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation",
-      "notes": "Auth URL elicitation on capable 2026-07-28 hosts with short identity-checked connect links that name a stored sealed handoff (falling back to the sealed link when storage refuses it), ordinary recovery fallback, and a handoff on decline or cancel. Deployments and pools can turn the auth prompt off with authElicitation: false, and a host marked x-anthropic-client: Cowork, which declares URL elicitation but never shows it, gets the ordinary handoff instead of a prompt. Incapable hosts receive the same signed OAuth or operator credential handoff as explicit authorization in direct, program, and catalog auth errors, reused once per connector per request without forcing reauthorization. Direct calls relay downstream form and URL elicitation only when the client declares that mode, with namespaced keys, validated bare responses, HTTPS URLs without known credentials, and agent-output redaction. Programs keep downstream elicitation unsupported; sampling and roots remain declined under #703. Auth writes still elicit only before invocation, independently of downstream continuations.",
+      "notes": "Programs do not relay downstream elicitation, and direct calls relay only the modes the client declares.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": [
         "test/auth-elicitation.test.ts",
@@ -239,7 +226,7 @@
       "id": "multi-round-trip-requests",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr",
-      "notes": "Auth recovery uses createRequestStateCodec and host-owned invocation facts; writes elicit auth only before invocation and entered reads require unchanged fresh classifications. Direct calls now relay downstream state inside vault encryption and the signed codec envelope, bound to principal, endpoint/pool, connector, original and resolved addresses, arguments digest, round, expiry, and a one-use storage CAS nonce. Original downstream keys stay encrypted behind numbered namespaced keys. Three prompts and a ten-minute window span auth-to-downstream composition; payload and response limits apply. Programs refuse downstream input with a direct-call nextAction. Sampling, roots, prompts, and other deferred request kinds are not relayed. Continuation failures reuse the invocation's schema-filtered snapshot and direct-call guidance requires original arguments for partial or absent echoes.",
+      "notes": "Programs refuse downstream input with a direct-call nextAction, and sampling, roots and prompt requests are not relayed.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": [
         "test/auth-elicitation.test.ts",
@@ -252,14 +239,14 @@
       "id": "subscriptions",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions",
-      "notes": "subscriptions/listen is deferred by #703's Deferred row. The Events extension carries its optional event-type list-change notifications on this stream through an added filter field; events/poll works without it.",
+      "notes": "subscriptions/listen is not implemented.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "cancellation",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation",
-      "notes": "Request abort/deadline cancellation closes calls and scopes; protocol-level cancel notification behavior has no connecta-specific regression.",
+      "notes": "Request abort and deadline cancellation close calls and scopes; protocol-level cancel notifications have no connecta-specific regression.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": ["test/execute.test.ts"]
     },
@@ -267,14 +254,14 @@
       "id": "progress",
       "status": "planned",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress",
-      "notes": "No connecta-specific progress forwarding or notification contract; adopt when a request requires it.",
+      "notes": "No progress forwarding or notification contract.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "caching",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching",
-      "notes": "Private upward tools/list and server/discover hints and SQL-backed SDK tool/resource/template listing ResponseCacheStore honor bounded downstream TTL and intake redaction. Host auth mode constrains sharing; public hints never remove private credential, principal, pool or endpoint partitions. OAuth credential changes fence reuse within one epoch. Connection-owned notifications fence late listings, and serialized listings preserve cancellation through cleanup. Resource read payloads are never cached. Completed wire tool refreshes expose previous/new digest observations for the planned Phase 4 drift-event integration.",
+      "notes": "Resource read payloads are never cached.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": ["test/server.test.ts", "test/catalog-cache.test.ts", "test/mcp-core.test.ts"]
     },
@@ -282,7 +269,7 @@
       "id": "pagination",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/pagination",
-      "notes": "SDK Client.listTools aggregates downstream pages complete-or-failure. Intake refuses loops, nonprogress, invalid header declarations, and partial failures before SDK caching. Upward pagination of meta-tools remains planned.",
+      "notes": "Upward pagination of meta-tools is not implemented.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": ["test/remote-mcp-pagination.test.ts"]
     },
@@ -290,14 +277,14 @@
       "id": "completion",
       "status": "planned",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/completion",
-      "notes": "No completion/complete handler today; resources/prompts adoption determines its useful scope.",
+      "notes": "No completion/complete handler.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "json-schema",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic#json-schema-usage",
-      "notes": "Bounded 2020-12 validation exists, including dependentSchemas/unevaluatedProperties; arbitrary dialect conformance is not claimed.",
+      "notes": "Bounded 2020-12 validation only; arbitrary dialect conformance is not claimed.",
       "issue": "https://github.com/zackbart/connecta/issues/707",
       "evidence": ["test/validate.test.ts"]
     },
@@ -305,84 +292,83 @@
       "id": "trace-context",
       "status": "planned",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/basic#_meta",
-      "notes": "No connecta traceparent/tracestate/baggage propagation contract; per-request envelope threading comes first.",
+      "notes": "No traceparent, tracestate or baggage propagation.",
       "issue": "https://github.com/zackbart/connecta/issues/707"
     },
     {
       "id": "sampling",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/client/sampling",
-      "notes": "Deprecated upstream and not adopted under the plan.",
+      "notes": "Deprecated upstream and not implemented.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "roots",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/client/roots",
-      "notes": "Deprecated upstream and not adopted under the plan.",
+      "notes": "Deprecated upstream and not implemented.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "logging",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/logging",
-      "notes": "MCP logging is deprecated upstream and not adopted. Local operator logs are a separate concern.",
+      "notes": "Deprecated upstream and not implemented; operator logs are separate.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "legacy-lifecycle",
       "status": "partial",
       "spec": "https://modelcontextprotocol.io/specification/2026-07-28/deprecated",
-      "notes": "SDK initialize and legacy sessions remain for older hosts; connecta closes downstream sessions with their request.",
+      "notes": "SDK initialize and legacy sessions remain only for older hosts.",
       "evidence": ["test/remote-mcp.test.ts", "test/server.test.ts"]
     },
     {
       "id": "io.modelcontextprotocol/ui",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/extensions/apps/overview",
-      "notes": "MCP Apps is Stable upstream and deferred here by #703's Deferred row.",
+      "notes": "MCP Apps is not implemented.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "io.modelcontextprotocol/skills",
       "status": "supported",
       "spec": "https://modelcontextprotocol.io/extensions/skills/overview",
-      "notes": "Beta under SEP-3392 (SEP-2640); breaking revisions may reuse the extension ID. modelcontextprotocol/ext-skills tagged its first schema, v0.1.0, on 2026-11-20, with the specification under specification/beta/. The released settings define no revision; explicit downstream revisions are refused. Native skills/list and skills/get share one registry with skill-only resources and both text readers. Local manifests, five-entry pages, opt-in downstream proxying, whole-connector grants, byte preservation and the credential-redaction exception are enforced. Deployment skill sources (inlineSkills) serve complete multi-file manifests with SHA-256 digests, byte-exact text and blob reads, frontmatter equal to the served SKILL.md, pool-scoped visibility indistinguishable from absence, and supporting-file reads on both text readers; a source with nothing to serve fails the listing while built-in skills and connector guides stay readable. githubSkills serves a directory of a GitHub repository from storage-published snapshots keyed by the directory's Git tree, revalidated after freshFor under a storage lease, resumable after an interrupted sync, kept in service with one typed warning on every failed check, rate limit, truncated tree or invalid skill, with its token sent only to api.github.com, stored snapshots partitioned by token under the credential vault's key, rows expiring after 30 days with no deletes, and the token absent from every output, log and stored value, and its frontmatter read as full YAML 1.2 equal to the served SKILL.md (fixture GitHub API). Directory reading (resources/directory/read) remains undeclared.",
       "evidence": ["test/skills-extension.test.ts", "test/remote-mcp-skills.test.ts", "test/identity-scope.test.ts"]
     },
     {
       "id": "io.modelcontextprotocol/tasks",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/extensions/tasks/overview",
-      "notes": "Tasks, including downstream task polling, are deferred by #703's Deferred row. Tasks is Beta with Core as its stated destination; draft SEP-3570 targets the September 2027 revision. The extension client matrix now lists host support.",
+      "notes": "Tasks, including downstream task polling, are not implemented.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "io.modelcontextprotocol/oauth-client-credentials",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/extensions/auth/oauth-client-credentials",
-      "notes": "Machine clients are code-declared agents using cta_ access tokens or explicitly bound Vercel OIDC workloads. The OAuth client credentials extension is not implemented or negotiated. The extension is Stable.",
+      "notes": "Not implemented; machine clients are code-declared agents with cta_ tokens or explicitly bound Vercel OIDC workloads.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "io.modelcontextprotocol/enterprise-managed-authorization",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization",
-      "notes": "Inbound human auth is Clerk or Worker Access. Edge-managed Access is not negotiation of this extension. The extension is Stable.",
+      "notes": "Not implemented; inbound human auth is Clerk or Cloudflare Access.",
       "decision": "https://github.com/zackbart/connecta/issues/703"
     },
     {
       "id": "io.modelcontextprotocol/events",
       "status": "planned",
       "spec": "https://modelcontextprotocol.io/extensions/events/overview",
-      "notes": "Beta under SEP-3415. Not implemented or negotiated, and no implementation is scheduled; #1483 tracks the evaluation. If adopted, poll delivery (events/poll) is the candidate: it holds no protocol-required server state and fits cursor-backed api() connectors. Push (events/stream) and webhook (events/subscribe) delivery are not planned.",
+      "notes": "Not implemented or scheduled; if adopted, poll delivery (events/poll) is the candidate, and push and webhook delivery are not planned.",
       "issue": "https://github.com/zackbart/connecta/issues/1483"
     },
     {
       "id": "io.modelcontextprotocol/server-card",
       "status": "declined",
       "spec": "https://modelcontextprotocol.io/seps/2127-mcp-server-cards",
-      "notes": "Beta under SEP-2127. Not implemented and not scheduled: no card or ai-catalog document is published. A card would carry deployment-level identity and connection metadata; server/discover and legacy initialize already serve the configured identity, and SEP-2127 keeps caller-scoped tools and capabilities out of cards. Revisit when a supported host reads cards.",
+      "notes": "Not implemented: no card or ai-catalog document is published, and server/discover and initialize already serve the configured identity.",
       "decision": "https://github.com/zackbart/connecta/issues/1483"
     }
   ]
