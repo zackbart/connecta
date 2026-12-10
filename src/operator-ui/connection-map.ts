@@ -2,14 +2,6 @@ import type { OperatorAgent, OperatorUiContractV2 } from "./contract.js";
 import { endpointKey, endpointRows, hueOf, initialsOf, toolsPending, type EndpointRow } from "./endpoints.js";
 import { connectorVerdict, PENDING_VERDICT, type ConnectorSignals, type ConnectorVerdict } from "./view.js";
 
-/**
- * The Overview's connection map, computed from operator contract v2 alone:
- * callers (people, then agents) on the left, endpoints in the middle,
- * connectors on the right. Every function here is pure, so what a node says,
- * where it sits, which links are dashed and what hovering it highlights are
- * answered without a browser. The component draws exactly this.
- */
-
 type MapHealth = ConnectorVerdict["tone"];
 type MapNodeKind = "person" | "agent" | "endpoint" | "connector";
 
@@ -86,21 +78,16 @@ export interface ConnectionMapOptions {
   tokensPage?: boolean;
 }
 
-/* Layout. One coordinate system, scaled by the SVG's viewBox. */
-
 const MAP_WIDTH = 1000;
 const COLUMN_X = [16, 280, 544] as const;
 const COLUMN_WIDTH = [196, 196, 196] as const;
-/** Each connector's read and write tools sit in a fourth column, joined by a straight link. */
 const TOOLS_X = 808;
 const TOOLS_WIDTH = 176;
 const NODE_HEIGHT = 54;
 const NODE_GAP = 12;
 const HEAD = 40;
 const FOOT = 12;
-/** Characters a node's name keeps before it is cut with an ellipsis. */
 const LABEL_LIMIT = [18, 17, 17] as const;
-/** A read-only endpoint's name shares its row with the read-only chip. */
 const READ_ONLY_LABEL_LIMIT = 12;
 
 /** "a", "a and b", "a, b and c". */
@@ -113,12 +100,10 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** Cut a name to `limit` characters, ending in an ellipsis when it was longer. */
 function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1).trimEnd()}…`;
 }
 
-/** Where an endpoint's row opens on the Endpoints page. */
 function endpointHref(row: EndpointRow): string {
   return `/endpoints#${row.key}`;
 }
@@ -138,7 +123,6 @@ interface Caller {
   kind: "person" | "agent";
   name: string;
   agent: OperatorAgent | null;
-  /** Endpoints this caller is listed on, in endpoint order. */
   endpoints: EndpointRow[];
 }
 
@@ -146,11 +130,6 @@ function tokenWorks(agent: OperatorAgent | null): boolean {
   return agent?.credentialTypes.includes("vercel_oidc") === true || agent?.token?.state === "issued";
 }
 
-/**
- * People in the order the contract first lists them (plain /mcp's
- * maintainers, then each pool's members), then every declared agent, then any
- * agent a pool lists that is not declared. Plain /mcp admits no agents.
- */
 function callersOf(contract: OperatorUiContractV2, rows: EndpointRow[]): Caller[] {
   const people = new Map<string, Caller>();
   const agents = new Map<string, Caller>();
@@ -187,7 +166,6 @@ function callersOf(contract: OperatorUiContractV2, rows: EndpointRow[]): Caller[
   return [...people.values(), ...agents.values()];
 }
 
-/** Unique live tools a set of endpoints serves, by address. */
 function servedTools(rows: EndpointRow[]): { connectors: Set<string>; phrase: string } {
   const connectors = new Set<string>();
   const tools = new Map<string, "read" | "write">();
@@ -283,7 +261,6 @@ function edgePath(from: MapNode, to: MapNode): string {
   return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
 }
 
-/** Each column's nodes stacked from the top, the shorter columns centered on the tallest. */
 function place(nodes: MapNode[]): number {
   const columns = [0, 1, 2].map((column) => nodes.filter((node) => node.column === column));
   const tallest = Math.max(1, ...columns.map((column) => column.length));

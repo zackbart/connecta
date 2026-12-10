@@ -1,19 +1,10 @@
-// The configuration snapshot as glanceable tiles for Settings and a
-// connector's Configuration card. Pure: it maps `describeConfig()` and its
-// provenance to labels and formatted values, and the components in
-// app/components/config-tiles.ts only draw them. A key this file does not know still
-// becomes a tile with a label made from its name, so nothing in the snapshot
-// disappears when the serializer grows a field.
-
 import type { DescribedConnector, DescribedLimit } from "../describe-config.js";
 import type { ConnectaConfigDescription } from "../describe-config.js";
 
 type Sources = Readonly<Record<string, "default" | "config">>;
 
-/** How a value reads: bytes as KB or MB, durations in their largest whole unit, counts with separators. */
 type ValueFormat = "bytes" | "ms" | "seconds" | "days" | "count" | "toggle" | "text";
 
-/** Icon names the tiles draw; app/components/icons.ts defines each one. */
 type ConfigIcon = "lock" | "activity" | "key" | "shield" | "box" | "plug" | "globe" | "user" | "users" | "book";
 
 /** A value with a short label. `set` means deployment code set it; otherwise it is a default. */
@@ -102,7 +93,6 @@ export interface ConnectorSummary {
 
 const NUMBER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 
-/** Bytes in decimal units throughout, so 24,000 reads "24 KB" and 8 MiB reads "8.4 MB". */
 function formatBytes(bytes: number): string {
   for (const [unit, size] of [
     ["GB", 1e9],
@@ -113,7 +103,6 @@ function formatBytes(bytes: number): string {
   return `${NUMBER.format(bytes)} B`;
 }
 
-/** The exact count behind a rounded size, for a tooltip. */
 function exactBytes(bytes: number): string {
   return `${bytes.toLocaleString("en-US")} bytes`;
 }
@@ -125,7 +114,6 @@ const DURATIONS = [
   [1_000, "s", "s"],
 ] as const;
 
-/** A duration in the largest unit it fills: 60000 is "1 min", 90000 is "90 s". */
 function formatMs(ms: number): string {
   if (ms === 0) return "0 s";
   for (const [size, one, many] of DURATIONS)
@@ -134,7 +122,6 @@ function formatMs(ms: number): string {
   return `${NUMBER.format(ms)} ms`;
 }
 
-/** Format one value. Booleans read On or Off, never true or false; null reads None. */
 function formatValue(value: unknown, format: ValueFormat): string {
   if (value === null || value === undefined) return "None";
   if (typeof value === "boolean") return value ? "On" : "Off";
@@ -157,7 +144,6 @@ function formatValue(value: unknown, format: ValueFormat): string {
 
 const UNIT_SUFFIX = /(Ms|Seconds|Bytes|Days)$/;
 
-/** The format a key's name implies: `probeTimeoutMs` is a duration, `maxStashBytes` a size. */
 function inferFormat(key: string, value: unknown): ValueFormat {
   if (typeof value === "boolean") return "toggle";
   if (typeof value !== "number") return "text";
@@ -173,9 +159,7 @@ function inferFormat(key: string, value: unknown): ValueFormat {
           : "count";
 }
 
-/** `maxStashEntries` reads "Max stash entries"; a unit suffix drops because the value carries it. */
 function humanizeKey(key: string): string {
-  // A word with two capitals is an acronym (OAuth, URL) and keeps its case.
   const words = key
     .replace(UNIT_SUFFIX, "")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -186,11 +170,6 @@ function humanizeKey(key: string): string {
   return words ? words[0]!.toUpperCase() + words.slice(1) : key;
 }
 
-/**
- * Labels for every limit the snapshot carries today, by `group.key`. Headline
- * limits draw large in this order; the rest fold into a group card under
- * `short`, a label the card's title makes unambiguous.
- */
 const LIMITS: Record<string, { label: string; short?: string; headline?: number }> = {
   "calls.defaultTimeoutMs": { label: "Tool timeout", headline: 1 },
   "calls.maxResultBytes": { label: "Result cap", headline: 2 },
@@ -220,7 +199,6 @@ const LIMITS: Record<string, { label: string; short?: string; headline?: number 
   "admission.retryAfterMs": { label: "Program retry after", short: "Retry after" },
 };
 
-/** The card a default limit folds into, by its snapshot group. */
 const DEFAULT_GROUPS: Record<string, string> = {
   discovery: "Discovery",
   calls: "Results",
@@ -240,7 +218,6 @@ function isLimit(value: unknown): value is DescribedLimit<unknown> {
   );
 }
 
-/** A limit's tile. A byte size carries its exact count as a title. */
 function limitTile(path: string, key: string, limit: DescribedLimit<unknown>, sources: Sources, label?: string) {
   const id = `config.${path}`;
   const format = inferFormat(key, limit.value);
@@ -262,18 +239,12 @@ const SIGN_IN: Record<string, { label: string; mark: SignInTile["mark"] }> = {
 
 const STORE: Record<string, string> = { memory: "Memory", d1: "D1", sqlite: "SQLite", custom: "Custom" };
 
-/** Known modules; any other `modules.<name>.enabled` becomes a tile named from its key. */
 const MODULES: Record<string, { label: string; icon: ConfigIcon }> = {
   vault: { label: "Vault", icon: "lock" },
   activity: { label: "Activity", icon: "activity" },
   accessTokens: { label: "Agent tokens", icon: "key" },
 };
 
-/**
- * Snapshot paths Settings draws, or leaves to the page that owns them
- * (branding to the shell, pools to Endpoints, connectors to their pages,
- * activity reads to Activity). Everything else is "other".
- */
 const KNOWN = [
   "schemaVersion",
   "connectaVersion",
@@ -308,18 +279,12 @@ function known(path: string, prefixes: readonly string[]): boolean {
   return prefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}.`));
 }
 
-/** Leaves under `value`, a described limit counting as one leaf and an array as one value. */
 function leaves(value: unknown, path: string): Array<[string, unknown]> {
   if (value === null || typeof value !== "object" || Array.isArray(value) || isLimit(value)) return [[path, value]];
   const entries = Object.entries(value);
   return entries.length ? entries.flatMap(([key, item]) => leaves(item, path ? `${path}.${key}` : key)) : [];
 }
 
-/**
- * A tile for a key nobody mapped: its own name, or its parent's and its own
- * when the name alone is vague. It reads as set only when the snapshot itself
- * says so: the server reports an unknown path as "config" by default.
- */
 function otherTile(path: string, value: unknown, prefix: string): StatTile {
   const parts = path.split(".");
   const key = parts.at(-1)!;
@@ -378,7 +343,6 @@ export function configSummary(config: ConnectaConfigDescription, sources: Source
     mono: Array.isArray(origins) && origins.length === 1,
   });
   if (config.executor.name) deployment.push({ id: "sandbox", label: "Sandbox", value: config.executor.name });
-  // Unconfigured memory storage loses tokens, credentials and OAuth state on restart.
   const volatile = !config.storage.configured && config.storage.kind === "memory";
   deployment.push({
     id: "storage",
@@ -418,7 +382,6 @@ export function configSummary(config: ConnectaConfigDescription, sources: Source
     };
   });
 
-  // The UI module is on whenever this page draws, so it has no tile.
   const features: FeatureTile[] = [];
   for (const [id, module] of Object.entries(config.modules) as Array<[string, { enabled?: unknown }]>) {
     if (id === "ui" || typeof module?.enabled !== "boolean") continue;
@@ -439,7 +402,6 @@ export function configSummary(config: ConnectaConfigDescription, sources: Source
       if (!isLimit(value)) continue;
       const meta = LIMITS[`${group}.${key}`];
       const path = `limits.${group}.${key}`;
-      // A null tool timeout falls back to the host-call timeout at runtime.
       const fallback = group === "calls" && key === "defaultTimeoutMs" && value.value === null && hostCall;
       const tile = fallback
         ? { ...limitTile(path, key, { value: hostCall.value, source: "default" }, {}, meta?.label), set: false }
@@ -459,7 +421,6 @@ export function configSummary(config: ConnectaConfigDescription, sources: Source
     }
   const retention = config.modules.activity.enabled ? config.modules.activity.store?.retentionDays : undefined;
   if (retention !== undefined) {
-    // The source map reads "config" only when the store reports its own option as set.
     const id = "config.modules.activity.store.retentionDays";
     all.push({
       id,
@@ -473,7 +434,6 @@ export function configSummary(config: ConnectaConfigDescription, sources: Source
   }
   const strip = ({ headline: _headline, group: _group, short: _short, ...tile }: (typeof all)[number]): StatTile =>
     tile;
-  // Headline limits in a fixed order, then any other limit code set.
   const limits = [
     ...all.filter((tile) => tile.headline).sort((a, b) => a.headline - b.headline),
     ...all.filter((tile) => !tile.headline && tile.set),
@@ -512,11 +472,6 @@ const AUTH_MODE: Record<string, string> = {
   caller: "Caller's sign-in",
 };
 
-/**
- * Connector leaves the card draws, plus those the page leaves to another tab:
- * prose (description, guide summary, credential help) and the Tools tab's
- * catalog. Anything else becomes a tile, so a new field is never hidden.
- */
 const CONNECTOR_KNOWN = [
   "readOnly",
   "id",
@@ -557,7 +512,6 @@ const CONNECTOR_KNOWN = [
   "tools",
 ];
 
-/** How a connector authenticates, as one mode badge and mono badges for its headers, origins and OAuth facts. */
 function authBadges(connector: DescribedConnector): ConnectorBadge[] {
   const auth = connector.auth;
   const mode = auth?.mode ?? (connector.credential ? "credential" : undefined);

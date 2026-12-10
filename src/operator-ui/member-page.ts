@@ -2,17 +2,8 @@ import type { OperatorMemberConnector, OperatorMemberManage, OperatorUiContractV
 import { poolEndpoint } from "./endpoints.js";
 import { connectorStatusLabel, connectorStatusTone, type Tone } from "./view.js";
 
-/**
- * A pool member's one page, computed from the member contract alone: their
- * endpoints, the personal accounts they manage themselves, and the names of
- * what is shared with them. The member contract carries no other people, no
- * agents and no shared-credential state, and nothing here reads a field that
- * would.
- */
-
 interface MemberEndpoint {
   pool: string;
-  /** Where the member connects: `/mcp`. */
   path: string;
 }
 
@@ -58,11 +49,6 @@ export interface MemberPageModel {
 
 type Connection = NonNullable<OperatorMemberConnector["connection"]>;
 
-/**
- * Whether the member's own partition holds a credential, read from `actions`
- * alone (P6b): `clear` is listed only when a value is stored. Connection
- * state says whether it works, never whether it exists.
- */
 function credentialStored(manage: Extract<OperatorMemberManage, { kind: "credential" }>): boolean {
   return manage.actions.includes("clear");
 }
@@ -83,7 +69,6 @@ function controlsFor(manage: OperatorMemberManage, connection: Connection): Acco
     return controls;
   }
   if (manage.kind === "credential") {
-    // `save` without `clear`: nothing stored yet. `test` is listed only for a stored value.
     const stored = credentialStored(manage);
     return [
       ...(can("save")
@@ -96,11 +81,6 @@ function controlsFor(manage: OperatorMemberManage, connection: Connection): Acco
   return [];
 }
 
-/**
- * A few words under the account's name, only where the badge alone would
- * leave something out: a saved credential that no longer fits, or one saved
- * but not working.
- */
 function summaryFor(manage: OperatorMemberManage, connection: Connection): string | null {
   if (connection.state === "per_caller") return "Authenticates as each caller; verified on use.";
   if (manage.kind !== "credential" || !credentialStored(manage)) return null;
@@ -137,7 +117,6 @@ export function memberPage(contract: OperatorUiContractV2 | null): MemberPageMod
           controls: controlsFor(connector.manage, connection),
         };
       }),
-    // Names and counts only: a shared connector's state is not the member's to see.
     shared: contract.connectors
       .filter((connector) => connector.authScope === "shared")
       .map((connector) => ({

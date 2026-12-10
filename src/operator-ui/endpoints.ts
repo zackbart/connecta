@@ -84,7 +84,6 @@ export interface AccessChip {
   hue: number;
 }
 
-/** How many chips an endpoint row shows before "+N more". */
 const ACCESS_CHIP_LIMIT = 4;
 
 /** Up to two letters for a person's avatar, from their label or raw id. */
@@ -104,7 +103,6 @@ export function hueOf(key: string): number {
   return hash % 6;
 }
 
-/** A member as a chip. Labels are null on Access deployments, where the raw id shows instead. */
 function accessChip(member: OperatorMember): AccessChip {
   if (member.kind === "agent") {
     const key = `agent:${member.name}`;
@@ -129,12 +127,10 @@ export function visibleChips(chips: AccessChip[], expanded: boolean): { shown: A
   return { shown: chips.slice(0, ACCESS_CHIP_LIMIT), hidden: chips.length - ACCESS_CHIP_LIMIT };
 }
 
-/** Matrix cells for one endpoint, keyed by connector id. */
 function cellsFor(contract: OperatorUiContractV2, pool: string | null): Map<string, OperatorConnectorPoolCell> {
   return new Map(contract.matrix.filter((cell) => cell.pool === pool).map((cell) => [cell.connectorId, cell]));
 }
 
-/** Plain /mcp declares no tool list; its matrix cells are its grants. */
 function rootGrants(contract: OperatorUiContractV2): OperatorGrant[] {
   return contract.matrix
     .filter((cell) => cell.pool === null)
@@ -151,7 +147,6 @@ const refusesWrite = (
   address: string,
 ) => connectorReadOnly || (endpointReadOnly && !writes.includes(address));
 
-/** Intersect declared grants with final live verdicts, in config order. */
 function endpointGroups(
   contract: OperatorUiContractV2,
   grants: OperatorGrant[],
@@ -176,7 +171,6 @@ function endpointGroups(
         grant.tools.some((g) => g.name === tool.name && (!g.requireReadOnly || tool.classification === "read"))
       );
     });
-    // A granted connector with no complete catalog still needs a visible fix.
     return [
       { config, live, tools, runsAs: cells.get(config.id)?.runsAs ?? null, unlisted: unlisted.includes(config.id) },
     ];
@@ -244,13 +238,11 @@ export function endpointRows(contract: OperatorUiContractV2): EndpointRow[] {
   return rows;
 }
 
-/** A calendar day, without the time: when a shared credential was saved. */
 function formatDay(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.valueOf()) ? "" : date.toLocaleDateString(undefined, { dateStyle: "medium" });
 }
 
-/** Where a shared credential lives; a vault or OAuth date when the contract has one. */
 function sharedSourceLabel(source: OperatorSharedSource, date: string): string {
   switch (source) {
     case "vault":

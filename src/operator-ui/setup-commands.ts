@@ -32,7 +32,6 @@ export function clientServerName(serverName: string | undefined, pool?: string):
   return pool ? `${base}-${pool}` : base;
 }
 
-/** POSIX single-quoting, only when the value needs it. */
 function shellWord(value: string): string {
   return /^[A-Za-z0-9_./:@%+=,~-]+$/.test(value) ? value : `'${value.replace(/'/g, `'"'"'`)}'`;
 }

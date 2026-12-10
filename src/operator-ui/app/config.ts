@@ -1,10 +1,3 @@
-/**
- * The inert JSON `renderUiHtml` writes into the shell, read once here so
- * components receive only the deployment configuration the server gated. Everything
- * here is deployment configuration the server already gated; none of it is
- * operator data, which arrives only through the authenticated `/ui/*` APIs.
- */
-
 interface BrowserAuth {
   kind: string;
   publishableKey?: string;
@@ -43,11 +36,9 @@ interface ShellConfig {
   auth: BrowserAuth;
   mcpUrl: string;
   initialPage: string;
-  /** The deployment pinned a color scheme; the viewer's choice does not apply. */
   schemePinned: boolean;
   titleSuffix: string;
   productName: string;
-  /** The mark beside the brand: connecta's drawn "C", the served SVG favicon, or none. */
   brandMark: "connecta" | "favicon" | "none";
   productDescription: string;
 }

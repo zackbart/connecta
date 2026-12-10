@@ -42,9 +42,7 @@ export interface AgentRow {
   actions: SlotAction[];
 }
 
-/** Why a row's controls are disabled when its slot is not in the live list. */
 const SLOT_UNAVAILABLE = "Token state unknown. Refresh.";
-/** Why a row's controls are disabled until a fresh list read resolves its slot. */
 const SLOT_UNRESOLVED = "Refresh to continue";
 
 export function slotActions(slot: Pick<AgentSlot, "state">): SlotAction[] {
@@ -162,7 +160,6 @@ export function tokenFailureNotice(
         : `The request ended before ${name}'s token arrived. Refresh to check its token.`,
     );
   }
-  // The route's compare-and-swap refused it: the slot moved after the list was read.
   if (facts.status === 409 && facts.code === "slot_changed") return failure("Changed since you looked. Refresh.");
   if (facts.status === 409) return failure(`${name}'s token changed. Reload and try again.`);
   if (facts.status === 404) return failure(`${name} is no longer declared in code. Reload the page.`);
