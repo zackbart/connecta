@@ -2,6 +2,7 @@ import { deploymentRoutes } from "./agent-routes.js";
 import { describeConfigSources } from "./config-value-sources.js";
 import { credentialTestRule, describeCredentialTestMismatch } from "./credential-rules.js";
 import { Registry } from "./registry.js";
+import { secretSourceMap } from "./secret-resolution.js";
 import { declaresSelfHostedClient } from "./auth/downstream-client-metadata.js";
 import { isConnectorId, parseConnectorAccess, parseWriteGrants, POOL_NAME_RE, withWrites } from "./connector-access.js";
 import type { ConnectorAccess } from "./connector-access.js";
@@ -27,7 +28,14 @@ import { describeConfig, type ConnectaConfigDescription } from "./describe-confi
 export { customExecutor, type CustomExecutorOptions } from "./executor-contract.js";
 import { AdmissionController, executorName, isAdmittingExecutor, withExecutorAdmission } from "./executor-admission.js";
 export type { AccessTokensModule, ActivityModule, OperatorSurface } from "./module-contracts.js";
-export type { CredentialVault, CredentialMetadata } from "./credential-contract.js";
+export type {
+  CredentialVault,
+  CredentialMetadata,
+  CredentialBinding,
+  CredentialBindings,
+} from "./credential-contract.js";
+export { SecretSourceError } from "./secret-source.js";
+export type { SecretSource, SecretSourceFailure, SecretReferenceCheck, SecretResolveOptions } from "./secret-source.js";
 export { defineConfig } from "./config.js";
 export type {
   AdmissionPoolConfig,
@@ -402,6 +410,7 @@ export function createConnecta(config: ConnectaConfig): Connecta {
     classification: resolved.classification,
     routes,
     skillSources: resolved.skills,
+    secretSources: secretSourceMap(resolved.secretSources),
   });
   const maintainers = resolveMaintainers(
     input.maintainers,

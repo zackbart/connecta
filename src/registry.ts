@@ -65,7 +65,9 @@ import { getNativeStorage, hasNativeStorage, registerNativeStorage } from "./run
 import { observeStorageWrites } from "./runtime/request-reads.js";
 import { attachStorageDigestKey } from "./storage-digest.js";
 import { requestReads } from "./runtime/request-scope.js";
-import { credentialReads } from "./credential-reads.js";
+import { readStoredCredential, storedFields } from "./credential-reads.js";
+import { resolveCredential } from "./secret-resolution.js";
+import type { SecretSources } from "./secret-source.js";
 import { provideRegistryPrograms, registryEdgeProgram, registryProgram } from "./runtime/registry.js";
 import { causeError, runEdge } from "./runtime/run.js";
 import { Storage } from "./runtime/services.js";
@@ -249,6 +251,8 @@ export interface RegistryOptions {
   routes?: import("./types.js").AgentRouteNames | undefined;
   /** The deployment's skill sources, in configuration order. */
   skillSources?: readonly SkillSource[] | undefined;
+  /** The deployment's secret sources, by id. */
+  secretSources?: SecretSources | undefined;
 }
 
 function namespaced(storage: KVStorage, prefix: string): KVStorage {
@@ -958,17 +962,21 @@ export class Registry implements RegistryView {
       const vault = this.opts.credentialVault;
       // The credential a call sends: always read fresh. It records what it
       // saw in the request's memo, so a later status or detail read in the
-      // same request is never older than what was sent.
-      const fresh = credentialReads(vault, requestReads(requestScope), true);
+      // same request is never older than what was sent. Bound fields are
+      // resolved here, once per reference per request.
+      const owner = this.opts.credentialOwner;
+      const sources = this.opts.secretSources;
+      const personal = connector?.authScope === "personal";
       credentialProgram = Effect.tryPromise({
-        try: () => fresh.getAll(id, this.opts.credentialOwner),
+        try: () => readStoredCredential(vault, requestReads(requestScope), id, owner, true),
         catch: (error) => error,
       }).pipe(
-        Effect.flatMap((values) => {
-          const shape = storedCredentialShape(credentialConfig, values);
-          return shape.state === "mismatch"
-            ? Effect.fail(new ConnectorCallError("auth_required", shape.message))
-            : Effect.succeed(values);
+        Effect.flatMap((stored) => {
+          const shape = storedCredentialShape(credentialConfig, storedFields(stored));
+          if (shape.state === "mismatch") return Effect.fail(new ConnectorCallError("auth_required", shape.message));
+          return stored
+            ? resolveCredential(sources, stored, { request: requestScope, signal: callOptions.signal, personal })
+            : Effect.succeed(null);
         }),
       );
       const readValues = () => runEdge(credentialProgram!);
@@ -1746,13 +1754,12 @@ export class Registry implements RegistryView {
           if (!credential || !vault) return undefined;
           // Memoized per request: drift only labels a status or detail view.
           // A dispatch reads its credential fresh (contextFor).
-          const reader = requestScope ? credentialReads(vault, requestReads(requestScope)) : vault;
           return yield* Effect.tryPromise({
-            try: () => reader.getAll(id, self.opts.credentialOwner),
+            try: () => readStoredCredential(vault, requestReads(requestScope ?? {}), id, self.opts.credentialOwner),
             catch: (error) => error,
           }).pipe(
-            Effect.map((values) => {
-              const shape = storedCredentialShape(credential, values);
+            Effect.map((stored) => {
+              const shape = storedCredentialShape(credential, storedFields(stored));
               return shape.state === "mismatch" ? shape.message : undefined;
             }),
             Effect.catchCause((cause) =>
@@ -1781,14 +1788,14 @@ export class Registry implements RegistryView {
                 // Memoized per request: this read only picks the status shown.
                 // The probe that follows reads the credential it sends fresh.
                 const vault = self.opts.credentialVault;
-                const values = yield* Effect.tryPromise({
+                const stored = yield* Effect.tryPromise({
                   try: () =>
                     vault
-                      ? credentialReads(vault, requestReads(requestScope)).getAll(id, self.opts.credentialOwner)
+                      ? readStoredCredential(vault, requestReads(requestScope), id, self.opts.credentialOwner)
                       : Promise.resolve(null),
                   catch: (error) => error,
                 });
-                const shape = storedCredentialShape(connector.credential, values);
+                const shape = storedCredentialShape(connector.credential, storedFields(stored));
                 if (shape.state === "missing") return withObservations(ownStatus({ state: "credential_required" }));
                 if (shape.state === "mismatch") return withObservations(ownStatus({ state: "auth_required" }));
               }

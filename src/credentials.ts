@@ -1,5 +1,10 @@
 import { advanceCatalogRevision } from "./catalog-revision.js";
-import type { CredentialMetadata, CredentialVault as Vault } from "./credential-contract.js";
+import type {
+  CredentialBinding,
+  CredentialBindings,
+  CredentialMetadata,
+  CredentialVault as Vault,
+} from "./credential-contract.js";
 import type { ConnectorCredentialValues, KVStorage } from "./types.js";
 
 import { deriveOAuthHandoffKey, deriveRequestStateKey, deriveStorageDigestKey } from "./oauth-sealing.js";
@@ -7,9 +12,17 @@ import { credentialKeys } from "./storage/keys.js";
 import type { RequestReads } from "./runtime/request-reads.js";
 import { registerCredentialReads } from "./credential-reads.js";
 
+export { checkSecretSource, type SecretSourceConformanceCases } from "./secret-source-conformance.js";
+export { SecretSourceError } from "./secret-source.js";
+export type { SecretSource, SecretSourceFailure, SecretReferenceCheck, SecretResolveOptions } from "./secret-source.js";
+export type { CredentialBinding, CredentialBindings } from "./credential-contract.js";
+
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
 const MAX_CREDENTIAL_BYTES = 16_384;
+const MAX_REFERENCE_CHARS = 2_048;
+const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const SOURCE_ID = /^[a-z0-9_-]{1,64}$/;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -30,7 +43,15 @@ interface CredentialPlaintext {
    * is just as unique to that save and bound to it by AES-GCM.
    */
   revision: string;
+  /**
+   * Fields read from a secret source, beside `values` and never inside it.
+   * A build that predates bindings ignores this key, finds the bound fields
+   * missing from `values`, and reports a credential mismatch.
+   */
+  bindings?: CredentialBindings;
 }
+
+type Snapshot = { values: ConnectorCredentialValues; metadata: CredentialMetadata; bindings?: CredentialBindings };
 
 /** Version tag of the compact `seal` output: `v1.<iv>.<ciphertext>`. */
 const SEALED_VERSION = "v1";
@@ -88,34 +109,64 @@ function parsePlaintext(raw: string, iv: string): CredentialPlaintext {
     };
     const values = typeof parsed.value === "string" ? { value: parsed.value } : parsed.values;
     if (
-      !values ||
-      typeof values !== "object" ||
-      Array.isArray(values) ||
-      !Object.entries(values).every(
-        ([field, value]) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(field) && typeof value === "string",
-      ) ||
+      !isRecord(values) ||
+      !Object.entries(values).every(([field, value]) => FIELD_NAME.test(field) && typeof value === "string") ||
       typeof parsed.updatedAt !== "string" ||
       typeof parsed.updatedBy !== "string"
     ) {
       throw new Error("invalid plaintext");
     }
+    const bindings = parsed.bindings === undefined ? undefined : parsedBindings(parsed.bindings, values);
     return {
       values: { ...values },
       updatedAt: parsed.updatedAt,
       updatedBy: parsed.updatedBy,
       revision: typeof parsed.revision === "string" ? parsed.revision : iv,
+      ...(bindings && Object.keys(bindings).length ? { bindings } : {}),
     };
   } catch {
     throw new Error("Stored credential is invalid or corrupted");
   }
 }
 
-function validateValues(values: ConnectorCredentialValues): ConnectorCredentialValues {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isBinding(value: unknown): value is CredentialBinding {
+  return (
+    isRecord(value) &&
+    typeof value.source === "string" &&
+    SOURCE_ID.test(value.source) &&
+    typeof value.reference === "string" &&
+    value.reference.length > 0 &&
+    value.reference.length <= MAX_REFERENCE_CHARS &&
+    value.reference.trim() === value.reference
+  );
+}
+
+function parsedBindings(raw: unknown, values: Record<string, unknown>): CredentialBindings {
+  if (!isRecord(raw)) throw new Error("invalid bindings");
+  const bindings: CredentialBindings = {};
+  for (const [field, binding] of Object.entries(raw)) {
+    if (!FIELD_NAME.test(field) || Object.hasOwn(values, field) || !isBinding(binding)) {
+      throw new Error("invalid binding");
+    }
+    bindings[field] = { source: binding.source, reference: binding.reference };
+  }
+  return bindings;
+}
+
+function validateCredential(
+  values: ConnectorCredentialValues,
+  bindings: CredentialBindings = {},
+): { values: ConnectorCredentialValues; bindings: CredentialBindings } {
   const entries = Object.entries(values);
-  if (entries.length === 0) throw new Error("Credential cannot be empty");
+  const bound = Object.entries(bindings);
+  if (entries.length === 0 && bound.length === 0) throw new Error("Credential cannot be empty");
   const normalized: ConnectorCredentialValues = {};
   for (const [field, value] of entries) {
-    if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(field)) {
+    if (!FIELD_NAME.test(field)) {
       throw new Error(`Invalid credential field "${field}"`);
     }
     if (typeof value !== "string" || !value.trim()) {
@@ -123,18 +174,27 @@ function validateValues(values: ConnectorCredentialValues): ConnectorCredentialV
     }
     normalized[field] = value;
   }
-  if (encoder.encode(JSON.stringify(normalized)).byteLength > MAX_CREDENTIAL_BYTES) {
+  const references: CredentialBindings = {};
+  for (const [field, binding] of bound) {
+    if (!FIELD_NAME.test(field)) throw new Error(`Invalid credential field "${field}"`);
+    if (Object.hasOwn(normalized, field)) {
+      throw new Error(`Credential field "${field}" cannot hold both a value and a reference`);
+    }
+    if (!isBinding(binding)) throw new Error(`Credential field "${field}" has an invalid reference`);
+    references[field] = { source: binding.source, reference: binding.reference };
+  }
+  if (encoder.encode(JSON.stringify([normalized, references])).byteLength > MAX_CREDENTIAL_BYTES) {
     throw new Error(`Credential cannot exceed ${MAX_CREDENTIAL_BYTES} bytes`);
   }
-  return normalized;
+  return { values: normalized, bindings: references };
 }
 
 type MemoRead = { reads: RequestReads; fresh: boolean };
 
 function metadataOf(credential: CredentialPlaintext | null): CredentialMetadata | null {
   if (!credential) return null;
-  const fields = Object.fromEntries(
-    Object.entries(credential.values).map(([field, value]) => [
+  const fields = Object.fromEntries([
+    ...Object.entries(credential.values).map(([field, value]) => [
       field,
       {
         configured: true as const,
@@ -144,7 +204,11 @@ function metadataOf(credential: CredentialPlaintext | null): CredentialMetadata 
         updatedAt: credential.updatedAt,
       },
     ]),
-  );
+    ...Object.entries(credential.bindings ?? {}).map(([field, binding]) => [
+      field,
+      { configured: true as const, updatedAt: credential.updatedAt, binding: { ...binding } },
+    ]),
+  ]);
   const single = fields.value;
   return {
     configured: true,
@@ -187,6 +251,8 @@ export class CredentialVault implements Vault {
       },
       metadata: async (connectorId, owner, reads, fresh) =>
         metadataOf(await this.read(connectorId, owner, { reads, fresh })),
+      snapshot: async (connectorId, owner, reads, fresh) =>
+        snapshotOf(await this.read(connectorId, owner, { reads, fresh })),
     });
   }
 
@@ -260,13 +326,9 @@ export class CredentialVault implements Vault {
     return metadataOf(await this.read(connectorId, owner));
   }
 
-  /** The values and metadata of one save, from a single envelope read. */
-  async snapshot(
-    connectorId: string,
-    owner?: string,
-  ): Promise<{ values: ConnectorCredentialValues; metadata: CredentialMetadata } | null> {
-    const credential = await this.read(connectorId, owner);
-    return credential && { values: { ...credential.values }, metadata: metadataOf(credential)! };
+  /** The values, bindings and metadata of one save, from a single envelope read. */
+  async snapshot(connectorId: string, owner?: string): Promise<Snapshot | null> {
+    return snapshotOf(await this.read(connectorId, owner));
   }
 
   async set(connectorId: string, value: string, updatedBy: string, owner?: string): Promise<CredentialMetadata> {
@@ -282,12 +344,31 @@ export class CredentialVault implements Vault {
     updatedBy: string,
     owner?: string,
   ): Promise<CredentialMetadata> {
-    const normalized = validateValues(values);
+    return await this.write(connectorId, validateCredential(values), updatedBy, owner);
+  }
+
+  async setBound(
+    connectorId: string,
+    values: ConnectorCredentialValues,
+    bindings: CredentialBindings,
+    updatedBy: string,
+    owner?: string,
+  ): Promise<CredentialMetadata> {
+    return await this.write(connectorId, validateCredential(values, bindings), updatedBy, owner);
+  }
+
+  private async write(
+    connectorId: string,
+    credential: { values: ConnectorCredentialValues; bindings: CredentialBindings },
+    updatedBy: string,
+    owner?: string,
+  ): Promise<CredentialMetadata> {
     const plaintext: CredentialPlaintext = {
-      values: normalized,
+      values: credential.values,
       updatedAt: new Date().toISOString(),
       updatedBy,
       revision: crypto.randomUUID(),
+      ...(Object.keys(credential.bindings).length ? { bindings: credential.bindings } : {}),
     };
     const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
     const ciphertext = await crypto.subtle.encrypt(
@@ -360,7 +441,24 @@ export class CredentialVault implements Vault {
 const canonicalReads = {
   getAll: CredentialVault.prototype.getAll,
   metadata: CredentialVault.prototype.metadata,
+  snapshot: CredentialVault.prototype.snapshot,
 };
+
+function snapshotOf(credential: CredentialPlaintext | null): Snapshot | null {
+  return (
+    credential && {
+      values: { ...credential.values },
+      metadata: metadataOf(credential)!,
+      ...(credential.bindings
+        ? {
+            bindings: Object.fromEntries(
+              Object.entries(credential.bindings).map(([field, binding]) => [field, { ...binding }]),
+            ),
+          }
+        : {}),
+    }
+  );
+}
 
 export function encryptedCredentialVault(storage: KVStorage, encryptionKey: string): Vault {
   return new CredentialVault(storage, encryptionKey);

@@ -2036,6 +2036,15 @@ Use the existing stateful fixture vendors and published-edge deployment adapters
   cover faults that a successful browser journey cannot reproduce. Retired
   evidence includes the key-prefix source scanner, config expected-object
   matrices, operator structure snapshots and native-composition sentinels.
+- `test/secret-sources.test.ts` binds credential fields to a fake secret
+  source and checks the request memo (one resolution per reference per
+  request, none across requests), redaction of resolved values from results
+  and errors, refusal of a program write that carries one, refusal of short
+  values, the failure mapping including a removed source, a deadline and an
+  aborted call, shape checks that never call the source (INV-10), and that no
+  resolved value, reference or source text reaches storage, activity or logs
+  (INV-5, INV-6). The same suite runs the exported `checkSecretSource`
+  conformance suite against the fake.
 - `test/provider-privacy-journey.node.test.ts` sends credentials through real
   HTTP MCP and a maintained API provider. Unknown vendor fields and keys carry
   raw, escaped, percent-encoded, base64 and Basic echoes through direct calls,

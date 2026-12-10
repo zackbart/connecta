@@ -255,6 +255,8 @@ function sharedSourceLabel(source: OperatorSharedSource, date: string): string {
   switch (source) {
     case "vault":
       return date ? `saved ${date}` : "saved";
+    case "secret":
+      return date ? `secret store, bound ${date}` : "secret store";
     case "oauth":
       return date ? `connected ${date}` : "connected";
     case "missing":

@@ -149,6 +149,8 @@ export interface OperatorAgent {
 /**
  * Where a shared connector's credential comes from:
  * - "vault": a declared operator credential slot that holds a saved value;
+ * - "secret": a declared slot with at least one field bound to a secret source, read
+ *   from that store on each call; `savedAt` is when the binding was saved;
  * - "missing": a declared slot, or a shared OAuth connector, with nothing saved yet;
  * - "oauth": a shared OAuth grant, even when the grant is vault-sealed;
  * - "config": supplied by deployment code or environment (literal headers, env values,
@@ -158,10 +160,10 @@ export interface OperatorAgent {
  * slot is "vault", from code is "config"). Absence of a slot alone never means
  * "unauthenticated": that needs a connector that declares no auth.
  */
-export type OperatorSharedSource = "vault" | "missing" | "oauth" | "config" | "unauthenticated";
+export type OperatorSharedSource = "vault" | "secret" | "missing" | "oauth" | "config" | "unauthenticated";
 
 export type OperatorRunsAs =
-  // `savedAt` is set only for "vault" and "oauth".
+  // `savedAt` is set only for "vault", "secret" and "oauth".
   | { kind: "shared"; source: OperatorSharedSource; savedAt: string | null }
   | { kind: "personal"; connectedMembers: number; members: number }
   // Mapping subject: humans act as themselves; agents act as the pool owner.
