@@ -333,7 +333,7 @@ export default defineConfig((env) => ({
 | `env`       | required     | The process environment, such as `process.env` or the `env` a config function receives. Only `HOME`, `PATH`, `USER`, `LOGNAME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `DEADBOLT_HOME` are passed on.    |
 | `title`     | `"Deadbolt"` | What the operator page calls the source.                                                                                                                                                                                                                |
 | `command`   | `"deadbolt"` | The CLI, looked up on `PATH` unless absolute. Give an absolute path when the service's `PATH` lacks it.                                                                                                                                                 |
-| `timeoutMs` | `10000`      | One resolution's deadline, including both status checks below.                                                                                                                                                                                          |
+| `timeoutMs` | `10000`      | One resolution's deadline, including the status checks before and after the read.                                                                                                                                                                       |
 
 The `@zackbart/connecta/deadbolt` export resolves only under the `node`
 condition. A Workers bundle, built with the `workerd`, `worker` and `browser`
@@ -346,6 +346,11 @@ Host rules:
   user's `HOME`, `XDG_RUNTIME_DIR` (or `TMPDIR`) and `DEADBOLT_HOME`, so a
   service running as another user, or in a container without that socket,
   does not reach it.
+- Connecta never starts the daemon. When none runs, every bound field reports
+  `unavailable` ("Deadbolt is not running on this host") and no read is
+  attempted; start Deadbolt as that user. `deadbolt read` itself would start
+  one, so a daemon that stops in the moment between connecta's check and its
+  read is started by that read, with connecta's minimal environment.
 - Connecta never unlocks the store: it never passes `DEADBOLT_PASSPHRASE`, and
   it passes `--passphrase-stdin` with stdin closed, which keeps the CLI from
   trying Touch ID or another quick unlock. While the store is locked, every
@@ -353,12 +358,16 @@ Host rules:
 - The unlocked daemon can read every vault on the host. `allow` is what keeps
   a maintainer from binding an entry the deployment was never meant to send,
   so list only the vaults that hold this deployment's credentials.
-- Deadbolt reports a field's kind, one-time password included, only together
-  with its value, so connecta cannot tell a one-time password field from a
-  stored credential before reading it. `fields` is that boundary: list only
-  field names that hold stored credentials in every allowed vault.
-- Run `deadbolt status --json` as the connecta user to see whether the daemon
-  runs and is unlocked. It prints no values.
+- Deadbolt reports no field's kind without reading the field, and a
+  one-time password field of any name, `credential` included, reads as its
+  current code. `fields` is the first boundary: list only field names that
+  hold stored credentials in every allowed vault. The second is the value:
+  connecta refuses any value of exactly 6 to 8 ASCII digits, the only shape a
+  Deadbolt one-time password code takes. A stored credential of that shape,
+  such as a numeric PIN, is refused too and cannot be bound.
+- Run `deadbolt debug daemon status --json` as the connecta user to see
+  whether the daemon runs and is unlocked. It prints no values and never
+  starts the daemon.
 
 References:
 
@@ -366,10 +375,19 @@ References:
   always named; a reference without one is refused, so Deadbolt's default
   vault is never read. The item is a title or short id that exactly one item
   must match, and the field must be one of `fields`, matched exactly.
-- The vault is matched against `deadbolt status --json` by its exact name, or
-  by its exact full id. Deadbolt itself would also take a name that matches no
-  vault as an id prefix; connecta refuses that, and reads through the matched
-  vault's full id so the CLI cannot select another vault.
+- The vault is matched against `deadbolt debug daemon status --json` by its
+  exact name, or by its exact full id when the reference and `allow` name it
+  by id. A vault that could not be loaded goes by its id only. When more than
+  one vault answers to the reference's vault part, or another vault's name is
+  the matched vault's id, the read is refused.
+- Connecta reads through the matched vault's full id in uppercase. Deadbolt
+  matches a vault name before an id, and its vault names are lowercase, so no
+  vault's name can take that selector and it reaches only that vault.
+- After a successful read connecta checks the vaults again, and refuses the
+  value unless the reference still matches the same vault. A vault renamed
+  between the two checks and back again goes unseen; Deadbolt's own model is
+  that any process running as the daemon's OS user can already read every
+  unlocked vault, so only a process with that access could do it.
 - Names may contain plain spaces, but not leading or trailing spaces, other
   whitespace such as a no-break space, `/`, `%`, control characters or
   invisible format characters. Deadbolt trims Unicode whitespace from a
@@ -379,32 +397,40 @@ References:
 
 How a read runs:
 
-- Connecta runs `deadbolt --passphrase-stdin status --json`, then
-  `deadbolt --passphrase-stdin read -n -- deadbolt://<vault id>/<item>/<field>`,
-  each with an argument list and no shell, stdin closed, `DEADBOLT_NO_UI=1`
-  and only the variables above. The value is the CLI's output exactly; nothing
-  is trimmed.
+- Connecta runs `deadbolt --passphrase-stdin debug daemon status --json`,
+  then `deadbolt --passphrase-stdin read -n -- deadbolt://<VAULT ID>/<item>/<field>`,
+  then the status again, each with an argument list and no shell, stdin
+  closed, `DEADBOLT_NO_UI=1` and only the variables above. The status reports
+  the daemon's own view without reading any vault's remote or pack records,
+  so one vault's damaged records do not stop reads from another. The value is
+  the CLI's output exactly; nothing is trimmed.
 - Each CLI run has its own process group. The call's abort, the request's end
   and the deadline kill that group.
 - At most 64 KiB of value is read. Larger output, or output that is not
-  UTF-8, is refused. The CLI's stderr is discarded, and neither stream reaches
-  an error, a log or a failure record.
+  UTF-8, is refused. Neither stream reaches an error, a log or a failure
+  record.
 - `deadbolt read` exits 1 both for a missing entry and for a failure inside a
   healthy daemon, and no exit code or structured output tells them apart.
-  After an exit 1 connecta runs `deadbolt status --json` again within the
-  same deadline, and reports `not_found` only when the store is still
-  unlocked and still holds the vault.
+  After an exit 1 connecta checks the status again and matches the first
+  8 KiB of the read's stderr against Deadbolt's messages for a missing item,
+  an item title several items share, a missing field and an empty field. It
+  reports `not_found` only when one matches and the store is still unlocked
+  with the same vault; any other exit 1 is retryable.
 
-| CLI outcome                                                                                           | Failure       | Code            | Retryable |
-| ----------------------------------------------------------------------------------------------------- | ------------- | --------------- | --------- |
-| `status --json` reports the store locked, or `read` exits 3                                           | `locked`      | `unavailable`   | yes       |
-| `status --json` names no vault by that name or full id                                                | `not_found`   | `auth_required` | no        |
-| Several vaults share the name, or a vault's name is another vault's id                                | `refused`     | `auth_required` | no        |
-| Exit 4: the daemon refused the read                                                                   | `refused`     | `auth_required` | no        |
-| Exit 1, then `status --json` reports the store unlocked with the vault: no single item, or no field   | `not_found`   | `auth_required` | no        |
-| Exit 1, then `status --json` reports the store locked                                                 | `locked`      | `unavailable`   | yes       |
-| `status --json` fails or is not its JSON, any other exit, a missing command, the deadline or an abort | `unreachable` | `unavailable`   | yes       |
-| Output over 64 KiB or not UTF-8, or a reference the source refuses                                    | `refused`     | `auth_required` | no        |
+| CLI outcome                                                                                      | Failure       | Code            | Retryable |
+| ------------------------------------------------------------------------------------------------ | ------------- | --------------- | --------- |
+| Either status reports the store locked, or `read` exits 3                                        | `locked`      | `unavailable`   | yes       |
+| Either status reports no daemon running                                                          | `unreachable` | `unavailable`   | yes       |
+| The status names no vault by that name or full id                                                | `not_found`   | `auth_required` | no        |
+| Several vaults answer to it, or a vault's name is the matched vault's id                         | `refused`     | `auth_required` | no        |
+| The matched vault could not be loaded                                                            | `unreachable` | `unavailable`   | yes       |
+| Exit 4: the daemon refused the read                                                              | `refused`     | `auth_required` | no        |
+| Exit 1 with a missing-entry message, then the store unlocked with the same vault                 | `not_found`   | `auth_required` | no        |
+| Any other exit 1 with the store unlocked and the same vault                                      | `unreachable` | `unavailable`   | yes       |
+| After the read, the reference no longer matches the same single vault                            | `refused`     | `auth_required` | no        |
+| A value of exactly 6 to 8 ASCII digits                                                           | `refused`     | `auth_required` | no        |
+| The status fails or is not its JSON, any other exit, a missing command, the deadline or an abort | `unreachable` | `unavailable`   | yes       |
+| Output over 64 KiB or not UTF-8, or a reference the source refuses                               | `refused`     | `auth_required` | no        |
 
 #### Writing a secret source
 

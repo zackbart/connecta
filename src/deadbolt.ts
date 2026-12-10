@@ -21,9 +21,9 @@ export interface DeadboltSourceOptions {
   allow: readonly string[];
   /**
    * The field names this source may read, such as `credential`. Never empty,
-   * never `otp` or `totp`. Deadbolt reports a field's kind only beside its
-   * value, so a one-time password field is kept out by naming only fields
-   * that hold a stored credential.
+   * never `otp` or `totp`. Deadbolt reports no field's kind without reading
+   * it, so a value of exactly 6 to 8 digits, the shape of a one-time password
+   * code from a field of any name, is refused too.
    */
   fields: readonly string[];
   /** The `deadbolt` executable, found on `PATH` when not absolute. Default `"deadbolt"`. */
@@ -43,12 +43,21 @@ const PREFIX = `${SCHEME}://`;
 const MAX_REFERENCE_CHARS = 2_048;
 const MAX_VALUE_BYTES = 65_536;
 const MAX_STATUS_BYTES = 1_048_576;
+const MAX_STDERR_BYTES = 8_192;
 const MIN_ID_PREFIX = 4;
 const EXIT_LOCKED = 3;
 const EXIT_REFUSED = 4;
 const EXIT_FAILED = 1;
 const ONE_TIME_FIELDS = new Set(["otp", "totp"]);
+const ONE_TIME_CODE = /^[0-9]{6,8}$/;
 const NO_UNLOCK = "--passphrase-stdin";
+const PASSIVE_STATUS = [NO_UNLOCK, "debug", "daemon", "status", "--json"] as const;
+const MISSING_ENTRY = [
+  /^error: no item titled ".*" \(or with that id\) in vault [^\n]*$/m,
+  /^error: ".*" names \d+ items in vault [^\n]*$/m,
+  /^error: [^\n]* has no field ".*"; its fields are [^\n]*$/m,
+  /^error: [^\n]* \u203a [^\n]* is empty$/m,
+];
 const PASSED_ENV = [
   "HOME",
   "PATH",
@@ -66,9 +75,16 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const UNREAD_CHARACTER = /[\p{Cc}\p{Cf}\p{Z}\s%/]/u;
 const HEX_ID = /^[0-9a-f]+$/;
 
-type RunOutcome = { kind: "exit"; code: number | null; stdout: Uint8Array } | { kind: "overflow" } | { kind: "spawn" };
-type Vault = { id: string; name: string };
-type StoreState = { state: "unlocked"; vaults: Vault[] } | { state: "locked" } | { state: "unreachable" };
+type RunOutcome =
+  | { kind: "exit"; code: number | null; stdout: Uint8Array; stderr: string }
+  | { kind: "overflow" }
+  | { kind: "spawn" };
+type Vault = { id: string; name: string; loaded: boolean };
+type StoreState =
+  | { state: "unlocked"; vaults: Vault[] }
+  | { state: "locked" }
+  | { state: "stopped" }
+  | { state: "unreachable" };
 type Parsed = { vault: string; item: string; field: string };
 
 function namePart(part: string): boolean {
@@ -136,6 +152,7 @@ function run(
   env: Record<string, string>,
   signal: AbortSignal,
   maxBytes: number,
+  keepStderr = false,
 ): Promise<RunOutcome> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -146,7 +163,7 @@ function run(
     try {
       child = spawn(command, args, {
         env,
-        stdio: ["ignore", "pipe", "ignore"],
+        stdio: ["ignore", "pipe", keepStderr ? "pipe" : "ignore"],
         detached: OWN_PROCESS_GROUP,
         windowsHide: true,
       });
@@ -155,7 +172,9 @@ function run(
       return;
     }
     const chunks: Buffer[] = [];
+    const errors: Buffer[] = [];
     let size = 0;
+    let errorSize = 0;
     let settled = false;
     const kill = () => {
       try {
@@ -192,49 +211,67 @@ function run(
       }
       chunks.push(chunk);
     });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (settled || errorSize >= MAX_STDERR_BYTES) return;
+      const kept = chunk.subarray(0, MAX_STDERR_BYTES - errorSize);
+      errorSize += kept.byteLength;
+      errors.push(kept);
+    });
     child.on("close", (code) => {
-      settle({ kind: "exit", code, stdout: Buffer.concat(chunks) });
+      settle({ kind: "exit", code, stdout: Buffer.concat(chunks), stderr: Buffer.concat(errors).toString("utf8") });
       chunks.length = 0;
+      errors.length = 0;
     });
   });
 }
 
 async function storeState(command: string, env: Record<string, string>, signal: AbortSignal): Promise<StoreState> {
-  const status = await run(command, [NO_UNLOCK, "status", "--json"], env, signal, MAX_STATUS_BYTES);
-  if (status.kind !== "exit") return { state: "unreachable" };
-  if (status.code === EXIT_LOCKED) return { state: "locked" };
-  if (status.code !== 0) return { state: "unreachable" };
-  let report: { unlocked?: unknown; vaults?: unknown } | undefined;
+  const status = await run(command, PASSIVE_STATUS, env, signal, MAX_STATUS_BYTES);
+  if (status.kind !== "exit" || (status.code !== 0 && status.code !== EXIT_FAILED)) return { state: "unreachable" };
+  let report: { running?: unknown; initialized?: unknown; unlocked?: unknown; vaults?: unknown } | undefined;
   try {
-    report = (JSON.parse(utf8.decode(status.stdout)) as { status?: typeof report })?.status;
+    report = JSON.parse(utf8.decode(status.stdout)) as typeof report;
   } catch {
     return { state: "unreachable" };
   }
-  if (report?.unlocked === false) return { state: "locked" };
-  if (report?.unlocked !== true || !Array.isArray(report.vaults)) return { state: "unreachable" };
+  if (!report || typeof report !== "object") return { state: "unreachable" };
+  if (status.code === EXIT_FAILED) return report.running === false ? { state: "stopped" } : { state: "unreachable" };
+  if (report.running !== true || report.initialized !== true) return { state: "unreachable" };
+  if (report.unlocked === false) return { state: "locked" };
+  if (report.unlocked !== true || !Array.isArray(report.vaults)) return { state: "unreachable" };
   const vaults: Vault[] = [];
   for (const vault of report.vaults as unknown[]) {
-    const { id, name } = (vault ?? {}) as { id?: unknown; name?: unknown };
+    const { id, name, error } = (vault ?? {}) as { id?: unknown; name?: unknown; error?: unknown };
     if (typeof id !== "string" || typeof name !== "string") return { state: "unreachable" };
-    vaults.push({ id, name });
+    if (error !== undefined && error !== null && typeof error !== "string") return { state: "unreachable" };
+    vaults.push({ id, name, loaded: error === undefined || error === null });
   }
   return { state: "unlocked", vaults };
 }
 
-function selectorFor(vaults: readonly Vault[], named: string): string | SecretSourceError {
-  const byName = vaults.filter((vault) => vault.name === named);
-  const matches = byName.length > 0 ? byName : vaults.filter((vault) => vault.id === named);
-  if (matches.length === 0) return new SecretSourceError("not_found", "Deadbolt has no vault by that name");
-  if (matches.length > 1) return new SecretSourceError("refused", "several Deadbolt vaults share that name");
-  const { id } = matches[0]!;
+function unhealthy(state: Exclude<StoreState, { state: "unlocked" }>): SecretSourceError {
+  if (state.state === "locked") return new SecretSourceError("locked", "the Deadbolt store is locked");
+  if (state.state === "stopped") return new SecretSourceError("unreachable", "Deadbolt is not running on this host");
+  return new SecretSourceError("unreachable", "the Deadbolt daemon did not answer");
+}
+
+function answersTo(vault: Vault, selector: string): boolean {
+  return (vault.loaded && vault.name === selector) || vault.id === selector;
+}
+
+function selectVault(vaults: readonly Vault[], named: string): Vault | SecretSourceError {
+  const matches = vaults.filter((vault) => answersTo(vault, named));
+  if (matches.length === 0) return new SecretSourceError("not_found", "Deadbolt has no vault by that name or id");
+  if (matches.length > 1) return new SecretSourceError("refused", "several Deadbolt vaults answer to that name or id");
+  const target = matches[0]!;
   if (
-    id.length < MIN_ID_PREFIX ||
-    !HEX_ID.test(id) ||
-    vaults.some((vault) => vault.name === id || (vault !== matches[0] && vault.id.startsWith(id.toLowerCase())))
+    target.id.length < MIN_ID_PREFIX ||
+    !HEX_ID.test(target.id) ||
+    vaults.some((vault) => vault !== target && (answersTo(vault, target.id) || vault.id.startsWith(target.id)))
   ) {
-    return new SecretSourceError("refused", "Deadbolt could read that vault's id as another vault");
+    return new SecretSourceError("refused", "another Deadbolt vault answers to that vault's id");
   }
-  return id;
+  return target;
 }
 
 /**
@@ -289,36 +326,53 @@ export function deadboltSource(options: DeadboltSourceOptions): SecretSource {
     const checked = check(reference);
     if (!checked.ok) throw new SecretSourceError("refused", checked.reason);
     if (!admits(reference, checked.vault)) throw new SecretSourceError("refused", "outside this source's allow list");
-    const { item, field } = parseReference(reference) as Parsed;
+    const { vault: named, item, field } = parseReference(reference) as Parsed;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-    const before = await storeState(command, env, deadline);
-    if (before.state === "locked") throw new SecretSourceError("locked", "the Deadbolt store is locked");
-    if (before.state === "unreachable")
-      throw new SecretSourceError("unreachable", "the Deadbolt daemon did not answer");
-    const vaultId = selectorFor(before.vaults, checked.vault);
-    if (vaultId instanceof SecretSourceError) throw vaultId;
-    const exact = `${PREFIX}${vaultId}/${item}/${field}`;
-    const read = await run(command, [NO_UNLOCK, "read", "-n", "--", exact], env, deadline, MAX_VALUE_BYTES);
+    const healthyVaults = async (): Promise<Vault[]> => {
+      const state = await storeState(command, env, deadline);
+      if (state.state !== "unlocked") throw unhealthy(state);
+      return state.vaults;
+    };
+    const stillSelected = async (target: Vault) => {
+      const again = selectVault(await healthyVaults(), named);
+      if (again instanceof SecretSourceError) {
+        throw again.failure === "not_found"
+          ? again
+          : new SecretSourceError("refused", "the Deadbolt vaults changed during the read");
+      }
+      if (again.id !== target.id) throw new SecretSourceError("refused", "the Deadbolt vaults changed during the read");
+    };
+    const target = selectVault(await healthyVaults(), named);
+    if (target instanceof SecretSourceError) throw target;
+    if (!target.loaded) throw new SecretSourceError("unreachable", "Deadbolt could not load that vault");
+    const exact = `${PREFIX}${target.id.toUpperCase()}/${item}/${field}`;
+    const read = await run(command, [NO_UNLOCK, "read", "-n", "--", exact], env, deadline, MAX_VALUE_BYTES, true);
     if (read.kind === "spawn") throw new SecretSourceError("unreachable", "the deadbolt command could not start");
     if (read.kind === "overflow") throw new SecretSourceError("refused", "the entry is larger than a credential");
     switch (read.code) {
-      case 0:
+      case 0: {
+        let value: string;
         try {
-          return utf8.decode(read.stdout);
+          value = utf8.decode(read.stdout);
         } catch {
           throw new SecretSourceError("refused", "the entry is not text");
         }
+        if (ONE_TIME_CODE.test(value)) {
+          throw new SecretSourceError("refused", "the entry has the shape of a one-time password code");
+        }
+        await stillSelected(target);
+        return value;
+      }
       case EXIT_LOCKED:
         throw new SecretSourceError("locked", "the Deadbolt store is locked");
       case EXIT_REFUSED:
         throw new SecretSourceError("refused", "the Deadbolt daemon refused the read");
       case EXIT_FAILED: {
-        const after = await storeState(command, env, deadline);
-        if (after.state === "locked") throw new SecretSourceError("locked", "the Deadbolt store is locked");
-        if (after.state === "unlocked" && after.vaults.some((vault) => vault.id === vaultId)) {
+        await stillSelected(target);
+        if (MISSING_ENTRY.some((pattern) => pattern.test(read.stderr))) {
           throw new SecretSourceError("not_found", "Deadbolt has no single entry there");
         }
-        throw new SecretSourceError("unreachable", "the Deadbolt daemon did not answer");
+        throw new SecretSourceError("unreachable", "the Deadbolt read failed");
       }
       default:
         throw new SecretSourceError("unreachable", "the deadbolt command failed");
