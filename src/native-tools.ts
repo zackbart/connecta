@@ -43,6 +43,7 @@ import type { Connector, JsonSchema, Logger, ToolDef } from "./types.js";
  */
 export const NATIVE_NAME_MAX = 48;
 
+/** One page, no cursor: Eve 0.83 reads only the first `tools/list` page. */
 const MAX_NATIVE_TOOLS = 1_000;
 
 /** Native `tools/list` cache hint. Shorter than the meta surface's hour: the list follows downstream catalogs. */
@@ -53,12 +54,20 @@ export const NATIVE_DEGRADED_TOOLS_LIST_TTL_MS = 60_000;
 
 const HASH_CHARS = 6;
 const SEPARATOR = "__";
+/**
+ * What every write's name carries. It sits before the tool, because Eve displays
+ * a name's last `__` segment and a suffix there would show every write as "write".
+ */
 const WRITE_SEGMENT = `${SEPARATOR}WRITE${SEPARATOR}`;
+/** How every hashed read ends, and so what no write's name may end in. See {@link nativeToolName}. */
 const READ_HASH_TAIL = /_[0-9a-f]{6}$/;
+/** A hashed write keeps this much of its connector, leaving the rest of the budget to its tool. */
 const WRITE_CONNECTOR_HEAD = 24;
+/** No `__`, no leading `_`: the last `__` of a plain name is then always its separator. */
 const PLAIN_TOOL = /^[A-Za-z0-9-](?:[A-Za-z0-9-]|_(?!_))*$/;
 const NATIVE_NAME = new RegExp(`^[A-Za-z][A-Za-z0-9_-]{0,${NATIVE_NAME_MAX - 1}}$`);
 
+/** Connecta's own tools on a native endpoint. Their names never contain `__`. */
 const NATIVE_OWN_TOOLS: ReadonlySet<string> = new Set(["execute_code", "skills", "read_result", "authorize_connector"]);
 
 const enc = new TextEncoder();
@@ -75,10 +84,16 @@ const shortHashNative = /* @__PURE__ */ registerAuth(shortHash, function (text: 
   });
 });
 
+/**
+ * The connector half of a native name. Connector ids are `[a-z0-9_-]+`; one
+ * that does not start with a letter gets an uppercase `C`, which no connector
+ * id can contain, so the prefix never collides with another id.
+ */
 function connectorPart(connectorId: string): string {
   return /^[a-z]/.test(connectorId) ? connectorId : `C${connectorId}`;
 }
 
+/** The classification a wire name is bound to. A name never changes what it is bound to. */
 function boundClassification(name: string): "read" | "write" {
   return name.includes(WRITE_SEGMENT) && !READ_HASH_TAIL.test(name) ? "write" : "read";
 }
@@ -132,6 +147,7 @@ const nativeToolNameNative = /* @__PURE__ */ registerAuth(
   },
 );
 
+/** What a set of loaded catalogs claims, by native name. A collision holds `null`. */
 type NativeClaims = {
   loaded: ({ connector: Connector; tools: ToolDef[] } | { connector: Connector; error: unknown })[];
   byName: Map<string, NativeTool | null>;
@@ -149,12 +165,19 @@ export interface NativeTool {
   stale?: CatalogStaleness;
 }
 
+/**
+ * Whether any tool of a connector could hold a name: every shape in
+ * {@link nativeToolName}, including truncated connector prefixes.
+ */
 function couldClaim(connector: Connector, name: string): boolean {
   const part = connectorPart(connector.id);
   const prefix = `${part}${SEPARATOR}`;
+  // A hashed name can truncate even the connector prefix, and strips trailing
+  // underscores from its head. Such a name is exactly `${head}_` + six hex digits.
   const head = prefix.slice(0, NATIVE_NAME_MAX - HASH_CHARS - 1).replace(/_+$/, "");
   return (
     name.startsWith(prefix) ||
+    // A hashed write keeps only the head of a long connector id.
     name.startsWith(`${part.slice(0, WRITE_CONNECTOR_HEAD)}${WRITE_SEGMENT}`) ||
     (name.length === head.length + 1 + HASH_CHARS &&
       name.startsWith(`${head}_`) &&
@@ -162,6 +185,10 @@ function couldClaim(connector: Connector, name: string): boolean {
   );
 }
 
+/**
+ * The name recovery should give: what the refusing verdict selects, because a
+ * catalog can change between resolving a name and invoking it.
+ */
 function recoveryName(result: unknown, called: string, names: NativeTool["names"]): string {
   const error = (result as ToolResult)?.structuredContent?.error as
     | { code?: unknown; nextAction?: { tool?: unknown } }
@@ -171,6 +198,11 @@ function recoveryName(result: unknown, called: string, names: NativeTool["names"
   return route === "call_destructive_tool" ? names.write : route === "call_tool" ? names.read : called;
 }
 
+/**
+ * Read or write, from the served classification only. A stale listing cannot
+ * vouch for a read: the connector may have reclassified the tool since, so it
+ * fails closed (INV-1). The call's own verdict comes from a live catalog.
+ */
 function annotationsFor(tool: ToolDef, stale: boolean) {
   return tool.classification === "read" && !stale
     ? { readOnlyHint: true, destructiveHint: false, openWorldHint: true }
@@ -187,6 +219,7 @@ function localRef(root: JsonSchema, ref: unknown): unknown {
   return target;
 }
 
+/** Object arguments retain every applicable constraint, including local refs. */
 function nativeInputSchema(schema: JsonSchema): Record<string, unknown> | undefined {
   function supportsObject(value: unknown, seen = new Set<unknown>()): boolean {
     if (value === true) return true;
@@ -219,7 +252,13 @@ function nativeInputSchema(schema: JsonSchema): Record<string, unknown> | undefi
   return schema.type === "object" ? schema : { ...schema, type: "object" };
 }
 
+/**
+ * The downstream input schema, advertised verbatim. Validation accepts
+ * anything: invocation validates against the same catalog definition and
+ * returns its structured `invalid_args` with repair, as call_tool does.
+ */
 function passThroughSchema(schema: JsonSchema | undefined): StandardSchemaWithJSON {
+  // Listing has already excluded connectors with unrepresentable schemas.
   const json = schema === undefined ? { type: "object" } : nativeInputSchema(schema)!;
   return {
     "~standard": {
@@ -351,6 +390,7 @@ export class NativeSurface {
       concurrency: options.discoveryConcurrency,
       readOnly: options.readOnly,
       defer: options.defer,
+      // Declared schema descriptions read as this pool serves them.
       routes: routeNames(options.executeCode ? "native-code" : "native"),
     });
   }
@@ -587,6 +627,9 @@ export class NativeSurface {
               let { loaded, byName } = yield* upwardStep(authInvoke<NativeClaims>(self, "claims", [prefixed]));
               let found = byName.get(name);
               if (found) {
+                // A tool that loses either name loses both, as listing omits it, so the
+                // other name's claimants decide this one too. One step is enough: only a
+                // tool sharing one of these two names can take them from this tool.
                 const every = possible(found.names.read, found.names.write);
                 if (every.length > prefixed.length) {
                   ({ loaded, byName } = yield* upwardStep(authInvoke<NativeClaims>(self, "claims", [every])));
@@ -594,6 +637,7 @@ export class NativeSurface {
                 }
               }
               if (found === null) return { kind: "ambiguous" };
+              // An unavailable possible claimant cannot prove uniqueness.
               for (const entry of loaded)
                 if ("error" in entry)
                   return { kind: "missing", failure: { connector: entry.connector, cause: entry.error } };
@@ -624,6 +668,7 @@ export class NativeSurface {
               for (const entry of loaded) {
                 if ("tools" in entry && catalogStaleness(entry.tools))
                   self.options.staleCatalogs.push(entry.connector.id);
+                // Validate the whole connector before registering any of its tools.
                 const tool =
                   "tools" in entry
                     ? entry.tools.find((tool) => tool.inputSchema !== undefined && !nativeInputSchema(tool.inputSchema))
@@ -705,6 +750,7 @@ export class NativeSurface {
               }
               const byName = new Map<string, NativeTool | null>();
               for (const { names, claim } of claimed) {
+                // A tool that loses either name loses both: it is omitted, not half listed.
                 const collides = names.some((name) => claimants.get(name)! > 1);
                 if (collides)
                   logFailure(
@@ -734,6 +780,7 @@ const nativeRequestHintNative = /* @__PURE__ */ registerAuth(
       let method: unknown;
       let name: unknown;
       if (modern) {
+        // The SDK checked both headers against the body before calling the factory.
         method = request.headers.get("Mcp-Method")?.trim();
         const header = request.headers.get("Mcp-Name")?.trim();
         const encoded = header && /^=\?base64\?(.*)\?=$/.exec(header);
