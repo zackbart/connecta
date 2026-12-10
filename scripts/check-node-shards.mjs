@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { relative } from "node:path";
 import { createVitest } from "vitest/node";
 
 const vitest = await createVitest({ config: "vitest.config.node.ts", watch: false });
@@ -8,6 +10,12 @@ try {
   const key = (file) => `${file.project.name}:${file.moduleId}`;
   const expected = new Set(files.map(key));
   assert.equal(expected.size, files.length, "Duplicate discovered Node files");
+  const unlabeled = files
+    .map((file) => file.moduleId)
+    .filter((id) => id.endsWith(".node.test.ts"))
+    .filter((id) => !/^\/\/ Node-only: \S/.test(readFileSync(id, "utf8").split("\n", 1)[0]))
+    .map((id) => `${relative(process.cwd(), id)}: a Node-only suite starts with "// Node-only: <reason>"`);
+  assert.deepEqual(unlabeled, [], unlabeled.join("\n"));
   const seen = new Set();
   const Sequencer = vitest.config.sequence.sequencer;
   const sequencer = new Sequencer(vitest);
