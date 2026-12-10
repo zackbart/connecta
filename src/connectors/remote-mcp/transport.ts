@@ -52,6 +52,7 @@ import { MAX_SKILL_READ_RPC_BYTES, boundedSkillResponse, skillObject } from "./r
 // The redirect guard keeps its published path; nothing here reads it while
 // modules load, so this import cycle with the entry is inert.
 import { redirectSafeFetch } from "../remote-mcp.js";
+import { bestEffort } from "../../failure.js";
 
 /**
  * How long a downstream gets to answer the session-termination DELETE before
@@ -97,12 +98,7 @@ function terminateSession(transport: Transport, logger: Logger, connectorId: str
   if (typeof terminate !== "function") return Effect.void;
   const warn = (log: () => void) =>
     Effect.sync(() => {
-      try {
-        log();
-      } catch {
-        // A diagnostic sink cannot make best-effort teardown observable to the
-        // caller in the one way this contract forbids: by replacing its result.
-      }
+      bestEffort(log);
     });
   // Whichever finishes first wins and the other is interrupted: an answer
   // clears the timer, and a failure that lands after the timeout is consumed

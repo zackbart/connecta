@@ -71,6 +71,7 @@ import {
 import { ownStatus } from "../operator-record.js";
 import type { OAuthGrantBody } from "./oauth-grant.js";
 import { bindRenewableGrant, OAUTH_CHALLENGE_MAX_BYTES, type RenewableGrant } from "./renewable-grant.js";
+import { orAbsent } from "../failure.js";
 
 /**
  * Token-request header values Connecta itself sends, by lowercase name: JSON
@@ -140,12 +141,7 @@ function isLoopback(hostname: string): boolean {
 
 /** An absolute HTTPS URL (or HTTP on loopback), without credentials or fragment. */
 function configuredUrl(id: string, option: string, value: unknown): URL {
-  let url: URL | undefined;
-  try {
-    url = new URL(String(value));
-  } catch {
-    // Reported below without echoing the value.
-  }
+  const url = orAbsent(() => new URL(String(value)));
   if (
     !url ||
     !(url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url.hostname))) ||

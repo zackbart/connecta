@@ -2,6 +2,7 @@ import type { OAuthClientMetadata } from "@modelcontextprotocol/client";
 import type { Connector } from "../types.js";
 import type { SentSecrets } from "../sent-secrets.js";
 import { classifyHost } from "../url-safety.js";
+import { bestEffort, orAbsent } from "../failure.js";
 
 /** A deployment-owned identity, bound to one authorization server. */
 export interface RemoteOAuthClient {
@@ -25,7 +26,7 @@ export function trackRemoteClientRequest(secrets: SentSecrets, input: RequestInf
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   const basic = /^Basic\s+(.+)$/i.exec(headers.get("Authorization") ?? "");
   if (basic) {
-    try {
+    bestEffort(() => {
       const decoded = atob(basic[1]!);
       const colon = decoded.indexOf(":");
       if (colon !== -1) {
@@ -36,9 +37,7 @@ export function trackRemoteClientRequest(secrets: SentSecrets, input: RequestInf
           secrets.secret(secret);
         }
       }
-    } catch {
-      /* The wire value is still registered below. */
-    }
+    });
   }
   if (
     headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded") &&
@@ -59,12 +58,7 @@ export function trackRemoteClientRequest(secrets: SentSecrets, input: RequestInf
 
 export function assertRemoteOAuthClient(id: string, client: RemoteOAuthClient | undefined): void {
   if (client === undefined) return;
-  let issuer: URL | undefined;
-  try {
-    issuer = new URL(client.issuer);
-  } catch {
-    /* Fixed refusal below. */
-  }
+  const issuer = orAbsent(() => new URL(client.issuer));
   const method = remoteClientAuthMethod(client);
   if (
     !issuer ||

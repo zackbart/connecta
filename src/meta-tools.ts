@@ -74,6 +74,7 @@ import {
 } from "./program-result.js";
 import { previewResult, type ResultPreview } from "./result-preview.js";
 import type { NativeCallRoute } from "./native-tools.js";
+import { bestEffort } from "./failure.js";
 
 export { MAX_DESCRIBE_ADDRESSES, MAX_DISCOVERY_RESULT_BYTES, MAX_INLINE_DISCOVERY_BYTES, MAX_SEARCH_LIMIT };
 
@@ -202,13 +203,15 @@ interface ResultBinding {
   program?: ProgramResultDependency[];
 }
 
+const BASE64_GROUP_BYTES = 3;
+const BASE64_GROUP_CHARS = 4;
+
 /**
- * Smallest chunk of result text stored under one key. A multiple of three so
- * every chunk's base64 stands alone and a byte offset inside it lands on a
- * whole quad, and about twice the 24,000-byte default page so a default page
- * reads one or two chunks rather than dozens.
+ * Smallest chunk of result text stored under one key, in whole base64 groups,
+ * and about twice the 24,000-byte default page so a default page reads one or
+ * two chunks rather than dozens.
  */
-const RESULT_CHUNK_BYTES = 49_152;
+const RESULT_CHUNK_BYTES = BASE64_GROUP_BYTES * 16_384;
 
 /**
  * Keys one stashed result may occupy. Chunking trades write count for read
@@ -219,9 +222,11 @@ const RESULT_CHUNK_BYTES = 49_152;
  */
 const RESULT_MAX_CHUNKS = 32;
 
-/** Chunk width for a result of `totalBytes`, always a multiple of three. */
 function resultChunkBytes(totalBytes: number): number {
-  return Math.max(RESULT_CHUNK_BYTES, Math.ceil(totalBytes / RESULT_MAX_CHUNKS / 3) * 3);
+  return Math.max(
+    RESULT_CHUNK_BYTES,
+    Math.ceil(totalBytes / RESULT_MAX_CHUNKS / BASE64_GROUP_BYTES) * BASE64_GROUP_BYTES,
+  );
 }
 
 const isBinary = (item: unknown) => ArrayBuffer.isView(item) || item instanceof ArrayBuffer;
@@ -554,11 +559,7 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
     } catch {
       // Paging is advisory after a completed call, including an approved write.
       // Neither backend prose nor a retry hint belongs in this successful result.
-      try {
-        results.warn();
-      } catch {
-        // Logging cannot change the call either.
-      }
+      bestEffort(() => results.warn());
       return {
         truncated: true,
         totalBytes,
@@ -1723,8 +1724,8 @@ function metaToolsForRequest(
               !Number.isSafeInteger(total) ||
               total < 0 ||
               !Number.isSafeInteger(chunkBytes) ||
-              chunkBytes < 3 ||
-              chunkBytes % 3 !== 0
+              chunkBytes < BASE64_GROUP_BYTES ||
+              chunkBytes % BASE64_GROUP_BYTES !== 0
             )
               return denied();
             if (args.page !== undefined) {
@@ -1733,7 +1734,8 @@ function metaToolsForRequest(
               const width = Math.max(4, maxBytes);
               requestedOffset = Math.min(total, Math.min(args.page, Math.ceil(total / width)) * width);
             }
-            start = Math.floor(Math.max(0, Math.min(requestedOffset, total) - 3) / 3) * 3;
+            start =
+              Math.floor(Math.max(0, Math.min(requestedOffset, total) - 3) / BASE64_GROUP_BYTES) * BASE64_GROUP_BYTES;
             const end = Math.min(total, requestedOffset + maxBytes + 4);
             bytes = new Uint8Array(Math.max(0, end - start));
             const lastChunk = Math.floor(Math.max(end - 1, start) / chunkBytes);
@@ -1751,11 +1753,15 @@ function metaToolsForRequest(
                 );
               }
               const chunkStart = index * chunkBytes;
-              // Both bounds are chunk-local. `from` inherits `start`'s three-byte
-              // alignment because every chunk boundary is a multiple of three.
+              // Both bounds are chunk-local.
               const from = Math.max(start, chunkStart) - chunkStart;
               const to = Math.min(end, chunkStart + chunkBytes, total) - chunkStart;
-              const binary = atob(encoded.slice((from / 3) * 4, Math.ceil(to / 3) * 4));
+              const binary = atob(
+                encoded.slice(
+                  (from / BASE64_GROUP_BYTES) * BASE64_GROUP_CHARS,
+                  Math.ceil(to / BASE64_GROUP_BYTES) * BASE64_GROUP_CHARS,
+                ),
+              );
               for (let at = from; at < to; at++) {
                 bytes[chunkStart + at - start] = binary.charCodeAt(at - from);
               }

@@ -32,6 +32,7 @@ import {
   msg,
   networkErrorCode,
   resendAdviceOf,
+  retryVerdictOf,
   unavailableCallError,
   WithheldTextError,
   withResendAdvice,
@@ -47,6 +48,7 @@ import {
 import type { ConnectorContext } from "../../types.js";
 import type { OAuthStep } from "./oauth.js";
 import type { RemoteMcpRuntime, RemoteMcpShared } from "./runtime.js";
+import { orAbsent } from "../../failure.js";
 
 /**
  * An `authorize_connector` start message for a failure: its text, which has
@@ -158,13 +160,10 @@ export function downstreamCallError(
     let message = `The downstream service answered HTTP ${status}.`;
     if (error instanceof SdkHttpError && status < 500 && typeof error.data.text === "string") {
       message = error.message;
-      try {
-        const body = JSON.parse(error.data.text);
-        const detail = body?.message ?? body?.error?.message ?? body?.error_description;
-        if (typeof detail === "string") message = detail;
-      } catch {
-        // Non-JSON MCP refusals retain only a bounded diagnostic.
-      }
+      const text = error.data.text;
+      const body = orAbsent(() => JSON.parse(text));
+      const detail = body?.message ?? body?.error?.message ?? body?.error_description;
+      if (typeof detail === "string") message = detail;
     }
     return new ConnectorCallError(
       status === 401 && !(error instanceof RegistrationRejectedError)
@@ -449,12 +448,11 @@ export function errorKind(err: unknown): string {
 export function withheldAs(message: string, verdict: unknown): Error {
   if (verdict instanceof ConnectorCallError) {
     return new ConnectorCallError(verdict.code, message, {
-      retryable: verdict.retryable,
+      ...retryVerdictOf(verdict),
       ...(verdict.retryAfterMs !== undefined ? { retryAfterMs: verdict.retryAfterMs } : {}),
       ...(verdict.details ? { details: verdict.details } : {}),
       ...(verdict.validation ? { validation: verdict.validation } : {}),
       ...(verdict.current ? { current: verdict.current } : {}),
-      ...(verdict.writeOutcome ? { writeOutcome: verdict.writeOutcome } : {}),
     });
   }
   return new WithheldTextError(message, verdict);

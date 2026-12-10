@@ -5,6 +5,7 @@ import {
   echoedCallArgs,
   framingError,
   networkErrorCode,
+  retryVerdictOf,
   unavailableCallError,
 } from "../src/errors.js";
 import type { JsonSchema } from "../src/types.js";
@@ -51,6 +52,24 @@ describe("sensitive argument echoes", () => {
     args.public = "mutated";
     expect(echoed).toEqual({ args: { public: "original" }, argsRedacted: true });
     expect(echoedCallArgs({ ...args, public: "x".repeat(600) }, schema)).toEqual({ argsRedacted: true });
+  });
+});
+
+describe("an unknown write outcome is never retryable (INV-9)", () => {
+  it("the constructor refuses writeOutcome unknown unless retryable is false", () => {
+    // @ts-expect-error a write whose outcome is unknown cannot be retryable
+    void new ConnectorCallError("unavailable", "x", { retryable: true, writeOutcome: "unknown" });
+    // @ts-expect-error an omitted retryable would default to the code's verdict
+    void new ConnectorCallError("unavailable", "x", { writeOutcome: "unknown" });
+    const unknown = new ConnectorCallError("unavailable", "x", { retryable: false, writeOutcome: "unknown" });
+    expect(unknown).toMatchObject({ retryable: false, writeOutcome: "unknown" });
+  });
+
+  it("a rewrap drops the retry flag of an untyped unknown outcome and keeps a known one's", () => {
+    const untyped = new ConnectorCallError("unavailable", "x", { retryable: true, writeOutcome: "unknown" } as never);
+    expect(retryVerdictOf(untyped)).toEqual({ retryable: false, writeOutcome: "unknown" });
+    expect(retryVerdictOf(new ConnectorCallError("unavailable", "x"))).toEqual({ retryable: true });
+    expect(retryVerdictOf(new ConnectorCallError("not_found", "x"))).toEqual({ retryable: false });
   });
 });
 

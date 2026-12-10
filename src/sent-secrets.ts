@@ -11,6 +11,7 @@ import { visitPrivateCallArguments } from "./argument-redaction.js";
 import { keptErrorName, redactedCopyOf } from "./redaction-identity.js";
 import { REDACTED } from "./redaction-marker.js";
 import type { ConnectorContext, JsonSchema, Logger } from "./types.js";
+import { bestEffort, orAbsent } from "./failure.js";
 
 const encoder = new TextEncoder();
 
@@ -219,11 +220,7 @@ function binaryField(field: (name: string) => unknown, key: string): boolean {
 }
 
 function parse(text: string): { json: unknown } | undefined {
-  try {
-    return { json: JSON.parse(text) };
-  } catch {
-    return undefined; // Prose rather than serialized JSON.
-  }
+  return orAbsent(() => ({ json: JSON.parse(text) as unknown }));
 }
 
 /** A data property found on `item` or its prototypes, or undefined. An accessor on the way is
@@ -1232,11 +1229,7 @@ export class SentSecrets {
   private register(value: string, kind: number, frame = 0): void {
     const encodings = (text: string) => {
       const forms = [text, new URLSearchParams({ value: text }).toString().slice(6)];
-      try {
-        forms.push(encodeURIComponent(text), encodeURI(text));
-      } catch {
-        // A lone surrogate has no URI form; its other forms remain.
-      }
+      bestEffort(() => forms.push(encodeURIComponent(text), encodeURI(text)));
       return forms;
     };
     const forms = encodings(value);

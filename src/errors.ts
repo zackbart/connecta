@@ -5,6 +5,7 @@ import type { ExecutorAdmissionErrorCode } from "./executor-admission.js";
 import type { JsonSchema } from "./types.js";
 import { redactCallArguments } from "./argument-redaction.js";
 import { followRedactedCopies } from "./redaction-identity.js";
+import { orAbsent } from "./failure.js";
 
 /**
  * Machine-readable classification of a failed connector tool call.
@@ -372,9 +373,12 @@ export function boundText(keyword: string, bound: unknown): string | undefined {
     : undefined;
 }
 
-/** Up to twelve items, then a count. */
+const LISTED_ITEMS_BEFORE_COUNT = 12;
+
 export function listed(items: readonly string[]): string {
-  return items.length > 12 ? `${items.slice(0, 12).join(", ")}, … (${items.length} in all)` : items.join(", ");
+  return items.length > LISTED_ITEMS_BEFORE_COUNT
+    ? `${items.slice(0, LISTED_ITEMS_BEFORE_COUNT).join(", ")}, … (${items.length} in all)`
+    : items.join(", ");
 }
 
 /** One agent-readable clause per finding, for the error message. */
@@ -496,16 +500,12 @@ const ERROR_CLASS = /^[A-Z][A-Za-z]{0,63}$/;
 
 function sanitizedUnavailableDetails(details: UnavailableDetails | undefined): UnavailableDetails | undefined {
   if (!details) return undefined;
-  let host: string | undefined;
-  if (typeof details.host === "string") {
-    try {
-      const url = new URL(details.host);
-      if ((url.protocol === "https:" || url.protocol === "http:") && echoEncoder.encode(url.origin).length <= 253)
-        host = url.origin;
-    } catch {
-      // An invalid or oversized origin is absent, never a clipped destination.
-    }
-  }
+  const declaredHost = details.host;
+  const url = typeof declaredHost === "string" ? orAbsent(() => new URL(declaredHost)) : undefined;
+  const host =
+    url && (url.protocol === "https:" || url.protocol === "http:") && echoEncoder.encode(url.origin).length <= 253
+      ? url.origin
+      : undefined;
   const code = networkCode(details.code);
   const name = typeof details.name === "string" && ERROR_CLASS.test(details.name) ? details.name : undefined;
   return host || code || name
@@ -699,8 +699,7 @@ export class ConnectorCallError extends Error {
   constructor(
     code: ConnectorCallErrorCode,
     message: string,
-    opts: {
-      retryable?: boolean;
+    opts: RetryVerdict & {
       retryAfterMs?: number;
       cause?: unknown;
       validation?: ArgumentValidationDetails;
@@ -708,7 +707,6 @@ export class ConnectorCallError extends Error {
       repair?: ArgumentRepairDetails;
       details?: UnavailableDetails;
       current?: Readonly<Record<string, number>>;
-      writeOutcome?: "unknown";
     } = {},
   ) {
     super(message, opts.cause !== undefined ? { cause: opts.cause } : undefined);
@@ -722,6 +720,14 @@ export class ConnectorCallError extends Error {
     this.current = code === "conflict" ? boundedCurrent(opts.current) : undefined;
     this.writeOutcome = opts.writeOutcome === "unknown" ? "unknown" : undefined;
   }
+}
+
+type RetryVerdict = { retryable?: boolean; writeOutcome?: undefined } | { retryable: false; writeOutcome: "unknown" };
+
+export function retryVerdictOf(error: ConnectorCallError): RetryVerdict & { retryable: boolean } {
+  return error.writeOutcome === "unknown"
+    ? { retryable: false, writeOutcome: "unknown" }
+    : { retryable: error.retryable };
 }
 
 /** Secret-free payload returned by authorize_connector and auth failures. */
