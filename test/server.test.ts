@@ -175,7 +175,7 @@ describe("server /mcp end-to-end", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("serves a modern-era (2026-07-28) client the same tool surface", async () => {
+  it("serves a modern-era (2026-07-28) client the same tool surface, pinned by literal since the SDK's LATEST_PROTOCOL_VERSION is still 2025-11-25", async () => {
     const c = makeDeployment();
     const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
       fetch: (async (url: string | URL, init?: RequestInit) => c.fetch(new Request(url, init))) as typeof fetch,
@@ -261,7 +261,7 @@ describe("server /mcp end-to-end", () => {
     }
   }, 30_000);
 
-  it("refuses a 2026-07-28 request that drops MCP-Protocol-Version with HeaderMismatch", async () => {
+  it("refuses a 2026-07-28 request that drops MCP-Protocol-Version with HeaderMismatch, which the SDK server enforces from 2.1.0", async () => {
     const c = makeDeployment();
     let refused: { status: number; body: any } | undefined;
     const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {

@@ -115,7 +115,7 @@ const GOLDEN: Record<string, unknown> = {
 GOLDEN.execute_read_code = GOLDEN.execute_code;
 
 describe("meta-tool input schemas", () => {
-  it("renders all seven exactly as the golden records", async () => {
+  it("renders all seven exactly as the golden records, which change only with an intended input change, never to pass a refactor", async () => {
     const body = await readJsonRpc(
       await mcpRpc(makeDeployment({ executor: stubExecutor }), "tools/list", {}, { token: TOKEN }),
     );

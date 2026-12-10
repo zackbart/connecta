@@ -1082,9 +1082,15 @@ describe("request budgets", () => {
         for (const line of chunkReads) expect(line, `${label}: separate chunk read`).toContain(":generation");
       }
       const budget = BUDGETS[label];
-      expect(measured.downstream, `${label}: downstream\n${log}`).toBeLessThanOrEqual(budget.downstream);
+      expect(measured.downstream, `${label}: downstream\n${log}`).toBe(budget.downstream);
       expect(measured.roundTrips, `${label}: D1 round trips\n${log}`).toBeLessThanOrEqual(budget.roundTrips);
       expect(measured.statements, `${label}: SQL statements\n${log}`).toBeLessThanOrEqual(budget.statements);
+      expect(measured.roundTrips, `${label}: D1 round trips fell, so tighten the ceiling`).toBeGreaterThanOrEqual(
+        budget.roundTrips - ceilingHeadroom(budget.roundTrips),
+      );
+      expect(measured.statements, `${label}: SQL statements fell, so tighten the ceiling`).toBeGreaterThanOrEqual(
+        budget.statements - ceilingHeadroom(budget.statements),
+      );
       return { ...measured, log: [...d1.count.log] };
     };
     const otherStorage = d1.storage();
@@ -1282,7 +1288,7 @@ describe("request budgets", () => {
     const app = d.build();
     await d.call(app, "oauth.echo");
     for (const route of ["direct", "program"]) {
-      const measured = await d.measure("OAuth call, warm", () =>
+      const measured = await d.measure("modern OAuth call, warm", () =>
         route === "direct"
           ? d.call(app, "oauth.echo")
           : d.tool(app, "execute_code", { code: 'async () => connecta.call("oauth.echo", { text: "hi" })' }),
@@ -1655,12 +1661,15 @@ function redactionWalks() {
   };
 }
 
+const ceilingHeadroom = (ceiling: number) => Math.max(1, Math.ceil(ceiling / 10));
+
 const BUDGETS = {
   "legacy call, warm": { downstream: 5, roundTrips: 4, statements: 5 },
   "legacy call, cold isolate": { downstream: 5, roundTrips: 8, statements: 11 },
   "modern call, warm": { downstream: 1, roundTrips: 4, statements: 5 },
   "modern call, cold isolate": { downstream: 1, roundTrips: 8, statements: 11 },
   "OAuth call, warm": { downstream: 5, roundTrips: 12, statements: 13 },
+  "modern OAuth call, warm": { downstream: 1, roundTrips: 7, statements: 8 },
   "OAuth call, cold isolate": { downstream: 5, roundTrips: 17, statements: 20 },
   "OAuth call, 401 refresh": { downstream: 9, roundTrips: 34, statements: 44 },
   "OAuth call, proactive refresh": { downstream: 6, roundTrips: 30, statements: 39 },

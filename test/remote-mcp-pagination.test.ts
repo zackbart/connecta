@@ -85,9 +85,9 @@ function fixture(
                 structuredContent: { ran: request.params.name },
               },
         );
-        const connected = server.connect(serverTransport);
+        const onmessageAttachedSynchronously = server.connect(serverTransport);
         closers.push(async () => {
-          await connected.catch(() => {});
+          await onmessageAttachedSynchronously.catch(() => {});
           await server.close().catch(() => {});
         });
         if (!opts.sendFault) return clientTransport;

@@ -8,6 +8,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import { operatorUi } from "../src/ui.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 
+const WITHOUT_ADVANCING_FAKE_TIME = { interval: 0 } as const;
 const BASE = "https://connecta.test";
 const executor = customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" });
 const auth = { ...fakeClerkAuth({ token: "human" }), activityActorNamespace: "test-humans" };
@@ -79,13 +80,10 @@ describe("optional deployment modules", () => {
     const ready = await app.fetch(new Request(BASE + "/ui/connectors/fast", { headers }));
     expect(((await ready.json()) as any).status).toBe("ok");
     const beforeProbe = Date.now();
-    await vi.waitFor(
-      () => {
-        expect(slow.status).toHaveBeenCalledOnce();
-        expect(vi.getTimerCount()).toBe(1);
-      },
-      { interval: 0 },
-    );
+    await vi.waitFor(() => {
+      expect(slow.status).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(1);
+    }, WITHOUT_ADVANCING_FAKE_TIME);
     expect(Date.now()).toBe(beforeProbe);
     await vi.advanceTimersByTimeAsync(19);
     expect(settled).toBe(false);
@@ -137,9 +135,10 @@ describe("optional deployment modules", () => {
         settled = true;
       });
       const started = Date.now();
-      await vi.waitFor(() => expect(hung === "status" ? c.status : c.listTools).toHaveBeenCalledOnce(), {
-        interval: 0,
-      });
+      await vi.waitFor(
+        () => expect(hung === "status" ? c.status : c.listTools).toHaveBeenCalledOnce(),
+        WITHOUT_ADVANCING_FAKE_TIME,
+      );
       expect(Date.now()).toBe(started);
       await vi.advanceTimersByTimeAsync(7999);
       expect(settled).toBe(false);
