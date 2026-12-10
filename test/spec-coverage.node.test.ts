@@ -9,7 +9,7 @@ const coverage = JSON.parse(readFileSync(new URL("../spec/coverage.json", import
     id: string;
     status: string;
     spec: string;
-    notes: string;
+    notes?: string;
     issue?: string;
     decision?: string;
     evidence?: string[];
@@ -73,7 +73,11 @@ describe("MCP specification coverage", () => {
     for (const feature of coverage.features) {
       expect(["supported", "partial", "planned", "declined"], feature.id).toContain(feature.status);
       expect(feature.spec, feature.id).toMatch(/^https:\/\/modelcontextprotocol\.io\//);
-      expect(feature.notes.trim().length, feature.id).toBeGreaterThan(0);
+      if (feature.status === "supported") {
+        expect(feature.notes, `${feature.id}: supported rows carry evidence, not notes`).toBeUndefined();
+      } else {
+        expect(feature.notes?.trim().length ?? 0, `${feature.id}: name the gap in notes`).toBeGreaterThan(0);
+      }
       if (["supported", "partial"].includes(feature.status)) {
         expect(feature.evidence?.length ?? 0, feature.id).toBeGreaterThan(0);
       } else {
