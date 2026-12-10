@@ -254,8 +254,7 @@ Key cannot reach R2, which accepts API tokens only. Read the connector runtime g
 
 All four key connectors now share one value-safety mechanism: a reviewed
 table per vendor over every operation the detector flags in the pinned spec,
-one redaction pass on every result, and one error policy
-([architecture](./architecture.md#value-safety-for-rest-vendors)). Results
+one redaction pass on every result, and one error policy. Results
 lose fields they returned before. A `"[redacted]"` value is never the real
 one; read or rotate withheld secrets in the vendor's dashboard.
 
@@ -294,9 +293,3 @@ one; read or rotate withheld secrets in the vendor's dashboard.
   destinations to their scheme and host. A credential-named field now loses
   its whole value, not only its strings (a `cookies` list, a variable named
   `API_KEY`).
-
-## Contributor reference
-
-Maintained provider source
-skills and review tables live under `src/providers/` in the repository;
-`src/providers/vercel/safety.ts` owns Vercel's reviewed table.

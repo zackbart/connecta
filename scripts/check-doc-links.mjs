@@ -302,6 +302,22 @@ async function checkStructure(root, markdownCache, errors) {
       markdownCache.set(path, source);
     }
     const headings = headingsFor(source);
+    const lines = activeLines(source);
+    lines.forEach(({ number, text }, index) => {
+      const next = lines[index + 1];
+      const heading =
+        /^ {0,3}#{1,6}\s/.test(text) ||
+        (next?.number === number + 1 && text.trim() !== "" && /^ {0,3}(=+|-+)\s*$/.test(next.text));
+      if (heading && /contributor/i.test(text)) {
+        addError(
+          errors,
+          root,
+          path,
+          number,
+          `contributor heading "${text.trim()}" in a shipped guide; move contributor material to ARCHITECTURE.md or beside its tests`,
+        );
+      }
+    });
     const duplicate = headings.find((heading) =>
       headings.some((candidate) => candidate.line < heading.line && candidate.baseSlug === heading.baseSlug),
     );

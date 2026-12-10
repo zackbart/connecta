@@ -411,23 +411,6 @@ perform a bounded read. Add negative checks for target restrictions and writes
 when authoring a handler or provider. Follow repository verification policy
 when changing package code.
 
-## Contributor reference
-
-### Implementation and evidence
-
-To implement a maintained provider in Connecta itself, follow the repository's
-[add-provider skill](https://github.com/zackbart/connecta/blob/main/.claude/skills/add-provider/SKILL.md)
-and [AGENTS.md](https://github.com/zackbart/connecta/blob/main/AGENTS.md).
-
-Factory contracts live in [remote MCP](https://github.com/zackbart/connecta/blob/main/src/connectors/remote-mcp.ts),
-[API connector](https://github.com/zackbart/connecta/blob/main/src/connectors/api-connector.ts),
-and [provider construction](https://github.com/zackbart/connecta/blob/main/src/provider.ts).
-[Remote tests](https://github.com/zackbart/connecta/blob/main/test/remote-mcp.test.ts),
-[API tests](https://github.com/zackbart/connecta/blob/main/test/api-connector.test.ts),
-[provider contracts](https://github.com/zackbart/connecta/blob/main/test/provider-contracts.test.ts),
-and the [write-once tests](https://github.com/zackbart/connecta/blob/main/test/remote-mcp-write-once.test.ts)
-check shared behavior. Provider-specific tests remain beside each provider.
-
 ## Connect an Eve agent
 
 Use [`@zackbart/connecta-eve`](https://github.com/zackbart/connecta/blob/main/packages/connecta-eve/README.md)

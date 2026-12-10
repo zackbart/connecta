@@ -127,7 +127,7 @@ async function wire(response: Response) {
   return { status: response.status, headers: [...response.headers].sort(), body: await response.text() };
 }
 
-// P0 normalization table (documentation/architecture.md). "bypassed" rows
+// Cloudflare Access normalization (ARCHITECTURE.md, Request path). "bypassed" rows
 // reached the Worker behind the `/agent/*` Bypass application; "protected"
 // rows got Access's refusal and never reached it.
 const BYPASSED_REFUSED = [

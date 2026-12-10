@@ -314,11 +314,13 @@ try {
     );
   }
 
-  for (const excluded of ["AGENTS.md", "CLAUDE.md", "PRINCIPLES.md"]) {
+  for (const excluded of ["AGENTS.md", "ARCHITECTURE.md", "CLAUDE.md", "PRINCIPLES.md"]) {
     if (paths.has(excluded)) {
       throw new Error(`Packed package ships repository-only ${excluded}`);
     }
   }
+  const testFile = [...paths].find((path) => path.startsWith("test/"));
+  if (testFile) throw new Error(`Packed package ships repository-only ${testFile}`);
   // Provider-local eval wiring (src/providers/<name>/eval/) is harness code.
   const harness = [...paths].find((path) => /^dist\/providers\/[^/]+\/eval\//.test(path));
   if (harness) throw new Error(`Packed package ships provider eval wiring ${harness}`);

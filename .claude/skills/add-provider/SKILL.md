@@ -5,8 +5,7 @@ description: Add or change a maintained connecta provider under the provider sta
 
 # Add or change a maintained provider
 
-Read `PRINCIPLES.md`, `documentation/architecture.md` (Providers and reviewed
-classification; Contributor provider kit), and `documentation/providers.md`.
+Read `PRINCIPLES.md`, `ARCHITECTURE.md` (Providers), and `documentation/providers.md`.
 This skill describes the current provider workflow.
 
 `test/provider-standard.node.test.ts` enforces layout (L), evidence (E),
@@ -295,7 +294,7 @@ both `idempotencyKey` and `meanings`, even when no line renders for the key.
   allowlisted-header rules run before the vendor status table and fallback
   defaults (Google revision-guarded batchUpdate 400 precondition and Stripe
   429 lock_timeout are `conflict`). An ambiguous served write is non-retryable and requires reconciliation.
-  See [architecture’s write-outcome contract](../../../documentation/architecture.md) for direct keyed calls.
+  See [the write-outcome model](../../../ARCHITECTURE.md#a-write-leaves-once-inv-9) for direct keyed calls.
   Declare each value-keyed body rule's closed public values in `factVocabulary`,
   sharing constants with the rule so classification survives sent-secret
   redaction while diagnostic facts and text stay redacted. Declare
@@ -390,8 +389,7 @@ canonical indexed safety and focused behavioral probes, with a documented global
 review only where the design permits unindexed paths.
 
 No response may return a credential or a stored secret value unless a
-reviewed named tool exists to return it (architecture, "Value safety for REST
-vendors"). For the pinned-schema candidate workflow, follow these steps:
+reviewed named tool exists to return it ([ARCHITECTURE.md](../../../ARCHITECTURE.md#providers), Providers). For the pinned-schema candidate workflow, follow these steps:
 
 1. Set `options.valueSafety` in the OpenAPI pin, `evidence/openapi.json` (`true`, or
    `{ "operationWords": "<regex>" }` for a vendor's own secret families,

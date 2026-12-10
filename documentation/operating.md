@@ -105,9 +105,8 @@ values. Treat it as evidence, not a provider contract; handle missing fields.
 
 MCP request bodies default to a 4 MiB limit on every endpoint. Deployment code
 can set `admission.requests.maxBodyBytes`; `describeConfig()` reports its value
-and source. An oversized body returns 413 before tool dispatch. See
-[request admission and body limits](./architecture.md#admission-in-two-places)
-for Node's separate pre-auth buffer and the listen-classification bound. Node returns pre-auth `503` either during shutdown or when an upload would exceed [`maxInFlightBodyBytes`](./deploying.md#start-on-node). Check whether the process was draining before adjusting the budget.
+and source. An oversized body returns 413 before tool dispatch; see
+[request admission and body limits](#request-admission-and-body-limits). Node returns pre-auth `503` either during shutdown or when an upload would exceed [`maxInFlightBodyBytes`](./deploying.md#start-on-node). Check whether the process was draining before adjusting the budget.
 
 Direct calls may return a preview and a result handle. Page the handle through
 `connecta.result` in a program using the returned offset and byte limits, or
@@ -155,18 +154,62 @@ prove whether a write took effect or permit replaying it.
 For example, a `crm` write answered HTTP 503 can log `httpStatus: 503` while
 its outcome stays unknown. Inspect the target before repeating the call.
 
-## Contributor reference
+## Request admission and body limits
 
-### Implementation and evidence
+Deployment code sets these under `admission` in `createConnecta`. Each value is
+a whole number; one outside its bounds refuses construction with its
+configuration path. `describeConfig()` reports each resolved request value
+and its source under `limits.requests`, and the program pool under
+`executor.admission`, which reads `"executor"` when the executor owns its pool.
 
-The endpoint's built-in [usage skill](https://github.com/zackbart/connecta/blob/main/src/skills.ts)
-is maintained alongside [meta-tools](https://github.com/zackbart/connecta/blob/main/src/meta-tools.ts)
-and [execution](https://github.com/zackbart/connecta/blob/main/src/execute.ts).
-[Usage-guide tests](https://github.com/zackbart/connecta/blob/main/test/usage-guide.test.ts),
-[direct-call tests](https://github.com/zackbart/connecta/blob/main/test/meta-tools-call.test.ts),
-and [guest-contract tests](https://github.com/zackbart/connecta/blob/main/test/guest-api-contract.test.ts)
-check the contracts. Executor-specific evidence is indexed in
-[code-mode verification](./code-mode.md#verification).
+| Setting                             | Default   | Bounds                                                                               |
+| ----------------------------------- | --------- | ------------------------------------------------------------------------------------ |
+| `admission.requests.concurrency`    | 16        | MCP requests served at once, deployment-wide                                         |
+| `admission.requests.maxQueueSize`   | 32        | Requests waiting, first in first out across all callers; 0 refuses at once when full |
+| `admission.requests.queueTimeoutMs` | 5,000     | Longest wait for a permit                                                            |
+| `admission.requests.retryAfterMs`   | 1,000     | Retry hint on a capacity refusal                                                     |
+| `admission.requests.maxDurationMs`  | 300,000   | Request lifetime from permit to the end of response delivery, at most 2,147,483,647  |
+| `admission.requests.maxBodyBytes`   | 4,194,304 | MCP request body at `/mcp` and `/agent/<pool>`                                       |
+| `admission.code.concurrency`        | 2         | Programs running at once; each also holds its request permit                         |
+| `admission.code.maxQueueSize`       | 8         | Programs waiting                                                                     |
+| `admission.code.queueTimeoutMs`     | 5,000     | Longest wait for a program slot                                                      |
+| `admission.code.retryAfterMs`       | 1,000     | Retry hint on a program capacity refusal                                             |
+
+An executor that implements `acquire()` owns its
+own pool: `admission.code` is then ignored and construction logs a warning.
+
+A request takes its permit before authentication and holds it until its
+response body completes, the caller leaves, or `maxDurationMs` ends. The one
+exception is a request whose `Mcp-Method` header names `subscriptions/listen`:
+it takes no permit until its body is read after authentication, and a body that
+confirms a modern listen never takes one and is answered HTTP 404 with JSON-RPC
+`-32601`. Set `maxDurationMs` above the longest request the deployment serves, streaming responses
+included. A queued program also holds its request permit while it waits.
+
+The body bound applies after authentication and endpoint admission: a body
+exactly at the cap proceeds, and past it Connecta stops reading and answers 413.
+A `subscriptions/listen` request is classified from at most 64 KiB of its body,
+or the body cap when smaller. Node's `listen()` buffers each body before
+authentication with its own `maxBodyBytes` (also 4 MiB) and answers a plain 413;
+to accept larger bodies on Node, raise both. A smaller platform or proxy limit
+still wins.
+
+Connecta's own refusals are JSON-RPC error bodies with `Cache-Control: no-store`:
+
+| Refusal                             | HTTP | Code     |
+| ----------------------------------- | ---- | -------- |
+| Request capacity exhausted          | 503  | `-33001` |
+| Server shutting down                | 503  | `-33002` |
+| Request lifetime exceeded           | 504  | `-33003` |
+| Pool missing or refused             | 404  | `-33004` |
+| Origin or admitted access forbidden | 403  | `-33005` |
+| Request or listen body too large    | 413  | `-33006` |
+
+Authentication has its own fixed capacity, separate from these settings; see
+[authentication capacity](./auth.md#authentication-capacity-and-ingress-limiting).
+On Workers, keep the `enable_request_signal` compatibility flag so a client
+that disconnects releases its permit; a request the runtime ends without
+notice frees its permit at its deadline.
 
 ## Sample payload-free timing on Workers
 

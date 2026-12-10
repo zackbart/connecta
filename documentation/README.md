@@ -26,52 +26,33 @@ For a new deployment, start with [Deploying Connecta](./deploying.md).
 | Serve a team's Agent Skills from GitHub            | [GitHub skill source](./meta-tools.md#github-skill-source)                                                     |
 | Connect a client with tool search                  | [Native tool surface](./meta-tools.md#native-tool-surface), [Eve agents](./meta-tools.md#eve-agents)           |
 | Configure a specific MCP host                      | [Connect an MCP host](./deploying.md#connect-an-mcp-host)                                                      |
+| Upgrade from removed hosted MCP presets            | [Migrate hosted MCP presets](./hosted-mcp-migration.md)                                                        |
+| Replace a removed API provider (0.35)              | [Provider migration for 0.35](./provider-migration-0.35.md)                                                    |
+| Upgrade pre-0.29 storage or OAuth grants           | [Retired layout migrations](./migration-retired-layouts.md), on 0.37.1 before going further                    |
+| Authenticate a Vercel-hosted agent without a token | [Vercel workload credentials](./auth.md#vercel-workload-credentials)                                           |
+| Size request admission and body limits             | [Request admission and body limits](./operating.md#request-admission-and-body-limits)                          |
 
-For removed hosted presets and the former hosted modes of Stripe, Vercel,
-Cloudflare, and GitHub, use [Migrate hosted MCP presets](./hosted-mcp-migration.md).
-Notion and Mixpanel lose only their maintained API providers in 0.35.0; their
-hosted MCP servers remain connectable through generic `remoteMcp()` entries
-in that guide. For all three removed API providers, including Infisical, use
-[Provider migration for 0.35](./provider-migration-0.35.md).
-
-For a Vercel-hosted agent without a provisioned Connecta token, use
-[Vercel workload credentials (available from 0.35.0)](./auth.md#vercel-workload-credentials).
-
-The separate `@zackbart/connecta-eve` helper is available from 0.35.0. Its
+The separate `@zackbart/connecta-eve` helper's
 [package guide](https://github.com/zackbart/connecta/blob/main/packages/connecta-eve/README.md)
-owns installation, supported Node/Eve versions, and token-source setup.
-
-For pre-0.29 storage or OAuth grants, complete the [retired layout migrations](./migration-retired-layouts.md)
-on 0.37.1 before upgrading past that bridge release.
+owns its installation, supported Node and Eve versions, and token-source setup.
 
 ## Contract reference
 
-| Guide                                                            | Owns                                                                                                                                                                |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Meta-tools](./meta-tools.md)                                    | Meta and native tool surfaces, discovery, direct calls, paging, skills, and recovery                                                                                |
-| [Code mode](./code-mode.md)                                      | JavaScript guest API, executor requirements, output, retries, cancellation, limits, and writes                                                                      |
-| [Auth](./auth.md)                                                | Inbound identity, maintainers, pools and members, agents, credential ownership, and downstream OAuth                                                                |
-| [Architecture (contributor reference)](./architecture.md)        | Request lifetimes, routes, storage, configuration, import boundaries, and Effect implementation                                                                     |
-| [Operator UI](./operator-ui.md)                                  | Optional UI setup, scoped configuration and live-data contract, activity disclosure, and UI implementation                                                          |
-| [Operator UI tests (contributor reference)](./operator-tests.md) | Browser state matrix, real-server flows, and snapshot maintenance                                                                                                   |
-| [Retired layout migrations](./migration-retired-layouts.md)      | Required 0.37.1 bridge for KV, JSON state, and OAuth layout-2 grants                                                                                                |
-| [Migration to 0.33](./migration-0.33.md)                         | Upgrade actions from 0.32 options to maintainers, members, agents, agent endpoints, and pool owners                                                                 |
-| [Provider migration for 0.29](./provider-migration-0.29.md)      | Historical 0.29 `surface` and wrapper mappings.                                                                                                                     |
-| [Provider migration for 0.35](./provider-migration-0.35.md)      | Provider upgrade actions for 0.35.0                                                                                                                                 |
-| [Provider auth migration](./provider-auth-migration.md)          | Historical 0.30 → 0.31 selector mappings. For current setup, use [Hosted MCP migration](./hosted-mcp-migration.md) and [Maintained provider setup](./providers.md). |
+| Guide                                                       | Owns                                                                                                 |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| [Operating an endpoint](./operating.md)                     | Call paths, results, recovery, failure records, request admission and timing traces                  |
+| [Deploying Connecta](./deploying.md)                        | Deployment shapes, capabilities, host setup, verification, and upgrades                              |
+| [Integrating services](./integrating.md)                    | Connector roster, `remoteMcp()`, `api()`, and custom connectors                                      |
+| [Maintained providers](./providers.md)                      | Maintained provider setup and tool inventories                                                       |
+| [Meta-tools](./meta-tools.md)                               | Meta and native tool surfaces, discovery, direct calls, paging, skills, and recovery                 |
+| [Code mode](./code-mode.md)                                 | JavaScript guest API, executor requirements, output, retries, cancellation, limits, and writes       |
+| [Auth](./auth.md)                                           | Inbound identity, maintainers, pools and members, agents, credential ownership, and downstream OAuth |
+| [Operator UI](./operator-ui.md)                             | Optional UI setup, scoped configuration and live-data contract, and activity disclosure              |
+| [Retired layout migrations](./migration-retired-layouts.md) | Required 0.37.1 bridge for KV, JSON state, and OAuth layout-2 grants                                 |
+| [Migration to 0.33](./migration-0.33.md)                    | Upgrade actions from 0.32 options to maintainers, members, agents, agent endpoints, and pool owners  |
+| [Provider migration for 0.29](./provider-migration-0.29.md) | 0.29 `surface` and wrapper mappings                                                                  |
+| [Provider migration for 0.35](./provider-migration-0.35.md) | Provider upgrade actions for 0.35.0                                                                  |
+| [Provider auth migration](./provider-auth-migration.md)     | 0.30 to 0.31 selector mappings                                                                       |
 
-Each long contract starts with task routes. Follow those section links before
-reading the whole guide. Contributor references at the end are optional
-implementation evidence.
-
-## Contributor reference
-
-For source changes, follow [AGENTS.md](https://github.com/zackbart/connecta/blob/main/AGENTS.md).
-Contributor references describe implementation and test evidence; deployment
-operators can use the task procedures above without a source checkout.
-
-The [changelog](../CHANGELOG.md) records shipped releases.
-[Spec coverage](https://github.com/zackbart/connecta/blob/main/spec/coverage.json)
-records implemented support, gaps, and test evidence. The [0.35.0 rework #703](https://github.com/zackbart/connecta/issues/703) is
-completed. [Open issues](https://github.com/zackbart/connecta/issues?q=is%3Aissue+is%3Aopen)
-describe planned work; do not turn their goals into claims of shipped behavior.
+Each long contract starts with task routes; follow those links before reading
+the whole guide.

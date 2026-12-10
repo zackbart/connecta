@@ -1,4 +1,4 @@
-// Payload-free operator failure records. See documentation/architecture.md, "Errors and records".
+// Payload-free operator failure records. See ARCHITECTURE.md, "Errors and records".
 
 import { carryProviderFailure } from "./provider-call-facts.js";
 import { followRedactedCopies, keepErrorName } from "./redaction-identity.js";

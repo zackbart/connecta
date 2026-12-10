@@ -27,7 +27,6 @@ owns the top-level MCP contract; it does not require reading the core internals.
 | Recover a refused or invalid call                  | [Authorization](#authorization-recovery), [routing](#routing-recovery), [arguments](#argument-recovery), [echo budgets](#echo-budgets)        |
 | List downstream tools directly, or connect Eve     | [Native tool surface](#native-tool-surface), [Eve agents](#eve-agents)                                                                        |
 | Read an endpoint's surface and connector roster    | [Endpoint facts](#endpoint-facts)                                                                                                             |
-| Change the contract                                | [Source and tests](#source-and-tests), [guest API](./code-mode.md#verification)                                                               |
 
 ## Tool presentation
 
@@ -232,11 +231,19 @@ request's first to that connector, one `tools/list` round trip each. A
 deployment that sets `discovery.catalogZeroTtlSeconds` to one second or more, as
 the Node template and Worker example do with 300, reuses such a tool catalog
 instead, for that value raised to `catalogMinTtlSeconds` (construction refuses
-one above `catalogMaxTtlSeconds`), and the bound above becomes that effective TTL
-([catalog TTLs](./architecture.md#storage-credentials-and-connectors)). A relisting
-that fails transiently resolves the call through the bounded stale fallback in
-[architecture](./architecture.md#storage-credentials-and-connectors), so while a
-downstream cannot list, the bound extends by at most five minutes.
+one above `catalogMaxTtlSeconds`), and the bound above becomes that effective TTL:
+`min(max(catalogZeroTtlSeconds, catalogMinTtlSeconds), catalogMaxTtlSeconds)`.
+`discovery.catalogTtlSeconds` defaults to 300; `catalogMinTtlSeconds` (0) and
+`catalogMaxTtlSeconds` (86,400) bound every positive hint, with
+min <= max <= 86,400. Resource and resource-template listings follow the same
+default and bounds, so raising `catalogMinTtlSeconds` also lengthens their
+reuse, but `catalogZeroTtlSeconds` never applies to them: a resource listing
+sent with `ttlMs: 0` is never reused, and resources have no stale fallback. A relisting that fails transiently on its
+first page may resolve the call against the last complete catalog in the same
+auth partition for up to five minutes past its expiry, so while a downstream
+cannot list, the bound extends by at most five minutes. Partial listings and
+auth or permission failures never use that fallback, and such a refusal blocks
+it until a listing succeeds.
 
 A relisting that cannot list is not repeated within the request. Before each of
 its later such calls to that connector, the stored catalog is read again, from
@@ -1094,7 +1101,7 @@ anything fetched that contains the token used for that sync fails the sync with
 derived from them, the parsed frontmatter and the manifest entries included.
 The check is the output boundary's own: anything the
 request's credential redaction would rewrite, the token in any encoded form it
-recognizes (see [INV-5 output redaction limits](./auth.md#inv-5-output-redaction-limits)), is refused, so
+recognizes (see [output redaction limits](./auth.md#output-redaction-limits)), is refused, so
 stored content never needs redaction for the token it was synced with. Clean
 files the sync fetched and stored before such a failure stay until their
 30-day expiry.
@@ -1662,8 +1669,11 @@ catalog.`, with `retryAfterMs`. A scoped search bypasses search backoff and uses
 per owner, admitted endpoint and described connector configuration. A healthy
 connector whose catalog always takes more than 5 seconds and has no earlier
 complete catalog can stay out of unscoped search; search it with `connector`,
-or let any longer-deadline operation warm its complete catalog. See
-[Discovery health](./architecture.md#storage-credentials-and-connectors).
+or let any longer-deadline operation warm its complete catalog. A catalog
+served from the cache does not check the downstream credential: a revoked
+credential can still list cached tools until the cache misses, while calls,
+resource reads and a credential Test reach the downstream and report auth
+failures.
 
 **Stale listings.** An eligible unscoped search with a runtime tail, a usable expired peek, a live request and an acquired health slot can list the expired catalog at once. On owning scope close, it schedules at most four refresh attempts, bounded by discovery concurrency. An own-deadline timeout is eligible for deferred refresh only if its failure was recorded and the tail has time to claim and run it. Its `catalogErrors` entry has code
 `not_asked`, `retryable: true`, `stale: true`, `ageMs`, and the message
@@ -2948,85 +2958,3 @@ authorization, and grants nothing.
 
 A client that does not recognize the extension ignores it. An older server omits
 it; treat the surface as unknown rather than assuming one.
-
-## Contributor reference
-
-### Result and native surface evidence
-
-Claude Code (measured on 2.1.280, from
-its bundled source and with `claude -p` against a probe server) passes an MCP
-result through untouched while its text blocks total at most 50,000 characters.
-One character more and it replaces the whole result with a pointer to a spill
-file plus the first 2,000 characters of `JSON.stringify(content, null, 2)`,
-whatever `MAX_MCP_OUTPUT_TOKENS` says. Once the characters exceed twice
-`MAX_MCP_OUTPUT_TOKENS` (25,000 by default, so again 50,000) it also counts real
-tokens against that limit, and a result over it arrives as an error carrying no
-content at all — no preview, no notice. The old layout — a
-50,000-byte preview, then the notice — crossed the first line every time, so an
-agent without file tools never saw the handle; in the eval's write task two of
-three models re-ran a billable export three times trying to read its result.
-
-When the hint named paging
-alone, the eval's weakest model read a 185 KB CI log in 24,000-byte pages, skipped
-the range holding the real failure, and named the flaky test near the top.
-
-Local real-Eve validation uses seeded catalogs from
-40 through 1,000 downstream tools across meta, native and native-plus-code
-surfaces, with a deterministic model transport and no paid model calls. These
-checks establish local runtime contracts; model task quality and large
-production catalogs near the cap remain unmeasured.
-
-### Source and tests
-
-Handlers and schemas live in [meta-tools.ts](https://github.com/zackbart/connecta/blob/main/src/meta-tools.ts).
-[Catalog service](https://github.com/zackbart/connecta/blob/main/src/catalog-service.ts)
-and [invocation](https://github.com/zackbart/connecta/blob/main/src/invocation.ts)
-serve both direct tools and programs. [Skills](https://github.com/zackbart/connecta/blob/main/src/skills.ts)
-owns the supplied usage instructions, each endpoint's instructions
-(`endpointInstructions`), and connector guides. The native surface's names,
-listing, and call translation live in
-[native-tools.ts](https://github.com/zackbart/connecta/blob/main/src/native-tools.ts).
-[result-preview.ts](https://github.com/zackbart/connecta/blob/main/src/result-preview.ts)
-owns the rule behind previews of reads over the cap, as pure functions of redacted text.
-
-[Schema tests](https://github.com/zackbart/connecta/blob/main/test/meta-tool-schemas.test.ts),
-[search tests](https://github.com/zackbart/connecta/blob/main/test/meta-tools-search.test.ts),
-[call tests](https://github.com/zackbart/connecta/blob/main/test/meta-tools-call.test.ts),
-[skills tests](https://github.com/zackbart/connecta/blob/main/test/skills-extension.test.ts),
-and [native surface tests](https://github.com/zackbart/connecta/blob/main/test/native-tools.test.ts)
-check the published contract. Guest parity and clause evidence are in
-[code-mode verification](./code-mode.md#verification).
-
-### Skills conformance (contributor)
-
-`test/skills-extension.test.ts` checks two things mechanically on every run,
-against `test/fixtures/ext-skills/schema.json`, an unmodified copy of
-`schema/beta/schema.json` from ext-skills tag `v0.1.0`. Its `$id` is not hosted,
-so the test registers the file under that id and fetches nothing. Every
-`skills/list` page and `skills/get` result served over HTTP for usage,
-investigate, three connector guides and two downstream skills (one with a
-digested file list, one `"dynamic"`) validates against the `ListSkillsResult`
-and `GetSkillResult` definitions, and `skills/get` returns the listed entry
-unchanged. For every local skill, the entry's `frontmatter` equals the YAML
-frontmatter parsed from the `SKILL.md` that `resources/read` serves. Downstream
-frontmatter is the downstream server's claim and is not compared. To move to a
-later tag, replace the fixture and its `LICENSE` and update its `README.md`.
-
-On 2026-11-03, the official [conformance runner](https://github.com/modelcontextprotocol/conformance)
-at `c37eec888e1c6ff140af79987a40008548b7cc5f` passed enumeration (32 checks)
-and manifest (6 checks), with no warnings, against Connecta's HTTP handlers
-and a six-connector local fixture. Directory checks correctly skipped because
-`directoryRead` is not advertised; its wire-schema check passed. This is not
-full MCP conformance or a downstream-provider conformance claim.
-
-To rerun, first read the runner's package scripts, CLI, connection code and
-`src/scenarios/server/skills/` as untrusted code in a temporary directory
-outside the checkout. Pin the commit above, install there with
-`pnpm install --ignore-scripts`, and keep its packages and outputs there.
-In the Connecta checkout, run `pnpm run build:operator-ui` and
-`pnpm exec tsx scripts/skills-conformance.ts`. From the runner directory, run
-`pnpm exec tsx src/index.ts server --url http://127.0.0.1:39743/mcp --scenario sep-2640-skills-enumeration --spec-version 2026-07-28 --force`;
-repeat with `sep-2640-skills-manifest` and `sep-2640-skills-directory`.
-Stop the fixture when done. `--force` selects extension scenarios outside the
-base protocol timeline. This remains an optional contributor check: the
-separately installed runner and dependency graph are not pinned in Connecta CI.
