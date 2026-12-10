@@ -335,8 +335,10 @@ its `writes` does not grant. `search_tools`, `connecta.search` and
 marks writes it refuses the same way. Omitting them read as absence: an agent
 told the person a tool did not exist instead of that the endpoint is read-only.
 
-- Calling one is refused with `read_only_endpoint` before validation or
-  dispatch, and the message tells the agent to tell the user.
+- Calling a scope-blocked write is refused with `read_only_endpoint` before
+  validation or dispatch, and the message tells the agent to tell the user. A
+  write `execute_read_code` refuses where a write route exists returns
+  `destructive_tool_requires_approval` ([read programs](#read-programs)).
 - Its row gets a one-sentence summary; `fullDescriptions: true` returns the
   full text.
 - A native pool's `tools/list` omits them; a program there finds them through
@@ -836,9 +838,11 @@ compact JSON notice: parse the text before the first newline; the body follows.
 {"ts":"2026-09-16T21:31:11.759Z","actor":"sam.ortiz@example.com",…
 ```
 
-The notice leads because clients cut oversized results from the end. When it
-carries a `resultId`, `nextOffset` is the byte after the preview and
-`nextAction` pages the rest; a notice without a handle has neither. A lone text
+The notice leads because clients cut oversized results from the end. When a
+default-mode notice carries a `resultId`, `nextOffset` is the byte after the
+preview and `nextAction` pages the rest; a notice without a handle has neither.
+In value mode, `data` is the notice alone and paging starts at offset 0; if
+stashing failed, `data` can carry a bounded preview with no handle. A lone text
 block is measured and paged as its text; several text blocks page as their
 serialized envelope from offset 0; non-text content returns the notice alone.
 
@@ -1048,8 +1052,10 @@ English). In `execute_read_code`, tools it can call rank first. An exact
 connector id or title browses that connector. Rows expose no scores.
 
 **Grouping.** A tool several connectors offer identically appears once, at its
-best rank, with the other addresses in `alsoOn`, each independently callable. A
-browse groups nothing. `total` and offsets count grouped rows.
+best rank, with the other addresses in `alsoOn`, each independently callable
+with the row's callable status. Only rows the caller can see are grouped, and a
+write refused on a read-only connector never shares a row with the same write a
+writable connector runs. A browse groups nothing. `total` and offsets count grouped rows.
 
 **Accounts.** A row carries `accountUnspecified: true` when another visible
 connector with the same
@@ -1109,7 +1115,10 @@ already have applied. A write's `input_required_unsupported`, round-limit
 refusal, or input that cannot be relayed (no sealing vault, private state over
 its cap) carries `writeOutcome: "unknown"`, offers no new request, and a
 program counts it in `writes.unknown`; reconcile the target before any fresh
-write. A failed continuation spends its state. Write continuations stop at an
+write. A failed continuation spends its state. Auth recovery and downstream
+input share one three-prompt, ten-minute window; a downstream continuation that
+fails auth ends with that failure rather than switching to an auth replay.
+Write continuations stop at an
 HTTP 401 or redirect rather than refresh and resend. Connecta's confidentiality
 guarantee covers its own handling of `requestState`; a downstream that
 discloses its own state is outside it.
@@ -1296,8 +1305,8 @@ owner.
 
 ## Argument recovery
 
-**Redacted values.** API hatches refuse `[redacted]` markers in request paths
-and query values; body fields and named kit writes refuse whole `[redacted]`
+**Redacted values.** API hatches refuse `[redacted]` markers in request paths,
+query keys and query values; body fields and named kit writes refuse whole `[redacted]`
 values and withheld links before sending. Obtain the original value or omit the
 field: never copy `{ "token": "[redacted]" }` from a read into a write.
 
@@ -1352,20 +1361,24 @@ acted on it, and Connecta never replays a write.
 
 - **When.** A write that times out after dispatch returns `write_outcome_unknown`
   (`retryable: false`). A 5xx, a network failure, a reply that broke off, any
-  code thrown after a 2xx or 408, a JSON-RPC error after `tools/call` was sent,
-  a `remoteMcp()` 4xx whose body is not a JSON-RPC error, a redirect (never
+  code thrown after a 2xx or 408, a JSON-RPC error a `remoteMcp()` server
+  returns over a 2xx after `tools/call` was sent (`-32602` included), a
+  `remoteMcp()` 4xx other than 401, 403, 408 or 429 whose body is not a
+  JSON-RPC error, a redirect (never
   followed for a write), and a downstream MCP `isError` (with
   `toolAnswered: true` and the tool's own words up to 4,096 bytes) are
   non-retryable with `writeOutcome: "unknown"`. A timeout before dispatch stays
-  a retryable `timeout`; reads keep their own verdicts.
+  `timeout`; reads keep their own verdicts.
 - **Known failures** need refusal evidence for the whole call: Connecta refused
   it before it left, or the downstream answered a 4xx other than 408 that its
-  provider reads as a refusal (Stripe's 424 is not one). An error code alone is
-  never evidence. A custom connector cannot show it: a served write whose
+  provider reads as a refusal (Stripe's 424 is not one; for `remoteMcp()`, a
+  4xx carrying a JSON-RPC error body). An error code alone is never evidence. A custom connector cannot show it: a served write whose
   `callTool` throws after entry is unknown whatever its code. A maintained
-  provider whose complete request ledger proves only auxiliary reads departed
-  keeps the failure's ordinary advice; `api()` and `remoteMcp()` connectors are
-  always conservative.
+  provider whose completed call's request ledger proves only auxiliary
+  resource reads and token mints departed keeps the failure's ordinary advice,
+  including for a timeout or auth failure that call reports, so the timeout and
+  auth rules here do not apply to it; an explicit `writeOutcome: "unknown"`
+  always wins. `api()` and `remoteMcp()` connectors are always conservative.
 - **Auth failures after entry.** An auth failure after a write's handler or
   transport was entered (a credential refusal, a static OAuth refresh failure, a
   `remoteMcp()` connect or initialize 401 before `tools/call`) keeps its code
@@ -1396,7 +1409,8 @@ acted on it, and Connecta never replays a write.
   before dispatch). Only when exactly one write carrying that key was sent
   through one connector does `retry` add that reusing the key with the exact
   original arguments cannot repeat it while the vendor retains the key (Stripe
-  may prune after 24 hours). Operation hints grant no retry credit.
+  may prune after 24 hours). A write answered HTTP 401 never gets this advice,
+  even with the key. Operation hints grant no retry credit.
 - **Programs** count such a write in `writes.unknown` and fail with it even
   when the guest caught it: with the auth verdict if one applies, else
   `write_outcome_unknown`, listing up to ten in `unknownWrites` (or
