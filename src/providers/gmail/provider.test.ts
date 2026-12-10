@@ -1661,7 +1661,7 @@ describe("every result is deliverable both ways it can be called", { timeout: 60
   });
 });
 
-describe("thread cursors and label lists are bound and bounded", () => {
+describe("thread cursors are bound to their thread and label lists are bounded", () => {
   const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
   describe("thread cursors", () => {

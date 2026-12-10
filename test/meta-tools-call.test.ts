@@ -703,7 +703,7 @@ describe("connecta.result offset validation and alignment", () => {
   });
 });
 
-describe("result handling never repeats or fails a completed call; refusal names and permits stay bounded", () => {
+describe("result handling never repeats a completed call; refusal names and permits stay bounded", () => {
   it.each(["callDestructiveTool"] as const)("keeps %s successful when result storage fails", async (method) => {
     const store = memoryStorage();
     const storage = {

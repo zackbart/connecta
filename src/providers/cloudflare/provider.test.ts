@@ -1239,7 +1239,7 @@ describe("cloudflare() over a key", () => {
     expect(sent.some((request) => request.url.pathname.endsWith("/graphql"))).toBe(false);
   });
 
-  describe("pins check each GraphQL field and body account; redaction holds in every nested shape", () => {
+  describe("pins check each GraphQL field and body account; provider headers, env vars and bindings are redacted", () => {
     it("INV-4: checks every scoped GraphQL field's resolved filter on its own", async () => {
       const connector = cloudflare("cf", { ...TOKEN, pin: { accountIds: [ACCOUNT], zoneIds: [ZONE] } });
       respond = () => Response.json({ data: { viewer: {} } });

@@ -1063,7 +1063,7 @@ describe("the hatch returns comments as full JSON within its boundaries (#696)",
   });
 });
 
-describe("a thread whose anchors alone pass one result keeps every id and save state (#696)", () => {
+describe("hatch comment batches keep every reply id and report comment save state (#696)", () => {
   it("INV-5 INV-9: hatch batches retain every id and report independent comment saves, including missing state", async () => {
     installOwnedTransport();
     const c = connection();

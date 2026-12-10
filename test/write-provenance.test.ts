@@ -655,7 +655,7 @@ function brokenResult(mode: "output" | "invalidParams") {
   return { state, connector, registry };
 }
 
-describe("a remote MCP write that was sent: no JSON-RPC error or output verdict is a refusal", () => {
+describe("a remote MCP write that was sent is a known failure only on a 4xx JSON-RPC refusal", () => {
   it.each([
     ["a failed output validation", "output"],
     ["a server's -32602 for a malformed result", "invalidParams"],
