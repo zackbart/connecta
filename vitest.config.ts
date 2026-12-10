@@ -12,7 +12,7 @@ const EXCLUDE = ["**/node_modules/**", "**/dist/**", "**/.claude/**", "**/worktr
 
 // workerd runs only suites that need real Workers bindings or isolates: D1,
 // the Worker Loader executor, and service-bound Workers. Every other
-// suite runs once, on Node. Never list a *.node.test.ts suite.
+// suite runs once, on Node.
 const WORKERS_SUITES = [
   "test/storage-sql-d1.test.ts",
   "test/catalog-cache.test.ts",
@@ -28,6 +28,11 @@ const WORKERS_SUITES = [
   "test/remote-mcp-principal-forwarding.test.ts",
   "test/unhandled-rejections.test.ts",
 ];
+for (const suite of WORKERS_SUITES) {
+  if (suite.endsWith(".node.test.ts")) {
+    throw new Error(`WORKERS_SUITES lists ${suite}; a *.node.test.ts suite runs only on Node, so remove it`);
+  }
+}
 
 // Each fixture is a separate bundled module, not a renamed stand-in. In the
 // Worker project it executes inside workerd with the native Loader binding.

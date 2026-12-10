@@ -1,6 +1,15 @@
 // Node-only: walks the package tree with Node filesystem APIs.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,6 +29,8 @@ const { discoverProviders } = (await import(discoveryModule)) as {
 };
 const providers = await discoverProviders(ROOT);
 const packageJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+  version?: string;
+  scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
@@ -299,6 +310,44 @@ describe("public package boundary", () => {
 // published declaration that names an Effect type turns every Effect upgrade
 // into a breaking change for deployments that never chose Effect. These run
 // the same checker the build and the tarball smoke use.
+describe("repository conventions", () => {
+  it("keeps CLAUDE.md a symlink to AGENTS.md", () => {
+    const claude = join(ROOT, "CLAUDE.md");
+    expect(
+      lstatSync(claude).isSymbolicLink() && readlinkSync(claude),
+      "CLAUDE.md must be a symlink to AGENTS.md; run ln -sf AGENTS.md CLAUDE.md",
+    ).toBe("AGENTS.md");
+  });
+
+  it("names each TypeScript compiler by path in scripts", () => {
+    const bare = Object.entries(packageJson.scripts ?? {})
+      .filter(([, command]) => /(^|[\s&;(])tsc\b/.test(command))
+      .map(
+        ([name]) =>
+          `script ${name} runs bare tsc; use node node_modules/typescript-native/bin/tsc (no-emit) or node node_modules/typescript/bin/tsc (emit and consumer checks)`,
+      );
+    expect(bare).toEqual([]);
+  });
+
+  it("pins @effect/ui and @effect/ui-kit to one pkg.pr.new commit", () => {
+    const commit = (name: string) =>
+      /^https:\/\/pkg\.pr\.new\/.+@([0-9a-f]{7,40})$/.exec(packageJson.devDependencies?.[name] ?? "")?.[1];
+    const ui = commit("@effect/ui");
+    expect(
+      ui !== undefined && ui === commit("@effect/ui-kit"),
+      "@effect/ui and @effect/ui-kit must share one pkg.pr.new commit; bump both together",
+    ).toBe(true);
+  });
+
+  it("versions connecta-eve with core", () => {
+    const eve = JSON.parse(readFileSync(join(ROOT, "packages", "connecta-eve", "package.json"), "utf8"));
+    expect(
+      eve.version,
+      "packages/connecta-eve/package.json version must equal the root version; run pnpm --filter @zackbart/connecta-eve version <version> --no-git-tag-version --no-git-checks",
+    ).toBe(packageJson.version);
+  });
+});
+
 describe("Effect behind the published surface", () => {
   const checker = join(ROOT, "scripts", "check-declarations.mjs");
   const runChecker = (args: string[]) =>
