@@ -916,96 +916,100 @@ describe("SQL-backed SDK catalog cache", () => {
     },
   );
 
-  it("INV-7 INV-8: an ended listing stops publication and cleanup without starving a live concurrent listing", async () => {
-    const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
-    const root = f.registry();
-    const requestScope = {};
-    const base = root.contextFor(f.id, BASE, requestScope);
-    await f.connector.status!(base);
-    closers.push(() => f.connector.closeScope!(base));
-    const entered = deferred<void>();
-    const release = deferred<void>();
-    const finished = deferred<void>();
-    const settled = deferred<void>();
-    const listTools = f.connector.listTools.bind(f.connector);
-    let calls = 0;
-    vi.spyOn(f.connector, "listTools").mockImplementation(async (ctx) => {
-      const first = ++calls === 1;
-      try {
-        return await listTools(ctx);
-      } finally {
-        if (first) settled.resolve();
-      }
-    });
-    const set = f.store.set.bind(f.store);
-    let chunks = 0;
-    vi.spyOn(f.store, "set").mockImplementation(async (key, ...args) => {
-      if (key.includes(":chunk:") && !key.includes(":refresh-digest:") && ++chunks === 1) {
-        entered.resolve();
-        await release.promise;
+  it(
+    "INV-7 INV-8: an ended listing stops publication and cleanup without starving a live concurrent listing",
+    { tags: ["workers"] },
+    async () => {
+      const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
+      const root = f.registry();
+      const requestScope = {};
+      const base = root.contextFor(f.id, BASE, requestScope);
+      await f.connector.status!(base);
+      closers.push(() => f.connector.closeScope!(base));
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const finished = deferred<void>();
+      const settled = deferred<void>();
+      const listTools = f.connector.listTools.bind(f.connector);
+      let calls = 0;
+      vi.spyOn(f.connector, "listTools").mockImplementation(async (ctx) => {
+        const first = ++calls === 1;
         try {
-          return await set(key, ...args);
+          return await listTools(ctx);
         } finally {
-          finished.resolve();
+          if (first) settled.resolve();
         }
+      });
+      const set = f.store.set.bind(f.store);
+      let chunks = 0;
+      vi.spyOn(f.store, "set").mockImplementation(async (key, ...args) => {
+        if (key.includes(":chunk:") && !key.includes(":refresh-digest:") && ++chunks === 1) {
+          entered.resolve();
+          await release.promise;
+          try {
+            return await set(key, ...args);
+          } finally {
+            finished.resolve();
+          }
+        }
+        return set(key, ...args);
+      });
+      vi.useFakeTimers();
+      let endedSignal: AbortSignal | undefined;
+      let liveSignal: AbortSignal | undefined;
+      const ended = withDeadline(
+        (signal) => {
+          endedSignal = signal;
+          return f.connector.listTools(root.contextFor(f.id, BASE, requestScope, { signal }));
+        },
+        { timeoutMs: 100, timeoutError: new Error("Ended listing") },
+      );
+      const rejected = expect(ended).rejects.toThrow("Ended listing");
+      await entered.promise;
+      const live = withDeadline(
+        (signal) => {
+          liveSignal = signal;
+          return f.connector.listTools(root.contextFor(f.id, BASE, requestScope, { signal }));
+        },
+        { timeoutMs: 2_000, timeoutError: new Error("Live listing starved") },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        await rejected;
+        expect(endedSignal?.aborted).toBe(true);
+        expect(liveSignal).not.toBe(endedSignal);
+        // The live listing must complete while the old storage write is blocked.
+        await expect(live).resolves.toHaveLength(1);
+        expect(f.listings()).toBe(2);
+        expect(chunks).toBe(3);
+        const before = await Promise.all(
+          (await f.store.list(responseCacheKeys.prefix(f.id)))
+            .filter((key) => !key.includes(":chunk:"))
+            .map(async (key) => [key, await f.store.get(key)]),
+        );
+        release.resolve();
+        await finished.promise;
+        await settled.promise;
+        await ended.catch(() => {});
+        const after = await Promise.all(
+          (await f.store.list(responseCacheKeys.prefix(f.id)))
+            .filter((key) => !key.includes(":chunk:"))
+            .map(async (key) => [key, await f.store.get(key)]),
+        );
+        expect(after).toEqual(before);
+        expect(chunks).toBe(3);
+        await f.connector.listTools(root.contextFor(f.id, BASE, requestScope));
+        expect(f.listings()).toBe(2);
+      } finally {
+        release.resolve();
+        vi.useRealTimers();
+        await finished.promise;
+        await settled.promise;
+        await ended.catch(() => {});
+        await live.catch(() => {});
       }
-      return set(key, ...args);
-    });
-    vi.useFakeTimers();
-    let endedSignal: AbortSignal | undefined;
-    let liveSignal: AbortSignal | undefined;
-    const ended = withDeadline(
-      (signal) => {
-        endedSignal = signal;
-        return f.connector.listTools(root.contextFor(f.id, BASE, requestScope, { signal }));
-      },
-      { timeoutMs: 100, timeoutError: new Error("Ended listing") },
-    );
-    const rejected = expect(ended).rejects.toThrow("Ended listing");
-    await entered.promise;
-    const live = withDeadline(
-      (signal) => {
-        liveSignal = signal;
-        return f.connector.listTools(root.contextFor(f.id, BASE, requestScope, { signal }));
-      },
-      { timeoutMs: 2_000, timeoutError: new Error("Live listing starved") },
-    );
-    try {
-      await vi.advanceTimersByTimeAsync(100);
-      await rejected;
-      expect(endedSignal?.aborted).toBe(true);
-      expect(liveSignal).not.toBe(endedSignal);
-      // The live listing must complete while the old storage write is blocked.
-      await expect(live).resolves.toHaveLength(1);
-      expect(f.listings()).toBe(2);
-      expect(chunks).toBe(3);
-      const before = await Promise.all(
-        (await f.store.list(responseCacheKeys.prefix(f.id)))
-          .filter((key) => !key.includes(":chunk:"))
-          .map(async (key) => [key, await f.store.get(key)]),
-      );
-      release.resolve();
-      await finished.promise;
-      await settled.promise;
-      await ended.catch(() => {});
-      const after = await Promise.all(
-        (await f.store.list(responseCacheKeys.prefix(f.id)))
-          .filter((key) => !key.includes(":chunk:"))
-          .map(async (key) => [key, await f.store.get(key)]),
-      );
-      expect(after).toEqual(before);
-      expect(chunks).toBe(3);
-      await f.connector.listTools(root.contextFor(f.id, BASE, requestScope));
-      expect(f.listings()).toBe(2);
-    } finally {
-      release.resolve();
-      vi.useRealTimers();
-      await finished.promise;
-      await settled.promise;
-      await ended.catch(() => {});
-      await live.catch(() => {});
-    }
-  });
+    },
+  );
 
   it.each([
     { ttl: 1, min: 2, max: 4, expected: 2_000 },
@@ -1397,6 +1401,7 @@ describe("SQL-backed SDK catalog cache", () => {
 
   it.each(["deadline"] as const)(
     "INV-7 INV-8: starts no cache I/O after %s while a chunk write is pending",
+    { tags: ["workers"] },
     async (ending) => {
       const f = await fixture({ ttl: 60_000, description: "x".repeat(MAX_CATALOG_CHUNK_BYTES + 100) });
       const entered = deferred<void>();
@@ -4154,7 +4159,7 @@ it("reuses warm partitions in rotation past four owners and does not reuse publi
   expect(validate).toHaveBeenCalledTimes(owners.length);
 });
 
-it("evicts the least recently used validated catalog at the byte budget", async () => {
+it("evicts the least recently used validated catalog at the byte budget", { tags: ["workers"] }, async () => {
   const read = await publicCatalogReader("x".repeat(1400 * 1024));
   const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
   const validates = async (owner: string) => {

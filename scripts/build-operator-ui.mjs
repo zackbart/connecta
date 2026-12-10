@@ -1,5 +1,5 @@
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
-import { basename, dirname, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
@@ -12,15 +12,17 @@ const fixedInputs = [
   "scripts/build-operator-ui.mjs",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
+  "tsconfig.json",
   "LICENSE",
   "src/operator-ui/tokens.css",
   "src/operator-ui/page.css",
 ];
-async function stateKey(inputs) {
+const readInput = (path) => readFile(resolve(root, path)).catch(() => "\0missing");
+async function stateKey(inputs, consumed = new Map()) {
   const hash = createHash("sha256");
   for (const path of [...fixedInputs, ...inputs, relative(root, generatedPath), relative(root, pageStylesPath)]) {
     hash.update(`${path}\0`);
-    hash.update(await readFile(resolve(root, path)).catch(() => "\0missing"));
+    hash.update(consumed.get(path) ?? (await readInput(path)));
     hash.update("\0");
   }
   return hash.digest("hex");
@@ -28,6 +30,7 @@ async function stateKey(inputs) {
 const cached = await readFile(cachePath, "utf8").then(JSON.parse, () => undefined);
 if (Array.isArray(cached?.inputs) && cached.key === (await stateKey(cached.inputs))) process.exit(0);
 const { build, transform } = await import("esbuild");
+const consumed = new Map(await Promise.all(fixedInputs.map(async (path) => [path, await readInput(path)])));
 const fontPaths = {
   "@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2": fileURLToPath(
     import.meta.resolve("@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2"),
@@ -48,6 +51,17 @@ const result = await build({
     styles: "src/operator-ui/browser.css",
   },
   plugins: [
+    {
+      name: "consumed-inputs",
+      setup(context) {
+        context.onLoad({ filter: /.*/, namespace: "file" }, async ({ path }) => {
+          if (path.includes(`${sep}node_modules${sep}`)) return undefined;
+          const contents = await readFile(path);
+          consumed.set(relative(root, path), contents);
+          return { contents, loader: "default" };
+        });
+      },
+    },
     {
       name: "operator-fonts",
       setup(context) {
@@ -108,7 +122,7 @@ for (const [name, directory] of [...packages].sort(([a], [b]) => (a < b ? -1 : a
   } else {
     const metadata = JSON.parse(await readFile(resolve(directory, "package.json"), "utf8"));
     if (metadata.license !== "MIT") throw new Error(`Missing license text for ${name}`);
-    const mit = (await readFile(resolve(root, "LICENSE"), "utf8")).split("Permission is hereby granted")[1];
+    const mit = consumed.get("LICENSE").toString("utf8").split("Permission is hereby granted")[1];
     notices.push({
       heading: `${name} ${metadata.version}\nAuthor: ${typeof metadata.author === "string" ? metadata.author : (metadata.author?.name ?? "see upstream")}\nLicense: MIT\nRepository: ${typeof metadata.repository === "string" ? metadata.repository : (metadata.repository?.url ?? "see package metadata")}`,
       text: `Permission is hereby granted${mit}`,
@@ -135,7 +149,7 @@ export const OPERATOR_UI_STYLE_PATH: string = ${JSON.stringify(stylePath)};
 export const OPERATOR_UI_ASSETS: Readonly<Record<string, { type: string; body: string; binary: boolean }>> = ${JSON.stringify(assets)};
 `;
 async function minifiedCss(path) {
-  const { code } = await transform(await readFile(resolve(root, path), "utf8"), {
+  const { code } = await transform(consumed.get(path).toString("utf8"), {
     charset: "utf8",
     legalComments: "none",
     loader: "css",
@@ -182,6 +196,8 @@ if (!process.exitCode) {
     .filter((input) => !input.includes("node_modules/"))
     .sort();
   await mkdir(dirname(cachePath), { recursive: true });
-  await writeFile(`${cachePath}.${process.pid}`, JSON.stringify({ inputs, key: await stateKey(inputs) }));
+  consumed.set(relative(root, generatedPath), Buffer.from(generated));
+  consumed.set(relative(root, pageStylesPath), Buffer.from(pageStyles));
+  await writeFile(`${cachePath}.${process.pid}`, JSON.stringify({ inputs, key: await stateKey(inputs, consumed) }));
   await rename(`${cachePath}.${process.pid}`, cachePath);
 }
