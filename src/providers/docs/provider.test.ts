@@ -1,106 +1,36 @@
-import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // Google Docs fixture regressions cover rendering, index paging, result bounds,
 // refusals before dispatch and write outcomes. Delegation, subjects and tokens
 // are covered by test/google-workspace-delegation.node.test.ts.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { googleHarness, type GoogleReply } from "../../../test/fixtures/google-provider.js";
 import { docs } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
-import { memoryStorage } from "../../storage/memory.js";
 import { usesCallerIdentity } from "../../connector-caller.js";
 import { createExecuteTool } from "../../execute.js";
 import { makeRegistry, silentLogger } from "../../../test/helpers.js";
-import type { Connector, ConnectorContext } from "../../types.js";
 
-const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const harness = googleHarness(docs, { name: "docs", purpose: "Staff meeting notes", subject: "pastor@church.example" });
+const { calls, connection, call } = harness;
 
-interface ApiCall {
-  url: URL;
-  method: string;
-  body: any;
-}
-
-type Route = (
-  call: ApiCall,
-) =>
-  | { status?: number; body?: unknown; raw?: string; unreachable?: boolean; brokenBody?: boolean; oversized?: boolean }
-  | undefined;
-
-const calls: ApiCall[] = [];
-let tokenCalls = 0;
-let route: Route = () => undefined;
-const realFetch = globalThis.fetch;
-
-beforeEach(() => {
-  calls.length = 0;
-  tokenCalls = 0;
-  route = () => undefined;
-  globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
-    const url = String(input);
-    if (url === TOKEN_URL) {
-      tokenCalls += 1;
-      return Response.json({ access_token: "token", expires_in: 3599 });
-    }
-    const call: ApiCall = {
-      url: new URL(url),
-      method: init.method ?? "GET",
-      body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
-    };
-    calls.push(call);
-    const reply = route(call) ?? {};
-    if (reply.unreachable) throw new TypeError("fetch failed: connection reset");
-    if (reply.oversized) {
-      // A 2xx that declares more than the 24 MiB response ceiling.
-      return new Response("{}", {
-        status: 200,
-        headers: { "content-type": "application/json", "content-length": String(25 * 1024 * 1024) },
-      });
-    }
-    if (reply.brokenBody) {
-      // The status arrives; the body stream then dies, as a reset socket does.
-      const body = new ReadableStream({
+const BROKEN_BODY: GoogleReply = {
+  response: () =>
+    new Response(
+      new ReadableStream({
         pull(controller) {
           controller.error(Object.assign(new TypeError("terminated"), { code: "UND_ERR_SOCKET" }));
         },
-      });
-      return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
-    }
-    if (reply.status !== undefined && reply.status >= 300 && reply.status < 400) {
-      return new Response(null, { status: reply.status, headers: { location: "https://elsewhere.example/" } });
-    }
-    if (reply.raw !== undefined) {
-      return new Response(reply.raw, { status: reply.status ?? 200, headers: { "content-type": "application/json" } });
-    }
-    return Response.json(reply.body ?? {}, { status: reply.status ?? 200 });
-  }) as unknown as typeof fetch;
-});
-
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-let accounts = 0;
-function connection(overrides: Record<string, unknown> = {}): Connector {
-  accounts += 1;
-  return docs("docs", {
-    purpose: "Staff meeting notes",
-    serviceAccount: { clientEmail: `docs-${accounts}@project.iam.gserviceaccount.com`, privateKey: PRIVATE_KEY },
-    subject: "pastor@church.example",
-    ...overrides,
-  } as Parameters<typeof docs>[1]);
-}
-
-function context(): ConnectorContext {
-  return { storage: memoryStorage(), logger: silentLogger, baseUrl: "https://connecta.example" };
-}
-
-let sharedContext = context();
-beforeEach(() => {
-  sharedContext = context();
-});
-
-function call(connector: Connector, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  return connector.callTool(name, args, sharedContext) as Promise<any>;
-}
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    ),
+};
+const OVERSIZED: GoogleReply = {
+  response: () =>
+    new Response("{}", {
+      status: 200,
+      headers: { "content-type": "application/json", "content-length": String(25 * 1024 * 1024) },
+    }),
+};
+const unreadable = (payload: string): GoogleReply => ({ payload, contentType: "application/json" });
 
 // --- A document, as documents.get returns it with includeTabsContent ----------------
 
@@ -229,7 +159,7 @@ const DOCUMENT = {
 
 describe("reading a document (H9)", () => {
   it("returns the start and end index of every paragraph, table, and table of contents on withIndexes", async () => {
-    route = () => ({ body: DOCUMENT });
+    harness.route = () => ({ body: DOCUMENT });
     const result = await call(connection(), "get_document", { documentId: "doc-1", tabId: "t.0", withIndexes: true });
     expect(result.tabs).toHaveLength(1);
     expect(result.page).toEqual({ hasMore: false });
@@ -285,7 +215,9 @@ describe("reading a document (H9)", () => {
         },
       },
     });
-    route = () => ({ body: { documentId: "big", revisionId: "r", tabs: [tab("t.0", 1_500), tab("t.1", 1_500)] } });
+    harness.route = () => ({
+      body: { documentId: "big", revisionId: "r", tabs: [tab("t.0", 1_500), tab("t.1", 1_500)] },
+    });
     const seen: string[] = [];
     let cursor: string | undefined;
     let pages = 0;
@@ -344,16 +276,16 @@ describe("reading a document (H9)", () => {
     const alicePage = (await mapped.callTool("get_document", pagingArgs, callerContext("alice"))) as any;
     const continuation = { ...pagingArgs, cursor: alicePage.page.nextCursor };
     const sentBeforeBob = calls.length,
-      mintedBeforeBob = tokenCalls;
+      mintedBeforeBob = harness.tokenCalls;
     await expect(mapped.callTool("get_document", continuation, callerContext("bob"))).rejects.toMatchObject({
       code: "invalid_args",
     });
     expect(calls).toHaveLength(sentBeforeBob);
-    expect(tokenCalls).toBe(mintedBeforeBob);
+    expect(harness.tokenCalls).toBe(mintedBeforeBob);
     const aliceNext = (await mapped.callTool("get_document", continuation, callerContext("alice"))) as any;
     expect(calls).toHaveLength(sentBeforeBob + 1);
     expect(aliceNext.tabs.flatMap((tab: any) => tab.elements)[0].text).not.toBe(alicePage.tabs[0].elements[0].text);
-    route = () => ({ body: { documentId: "big", revisionId: "new", tabs: [tab("t.0", 1500)] } });
+    harness.route = () => ({ body: { documentId: "big", revisionId: "new", tabs: [tab("t.0", 1500)] } });
     await expect(
       call(connector, "get_document", { documentId: "big", withIndexes: true, maxChars: 0, cursor: firstCursor }),
     ).rejects.toMatchObject({ code: "conflict" });
@@ -372,7 +304,7 @@ describe("editing a document", () => {
       call(connection(), "batch_update_document", { documentId: "doc-1", requests, requiredRevisionId: "r1" });
 
     // Ids and counts under bulky echoes: projection alone fits.
-    route = () => ({
+    harness.route = () => ({
       body: {
         documentId: "doc-1",
         writeControl: { requiredRevisionId: "r2" },
@@ -394,7 +326,7 @@ describe("editing a document", () => {
     expect(projected.notice).not.toMatch(/nothing was (applied|changed)/i);
 
     // Too many even projected: the longest prefix that fits, counted.
-    route = () => ({
+    harness.route = () => ({
       body: {
         documentId: "doc-1",
         replies: Array.from({ length: 100 }, (_, index) => ({
@@ -414,7 +346,9 @@ describe("editing a document", () => {
     expect(cut.notice).toContain("Do not repeat it");
 
     // Small replies come back whole, with nothing added.
-    route = () => ({ body: { documentId: "doc-1", replies: [{}, { createNamedRange: { namedRangeId: "kix.1" } }] } });
+    harness.route = () => ({
+      body: { documentId: "doc-1", replies: [{}, { createNamedRange: { namedRangeId: "kix.1" } }] },
+    });
     const small = await send();
     expect(small).toEqual({
       documentId: "doc-1",
@@ -430,7 +364,10 @@ describe("failures, mapped to what the caller does next (H11)", () => {
   it.each([["a 400 FAILED_PRECONDITION", 400, "FAILED_PRECONDITION"]])(
     "answers a stale requiredRevisionId (%s) with conflict, reading nothing more",
     async (_kind, status, reason) => {
-      route = () => ({ status, body: { error: { code: status, message: "The document changed.", status: reason } } });
+      harness.route = () => ({
+        status,
+        body: { error: { code: status, message: "The document changed.", status: reason } },
+      });
       const failure = await call(connection(), "insert_text", {
         documentId: "doc-1",
         index: 5,
@@ -444,9 +381,9 @@ describe("failures, mapped to what the caller does next (H11)", () => {
   );
 
   it("keeps the kit's uncertain-write advice after a 2xx body breaks", async () => {
-    for (const reply of [{ brokenBody: true }, { oversized: true }]) {
+    for (const reply of [BROKEN_BODY, OVERSIZED]) {
       calls.length = 0;
-      route = () => reply;
+      harness.route = () => reply;
       const failure = await call(connection(), "append_text", { documentId: "d", text: "x" }).catch((error) => error);
       expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false });
       expect(failure).toMatchObject({ writeOutcome: "unknown" });
@@ -458,7 +395,7 @@ describe("failures, mapped to what the caller does next (H11)", () => {
   });
 
   it.each([
-    ["no answer", { unreachable: true }, "its initial text was not confirmed", "only if it is missing"],
+    ["no answer", { network: true }, "its initial text was not confirmed", "only if it is missing"],
     [
       "an explicit 4xx refusal",
       { status: 400, body: { error: { code: 400, message: "Invalid text.", status: "INVALID_ARGUMENT" } } },
@@ -466,19 +403,19 @@ describe("failures, mapped to what the caller does next (H11)", () => {
       "add the text with append_text on new-1",
     ],
   ])("after creating, advises on its initial text by outcome: %s", async (_kind, reply, says, advice) => {
-    const variants: Array<Exclude<ReturnType<Route>, undefined>> =
+    const variants: GoogleReply[] =
       _kind === "an explicit 4xx refusal"
         ? [reply]
         : [
             reply,
-            { brokenBody: true },
-            { oversized: true },
-            { raw: "not JSON" },
+            BROKEN_BODY,
+            OVERSIZED,
+            unreadable("not JSON"),
             { status: 500, body: { error: { message: "Internal error" } } },
             { status: 401, body: { error: { message: "Invalid credential" } } },
           ];
     for (const current of variants) {
-      route = (request) =>
+      harness.route = (request) =>
         request.url.pathname.endsWith(":batchUpdate") ? current : { body: { documentId: "new-1", title: "Minutes" } };
       const failure = await call(connection(), "create_document", { title: "Minutes", text: "x" }).catch(
         (error) => error,
@@ -530,10 +467,10 @@ describe("failures, mapped to what the caller does next (H11)", () => {
   });
 
   it.each([
-    ["an unreadable reply", { raw: "{oops" }],
+    ["an unreadable reply", unreadable("{oops")],
     ["a reply without an id", { body: { title: "Minutes" } }],
   ])("acknowledges a create Google answered 2xx with %s", async (_kind, reply) => {
-    route = () => reply;
+    harness.route = () => reply;
     const failure = await call(connection(), "create_document", { title: "Minutes" }).catch((error) => error);
     expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false });
     expect(failure.message).toContain("created the document (HTTP 2xx)");
@@ -545,7 +482,7 @@ describe("indexed Docs surface", () => {
   it("INV-1 INV-2 INV-9: admits full JSON reads and guarded batches without widening preview or credential access", async () => {
     installOwnedTransport();
     const connector = connection();
-    route = () => ({
+    harness.route = () => ({
       body: {
         ...DOCUMENT,
         headers: { h1: { content: [] } },
@@ -577,7 +514,7 @@ describe("indexed Docs surface", () => {
     expect(calls.at(-1)?.url.pathname).toBe("/v1/documents/doc-1");
     expect(calls.at(-1)?.url.searchParams.get("includeTabsContent")).toBe("true");
     const sent = calls.length;
-    const mints = tokenCalls;
+    const mints = harness.tokenCalls;
     for (const args of [
       { path: "/documents/doc-1", fields: ["invented"] },
       { path: "/documents/doc-1", query: { access_token: "caller-token" } },
@@ -606,8 +543,10 @@ describe("indexed Docs surface", () => {
       ).rejects.toMatchObject({ code: "invalid_args" });
     }
     expect(calls).toHaveLength(sent);
-    expect(tokenCalls).toBe(mints);
-    route = () => ({ body: { documentId: "doc-1", replies: [{}], writeControl: { requiredRevisionId: "r2" } } });
+    expect(harness.tokenCalls).toBe(mints);
+    harness.route = () => ({
+      body: { documentId: "doc-1", replies: [{}], writeControl: { requiredRevisionId: "r2" } },
+    });
     const body = {
       requests: [
         { updateTextStyle: { range: { startIndex: 1, endIndex: 4 }, textStyle: { bold: true }, fields: "bold" } },
@@ -619,7 +558,7 @@ describe("indexed Docs surface", () => {
     ).toMatchObject({ status: 200, data: { documentId: "doc-1" } });
     expect(calls).toHaveLength(sent + 1);
     expect(calls.at(-1)?.body).toEqual(body);
-    route = () => ({ status: 400, body: { error: { status: "FAILED_PRECONDITION" } } });
+    harness.route = () => ({ status: 400, body: { error: { status: "FAILED_PRECONDITION" } } });
     await expect(
       call(connector, "docs_api_write", { method: "POST", path: "/documents/doc-1:batchUpdate", body }),
     ).rejects.toMatchObject({ code: "conflict", retryable: false });
@@ -650,7 +589,7 @@ describe("every inline element renders as something, or is named (H9)", () => {
   };
 
   async function renderOne(element: Record<string, unknown>) {
-    route = () => ({
+    harness.route = () => ({
       body: {
         documentId: "d",
         tabs: [
@@ -690,7 +629,7 @@ describe("round-3 review: outcomes by observed status, bounded copies, one final
       tabProperties: { tabId: `t.${index}`, title: "題".repeat(100) },
       documentTab: { body: { content: [] } },
     }));
-    route = () => ({ body: { documentId: "d", tabs } });
+    harness.route = () => ({ body: { documentId: "d", tabs } });
     const failure = await call(connection(), "get_document", { documentId: "d" }).catch((error) => error);
     expect(failure).toMatchObject({ code: "invalid_args" });
     expect(failure.message).toContain("Pass tabId");

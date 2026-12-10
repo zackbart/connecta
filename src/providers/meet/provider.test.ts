@@ -1,76 +1,22 @@
-import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // The Google Meet connection. Delegation, subjects, tokens and OAuth mode live
 // in test/google-workspace-delegation.node.test.ts. This suite covers Meet's own
 // behavior: resource-name requests, filters, cursors, settings masks, cuts and
 // hatch admission.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { googleHarness } from "../../../test/fixtures/google-provider.js";
 import { meet } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { jsonBytes, RESULT_BUDGET_BYTES } from "../_shared/google/result-size.js";
-import { memoryStorage } from "../../storage/memory.js";
-import { silentLogger } from "../../../test/helpers.js";
-import type { Connector, ConnectorContext } from "../../types.js";
 
-const TOKEN_URL = "https://oauth2.googleapis.com/token";
-
-interface ApiCall {
-  url: URL;
-  method: string;
-  body: any;
-}
-
-type Route = (call: ApiCall) => { status?: number; body?: unknown } | undefined;
-
-const calls: ApiCall[] = [];
-let route: Route = () => undefined;
-const realFetch = globalThis.fetch;
-
+const harness = googleHarness(meet, { name: "meet", purpose: "Team meetings", subject: "office@example.com" });
+const { calls, connection, call } = harness;
 beforeEach(() => {
-  calls.length = 0;
-  route = () => undefined;
   installOwnedTransport();
-  globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
-    const request = input instanceof Request ? input : new Request(String(input), init);
-    if (request.url === TOKEN_URL) return Response.json({ access_token: "token", expires_in: 3599 });
-    const text = await request.text();
-    const call: ApiCall = {
-      url: new URL(request.url),
-      method: request.method,
-      body: text ? JSON.parse(text) : undefined,
-    };
-    calls.push(call);
-    const reply = route(call) ?? {};
-    return Response.json(reply.body ?? {}, { status: reply.status ?? 200 });
-  }) as unknown as typeof fetch;
 });
-
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-let accounts = 0;
-function connection(overrides: Record<string, unknown> = {}): Connector {
-  accounts += 1;
-  return meet("meet", {
-    purpose: "Team meetings",
-    serviceAccount: { clientEmail: `meet-${accounts}@project.iam.gserviceaccount.com`, privateKey: PRIVATE_KEY },
-    subject: "office@example.com",
-    ...overrides,
-  } as Parameters<typeof meet>[1]);
-}
-
-const storage = memoryStorage();
-function context(): ConnectorContext {
-  return { storage, logger: silentLogger, baseUrl: "https://connecta.example" };
-}
-
-function call(connector: Connector, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  return connector.callTool(name, args, context()) as Promise<any>;
-}
 
 describe("spaces", () => {
   it("resolves a meeting code or link with get, and projects only declared fields", async () => {
-    route = () => ({
+    harness.route = () => ({
       body: {
         name: "spaces/abcDEF123",
         meetingCode: "abc-mnop-xyz",
@@ -98,7 +44,7 @@ describe("spaces", () => {
   });
 
   it("sends exactly the named settings as nested config with a matching update mask", async () => {
-    route = (c) => ({ body: { name: "spaces/s1", config: c.body.config } });
+    harness.route = (c) => ({ body: { name: "spaces/s1", config: c.body.config } });
     const connector = connection();
     const result = await call(connector, "update_space", {
       space: "spaces/s1",
@@ -155,7 +101,10 @@ describe("spaces", () => {
     });
     expect(calls.map((c) => `${c.method} ${c.url.pathname}`)).toEqual(["POST /v2/spaces/s1:endActiveConference"]);
 
-    route = () => ({ status: 500, body: { error: { code: 500, status: "INTERNAL", message: "Backend failed" } } });
+    harness.route = () => ({
+      status: 500,
+      body: { error: { code: 500, status: "INTERNAL", message: "Backend failed" } },
+    });
     const failure = await call(connector, "create_space", { accessType: "TRUSTED" }).catch((error) => error);
     // A dispatched create's outcome is unknown: never retryable, never resent.
     expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false });
@@ -167,7 +116,7 @@ describe("spaces", () => {
 
 describe("conference records and artifacts", () => {
   it("filters conference records from structured arguments and pages with a bound cursor", async () => {
-    route = (c) =>
+    harness.route = (c) =>
       c.url.searchParams.get("pageToken")
         ? { body: { conferenceRecords: [{ name: "conferenceRecords/c2", space: "spaces/s1" }] } }
         : {
@@ -204,7 +153,7 @@ describe("conference records and artifacts", () => {
   });
 
   it("reads nested resource names segment by segment", async () => {
-    route = () => ({ body: { name: "x", latestEndTime: "2026-10-02T11:00:00Z" } });
+    harness.route = () => ({ body: { name: "x", latestEndTime: "2026-10-02T11:00:00Z" } });
     const connector = connection();
     await call(connector, "get_participant", { participant: "conferenceRecords/c1/participants/p1" });
     await call(connector, "list_participant_sessions", {
@@ -228,7 +177,7 @@ describe("conference records and artifacts", () => {
 
   it("cuts long transcript entries in a list, says so, and keeps the page inside one result", async () => {
     const long = "word ".repeat(12_000);
-    route = (c) => ({
+    harness.route = (c) => ({
       body: c.url.pathname.endsWith("/entries/e1")
         ? { name: "e1", text: long }
         : {
@@ -255,7 +204,7 @@ describe("conference records and artifacts", () => {
   });
 
   it("fails closed on malformed paging metadata", async () => {
-    route = () => ({ body: { recordings: [], nextPageToken: "https://elsewhere.example/next" } });
+    harness.route = () => ({ body: { recordings: [], nextPageToken: "https://elsewhere.example/next" } });
     await expect(
       call(connection(), "list_recordings", { conferenceRecord: "conferenceRecords/c1" }),
     ).rejects.toMatchObject({ code: "connector_call_failed" });
@@ -264,7 +213,7 @@ describe("conference records and artifacts", () => {
 
 describe("the hatch", () => {
   it("reaches space members by resource path and bounds pageSize before sending", async () => {
-    route = () => ({
+    harness.route = () => ({
       body: { members: [{ name: "spaces/s1/members/m1", email: "alice@example.com", role: "COHOST" }] },
     });
     const connector = connection();

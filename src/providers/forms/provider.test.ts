@@ -1,76 +1,20 @@
-import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // The Google Forms connection. Delegation, subjects, and tokens live in
 // test/google-workspace-delegation.node.test.ts. This suite covers additional
 // behavior: refusals, cuts, declared keys, result bounds, and cursors.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { googleHarness } from "../../../test/fixtures/google-provider.js";
 import { createMetaTools } from "../../meta-tools.js";
 import { makeRegistry } from "../../../test/helpers.js";
 import { forms } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { jsonBytes, RESULT_BUDGET_BYTES } from "../_shared/google/result-size.js";
-import { memoryStorage } from "../../storage/memory.js";
-import { silentLogger } from "../../../test/helpers.js";
-import type { Connector, ConnectorContext } from "../../types.js";
 
-const TOKEN_URL = "https://oauth2.googleapis.com/token";
-
-interface ApiCall {
-  url: URL;
-  method: string;
-  body: any;
-}
-
-type Route = (call: ApiCall) => { status?: number; body?: unknown } | undefined;
-
-const calls: ApiCall[] = [];
-let route: Route = () => undefined;
-const realFetch = globalThis.fetch;
-
-beforeEach(() => {
-  calls.length = 0;
-  route = () => undefined;
-  globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
-    const url = String(input);
-    if (url === TOKEN_URL) {
-      return Response.json({ access_token: "token", expires_in: 3599 });
-    }
-    const call: ApiCall = {
-      url: new URL(url),
-      method: init.method ?? "GET",
-      body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
-    };
-    calls.push(call);
-    const reply = route(call) ?? {};
-    return Response.json(reply.body ?? {}, { status: reply.status ?? 200 });
-  }) as unknown as typeof fetch;
+const harness = googleHarness(forms, {
+  name: "forms",
+  purpose: "Event registration",
+  subject: "office@church.example",
 });
-
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-let accounts = 0;
-function connection(overrides: Record<string, unknown> = {}): Connector {
-  accounts += 1;
-  return forms("forms", {
-    purpose: "Event registration",
-    serviceAccount: { clientEmail: `forms-${accounts}@project.iam.gserviceaccount.com`, privateKey: PRIVATE_KEY },
-    subject: "office@church.example",
-    ...overrides,
-  } as Parameters<typeof forms>[1]);
-}
-
-let storage = memoryStorage();
-beforeEach(() => {
-  storage = memoryStorage();
-});
-function context(): ConnectorContext {
-  return { storage, logger: silentLogger, baseUrl: "https://connecta.example" };
-}
-
-function call(connector: Connector, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  return connector.callTool(name, args, context()) as Promise<any>;
-}
+const { calls, connection, call } = harness;
 
 describe("writing forms", () => {
   // Kit writes on Node go through the owned transport that listen() installs.
@@ -106,7 +50,7 @@ describe("writing forms", () => {
   ])(
     "bounds a batch reply too large to return whole, and still reports it applied: %s",
     async (_case, reply, check) => {
-      route = () => ({
+      harness.route = () => ({
         body: {
           writeControl: { requiredRevisionId: "00000050" },
           replies: Array.from({ length: 100 }, (_, index) => reply(index)),
@@ -126,7 +70,7 @@ describe("writing forms", () => {
       expect(result.note).not.toMatch(/nothing|not applied|failed/i);
       check(result);
 
-      route = () => ({
+      harness.route = () => ({
         body: {
           form: { formId: "f", items: [{ imageItem: { image: { contentUri: "https://images.example/private" } } }] },
           replies: [{}],
@@ -223,7 +167,7 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
         },
       ],
     };
-    route = () => ({ body: form });
+    harness.route = () => ({ body: form });
     const pages = await everyPage("get_form", { formId: "huge" });
     expect(pages.length).toBeGreaterThan(1);
     expect(itemIds(pages)).toEqual([...Array.from({ length: 2 }, (_, index) => `i${index}`), "grid"]);
@@ -281,7 +225,7 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
     expect(selected).not.toHaveProperty("items");
     // Items are addressed by index; a page of a changed form would skip some.
     const first = await call(connection(), "get_form", { formId: "huge" });
-    route = () => ({ body: { ...form, revisionId: "00000010" } });
+    harness.route = () => ({ body: { ...form, revisionId: "00000010" } });
     await expect(
       call(connection(), "get_form", { formId: "huge", cursor: first.page.nextCursor }),
     ).rejects.toMatchObject({ code: "conflict" });
@@ -292,7 +236,7 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
       formId: "dropdown",
       items: [{ questionItem: { question: { questionId: "q", choiceQuestion: { type: "DROP_DOWN", options } } } }],
     };
-    route = () => ({ body: dropdown });
+    harness.route = () => ({ body: dropdown });
     for (const fields of [["items"], ["items.questions.options"]]) {
       const cut = await call(connector, "get_form", { formId: "dropdown", fields });
       expect(cut.items[0].questions[0].options).toHaveLength(100);
@@ -308,7 +252,7 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
         ]),
       ),
     };
-    route = (request) => ({ body: request.url.pathname.endsWith("/responses/cut") ? response : dropdown });
+    harness.route = (request) => ({ body: request.url.pathname.endsWith("/responses/cut") ? response : dropdown });
     const responseSent = calls.length;
     await expect(
       call(connector, "get_response", { formId: "dropdown", responseId: "cut", fields: ["missing"] }),
@@ -323,7 +267,7 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
         new Set([...cut.omittedQuestionIds, ...(cut.answers ?? []).map((answer: any) => answer.questionId)]).size,
       ).toBe(fields[0] === "answers" ? 60 : cut.omittedQuestionIds.length);
     }
-    route = () => ({
+    harness.route = () => ({
       body: {
         formId: "f",
         info: { title: "Quiz" },
@@ -351,7 +295,7 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
       call(connector, "forms_api_read", { path: "/forms/f/responses", query: { pageToken: "raw" } }),
     ).rejects.toMatchObject({ code: "invalid_args" });
     expect(calls).toHaveLength(hatchSent);
-    route = (request) => ({
+    harness.route = (request) => ({
       body: request.url.searchParams.has("pageToken")
         ? {
             responses: [
@@ -397,7 +341,7 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
       expect(calls).toHaveLength(pageSent);
       expect(vi.mocked(globalThis.fetch).mock.calls).toHaveLength(fetches);
     }
-    route = () => ({ body: { responses: [] } });
+    harness.route = () => ({ body: { responses: [] } });
     for (const pageSize of [1, 5000]) {
       await call(connector, "forms_api_read", { path: "/forms/f/responses", query: { pageSize } });
       expect(calls.at(-1)!.url.searchParams.get("pageSize")).toBe(String(pageSize));
@@ -430,7 +374,7 @@ describe("list_responses resumes only on the page it was issued for", () => {
   /** Rows the responses route serves, read afresh on every list call. */
   let rows: string[] | (() => string[]) = [];
   beforeEach(() => {
-    route = (request) =>
+    harness.route = (request) =>
       request.url.pathname.endsWith("/responses")
         ? { body: { responses: (typeof rows === "function" ? rows() : rows).map(response) } }
         : { body: form };

@@ -1,73 +1,15 @@
-import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // The Google People connection. Delegation, subjects, tokens and OAuth mode
 // live in test/google-workspace-delegation.node.test.ts. This suite covers the
 // People-specific behavior: the search warm-up, projections, the
 // sensitive-field choice, permanent withholding, cursors, etag conflicts and
 // directory refusals.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { googleHarness } from "../../../test/fixtures/google-provider.js";
 import { people } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
-import { memoryStorage } from "../../storage/memory.js";
-import { silentLogger } from "../../../test/helpers.js";
-import type { Connector, ConnectorContext } from "../../types.js";
 
-const TOKEN_URL = "https://oauth2.googleapis.com/token";
-
-interface ApiCall {
-  url: URL;
-  method: string;
-  body: any;
-}
-
-type Route = (call: ApiCall) => { status?: number; body?: unknown } | undefined;
-
-const calls: ApiCall[] = [];
-let route: Route = () => undefined;
-const realFetch = globalThis.fetch;
-
-beforeEach(() => {
-  calls.length = 0;
-  route = () => undefined;
-  globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
-    const url = String(input instanceof Request ? input.url : input);
-    if (url === TOKEN_URL) return Response.json({ access_token: "token", expires_in: 3599 });
-    const call: ApiCall = {
-      url: new URL(url),
-      method: init.method ?? (input instanceof Request ? input.method : "GET"),
-      body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
-    };
-    calls.push(call);
-    const reply = route(call) ?? {};
-    return Response.json(reply.body ?? {}, { status: reply.status ?? 200 });
-  }) as unknown as typeof fetch;
-});
-
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-let accounts = 0;
-function connection(overrides: Record<string, unknown> = {}): Connector {
-  accounts += 1;
-  return people("contacts", {
-    purpose: "Resolve people",
-    serviceAccount: { clientEmail: `people-${accounts}@project.iam.gserviceaccount.com`, privateKey: PRIVATE_KEY },
-    subject: "alice@example.com",
-    ...overrides,
-  } as Parameters<typeof people>[1]);
-}
-
-let storage = memoryStorage();
-beforeEach(() => {
-  storage = memoryStorage();
-});
-function context(): ConnectorContext {
-  return { storage, logger: silentLogger, baseUrl: "https://connecta.example" };
-}
-
-function call(connector: Connector, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  return connector.callTool(name, args, context()) as Promise<any>;
-}
+const harness = googleHarness(people, { name: "contacts", purpose: "Resolve people", subject: "alice@example.com" });
+const { calls, connection, call } = harness;
 
 /** A contact as Google returns it, with the fields the review withholds or drops. */
 const PERSON = {
@@ -93,7 +35,8 @@ const PERSON = {
 
 describe("searching contacts", () => {
   it("sends Google's empty-query warm-up before the search and projects each match", async () => {
-    route = (call) => (call.url.searchParams.get("query") ? { body: { results: [{ person: PERSON }] } } : { body: {} });
+    harness.route = (call) =>
+      call.url.searchParams.get("query") ? { body: { results: [{ person: PERSON }] } } : { body: {} };
     const connector = connection();
     const result = await call(connector, "search_contacts", { query: "bob" });
     expect(calls.map((c) => [c.url.pathname, c.url.searchParams.get("query")])).toEqual([
@@ -133,7 +76,7 @@ describe("searching contacts", () => {
   });
 
   it("refuses photos in an other-contact search before the warm-up, while an other-contact list may ask for them", async () => {
-    route = () => ({ body: { otherContacts: [] } });
+    harness.route = () => ({ body: { otherContacts: [] } });
     const connector = connection();
     const failure = await call(connector, "search_other_contacts", {
       query: "carol",
@@ -153,7 +96,7 @@ describe("searching contacts", () => {
 
 describe("the sensitive-field choice", () => {
   it("drops sensitive fields everywhere by default, and returns them only when the deployment chooses", async () => {
-    route = () => ({ body: PERSON });
+    harness.route = () => ({ body: PERSON });
     const dropping = connection();
     const named = await call(dropping, "get_person", { resourceName: "people/c1" });
     expect(named).not.toHaveProperty("birthdays");
@@ -185,7 +128,7 @@ describe("the sensitive-field choice", () => {
   });
 
   it("reads people/me and cuts long text with a truncated path", async () => {
-    route = () => ({
+    harness.route = () => ({
       body: { resourceName: "people/123", organizations: [{ name: "x".repeat(25_000) }] },
     });
     const connector = connection();
@@ -198,7 +141,7 @@ describe("the sensitive-field choice", () => {
 
 describe("paging", () => {
   it("carries Google's token and the first page size in a cursor bound to the call", async () => {
-    route = (call) =>
+    harness.route = (call) =>
       call.url.searchParams.get("pageToken")
         ? { body: { connections: [{ ...PERSON, resourceName: "people/c2" }] } }
         : { body: { connections: [PERSON], nextPageToken: "page-2" } };
@@ -230,7 +173,7 @@ describe("writing contacts", () => {
     const stored = structuredClone(PERSON) as Record<string, any>;
     const contactSourceOfStored = () => stored.metadata.sources.find((source: any) => source.type === "CONTACT");
     let revision = 0;
-    route = (call) => {
+    harness.route = (call) => {
       const masked = () => {
         const fields = new Set((call.url.searchParams.get("personFields") ?? "").split(","));
         return Object.fromEntries(
@@ -323,7 +266,7 @@ describe("writing contacts", () => {
   });
 
   it("checks a hatch photo's decoded bytes before upload", async () => {
-    route = () => ({ body: { person: PERSON } });
+    harness.route = () => ({ body: { person: PERSON } });
     const connector = connection();
     await expect(
       call(connector, "people_api_write", {
@@ -345,7 +288,7 @@ describe("writing contacts", () => {
 
 describe("the Workspace directory", () => {
   it("says a refused directory read needs a Google Workspace account", async () => {
-    route = () => ({
+    harness.route = () => ({
       status: 400,
       body: { error: { code: 400, message: "Must be a G Suite domain user.", status: "FAILED_PRECONDITION" } },
     });
