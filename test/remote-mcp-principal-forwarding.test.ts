@@ -1,12 +1,3 @@
-// Principal forwarding and a custom transport for remoteMcp() (#1103).
-//
-// What this pins: request auth sees the admitted principal only when the
-// deployment opts in, only from the admitting authorization (never arguments,
-// programs or headers), and only for admitted people unless agents are
-// explicitly accepted. A principal is part of the client's identity, so no
-// client, connection or token crosses principals. A custom fetch carries every
-// MCP request, nothing reaches global fetch, and the configured URL's
-// cleartext, redirect and origin rules still apply.
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
@@ -39,7 +30,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Global fetch must never carry this connector's traffic. */
 function forbidGlobalFetch() {
   const global = vi.fn(async () => {
     throw new Error("global fetch used");
@@ -58,7 +48,6 @@ interface Exchange {
   args?: Record<string, unknown>;
 }
 
-/** An MCP downstream served through a custom fetch that records each request. */
 function notes(respond?: (exchange: Exchange) => Response | undefined) {
   const wire: Exchange[] = [];
   const downstream = httpDownstream(
@@ -139,7 +128,6 @@ function people(): InboundAuth {
   };
 }
 
-/** One request's context, scoped to the admitted caller as core builds it. */
 function scoped(connector: ReturnType<typeof remoteMcp>, caller: ConnectorCaller | undefined, requestScope = {}) {
   const registry = makeRegistry([connector]);
   return registry
@@ -254,7 +242,6 @@ it("INV-4: refuses agents with a typed error unless the deployment accepts them"
         expect(downstream.wire).toEqual([]);
       } else {
         expect(result.isError).toBeFalsy();
-        // Resolved before connecting and before reusing the client, always as the agent.
         expect(token).toHaveBeenCalled();
         for (const [, input] of token.mock.calls)
           expect(input.principal).toEqual({ kind: "agent", name: "assistant", pool: "team-agents" });
@@ -309,7 +296,6 @@ it("INV-3 INV-10: fails closed before the resolver when no admitted person is pr
       await connector.closeScope?.(ctx);
     }
   }
-  // A background check has no admitted caller: it reports a non-error state.
   const probe = scoped(connector, undefined);
   const status = await connector.status!(probe);
   await connector.closeScope?.(probe);
@@ -332,11 +318,9 @@ it(
       const connector = remoteMcp("notes", {
         url: URL_,
         fetch: downstream.fetch,
-        // Every connect performs a handshake on the wire, so a rebuild is visible.
         versionNegotiation: "legacy",
         auth: { type: "request", principal: { accept: "human", token } },
       });
-      // One request scope, as when two callers' operations meet in one isolate.
       const scope = {};
       const ctx = (who: string) => scoped(connector, { identity: person(who), authenticated: true }, scope);
       const call = async (who: string) =>
@@ -345,7 +329,6 @@ it(
         for (const who of ["alice", "alice", "bob", "alice"]) {
           expect(JSON.parse((await call(who)).content[0]!.text)).toEqual({ who });
         }
-        // Alice's client served her second call; each change of principal reconnected.
         expect(downstream.wire.filter((exchange) => exchange.rpc === "initialize")).toHaveLength(3);
         const settled = await Promise.allSettled(
           Array.from({ length: 8 }, (_, index) => call(index % 2 ? "bob" : "alice")),
@@ -353,10 +336,8 @@ it(
         for (const [index, outcome] of settled.entries()) {
           if (outcome.status === "fulfilled") {
             expect(JSON.parse(outcome.value.content[0]!.text)).toEqual({ who: index % 2 ? "bob" : "alice" });
-            // A displaced connect fails its waiters; it never hands them another principal's client.
           } else expect(outcome.reason).toBeInstanceOf(Error);
         }
-        // Every call on the wire carries its own caller's credential.
         for (const exchange of downstream.calls()) {
           const who = String(exchange.args?.who);
           expect(exchange.authorization).toBe(`Bearer ${mint({ kind: "human", namespace: NAMESPACE, id: who })}`);
@@ -383,7 +364,6 @@ it(
     try {
       expect((await connector.listTools(ctx)).map((tool) => tool.name).sort()).toEqual(["save_note", "whoami"]);
       await connector.callTool("whoami", { who: "alice" }, ctx);
-      // No owned transport is installed: the deployment's fetch owns the write.
       await connector.callTool("save_note", { text: "hello" }, ctx);
     } finally {
       await connector.closeScope?.(ctx);
@@ -396,7 +376,6 @@ it(
       expect(new URL(exchange.url).origin).toBe("https://notes.example.com");
       expect(exchange.authorization).toBe(`Bearer ${TOKEN_SENTINEL}`);
     }
-    // Each write was handed over once, never replayed through the owned sender.
     const owned = installOwnedTransport();
     const write = connectorContext();
     try {
@@ -455,7 +434,6 @@ it("INV-5: redirects through a custom fetch stay on the configured origin", WORK
     }
     expect(downstream.wire.map((exchange) => new URL(exchange.url).href)).toEqual(downstream.wire.map(() => URL_));
   }
-  // A same-origin redirect is followed through the same custom fetch.
   let redirected = false;
   const downstream = notes((exchange) => {
     if (redirected || exchange.method !== "POST") return undefined;
@@ -489,7 +467,6 @@ it("INV-11: principal forwarding is explicit, closed and unchanged when absent",
     { type: "headers", headers: {}, principal: { accept: "human", token } } as never,
   ];
   for (const auth of refused) expect(() => remoteMcp("notes", { url: URL_, ...(auth ? { auth } : {}) })).toThrow();
-  // The published type refuses the combination before startup does.
   expect(() =>
     remoteMcp("notes", {
       url: URL_,
@@ -505,8 +482,6 @@ it("INV-11: principal forwarding is explicit, closed and unchanged when absent",
     }),
   ).toThrow("shared authScope");
 
-  // Without the option, a request resolver still receives the context alone,
-  // even when an admitted person is present.
   installOwnedTransport();
   const downstream = notes();
   vi.stubGlobal("fetch", downstream.fetch);
@@ -578,8 +553,6 @@ it(
         JSON.stringify(bob),
       ];
       for (const text of rendered) expect(text).not.toContain(TOKEN_SENTINEL);
-      // Nothing renders or stores the forwarded principal's own form either.
-      // (describeConfig lists configured members; the connector's description does not.)
       for (const text of [
         JSON.stringify(connector.describe?.()),
         status,
@@ -596,8 +569,6 @@ it(
   },
 );
 
-// A real service binding on workerd: the identity entrypoint is reachable only
-// through the binding, and the forwarded principal crosses it.
 const bindings = await (async () => {
   try {
     const module = "cloudflare:test";
@@ -624,7 +595,6 @@ it.skipIf(!binding)("forwards the admitted person over a Workers service binding
     await connector.closeScope?.(ctx);
   }
   expect(global).not.toHaveBeenCalled();
-  // The same Worker's public route never accepts the forwarded identity.
   const publicRoute = await bindings!.NOTES_PUBLIC!.fetch(URL_, {
     method: "POST",
     headers: { Authorization: "Bearer alice.signed" },
@@ -729,7 +699,6 @@ it.skipIf(!bindings?.NOTES_RPC)(
     try {
       await received.promise;
       await closeConnectorScope(connector, ctx);
-      // Cancellation settles the probe before the custom fetch returns.
       await pending;
       expect(disposed).not.toHaveBeenCalled();
       release.resolve();
@@ -968,8 +937,6 @@ it("operator observations and opaque viewer keys never cross admitted principals
       auth: { type: "request", principal: { accept: "human", token: resolver() } },
     });
   let aliceKey: string | undefined;
-  // Reconstructing the deployment with the same storage also keeps the opaque
-  // key stable: Workers may serve adjacent requests from different isolates.
   for (let instance = 0; instance < 2; instance++) {
     const { connecta } = await deployment(make(), { storage: { ...storage } });
     const read = async <T = OperatorUiContractV2>(id: string, path: string): Promise<T> => {
@@ -1021,7 +988,6 @@ it("operator observations and opaque viewer keys never cross admitted principals
 const ACCESS = "cloudflare-access";
 const assertionFor = (user: string) => `eyJhbGciOiJSUzI1NiJ9.${TOKEN_SENTINEL}-${user}.c2lnbmF0dXJl`;
 
-/** People admitted with their own signed credential attached, as an Access adapter does. */
 function signedPeople(kind = ACCESS): InboundAuth {
   return {
     kind: "test-users",

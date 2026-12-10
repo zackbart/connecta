@@ -34,11 +34,6 @@ beforeEach(() => {
   installOwnedTransport();
 });
 
-// remoteMcp()'s OAuth lifecycle — status, startAuth's Continue and Restart,
-// finishAuth, the callback route, an authorization server the downstream
-// switches to, and refresh failures — over layout 3: one grant record per
-// owner and one flow record per consent (#707).
-
 const BASE = "https://connecta.test";
 const REDIRECT = `${BASE}/oauth/callback/svc`;
 const GRANT = oauthGrantKeys.grant;
@@ -46,11 +41,6 @@ const issuer = "https://auth.example";
 const mcpUrl = "https://downstream.example/mcp";
 const resourceMetadataUrl = "https://downstream.example/.well-known/oauth-protected-resource";
 
-/**
- * Everything written to the console for the rest of the test. The SDK logs
- * there directly, below any logger a deployment configures, so a secret it is
- * handed reaches the host's output whatever connecta's own logger does.
- */
 function consoleOutput(): () => string {
   const lines: string[] = [];
   for (const method of ["debug", "error", "info", "log", "warn"] as const) {
@@ -83,7 +73,6 @@ afterEach(async () => {
 
 const scope = (storage: KVStorage, sealer?: ReturnType<typeof vaultOAuthSealer>): ConnectorContext =>
   attachOAuthSealer({ ...ctx(storage), requestScope: {} }, sealer);
-/** A pending consent's URL is stored only sealed, so Continue needs a sealing vault. */
 const flowSealer = () =>
   vaultOAuthSealer(new CredentialVault(memoryStorage(), TEST_VAULT_KEY), "svc", undefined, silentLogger);
 const connector = () => remoteMcp("svc", { url: mcpUrl, auth: { type: "oauth" }, versionNegotiation: "legacy" });
@@ -91,10 +80,6 @@ const clientOf = (url: string | undefined) => new URL(required(url)).searchParam
 const stateOf = (url: string | undefined) => required(new URL(required(url)).searchParams.get("state") ?? undefined);
 const epochOf = async (storage: KVStorage) => (await storedGrant(storage))?.epoch;
 
-/**
- * Store a consent for `url` the way a start's SDK flow does — its flow record
- * and the grant's pointer, in the live epoch — and return the URL it carries.
- */
 async function seedConsent(storage: KVStorage, url: string, state = "seeded-state"): Promise<string> {
   const provider = new KvOAuthProvider("svc", storage, REDIRECT);
   await provider.beginFlow();
@@ -111,7 +96,6 @@ async function seedConsent(storage: KVStorage, url: string, state = "seeded-stat
   return consent.href;
 }
 
-/** Complete consent for a start's URL through the connector's callback hooks. */
 async function consent(c: Connector, storage: KVStorage, url: string | undefined): Promise<void> {
   const state = stateOf(url);
   const callback = scope(storage);
@@ -119,12 +103,6 @@ async function consent(c: Connector, storage: KVStorage, url: string | undefined
   await c.finishAuth!("consented", callback, new URLSearchParams({ code: "consented", state }));
 }
 
-/**
- * An authorization server that remembers the clients it registered, and
- * answers `invalid_client` for any other — including one it was told to
- * `forget`, the way a provider purges a registration. A known client's
- * code or refresh token always redeems.
- */
 function authorizationServer(options: { url?: string; metadataUrl?: string; issuer?: string } = {}) {
   const resource = options.url ?? mcpUrl;
   const metadata = options.metadataUrl ?? resourceMetadataUrl;
@@ -172,7 +150,6 @@ function authorizationServer(options: { url?: string; metadataUrl?: string; issu
     if (url.href === resource) {
       counts.mcp++;
       if (stall) {
-        // Never answers; only the connection's own abort ends it.
         const reached = stall;
         stall = undefined;
         reached();
@@ -199,7 +176,6 @@ function authorizationServer(options: { url?: string; metadataUrl?: string; issu
     acceptUrlClients: (accept: boolean) => {
       urlClients = accept;
     },
-    /** Hold the next downstream request until its signal aborts; resolves once it arrives. */
     stallNextRequest: () =>
       new Promise<void>((resolve) => {
         stall = resolve;
@@ -230,7 +206,6 @@ describe("remoteMcp() challenged resource metadata origin (#1115)", () => {
       const requests = vi.fn(server.fetchStub);
       vi.stubGlobal("fetch", requests);
       const storage = memoryStorage();
-      // Status must reach the downstream rather than stop at a missing grant.
       await seedGrant(storage, { issuer, tokens: { access_token: "access-old", token_type: "Bearer" } });
       const c = connector();
       const context = scope(storage);
@@ -254,7 +229,6 @@ describe("remoteMcp() challenged resource metadata origin (#1115)", () => {
         message = status.message;
       }
       if (operation === "status") {
-        // Passive status keeps only typed failure facts, as for other URL refusals.
         expect(message).toContain("RemoteMcpDestinationError, connector_call_failed");
       } else {
         expect(message).toContain("resource metadata outside the configured resource origin");
@@ -283,8 +257,6 @@ describe("remoteMcp() challenged resource metadata origin (#1115)", () => {
             : {}),
         };
         if (cache === "sdk-fallback") {
-          // Produce the URL-only state the SDK persists when resource metadata
-          // returns 404 but AS fallback and refresh succeed, as before #1115.
           const fallbackIssuer = cachedIssuer;
           const provider = new KvOAuthProvider("svc", storage, REDIRECT);
           await seedGrant(storage, {
@@ -342,11 +314,7 @@ describe("remoteMcp() challenged resource metadata origin (#1115)", () => {
         const c = connector();
         const context = scope(storage);
         onTestFinished(() => c.closeScope?.(context));
-        // The result may need consent; neither reads nor a callback may follow
-        // the old origin. All must rediscover resource metadata at this origin.
         if (operation === "finishAuth") {
-          // Rediscovery changes the consent's discovery binding, so an old
-          // callback must refuse before exchanging its code.
           await expect(
             c.finishAuth!("consented", context, new URLSearchParams({ code: "consented", state: state! })),
           ).rejects.toMatchObject({ code: "unavailable", retryable: true });
@@ -446,7 +414,6 @@ describe("remoteMcp() oauth status via _transportFactory", () => {
       _transportFactory: () => throwingTransport(new Error("ECONNREFUSED downstream")),
     });
 
-    // A grant, so status asks the downstream rather than reporting its absence.
     const context = ctx();
     await seedGrant(context.storage, { issuer, tokens: { access_token: "tok", token_type: "Bearer" } });
     const status = await connector.status!(context);
@@ -535,9 +502,7 @@ describe("remoteMcp() startAuth", () => {
               return oldStart.promise;
             },
             async send() {},
-            async close() {
-              // Simulate a transport whose close cannot cancel start().
-            },
+            async close() {},
           } as unknown as Transport;
         }
         return healthy.clientTransport;
@@ -547,12 +512,10 @@ describe("remoteMcp() startAuth", () => {
     await seedGrant(storage, { issuer, tokens: { access_token: "tok", token_type: "Bearer" } });
     const abandoned = connector.status!(c);
     await started;
-    // The forced restart wipes the grant, so its healthy handshake still needs consent.
     await expect(connector.startAuth!(c, { force: true })).resolves.toMatchObject({ state: "auth_required" });
     oldStart.reject(new UnauthorizedError("late 401"));
     await expect(abandoned).resolves.toMatchObject({ state: "error" });
 
-    // Consent lands in the live epoch; the replacement client is still healthy.
     await seedGrant(
       storage,
       { issuer, tokens: { access_token: "tok", token_type: "Bearer" } },
@@ -584,7 +547,6 @@ describe("remoteMcp() startAuth", () => {
     });
     const context = ctx(storage);
 
-    // First connect → live client on transport #1.
     await c.listTools(context);
     await seedGrant(storage, {
       issuer,
@@ -596,7 +558,6 @@ describe("remoteMcp() startAuth", () => {
     const result = await c.startAuth!(context, { force: true });
 
     expect(closedFirst).toBe(true);
-    // Reconnected cleanly via transport #2, but the wiped grant needs consent.
     expect(result.state).toBe("auth_required");
     const grant = required(await storedGrant(storage));
     expect(grant.epoch).not.toBe("v3:seeded");
@@ -606,12 +567,7 @@ describe("remoteMcp() startAuth", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// startAuth's two starts, over the real SDK flow: continue reuses a recent
-// pending URL and a stored registration; restart re-registers from scratch.
-// ---------------------------------------------------------------------------
 describe("remoteMcp() continue and restart starts", () => {
-  /** How many stored values, grant or consent, still name `clientId`. */
   const valuesNaming = async (storage: KVStorage, clientId: string) => {
     const values = await Promise.all((await storage.list("")).map((key) => storage.get(key)));
     return values.filter((value) => value?.includes(`"${clientId}"`) || value?.includes(`client_id=${clientId}&`))
@@ -628,7 +584,6 @@ describe("remoteMcp() continue and restart starts", () => {
       expect(second.state).toBe("auth_required");
       expect(second.authorizationReused).toBeUndefined();
       expect(second.authorizationUrl).not.toBe(first.authorizationUrl);
-      // No consent URL is stored, and no second registration was needed.
       for (const key of await storage.list(oauthFlowKeys.prefix)) {
         expect(JSON.parse(required((await storage.get(key)) ?? undefined))).not.toHaveProperty("url");
       }
@@ -676,21 +631,18 @@ describe("remoteMcp() continue and restart starts", () => {
 
       expect(clientOf(second.authorizationUrl)).toBe("client-2");
       expect(server.counts.register).toBe(2);
-      // The other server's discovery replaced the carried registration outright.
       expect(await valuesNaming(storage, "client-1")).toBe(0);
       expect((await storedGrant(storage))?.body?.issuer).toBe("https://new-auth.example");
     });
   });
 
-  it("registers again on a restart that follows a restart whose consent never returned", async () => {
+  it("registers again on a restart that follows a restart whose consent never returned, since RFC 6749 4.1.2.1 never redirects an unknown client", async () => {
     await withServer(async (server) => {
       const storage = memoryStorage();
       const c = connector();
       await consent(c, storage, (await c.startAuth!(scope(storage), { force: true })).authorizationUrl);
       const restarted = await c.startAuth!(scope(storage), { force: true });
       expect(clientOf(restarted.authorizationUrl)).toBe("client-1");
-      // The provider purged the registration. Its consent page refuses the
-      // unknown client and, per RFC 6749 section 4.1.2.1, never redirects back.
       server.forget("client-1");
 
       const again = await c.startAuth!(scope(storage), { force: true });
@@ -713,8 +665,6 @@ describe("remoteMcp() continue and restart starts", () => {
 
       const continued = await c.startAuth!(scope(storage), { force: false });
 
-      // The start's refresh carried the reused client, the provider answered
-      // invalid_client, and the same start registered and built a new URL.
       expect(server.counts.token).toBe(tokenRequests + 1);
       expect(continued.state).toBe("auth_required");
       expect(clientOf(continued.authorizationUrl)).toBe("client-2");
@@ -730,7 +680,6 @@ describe("remoteMcp() continue and restart starts", () => {
       await c.startAuth!(scope(storage), { force: true });
       await c.disconnectAuth!(scope(storage));
       expect(await epochOf(storage)).toMatch(/^disconnected:/);
-      // Disconnect leaves no registration behind for a later start to find.
       expect(await valuesNaming(storage, "client-1")).toBe(0);
 
       const continued = await c.startAuth!(scope(storage), { force: false });
@@ -792,19 +741,16 @@ describe("remoteMcp() continue and restart starts", () => {
       expect(aliceAgain).toEqual(aliceFirst);
       expect(server.counts.register).toBe(1);
 
-      // Bob's partition holds no pending flow, so his continue starts his own.
       const bob = await start("bob", "?mode=continue");
       expect(bob.authorizationUrl).not.toBe(aliceFirst.authorizationUrl);
       expect(server.counts.register).toBe(2);
 
-      // The reused URL still hands its callback to Alice, never to Bob.
       const alice = await principalOf(aliceAgain.authorizationUrl);
       const bobPrincipal = await principalOf(bob.authorizationUrl);
       expect(alice).toBeTypeOf("string");
       expect(bobPrincipal).toBeTypeOf("string");
       expect(bobPrincipal).not.toBe(alice);
 
-      // A restart carries only the restarting principal's own registration.
       const aliceRestart = await start("alice");
       const bobRestart = await start("bob");
       expect(clientOf(aliceRestart.authorizationUrl)).toBe("client-1");
@@ -815,12 +761,7 @@ describe("remoteMcp() continue and restart starts", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// GHSA-6qxp-vccf-f47h: a downstream names the authorization server, so a
-// compromised one can name its own. A grant belongs to the server that issued
-// it; nothing it holds may reach any other.
-// ---------------------------------------------------------------------------
-describe("remoteMcp() and an authorization server the downstream switches to", () => {
+describe("remoteMcp() and an authorization server the downstream switches to (GHSA-6qxp-vccf-f47h)", () => {
   const rotatedMetadataUrl = "https://downstream.example/.well-known/oauth-protected-resource/rotated";
   const trusted = issuer;
   const foreign = "https://foreign-auth.example";
@@ -855,7 +796,6 @@ describe("remoteMcp() and an authorization server the downstream switches to", (
           return Response.json({
             ...(JSON.parse(String(init.body)) as object),
             client_id: `${name}-client`,
-            // No eight-unit run of the server's host, which a secret's fragment would redact.
             client_secret: `${name.slice(0, 3)}-9Vm2Lq7X`,
           });
         }
@@ -868,10 +808,6 @@ describe("remoteMcp() and an authorization server the downstream switches to", (
           });
         }
       }
-      // The resource server refuses every token, so each call asks the
-      // authorization server it currently advertises to recover the grant.
-      // Once it names a foreign one, its challenge points at fresh metadata
-      // too, as a compromised downstream's would.
       if (url.href === mcpUrl) {
         const metadata = advertised === trusted ? resourceMetadataUrl : rotatedMetadataUrl;
         return new Response(null, {
@@ -890,7 +826,6 @@ describe("remoteMcp() and an authorization server the downstream switches to", (
     };
   }
 
-  /** Consent at the trusted server, leaving a refresh token and a client secret it issued. */
   async function authorized(storage: KVStorage, c: Connector) {
     const started = await c.startAuth!(scope(storage), { force: true });
     expect(new URL(required(started.authorizationUrl)).origin).toBe(trusted);
@@ -910,9 +845,6 @@ describe("remoteMcp() and an authorization server the downstream switches to", (
 
     await c.listTools(scope(storage)).catch(() => {});
 
-    // The refused token sent the grant back to the server that issued it —
-    // what a vulnerable client sends to whoever is named, and the control that
-    // keeps the next test from passing for want of a refresh.
     const refresh = server.requests.find(({ url }) => url === `${trusted}/token`);
     expect(refresh?.text).toMatch(/refresh_token=trusted\.refresh\.\d/);
     expect(refresh?.text).toContain("client_secret=tru-9Vm2Lq7X");
@@ -924,9 +856,6 @@ describe("remoteMcp() and an authorization server the downstream switches to", (
     const storage = memoryStorage();
     const c = connector();
     await authorized(storage, c);
-    // Discovery is not cached — dropped the way the SDK advises a host to pick
-    // up a changed `authorization_servers` list — so the next 401 asks the
-    // downstream again, and the downstream now names its own server.
     const grant = required(await storedGrant(storage));
     delete grant.body?.discovery;
     await storage.set(GRANT, JSON.stringify(grant));
@@ -945,7 +874,6 @@ describe("remoteMcp() and an authorization server the downstream switches to", (
     }
     expect(toForeign.map(({ url }) => url)).not.toContain(`${foreign}/token`);
     expect(classifyCallError(error).code).toBe("downstream_oauth_required");
-    // Replacing the issuer advances the epoch and fences its older consents.
     expect(await epochOf(storage)).not.toBe(grant.epoch);
     expect((await storedGrant(storage))?.body?.issuer).toBe(foreign);
     expect(
@@ -954,9 +882,6 @@ describe("remoteMcp() and an authorization server the downstream switches to", (
   });
 
   it("fails a start whose consent URL write a reset overtook, rather than hand out the newer flow's", async () => {
-    // A's consent record write is held; B restarts and stores its own
-    // consent; A's record then lands but its pointer write finds another
-    // epoch. Reporting success there would let A's start hand out B's URL.
     downstream();
     const backing = memoryStorage();
     const reached = deferred<void>();
@@ -987,27 +912,17 @@ describe("remoteMcp() and an authorization server the downstream switches to", (
     expect(resultA.state).toBe("error");
     expect(resultA.authorizationUrl).toBeUndefined();
     expect(resultA.message).toMatch(/authorization changed while this request was in flight; try again/);
-    // A's late consent was removed, and B's is still the one Continue hands back.
     expect(await backing.list(oauthFlowKeys.prefix)).toEqual([await consentKey(stateOf(urlB))]);
     const continued = await c.startAuth!(scope(storage, seal), { force: false });
     expect(continued).toMatchObject({ authorizationUrl: urlB, authorizationReused: true });
   });
 });
 
-// ---------------------------------------------------------------------------
-// From client 2.1.0 the SDK writes a token-endpoint failure's description — or
-// its raw body — to the console. Connecta hands it nothing the server wrote
-// but the OAuth code, so a server echoing the form it refused cannot put the
-// refresh token, client secret, or authorization code there.
-// ---------------------------------------------------------------------------
-describe("remoteMcp() token endpoint failures and the host's console", () => {
+describe("remoteMcp() token endpoint failures and the host's console, where the SDK client from 2.1.0 logs them", () => {
   const SECRETS = /client-secret-xyz|refresh-secret|code-secret/;
 
   type Refusal = (form: URLSearchParams) => Response;
   const echo = (form: URLSearchParams) => form.toString();
-  // One answer per way the token response is rebuilt: an OAuth error, a code
-  // outside the registered set, a body that is no JSON, and a 2xx whose
-  // `error` is no string, which the SDK's fallback would quote whole.
   const refusals: [string, Refusal][] = [
     [
       "an OAuth error whose description echoes the form",
@@ -1023,7 +938,6 @@ describe("remoteMcp() token endpoint failures and the host's console", () => {
 
   function downstream() {
     const refuse: { grant?: string; answer?: Refusal } = {};
-    /** Every PKCE verifier sent, a secret the form echoes on a code exchange. */
     const verifiers: string[] = [];
     let issued = 0;
     const fetchStub: FetchLike = async (input, init = {}) => {
@@ -1133,7 +1047,6 @@ describe("remoteMcp() token endpoint failures and the host's console", () => {
     );
 
     expect(error).toBeInstanceOf(Error);
-    // The exchange really sent a verifier the answer could echo.
     expect(server.verifiers.length).toBeGreaterThan(0);
     for (const surface of [output(), log.lines.join("\n"), String(error), JSON.stringify(classifyCallError(error))]) {
       expect(surface).not.toMatch(SECRETS);
@@ -1145,11 +1058,6 @@ describe("remoteMcp() token endpoint failures and the host's console", () => {
 describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
   type Step = "resource metadata" | "server metadata" | "registration" | "code exchange";
   type Shape = "declared" | "streamed";
-  /**
-   * A body past every bound, declared up front or only streamed, that records
-   * how much of it was read. With `valid`, it is that JSON and then endless
-   * whitespace, which a prefix of it would still parse as.
-   */
   const oversized = (shape: Shape, options: { valid?: string; status?: number } = {}) => {
     const read = { bytes: 0, cancelled: false };
     const encoder = new TextEncoder();
@@ -1170,15 +1078,11 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     if (shape === "declared") headers["content-length"] = String(10_000_000);
     return { response: new Response(body, { status: options.status ?? 200, headers }), read };
   };
-  // Long but legitimate scope lists: about 50 KiB each, which registration echoes.
   const scopes = Array.from({ length: 1000 }, (_, i) => `https://scopes.example/auth/resource-${i}.readonly`);
 
   interface Served {
-    /** Serve resource metadata and registration at the MCP endpoint's own URL. */
     atMcpUrl?: boolean;
-    /** The step that answers HTTP 202 instead of 200. */
     accepted?: Step;
-    /** How many scopes the authorization server's metadata lists. */
     serverScopes?: number;
   }
 
@@ -1268,7 +1172,6 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     const c = connector();
     const started = await c.startAuth!(scope(storage), { force: true });
     expect(started.state).toBe("auth_required");
-    // The resource's scopes, every one of them, reach the consent URL.
     expect(new URL(required(started.authorizationUrl)).searchParams.get("scope")?.split(" ")).toEqual(scopes);
     await consent(c, storage, started.authorizationUrl);
     expect((await storedGrant(storage))?.body?.tokens).toMatchObject({ access_token: "access-1" });
@@ -1302,7 +1205,6 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     label: string;
     step: Exclude<Step, "code exchange">;
     named: string;
-    /** A request the failed step's flow must never send. */
     unsent?: string;
     valid?: boolean;
     served?: Served;
@@ -1361,10 +1263,8 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
       expect(status.message).not.toContain("padding");
       const read = server.read();
       expect(read.cancelled).toBe(true);
-      // A valid body's JSON (up to ~60 KiB) may be read ahead of its padding.
       const ahead = (valid ? 65_536 : 0) + 8 * 4110;
       expect(read.bytes).toBeLessThanOrEqual(shape === "declared" ? ahead : 131_072 + ahead);
-      // The SDK swallows a resource-metadata failure; the flow still stops there.
       if (unsent) expect(server.requests).not.toContain(unsent);
       expect((await storedGrant(storage))?.body?.client).toBeUndefined();
     });
@@ -1391,7 +1291,6 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
       expect(server.read().cancelled).toBe(true);
       expect(server.read().bytes).toBeLessThanOrEqual(65_536 + 8 * 4110);
       expect((await storedGrant(storage))?.body?.tokens).toBeUndefined();
-      // The claimed consent never sends its code again.
       await expect(
         c.finishAuth!("code", scope(storage), new URLSearchParams({ code: "code", state })),
       ).rejects.toThrow();
@@ -1431,16 +1330,10 @@ describe("remoteMcp() finishAuth", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Cross-isolate force re-auth via the shared grant epoch (#11). Two
-// remoteMcp() instances over the SAME storage stand in for two isolates.
-// ---------------------------------------------------------------------------
 describe("remoteMcp() cross-isolate force re-auth", () => {
   it("a stale isolate drops its client once another isolate force-reauthorizes", async () => {
     const storage = memoryStorage();
 
-    // Isolate A: healthy first, then (after the force wipes creds) an
-    // unauthorized transport standing in for the revoked credentials.
     const sA = await connectServer();
     let aBuilds = 0;
     const a = remoteMcp("svc", {
@@ -1453,7 +1346,6 @@ describe("remoteMcp() cross-isolate force re-auth", () => {
       },
     });
 
-    // Isolate B: a second instance on the SAME KV that performs the force.
     const sB = await connectServer();
     const b = remoteMcp("svc", {
       url: "https://unused.example/mcp",
@@ -1468,17 +1360,12 @@ describe("remoteMcp() cross-isolate force re-auth", () => {
     const ctxA = ctx(storage);
     const ctxB = ctx(storage);
 
-    // A connects and is healthy in the initial epoch.
     await seedGrant(storage, { issuer, tokens: { access_token: "tok", token_type: "Bearer" } });
     expect((await a.status!(ctxA)).state).toBe("ok");
 
-    // B force-reauthorizes → publishes a unique epoch and wipes credentials.
     await b.startAuth!(ctxB, { force: true });
     expect(await epochOf(storage)).toMatch(/^v3:/);
 
-    // A's next call notices the epoch advanced, drops its now-stale client,
-    // and reconnects — against wiped creds, so it degrades to auth_required
-    // instead of silently keeping the revoked token alive.
     await expect(a.listTools(ctxA)).rejects.toMatchObject({ code: "downstream_oauth_required" });
     const after = await a.status!(ctxA);
     expect(after.state).toBe("auth_required");
@@ -1487,9 +1374,6 @@ describe("remoteMcp() cross-isolate force re-auth", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// End-to-end /oauth/callback/<id> route.
-// ---------------------------------------------------------------------------
 describe("remoteMcp() and a forced flow's links", () => {
   it.each([
     ["the first round's link", [0, 1]],
@@ -1535,7 +1419,6 @@ describe("remoteMcp() and a forced flow's links", () => {
           return connecta.fetch(new Request(target, { headers: bearer }));
         };
 
-        // The host accepts straight away, so both links exist before any browser moves.
         const opening = await forced();
         const next = await forced({
           requestState: opening.requestState,
@@ -1550,7 +1433,6 @@ describe("remoteMcp() and a forced flow's links", () => {
         expect(epoch).toBeDefined();
         const second = await visit(links[later]!);
         expect(second.status).toBe(302);
-        // The later visit hands back that same consent in that same epoch: it reset nothing.
         expect(second.headers.get("Location")).toBe(consentUrl);
         expect(await epochOf(namespace)).toBe(epoch);
 
@@ -1653,7 +1535,6 @@ describe("/oauth/callback/<id> route", () => {
         interactiveOperator: true,
         authorize: () => ({ ok: false, response: new Response(null, { status: 401 }) }),
       },
-      // Required with inbound auth; nobody here ever signs in as them.
       maintainers: [{ namespace: "https://identity.test", id: "operator" }],
       connectors: [callbackConnector("svc", finish, async (state) => state === "verified-state")],
     });
@@ -1665,7 +1546,6 @@ describe("/oauth/callback/<id> route", () => {
     expect(finish).not.toHaveBeenCalled();
   });
 
-  /** A store recording every key read, for the refusal-cost tests below. */
   function countingStorage() {
     const reads: string[] = [];
     const inner = memoryStorage();
@@ -1683,14 +1563,7 @@ describe("/oauth/callback/<id> route", () => {
     return { storage, reads };
   }
 
-  // Every unverifiable callback answers one flat 400 (server-route-contracts);
-  // this closes the clock. A refusal that returns without touching storage
-  // answers measurably sooner than one that read the consent the state names
-  // first — on a KV-backed deployment that is a network hop — which would
-  // re-open the enumeration the flat 400 exists to deny. Counting reads rather than timing them: a wall-clock
-  // assertion is a CI flake waiting to happen, and the count is the property
-  // that actually matters.
-  it("an unknown id costs the same storage reads as a configured one", async () => {
+  it("an unknown id costs the same storage reads as a configured one, so refusal timing names no id", async () => {
     const { storage: counting, reads } = countingStorage();
     const connecta = createTestConnecta({
       publicUrl: BASE,
@@ -1727,23 +1600,17 @@ describe("/oauth/callback/<id> route", () => {
       expect(res.status).toBe(400);
       return [...reads];
     };
-    // The consent the attacker's state would name, in the id's own namespace.
     const consentRead = async (id: string) => `${scopes.connector(id)}${await consentKey("attacker-state")}`;
 
-    // The configured downstream-OAuth connector is the baseline: the state's
-    // handoff, then the consent the state names.
     const baseline = await readsFor("svc");
     expect(baseline).toHaveLength(2);
     expect(baseline.slice(1)).toEqual([await consentRead("svc")]);
-    // Every free-by-default refusal pays the same read in its own namespace,
-    // where an unconfigured id simply misses.
     for (const id of ["nope", "plain", "unverified"]) {
       const paid = await readsFor(id);
       expect(paid, id).toHaveLength(2);
       expect(paid.slice(1), id).toEqual([await consentRead(id)]);
     }
 
-    // A configured connector with no outstanding consent still pays its read.
     await svc.delete(await consentKey(stateOf(state)));
     const empty = await readsFor("svc");
     expect(empty).toEqual(baseline);
@@ -1792,10 +1659,6 @@ describe("/oauth/callback/<id> route", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// remoteMcp() refresh failures require re-consent once the token is spent.
-// These run the SDK and provider hooks through the whole path.
-// ---------------------------------------------------------------------------
 describe("remoteMcp() dispatched refresh grants", () => {
   type TokenAnswer = () => Response | Promise<Response>;
   type Sealer = ReturnType<typeof vaultOAuthSealer>;
@@ -1804,7 +1667,6 @@ describe("remoteMcp() dispatched refresh grants", () => {
     vaultOAuthSealer(new CredentialVault(memoryStorage(), TEST_VAULT_KEY), "svc", undefined, silentLogger);
   const client = { client_id: "connecta-client", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" };
 
-  /** A grant at `https://auth.example` holding `refresh-old`, sealed when `seal` is given. */
   async function seededStorage(seal?: Sealer, accessToken = "access-old") {
     const storage = memoryStorage();
     const tokens = { access_token: accessToken, token_type: "Bearer", refresh_token: "refresh-old" };
@@ -1818,19 +1680,10 @@ describe("remoteMcp() dispatched refresh grants", () => {
     return storage;
   }
 
-  /** What the grant holds, as a request's provider reads it. */
   const reader = (storage: KVStorage, seal?: Sealer) =>
     new KvOAuthProvider("svc", storage, REDIRECT, undefined, false, seal);
 
-  /**
-   * The `https://auth.example` fixture: a downstream that rejects the stored
-   * access token, and a token endpoint whose answer each case chooses.
-   */
-  function downstream(answer: {
-    current: TokenAnswer;
-    /** Accept the stored token for connect, then 401 every tool call. */
-    revokedAfterConnect?: boolean;
-  }) {
+  function downstream(answer: { current: TokenAnswer; revokedAfterConnect?: boolean }) {
     const counts = { token: 0, register: 0, rejected: 0 };
     const redeemed: string[] = [];
     let rejectedAll = deferred<void>();
@@ -1905,7 +1758,6 @@ describe("remoteMcp() dispatched refresh grants", () => {
     return {
       counts,
       redeemed,
-      /** Hold the token endpoint until `callers` scopes have all been rejected. */
       gate(callers: number) {
         expectedRejections = callers;
         rejectedAll = deferred<void>();
@@ -1929,8 +1781,6 @@ describe("remoteMcp() dispatched refresh grants", () => {
     throw new Error("expected the call to fail");
   }
 
-  // A 2xx OAuth error, a client refusal (which also clears the registration),
-  // and a failure whose body is no OAuth error at all.
   const deadAnswers: [string, TokenAnswer][] = [
     [
       "GitHub's 200 bad_refresh_token",
@@ -1963,10 +1813,8 @@ describe("remoteMcp() dispatched refresh grants", () => {
       expect(classified).toMatchObject({ code: "downstream_oauth_required", retryable: false });
       expect(classified.message).toContain("authorize_connector");
       expect(server.counts.token).toBe(1);
-      // A passive call never starts consent, and never registers a client.
       expect(server.counts.register).toBe(0);
       expect(await reader(storage).pendingAuthorizationUrl()).toBeUndefined();
-      // The dead grant is gone, so nothing will replay it.
       expect(await reader(storage).tokens()).toBeUndefined();
       await expect(c.status!(passive)).resolves.toMatchObject({ state: "auth_required" });
       await c.closeScope?.(passive);
@@ -2022,7 +1870,6 @@ describe("remoteMcp() dispatched refresh grants", () => {
       storage.compareAndSet = async (key, expected, next, opts) => {
         if (key !== GRANT || intercepted) return originalCas(key, expected, next, opts);
         intercepted = true;
-        // A callback on another request completes consent right here.
         await consented.saveTokens(
           { access_token: "access-consented", token_type: "Bearer", refresh_token: "refresh-consented" },
           { issuer },
@@ -2064,7 +1911,6 @@ describe("remoteMcp() dispatched refresh grants", () => {
     await Promise.all(scopes.map((s) => c.closeScope?.(s)));
   });
 
-  // Answers that invite a retry still spent the dispatched refresh token.
   const failureAnswers: [string, TokenAnswer][] = [
     [
       "503 temporarily_unavailable with Retry-After",
@@ -2131,14 +1977,12 @@ describe("remoteMcp() dispatched refresh grants", () => {
   });
 
   it("requires re-consent in fixed text when rotation commit retries are exhausted (INV-5)", async () => {
-    // Uncommitted response tokens never reach the SDK or its output.
     const seeded = await seededStorage();
     let storageFailure: Error | undefined;
     const storage: KVStorage = {
       ...seeded,
       compareAndSet: async (key, expected, next, options) => {
         if (key === GRANT && next?.includes("access-new")) {
-          // A store whose error quotes the value it refused.
           storageFailure = new Error(`write refused: ${next}`);
           throw storageFailure;
         }
@@ -2188,7 +2032,6 @@ describe("remoteMcp() dispatched refresh grants", () => {
     const passive = providerCallContext(scope(storage), "read");
     attachCallClassification(passive, "read");
     onTestFinished(() => c.closeScope?.(passive));
-    // A host read verdict no longer supplies source safety without annotations.
     await c.callTool("ping", {}, passive, {
       definition: { name: "ping", annotations: { readOnlyHint: true } },
     });
@@ -2234,7 +2077,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     ...(expiresIn !== undefined ? { expires_in: expiresIn } : {}),
   });
 
-  /** A grant saved now whose access token lives `expiresIn` more seconds. */
   async function savedGrant(expiresIn: number, seal?: Sealer) {
     const storage = memoryStorage();
     const seeder = new KvOAuthProvider("svc", storage, REDIRECT, undefined, true, seal);
@@ -2243,7 +2085,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     return storage;
   }
 
-  /** A grant as an earlier release stored it: `expires_in` beside the tokens, no expiry. */
   async function earlierGrant(seal?: Sealer) {
     const storage = memoryStorage();
     const body = { issuer, client: { value: client }, tokens: tokens(30) };
@@ -2260,16 +2101,10 @@ describe("remoteMcp() early renewal before dispatch", () => {
     return storage;
   }
 
-  /**
-   * A downstream accepting each access token its authorization server issued,
-   * `access-old` included, and recording what reached it in order.
-   */
   function downstream() {
-    /** Holds a renewed connection's handshake answer, as a slow server would. */
     let afterRenewedHandshake: ((auth: string) => void | Promise<void>) | undefined;
     const valid = new Set(["access-old"]);
     const sent: string[] = [];
-    /** Every JSON-RPC method that reached the MCP endpoint, in order. */
     const methods: string[] = [];
     const counts = { token: 0, rejected: 0, initialize: 0 };
     const answer = {
@@ -2282,7 +2117,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
           refresh_token: `refresh-new${counts.token > 1 ? `-${counts.token}` : ""}`,
         }),
     };
-    // The SDK's own server, answering both the modern and the legacy era.
     const mcp = createMcpHandler(() => {
       const server = new McpServer({ name: "expiring", version: "1.0.0" });
       server.registerTool("write", { description: "Write", inputSchema: z.object({}) }, async () => ({
@@ -2294,7 +2128,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     let entered = deferred<void>();
     vi.stubGlobal("fetch", (async (input, init = {}) => {
       const url = new URL(input);
-      // Without a challenge to name it, discovery asks the path-aware URL first.
       if (url.href.startsWith(resourceMetadataUrl))
         return Response.json({ resource: mcpUrl, authorization_servers: [issuer] });
       if (url.href === `${issuer}/.well-known/oauth-authorization-server`) {
@@ -2345,7 +2178,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
       counts,
       answer,
       revoke: (token: string) => valid.delete(token),
-      /** Hold the token endpoint; resolves `entered` once a refresh reaches it. */
       hold() {
         entered = deferred<void>();
         const release = deferred<void>();
@@ -2371,13 +2203,10 @@ describe("remoteMcp() early renewal before dispatch", () => {
       const storage = await savedGrant(30, seal);
       const server = downstream();
       const held = server.hold();
-      // Two isolates: separate connector instances, and so separate coordinators.
       const isolates = [connector(), connector()];
       const scopes = isolates.map(() => scope(storage, seal));
       const writes = isolates.map((c, i) => c.callTool("write", {}, scopes[i]!));
       await held.entered;
-      // Both connected on the old token, which is still valid; then each
-      // found it due. Give the second isolate time to find the claimed lease.
       await vi.waitFor(() => expect(server.counts.initialize).toBe(2));
       await new Promise((resolve) => setTimeout(resolve, 150));
       held.release();
@@ -2404,7 +2233,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     const s = scope(storage);
     const classified = await failureOf(c.callTool("write", {}, s));
     await c.closeScope?.(s);
-    // An authorization verdict with nothing sent: no unknown outcome to reconcile.
     expect(classified).toEqual({
       code: "downstream_oauth_required",
       message: expect.stringContaining("authorize_connector"),
@@ -2414,7 +2242,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     expect(server.sent).toEqual(["token"]);
   });
 
-  /** "auto" stays on the modern era with this server: it never sends `initialize`. */
   const expectEra = (methods: string[], versionNegotiation: "legacy" | "auto") => {
     expect(methods).toContain("tools/call");
     if (versionNegotiation === "auto") {
@@ -2423,7 +2250,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     } else expect(methods).toContain("initialize");
   };
 
-  /** A registry whose plaintext grant's token expires in 30 s, and its direct write call. */
   async function invocation(versionNegotiation: "legacy" | "auto") {
     const storage = memoryStorage();
     await seedGrant(
@@ -2445,7 +2271,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
       const write = await invocation(versionNegotiation);
       const server = downstream();
       expect(await write()).toContain("done");
-      // Renewed before connecting: even the handshake carries the new token.
       expect(server.sent).toEqual(["token", "tools/call Bearer access-new"]);
       expect(server.counts.rejected).toBe(0);
       expectEra(server.methods, versionNegotiation);
@@ -2459,9 +2284,7 @@ describe("remoteMcp() early renewal before dispatch", () => {
       const server = downstream();
       server.answer.lifetime = 0;
       expect(await write()).toContain("done");
-      // `callTool` sends the token its call's check renewed, without a second refresh.
       expect(server.sent).toEqual(["token", "tools/call Bearer access-new"]);
-      // Expired at issuance: the next call renews before sending.
       expect(await write()).toContain("done");
       expect(server.sent).toEqual(["token", "tools/call Bearer access-new", "token", "tools/call Bearer access-new-2"]);
       expectEra(server.methods, versionNegotiation);
@@ -2484,7 +2307,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
       expect(error).not.toHaveProperty("writeOutcome");
       expect(error).not.toHaveProperty("reconciliationRequired");
       expect(server.sent).toEqual(["token"]);
-      // Resolving the address listed the catalog on the old token; nothing called a tool.
       expect(server.methods).not.toContain("tools/call");
     },
   );
@@ -2505,8 +2327,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     await c.listTools(listScope);
     await c.closeScope?.(listScope);
     expect(server.counts.token).toBe(0);
-    // The invocation renews to a 1 s token; the handshake's answer arrives
-    // after it expired, and the server no longer accepts it.
     server.slowHandshake(async (auth) => {
       await new Promise((resolve) => setTimeout(resolve, 1_100));
       server.revoke(auth.replace(/^Bearer /, ""));
@@ -2524,8 +2344,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     const c = connector();
     const s = scope(storage);
     await c.callTool("write", {}, s);
-    // The connection now reads the renewed token, expired at issuance. The
-    // next check sends it as it is; the one after renews again.
     await c.callTool("write", {}, s);
     await c.callTool("write", {}, s);
     await c.closeScope?.(s);
@@ -2547,14 +2365,10 @@ describe("remoteMcp() early renewal before dispatch", () => {
     const stored = await storage.get(GRANT);
     await c.callTool("write", {}, s);
     await c.closeScope?.(s);
-    // Its `expires_in` has no issue time to count from, so it is never due.
     expect(server.counts.token).toBe(0);
     expect(server.sent).toEqual(["tools/call Bearer access-old"]);
-    // Reading it added no expiry: nothing migrates a grant on read.
     expect(await storage.get(GRANT)).toBe(stored);
 
-    // Once the token is refused, the 401 renews it as before, and the
-    // rotation stores the expiry from then on.
     server.revoke("access-old");
     const later = scope(storage, seal);
     await c.listTools(later);
@@ -2571,7 +2385,6 @@ describe("remoteMcp() early renewal before dispatch", () => {
     const server = downstream();
     const c = connector();
     for (let i = 0; i < 2; i++) {
-      // The second scope may answer from the stored catalog without connecting.
       const s = scope(storage);
       await expect(c.status!(s)).resolves.toMatchObject({ state: "ok" });
       expect((await c.listTools(s)).map((tool) => tool.name)).toEqual(["write"]);

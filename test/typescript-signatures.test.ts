@@ -1,9 +1,3 @@
-// The `typescript` discovery format: each tool as the function signature
-// `connecta.call` resolves to, for an agent to read and never to execute —
-// code mode still runs JavaScript (#419). Rendering reuses the compact walk and
-// its budgets, so the cases here pin what the dialect changes: valid types,
-// bounded degradation to a marked `unknown`, observed output that says so, and
-// one rendering shared by search_tools, connecta.search, and connecta.describe.
 import { describe, expect, it } from "vitest";
 import { CatalogService } from "../src/catalog-service.js";
 import { MAX_COMPACT_DISCOVERY_SCHEMA_BYTES, typescriptSignature } from "../src/catalog.js";
@@ -22,7 +16,6 @@ import { makeRegistry, required } from "./helpers.js";
 const encoder = new TextEncoder();
 const bytes = (text: string) => encoder.encode(text).length;
 const MAX_DESCRIPTION_SHAPE_BYTES = 8_192;
-// `(args: ` + `) => Promise<` + `>` + the observed marker, generously.
 const SIGNATURE_FRAME_BYTES = 64;
 
 const search = (input: JsonSchema, output?: JsonSchema, observed = false) =>
@@ -71,7 +64,6 @@ describe("TypeScript signatures over pathological schemas", () => {
     expect(found).toContain("union?: ({ x?: string } | number)[];");
     const described = describeSignature(schema).text;
     expect(described).toContain('/** closes *\\/ the comment } ) ] and opens /* another */ "*/ evil"?: string;');
-    // A stray `)` in prose must not hide the real union from grouping.
     expect(described).toContain("union?: ({ /** b) c) */ x?: string } | number)[];");
   });
 });

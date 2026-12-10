@@ -1,4 +1,3 @@
-// Portable security/data-integrity regressions for #812 and PR #846 review rounds.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { cloudflare } from "../src/providers/cloudflare/index.js";
@@ -64,15 +63,12 @@ const VENDORS = [
     errorRead: `/accounts/${ACCOUNT}/access/custom_pages/page-1`,
   },
 ] as const;
-// One per escape the scanner must see through: decimal and hex entities,
-// a percent-encoded relative proxy link, and a fragment.
 const PLACEHOLDERS = [
   "https://files.example/a?[redacted]",
   "https://files.example/a#%255Bredacted%255D",
   "[a](https://public.example/a?x=1)[b](/proxy/https://files.example/a%3Ftoken%3D%5Bredacted%5D)",
   "[file](https://files.example/a#&#x5b;redacted&#x5d;)",
 ];
-/** The hardest placeholder, for surfaces whose decoding the vendor matrix already covers. */
 const PLACEHOLDER = [PLACEHOLDERS[2]!];
 
 let sent: Array<{ body: BodyInit | null | undefined; url: string }>;

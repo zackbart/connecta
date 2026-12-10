@@ -11,7 +11,6 @@ import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 const BASE = "https://connecta.test";
 const executor = customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" });
 const auth = { ...fakeClerkAuth({ token: "human" }), activityActorNamespace: "test-humans" };
-// The spread copy is not a registered test fixture, so it names its maintainer (#837).
 const maintainers = ["user_operator"];
 const headers = { Authorization: "Bearer human", Origin: BASE, "Content-Type": "application/json" };
 function connector(id = "shared", personal = false): Connector {
@@ -51,8 +50,6 @@ describe("optional deployment modules", () => {
   });
 
   it("returns configured connections without touching provider status or tools", async () => {
-    // A fake clock: the probe deadline is what ends the slow status, and on a
-    // loaded host a real 20ms one could end the fast status first.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const slow = connector("slow"),
       fast = connector("fast");
@@ -81,9 +78,6 @@ describe("optional deployment modules", () => {
     });
     const ready = await app.fetch(new Request(BASE + "/ui/connectors/fast", { headers }));
     expect(((await ready.json()) as any).status).toBe("ok");
-    // Identity hashing during authorization can let the fast request overtake
-    // the slow one. Wait for its probe timer without moving the fake clock:
-    // waitFor's default interval would advance it by 50ms on every poll.
     const beforeProbe = Date.now();
     await vi.waitFor(
       () => {
@@ -97,7 +91,6 @@ describe("optional deployment modules", () => {
     expect(settled).toBe(false);
     expect(slow.closeScope).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    // Await the response's finalizers and Promise handlers at the same 20ms.
     const response = await pending;
     expect(settled).toBe(true);
     expect(Date.now() - beforeProbe).toBe(20);
@@ -143,7 +136,6 @@ describe("optional deployment modules", () => {
       void pending.finally(() => {
         settled = true;
       });
-      // The deadline starts once the probe does; wait for it without moving the clock.
       const started = Date.now();
       await vi.waitFor(() => expect(hung === "status" ? c.status : c.listTools).toHaveBeenCalledOnce(), {
         interval: 0,

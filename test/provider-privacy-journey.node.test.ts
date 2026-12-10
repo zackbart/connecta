@@ -9,8 +9,6 @@ import { connectMcp, type McpSession } from "../eval/support/mcp.js";
 import { serveFetch } from "../eval/support/serve.js";
 import { basicForms, echoForms, leakedRun, SECRET } from "./helpers/secret-echoes.js";
 
-// Independent of production redaction: inspect every decodable view of the
-// actual wire response, including any new field the vendor starts returning.
 const secret = `sk_test_${SECRET}`;
 const echoes = [...echoForms(secret), ...basicForms("alice", secret)].map(([, form]) => form);
 const extra = Object.fromEntries(echoes.map((form, index) => [`new_vendor_field_${index}`, `before ${form} after`]));
@@ -34,7 +32,6 @@ for (const kind of ["remote MCP", "Stripe API"] as const) {
                 input: z.object({}),
                 annotations: { readOnlyHint: true },
                 run: () => {
-                  // FakeService rejects requests without the configured Bearer token.
                   authenticated++;
                   return failing
                     ? { error: `Permission refused: ${echoes.join(" ; ")}` }

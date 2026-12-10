@@ -8,11 +8,6 @@ import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { calcConnector, createTestConnecta, silentLogger } from "./helpers.js";
 import { CONFIG_DEFAULTS } from "../src/config-defaults.js";
 
-// No MCP endpoint reads a request body before auth (#857). A request naming
-// `subscriptions/listen` skips the pre-auth permit, so its body was once read,
-// whole, by an unauthenticated caller with no permit; now it is read only
-// after auth and endpoint admission, and never past a fixed cap.
-
 const BASE = "https://connecta.test";
 const CHUNK = 16 * 1024;
 const LARGE = 1024 * 1024;
@@ -31,9 +26,7 @@ function people(): InboundAuth {
   };
 }
 
-/** A listen-shaped body of `total` bytes that counts every byte pulled from it. */
 const encoder = new TextEncoder();
-/** The JSON prefix every counted body starts with, pulled as its own first chunk. */
 const HEAD = encoder.encode('{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"pad":"');
 
 function countedBody(total: number) {
@@ -121,7 +114,6 @@ describe("MCP request bodies before auth", () => {
         const response = await c.fetch(listenRequest(path, counted.body));
         expect(response.status).toBe(status);
         await response.text();
-        // At most the first chunk a stream may buffer; nothing past it.
         expect(counted.pulled()).toBeLessThanOrEqual(CHUNK);
         expect(await admittedTotal(c)).toBe(0);
       } finally {
@@ -147,8 +139,6 @@ describe("MCP request bodies before auth", () => {
           jsonrpc: "2.0",
           error: { code: -33006, message: "MCP request body too large." },
         });
-        // The cap plus the chunk that crossed it, what a tee may buffer ahead, and
-        // the short JSON prefix pulled as its own first chunk.
         expect(counted.pulled()).toBeLessThanOrEqual(MAX_LISTEN_CLASSIFICATION_BYTES + 2 * CHUNK + HEAD.byteLength);
         expect(counted.pulled()).toBeLessThan(LARGE);
         expect(await admittedTotal(c)).toBe(0);
@@ -405,9 +395,8 @@ describe("authenticated MCP body limits", () => {
     }
   });
 
-  // workerd implements neither field; Node rejects an explicit stream with no-cors.
   it(
-    "INV-7: accepts a buffered no-cors body through the request-local signal wrapper",
+    "INV-7: accepts a buffered no-cors body through the request-local signal wrapper (Node only: workerd implements neither field)",
     { tags: ["node"] },
     async () => {
       const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });

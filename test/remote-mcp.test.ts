@@ -41,8 +41,6 @@ const BASE = "https://connecta.test";
 
 for (const challenge of ["421-closed", "421-open", "reset"])
   it(`INV-9: physical remote MCP attempts after ${challenge}`, { timeout: 30_000 }, async () => {
-    // Node's fake owned slot is a deliberate native-fetch replay control.
-    // Workerd uses the real production fallback with no installed sender.
     const workerd = typeof WebSocketPair !== "undefined";
     for (const operation of ["write", "read", "resource"] as const) {
       const probe = await probeRemoteAttempt(challenge, operation);
@@ -58,7 +56,6 @@ for (const challenge of ["421-closed", "421-open", "reset"])
     }
   });
 
-/** Build a downstream MCP server exposing echo + fail tools, wired in-process. */
 async function connectServer() {
   return inMemoryDownstream((server) => {
     server.registerTool(
@@ -119,9 +116,6 @@ async function makeTrackedConnector(opts: { oauth?: boolean } = {}) {
       await clientTransport.close();
     },
   };
-  // The SDK installs its callbacks on the transport object it receives. Forward
-  // those properties to the linked in-memory transport while keeping start and
-  // close wrapped exactly once for accounting.
   for (const key of ["onclose", "onerror", "onmessage"] as const) {
     Object.defineProperty(trackedTransport, key, {
       get: () => clientTransport[key],
@@ -143,18 +137,10 @@ interface DownstreamRequest {
   method: string;
   rpcMethod: string | null;
   sessionId: string | null;
-  /** Whether the transport had already aborted when the request went out. */
   abortedWhenIssued: boolean;
   signal: AbortSignal | null | undefined;
 }
 
-/**
- * A downstream reached through the SDK's real HTTP transport, so the session
- * DELETE is observable — `InMemoryTransport` has no session semantics at all,
- * which is exactly why the connect/close counters above cannot see it. Passing
- * `sessionId` makes the downstream stateful: it answers initialize with the
- * `mcp-session-id` header that spec termination has to carry back.
- */
 function makeHttpDownstream(
   opts: {
     sessionId?: string;
@@ -178,13 +164,9 @@ function makeHttpDownstream(
     if (init.method === "DELETE") {
       return (await opts.onDelete?.()) ?? new Response(null, { status: 200 });
     }
-    // The transport optimistically opens a GET SSE stream after initializing;
-    // 405 is the spec's "no stream here", which it accepts silently.
     if (init.method !== "POST") return new Response(null, { status: 405 });
     const message = JSON.parse(String(init.body));
     request.rpcMethod = message.method;
-    // Auto negotiation treats any non-auth, non-5xx HTTP rejection without a
-    // modern discovery result as legacy evidence, then performs initialize.
     if (message.method === "server/discover") {
       return new Response("not found", { status: 404 });
     }
@@ -216,9 +198,6 @@ function makeHttpDownstream(
     ...(opts.oauth ? { auth: { type: "oauth" as const } } : {}),
     ...(opts.credential ? { auth: { type: "credential" as const } } : {}),
     _transportFactory: () =>
-      // See remote-mcp.ts: exact optional types exposes an SDK declaration
-      // mismatch for sessionId, but the class implements this transport at
-      // runtime and is the production transport under test.
       new StreamableHTTPClientTransport(new URL(url), {
         fetch: fetchStub,
       }) as unknown as Transport,
@@ -323,7 +302,6 @@ describe("remoteMcp() connector", () => {
     } finally {
       await connector.closeScope!(context);
     }
-    // The connection's own lifetime still ends at request teardown.
     expect(signals.length).toBeGreaterThan(0);
     expect(signals.every((signal) => signal.aborted)).toBe(true);
   });
@@ -380,7 +358,6 @@ describe("remoteMcp() connector", () => {
       timeoutMs: 1_000,
       timeoutError: new Error("first call deadline"),
     });
-    // Observe a rejection immediately, before advancing the fake clock.
     const firstResult = first.catch((error: unknown) => error);
     await calls.first.started.promise;
     const sibling = withDeadline((signal) => connector.callTool("echo", { name: "sibling" }, { ...context, signal }), {
@@ -443,8 +420,6 @@ describe("remoteMcp() connector", () => {
         const message = init.method === "POST" ? JSON.parse(String(init.body)) : undefined;
         if (message?.method === "server/discover") handshakes++;
         if (message?.method !== "tools/call") return downstream.fetch(input, init);
-        // A real fetch errors its streaming body on abort. Keep these responses
-        // open so teardown must also release the SDK's active SSE readers.
         const signal = init.signal!;
         let abort!: () => void;
         const detach = () => {
@@ -591,8 +566,6 @@ describe("remoteMcp() connector", () => {
         const call = required(fns.call);
         const first = call("down.echo", { pending: false });
         const siblings = Array.from({ length: 3 }, () => call("down.echo", { pending: true }));
-        // Settle all promises before allowing the first completion to release
-        // the slow fetches. This reproduces the production allSettled fan-out.
         const results = Promise.allSettled([first, ...siblings]);
         await first.catch(() => {}).finally(() => releasePending.resolve());
         return (await results).map((result) => result.status);
@@ -641,7 +614,6 @@ describe("remoteMcp() connector", () => {
         expect(secondListening).toHaveBeenCalledWith("abort", expect.any(Function), expect.anything()),
       );
       firstController.abort(new Error("first caller cancelled"));
-      // A status message is the failure's record, never its text.
       await expect(first).resolves.toMatchObject({ state: "error", message: 'Connector "down" failed (Error).' });
       release.resolve();
       await expect(second).resolves.toEqual({ state: "ok" });
@@ -757,7 +729,6 @@ describe("remoteMcp() connector", () => {
     expect(typed.code).toBe("auth_required");
     expect(typed.retryable).toBe(false);
     expect(typed.message).toContain('authorize_connector({ connector: "locked" })');
-    // The class is the verdict; its text is not kept for a logger to render (#695).
     expect(typed.cause).toBeUndefined();
   });
 
@@ -781,7 +752,6 @@ describe("remoteMcp() connector", () => {
       },
     });
     const registry = makeRegistry([c]);
-    // The route supplies this identity to all handlers in one HTTP request.
     const firstRequest = createMetaTools(registry, BASE, { requestScope: {} });
     const firstResults = await Promise.all([
       firstRequest.callTool({ address: "down.echo", args: { text: "first" } }),
@@ -793,7 +763,6 @@ describe("remoteMcp() connector", () => {
     expect(firstResults.every((result) => !result.isError)).toBe(true);
     expect(builds).toBe(1);
 
-    // Production creates a fresh meta-tool set for every inbound MCP request.
     const secondRequest = createMetaTools(registry, BASE);
     const result = await secondRequest.callTool({
       address: "down.echo",
@@ -814,7 +783,6 @@ describe("remoteMcp() connector", () => {
       list: (prefix) => backing.list(prefix),
       compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
       async get(key) {
-        // The first grant read after the handshake starts is the generation read.
         if (key === oauthGrantKeys.grant && counts.connect === 1 && ++generationReads === 1) {
           reachedSecondRead();
           await generationGate;
@@ -838,9 +806,6 @@ describe("remoteMcp() connector", () => {
       state: "error",
       message: expect.stringContaining("(ScopeEndedError)"),
     });
-    // The connected client was discarded rather than cached into the detached
-    // state. Its transport had already observed close, so no second close is
-    // necessary.
     expect(counts).toEqual({ connect: 1, close: 1 });
   });
 });
@@ -859,8 +824,6 @@ describe("downstream session termination", () => {
       if (init.method === "DELETE") authorizations.push(new Headers(init.headers).get("authorization"));
       return downstream.fetch(input, init);
     });
-    // No _transportFactory: DELETE must traverse coordinatedFetch and its
-    // connection-owned OAuth signal, just as it does in production.
     const connector = remoteMcp("down", { url: downstream.url, auth: { type: "oauth" } });
     const context = { ...ctx(storage), requestScope: {} };
     let callSignal: AbortSignal | undefined;
@@ -914,7 +877,6 @@ describe("downstream session termination", () => {
       if (exit === "generation") await seedGrant(context.storage, { tokens }, "v3:replacement");
       if (exit === "disconnect") await connector.disconnectAuth!(context);
       else await expect(connector.status!(context)).resolves.toMatchObject({ state: "ok" });
-      // The operation above completes while the provider still holds DELETE.
       await deleting.promise;
       expect(requests.filter((r) => r.method === "DELETE")).toMatchObject([
         { sessionId: "old-session", abortedWhenIssued: false },
@@ -964,8 +926,6 @@ describe("downstream session termination", () => {
         });
         const deletes = requests.filter((request) => request.method === "DELETE");
         expect(deletes.length).toBeGreaterThan(0);
-        // The 100ms caller window ends while DELETE is held. The registered
-        // tail must keep ownership until termination's own deadline aborts it.
         expect(deletes[0]!.signal!.aborted).toBe(false);
         await Promise.all(waits);
         expect(deletes.every((request) => request.signal!.aborted)).toBe(true);
@@ -989,9 +949,6 @@ describe("downstream session termination", () => {
     const deletes = requests.filter((r) => r.method === "DELETE");
     expect(deletes).toHaveLength(1);
     expect(required(deletes[0]).sessionId).toBe("sess-1");
-    // Load-bearing: the DELETE rides the transport's AbortSignal, so a
-    // termination issued after the close would be aborted on arrival and free
-    // nothing server-side while still looking like it worked.
     expect(required(deletes[0]).abortedWhenIssued).toBe(false);
     expect(required(deletes[0]).signal!.aborted).toBe(true);
   });
@@ -1177,7 +1134,6 @@ describe("remoteMcp() redirect policy", () => {
 
   it("never sends an OAuth bearer token across an origin boundary", async () => {
     const storage = memoryStorage();
-    // A grant this release would write: stamped with the server that issued it.
     await seedGrant(storage, {
       issuer: "https://authorization.test",
       tokens: { access_token: "oauth-secret", token_type: "bearer" },
@@ -1325,8 +1281,6 @@ describe("downstream tool error classification", () => {
               : status === 408
                 ? "timeout"
                 : "connector_call_failed",
-        // The unlisted tool is a direct write: a 408 is a timeout, whose
-        // outcome is unknown; every other 4xx is the endpoint's refusal.
         retryable: status === 429,
         message: expect.stringContaining(
           status === 403 ? "Check the account's permissions" : "timeout is not a valid parameter:",
@@ -1369,8 +1323,6 @@ describe("remote MCP transport diagnostics", () => {
       versionNegotiation: "legacy",
     });
     const context = ctx();
-    // Served as a read, so the diagnostics come back as the transport gave
-    // them. A write's network failure is an unknown outcome instead (INV-9).
     attachCallClassification(context, "read");
     try {
       const error = await connector.callTool("read", {}, context).catch((error) => error);
@@ -1390,14 +1342,6 @@ describe("remoteMcp() connection lifecycle", () => {
   type Context = ReturnType<typeof ctx>;
   type Step = (connector: ReturnType<typeof remoteMcp>, context: Context) => Promise<unknown>;
 
-  /**
-   * Run `call`, and run `teardown` `ticks` microtasks after the handshake's
-   * last message goes out. The in-memory transport and storage do no I/O, so
-   * each interleaving is deterministic, and sweeping `ticks` visits every
-   * point from there to the call's result — including the one between a
-   * connect resolving and its waiter picking up the client. An early sweep
-   * starts at connect itself and includes both handshake paths.
-   */
   async function sweepTeardown(
     call: Step,
     teardown: Step,
@@ -1458,8 +1402,6 @@ describe("remoteMcp() connection lifecycle", () => {
       }
       handshakeReady.resolve();
       for (let tick = 0; tick < ticks && !settled; tick++) {
-        // Cache key hashing uses native crypto. Let I/O complete as the sweep
-        // grows while keeping microtask interleavings around the handshake.
         if (tick % 64 === 63) await new Promise((resolve) => setTimeout(resolve, 0));
         else await Promise.resolve();
       }
@@ -1468,7 +1410,6 @@ describe("remoteMcp() connection lifecycle", () => {
       outcomes.push(await outcome);
       await connector.closeScope!(context);
       await server.close();
-      // Once the call finished before teardown, every later tick would too.
       if (lateTeardown) return { swept: ticks, outcomes };
     }
     throw new Error("the call never settled before teardown");
@@ -1495,16 +1436,12 @@ describe("remoteMcp() connection lifecycle", () => {
       (connector, context) => connector.closeScope!(context),
     );
     expect(swept).toBeGreaterThan(10);
-    // Every teardown point ends the call as ok, or as a scope-ended or
-    // connection-closed failure — never as a read of the nulled client.
     expect(outcomes.filter(readsNulledClient)).toEqual([]);
   });
 
   it("bounds a scope close whose transport never finishes closing", async () => {
     const { server, clientTransport } = await connectServer();
     closer = () => server.close();
-    // Forward the SDK's callbacks to the linked transport, as the tracked
-    // connector above does, but never let close settle.
     const stuck: Transport = {
       start: () => clientTransport.start(),
       send: (message) => clientTransport.send(message),
@@ -1528,8 +1465,6 @@ describe("remoteMcp() connection lifecycle", () => {
       state: "ok",
     });
 
-    // The credential Test action awaits closeScope directly, outside the
-    // core's bounded closeConnectorScope, so the hook has to bound itself.
     vi.useFakeTimers();
     try {
       let settled = false;
@@ -1597,13 +1532,10 @@ describe("OAuth callback transport ownership", () => {
 });
 
 describe("remoteMcp() negotiation verdict lifetimes", () => {
-  /** One downstream URL whose server changes era between calls. */
   function eraDownstream() {
     const server = () => {
       const mcp = new McpServer({ name: "notes", version: "1" });
       mcp.registerTool("read", { annotations: { readOnlyHint: true } }, async () => ({ content: [] }));
-      // Asks for input this client never declares: a modern server answers
-      // HTTP 400 with MissingRequiredClientCapability after dispatch.
       mcp.registerTool("ask", { annotations: { readOnlyHint: true } }, async () =>
         inputRequired({
           inputRequests: {
@@ -1617,7 +1549,6 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
       return mcp;
     };
     const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
-    // A 2025-era stateful server: no `server/discover`, every request needs a session.
     const legacy = async (request: Request) => {
       const session = sessions.get(request.headers.get("mcp-session-id") ?? "");
       if (session) return session.handleRequest(request);
@@ -1640,16 +1571,13 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
     };
     const handlers = {
       legacy: { fetch: legacy },
-      // Modern, still serving 2025-era clients.
       dual: createMcpHandler(server),
-      // Modern only: the legacy handshake is refused with its supported versions.
       modern: createMcpHandler(server, { legacy: "reject" }),
     };
     const state = {
       era: "legacy" as keyof typeof handlers,
       methods: [] as string[],
       statuses: [] as number[],
-      /** Answers a request in place of the server when it returns a response. */
       override: undefined as
         | ((request: Request, body: { method?: string; id?: number } | null) => Response | undefined)
         | undefined,
@@ -1670,7 +1598,6 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
       const raw = key ? await store.get(key) : null;
       return raw ? (JSON.parse(raw) as { prior: { kind: string }; expiresAt: number }) : undefined;
     };
-    /** One request: list the catalog, call its read, then close the request's connections. */
     const list = async (context = { ...ctx(store), requestScope: {} }) => {
       state.methods.length = 0;
       try {
@@ -1691,18 +1618,14 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
     expect(await d.list()).toEqual(["read", "ask"]);
     expect(d.state.methods.slice(0, 2)).toEqual(["server/discover", "initialize"]);
     expect(await d.verdict()).toEqual({ prior: { kind: "legacy" }, expiresAt: now + 6 * 60 * 60 * 1000 });
-    // Past the old five-minute lifetime, a legacy connect still skips the probe.
     now += 301_000;
     await d.list();
     expect(d.state.methods).not.toContain("server/discover");
     expect(d.state.methods[0]).toBe("initialize");
-    // An upgraded server that still answers the legacy handshake keeps working on it.
     d.state.era = "dual";
     now += 60 * 60 * 1000;
     expect(await d.list()).toEqual(["read", "ask"]);
     expect(d.state.methods[0]).toBe("initialize");
-    // When the verdict expires the next connect probes and adopts the modern era,
-    // whose verdict keeps the five-minute lifetime.
     now += 5 * 60 * 60 * 1000;
     expect(await d.list()).toEqual(["read", "ask"]);
     expect(d.state.methods[0]).toBe("server/discover");
@@ -1716,11 +1639,9 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
     expect((await d.verdict())?.prior).toEqual({ kind: "legacy" });
     d.state.era = "modern";
     expect(await d.list()).toEqual(["read", "ask"]);
-    // The refused handshake costs one request, then the probe selects the modern era.
     expect(d.state.methods.slice(0, 2)).toEqual(["initialize", "server/discover"]);
     expect(d.state.methods.filter((method) => method === "initialize")).toHaveLength(1);
     expect((await d.verdict())?.prior.kind).toBe("modern");
-    // The modern verdict connects later requests without a handshake.
     await d.list();
     expect(d.state.methods).not.toContain("initialize");
     expect(d.state.methods).not.toContain("server/discover");
@@ -1738,17 +1659,14 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
       await d.connector.listTools(context);
       d.state.methods.length = 0;
       d.state.statuses.length = 0;
-      // A genuine SDK MissingRequiredClientCapability (-32021), raised after dispatch.
       await expect(d.connector.callTool("ask", {}, context)).rejects.toThrow();
       expect(d.state.statuses).toEqual([400]);
       expect(await d.verdict()).toEqual(stored);
-      // The same connection serves the next call: no probe, no handshake.
       await expect(d.connector.callTool("read", {}, context)).resolves.toMatchObject({ content: [] });
       expect(d.state.methods).toEqual(["tools/call", "tools/call"]);
     } finally {
       await d.connector.closeScope!(context);
     }
-    // Repeated modern errors never churn the verdict for later requests.
     for (let attempt = 0; attempt < 2; attempt++) {
       const later = { ...ctx(d.store), requestScope: {} };
       try {
@@ -1775,7 +1693,6 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
       await d.list();
       const stored = await d.verdict();
       expect(stored?.prior.kind).toBe("modern");
-      // The server now refuses the modern revision; it still serves 2025-era requests.
       d.state.override = (request, body) =>
         request.headers.get("mcp-protocol-version") === "2026-07-28"
           ? Response.json(
@@ -1786,7 +1703,6 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
       const context = { ...ctx(d.store), requestScope: {} };
       try {
         d.state.methods.length = 0;
-        // The refused call fails and is not sent again.
         await expect(d.connector.callTool("read", {}, context)).rejects.toThrow();
         expect(d.state.methods).toEqual(["tools/call"]);
         if (keeps) {
@@ -1794,7 +1710,6 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
           return;
         }
         expect(await d.verdict()).toBeUndefined();
-        // The same request's next call retires the client and renegotiates the legacy era.
         d.state.methods.length = 0;
         await expect(d.connector.callTool("read", {}, context)).resolves.toMatchObject({ content: [] });
         expect(d.state.methods.slice(0, 2)).toEqual(["server/discover", "initialize"]);
@@ -1820,7 +1735,6 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
                 stream.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0","error":'));
               },
               pull() {
-                // The rest never comes, so the caller leaves while it is awaited.
                 if (++reads === 1) setTimeout(() => controller.abort(new Error("caller left")), 50);
                 return new Promise<void>(() => {});
               },
@@ -1834,9 +1748,7 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
     const context = { ...ctx(d.store), requestScope: {}, signal: controller.signal };
     try {
       await expect(d.connector.callTool("read", {}, context)).rejects.toThrow();
-      // Both tee branches were let go, so the source itself was cancelled.
       await vi.waitFor(() => expect(cancelled).toBe(true));
-      // No era evidence was taken from the unfinished body.
       expect((await d.verdict())?.prior.kind).toBe("modern");
     } finally {
       await d.connector.closeScope!(context);
@@ -1849,8 +1761,6 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
     await d.list();
     expect((await d.verdict())?.prior.kind).toBe("modern");
     d.state.era = "legacy";
-    // One request: its first listing meets the refusal; the same request's next
-    // listing retires that client and negotiates the legacy era.
     const context = { ...ctx(d.store), requestScope: {} };
     try {
       d.state.methods.length = 0;
@@ -1865,7 +1775,6 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
       await d.connector.closeScope!(context);
     }
     expect((await d.verdict())?.prior).toEqual({ kind: "legacy" });
-    // Later requests keep the legacy verdict and never repeat the refused request.
     await d.list();
     expect(d.state.methods[0]).toBe("initialize");
   });

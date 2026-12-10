@@ -1,9 +1,4 @@
 // Node-only: mocks Node child-process forks to script child lifecycles.
-// The QuickJS pool's child lifecycle against scripted children: crash
-// backoff, the startup watchdog, recycling a released lease's child, and the
-// bounded kill every retired child gets. Real children cannot be made to
-// crash, hang before ready, or ignore SIGTERM on cue, and the backoff is
-// measured in fake time.
 
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
@@ -77,8 +72,6 @@ class ScriptedChild extends EventEmitter {
   }
 }
 
-// Enough microtask turns for admission, the run program, and scripted
-// replies to settle, without letting fake time move.
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 200; turn++) await Promise.resolve();
 }
@@ -170,7 +163,6 @@ describe("QuickJS pool crash backoff", () => {
     lease.release();
     expect(children).toHaveLength(1);
 
-    // The crash was charged once: the remaining 50 ms still stand.
     behaviour = "succeed";
     const next = executor.execute("async () => 1", []);
     await settle();
@@ -197,8 +189,6 @@ describe("QuickJS pool startup watchdog", () => {
       message: "Execution was cancelled while the sandbox was starting.",
     });
     lease.release();
-    // The request that started the child is gone; the child's own Scope
-    // still owns the watchdog.
     expect(children[0]!.kills).toEqual([]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(children[0]!.kills).toEqual([undefined]);
@@ -273,15 +263,11 @@ describe("QuickJS pool child retirement", () => {
     expect(children[0]!.runs).toBe(1);
 
     lease.release();
-    // The SIGTERM leaves before release() returns: the Scope's finalizer
-    // runs synchronously up to its bounded wait.
     expect(children[0]!.kills).toEqual([undefined]);
     expect(await running).toMatchObject({
       message: "Executor lease was released during execution.",
     });
 
-    // A retired child's exit is expected, not a crash: the replacement
-    // starts at once, in unmoved fake time.
     behaviour = "succeed";
     const next = executor.execute("async () => 1", []);
     await settle();
@@ -319,7 +305,6 @@ describe("QuickJS pool child retirement", () => {
     await settle();
     lease.release();
     await running;
-    // The recycled child is off its slot but still inside its kill grace.
     let closed = false;
     const closing = Promise.resolve(executor.close?.()).then(() => {
       closed = true;

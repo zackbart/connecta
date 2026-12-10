@@ -72,7 +72,6 @@ function expectStructurallyCompleteTypeShape(text: string): void {
   expect(text).not.toContain("\uFFFD");
 }
 
-/** Just below the measured 0.914, 28 and 0.868, 38. */
 const FLOOR = { tune: { mrr: 0.87, top3: 28 }, heldOut: { mrr: 0.84, top3: 38 } };
 
 describe("description summaries", () => {
@@ -88,17 +87,13 @@ describe("description summaries", () => {
       truncated: true,
     });
     expect(discoverySummary("Short. Also short.")).toEqual({ text: "Short. Also short.", truncated: false });
-    // A short whole text with one boundary past the minimum loses nothing.
     expect(discoverySummary("List invoices for one customer, newest first.").truncated).toBe(false);
-    // Abbreviations, initials and file names end no sentence.
     expect(discoverySummary("Filter by field, e.g. status or owner in the U.S. region only. Then page.").text).toBe(
       "Filter by field, e.g. status or owner in the U.S. region only.",
     );
-    // A blank line ends a sentence that has no punctuation.
     expect(discoverySummary("List invoices for one customer newest first\n\nArgs: customer").text).toBe(
       "List invoices for one customer newest first",
     );
-    // Whitespace collapses; single line breaks are wrapping.
     expect(discoverySummary("  List  invoices\n for one customer, newest first.  ").text).toBe(
       "List invoices for one customer, newest first.",
     );
@@ -106,7 +101,6 @@ describe("description summaries", () => {
     expect(cut.truncated).toBe(true);
     expect(cut.text.length).toBeLessThanOrEqual(160);
     expect(cut.text.endsWith("word…")).toBe(true);
-    // No space to cut at: never split a surrogate pair.
     const emoji = discoverySummary("😀".repeat(200));
     expect(emoji.truncated).toBe(true);
     expect(emoji.text.length).toBeLessThanOrEqual(160);
@@ -140,7 +134,6 @@ describe("description summaries", () => {
       });
     }
     expect(cuts).toBeGreaterThanOrEqual(58);
-    // A word past the summary still finds the tool.
     const conn = connectorWith({
       id: "desk",
       kind: "api",
@@ -283,7 +276,6 @@ describe("description summaries", () => {
       description: "Read one huge ticket with its whole history.",
       descriptionTruncated: true,
     });
-    // Order decides the budget, so a later small description can still fit.
     expect(batch[2]?.descriptionTruncated).toBeUndefined();
     expect(await service.describe({ addresses: ["desk.long", "desk.huge", "desk.next"] })).toEqual(batch);
     const unabridged = await service.describe({
@@ -491,7 +483,6 @@ describe("search_tools", () => {
       ((textOf(await mt.searchTools({ query })) as SearchResult).tools ?? []).map(
         (tool) => `${tool.name}:${tool.classification}`,
       );
-    // Lexically the write's name is the stronger match; a query with no write verb still reads first.
     for (const query of [
       "project settings",
       "show project settings",
@@ -506,7 +497,6 @@ describe("search_tools", () => {
         "delete_project_settings:write",
       ]);
     }
-    // A write verb anywhere leaves lexical order alone, unless a read verb leads.
     for (const query of [
       "update project settings",
       "project settings delete",
@@ -517,7 +507,6 @@ describe("search_tools", () => {
       expect((await ranked(query))[0], query).toMatch(/:write$/);
     expect((await ranked("list project settings to update"))[0]).toBe("get_project:read");
     expect((await ranked("edit project settings"))[0]).toBe("update_project_settings:write");
-    // A read program can call only the reads, so they lead whatever the query says.
     const program = new CatalogService(makeRegistry([hosting]), BASE, { markUncallableWrites: true });
     expect(
       (await program.search({ query: "edit project settings" })).entries.map((entry) => [
@@ -580,7 +569,6 @@ describe("search_tools", () => {
       mail_home: { title: "Mail (Home)" },
     });
 
-    // Every id word, in any order, routes above the bare id; one id word picks the folded row.
     const work = await search({ query: "work mail search threads" });
     expect(rows(work)[0]).toEqual(["mail_work.search_threads", ["mail.search_threads", "mail_home.search_threads"]]);
     expect(rows(await search({ query: "home threads" }))[0]).toEqual([
@@ -588,7 +576,6 @@ describe("search_tools", () => {
       ["mail.search_threads", "mail_work.search_threads"],
     ]);
 
-    // A read-only connector's write is its own not-callable row; pages count rows, so walking them returns each row once.
     const archive = await search({ query: "archive thread" });
     expect(rows(archive)).toEqual([
       ["mail.archive_thread", ["mail_work.archive_thread", "mail_beta.archive_thread"]],
@@ -604,7 +591,6 @@ describe("search_tools", () => {
     }
     expect(walked).toEqual(threads.tools);
 
-    // Rows that differ by description stay apart; a browse lists every address.
     expect(rows(await search({ query: "send message" })).map(([address]) => address)).toEqual([
       "mail.send_message",
       "mail_work.send_message",
@@ -663,7 +649,6 @@ describe("search_tools", () => {
         accountUnspecified: true,
         namedAccountUnavailable: { connector: "billing_b_android", code: "rate_limited", retryAfterMs: 30_000 },
       });
-    // Two accounts: the one that answered is still not the one named.
     const two = await search(
       [billing("billing_b", "App B"), billing("billing_b_android", "App B Android", limited)],
       "App B Android list entitlements",
@@ -671,18 +656,15 @@ describe("search_tools", () => {
     expect(
       two.tools.map((row) => [row.address, row.accountUnspecified, row.namedAccountUnavailable?.connector]),
     ).toEqual([["billing_b.list_entitlements", true, "billing_b_android"]]);
-    // A named account that answered is selected as before, and another account's failure is not its own.
     const answered = await search(four, "App A Android list entitlements");
     expect(answered.tools[0]).toMatchObject({ address: "billing_a_android.list_entitlements" });
     expect(answered.tools[0]).not.toHaveProperty("accountUnspecified");
     for (const row of answered.tools) expect(row).not.toHaveProperty("namedAccountUnavailable");
     expect(answered.catalogErrors.map((error) => error.connector)).toEqual(["crm", "billing_b_android"]);
-    // A query that names no account changes nothing.
     const unnamed = await search(four, "list entitlements");
     for (const row of unnamed.tools) expect(row).not.toHaveProperty("namedAccountUnavailable");
     expect(new Validator(CATALOG_SEARCH_RESULT_SCHEMA as never).validate(named).errors).toEqual([]);
 
-    // Another product's identical tool keeps its own row, without the warning.
     const records: ToolDef[] = [
       { name: "list_records", description: "List records.", annotations: { readOnlyHint: true } },
     ];
@@ -714,7 +696,6 @@ describe("search_tools", () => {
     );
     expect(folded.tools).toHaveLength(2);
 
-    // A ready call is not offered on another account of the product the query named.
     const notes = granolaFixture.create("notes_a", { account: { product: "Granola", label: "Team A" } });
     const notesB = account("notes", "Granola", "Team B", limited);
     expect(
@@ -963,7 +944,6 @@ describe("search_tools", () => {
     const page = (service: CatalogService, offset: number, includeSchemas?: "json") =>
       service.search({ query: "get record", limit: 1, offset, ...(includeSchemas ? { includeSchemas } : {}) });
 
-    // A walk whose pages land on different isolates still reaches every tool once.
     const walked: Array<[string, string[] | undefined]> = [];
     for (let offset: number | undefined = 0, turn = 0; offset !== undefined; turn++) {
       const current = await page(services[turn % 2]!, offset);
@@ -978,7 +958,6 @@ describe("search_tools", () => {
       ["c.get_record", undefined],
     ]);
 
-    // A collapsed row shows no observed schema; a single address still shows its own.
     const [collapsed, single] = await Promise.all([page(services[0]!, 0, "json"), page(services[0]!, 1, "json")]);
     expect(collapsed.entries[0]!.tool).not.toHaveProperty("outputSchema");
     expect(collapsed.entries[0]!.tool).not.toHaveProperty("outputSchemaSource");
@@ -1026,7 +1005,6 @@ describe("search_tools", () => {
       { type: "array", items: { type: "number" } },
     ]);
 
-    // An optional guide adds `schema_truncated` only where it exists, so guided and unguided never share a row.
     const guides = new CatalogService(
       makeRegistry([
         record("plain", { inputSchema: wide }),
@@ -1042,7 +1020,6 @@ describe("search_tools", () => {
     expect(guided.entries[1]!.tool.guideRequiredReasons).toEqual(["schema_truncated"]);
     expect(guided.entries[0]!.tool.guideRequired).toBeUndefined();
 
-    // A source-silent tool overridden to read publishes the same facts as a declared read, but a read program refuses it.
     const program = new CatalogService(
       makeRegistry([record("declared"), record("silent", { annotations: {} })], {
         classification: { silent: { get_record: "read" } },
@@ -1083,10 +1060,8 @@ describe("search_tools", () => {
     expect(households.tools.map((tool) => tool.address)).not.toContain("other.list_families");
     const person = textOf(await mt.searchTools({ connector: "church", query: "get person" })) as SearchResult;
     expect(person.tools[0]?.address).toBe("church.get_individual");
-    // Operation vocabulary consults them too: Granola calls meetings notes.
     const meetings = textOf(await mt.searchTools({ connector: "notes", query: "list meetings" })) as SearchResult;
     expect(meetings.tools.map((tool) => tool.address)).toContain("notes.granola_api_search");
-    // Listing notes needs no id or argument, so search hands back the whole read.
     expect(meetings.readyCalls).toEqual([
       {
         address: "notes.granola_api_read",
@@ -1118,19 +1093,15 @@ describe("search_tools", () => {
     expect(await ready("list meetings")).toEqual(["workspace.granola_api_read /v1/notes"]);
     expect(await ready("list deployments")).toEqual(["hosting.vercel_api_read /v7/deployments"]);
     expect(await ready("list customers")).toEqual(["billing.stripe_api_read /v1/customers"]);
-    // The authored list answers it, so the hatch offers no ready call beside it.
     const projects = await search("list projects");
     expect(projects.tools[0]?.address).toBe("hosting.list_projects");
     expect(projects.readyCalls ?? []).toEqual([]);
-    // One top-ranked call per connector, and a word inside a compound segment
-    // such as event_destinations never names that resource.
     const scoped = async (query: string, connector: string) =>
       ((textOf(await mt.searchTools({ query, connector })) as SearchResult).readyCalls ?? []).map(
         (call) => `${call.address} ${call.args.path}`,
       );
     for (const query of ["list events", "get events"]) {
       expect(await scoped(query, "billing"), query).toEqual(["billing.stripe_api_read /v1/events"]);
-      // Unscoped, another connector's own events resource may join: still one per connector.
       const unscoped = await ready(query);
       expect(unscoped, query).toContain("billing.stripe_api_read /v1/events");
       expect(new Set(unscoped.map((call) => call.split(".")[0])).size, query).toBe(unscoped.length);
@@ -1139,9 +1110,6 @@ describe("search_tools", () => {
     expect(await scoped("list event destinations", "billing")).toEqual([
       "billing.stripe_api_read /v2/core/event_destinations",
     ]);
-    // Vercel summaries mention teams for /v1/env, /v1/access-groups and CI
-    // branches; none of those is a team resource, and list_teams, whose name
-    // adds nothing to the query, answers it.
     const teams = await search("list teams");
     expect(teams.tools[0]?.address).toBe("hosting.list_teams");
     expect(teams.readyCalls).toBeUndefined();
@@ -1185,10 +1153,8 @@ describe("search_tools", () => {
     const addresses = beside.tools.map((tool) => tool.address);
     expect(addresses).toContain("edge.cloudflare_api_search");
     expect(addresses).toEqual(expect.arrayContaining(alone.tools.map((tool) => tool.address)));
-    // The hatch covers every word through one operation, so it precedes them, and the page is not partial.
     expect(addresses[0]).toBe("edge.cloudflare_api_search");
     expect(beside.matchMode).toBeUndefined();
-    // Limit governs what the wider page shows; a read-only endpoint marks its write not callable.
     const page = textOf(
       await createMetaTools(makeRegistry([subscriptions(), cloudflareFixture.create("edge")]), BASE).searchTools({
         query: "cancel a subscription",
@@ -1229,7 +1195,6 @@ describe("search_tools", () => {
       "billing.cancel_subscription",
       "edge.cloudflare_api_search",
     ]);
-    // An operation with no named tool still routes to the hatch, on a named connector too.
     const hatchOnly = textOf(
       await createMetaTools(makeRegistry([stripeFixture.create("pay")]), BASE).searchTools({
         query: "create a stripe refund",
@@ -1255,7 +1220,6 @@ describe("search_tools", () => {
     const mt = createMetaTools(makeRegistry([conn]), BASE);
     const page = textOf(await mt.searchTools({ query: "archive invoice" })) as SearchResult;
     expect(page.tools.map((tool) => tool.address)).toEqual(["desk.archive_invoice", "desk.console"]);
-    // Tail-only coverage keeps the tool findable, and does not call the page partial.
     const tailOnly = connectorWith({
       id: "desk",
       kind: "api",
@@ -1301,7 +1265,6 @@ describe("search_tools", () => {
     expect(logs.tools[0]?.address).toBe("ops.search_logs");
     const exact = textOf(await mt.searchTools({ query: "search" })) as SearchResult;
     expect(exact.tools[0]?.address).toBe("ops.search");
-    // The retained index is keyed by title too: a changed title is searchable at once.
     const retitled = connectorWith({
       id: "ops",
       kind: "api",
@@ -1350,18 +1313,13 @@ describe("search_tools", () => {
     const addresses = async (query: string) =>
       ((textOf(await mt.searchTools({ query })) as SearchResult).tools ?? []).map((tool) => tool.address);
 
-    // A word only the connector's title or description states still covers its tools.
     expect((await addresses("money entries"))[0]).toBe("ledger.list_entries");
     expect((await addresses("household entries"))[0]).toBe("ledger.list_entries");
-    // A property name or description counts, below a tool that names the word.
     expect((await addresses("purchase order"))[0]).toBe("records.find_records");
     expect(await addresses("invoice")).toEqual(["records.get_invoice", "records.find_records"]);
-    // Shared synonyms reach every connector, below the word itself.
     expect((await addresses("email"))[0]).toBe("records.list_mail");
     expect((await addresses("mail"))[0]).toBe("records.list_mail");
 
-    // Short groups of distinct lowercase words; a word that has a common second
-    // sense ("run", "chat") or ties unrelated records ("message") stays out.
     expect(SEARCH_SYNONYMS.length).toBeLessThanOrEqual(20);
     const words = SEARCH_SYNONYMS.flat();
     for (const group of SEARCH_SYNONYMS) {
@@ -1430,7 +1388,6 @@ describe("search_tools", () => {
     expect((await addresses("list workouts"))[0]).toBe("fitness.list_workouts");
     expect((await addresses("recurring"))[0]).toBe("plans.list_recurring_payments");
     expect((await addresses("list tweets"))[0]).toBe("social.list_tweets");
-    // `document` is a shared synonym of `file`: the literal tool leads and the synonym follows.
     expect((await addresses("list files")).slice(0, 2)).toEqual(["storage.list_files", "accounts.list_documents"]);
   });
 
@@ -1472,7 +1429,6 @@ describe("search_tools", () => {
     const addresses = async (query: string) =>
       ((textOf(await mt.searchTools({ query })) as SearchResult).tools ?? []).map((tool) => tool.address);
     expect(await addresses("alphaword")).toEqual(["hostile.find_entries"]);
-    // Past one tool's budget, and past the catalog's, input text is not indexed.
     expect(await addresses("omegaword")).toEqual([]);
     expect(401 * MAX_INPUT_TEXT_PER_TOOL).toBeGreaterThan(MAX_INPUT_TEXT_PER_CATALOG);
     expect(await addresses("firstword")).toEqual(["hostile.get_item_0"]);
@@ -1495,7 +1451,6 @@ describe("search_tools", () => {
     expect((await addresses("environment variables"))[0]).toBe("host.list_env_vars");
     expect(await addresses("env")).toEqual(expect.arrayContaining(["host.list_env_vars", "host.list_environments"]));
     expect(await addresses("env")).not.toContain("host.enlist_envelope");
-    // An inherited property name is not an abbreviation.
     expect(await addresses("constructor")).toEqual([]);
   });
 
@@ -1520,7 +1475,6 @@ describe("search_tools", () => {
       return ranked;
     };
     const first = await pages(LABELLED_QUERIES);
-    // A fresh registry ranks the same pages.
     const sample = LABELLED_QUERIES.filter((_, index) => index % 8 === 0);
     for (const [query, page] of await pages(sample)) expect(page).toEqual(first.get(query));
     const half = (name: "tune" | "heldOut") => LABELLED_QUERIES.filter((entry) => queryHalf(entry) === name);
@@ -1548,10 +1502,7 @@ describe("search_tools", () => {
       const page = textOf(await mt.searchTools({ query })) as SearchResult;
       const rank = page.tools.findIndex((tool) => answers.includes(tool.address)) + 1;
       expect(rank, query).toBeGreaterThan(0);
-      // `get refunds`: two deposit getters state both words, so they rightly lead; so do Google
-      // Meet's three transcript tools for `get meeting transcripts`, through Meet's description.
       expect(rank, query).toBeLessThanOrEqual(query === "get refunds" || query === "get meeting transcripts" ? 4 : 3);
-      // The stuffed console mentions every guard's words and names none of them.
       expect(page.tools[0]?.address, query).not.toBe("admin.admin_console");
     }
   }, 60_000);
@@ -1570,7 +1521,6 @@ describe("search_tools", () => {
     expect(rankOf(providers, "github.github_api_read")).toBeLessThanOrEqual(5);
     for (const address of unrelated)
       expect(rankOf(providers, address), address).toBeGreaterThan(rankOf(providers, "github.github_api_read"));
-    // Clones double every document frequency; a crowd of getters makes `get` commoner still.
     const crowd = connectorWith({
       id: "crowd",
       kind: "api",
@@ -1623,7 +1573,6 @@ describe("search_tools", () => {
       ) as SearchResult;
     const named = await search([...crowd, console, getter("get_zeppelin_manifest")], "get zeppelin manifest");
     expect(named.tools.slice(0, 2).map((tool) => tool.name)).toEqual(["get_zeppelin_manifest", "console"]);
-    // Only a tail states the rare word: it still leads the getters that state the verb.
     const rare = await search([...crowd, console], "get zeppelin");
     expect(rare.tools[0]?.name).toBe("console");
     expect(rare.matchMode).toBe("partial");
@@ -1642,7 +1591,6 @@ describe("search_tools", () => {
     ) as SearchResult;
     expect(absent.tools).toEqual([]);
     expect(absent.absence?.service).toBe("GitHub");
-    // A read-only endpoint hides writes before ranking, whatever their rare words.
     const readOnly = textOf(
       await createMetaTools(makeRegistry(connectors()), BASE, { readOnly: true }).searchTools({
         query: "purge cache urls",
@@ -1727,7 +1675,6 @@ describe("search_tools", () => {
         error: { code: "invalid_args", retryable: false },
       });
     }
-    // The rejected calls never reached listTools.
     expect(loads).toBe(2);
   });
 
@@ -1895,7 +1842,6 @@ describe("search_tools", () => {
         query: "warehouse pallets",
       }),
     ) as SearchResult;
-    // A title word covers the connector's tools, so it finds them instead of explaining a miss.
     expect(titled.tools.map((tool) => tool.address)).toEqual(["inventory.list_items"]);
     expect(titled.matchMode).toBe("partial");
     const identity = textOf(
@@ -1930,8 +1876,6 @@ describe("search_tools", () => {
       (textOf(await readOnlyEndpoint.searchTools({ query: "webhook", safety: "approvalRequired" })) as SearchResult)
         .queryAnalysis!.guidance,
     ).not.toContain("crm_api_search");
-    // Tool grants, classification overrides and read-only surfaces govern the
-    // pointer too. An unavailable catalog remains an explicit incomplete search.
     const hidden = makeRegistry([hatch("hidden")], { classification: { hidden: { crm_api_search: "hidden" } } });
     expect(JSON.stringify(await createMetaTools(hidden, BASE).searchTools({ query: "webhook" }))).not.toContain(
       "hidden.crm_api_search",
@@ -2060,10 +2004,6 @@ describe("compact schema rendering", () => {
       tools: [{ name: "t", description: "t", inputSchema: schema }],
       call: async () => ({}),
     });
-    // The describe renderer, read at the layer that owns it: `connecta.describe`
-    // inside execute_code is the only surface that reaches it now, and it
-    // renders property descriptions where search's bounded compact schema
-    // deliberately does not.
     const described = await new CatalogService(makeRegistry([conn]), BASE).describe({ addresses: ["shape.t"] });
     return required(described[0]).inputSchema as string;
   }
@@ -2108,8 +2048,6 @@ describe("compact schema rendering", () => {
   });
 
   it("renders empty enums as the valid never type in compact discovery", () => {
-    // `never` is the TypeScript bottom type, valid at both root and property
-    // positions; an empty string was neither a type nor a readable constraint.
     const root = compactDiscoverySchema({ enum: [] });
     expect(root).toEqual({ text: "never", truncated: false });
     expectStructurallyCompleteTypeShape(root.text);

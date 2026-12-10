@@ -1,30 +1,19 @@
 import { expect } from "vitest";
 
-// The unchanged scan took 6–9 s with two CPU burners. Twenty seconds keeps
-// scheduling/instrumentation headroom while still bounding unobservable native
-// regex backtracking. The runner guard also allows the assertion to report it.
 const NATIVE_SCAN_CEILING_MS = 20_000;
 export const SCAN_HANG_GUARD_MS = 30_000;
 
-/** ECMAScript search positions: truncate, then clamp to the supplied string. */
 function position(value: number | undefined, length: number, fallback: number): number {
   const integer = value === undefined || Number.isNaN(value) ? fallback : Math.trunc(value);
   return Math.min(length, Math.max(0, integer));
 }
 
-/** Logical search span, including the found needle or the entire failed suffix. */
 function forwardSpan(length: number, needle: string, from: number | undefined, found: number): number {
   const start = position(from, length, 0);
   if (needle.length === 0 || needle.length > length - start) return 0;
   return found < 0 ? length - start : found - start + needle.length;
 }
 
-/**
- * Count reads, copied/normalized code units and native literal-search spans.
- * Native regex APIs cannot expose backtracking steps; linearWork also checks
- * elapsed time after the synchronous call, rather than relying on a timer
- * callback that cannot run during CPU work. This is a test-only measurement.
- */
 export function stringWork<T>(work: () => T, limit = Infinity): { value: T; units: number } {
   const native = {
     charCodeAt: String.prototype.charCodeAt,
@@ -45,7 +34,6 @@ export function stringWork<T>(work: () => T, limit = Infinity): { value: T; unit
     units += amount;
     if (units > limit) throw new RangeError(`Scanner character-work budget exceeded: ${units} > ${limit}`);
   };
-  // Per-character reads must not allocate argument arrays or spy histories.
   const counted = {
     charCodeAt(this: string, index: number) {
       charge(1);
@@ -121,7 +109,6 @@ export function stringWork<T>(work: () => T, limit = Infinity): { value: T; unit
   }
 }
 
-/** Deterministic work bound plus a generous backstop for opaque native scans. */
 export function linearWork<T>(input: string, work: (text: string) => T): T {
   const started = performance.now();
   const { value, units } = stringWork(() => work(input), input.length * 64 + 1_000);

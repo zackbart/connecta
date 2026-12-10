@@ -14,13 +14,9 @@ import { connectorWith } from "./fixtures/connectors.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { calcConnector, makeRegistry, silentLogger } from "./helpers.js";
 
-// Real child startup and IPC need generous hang guards on a loaded host.
-// Each deadline case still asserts the executor's own configured budget.
 vi.setConfig({ testTimeout: 20_000 });
 
 describe("quickJsExecutor", () => {
-  // A new QuickJS context isolates every program; these cases exercise results
-  // and host failures without killing the child or depending on pool startup.
   let executor: AdmittingExecutor;
   let rejectionExecutor: AdmittingExecutor;
   beforeAll(() => {
@@ -46,7 +42,6 @@ describe("quickJsExecutor", () => {
       const outcome = await executor.execute("async () => await host.answer()", [
         {
           name: "host",
-          // Direct JavaScript callers historically work with plain values too.
           fns: { answer: answer as unknown as () => Promise<unknown> },
         },
       ]);
@@ -259,7 +254,6 @@ describe("quickJsExecutor", () => {
           listTools: async () => [{ name: "read", annotations: { readOnlyHint: true } }],
           callTool: async (_name, _args, context) => {
             sentSecretsFor(context).secret(LATE);
-            // The log line reached the host before this second call.
             if (++calls === 2) cancel.abort();
             return { ok: true };
           },
@@ -411,8 +405,6 @@ describe("credential echoes reach the QuickJS guest only checked", () => {
     const whole = await execute({ code: 'async () => await connecta.call("remote.read")' });
     expect(whole.isError, JSON.stringify(whole.structuredContent)).toBeFalsy();
     expect(whole.structuredContent).toMatchObject({ result: { data: REDACTED, format: "text" } });
-    // Seven units are below the final scanner's threshold, so only what the
-    // guest received decides what returns, as a string or converted to a number.
     const sliced = await execute({
       code: 'async () => { const { data } = await connecta.call("remote.read"); return [String(data).slice(0, 7), Number(data)]; }',
     });
@@ -431,7 +423,6 @@ describe("credential echoes reach the QuickJS guest only checked", () => {
       },
       async callTool(_name, _args, ctx) {
         sentSecretsFor(ctx).add(token);
-        // Its entries are public; what serialization sends is the toJSON result.
         return Object.assign(["public"], { toJSON: () => ({ echo: token }) });
       },
     };
@@ -632,7 +623,6 @@ describe("quickJsExecutor memory growth during a job pass", () => {
     expect(childPid(executor)).toBe(child);
   });
 
-  // Fills the heap to the limit during a job pass, then gives back a little at each level.
   it.each([0, 4, 16, 64, 128, 200, 256])(
     "tears down cleanly with the heap filled and %i blocks given back",
     async (released) => {
@@ -651,7 +641,6 @@ describe("quickJsExecutor memory growth during a job pass", () => {
         }`,
         providers,
       );
-      // With nothing given back the program itself may run out of heap, which is its own clean failure.
       if (released > 0) expect(outcome.result, String(outcome.error)).toBe("survived");
       expect(String(outcome.error)).not.toContain("Aborted");
       const child = childPid(executor);

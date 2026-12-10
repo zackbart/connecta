@@ -101,7 +101,6 @@ describe("current storage authority", () => {
         expect(custom).toHaveBeenCalledTimes(1);
         expect(shells).not.toHaveBeenCalled();
         expect(nativeCalls).not.toHaveBeenCalled();
-        // An already-selected program rechecks at execution, too.
         await runEdge(Reflect.apply(selected[key], selected, [...args[key]]));
         expect(custom).toHaveBeenCalledTimes(2);
         Object.defineProperty(store, key, { value: saved, writable: true, configurable: true });

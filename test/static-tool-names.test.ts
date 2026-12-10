@@ -16,7 +16,6 @@ describe("static tool names", () => {
         tools: [
           { name: "first", description: "Read first", annotations: { readOnlyHint: true }, handler: () => null },
           { name: "second", description: "Read second", annotations: { readOnlyHint: true }, handler: () => null },
-          // Missing metadata must not cause an error that includes the name.
           { name, description: "", annotations: { readOnlyHint: true }, handler: () => null },
         ],
       });

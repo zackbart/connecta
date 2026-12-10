@@ -16,32 +16,12 @@ beforeEach(() => {
 
 const BASE = "https://connecta.test";
 
-/**
- * A cursor that is hostile to anything that treats cursors as anything but an
- * opaque token: it looks like base64, carries query syntax, a slash, a
- * backslash, and a raw space. If the connector parsed, re-encoded, trimmed, or
- * URL-mangled it, the fixture server would not recognize it and the refresh
- * would fail loudly.
- */
 const OPAQUE_CURSOR = "eyJwIjoyfQ==?page=2&next=/a\\b c%20";
 
-/**
- * The MCP spec ends pagination on an ABSENT `nextCursor`. An empty string is
- * present, so a page advertising `""` still has a successor.
- */
 const EMPTY_CURSOR = "";
 
-/**
- * The two ceilings `src/connectors/remote-mcp.ts` enforces, restated here so
- * moving either has to come past these tests on purpose. The tool ceiling is
- * the real bound (it is what a refresh holds in memory); the page ceiling is a
- * runaway backstop no honest server reaches.
- */
 const MAX_TOOLS = 100_000;
 const MAX_TOOL_PAGES = 10_000;
-// The walks to those ceilings are 100,001 tools or 10,000 in-memory round trips:
-// CPU-bound, with no timing behavior, and on a loaded host they outran
-// vitest's 5s default. Their budget is a hang guard, not a speed assertion.
 const CEILING_WALK_TIMEOUT_MS = 30_000;
 
 function tool(name: string, extra: Partial<Tool> = {}): Tool {
@@ -59,37 +39,21 @@ function tool(name: string, extra: Partial<Tool> = {}): Tool {
 
 interface Page {
   tools: Tool[];
-  /** Present (including "") means "there is another page". */
   nextCursor?: string;
 }
 
 type PageResult = { tools: Tool[]; nextCursor?: string };
 
 interface Fixture {
-  /** Every `cursor` param the server saw, in order. `undefined` = first page. */
   cursors: Array<string | undefined>;
-  /** How many transports the connector built — i.e. how many connects. */
   builds: () => number;
   connector: ReturnType<typeof remoteMcp>;
 }
 
-/**
- * A downstream MCP server whose tools/list behavior is supplied per request, so
- * a suite can express a page chain, a mid-chain fault, or a server that never
- * stops advertising successors.
- *
- * Each transport the connector builds gets its own linked pair and its own
- * server instance — the same shape production has, where a request-scoped
- * client speaks to one session and the next request opens a new one. The cursor
- * log spans them all, so a test can see whether a later session resumed
- * mid-chain (it must not) or restarted from the first page (it must).
- */
 function fixture(
   listTools: (cursor: string | undefined, call: number) => PageResult | Promise<PageResult>,
   opts: {
-    /** Return an Error to fail an outbound message instead of delivering it. */
     sendFault?: (message: JSONRPCMessage) => Error | undefined;
-    /** Downstream `tools/call` behaviour; defaults to echoing the tool name. */
     callTool?: (name: string) => CallToolResult;
     id?: string;
     oauth?: boolean;
@@ -121,19 +85,12 @@ function fixture(
                 structuredContent: { ran: request.params.name },
               },
         );
-        // Protocol.connect attaches the transport's onmessage synchronously, so
-        // the client's initialize is handled even though this factory cannot
-        // await. Failures land in the closer below rather than unhandled.
         const connected = server.connect(serverTransport);
         closers.push(async () => {
           await connected.catch(() => {});
           await server.close().catch(() => {});
         });
         if (!opts.sendFault) return clientTransport;
-        // Faults are injected on the wire, not in the downstream handler: a
-        // page request that never lands is the failure mode this cares about,
-        // and it keeps the fixture server from rejecting a request it already
-        // accepted.
         const tapped: Transport = {
           start: () => clientTransport.start(),
           async send(message, sendOpts) {
@@ -160,7 +117,6 @@ function fixture(
   };
 }
 
-/** True for a `tools/list` asking for a page after the first. */
 function isLaterPageRequest(message: JSONRPCMessage): boolean {
   const m = message as {
     method?: string;
@@ -169,7 +125,6 @@ function isLaterPageRequest(message: JSONRPCMessage): boolean {
   return m.method === "tools/list" && m.params?.cursor !== undefined;
 }
 
-/** Three pages: `alpha` | `beta` (opaque cursor) | `gamma` (empty cursor). */
 function threePages(): (cursor: string | undefined) => PageResult {
   const pages: Page[] = [
     { tools: [tool("alpha")], nextCursor: OPAQUE_CURSOR },
@@ -198,7 +153,6 @@ function threePages(): (cursor: string | undefined) => PageResult {
   return (cursor) => {
     const index = cursor === undefined ? 0 : byCursor.get(cursor);
     if (index === undefined) {
-      // Only reachable if the connector altered the cursor it was handed.
       throw new Error(`unrecognized cursor ${JSON.stringify(cursor)}`);
     }
     const page = pages[index];
@@ -215,14 +169,12 @@ afterEach(async () => {
 });
 
 describe("remoteMcp() tools/list pagination", () => {
-  it("collects every page, in server order, with metadata intact", async () => {
+  it("collects every page, in server order, with metadata intact, ending only on an absent nextCursor", async () => {
     const { connector, cursors } = fixture(threePages());
 
     const tools = await connector.listTools(ctx());
 
     expect(tools.map((t) => t.name)).toEqual(["alpha", "beta", "gamma"]);
-    // Each nextCursor handed straight back, byte for byte, and the chain ends
-    // only on the page that omitted it.
     expect(cursors).toEqual([undefined, OPAQUE_CURSOR, EMPTY_CURSOR]);
     const gamma = tools[2];
     expect(required(gamma).description).toBe("Only reachable on the last page");
@@ -251,16 +203,12 @@ describe("remoteMcp() tools/list pagination", () => {
       (err: unknown) => err,
     );
     await atPageTwo;
-    // This is what a probe deadline does: abandon the caller and tear the scope
-    // down. The page loop must die with it.
     await connector.closeScope!(context);
     releasePageTwo();
 
     const err = await pending;
     expect(err).toBeInstanceOf(Error);
-    // A real failure, not a TypeError from paging on a torn-down client.
     expect(err).not.toBeInstanceOf(TypeError);
-    // Page three was never requested — nothing kept walking the chain.
     expect(cursors).toEqual([undefined, "p2"]);
   });
 
@@ -276,9 +224,6 @@ describe("remoteMcp() tools/list pagination", () => {
 
     const tools = await connector.listTools(ctx());
 
-    // Three real tools, not four. A duplicate would inflate toolCount, double
-    // the tool's search_tools row, and make the registry's catalog-changed
-    // comparison see churn where the catalog never moved.
     expect(tools.map((t) => t.name)).toEqual(["alpha", "beta", "gamma"]);
     expect(required(tools[1]).description).toBe("first");
 
@@ -308,17 +253,11 @@ describe("remoteMcp() tools/list pagination", () => {
     }));
 
     await expect(connector.listTools(ctx())).rejects.toThrow(/not advancing/);
-    // A fresh-cursor-forever adversary dies in three round trips, not 10,000.
     expect(cursors).toHaveLength(3);
   });
 
   it("gives up just as fast when the barren pages are full of tools it already has", async () => {
     const { connector, cursors } = fixture((_cursor, call) => ({
-      // Never empty — the same tool, over and over, behind a cursor that is
-      // new every time. Progress is what the walk *accumulated*, not what the
-      // page *contained*: measure it by `res.tools.length` instead of by what
-      // survived dedup and this adversary sails past the guard entirely and
-      // rides the 10,000-page backstop instead.
       tools: [tool("alpha")],
       nextCursor: `cursor-${call}`,
     }));
@@ -337,8 +276,6 @@ describe("remoteMcp() tools/list pagination", () => {
       }));
 
       await expect(connector.listTools(ctx())).rejects.toThrow(/complete-catalog ceiling/);
-      // The bound is on what the walk accumulates, so it fires before the second
-      // request rather than after some number of pages.
       expect(cursors).toEqual([undefined]);
     },
     CEILING_WALK_TIMEOUT_MS,
@@ -352,8 +289,6 @@ describe("remoteMcp() tools/list pagination", () => {
         nextCursor: `cursor-${call}`,
       }));
 
-      // Fresh cursor, a genuinely new tool, every page: no loop, no stall, and
-      // nowhere near the tool ceiling. Nothing but the backstop ends this.
       await expect(connector.listTools(ctx())).rejects.toThrow(/failed/);
       expect(cursors).toHaveLength(MAX_TOOL_PAGES);
     },
@@ -393,7 +328,6 @@ describe("tool metadata across a paginated catalog", () => {
     required: ["n"],
   } as unknown as Tool["outputSchema"];
 
-  /** Page one declares `early`, page two `late`; both promise `{ n: number }`. */
   function twoSchemaPages() {
     return (cursor: string | undefined): PageResult =>
       cursor === undefined
@@ -414,13 +348,7 @@ describe("tool metadata across a paginated catalog", () => {
     const context = { ...ctx(), requestScope: {} };
     await connector.listTools(context);
 
-    // The last page is the one the SDK's own per-page caching happened to
-    // leave behind, so it is rejected with or without the re-prime.
     await expect(connector.callTool("late", {}, context)).rejects.toThrow(/output schema/i);
-    // This is the one that matters. Without re-priming the client from the
-    // full walked catalog, `early` has no cached validator and the same bad
-    // payload sails straight through — enforcement would depend on which page
-    // a tool happened to land on, which is not enforcement.
     await expect(connector.callTool("early", {}, context)).rejects.toThrow(/output schema/i);
   });
 });
@@ -436,8 +364,6 @@ describe("paginated catalogs through the discovery path", () => {
     const registry = new Registry([connector], {
       storage: memoryStorage(),
       logger,
-      // Expire immediately so the next read must attempt a live refresh, while
-      // the stale window stays wide open.
       toolCacheTtlSeconds: 0,
     });
     const scope = {};
@@ -518,14 +444,10 @@ describe("paginated catalogs through the discovery path", () => {
       logger: silentLogger,
     });
 
-    // The failed walk is typed as an authorization failure and caches nothing.
     await expect(registry.getTools("paged", BASE, {})).rejects.toMatchObject({
       code: "downstream_oauth_required",
     });
 
-    // An agent meets it as a call failure carrying the route to the URL: the
-    // catalog is unreachable, so the recovery is authorize_connector, and that
-    // is what hands back the address an operator has to open.
     const mt = createMetaTools(registry, BASE, {
       canManageAuth: () => true,
       oauthConnectUrl: async (id) => `${BASE}/connect/${id}?h=test`,
@@ -551,8 +473,6 @@ describe("paginated catalogs through the discovery path", () => {
     const registry = makeRegistry([connector]);
 
     await expect(registry.getTools("paged", BASE, {})).rejects.toThrow(/pagination chain loops/);
-    // A truncated catalog is worse than none: nothing is cached for the next
-    // reader to mistake for the connector's real tool list.
     await expect(registry.getTools("paged", BASE, {})).rejects.toThrow(/pagination chain loops/);
     expect(cursors).toEqual([undefined, "same", undefined, "same"]);
   });
