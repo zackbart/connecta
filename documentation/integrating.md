@@ -5,21 +5,24 @@ Use this guide to change connectors in deployment configuration.
 
 ## Make one connection read-only
 
-Every connector accepts optional `readOnly?: boolean`, defaulting to `false`:
-`remoteMcp("notes", { url: "https://notes.example.com/mcp", auth: { type: "headers", headers: {} }, readOnly: true })`,
-`api("tickets", { readOnly: true, tools: [] })`, and maintained providers such as
-`stripe("billing", { purpose: "Revenue reports", auth: { type: "apiKey" }, mode: "sandbox", readOnly: true })`. See [Stripe setup](./providers.md#stripe) for the operator-managed key.
-A custom `Connector` sets `readOnly: true` on its connector object.
+Every connector accepts optional `readOnly?: boolean` (default `false`):
+`remoteMcp("notes", { url, auth, readOnly: true })`,
+`api("tickets", { readOnly: true, tools: [] })`, or a maintained provider such
+as `stripe("billing", { …, readOnly: true })`. A custom `Connector` sets
+`readOnly: true` on its connector object.
 
-Search and describe list known write and unclassified tools with `callable: false`; native tool listings omit them. Every write-classified operation is refused before dispatch on every endpoint, including writes named in a pool's `writes`, maintainers' plain `/mcp`, programs, `call_tool`, and `call_destructive_tool`. See [refused writes](./meta-tools.md#refused-writes).
-Effective read-only is endpoint `readOnly` OR connector `readOnly`; connector
-`false` never widens an endpoint. Existing pool/deployment inheritance is unchanged.
-Guides may still name unavailable tools. The operator UI shows a Read-only badge.
+Every write-classified operation on it is then refused before dispatch on every
+endpoint, including writes named in a pool's `writes`, maintainers' plain
+`/mcp`, programs, `call_tool` and `call_destructive_tool`. Search and describe
+list its write and unclassified tools as `callable: false`, and native listings
+omit them ([refused writes](./meta-tools.md#refused-writes)). Effective
+read-only is endpoint `readOnly` OR connector `readOnly`; connector `false`
+never widens an endpoint. Guides may still name unavailable tools.
 
 ## Add or remove a connector
 
-Connectors are code-owned. Edit the deployment's `src/connecta.config.ts`;
-there is no install button or runtime registration API.
+Connectors are code-owned: edit the deployment's `src/connecta.config.ts`.
+There is no install button or runtime registration API.
 
 To add one:
 
@@ -30,12 +33,11 @@ To add one:
    variables or the encrypted vault. Choose shared or personal auth explicitly
    for the intended audience; agents cannot see personal-auth connectors.
 3. Add the id (all its tools) or exact `id.tool` addresses to the intended
-   pools' `tools`. Maintainers reach plain `/mcp` without pool restrictions and can use connectors that admit them.
-   Follow [the agent pool layout](./auth.md#organizing-an-agents-pools) for an
-   agent: a shared connector goes in the tool list of the lowest tier whose
-   entire audience is authorized to use it (billing restricted to leads goes
-   in the leads tier); per-user connectors and Workspace connectors with a
-   mapping `subject` go only in personal pools.
+   pools' `tools`. For an agent, follow
+   [the agent pool layout](./auth.md#organizing-an-agents-pools): a shared
+   connector goes in the lowest tier whose entire audience may use it;
+   per-user connectors and Workspace connectors with a mapping `subject` go
+   only in personal pools.
 4. Run the deployment's `npm run typecheck` (Worker copies: `tsc --noEmit`),
    restart Node or redeploy the Worker, and
    [connect its credential](./auth.md#connect-a-shared-credential) if needed.
@@ -55,45 +57,49 @@ const crm = remoteMcp("crm", {
 });
 const base = ["crm", "tickets"]; // the agent's lowest tier
 // connectors: [crm, tickets], agents: ["assistant"],
-// Agent tiers list only agents; people use a separate pool sharing base.
 // pools: { assistant: { tools: base, members: ["agent:assistant"] } }
 ```
 
-To remove `crm`, first disconnect its OAuth grant or delete its saved
-credential while the connector still exists, using a signed-in maintainer
-for shared auth. Each person disconnects their own personal account. Remove
-`crm` and its exact addresses from every pool's `tools`, `writes`, and shared tier constants. Remove its id from `unlisted` and `classification`, then remove its entry from `connectors`, unused imports, and unused secret configuration. Omit optional `writes` or `unlisted` when empty. Retire a pool only if neither `tools` nor `writes` leaves it any connector or tool access. Point affected clients at an authorized surviving endpoint or retire their configuration. Typecheck, restart/redeploy, run doctor, and confirm discovery and calls no longer find it. Removing configuration alone does not revoke a
-credential at the downstream service; revoke unused credentials there too.
+To remove `crm`:
+
+1. While the connector still exists, disconnect its OAuth grant or delete its
+   saved credential (a signed-in maintainer for shared auth; each person for
+   their own personal account).
+2. Remove `crm` and its exact addresses from every pool's `tools`, `writes`
+   and shared tier constants, and its id from `unlisted` and
+   `classification`. Omit `writes` or `unlisted` when empty. Retire a pool only
+   if it is left with no connector or tool access.
+3. Remove its `connectors` entry, unused imports and unused secret
+   configuration. Point affected clients at a surviving authorized endpoint, or
+   retire their configuration.
+4. Typecheck, restart or redeploy, run doctor, and confirm discovery and calls
+   no longer find it.
+5. Removing configuration does not revoke a credential at the downstream
+   service; revoke unused credentials there too.
 
 ## Choose a connector
 
-| Need                             | Configuration path                                | Check before using                                                                    |
-| -------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| A maintained integration         | Its `@zackbart/connecta/providers/<name>` factory | Published factory declarations, auth ownership, supported tools                       |
-| Another hosted remote MCP server | `remoteMcp()` from the root package               | Endpoint, authentication, current catalog, and read/write annotations                 |
-| A selected HTTP API capability   | `api()` from the root package                     | Input/output schemas, explicit read/write hints, bounded handler, credential handling |
+- **A maintained integration:** its `@zackbart/connecta/providers/<name>`
+  factory. Check the published factory declarations, auth ownership and
+  supported tools.
+- **Another hosted remote MCP server:** `remoteMcp()`. Check the endpoint,
+  authentication, current catalog, and read/write annotations.
+- **A selected HTTP API capability:** `api()`. Check input and output schemas,
+  explicit read/write hints, a bounded handler, and credential handling.
 
-All produce connectors in the deployment's `connectors` array and use the same
-registry enforcement, caller grants, result bounds, and activity paths. There
-is no runtime installation or registration. Keep connector IDs unique and
-stable because they prefix canonical `<connectorId>.<toolName>` addresses.
+All share the same registry enforcement, caller grants, result bounds and
+activity paths. Connector IDs prefix canonical `<connectorId>.<toolName>`
+addresses, so keep them unique and stable.
 
-`members` is optional on `remoteMcp()`, `api()`, every maintained provider,
-and custom connectors. It narrows who sees the connector, people and agents,
-on every endpoint, maintainers' plain `/mcp` included; see
-[connector members](./auth.md#connector-members).
+`members`, optional on every connector, narrows who sees it on every endpoint,
+maintainers' plain `/mcp` included ([connector members](./auth.md#connector-members)).
 
-`callAdmission` is optional on `remoteMcp()`, `api()`, custom connectors, and
-provider variants that expose an override. Only omission or `undefined` uses
-the connector's documented default, which may be no admission. Every defined
-value is validated at construction. Malformed policies, including `false`,
-`null`, `0`, and `""`, throw before serving requests; they never disable
-admission or select a default. Custom connector policies are validated when
-the deployment constructs its registry.
-A queued connector call whose wait reaches `queueTimeoutMs` is refused with a
-concurrency `rate_limited` error, even if timer delivery is delayed. For example,
-with `maxConcurrency: 1` and `queueTimeoutMs: 10`, releasing the occupied slot
-after 40 ms refuses the expired waiter instead of dispatching it.
+`callAdmission` is optional on `remoteMcp()`, `api()`, custom connectors and
+providers that expose it. Omission uses the connector's documented default,
+which may be no admission; every defined value, including `false`, `null`, `0`
+and `""`, is validated and a malformed one throws before serving. A queued call
+whose wait reaches `queueTimeoutMs` is refused with a concurrency
+`rate_limited` error rather than dispatched late.
 
 ## Name accounts of one product
 
@@ -105,95 +111,54 @@ gmail("personal_gmail", { purpose: "Alice's own mail", account: { product: "Gmai
 remoteMcp("crm_east", { url, account: { product: "CRM", label: "East", address: "east@example.com" } });
 ```
 
-`account` is optional on `remoteMcp()`, `api()`, every maintained provider and
-custom connectors. [`googleAccount()`](./providers.md#google-account) takes
-`label` instead and sets it on every product connector.
+`account` is optional on every connector.
+[`googleAccount()`](./providers.md#google-account) takes `label` instead and
+sets it on every product connector.
 
-| Field     | Rule                                                                                                                                                                                                                                                  |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `product` | Required, at most 64 characters. Connectors are accounts of one product only when this matches exactly                                                                                                                                                |
-| `label`   | Required, at most 64 characters. The account's short name, unique within its product whatever its case or Unicode form                                                                                                                                |
-| `address` | Optional, at most 320 characters. It is your statement, not proof of the account a grant is bound to: a reconnect or a changed `accounts` rule does not update it. Everyone who sees the connector sees it, so leave it out when it must stay private |
+- `product` (required, at most 64 characters): connectors are accounts of one
+  product only when this matches exactly.
+- `label` (required, at most 64 characters): the account's short name, unique
+  within its product regardless of case or Unicode form. Choose labels people
+  say whole.
+- `address` (optional, at most 320 characters): your statement, not proof of
+  the account a grant is bound to; a reconnect or changed `accounts` rule does
+  not update it. Everyone who sees the connector sees it, so leave it out when
+  it must stay private.
 
-Each is one non-empty line without surrounding whitespace or control or format
-characters, bidirectional controls included. Anything else, an
-unknown key, or a repeated label fails construction.
+Each value is one non-empty line without surrounding whitespace or control,
+format or bidirectional characters; anything else, an unknown key or a repeated
+label fails construction.
 
-It is display metadata. It groups the [inventory](./meta-tools.md#discovery-context),
-helps [search](./meta-tools.md#lexical-discovery) pick the address a grouped row
-shows, and marks a row whose account is still to be chosen. Choose labels people say
-whole, because part of a label names nothing. A connector without a `title` is
-searched as if its `product` were one. Accounts whose guides differ only in what
-identifies them, such as a purpose or team id,
-[share one guide](./meta-tools.md#shared-account-guides), and each
-[call result](./meta-tools.md#result-representation) names its account. To keep two
-accounts' guides separate, give them different `instructions`. `account` grants and
-hides nothing, and calls still go to the connector's own address. Only connectors the
-caller can see are grouped. To add an account, add its connector; there is no default account and no
-`account` argument.
+`account` is display metadata: it grants and hides nothing, and calls still go
+to the connector's own address. It groups the
+[inventory](./meta-tools.md#discovery-context), helps
+[search](./meta-tools.md#lexical-discovery) pick an address, and lets accounts
+whose guides differ only in identifying details
+[share one guide](./meta-tools.md#shared-account-guides); give two accounts
+different `instructions` to keep their guides separate. Each
+[call result](./meta-tools.md#result-representation) names its account. There
+is no default account and no `account` argument; to add an account, add its
+connector.
 
 ## Maintained integrations
 
-Import a provider individually from its published subpath. For a vendor's
-hosted MCP server, use [Hosted vendor MCP servers](#hosted-vendor-mcp-servers).
+Import each provider from its published subpath. In the installed package,
+`dist/providers/<name>/index.d.ts` describes its options, and
+[Maintained provider setup](./providers.md) owns each provider's credentials,
+scopes, boundaries and limits. After adding one, discover its tools with
+`search_tools` and read its runtime guide with
+`connecta.skill("connector:<id>")` in `execute_code`. For a vendor's hosted MCP
+server, use [Hosted vendor MCP servers](#hosted-vendor-mcp-servers).
 
-The [human README](../README.md#what-you-can-connect) lists available
-integrations. In the installed package, `dist/providers/<name>/index.d.ts`
-and its imported declarations describe each factory's options. After adding
-a connector, use `search_tools` to discover its current tools and `connecta.skill("connector:<id>")` in `execute_code`
-to read its runtime guide; provider source skills are not installed files.
-Supported Google product connectors can use administrator-managed domain-wide delegation or ordinary OAuth with `{ oauth, authScope }`. In delegation, a fixed `subject` names one account and a mapping `subject` resolves a person's account or the agent pool's `owner` ([auth guide](auth.md#pool-owners-for-google-workspace)). In OAuth mode, the connected grant follows `authScope` and ignores pool owners.
-A request must not choose its own account. Gmail sends and permanently deletes mail as
-destructive writes the host approves, and Drive never permanently deletes files. Google Docs setup and hatch limits are in
-[Google Docs setup](./providers.md#google-docs). Slides setup is in
-[Google Slides setup](./providers.md#google-slides). Meet setup, its three scopes
-and the capabilities Google gates are in [Google Meet setup](./providers.md#google-meet).
-Calendar setup, its single
-full-Calendar scope and refused push channels are in
-[Google Calendar setup](./providers.md#google-calendar).
-
-Stripe, Vercel, and Cloudflare vendor only their APIs. Cloudflare setup is in
-[Maintained provider setup](./providers.md#cloudflare).
-Keep their existing API auth choices. For token setup, team routing, bounded logs
-and upload limits, see [Vercel setup](./providers.md#vercel).
-GitHub provides scoped App-authenticated repository reads, release writes and guarded merges; see [GitHub setup](./providers.md#github). Hosted servers use distinct
-`remoteMcp()` entries, separate from maintained API providers.
-
-For Stripe API-key setup, see [Stripe setup](./providers.md#stripe).
-Intercom vendors its REST API with a shared access token; every conversation
-write acts as the teammate the deployment's `admin` names, never one a call
-chooses. See [Intercom setup](./providers.md#intercom).
-Prefer a restricted `rk_` key with only read permissions for read-only access;
-Stripe enforces it too.
-
-For Planning Center construction, token permissions, product exclusions,
-per-product versions and rate/admission limits, see
-[Planning Center setup](./providers.md#planning-center). Its `pco_api_search`
-and `pco_api_details` discover reviewed operations; `pco_api_read` reads them,
-and `pco_api_write` sends approved writes.
-
-Church Community Builder's `sensitiveFields` option controls the documented
-sensitive response fields. Advanced search can still filter on dropped sensitive
-fields, so matching rows can reveal their values by inference. Where that
-matters, omit `read:advanced_searches` from the exact configured OAuth scopes.
-See [Church Community Builder](./providers.md#church-community-builder)
-for OAuth setup, scope boundaries, permanent withholding, paging and limits.
-Tithe.ly's option works the same way; see [Tithe.ly](./providers.md#tithely).
-
-For Google Forms authentication setup, scopes, response privacy and refused publish/watch
-operations, see [Google Forms setup](./providers.md#google-forms).
-
-Google People's `sensitiveFields` option controls contact addresses, birthdays,
-notes and the other personal fields it names;
-[`googleAccount()`](./providers.md#google-account) takes it as
-`people: { sensitiveFields }`. See
-[Google People setup](./providers.md#google-people-contacts-and-directory) for
-scopes, the three address books and directory limits.
+Google products use either administrator-managed domain-wide delegation or
+OAuth ([Google account](./providers.md#google-account)); a request never
+chooses its own account. Gmail sends and permanent deletes are destructive
+writes the host approves, and Drive never permanently deletes files.
 
 ## Another remote MCP server
 
-Declare its endpoint and intended auth mode. This fragment uses a server-stored
-credential slot; replace the illustrative URL with the real endpoint:
+Declare its endpoint and auth mode. This fragment uses a server-stored
+credential slot; replace the illustrative URL:
 
 ```ts
 import { remoteMcp } from "@zackbart/connecta";
@@ -207,47 +172,42 @@ const service = remoteMcp("service", {
 // supplies its credential through the operator UI.
 ```
 
-Credential auth defaults to an `Authorization: Bearer` header. Choose framing
-from the downstream contract, not from its HTTP API's convention. Remote auth
-also supports OAuth, static headers, and request-local token resolution. Use
-[shared and personal auth](./auth.md#shared-and-personal-auth),
-[client registration](./auth.md#downstream-oauth-client-registration), and
-[request-local tokens](./auth.md#request-local-downstream-bearer-tokens)
-for those cases. Secrets belong in deployment secret storage or the vault,
-not source literals. For a first-party downstream that already trusts this
-deployment, request auth can
-[forward the admitted principal](./auth.md#forwarding-the-admitted-principal)
-instead of asking each person to authorize it. When people sign in through
-Cloudflare Access, `auth: { type: "caller" }`
-[forwards the person's own credential](./auth.md#forwarding-the-callers-own-credential)
-to a downstream behind the same Access team, which verifies it itself.
+Credential auth defaults to an `Authorization: Bearer` header; choose framing
+from the downstream MCP contract. For OAuth, static headers and request-local
+tokens, see [shared and personal auth](./auth.md#shared-and-personal-auth),
+[client registration](./auth.md#downstream-oauth-client-registration) and
+[request-local tokens](./auth.md#request-local-downstream-bearer-tokens).
+Secrets belong in deployment secret storage or the vault, never source
+literals. A first-party downstream that trusts this deployment can receive
+[the admitted principal](./auth.md#forwarding-the-admitted-principal), and
+behind Cloudflare Access `auth: { type: "caller" }`
+[forwards the person's own credential](./auth.md#forwarding-the-callers-own-credential).
 
-Optional `fetch` sends every MCP request for one connector through a
-deployment-supplied function instead of global fetch, such as a Workers
-service binding: `fetch: (input, init) => env.NOTES.fetch(input, init)`. `url`
-still names the logical origin, and its HTTPS, redirect and same-origin rules
-apply. `fetch` receives each request once with `redirect: "manual"` and must
-not retry. It cannot be combined with OAuth auth. See
+Optional `fetch` sends every MCP request for the connector through a
+deployment function, such as a Workers service binding:
+`fetch: (input, init) => env.NOTES.fetch(input, init)`. `url` still names the
+logical origin and its HTTPS, redirect and same-origin rules apply. `fetch`
+receives each request once with `redirect: "manual"`, must not retry, owns each
+write's single attempt, and cannot be combined with OAuth auth. See
 [over a Workers service binding](./auth.md#over-a-workers-service-binding).
+On Node, follow the [Node transport and proxy requirements](./deploying.md#start-on-node).
 
-Use optional top-level `headers` for non-secret resource context:
-`remoteMcp("crm", { url: "https://crm.example/mcp", headers: {
-"X-MCP-Toolsets": "tickets,notes" }, readOnly: true })`. These headers apply to
-MCP handshake, catalog and call requests at the exact resource URL path, never OAuth
-metadata, token or registration requests. Values are included in cache and
-negotiation identities. They are never treated as sent secrets: program and
-direct-call arguments equal to a header value reach the downstream unchanged on
-every call, and results, catalogs and errors that echo a value return it as
-sent. Configuration descriptions show only names. Never put credentials here. Use `auth` for secrets. Extra
-headers cannot be combined with `auth.type: "headers"`, collide with an
-auth-owned name, or set HTTP transport/session headers
-(`Accept`, `Cookie`, `Host`, `Content-*`, hop-by-hop headers, `Last-Event-ID`,
-`Mcp-*`), OAuth client-auth headers, or credential-named headers such as
-`X-Api-Key`. Names are case-insensitive.
+Optional top-level `headers` carry non-secret resource context, such as
+`headers: { "X-MCP-Toolsets": "tickets,notes" }`, on handshake, catalog and
+call requests at the exact resource URL path, never on OAuth metadata, token or
+registration requests. They are not treated as secrets: arguments equal to a
+value reach the downstream unchanged, and results, catalogs and errors that
+echo one return it as sent. Configuration descriptions show only their names.
+Never put credentials there; use `auth`. They cannot be combined with
+`auth.type: "headers"` or set auth-owned, transport, session, OAuth
+client-auth or credential-named headers (such as `Accept`, `Cookie`, `Host`,
+`Content-*`, `Last-Event-ID`, `Mcp-*`, `X-Api-Key`).
 
-Runtime-discovered tools default to read exactly when `readOnlyHint === true &&
-destructiveHint !== true`; otherwise they are writes. Override individual tools
-only in deployment code through the existing `classification` map:
+### Classification
+
+Runtime-discovered tools are reads exactly when
+`readOnlyHint === true && destructiveHint !== true`; otherwise writes. Override
+individual tools only in deployment code through `classification`:
 
 ```ts
 classification: {
@@ -255,71 +215,53 @@ classification: {
 },
 ```
 
-`"write"` requires the host's approval path. `"hidden"` omits a tool from search
-and describe and refuses guessed-name calls, including programs. An absent
-runtime tool leaves its override dormant with an operator warning once each time a catalog read changes
-the connector's override warnings in that runtime, across callers and principals; the override
-applies if that exact name returns. Unknown static tool names fail construction.
-No argument can change these rules. `"read"` depends on what the tool's source
-states:
+- `"write"` requires the host's approval path.
+- `"hidden"` omits a tool from search and describe and refuses guessed-name
+  calls, programs included.
+- `"read"` on a tool whose source declares a write (`readOnlyHint: false`,
+  `destructiveHint: true` or contradictory hints) keeps it a write, never
+  served read-annotated; `call_tool` refuses it and names
+  `call_destructive_tool`. On a tool whose source is silent, `"read"` serves it
+  as a read and asserts it is safe to repeat, because the host may resend it.
+  It stays refused by `execute_read_code`.
+- `"read-repeatable"` also admits source-write or unannotated tools to
+  `execute_read_code`, for a tool the deployment accepts a host may resend,
+  such as one that atomically creates at most one view per stable id. Prefer
+  `"read"`: if a vendor later declares a write, `"read"` fails safe and
+  `"read-repeatable"` does not.
 
-- **The source explicitly declares a write** (`readOnlyHint: false`,
-  `destructiveHint: true`, or contradictory hints): the tool stays a write and is
-  never served read-annotated, because a host may resend a read-annotated call
-  after a connection failure. `call_tool` refuses it with the next step, naming
-  `call_destructive_tool`. It runs on `call_destructive_tool` and `execute_code`, and
-  read-only endpoints and connectors list it as not callable and refuse it. An operator warning names the override once per change in
-  that runtime, across callers and principals.
-- **The source is silent** (no `readOnlyHint` and no `destructiveHint: true`): the
-  override is the only evidence, so the tool serves as a read with read
-  annotations. Setting it asserts that the call is safe to repeat, because the host
-  may resend it and Connecta cannot tell a resend from a new call.
+An override for a tool absent from the current catalog stays dormant with an
+operator warning and applies if that name returns. Unknown static tool names
+fail construction. Classification does not replace downstream scopes or caller
+grants.
 
-An unannotated tool served as a read by `"read"` remains write-like at the source and is refused by `execute_read_code`. `"read-repeatable"` also admits reviewed source-write or unannotated tools to that route when the deployment accepts a possible host resend. For example, `crm.ensure_default_view` must atomically create at most one view for the same stable id and return the existing view on repeats without additional side effects. It serves as a read, but a host may resend it. Connecta keeps its one-attempt rule for write-like calls. Prefer `"read"`: if a vendor later declares a write, `"read"` fails safe and `"read-repeatable"` does not.
+A call is treated as a write when either its effective class or its source
+annotations say write. Connecta sends a write at most once per admitted call,
+including across OAuth renewal and transport reconnects; a new program is a
+new call and can apply it again. A failure after possible dispatch reports an
+unknown outcome with no retry advice: reconcile before a fresh write.
 
-Replay and failure decisions treat a call as a write when either its
-effective class or its source class is write. The source class is the verified
-server annotations;
-deployment overrides never change it. Connecta sends a write at most once per admitted call, including when OAuth renews or the transport reconnects. A tool call in a newly submitted program is a new call and can apply the write again. Reconcile an unknown outcome before issuing a fresh write. After possible dispatch, its
-failure also reports an unknown outcome with no retry or wait advice; a proven
-unsent failure retains its own recovery advice. Connector `readOnly` remains
-optional and composes with endpoint policy.
+### Answer bounds
 
-On Node, follow the [Node transport and proxy requirements](./deploying.md#start-on-node).
-A connector with its own `fetch` hands writes to that function, which owns their
-single attempt. Workers use native fetch with manual redirects; failures after
-dispatch remain unknown and non-retryable.
-
-Every answer on the MCP transport is bounded as it streams, and nothing past a
-bound is read. For ordinary MCP transport replies, the tool bound is the larger of `results.maxStashBytes` and 8 MiB. Each listing page uses the larger of that tool bound and 32 MiB; other replies use the tool bound, with HTTP errors and 202 responses handled as described below. With downstream Skills enabled, `skills/list` and `resources/read` use their dedicated bounds. Result retention has a separate stash budget and can decline a result the transport accepted. A JSON body past its
-bound, declared by `Content-Length` or counted, fails; on an event stream each
-event is bounded, progress and other events still arrive as they complete, and
-an answer resumed with `Last-Event-ID` is bounded and answered as the request
-it resumes, under that request's bound, for as long as the request awaits its
-answer. A standing stream no request owns that passes the tool bound is closed
-for the rest of that connection and logged once, so the SDK cannot reopen it
-again and again. An HTTP error or `202 Accepted` keeps its status, so authorization
-recovery and write outcomes are unchanged, and only its first 64 KiB are read.
-A tool call answered past its bound fails as non-retryable
-`connector_call_failed`, whose message names the bound and says to narrow the
-call with the tool's filters, fields, pagination or range. A write answered past
-the bound was sent and answered, so it also reports `writeOutcome: "unknown"`
-and is never sent again. Raise `results.maxStashBytes` to accept larger answers;
-memory, especially a Worker isolate's, then bounds them.
-
-Remote catalogs evolve. Discovery, direct calls, and programs enforce the
-current annotations and `ConnectaConfig.classification` overrides. A leftover
-`classify` option throws at construction and names that map. Provider reviews,
-schema pins, `optional`, and `unlisted: "hide"` are removed. Missing or
-contradictory hints make the source class write. Under `"read"`, contradictory hints also keep
-the effective class write and missing hints do not. `"read-repeatable"` serves either as a read. Review behavior before setting a read override;
-classification does not replace downstream scopes or caller grants.
+Every MCP answer is bounded as it streams. The tool bound is the larger of
+`results.maxStashBytes` and 8 MiB; listing pages allow the larger of that and
+32 MiB; downstream Skills' `skills/list` and `resources/read` use their own
+bounds. An answer resumed with `Last-Event-ID` stays under the bound of the
+request it resumes. A standing stream no request owns that passes the tool
+bound is closed for the rest of that connection and logged once. An HTTP error
+or `202 Accepted` keeps its status and only its first 64 KiB are read. Result
+retention has a separate stash budget and can decline a result the transport
+accepted. A tool call answered past its bound fails as non-retryable
+`connector_call_failed` naming the bound: narrow the call with filters,
+fields, pagination or range. A write answered past the bound reports
+`writeOutcome: "unknown"` and is never sent again. Raise
+`results.maxStashBytes` to accept larger answers; memory, especially a Worker
+isolate's, then bounds them.
 
 ## A hand-written HTTP capability
 
 Define only the operations the deployment needs. Every `api()` tool needs a
-nonempty description and explicit `readOnlyHint`. This local time tool matches
-the shape used by the deployment templates:
+nonempty description and explicit `readOnlyHint`:
 
 ```ts
 import { api } from "@zackbart/connecta";
@@ -341,53 +283,34 @@ const time = api("time", {
 });
 ```
 
-For an HTTP handler, use its supplied `ctx.fetch` to register outgoing secrets
-for redaction, pass the request signal, and bound any pagination or fanout.
-Read declared credential slots through `ctx.credential`; do not return their
-values. With a declared static OAuth configuration, use `ctx.oauth.fetch`,
-which binds the grant to configured API origins and manages authentication.
-`api()` refuses simultaneous `oauth` and `credential` declarations.
-[Downstream OAuth on api()](./auth.md#downstream-oauth-on-api) owns a concrete
-HTTP example and the client setup contract. With
-`forwardCaller: { kind, header, fetch?, trustedOrigin? }`, a handler sends the
-admitted person's own inbound credential through `ctx.callerFetch` and never
-sees the token; see
-[custom and api() connectors](./auth.md#custom-and-api-connectors).
+In a handler, use `ctx.fetch` so outgoing secrets are registered for
+redaction, pass the request signal, and bound any pagination or fanout. Read
+declared credential slots through `ctx.credential` and never return their
+values. With a static OAuth configuration, `ctx.oauth.fetch` binds the grant to
+the configured API origins; `api()` refuses `oauth` and `credential` together.
+[Downstream OAuth on api()](./auth.md#downstream-oauth-on-api) owns the client
+setup and an example. With `forwardCaller: { kind, header, fetch?, trustedOrigin? }`,
+`ctx.callerFetch` sends the admitted person's own credential without the handler
+seeing it ([custom and api() connectors](./auth.md#custom-and-api-connectors)).
+Text that names a Connecta route for the agent, such as "call
+authorize_connector", uses `ctx.routes` (`authorize`, `read`, `write`,
+`search`, `program`, `skills`), falling back to the meta-tool names when it is
+unset.
 
-Text a handler writes for the agent that names a Connecta route, such as "call
-authorize_connector" in an auth error, uses `ctx.routes` (`ctx.routes.authorize`,
-`ctx.routes.read`, `ctx.routes.write`, `ctx.routes.search`, `ctx.routes.program`,
-`ctx.routes.skills`). Connecta sets it on every context it builds to the names of
-the surface serving the call: the meta-tool names on the default surface, and
-the native contract's wording on a native pool. It is optional in the type, so
-fall back to the meta names for a context built elsewhere.
-
-Mark every side-effecting tool `readOnlyHint: false`. On a writable endpoint
-writes use `call_destructive_tool` or a program, within the caller's grants; a
-`readOnly` endpoint refuses them and marks visible refused writes `callable: false` in search and describe; native tool listings omit them. See [refused writes](./meta-tools.md#refused-writes). Client approval is independent of
-tool definition. Use declared output
-schemas when known; runtime observations cannot replace them.
-
-A write leaves once. Once a write-classified tool's handler has run, any
-failure it ends with is non-retryable with `writeOutcome: "unknown"`, whatever
-its code: a handler can reach the network in ways `api()` cannot observe, so
-nothing it reports proves its write was not sent. A raw network error or an
-`unavailable` becomes `connector_call_failed`; any other `ConnectorCallError`
-keeps its code. Failures before
-the handler runs stay ordinary refusals: argument validation against
-`inputSchema` and missing authorization. Declare input constraints in
-`inputSchema` so a malformed write is refused before the handler starts. In-process
-calls treat undefined properties of plain objects as absent during validation,
-including records nested in arrays. Other objects, such as dates, byte arrays
-and class instances, retain their identity. For example, `{ title: "Minutes", cursor: undefined }` validates
-like `{ title: "Minutes" }`. Validation leaves the caller's arguments intact;
-handlers receive the normalized input. One input evaluation failure cannot
-disable validation for later calls. A
+Mark every side-effecting tool `readOnlyHint: false`, and declare input
+constraints in `inputSchema` so a malformed write is refused before the handler
+starts. A write leaves once: after a write-classified handler has run, any
+failure is non-retryable with `writeOutcome: "unknown"`, whatever its code; a
+raw network error or `unavailable` becomes `connector_call_failed`, and any
+other `ConnectorCallError` keeps its code. Failures before the handler runs,
+argument validation and missing authorization, stay ordinary refusals. A
 read's failure keeps its own advice, so a network error stays a retryable
-`unavailable`. `ctx.oauth.fetch` never resends a write the API answered with
-HTTP 401 (see [Downstream OAuth on api()](./auth.md#downstream-oauth-on-api)).
-When the handler settles, the call ends: a `ctx.fetch` or `ctx.oauth.fetch`
-request it starts afterwards fails without being sent.
+`unavailable`. In-process validation treats `undefined` properties of plain
+objects (including records in arrays) as absent; the caller's arguments stay
+intact and the handler receives the normalized input. `ctx.oauth.fetch` never resends a write
+answered with HTTP 401, and once the handler settles, any `ctx.fetch` or
+`ctx.oauth.fetch` request it starts fails unsent. Declare output schemas when
+known; runtime observations cannot replace them.
 
 ## Separate ownership from visibility
 
