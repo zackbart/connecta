@@ -293,8 +293,9 @@ The orchestrator squash-merges clean, green PRs with the PR title as summary and
 Deployments, advisory publication and npm publishing require the owner's authorization
 for that release or operation. Authorization given in the session remains valid.
 Bundle caps in `scripts/bundle-budget.json` are ceilings, not ratchets: about twice
-each entry's size when set, at least 250,000 B, and `examples/worker` at the
-3,000,000 B compressed script limit of a Cloudflare Workers free-plan Worker. An
-ordinary change never moves them. Only when a change passes a cap, raise that cap
-to about twice the new size, with no dated note. Cap moves need no owner approval
-and are not raised with the owner.
+each entry's size when set, at least 250,000 B. An ordinary change never moves
+them. Only when a change passes a cap, raise that cap to about twice the new size,
+with no dated note. Cap moves need no owner approval and are not raised with the
+owner. `examples/worker` is the exception: it stays at 3,000,000 B, the compressed
+script limit of a Cloudflare Workers free-plan Worker, and is never raised. A
+change that passes it must shrink the bundle.
