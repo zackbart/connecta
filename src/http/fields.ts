@@ -36,7 +36,7 @@ const segments = (path: string) => path.replace(/\[\](?=\.|$)/g, "").split(".");
 
 function propertiesAt(node: unknown, into: Map<string, unknown[]>, root: boolean): boolean {
   if (!isRecord(node)) return node === false;
-  // Upstream: https://json-schema.org/draft/2020-12/json-schema-core#section-10.3.2.3 an object without additionalProperties: false admits any other key
+  // Upstream: https://json-schema.org/draft/2020-12/json-schema-core#section-10.3.2.3 only additionalProperties: false refuses every undeclared key; any other value may admit some
   const additional = node["additionalProperties"];
   if ("$ref" in node || "allOf" in node || (additional !== undefined && additional !== false)) return false;
   const branches = [node["anyOf"], node["oneOf"]].flatMap((value) => (Array.isArray(value) ? value : []));

@@ -63,6 +63,7 @@ async function boundedLookup(
   }
 }
 
+// Upstream: https://github.com/nodejs/node/issues/64529 Node 22 Readable.toWeb enqueues after cancel and throws ERR_INVALID_STATE uncaught
 function cancelSafeWebBody(body: Readable, signal: AbortSignal): ReadableStream<Uint8Array> {
   const chunks = body[Symbol.asyncIterator]();
   let closed = false;
@@ -273,7 +274,7 @@ export function createNodeGuardedTransport(
           return new Response(null, { status: answer.statusCode, headers });
         }
         let body: Readable = raw;
-        // Upstream: https://github.com/nodejs/undici/blob/v6.29.1/lib/web/fetch/index.js#L2136-L2143 fetch decodes content codings and refuses more than five
+        // Upstream: https://github.com/nodejs/undici/blob/v6.29.1/lib/web/fetch/index.js#L2136-L2172 fetch decodes content codings and refuses more than five
         const encodings = (headers.get("content-encoding") ?? "")
           .split(",")
           .map((value) => value.trim())

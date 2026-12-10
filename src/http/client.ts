@@ -370,7 +370,7 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
 
   return {
     provider,
-    // Upstream: https://github.com/Effect-TS/effect/blob/effect%404.1.7/packages/effect/src/http/HttpClient.ts#L692-L777 make adds a client span and traceparent; makeWith adds neither
+    // Upstream: https://github.com/Effect-TS/effect/blob/effect%404.1.7/packages/effect/src/http/HttpClient.ts#L644-L777 make adds a client span and traceparent; makeWith adds neither
     client: HttpClient.makeWith(postprocess, preprocess),
     read: (response, maxBytes, format, prefix) => {
       if (maxBytes !== undefined && (!Number.isInteger(maxBytes) || maxBytes < 1))

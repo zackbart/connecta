@@ -553,6 +553,7 @@ export function connect<R>(
             client.pipe(
               Effect.flatMap((methods) => {
                 const method = methods[operation.identifier];
+                // Upstream: https://github.com/Effect-TS/effect/blob/effect%404.1.7/packages/effect/src/http-api/HttpApiClient.ts#L1014-L1032 the default decoder buffers the whole body via arrayBuffer before decoding
                 return method
                   ? method({ ...request, responseMode: "response-only" })
                   : Effect.fail(new RequestRefused({ message: "This operation is not a named vendor endpoint." }));

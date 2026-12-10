@@ -2,7 +2,7 @@ import type { AgentRouteNames } from "../src/types.js";
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { configureGuardedTransport } from "../src/guarded-transport.js";
-import { Context, Effect, Fiber, Schema } from "effect";
+import { Context, Effect, Fiber, Schema, Stream } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
@@ -811,7 +811,9 @@ describe("sparse fields results", () => {
       output: Schema.Struct({
         id: Schema.String,
         required: Schema.Boolean,
-        rules: Schema.Struct({ required: Schema.Array(Schema.String) }),
+        rules: Schema.Struct({ required: Schema.Array(Schema.String) }).annotate({
+          examples: [{ required: ["keep"] }],
+        }),
       }),
       fields: true,
       run: () => Effect.succeed({ id: "f", required: true, rules: { required: [] } }),
@@ -821,6 +823,7 @@ describe("sparse fields results", () => {
     expect(Object.keys(schema.properties)).toEqual(["id", "required", "rules"]);
     expect(schema.properties.rules).not.toHaveProperty("required");
     expect(Object.keys(schema.properties.rules.properties)).toEqual(["required"]);
+    expect(schema.properties.rules.examples).toEqual([{ required: ["keep"] }]);
   });
 });
 
@@ -2625,6 +2628,18 @@ describe("one dispatch per logical write", () => {
     expect(sent).toEqual([]);
     expect(dispatches).toHaveLength(1);
     expect(dispatches[0]!.request).toBeUndefined();
+  });
+
+  it("INV-9: refuses a stream request body before anything is sent", NODE, async () => {
+    const exit = await runEdge(
+      guardedClient(OPTIONS)
+        .client.execute(
+          HttpClientRequest.post("/items").pipe(HttpClientRequest.bodyStream(Stream.make(new Uint8Array([1])))),
+        )
+        .pipe(Effect.exit, Effect.provideContext(services("write"))),
+    );
+    expect(exit._tag).toBe("Failure");
+    expect(sent).toEqual([]);
   });
 
   it("INV-9: a retried program that runs Send again is the same logical write, not a new one", NODE, async () => {
