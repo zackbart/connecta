@@ -20,7 +20,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
 import { vaultOAuthSealer } from "../src/oauth-sealing.js";
-import { silentLogger } from "./helpers.js";
+import { silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { api } from "../src/connectors/api.js";
 import { CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
@@ -40,7 +40,7 @@ import { runEdge } from "../src/runtime/run.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { KVStorage } from "../src/types.js";
 import { oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/storage/keys.js";
-import { CLERK_OPTIONS, CREDENTIAL_KEY } from "./fixtures/ui.js";
+import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
@@ -717,7 +717,7 @@ describe("request read memo and OAuth", () => {
     const app = createTestConnecta({
       connectors: [connector],
       storage,
-      vault: new CredentialVault(storage, CREDENTIAL_KEY),
+      vault: new CredentialVault(storage, TEST_VAULT_KEY),
       logger: "silent",
     });
     try {
@@ -792,7 +792,7 @@ describe("credential reads honor vault overrides", () => {
   async function overridden(Vault: typeof RefusingVault | typeof ThrowingVault) {
     const storage = memoryStorage();
     // The stored credential is real; only the override refuses it.
-    await new CredentialVault(storage, CREDENTIAL_KEY).set("crm", "stored-secret-123456", "operator");
+    await new CredentialVault(storage, TEST_VAULT_KEY).set("crm", "stored-secret-123456", "operator");
     const writes: string[] = [];
     const app = createTestConnecta({
       connectors: [
@@ -813,7 +813,7 @@ describe("credential reads honor vault overrides", () => {
       ],
       auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
       storage,
-      vault: new Vault(storage, CREDENTIAL_KEY),
+      vault: new Vault(storage, TEST_VAULT_KEY),
       publicUrl: BASE,
       logger: "silent",
       executor: {
@@ -988,7 +988,7 @@ describe("request budgets", () => {
     const d1 = counted(options.d1LatencyMs);
     const storage = d1.storage();
     const agentToken = options.agent ? await issueAgentToken(storage, "assistant") : undefined;
-    const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("rest", "rest-credential-value", "operator");
     await vault.set("keyed", "keyed-credential-value", "operator");
     const grantKey = `${scopes.connector("oauth")}${oauthGrantKeys.grant}`;
@@ -1001,7 +1001,7 @@ describe("request budgets", () => {
       return createConnecta({
         publicUrl: BASE,
         storage,
-        vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+        vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
         readOnly: false,
         executor,
         auth: [cloudflareAccessAuth()],
@@ -1150,7 +1150,7 @@ describe("request budgets", () => {
         `${BASE}/oauth/callback/oauth`,
         undefined,
         false,
-        vaultOAuthSealer(encryptedCredentialVault(otherStorage, CREDENTIAL_KEY), "oauth", undefined, silentLogger),
+        vaultOAuthSealer(encryptedCredentialVault(otherStorage, TEST_VAULT_KEY), "oauth", undefined, silentLogger),
       );
     return {
       traceLogs,

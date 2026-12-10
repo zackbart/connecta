@@ -13,6 +13,7 @@
 // argument validation, sent-secret redaction, withheld handler text. Its
 // boundary also decides every write's outcome, from the core ledger the kit's
 // transport records into, so a kit connector declares `tracksEveryRequest`.
+import { isRecord } from "../json-record.js";
 import { routesOf } from "../agent-routes.js";
 import { Context, Effect, Schema } from "effect";
 import { inLogicalCall } from "../provider-call.js";
@@ -111,7 +112,7 @@ function originalOrder<A>(decoded: A, original: unknown): A {
       return out;
     }
     const values = value as Record<string, unknown>;
-    const keys = source !== null && typeof source === "object" && !Array.isArray(source) ? Object.keys(source) : [];
+    const keys = isRecord(source) ? Object.keys(source) : [];
     const present = keys.filter((key) => Object.hasOwn(values, key));
     const ordered = new Set(present);
     const out: Record<string, unknown> = {};
@@ -152,8 +153,8 @@ function withFields<A extends { readonly fields?: readonly string[] }>(
 }
 
 /**
- * A read: admitted to call_tool and programs. `fields: true` (decision 0011
- * S5) appends a `fields` argument that narrows the returned record; the input
+ * A read: admitted to call_tool and programs. `fields: true`
+ * appends a `fields` argument that narrows the returned record; the input
  * and output must then be Structs, and a path outside the output's properties
  * is refused before anything is sent.
  */
@@ -200,7 +201,7 @@ export function get<I extends Input, O extends Schema.Top>(
 }
 
 /**
- * A standard list (decision 0011 S2, S3, S5): `{ items, page }`, with the kit
+ * A standard list: `{ items, page }`, with the kit
  * appending `limit` (its declared default and maximum), `cursor` and
  * `fields` to the tool's own filters.
  */
@@ -361,12 +362,10 @@ export function list(
 function sparse(schema: JsonSchema): JsonSchema {
   // Walk schema positions deliberately: drop each `required` keyword, keep property names (a
   // property may be called "required") and literal data (enum, const, default, examples) as is.
-  const object = (value: unknown): value is Record<string, unknown> =>
-    value !== null && typeof value === "object" && !Array.isArray(value);
   const map = (value: unknown) =>
-    object(value) ? Object.fromEntries(Object.entries(value).map(([name, child]) => [name, walk(child)])) : value;
+    isRecord(value) ? Object.fromEntries(Object.entries(value).map(([name, child]) => [name, walk(child)])) : value;
   const walk = (node: unknown): unknown => {
-    if (!object(node)) return node;
+    if (!isRecord(node)) return node;
     return Object.fromEntries(
       Object.entries(node).flatMap(([key, value]): Array<[string, unknown]> => {
         if (key === "required") return [];

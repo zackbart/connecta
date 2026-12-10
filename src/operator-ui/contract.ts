@@ -51,8 +51,7 @@ export interface OperatorGrant {
   tools: "all" | Array<{ name: string; requireReadOnly: boolean }>;
 }
 
-// Contract v2, frozen by decisions/0006-pools-are-the-access-model.md and
-// served by `GET /ui/api/config` for both roles. Maintainer-only fields
+// Contract v2, served by `GET /ui/api/config` for both roles. Maintainer-only fields
 // are null or empty in the member view, never omitted.
 
 export type OperatorRole = "maintainer" | "member";

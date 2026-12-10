@@ -6,12 +6,11 @@ import type { Connector } from "../src/types.js";
 import { mcpRpc } from "./fixtures/http.js";
 import { bindCallback, callbackAuth } from "./fixtures/oauth.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
-import { createTestConnecta, silentLogger } from "./helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth, TEST_MACHINE_NAMESPACE } from "./helpers/machine-auth.js";
 
 const BASE = "https://connecta.test";
 const TOKEN = "route-contract-token";
-const CREDENTIAL_KEY = btoa("0123456789abcdef0123456789abcdef");
 /** Required beside inbound auth; these tests' providers never admit this person. */
 const NOBODY = [{ namespace: "test", id: "maintainer" }];
 
@@ -295,7 +294,7 @@ describe("server route contracts", () => {
       storage: memoryStorage(),
       publicUrl: BASE,
       logger: silentLogger,
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
     const builtIns: Array<{
@@ -363,7 +362,7 @@ describe("server route contracts", () => {
       storage: memoryStorage(),
       publicUrl: BASE,
       logger: silentLogger,
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
     for (const path of ["/"]) {
@@ -391,7 +390,7 @@ describe("server route contracts", () => {
       storage: memoryStorage(),
       publicUrl: BASE,
       logger: silentLogger,
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
     for (const path of ["/ui/data"]) {
@@ -496,7 +495,7 @@ describe("server route contracts", () => {
       storage: memoryStorage(),
       publicUrl: BASE,
       logger: { ...silentLogger, warn },
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
     // Every ?toolkit= value — a formerly configured name, garbage, or empty —

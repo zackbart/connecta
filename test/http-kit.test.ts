@@ -1,7 +1,7 @@
 import type { AgentRouteNames } from "../src/types.js";
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
-// The Effect provider kit (decision 0010, src/http/): the guarded
+// The Effect provider kit (src/http/): the guarded
 // client's confinement and ceilings, the error contract and its bounded
 // vendor facts, the provenance it records for the core's write-outcome
 // decision (src/write-outcome.ts, which the kit never restates), the
@@ -490,11 +490,11 @@ const MAPPING_RULES: ReadonlyArray<readonly [string, () => void]> = [
   ],
 ];
 
-describe("failure mapping (decision 0010, B.3)", NODE, () => {
+describe("failure mapping", NODE, () => {
   it.each(MAPPING_RULES)("%s", (_name, check) => check());
 });
 
-describe("catalog JSON Schema dialect (decision 0010, B.4)", NODE, () => {
+describe("catalog JSON Schema dialect", NODE, () => {
   it("INV-11: confines typed sends to named operations and preserves decoded argument order", async () => {
     const source = {
       source: "https://vendor.example/openapi.json",
@@ -692,7 +692,7 @@ describe("catalog JSON Schema dialect (decision 0010, B.4)", NODE, () => {
   });
 });
 
-describe("fields (decision 0011 S5)", () => {
+describe("fields", () => {
   it("states each anchor and refuses only paths outside the declared contract, never a declared absent one", async () => {
     const Shape = Schema.Struct({
       id: Schema.String,
@@ -790,7 +790,7 @@ describe("fields (decision 0011 S5)", () => {
   });
 });
 
-describe("paging (decision 0010, B.4)", () => {
+describe("paging", () => {
   it(
     "INV-5: binds an optional deployment policy separately from list filters without changing undefined cursors",
     WORKERS,
@@ -1874,7 +1874,7 @@ it(
   },
 );
 
-describe("value-safety boundary (decision 0010, B.4)", NODE, () => {
+describe("value-safety boundary", NODE, () => {
   it("INV-5: a result hook redacts split rich text through this call's request-secret service", async () => {
     const secret = "split-credential-value";
     const secrets = new SentSecrets();
@@ -1964,7 +1964,7 @@ const STOPPED = "A second attempt to send it was stopped before it left: connect
 // The core's words for an unknown write (src/write-outcome.ts), on a retryable common failure.
 const UNKNOWN = "Whether the write took effect at Acme is unknown; check the target before repeating it.";
 
-describe("one dispatch per logical write (decision 0010, B.2)", () => {
+describe("one dispatch per logical write", () => {
   it("INV-9: consumes the reservation even when asynchronous preparation fails before fetch", NODE, async () => {
     let auth = 0;
     const connection = acme({
@@ -2574,7 +2574,7 @@ describe("INV-5: public identifier headers", () => {
   );
 });
 
-describe("idempotency keys (decision 0010, B.4)", NODE, () => {
+describe("idempotency keys", NODE, () => {
   const keyed = (connection: Connection, run?: (connection: Connection) => ReturnType<Connection["sendPath"]>) =>
     write(connection, {
       name: "create",

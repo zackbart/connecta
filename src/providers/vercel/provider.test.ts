@@ -7,7 +7,7 @@ import { CredentialVault } from "../../credentials.js";
 import { createMetaTools } from "../../meta-tools.js";
 import { guideHolder, sharedGuides } from "../../skills.js";
 import { memoryStorage } from "../../storage/memory.js";
-import { makeRegistry } from "../../../test/helpers.js";
+import { makeRegistry, TEST_VAULT_KEY } from "../../../test/helpers.js";
 import { vercel, type VercelTokenOptions } from "./index.js";
 import { REDACTED } from "../_shared/rest/value-safety.js";
 
@@ -297,7 +297,7 @@ describe("vercel() over an access token", () => {
   it("INV-5: an argument refusal on an env write never echoes its value in an example", async () => {
     const connector = vercel("hosting", TOKEN);
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll("hosting", { value: "vercel-token" }, "fixture");
     const meta = createMetaTools(
       makeRegistry([connector], { storage, credentialVault: vault }),
@@ -379,7 +379,7 @@ describe("vercel() over an access token", () => {
     expect(namedPartial.message).not.toMatch(/stored-first-secret|stored-second-secret|HTTP 400/);
     expect(sent).toHaveLength(1);
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll("hosting", { value: "vercel-token" }, "fixture");
     const meta = createMetaTools(
       makeRegistry([connector], { storage, credentialVault: vault }),
@@ -505,7 +505,7 @@ describe("vercel() over an access token", () => {
         })),
       };
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.setAll("hosting", { value: "vercel-token" }, "fixture");
       const meta = createMetaTools(
         makeRegistry([vercel("hosting", TOKEN)], { storage, credentialVault: vault }),

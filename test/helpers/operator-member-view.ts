@@ -1,5 +1,5 @@
-// The member half of operator contract v2 withholds every maintainer fact
-// (decisions/0006-pools-are-the-access-model.md). This check reads the
+// The member half of operator contract v2 withholds every maintainer fact.
+// This check reads the
 // complete serialized response, so it applies unchanged to fixtures and to
 // real `GET /ui/api/config` bodies.
 //

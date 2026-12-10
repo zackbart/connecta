@@ -4,6 +4,9 @@
  * to the full result, and everything shown here also appears in it, unchanged.
  * Rules: documentation/meta-tools.md#previews-of-reads-over-the-cap.
  */
+
+import { isRecord } from "./json-record.js";
+
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -40,10 +43,6 @@ interface RowsSummary {
   count: number;
   shown: number;
   keys: string[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 const byteLength = (text: string) => enc.encode(text).length;

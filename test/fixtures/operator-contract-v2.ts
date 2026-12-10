@@ -1,5 +1,4 @@
-// Operator contract v2 fixtures, frozen by
-// decisions/0006-pools-are-the-access-model.md. Every value is synthetic.
+// Operator contract v2 fixtures. Every value is synthetic.
 // Unlike operator-visual.ts these are literals, not server output: they hold
 // every runsAs variant, labelled people and agents in one view, which the
 // server tests check against real responses part by part.

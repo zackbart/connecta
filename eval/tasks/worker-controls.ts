@@ -62,7 +62,7 @@ async function rejects(action: () => Promise<unknown>, pattern: RegExp, message:
     await action();
   } catch (error) {
     if (pattern.test(String(error instanceof Error ? error.message : error))) return;
-    throw new Error(`${message}: ${String(error)}`);
+    throw new Error(`${message}: ${String(error)}`, { cause: error });
   }
   throw new Error(message);
 }
@@ -525,7 +525,7 @@ export async function comparatorServedControls() {
     throw new Error("Eve arms with different served models compared");
   } catch (error) {
     if (!/served model for/.test(String(error)))
-      throw new Error(`Eve served models were not compared: ${String(error)}`);
+      throw new Error(`Eve served models were not compared: ${String(error)}`, { cause: error });
   }
   // Each arm's graph must be recorded, match its commit, and match the other arm's.
   const graphs: [string, (file: AgentResultFile) => void][] = [

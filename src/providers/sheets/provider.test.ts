@@ -1,84 +1,27 @@
-import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // The Google Sheets connection. Tests stub the network and pin the requests
 // each tool sends, the projections it returns, the pages and caps it reads
 // under, and the safety class of every tool — H1, H9, H10, and H11 for this
 // provider. Delegation, subjects, and tokens are
-// test/google-workspace-delegation.test.ts; only the no-caller refusal is
+// test/google-workspace-delegation.node.test.ts; only the no-caller refusal is
 // repeated here, because it is this connector's own front door.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { googleHarness, type GoogleCall } from "../../../test/fixtures/google-provider.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { MAX_QUICKJS_HOST_RPC_BYTES } from "../../executors/quickjs-protocol.js";
 import { requestSentSecrets } from "../../sent-secrets.js";
 import { RESULT_BUDGET_BYTES } from "../_shared/google/result-size.js";
 import { sheets } from "./index.js";
 import { memoryStorage } from "../../storage/memory.js";
-import { makeRegistry, silentLogger } from "../../../test/helpers.js";
-import type { Connector, ConnectorContext } from "../../types.js";
+import { makeRegistry } from "../../../test/helpers.js";
 
-const TOKEN_URL = "https://oauth2.googleapis.com/token";
-
-interface ApiCall {
-  url: URL;
-  method: string;
-  body: any;
-}
-
-/** A JSON reply, or a hand-built Response (`raw`) for a reply that breaks. */
-type Route = (call: ApiCall) => { status?: number; body?: unknown; raw?: () => Response } | undefined;
-
-const calls: ApiCall[] = [];
-let tokenRequests = 0;
-let route: Route = () => undefined;
-const realFetch = globalThis.fetch;
-let storage = memoryStorage();
-
-beforeEach(() => {
-  storage = memoryStorage();
-  calls.length = 0;
-  tokenRequests = 0;
-  route = () => undefined;
-  globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
-    const url = String(input);
-    if (url === TOKEN_URL) {
-      tokenRequests += 1;
-      return Response.json({ access_token: "token", expires_in: 3599 });
-    }
-    const call: ApiCall = {
-      url: new URL(url),
-      method: init.method ?? "GET",
-      body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
-    };
-    calls.push(call);
-    const reply = route(call) ?? {};
-    if (reply.raw) return reply.raw();
-    return Response.json(reply.body ?? {}, { status: reply.status ?? 200 });
-  }) as unknown as typeof fetch;
+const harness = googleHarness(sheets, {
+  name: "sheets",
+  purpose: "Finance and attendance spreadsheets",
+  subject: "treasurer@church.example",
 });
-
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-let accounts = 0;
-function connection(overrides: Record<string, unknown> = {}): Connector {
-  accounts += 1;
-  return sheets("sheets", {
-    purpose: "Finance and attendance spreadsheets",
-    serviceAccount: { clientEmail: `sheets-${accounts}@project.iam.gserviceaccount.com`, privateKey: PRIVATE_KEY },
-    subject: "treasurer@church.example",
-    ...overrides,
-  } as Parameters<typeof sheets>[1]);
-}
-
-function context(): ConnectorContext {
-  return { storage, logger: silentLogger, baseUrl: "https://connecta.example" };
-}
-
-function call(connector: Connector, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  return connector.callTool(name, args, context()) as Promise<any>;
-}
+const { calls, connection, context, call } = harness;
 
 const ID = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms";
 
@@ -87,7 +30,7 @@ describe("reading values (H9, H10)", () => {
     Array.from({ length: count }, (_, index) => [`r${from + index}`, from + index]);
 
   /** Google's batchGet over a ten-row Data sheet and a two-row Other sheet. */
-  function sheetData(request: ApiCall) {
+  function sheetData(request: GoogleCall) {
     return {
       body: {
         spreadsheetId: ID,
@@ -103,7 +46,7 @@ describe("reading values (H9, H10)", () => {
 
   it("INV-2 INV-5: pages whole rows and admits only reviewed Sheets hatch reads", async () => {
     installOwnedTransport();
-    route = sheetData;
+    harness.route = sheetData;
     const connector = connection();
     const ranges = ["Data!A1:B10", "Other!A1:A2"];
 
@@ -127,7 +70,7 @@ describe("reading values (H9, H10)", () => {
       { range: "Other!A1:A2", values: [["x"], ["y"]], rowCount: 2 },
     ]);
     expect(second.page).toEqual({ hasMore: false });
-    route = () => ({ body: { valueRanges: [{ range: "Data!A1:A2", values: [["long cell"], ["other"]] }] } });
+    harness.route = () => ({ body: { valueRanges: [{ range: "Data!A1:A2", values: [["long cell"], ["other"]] }] } });
     const selected = await call(connector, "get_values", {
       spreadsheetId: ID,
       ranges: ["Data!A1:A2"],
@@ -139,7 +82,7 @@ describe("reading values (H9, H10)", () => {
     expect(selected.page.hasMore).toBe(true);
     expect(selected.page.nextCursor).toBeTypeOf("string");
     expect(selected).not.toHaveProperty("cellCount");
-    route = () => ({
+    harness.route = () => ({
       body: {
         spreadsheetId: ID,
         properties: { title: "Review" },
@@ -154,7 +97,7 @@ describe("reading values (H9, H10)", () => {
       truncated: ["namedRanges[]"],
     });
 
-    route = () => ({
+    harness.route = () => ({
       body: {
         spreadsheetId: ID,
         values: [["visible", 3]],
@@ -206,7 +149,7 @@ describe("reading values (H9, H10)", () => {
 
     {
       const wideRow = Array.from({ length: 18_278 }, () => 1);
-      route = (request) => {
+      harness.route = (request) => {
         const range = request.url.searchParams.get("ranges")!;
         return { body: { valueRanges: [{ range, values: range === "W!A2:ZZZ2" ? [wideRow] : [[1, 2, 3], wideRow] }] } };
       };
@@ -239,7 +182,7 @@ describe("reading values (H9, H10)", () => {
   });
 
   it("INV-4 INV-5: signed value cursors refuse tampering and delegated caller changes without sending", async () => {
-    route = (request) => {
+    harness.route = (request) => {
       const range = request.url.searchParams.get("ranges") ?? "S!A1:A3";
       const start = Number(/S!A(\d+)/.exec(range)?.[1] ?? 1);
       return { body: { valueRanges: [{ range, values: [1, 2, 3].slice(start - 1).map((value) => [value]) }] } };
@@ -252,7 +195,7 @@ describe("reading values (H9, H10)", () => {
       btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, " ").trim();
     const decoded = JSON.parse(atob(cursor.replace(/-/g, "+").replace(/_/g, "/")));
     calls.length = 0;
-    const mints = tokenRequests;
+    const mints = harness.tokenCalls;
     for (const attempt of [
       { ...args, ranges: ["Private!Z1:Z3"], cursor },
       { ...args, spreadsheetId: "another-spreadsheet", cursor },
@@ -264,7 +207,7 @@ describe("reading values (H9, H10)", () => {
     ])
       await expect(call(connector, "get_values", attempt)).rejects.toMatchObject({ code: "invalid_args" });
     expect(calls).toEqual([]);
-    expect(tokenRequests).toBe(mints);
+    expect(harness.tokenCalls).toBe(mints);
     await call(connector, "get_values", { ...args, cursor });
     expect(calls[0]!.url.searchParams.getAll("ranges")).toEqual(["S!A2:A3"]);
 
@@ -288,12 +231,12 @@ describe("reading values (H9, H10)", () => {
         })
         .contextFor("sheets", "https://connecta.example");
     const issued = (await mapped.callTool("get_values", { ...args, maxCells: 1 }, callerContext("alice"))) as any;
-    const before = { api: calls.length, tokens: tokenRequests };
+    const before = { api: calls.length, tokens: harness.tokenCalls };
     await expect(
       mapped.callTool("get_values", { ...args, cursor: issued.page.nextCursor }, callerContext("bob")),
     ).rejects.toMatchObject({ code: "invalid_args" });
     expect(calls).toHaveLength(before.api);
-    expect(tokenRequests).toBe(before.tokens);
+    expect(harness.tokenCalls).toBe(before.tokens);
     const continued = (await mapped.callTool(
       "get_values",
       { ...args, cursor: issued.page.nextCursor },
@@ -316,7 +259,7 @@ describe("pages that can be delivered", { timeout: 60_000 }, () => {
   /** A Big sheet of `count` rows, each `width` cells of 5,000 characters that need escaping. */
   function bigSheet(count: number, width: number) {
     const cell = (row: number) => `${row}é"`.padEnd(5_000, "é");
-    return (request: ApiCall) => {
+    return (request: GoogleCall) => {
       const range = request.url.searchParams.get("ranges")!;
       const start = Number(/^Big!A(\d+):/.exec(range)?.[1] ?? 1);
       return {
@@ -336,7 +279,7 @@ describe("pages that can be delivered", { timeout: 60_000 }, () => {
 
   it("words a row past the page budget as each surface reaches the tool, in whole phrases", async () => {
     // Three 50,000-character two-byte cells: one row is about 300 KB.
-    route = () => ({
+    harness.route = () => ({
       body: { valueRanges: [{ range: "Big!A1:C1", values: [Array.from({ length: 3 }, () => "é".repeat(50_000))] }] },
     });
     const refusal = async (routes: AgentRouteNames) => {
@@ -364,7 +307,7 @@ describe("pages that can be delivered", { timeout: 60_000 }, () => {
   it("keeps every default page under the execute_code host bridge, and pages through all of it", async () => {
     // 3 × 5,000 two-byte characters is 30 KB a row: 40 rows overrun the bridge
     // many times over, while 2,000 cells would have let them all through.
-    route = bigSheet(40, 3);
+    harness.route = bigSheet(40, 3);
     const connector = connection();
     const args = { spreadsheetId: ID, ranges: ["Big!A1:Z40"] };
     let cursor: string | undefined;
@@ -410,7 +353,7 @@ describe("the raw batchUpdate hatch", () => {
         })),
       },
     }));
-    route = () => ({ body: { spreadsheetId: ID, replies } });
+    harness.route = () => ({ body: { spreadsheetId: ID, replies } });
     const result = await call(connection(), "batch_update_spreadsheet", { spreadsheetId: ID, requests: hundred });
     expect(bytesOf(replies)).toBeGreaterThan(400_000);
     expect(bytesOf(result)).toBeLessThanOrEqual(RESULT_BUDGET_BYTES);
@@ -427,7 +370,7 @@ describe("the raw batchUpdate hatch", () => {
     expect(result.note).not.toMatch(/nothing was/i);
     const connector = connection();
     const sent = calls.length;
-    const mints = tokenRequests;
+    const mints = harness.tokenCalls;
     for (const kind of ["addDataSource", "refreshDataSource", "updateDataSource"]) {
       for (const [tool, args] of [
         ["batch_update_spreadsheet", { spreadsheetId: ID, requests: [{ [kind]: {} }] }],
@@ -482,7 +425,7 @@ describe("the raw batchUpdate hatch", () => {
       ).rejects.toMatchObject({ code: "invalid_args" });
     }
     expect(calls).toHaveLength(sent);
-    expect(tokenRequests).toBe(mints);
+    expect(harness.tokenCalls).toBe(mints);
     await expect(
       call(connector, "sheets_api_write", {
         method: "PUT",
@@ -493,8 +436,8 @@ describe("the raw batchUpdate hatch", () => {
       }),
     ).rejects.toMatchObject({ code: "invalid_args" });
     expect(calls).toHaveLength(sent);
-    expect(tokenRequests).toBe(mints);
-    route = () => ({ body: { spreadsheetId: ID, updatedCells: 1 } });
+    expect(harness.tokenCalls).toBe(mints);
+    harness.route = () => ({ body: { spreadsheetId: ID, updatedCells: 1 } });
     const updated = await call(connector, "sheets_api_write", {
       method: "PUT",
       path: `/spreadsheets/${ID}/values/Sheet1!A1%3AB1`,
@@ -532,7 +475,7 @@ describe("errors (H11)", () => {
   it.each(writes.filter(([name]) => name === "update_values"))(
     "INV-5 INV-9: %s preserves unknown writes and private error-key classification",
     async (name, args) => {
-      route = serverError;
+      harness.route = serverError;
       const failure = await call(connection(), name, args).catch((error) => error);
       expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false, writeOutcome: "unknown" });
       const connector = connection();
@@ -567,7 +510,7 @@ describe("errors (H11)", () => {
           { private: row.privateValue },
           { type: "object", properties: { private: { type: "string", writeOnly: true } } },
         );
-        route = () => ({ body: { error: row.error }, status: row.error.code });
+        harness.route = () => ({ body: { error: row.error }, status: row.error.code });
         await expect(
           connector.callTool("get_values", { spreadsheetId: ID, ranges: ["Sheet1!A1"] }, ctx),
         ).rejects.toMatchObject(row.expected);

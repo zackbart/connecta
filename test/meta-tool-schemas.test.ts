@@ -1,6 +1,6 @@
 import { CATALOG_SEARCH_RESULT_SCHEMA, CatalogService, flatSearchResult } from "../src/catalog-service.js";
 import { fixture as granolaFixture } from "../src/providers/granola/fixtures.js";
-import { makeRegistry } from "./helpers.js";
+import { makeRegistry, TEST_VAULT_KEY } from "./helpers.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { EXECUTE_OUTPUT, SEARCH_OUTPUT } from "../src/meta-output.js";
 import { CONNECTOR_INVENTORY_MAX_BYTES } from "../src/execute.js";
@@ -26,7 +26,6 @@ import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ExecuteResult, ExecutorProvider } from "../src/types.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { guestErrorText, guestFailureFacts } from "./fixtures/misc.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { createTestConnecta, required, silentLogger } from "./helpers.js";
 import { ExecutorAdmissionError } from "../src/executor-admission.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
@@ -798,7 +797,7 @@ it("front-loads configured scope and guidance within the instructions budget", a
 describe("meta-tool results under advertised output schemas", () => {
   it("INV-3: every result path of a tool declaring an outputSchema conforms or carries its JSON in text alone", async () => {
     const storage = memoryStorage();
-    let connected = false;
+    const connected = false;
     const authRequired = () => new ConnectorCallError("auth_required", "PRIVATE_DOWNSTREAM");
     const service: Connector = {
       id: "service",
@@ -925,7 +924,7 @@ describe("meta-tool results under advertised output schemas", () => {
     const app = createTestConnecta({
       connectors: [calcApi(), notes, flaky, big, service, asker],
       storage,
-      vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       publicUrl: HANDOFF_BASE,
       logger: "silent",
       executor,

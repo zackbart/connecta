@@ -1,5 +1,5 @@
 import { routePhrases } from "../../agent-routes.js";
-import { asRecord, asArray, compact } from "../_shared/json.js";
+import { asRecord, asArray, compact, text } from "../_shared/json.js";
 import { decodeBase64url } from "../../bytes.js";
 // Google Slides named workflows on real kit schemas, with bound content continuation.
 import { Effect, Option, Schema } from "effect";
@@ -142,10 +142,6 @@ const COMMENT_DECK_FIELDS =
 const COMMENT_PAGE_FIELDS = "objectId,revisionId,commentsViewMode,comments,commentAnchors";
 
 type JsonRecord = Record<string, any>;
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 function editUrl(presentationId: string): string {
   return `https://docs.google.com/presentation/d/${encodeURIComponent(presentationId)}/edit`;
@@ -1804,10 +1800,9 @@ export function slidesTools({ connection }: { connection: Connection }): ApiTool
             }) -
             64;
           const limit = typeof args["limit"] === "number" ? args["limit"] : DEFAULT_THREADS;
-          let shown: { threads: JsonRecord[]; next: { i: number; j?: number; o?: number } | undefined };
           const places = anchorPlaces(pages);
           const threads = comments.map((thread) => threadParts(ctx, thread, places));
-          shown = threadRows(threads, { i: cursor?.i ?? 0, j: cursor?.j ?? 0, o: cursor?.o ?? 0 }, limit, room);
+          const shown = threadRows(threads, { i: cursor?.i ?? 0, j: cursor?.j ?? 0, o: cursor?.o ?? 0 }, limit, room);
           const next = shown.next
             ? encodeCursor(ctx, {
                 k: "comments",

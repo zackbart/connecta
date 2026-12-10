@@ -176,7 +176,7 @@ export async function fakeTransportInterleaving() {
       await call();
     } catch (error) {
       if (String(error).includes("Eval refused")) return;
-      throw new Error(`${why}: ${String(error)}`);
+      throw new Error(`${why}: ${String(error)}`, { cause: error });
     }
     throw new Error(`${why}: the request was answered`);
   };
@@ -426,7 +426,7 @@ export async function fakeTransportRedirects() {
       await call();
     } catch (error) {
       if (String(error).includes("Eval refused")) return;
-      throw new Error(`${why}: ${String(error)}`);
+      throw new Error(`${why}: ${String(error)}`, { cause: error });
     }
     throw new Error(`${why}: the request was answered`);
   };

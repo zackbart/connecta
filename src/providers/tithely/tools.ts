@@ -1,7 +1,7 @@
 import { compact as compactDefined } from "../_shared/json.js";
-import { asArray, asRecord } from "../_shared/json.js";
+import { asArray, asRecord, text } from "../_shared/json.js";
 // Tithe.ly's curated tools on the provider kit and their
-// projections. Decision 0011's step 2: standard lists ({ items, page } with
+// projections: standard lists ({ items, page } with
 // limit, cursor and fields), fields on every named read, and no `raw`: what a
 // projection drops stays reachable through the standard hatch, which the kit
 // builds from `api.ts`'s index and verdicts. Each named read
@@ -29,7 +29,6 @@ import {
   listRecurring,
   MAX_PAGE_SIZE,
   PAYOUT_CURRENCY,
-  text,
   type JsonRecord,
 } from "./api.js";
 

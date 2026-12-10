@@ -2,7 +2,7 @@
 // responses may carry a credential or a stored secret value, so a provider's
 // reviewed value-safety table can be checked for completeness offline.
 //
-// The bar (decision 0005, "Value safety"): no tool response returns a
+// The bar: no tool response returns a
 // credential or a stored secret value unless a reviewed named tool exists to
 // return it. Field-by-field redaction over a whole API cannot converge, so
 // every REST vendor reviews each operation this module flags with a verdict —
@@ -138,8 +138,17 @@ export const METADATA_NAMES = [
 const DESCRIBED_METADATA =
   /(id|ids|uid|name|names|at|on|created|modified|time|status|type|types|scope|scopes|comment|count|email|preview|prefix|hint|version|enabled|expires|expiration|url|urls|domain|domains|location|mode|via|provisionertype|lastfour|last4)$/;
 
-const ENV_CONTAINERS = ["env", "envs", "envvar", "envvars", "newenvvar", "oldenvvar", "sharedenvvar", "sharedenvvars"];
-const URL_NAMES = ["url", "uri", "endpoint", "href"];
+const ENV_CONTAINERS = new Set([
+  "env",
+  "envs",
+  "envvar",
+  "envvars",
+  "newenvvar",
+  "oldenvvar",
+  "sharedenvvar",
+  "sharedenvvars",
+]);
+const URL_NAMES = new Set(["url", "uri", "endpoint", "href"]);
 /** Operation paths, ids, and summaries that name a secret family. */
 const OPERATION_WORDS = [
   /token|secret|credential|password|bypass|authoriz|auth-?code|signing|sign\b|\bkeys?\b|api-keys|\benv\b|\/env\b|deploy-?hook|drain|webhook|transfer|claim|invit/i,
@@ -287,8 +296,8 @@ function flaggedFields(document, schema, options = {}) {
             child?.["x-sensitive"] === true || target["x-sensitive"] === true,
           )) ||
         (keyed && ["value", "vsmvalue", "legacyvalue", "decryptedvalue"].includes(normalized)) ||
-        ENV_CONTAINERS.includes(normalized) ||
-        (URL_NAMES.includes(normalized) &&
+        ENV_CONTAINERS.has(normalized) ||
+        (URL_NAMES.has(normalized) &&
           (/secret|token|credential|auth/i.test(description) || ["deployhooks", "delivery"].includes(parent)))
       ) {
         fields.add(at);
@@ -426,14 +435,14 @@ function responseRoots(document, operation, dataRoot) {
 }
 
 /** Object types that are an identity a session can be bound to. */
-const IDENTITY_OBJECTS = ["customer", "deleted_customer", "account", "v2.core.account"];
+const IDENTITY_OBJECTS = new Set(["customer", "deleted_customer", "account", "v2.core.account"]);
 
 /** Whether a schema (or its list items, or any branch an expansion takes) is an identity object. */
 function referencesIdentity(document, schema, key) {
   return alternatives(document, schema).some((option) => {
     if (option.items && referencesIdentity(document, option.items, key)) return true;
     const discriminator = resolved(document, option.properties?.[key]);
-    return Array.isArray(discriminator?.enum) && discriminator.enum.some((value) => IDENTITY_OBJECTS.includes(value));
+    return Array.isArray(discriminator?.enum) && discriminator.enum.some((value) => IDENTITY_OBJECTS.has(value));
   });
 }
 
@@ -524,7 +533,7 @@ async function exists(path) {
 /**
  * A provider's reviewed table (the export with `operations`) and its
  * acknowledged absent paths, for `providers:spec`, which runs under tsx so it
- * can read TypeScript. Under decision 0011's layout the table is in
+ * can read TypeScript. The table is in
  * `safety.ts` and its `absent` field carries the acknowledgements with their
  * reason.
  */

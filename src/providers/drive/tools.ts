@@ -1,6 +1,6 @@
 import { routePhrases } from "../../agent-routes.js";
-import { asRecord, asArray, compact } from "../_shared/json.js";
-import { decodeBase64, decodeBase64url } from "../../bytes.js";
+import { asRecord, asArray, compact, text } from "../_shared/json.js";
+import { decodeBase64, decodeBase64url, encodeBase64url } from "../../bytes.js";
 // Google Drive named workflows, bounded projections and bound continuation on the provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
@@ -167,9 +167,6 @@ const PERMISSION_FIELDS =
 const ALL_DRIVES = { supportsAllDrives: true } as const;
 type JsonRecord = Record<string, any>;
 type ContentFormat = "markdown" | "csv" | "text" | "base64" | "unavailable";
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 function bool(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
@@ -340,13 +337,10 @@ interface Resume {
   last: string | null;
 }
 const encoder = new TextEncoder();
-function base64url(bytes: Uint8Array): string {
-  return base64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
 /** A short SHA-256 fingerprint: 96 bits, as 16 base64url characters. */
 async function fingerprint(value: unknown): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(value))));
-  return base64url(digest.subarray(0, 12));
+  return encodeBase64url(digest.subarray(0, 12));
 }
 function cursorText(resume: Resume): string {
   const { token, skip, size, scope, page, last } = resume;
@@ -611,13 +605,6 @@ function decodeIn(bytes: Uint8Array, contentType: string | undefined): string {
   } catch {
     return new TextDecoder().decode(bytes);
   }
-}
-function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(binary);
 }
 /**
  * Why the content tool returns no content for a file, as the note says it.

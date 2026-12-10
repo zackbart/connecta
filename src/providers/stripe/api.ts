@@ -1,4 +1,5 @@
 // Stripe's pinned contract, auth, error mapping and framing on the provider kit.
+import { nonBlankText, record } from "../_shared/json.js";
 import { Effect, Schema } from "effect";
 import { ConnectorCallError } from "../../errors.js";
 import { Refusal } from "../../http/errors.js";
@@ -19,16 +20,6 @@ import { STRIPE_API_BASE_URL, type StripeMode } from "./lib/config.js";
 import type { StripeApiKeyOptions } from "./index.js";
 import type { OperationRef, VendorErrors } from "../../http/errors.js";
 import { withholdEmbeddedUrlsIn } from "../_shared/rest/value-safety.js";
-
-type JsonRecord = Record<string, unknown>;
-
-export function record(value: unknown): JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as JsonRecord) : {};
-}
-
-export function text(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
 
 /** Stripe's machine-readable error fields: tokens such as `card_error`, `lock_timeout`, `amount`. */
 interface StripeFacts {
@@ -67,10 +58,10 @@ export const stripeErrors: VendorErrors<StripeFacts> = {
   facts: (body) => {
     const error = record(record(body)["error"]);
     return {
-      type: text(error["type"]),
-      code: text(error["code"]),
-      declineCode: text(error["decline_code"]),
-      param: text(error["param"]),
+      type: nonBlankText(error["type"]),
+      code: nonBlankText(error["code"]),
+      declineCode: nonBlankText(error["decline_code"]),
+      param: nonBlankText(error["param"]),
     };
   },
   headers: ["request-id", "stripe-rate-limited-reason"],
@@ -78,7 +69,8 @@ export const stripeErrors: VendorErrors<StripeFacts> = {
     const kind = [facts.type, facts.code, facts.declineCode].filter(Boolean).join(" ");
     const message = withheld
       ? "Stripe's message is withheld because this operation handles credentials."
-      : (text(record(record(withholdEmbeddedUrlsIn(body))["error"])["message"]) ?? `Stripe returned HTTP ${status}.`);
+      : (nonBlankText(record(record(withholdEmbeddedUrlsIn(body))["error"])["message"]) ??
+        `Stripe returned HTTP ${status}.`);
     const requestId = headers["request-id"];
     return (
       `Stripe ${kind || `HTTP ${status}`}${facts.param ? ` (param ${facts.param})` : ""}: ` +
@@ -280,13 +272,15 @@ export const STRIPE_VERDICTS: HatchDeclaration["verdicts"] = Object.fromEntries(
 export const STRIPE_PAGES: NonNullable<HatchDeclaration["pages"]> = Object.fromEntries(
   stripeIndex.ops.flatMap((op) => {
     if (op.method !== "GET" || STRIPE_VERDICTS[`GET ${op.path}`] !== "read") return [];
-    const parameters = stripeIndex
-      .contract(op)
-      .parameters.filter((p) => p.in === "query")
-      .map((p) => p.name);
-    return parameters.includes("starting_after")
-      ? [[`GET ${op.path}`, parameters.includes("ending_before") ? [stripePage, stripeBackwardPage] : stripePage]]
-      : parameters.includes("page")
+    const parameters = new Set(
+      stripeIndex
+        .contract(op)
+        .parameters.filter((p) => p.in === "query")
+        .map((p) => p.name),
+    );
+    return parameters.has("starting_after")
+      ? [[`GET ${op.path}`, parameters.has("ending_before") ? [stripePage, stripeBackwardPage] : stripePage]]
+      : parameters.has("page")
         ? [[`GET ${op.path}`, op.path.startsWith("/v2/") ? stripeV2Page : stripeSearchPage]]
         : [];
   }),
@@ -443,7 +437,7 @@ export const probe = {
     stripeKeyProblem((values.value ?? "").trim(), options.mode),
   describe: (data: unknown, options: Readonly<StripeApiKeyOptions>) => {
     const account = record(data);
-    const name = text(record(account["business_profile"])["name"]);
+    const name = nonBlankText(record(account["business_profile"])["name"]);
     return `Authenticated to ${String(account["id"] ?? "the Stripe account")}${name ? ` (${name})` : ""} with a ${options.mode === "production" ? "live" : "test"}-mode key.`;
   },
   failure: (error: ConnectorCallError, options: Readonly<StripeApiKeyOptions>) =>

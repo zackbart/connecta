@@ -7,10 +7,7 @@ description: Add or change a maintained connecta provider under the provider sta
 
 Read `PRINCIPLES.md`, `documentation/architecture.md` (Providers and reviewed
 classification; Contributor provider kit), and `documentation/providers.md`.
-This skill describes the current provider workflow. Decisions
-[0010](../../../decisions/0010-effect-provider-kit.md),
-[0011](../../../decisions/0011-provider-standard.md) and
-[0012](../../../decisions/0012-hosted-mcp-runtime-discovery.md) record its design history.
+This skill describes the current provider workflow.
 
 `test/provider-standard.node.test.ts` enforces layout (L), evidence (E),
 drift (D), guide (G) and surface (S) rules on every provider folder;
@@ -140,7 +137,6 @@ two-space indentation and a terminal newline for its digest. Do not retain
 `openapi.document.json` for these pins. Both paths refuse changed original
 bytes or a mismatched primary pin; the generated module separately records
 the conversion's digest, so normalizer or summary changes make it stale.
-This supersedes Decision 0011's retained-conversion requirement for Discovery.
 Frozen measurements read the provider-owned original and validate it against
 `test/fixtures/google-discovery/manifest.json`. A pin move fails these checks
 by design. In the same reviewed PR, re-measure and update the product's

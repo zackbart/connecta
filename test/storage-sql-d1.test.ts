@@ -177,7 +177,7 @@ function structural(
   return binding;
 }
 
-describe.skipIf(!bindings)("review r1: D1 interruption after physical dispatch", () => {
+describe.skipIf(!bindings)("an abort around D1 dispatch keeps its reason and never replays the write", () => {
   it("INV-7 INV-9: abort right after db.batch dispatch: original reason, write committed (unknown state), never replayed", async () => {
     const db = await fresh();
     const controller = new AbortController();
@@ -235,7 +235,7 @@ describe.skipIf(!bindings)("review r1: D1 interruption after physical dispatch",
   });
 });
 
-describe.skipIf(!bindings)("review r1: D1 binding error identity", () => {
+describe.skipIf(!bindings)("D1 binding throws keep their identity on Promise and native edges", () => {
   it("INV-13: synchronous and asynchronous binding throws keep identity on Promise and native edges", async () => {
     const db = await fresh();
     const sentinel = new TypeError("binding failure carrying secret-value");

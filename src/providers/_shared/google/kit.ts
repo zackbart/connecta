@@ -1,5 +1,5 @@
 import { asRecord, asArray } from "../json.js";
-// Google Workspace on the provider kit (decision 0010; C.7 step 1 under 0011).
+// Google Workspace on the provider kit.
 // Shared by every Workspace product; never its own export. `workspace.ts`
 // keeps shared options, connection parsing and subject resolution;
 // `service-account.ts` keeps the private token exchange and cache.
@@ -549,7 +549,7 @@ export function googleGrant(product: GoogleProduct, connection: WorkspaceConnect
 export const GOOGLE_GRANT_RENEWAL: GrantRenewal = { replayRejection: "answer", writeRenewal: "discard" };
 
 /**
- * Tag the built connector with whose account it acts as (#837, decisions/0006).
+ * Tag the built connector with whose account it acts as (#837).
  * OAuth mode has no subject: core's grant ownership decides whose account.
  */
 export function tagWorkspace(factory: string) {

@@ -69,10 +69,10 @@ export function parseWriteGrants(value: readonly unknown[]): ToolAccess {
 
 export function withWrites(access: ConnectorAccess, writes: ToolAccess): ConnectorAccess {
   if (access.connectorIds === "all") return { ...access, writes };
-  const whole = access.connectorIds.filter((id) => !access.toolAccess?.has(id));
+  const whole = new Set(access.connectorIds.filter((id) => !access.toolAccess?.has(id)));
   const toolAccess = new Map(access.toolAccess);
   for (const [id, tools] of writes) {
-    if (!whole.includes(id)) toolAccess.set(id, new Set([...(toolAccess.get(id) ?? []), ...tools]));
+    if (!whole.has(id)) toolAccess.set(id, new Set([...(toolAccess.get(id) ?? []), ...tools]));
   }
   return {
     connectorIds: [...new Set([...access.connectorIds, ...writes.keys()])],

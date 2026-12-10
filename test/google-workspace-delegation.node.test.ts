@@ -1,3 +1,4 @@
+// Node-only: runs each simulated request in its own node:async_hooks context.
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { docs } from "../src/providers/docs/index.js";
 import { drive } from "../src/providers/drive/index.js";
@@ -87,9 +88,8 @@ import { encryptedCredentialVault } from "../src/credentials.js";
 import type { AuthenticatedIdentity, Connector, ConnectorContext, InboundAuth, KVStorage } from "../src/types.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { sharedGuides } from "../src/skills.js";
-import { activitySink, createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
+import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { GOOGLE_PRODUCTS, googleAccount, type GoogleAccountOptions } from "../src/google-account.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
@@ -858,7 +858,7 @@ describe("over MCP, the subject is the authorization's and nothing else's", () =
 
 // --- Pool owners --------------------------------------------------------------------
 
-describe("pool owners: agents act as the pool's owner, humans as themselves (decisions/0006)", () => {
+describe("pool owners: agents act as the pool's owner, humans as themselves", () => {
   const agent = (name: string): AuthenticatedIdentity => ({
     actor: { kind: "access_token", id: `agent:${name}` },
     subject: { namespace: "connecta:agent", id: name },
@@ -4113,7 +4113,7 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         storage,
         publicUrl: BASE,
         logger: "silent",
-        vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+        vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       });
       const asBob = (url: string) => connecta.fetch(new Request(url, { headers: { Cookie: "__session=bob" } }));
       try {
@@ -4189,7 +4189,7 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         storage,
         publicUrl: BASE,
         logger: "silent",
-        vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+        vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       });
       try {
         for (const [method, path] of [

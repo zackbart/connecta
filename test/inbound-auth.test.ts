@@ -7,7 +7,7 @@ import { encryptedCredentialVault } from "../src/credentials.js";
 import { authorize, authorizeUiIdentity } from "../src/routes/shared.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { InboundAuth } from "../src/types.js";
-import { createTestConnecta } from "./helpers.js";
+import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 
 vi.mock("../src/auth/clerk-transport.js", () => ({
   createByteReadingClerkClient: () => ({
@@ -84,7 +84,7 @@ describe("inbound credential ownership", () => {
       auth: cloudflareAccessAuth(),
       maintainers: ["human"],
       storage,
-      vault: encryptedCredentialVault(storage, btoa("x".repeat(32))),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       publicUrl: BASE,
       logger: "silent",
     });

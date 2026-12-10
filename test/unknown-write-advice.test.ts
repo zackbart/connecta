@@ -25,7 +25,7 @@ import type { AgentRouteNames, Connector, Executor } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { resendWording } from "./fixtures/resend-wording.js";
 import { PRIVATE_KEY } from "./fixtures/rsa.js";
-import { makeRegistry, silentLogger } from "./helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.example";
 
@@ -64,7 +64,7 @@ function catchingProgram(registry: ReturnType<typeof makeRegistry>, address: str
 
 async function vaulted(connectors: Connector[], id: string) {
   const storage = memoryStorage();
-  const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+  const vault = new CredentialVault(storage, TEST_VAULT_KEY);
   await vault.set(id, "sk_test_fixture", "fixture");
   return makeRegistry(connectors, { storage, credentialVault: vault });
 }
@@ -308,7 +308,7 @@ describe("Stripe's 503 overload advice", () => {
   });
 });
 
-describe("resend advice is a segment of its own (round 14)", () => {
+describe("resend advice is a segment of its own", () => {
   it("INV-9: a private argument matching a composite's Stripe advice cannot keep that advice on the unknown write", async () => {
     const { state, registry, args } = await privateComposite();
     const served = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
@@ -342,7 +342,7 @@ describe("resend advice is a segment of its own (round 14)", () => {
   });
 });
 
-describe("a shared token flight gives each caller advice for its write outcome (round 15)", () => {
+describe("a shared token flight gives each caller advice for its write outcome", () => {
   it.each([
     ["write", "docs.create_document", { title: "Review" }, "call_destructive_tool"],
     ["read", "docs.get_document", { documentId: "document_1" }, "call_tool"],

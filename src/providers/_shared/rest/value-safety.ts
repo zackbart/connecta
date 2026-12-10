@@ -146,10 +146,19 @@ export const METADATA_NAMES = [
 ];
 
 /** Keys whose contents are environment variables, whatever their `key` or `type` says. */
-const ENV_CONTAINERS = ["env", "envs", "envvar", "envvars", "newenvvar", "oldenvvar", "sharedenvvar", "sharedenvvars"];
+const ENV_CONTAINERS = new Set([
+  "env",
+  "envs",
+  "envvar",
+  "envvars",
+  "newenvvar",
+  "oldenvvar",
+  "sharedenvvar",
+  "sharedenvvars",
+]);
 const ENV_VALUE_FIELDS = ["value", "vsmValue", "legacyValue", "decryptedValue"];
 /** The fields of a labelled or typed secret record that hold what the label names. */
-const LABELLED_VALUE_FIELDS = [...ENV_VALUE_FIELDS, "args", "text"];
+const LABELLED_VALUE_FIELDS = new Set([...ENV_VALUE_FIELDS, "args", "text"]);
 const URL_PARAM_STRONG = /token|secret|password|passwd|passphrase|signature|jwt|credential|bypass|authorization/i;
 const URL_PARAM_WEAK = /key|auth|code|sig$/;
 const URL_PARAM_ORDINARY =
@@ -172,9 +181,9 @@ const URL_SHAPE = /^[a-z][a-z0-9+.-]*:\/\//i;
 /** What makes a string text rather than one whole URL: whitespace, quotes, escapes, entities, Markdown. */
 const TEXT = /[\s<>"'`\\]|&(?:#|[a-z]+;)|\]\(/i;
 /** The fields of a header, cookie, or query rule that hold the matched or set value. */
-const HEADER_RULE_VALUES = ["value", "values", "args"];
+const HEADER_RULE_VALUES = new Set(["value", "values", "args"]);
 /** Keys whose absolute URL is a route or redirect destination. */
-const DESTINATION_KEYS = ["dest", "destination", "location"];
+const DESTINATION_KEYS = new Set(["dest", "destination", "location"]);
 const MAX_DEPTH = 48;
 
 type JsonRecord = Record<string, unknown>;
@@ -1606,7 +1615,7 @@ function resourcePass(
       let copy = out[partial];
       if (!isRecord(copy)) continue;
       for (const path of [...(innerRule.paths ?? []), ...(innerRule.withheld ?? [])]) copy = applyPath(copy, path);
-      out = { ...out, [partial]: copy };
+      out[partial] = copy;
     }
   }
   const rule = typed(value, resources.key, resources.rules, any);
@@ -1669,7 +1678,7 @@ function heuristic(value: unknown, exempt: Exemptions): unknown {
         out[key] = withheld(item);
       } else if (review?.verdict === "redact") {
         out[key] = withheld(item);
-      } else if (labelled && LABELLED_VALUE_FIELDS.includes(key)) {
+      } else if (labelled && LABELLED_VALUE_FIELDS.has(key)) {
         out[key] = withheld(item);
       } else if (
         exempt.scopeMaps.includes(parent) &&
@@ -1683,21 +1692,21 @@ function heuristic(value: unknown, exempt: Exemptions): unknown {
         out[key] = withheld(item);
       } else if (review?.verdict !== "keep" && !matches(exempt.keep, path) && CREDENTIAL_SUFFIX.test(normalized)) {
         out[key] = scrubStrings(item);
-      } else if (ENV_CONTAINERS.includes(normalized)) {
+      } else if (ENV_CONTAINERS.has(normalized)) {
         // Values go structurally; the rest of the container is still walked.
         out[key] = walk(scrubEnv(item, depth + 1), path, normalized, depth + 1);
       } else if (parent === "deployhooks" && key === "url") {
         out[key] = withheld(item);
       } else if (key === "headers" && destination && isRecord(item)) {
         out[key] = Object.fromEntries(Object.keys(item).map((header) => [header, REDACTED]));
-      } else if (HEADER_RULE_VALUES.includes(key) && headerLike(current)) {
+      } else if (HEADER_RULE_VALUES.has(key) && headerLike(current)) {
         // Any header, cookie, or query rule matches or sets this value,
         // wherever the rule sits and whatever its key's form.
         out[key] = withheld(item);
       } else if (key === "headers" && routeLike(current)) {
         out[key] = headerValues(item);
       } else if (
-        DESTINATION_KEYS.includes(key) &&
+        DESTINATION_KEYS.has(key) &&
         typeof item === "string" &&
         (URL_SHAPE.test(item) || alteredScheme(item))
       ) {
@@ -1736,7 +1745,7 @@ function acceptsCredential(schema: JsonSchema | undefined, depth: number): boole
 /** Whether value safety always withholds or redacts a non-null value at a declared response path (`data[]`, `id`). */
 export type PathWithholds = (path: readonly string[]) => boolean;
 
-const ENV_VALUE_NAMES = ENV_VALUE_FIELDS.map(normalizedName);
+const ENV_VALUE_NAMES = new Set(ENV_VALUE_FIELDS.map(normalizedName));
 
 /** `data[].id` segments as tokens, a list's items as `[]`: `["data", "[]", "id"]`. */
 function tokensOf(segments: readonly string[]): string[] {
@@ -1822,13 +1831,15 @@ export function valueSafety(table: ValueSafetyTable, index: () => OperationIndex
     return Object.hasOwn(table.operations, key) ? table.operations[key] : undefined;
   };
   const hints = new Map<string, PathWithholds>();
-  const redactedNames = Object.entries(fields)
-    .filter(([, review]) => review.verdict === "redact")
-    .map(([name]) => normalizedName(name));
+  const redactedNames = new Set(
+    Object.entries(fields)
+      .filter(([, review]) => review.verdict === "redact")
+      .map(([name]) => normalizedName(name)),
+  );
   const keptNames = Object.entries(fields)
     .filter(([, review]) => review.verdict === "keep")
     .map(([name]) => normalizedName(name));
-  const scopeParents = scopeMaps.map(normalizedName);
+  const scopeParents = new Set(scopeMaps.map(normalizedName));
   return {
     table,
     verdict,
@@ -1850,11 +1861,11 @@ export function valueSafety(table: ValueSafetyTable, index: () => OperationIndex
             : pathWithholds({
                 paths: reviewed?.verdict === "redact" ? reviewed.paths : [],
                 names: (name, parent) =>
-                  redactedNames.includes(name) ||
-                  (env && ENV_VALUE_NAMES.includes(name)) ||
+                  redactedNames.has(name) ||
+                  (env && ENV_VALUE_NAMES.has(name)) ||
                   (parent === "deployhooks" && name === "url") ||
                   // The suffix rule scrubs only strings, so only the whole-value credential rule hints.
-                  (!kept.has(name) && !scopeParents.includes(parent) && containsCredential(name)),
+                  (!kept.has(name) && !scopeParents.has(parent) && containsCredential(name)),
               });
         hints.set(key, hint);
       }

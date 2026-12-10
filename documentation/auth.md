@@ -4393,9 +4393,7 @@ the attached Access credential. `test/sent-secrets.test.ts` checks error and
 encoding behavior, and `test/provider-privacy-journey.node.test.ts` checks
 credential echoes across direct, guest, failure and recovery paths.
 
-[Decision 0007](https://github.com/zackbart/connecta/blob/main/decisions/0007-agent-pool-layout.md)
-explains the pool layout; [decision 0006](https://github.com/zackbart/connecta/blob/main/decisions/0006-pools-are-the-access-model.md)
-explains pools as the access model. `test/identity-write-journey.node.test.ts`
+`test/identity-write-journey.node.test.ts`
 checks real HTTP identity, pool and personal credential isolation;
 `test/identity-scope.test.ts` retains handoff, callback and admission-revocation
 fault probes. `src/storage/keys.ts` owns credential key families.

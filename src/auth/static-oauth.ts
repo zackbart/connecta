@@ -227,7 +227,7 @@ function settingsFor(id: string, config: ApiOAuthConfig, authScope: "shared" | "
   const clientAuthentication =
     config.tokenEndpointAuthMethod ?? (config.clientSecret !== undefined ? "client_secret_basic" : "none");
   if (!CLIENT_AUTHENTICATION.has(clientAuthentication)) {
-    invalid(`tokenEndpointAuthMethod must be ` + '"client_secret_basic", "client_secret_post", or "none".');
+    invalid('tokenEndpointAuthMethod must be "client_secret_basic", "client_secret_post", or "none".');
   }
   if (clientAuthentication === "none" && config.clientSecret !== undefined) {
     throw new Error(
@@ -236,13 +236,13 @@ function settingsFor(id: string, config: ApiOAuthConfig, authScope: "shared" | "
     );
   }
   if (clientAuthentication !== "none" && config.clientSecret === undefined) {
-    invalid(`tokenEndpointAuthMethod ` + `"${clientAuthentication}" needs a clientSecret.`);
+    invalid(`tokenEndpointAuthMethod "${clientAuthentication}" needs a clientSecret.`);
   }
   assertOAuthScope(id, config.scope);
   const authorizationParams: Array<readonly [string, string]> = [];
   for (const [name, value] of Object.entries(config.authorizationParams ?? {})) {
     if (RESERVED_AUTHORIZATION_PARAMS.has(name)) {
-      invalid(`authorizationParams may not set ` + `"${name}"; the authorization request owns it.`);
+      invalid(`authorizationParams may not set "${name}"; the authorization request owns it.`);
     }
     if (typeof value !== "string") {
       invalid(`authorizationParams.${name} must be a string.`);
@@ -278,7 +278,7 @@ function settingsFor(id: string, config: ApiOAuthConfig, authScope: "shared" | "
       invalid(`tokenRequestHeaders has an invalid header name.`);
     }
     if (RESERVED_TOKEN_HEADERS.has(name.toLowerCase())) {
-      invalid(`tokenRequestHeaders may not set ` + `"${name}"; the token request owns it.`);
+      invalid(`tokenRequestHeaders may not set "${name}"; the token request owns it.`);
     }
     if (typeof value !== "string" || value.includes("\r") || value.includes("\n") || value.includes("\0")) {
       invalid(`tokenRequestHeaders.${name} must be a single-line string.`);
@@ -287,7 +287,7 @@ function settingsFor(id: string, config: ApiOAuthConfig, authScope: "shared" | "
   }
   const origins = Array.isArray(config.apiOrigins) ? config.apiOrigins : [];
   if (origins.length === 0) {
-    invalid(`apiOrigins must name at least one ` + "origin; ctx.oauth.fetch sends the access token nowhere else.");
+    invalid("apiOrigins must name at least one origin; ctx.oauth.fetch sends the access token nowhere else.");
   }
   const apiOrigins = new Set<string>();
   for (const origin of origins) {

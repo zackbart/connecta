@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { record } from "../_shared/json.js";
 import { ConnectorCallError } from "../../errors.js";
 import { Refusal, StatusFailure, type VendorErrors } from "../../http/errors.js";
 import type { HatchPageAdapter } from "../../http/hatch-paging.js";
@@ -39,8 +40,6 @@ export const safety = () => ({
   sensitiveFields: { names: [], choice: "drop" as const },
 });
 
-export const record = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 const printableToken = (value: string) => /^[!-~]+$/.test(value);
 

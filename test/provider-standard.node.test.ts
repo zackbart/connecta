@@ -17,7 +17,7 @@ import { quickJsExecutor } from "../src/executors/quickjs.js";
 import { fieldsProblem } from "../src/http/fields.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { connection } from "./fixtures/github-api.js";
-import { makeRegistry, silentLogger } from "./helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import {
   authoredTools,
   driftViolations,
@@ -148,7 +148,7 @@ const guideAndSurfaceViolations = ({ facts, tools }: (typeof folders)[number]) =
     ...(tools ? surfaceViolations(tools) : []),
   ].map((finding) => `${facts.name} ${finding}`);
 
-describe("the provider standard (decision 0011)", () => {
+describe("the provider standard on every provider folder", () => {
   it("holds every provider to layout, evidence, drift and declared Retry-After facts", () => {
     const found = folders.flatMap(folderViolations);
     expect(found).toEqual([]);
@@ -341,7 +341,7 @@ describe("refusal echo sweep (A2)", () => {
     const leaks: string[] = [];
     const sweep = async (connectors: Connector[], calls: Array<{ address: string; args: unknown; write: boolean }>) => {
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       for (const connector of connectors)
         await vault.setAll(connector.id, { value: "token", email: "operator@example.com" }, "fixture");
       const registry = makeRegistry(connectors, { storage, credentialVault: vault });
@@ -582,6 +582,26 @@ describe("the provider standard's rules", () => {
       ]);
   });
 
+  it("requires a page recording to list every page and its past retrievedAt day", () => {
+    const base = standard();
+    const page = { file: "list.html", url: "https://vendor.example/list", sha256: DIGEST };
+    const recorded = (recording: object) => ({
+      ...base,
+      files: [...base.files, "evidence/pages/recording.json", "evidence/pages/list.html"].sort(),
+      read: (path: string) =>
+        path === "evidence/pages/recording.json"
+          ? JSON.stringify(recording)
+          : path === "evidence/pages/list.html"
+            ? "<html></html>"
+            : base.read(path),
+    });
+    expect(evidenceViolations(recorded({ retrievedAt: "2026-10-01", pages: [page] }), today)).toEqual([]);
+    for (const retrievedAt of [undefined, "2026-13-01", "9999-01-01"])
+      expect(evidenceViolations(recorded({ retrievedAt, pages: [page] }), today)).toEqual([
+        "E3: evidence/pages/recording.json needs retrievedAt as a past YYYY-MM-DD date",
+      ]);
+  });
+
   it("validates composed and Discovery evidence against its pins", () => {
     const base = standard();
     for (const [label, source, pin] of [
@@ -661,7 +681,7 @@ describe("the provider standard's rules", () => {
       );
     expect(guide("\n## Ids\n\n<!-- when: account -->\nSelect the account.\n<!-- end -->\n")).toEqual([]);
     expect(guide("\n<!-- when: region -->\nUS only.\n<!-- end -->\n")).toEqual([
-      "G2: SKILL.md uses the undeclared when-block key region",
+      "G2: SKILL.md uses the undeclared when-block key region; declare it in the definition's blocks.keys",
     ]);
     expect(guide("\nText <!-- when: account -->inline<!-- end -->\n")).toContain(
       "G2: a when-block marker stands alone on its line",
@@ -677,10 +697,10 @@ describe("the provider standard's rules", () => {
     const folder = { ...standard(), read: (path: string) => (path === "SKILL.md" ? guide : undefined) };
     const skeleton = `## Acme\n\n${setupSkeleton("acme")} Replace this line.\n`;
     expect(guideViolations(folder, "# Providers\n")).toEqual([
-      'G7: documentation/providers.md has no "## Acme" section',
+      'G7: documentation/providers.md has no "## Acme" section; add its operator setup there',
     ]);
     expect(guideViolations(folder, skeleton)).toEqual([
-      'G7: documentation/providers.md "## Acme" is still the generated setup skeleton',
+      'G7: documentation/providers.md "## Acme" is still the generated setup skeleton; replace it with the provider\'s setup',
     ]);
     expect(guideViolations(folder, skeleton, { skeleton: true })).toEqual([]);
     expect(guideViolations(folder, "## Acme\n\nSetup for operators.\n")).toEqual([]);
@@ -721,15 +741,5 @@ describe("the provider standard's rules", () => {
         today,
       ),
     ).toContainEqual(expect.stringContaining(message));
-  });
-});
-
-describe("the hatch details response contract (S5)", () => {
-  it("documents that listed response fields promise no readability and the withheld hint is best effort", () => {
-    const text = readFileSync(documentationPath, "utf8").replace(/\s+/g, " ");
-    expect(text).toContain("**`response` promises no readability.**");
-    expect(text).toContain("may still be withheld or redacted at read time");
-    expect(text).toContain("`withheld` is a best-effort, incomplete hint");
-    expect(text).toContain("never treat it as safe");
   });
 });

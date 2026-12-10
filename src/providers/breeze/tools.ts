@@ -1,4 +1,4 @@
-import { asArray, asRecord } from "../_shared/json.js";
+import { asArray, asRecord, isRecord } from "../_shared/json.js";
 import { compact } from "../_shared/json.js";
 // Breeze's curated surface: projections and profile encoders earn named tools; the standard hatch supplies coverage.
 import { Effect, Schema } from "effect";
@@ -56,7 +56,7 @@ function projectPerson(value: unknown): JsonRecord {
     nickName: person["nick_name"] || undefined,
     middleName: person["middle_name"] || undefined,
     maidenName: person["maiden_name"] || undefined,
-    details: details && typeof details === "object" && !Array.isArray(details) ? details : undefined,
+    details: isRecord(details) ? details : undefined,
     family: family.length ? family.map(projectFamilyMember) : undefined,
   });
 }

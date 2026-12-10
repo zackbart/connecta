@@ -24,7 +24,7 @@
  * config beside the identity; the mapping never sees an agent. In a pool
  * without an owner the connector is absent for agents (core's scoped
  * registry view hides it), and this provider still fails `auth_required` if
- * one reaches it anyway (decisions/0006). A fixed
+ * one reaches it anyway. A fixed
  * `subject` address is every caller's, owners aside. No tool argument,
  * header, or program can name the subject — every product's base URL is
  * confined beneath `users/me`, or its product's equivalent, so the token's
@@ -328,7 +328,7 @@ export async function subjectFor(
   }
   // An agent has no Workspace account of its own. It acts as the owner of the
   // pool it came through, which core copied from that pool's config, and the
-  // mapping, which answers for people, is never asked about it (decisions/0006).
+  // mapping, which answers for people, is never asked about it.
   // Core's scoped view already hides the connector from an agent without an
   // owner; this refusal is the fallback for any context built without it.
   if (caller.identity.agent !== undefined) {

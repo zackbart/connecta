@@ -1772,9 +1772,8 @@ to exclude server orchestration, Effect and the MCP SDK. The shared
 `InvocationFailure` constructor preserves host error identity across existing
 exports and typed IPC reconstruction.
 
-The earlier alternatives are in [decision history](https://github.com/zackbart/connecta/blob/main/decisions/0001-ethos-verdict-table.md)
-([#267](https://github.com/zackbart/connecta/issues/267),
-[#270](https://github.com/zackbart/connecta/issues/270)).
+The earlier alternatives are in [#267](https://github.com/zackbart/connecta/issues/267)
+and [#270](https://github.com/zackbart/connecta/issues/270).
 
 `test/guest-contract-cases.ts` runs on QuickJS in `test/guest-api-contract-quickjs.node.test.ts`
 and on the Worker adapter with a real Miniflare Loader in `test/guest-api-contract.test.ts`.

@@ -1,3 +1,4 @@
+import { isRecord, nonBlankText, record } from "../_shared/json.js";
 import { decodeBase64 } from "../../bytes.js";
 // Cloudflare's pinned REST contracts, confinement, framing and failure semantics.
 import { responseMedia } from "../_shared/rest/response-media.js";
@@ -245,14 +246,6 @@ const SLASH_PARAMS = ["object_key", "key_name"];
 
 type JsonRecord = Record<string, unknown>;
 
-export function record(value: unknown): JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as JsonRecord) : {};
-}
-
-export function text(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
-
 export function invalid(message: string): never {
   throw new ConnectorCallError("invalid_args", message);
 }
@@ -434,9 +427,9 @@ function scopeIds(call: RestCall): { accounts: string[]; zones: string[]; templa
   scan(record(call.query));
   const body = record(call.body);
   scan(body);
-  const account = text(record(body["account"])["id"]);
+  const account = nonBlankText(record(body["account"])["id"]);
   if (account) accounts.push(account);
-  const zone = text(record(body["zone"])["id"]);
+  const zone = nonBlankText(record(body["zone"])["id"]);
   if (zone) zones.push(zone);
   return { accounts, zones, template };
 }
@@ -777,7 +770,7 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
               });
             }),
           );
-        owner = text(record(record(record(reply.data)["result"])["account"])["id"]) ?? "";
+        owner = nonBlankText(record(record(record(reply.data)["result"])["account"])["id"]) ?? "";
         if (owner) owners.set(zone, owner);
       }
       yield* checked(() => {
@@ -830,7 +823,7 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
             );
           }
           if (key === "POST /zones") {
-            const account = text(record(record(call.body)["account"])["id"]);
+            const account = nonBlankText(record(record(call.body)["account"])["id"]);
             if (!account) invalid("A pinned connector creates a zone only in a pinned account: set body.account.id.");
             assertAccount(account);
           }
@@ -932,7 +925,7 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
         }
       }
       if (rows) {
-        if (!rows.every((item) => typeof item === "object" && item !== null && !Array.isArray(item)))
+        if (!rows.every(isRecord))
           invalid(`${call.op.method} ${call.op.path} takes newline-delimited JSON: send a list of objects.`);
         for (const row of rows) refuseWithheldValues(row, "Cloudflare");
         if (Array.isArray(call.body)) call = { ...call, body: rows.map((item) => JSON.stringify(item)).join("\n") };
@@ -964,12 +957,12 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
     if (!isEnvelope(body)) return undefined;
     const info = record(body["result_info"]);
     if (Object.keys(info).length === 0) return undefined;
-    const rawCursor = text(info["cursor"]) ?? text(record(info["cursors"])["after"]);
+    const rawCursor = nonBlankText(info["cursor"]) ?? nonBlankText(record(info["cursors"])["after"]);
     // Never echo or offer a modified cursor: it would not address the next page.
     const cursor = rawCursor === undefined || withholdEmbeddedUrlsIn(rawCursor) === rawCursor ? rawCursor : undefined;
     if (cursor !== undefined || "cursor" in info || "cursors" in info) {
-      const accepted = operations.contract(call.op).parameters.map((parameter) => parameter.name);
-      const param = accepted.includes("cursor") ? "cursor" : accepted.includes("after") ? "after" : "cursor";
+      const accepted = new Set(operations.contract(call.op).parameters.map((parameter) => parameter.name));
+      const param = accepted.has("cursor") ? "cursor" : accepted.has("after") ? "after" : "cursor";
       const truncated = info["is_truncated"];
       const hasMore = cursor !== undefined && truncated !== false && truncated !== "false";
       return { hasMore, ...(hasMore ? { next: cursor, param } : {}) };

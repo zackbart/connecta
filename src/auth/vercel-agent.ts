@@ -1,3 +1,4 @@
+import { isRecord } from "../json-record.js";
 import { decodeJwt, type JwtResult, type KeyResolver, maxJwtLength, verifyRs256Jwt } from "@zackbart/edge-auth";
 import { decodeBase64url } from "../bytes.js";
 import { authCall, authFlow, authMethod } from "./native.js";
@@ -23,9 +24,7 @@ function jsonObject(part: string): Record<string, unknown> | undefined {
   if (!/^[A-Za-z0-9_-]+(?![\s\S])/.test(part)) return undefined;
   try {
     const value: unknown = JSON.parse(utf8.decode(decodeBase64url(part, true)));
-    return value !== null && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : undefined;
+    return isRecord(value) ? value : undefined;
   } catch {
     return undefined;
   }

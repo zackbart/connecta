@@ -1,3 +1,4 @@
+import { TEST_VAULT_KEY } from "./helpers.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activityHistory } from "../src/activity.js";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
@@ -125,7 +126,7 @@ describe("optional deployment modules", () => {
       if (hung === "status") c.status = vi.fn((ctx) => hang(ctx.signal));
       else c.listTools = vi.fn((ctx) => hang(ctx.signal));
       c.closeScope = vi.fn(async () => {});
-      const vault = encryptedCredentialVault(memoryStorage(), btoa("a".repeat(32)));
+      const vault = encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY);
       await vault.set("shared", "key-1234", "user_operator");
       const app = createConnecta({
         readOnly: false,
@@ -169,7 +170,7 @@ describe("optional deployment modules", () => {
   it("bounds a stalled vault read and closes the connector request scope", async () => {
     const c = connector();
     c.closeScope = vi.fn(async () => {});
-    const vault = encryptedCredentialVault(memoryStorage(), btoa("a".repeat(32)));
+    const vault = encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY);
     let release!: () => void;
     vault.getAll = () =>
       new Promise((resolve) => {
@@ -211,7 +212,7 @@ describe("optional deployment modules", () => {
       executor,
       auth,
       maintainers,
-      vault: encryptedCredentialVault(memoryStorage(), btoa("a".repeat(32))),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
       logger: "silent",
       publicUrl: BASE,
     });
@@ -247,7 +248,7 @@ describe("optional deployment modules", () => {
       auth,
       maintainers: ["user_maintainer"],
       pools: { team: { tools: ["oauth"], members: ["user_operator"] } },
-      vault: encryptedCredentialVault(memoryStorage(), btoa("a".repeat(32))),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
       logger: "silent",
       publicUrl: BASE,
     });

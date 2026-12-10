@@ -10,7 +10,7 @@
 // (`expansions: false`): Stripe answers an id unless the caller expands it,
 // and the field review and heuristic apply to whatever an expansion returns.
 //
-// The decisions against the bar (decision 0005, "Value safety"):
+// The decisions against the value-safety bar:
 //
 // - Refused: operations whose purpose is to hand out a credential. Ephemeral
 //   keys and Terminal connection tokens are API credentials; account links

@@ -189,7 +189,7 @@ async function loadEnvFile(path) {
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
     if (code === "ENOENT") return;
-    throw new Error(`--dotenv file could not be read${code ? ` (${code})` : ""}.`);
+    throw new Error(`--dotenv file could not be read${code ? ` (${code})` : ""}.`, { cause: error });
   }
   const parsed = parseEnv(text);
   for (const name of DOCTOR_CREDENTIALS) {

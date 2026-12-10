@@ -7,7 +7,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import type { AuthResult, Connector, KVStorage } from "../src/types.js";
 import fixture from "./fixtures/access-tokens-v023.json";
 import { calcApi, fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { createTestConnecta } from "./helpers.js";
+import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth, TEST_MACHINE_NAMESPACE } from "./helpers/machine-auth.js";
 
 const BASE = "https://connecta.test";
@@ -160,7 +160,7 @@ describe("agent token slots", () => {
     const member = { ...fakeClerkAuth({ token: "member", userId: "member" }), activityActorNamespace: owner.namespace };
     const app = createTestConnecta({
       connectors: [calcApi()],
-      vault: new CredentialVault(storage, btoa("x".repeat(32))),
+      vault: new CredentialVault(storage, TEST_VAULT_KEY),
       auth: [human, member, machineAuth("static")],
       // The machine principal is a maintainer too, so its refusal is the
       // interactive-user requirement, not the maintainer gate.

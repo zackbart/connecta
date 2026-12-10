@@ -224,7 +224,7 @@ function installBridge(
       try {
         json = JSON.stringify({ ok: true, value });
       } catch (err) {
-        throw new Error(`Host result from ${label} could not be serialized: ${msg(err)}`);
+        throw new Error(`Host result from ${label} could not be serialized: ${msg(err)}`, { cause: err });
       }
       if (utf8Length(json, MAX_HOST_RESULT_BYTES) > MAX_HOST_RESULT_BYTES) {
         throw new Error(`Host result from ${label} exceeds the ${MAX_HOST_RESULT_BYTES}-byte serialized bridge limit.`);

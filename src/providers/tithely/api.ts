@@ -1,5 +1,5 @@
 import { Routes, routePhrases } from "../../agent-routes.js";
-import { asRecord, asArray } from "../_shared/json.js";
+import { asRecord, asArray, text } from "../_shared/json.js";
 // Tithe.ly's giving API (v1) as a kit vendor: the operations,
 // what its statuses mean, its credential, its in-band refusal, the probe, and
 // the value-safety review. Facts from the per-operation reference at
@@ -488,7 +488,7 @@ function detailFor(payload: unknown, status: number): string {
 }
 
 /**
- * What Tithe.ly's 401, 403 and 404 mean (decision 0011 S4). It documents no
+ * What Tithe.ly's 401, 403 and 404 mean. It documents no
  * status, so each rule says what it cannot know; its error bodies carry no
  * machine-readable code, and nothing documents that it checks keys before
  * acting, so a write answered 401 has an unknown outcome. Every other status
@@ -596,10 +596,6 @@ export function tithelySafety(sensitiveFields: SafetyOptions["sensitiveFields"])
 const failed = (error: ConnectorCallError) => Effect.fail(new Refusal({ error }));
 
 export type JsonRecord = Record<string, any>;
-
-export function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 /**
  * The entity inside an envelope, with the envelope's own id folded in. Single

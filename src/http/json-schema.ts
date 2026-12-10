@@ -145,8 +145,7 @@ function exactChecks(ast: SchemaAST.AST, seen = new Set<SchemaAST.AST>()): void 
       for (const member of ast.types) exactChecks(member, seen);
       return;
     case "Suspend":
-      exactChecks(ast.thunk(), seen);
-      return;
+      return exactChecks(ast.thunk(), seen);
     case "String":
     case "Number":
     case "Boolean":

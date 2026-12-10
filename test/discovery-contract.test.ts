@@ -37,7 +37,7 @@ async function searchBoth(registry: RegistryView, args: CatalogSearchArgs) {
   return top;
 }
 
-describe("Phase 2 discovery usage-history regressions (#706, #703)", () => {
+describe("discovery search pages grant-scoped results, ranks exact names first, and withholds private catalog error text", () => {
   it.each(["json", "compact", "typescript"] as const)(
     "returns one flat page from both search paths with %s schemas",
     async (includeSchemas) => {

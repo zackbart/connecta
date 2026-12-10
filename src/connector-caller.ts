@@ -9,7 +9,7 @@
 //   Workspace through domain-wide delegation (`src/providers/_shared/google/`) — which
 //   hand the identity to a deployment-config function that names the
 //   downstream subject (PRINCIPLES.md INV-3, #678), or, for an agent, use the
-//   admitted pool's configured owner (decisions/0006), and the scoped registry
+//   admitted pool's configured owner, and the scoped registry
 //   view hides the connector from an agent whose pool has none. The provider never
 //   decides whose account to open; config does, from this.
 //
@@ -37,7 +37,7 @@ export interface ConnectorCaller {
   pool?: string;
   /**
    * That pool's configured `owner`, the Workspace address an agent acts as
-   * (decisions/0006). Core copies it from the admitted pool's config; no
+   * Core copies it from the admitted pool's config; no
    * request can set it, and humans never act as it.
    */
   poolOwner?: string;

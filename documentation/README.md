@@ -71,8 +71,7 @@ Contributor references describe implementation and test evidence; deployment
 operators can use the task procedures above without a source checkout.
 
 The [changelog](../CHANGELOG.md) records shipped releases.
-[Decisions](https://github.com/zackbart/connecta/tree/main/decisions) explain
-history and may be superseded. [Spec coverage](https://github.com/zackbart/connecta/blob/main/spec/coverage.json)
+[Spec coverage](https://github.com/zackbart/connecta/blob/main/spec/coverage.json)
 records implemented support, gaps, and test evidence. The [0.35.0 rework #703](https://github.com/zackbart/connecta/issues/703) is
 completed. [Open issues](https://github.com/zackbart/connecta/issues?q=is%3Aissue+is%3Aopen)
 describe planned work; do not turn their goals into claims of shipped behavior.

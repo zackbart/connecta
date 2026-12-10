@@ -5,6 +5,7 @@ import { list, read, write } from "../../http/tools.js";
 import type { Connection } from "../../http/vendor.js";
 import { RequestSecrets } from "../../http/services.js";
 import type { JsonSchema } from "../../types.js";
+import { nonBlankText, record } from "../_shared/json.js";
 import { checked, schema } from "../_shared/rest/kit.js";
 import type { Operation } from "../_shared/rest/operation-index.js";
 import { inspectGraphqlQuery } from "./lib/graphql.js";
@@ -17,8 +18,6 @@ import {
   HEADERS,
   RawUpload,
   bytesFromBase64,
-  record,
-  text,
   invalid,
   describeErrors,
   CLOUDFLARE_ID,
@@ -289,8 +288,8 @@ export function cloudflareTools({
                 if (Number(value !== undefined) + Number(bytes !== undefined) !== 1) {
                   invalid(`Multipart part ${name} needs exactly one of text or base64.`);
                 }
-                const fileName = text(part["fileName"]);
-                const type = text(part["contentType"]);
+                const fileName = nonBlankText(part["fileName"]);
+                const type = nonBlankText(part["contentType"]);
                 if (fileName || type || bytes !== undefined) {
                   const blob = new Blob([value ?? bytesFromBase64(bytes!, `part ${name}`)], {
                     type: type ?? "application/octet-stream",
@@ -304,7 +303,7 @@ export function cloudflareTools({
             } else {
               upload = new RawUpload(
                 textBody ?? bytesFromBase64(base64Body!, "base64Body"),
-                text(args["contentType"]) ??
+                nonBlankText(args["contentType"]) ??
                   (textBody !== undefined ? "text/plain; charset=utf-8" : "application/octet-stream"),
               );
             }

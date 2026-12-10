@@ -14,7 +14,7 @@ import { encryptedCredentialVault } from "../src/credentials.js";
 import { CONNECTOR_INVENTORY_MAX_BYTES } from "../src/execute.js";
 import { calcApi, fakeClerkAuth, makeDeployment, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { connectorWith } from "./fixtures/connectors.js";
-import { createTestConnecta, required } from "./helpers.js";
+import { createTestConnecta, required, TEST_VAULT_KEY } from "./helpers.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
 
 import type { ActivityStore, ToolCallActivityEvent } from "../src/activity.js";
@@ -27,7 +27,6 @@ import { machineAuth } from "./helpers/machine-auth.js";
 
 const TOKEN = "test-token-123";
 const BASE = "https://connecta.test";
-const CREDENTIAL_KEY = "DQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0=";
 
 function recoverableStaticConnector(): Connector {
   return api("static", {
@@ -784,7 +783,7 @@ describe("server /mcp end-to-end", () => {
       ],
       storage: memoryStorage(),
       publicUrl: BASE,
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
     const failed = await readJsonRpc(

@@ -1,4 +1,4 @@
-// The maintained guide of decision 0011 (G): `SKILL.md`'s body with its
+// The maintained guide: `SKILL.md`'s body with its
 // `<!-- when: <key> -->` … `<!-- end -->` blocks, followed by a
 // `## Conventions` section rendered from the provider's declarations.
 // `providers:generate` writes both into `skill.generated.ts`, and
@@ -48,7 +48,7 @@ export function parseGuide(source, name) {
     open = marker[1];
     if (open !== undefined) keys.add(open);
   }
-  if (open !== undefined) fail(name, `G2: SKILL.md leaves the when-block ${open} open`);
+  if (open !== undefined) fail(name, `G2: SKILL.md leaves the when-block ${open} open; close it with <!-- end -->`);
   return { body, instructionsHeading: metadata.instructionsHeading, keys };
 }
 
@@ -106,8 +106,7 @@ export function checkToolBlocks({ name, tools = [], keys = [], toolBlocks }) {
 }
 
 /**
- * The generated `## Conventions` (decision 0011, amended by the note under its
- * G): only what this provider's declarations say that no schema, hatch
+ * The generated `## Conventions`: only what this provider's declarations say that no schema, hatch
  * description or typed refusal already tells the agent at the point of use. A
  * rule common to every provider belongs at that point of use instead. `kit` is
  * the definition's `ProviderKitFacts`: hatch verdicts, error meanings, the

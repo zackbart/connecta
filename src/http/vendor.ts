@@ -724,7 +724,7 @@ const METHODS = ["get", "head", "post", "put", "patch", "delete"] as const;
 
 /**
  * Every operation of `manifest(vendor)` as `"METHOD /path"`, sorted: the
- * `operations` of decision 0011's `ProviderKitFacts`, which
+ * `operations` of `ProviderKitFacts`, which
  * `providers:generate` writes into `drift.json`'s `generated.operations`.
  */
 export function operations(vendor: Vendor): string[] {

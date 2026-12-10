@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import { operationActivity } from "./operation-activity.js";
 import { SkillLookupError, SkillRequestError } from "./skills.js";
 import { skillLookupRecovery, utilityRecovery } from "./utility-recovery.js";
@@ -1100,7 +1101,7 @@ function sandboxProvider(
   const call = (address: unknown, args: unknown, options?: unknown) =>
     Effect.gen(function* () {
       let timeout: unknown;
-      if (address !== null && typeof address === "object" && !Array.isArray(address)) {
+      if (isRecord(address)) {
         const request = address as Record<string, unknown>;
         if (
           args !== undefined ||
@@ -1311,7 +1312,7 @@ function sandboxProvider(
           if (transfer) {
             id = transfer.id;
             options = { offset: transfer.offset, maxBytes: PROGRAM_RESULT_PAGE_BYTES };
-          } else if (id !== null && typeof id === "object" && !Array.isArray(id)) {
+          } else if (isRecord(id)) {
             id = (id as { resultId?: unknown }).resultId;
           }
           if (
@@ -1405,11 +1406,7 @@ function sandboxProvider(
               "invalid_args",
               'Use connecta.skill("usage") or connecta.skill("connector:<id>") with an exact skill name; the skills tool lists names.',
             );
-          const file =
-            shape?.file ??
-            (options && typeof options === "object" && !Array.isArray(options)
-              ? (options as { file?: unknown }).file
-              : undefined);
+          const file = shape?.file ?? (isRecord(options) ? (options as { file?: unknown }).file : undefined);
           if (
             (options !== undefined && (options === null || typeof options !== "object")) ||
             (file !== undefined && typeof file !== "string")
@@ -1496,7 +1493,7 @@ function sandboxProvider(
               "Native content is not inline. If result.contentResult has a resultId, read it with connecta.result and reduce it. Otherwise return the available data or report that native output is unavailable.",
             );
           }
-          if (block !== null && typeof block === "object" && !Array.isArray(block) && "ref" in block) {
+          if (isRecord(block) && "ref" in block) {
             const reference = block as { ref: unknown; index?: unknown };
             const native = typeof reference.ref === "string" ? nativeResults.get(reference.ref) : undefined;
             if (

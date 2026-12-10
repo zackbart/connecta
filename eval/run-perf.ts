@@ -1,10 +1,3 @@
-/**
- * `pnpm run eval:perf [--runs 1] [--samples 5] [--update-baseline] [--out path]`
- * measures the built package: the root bundle a Worker ships, and the request
- * matrix in eval/perf/matrix.ts. Each cell runs in its own process. Its
- * deterministic counts are checked against eval/baselines/perf.json; latency
- * is printed and written to the results file only. No LLM, no network.
- */
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -14,14 +7,29 @@ import { assertBuiltPackage } from "./perf/built.js";
 import { baselineDifferences, baselineOf, formatBaseline } from "./perf/compare.js";
 import { CELLS, OPERATIONS, type Cell, type CellResult } from "./perf/matrix.js";
 import type { PerfResultFile } from "./report/summary.js";
-import { flags, ROOT, runMeta, stamp } from "./support/meta.js";
+import { cli } from "./support/cli.js";
+import { ROOT, runMeta, stamp } from "./support/meta.js";
 
 const BASELINE = join(ROOT, "eval", "baselines", "perf.json");
 const CELL_SCRIPT = join(ROOT, "eval", "perf", "cell.ts");
 const CELL_TIMEOUT_MS = 180_000;
 const RESULT_MARKER = "PERF_RESULT ";
 
-const args = flags(process.argv.slice(2));
+const args = cli(process.argv.slice(2), {
+  command: "eval:perf",
+  summary: [
+    "Measures the built package after `pnpm run build`: the root bundle a Worker ships, and the request matrix",
+    "in eval/perf/matrix.ts, one process per cell. Counts must equal eval/baselines/perf.json exactly; latency",
+    "is printed and written to the results file only. A change that moves a count reruns with",
+    "--update-baseline in the same PR and says which counts moved and why. No model, no network.",
+  ].join("\n"),
+  options: {
+    "runs <n>": "repeat the matrix n times; any differing count fails (default 1)",
+    "samples <n>": "latency samples per operation; never moves a count (default 5)",
+    "update-baseline": "rewrite eval/baselines/perf.json; refused while runs disagree",
+    "out <path>": "result JSON (default eval/results/perf-<time>.json)",
+  },
+});
 const runs = Number(args.get("runs") ?? 1);
 const samples = Number(args.get("samples") ?? 5);
 if (!Number.isInteger(runs) || runs < 1) throw new Error("--runs must be a positive integer");

@@ -1,3 +1,4 @@
+import { record } from "../_shared/json.js";
 import { Effect, Schema } from "effect";
 import { ConnectorCallError } from "../../errors.js";
 import { Refusal, StatusFailure, type VendorErrors } from "../../http/errors.js";
@@ -31,8 +32,6 @@ export const safety = () => ({
   reviewed: restSafety(reviewed, index),
   sensitiveFields: { names: [], choice: "drop" as const },
 });
-const object = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const printableToken = (value: string) => /^[!-~]+$/.test(value);
 
 const page: HatchPageAdapter = {
@@ -49,7 +48,7 @@ const page: HatchPageAdapter = {
     return cursor;
   },
   next(data) {
-    const body = object(data);
+    const body = record(data);
     if (body.hasMore === false && (body.cursor === null || body.cursor === undefined)) return null;
     if (body.hasMore === true && typeof body.cursor === "string" && body.cursor.trim()) {
       try {
@@ -159,7 +158,7 @@ export const errors: VendorErrors = {
 
 /** Validate framing, independently of optional response fields and the caller's field selection. */
 export const result: ConnectionOptions["result"] = (body, answer) => {
-  const root = object(body);
+  const root = record(body);
   const path = answer.operation.template;
   const key =
     path === "/v1/notes"

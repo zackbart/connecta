@@ -1,4 +1,4 @@
-import { isRecord } from "../_shared/json.js";
+import { nonBlankText, record } from "../_shared/json.js";
 // Vercel's pinned contract, authentication, failures and value-safety boundary.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError, tokenPrefix } from "../../errors.js";
@@ -37,14 +37,6 @@ const READ_POSTS: readonly RestReadPost[] = [
 ];
 
 export type JsonRecord = Record<string, unknown>;
-
-export function record(value: unknown): JsonRecord {
-  return isRecord(value) ? value : {};
-}
-
-export function text(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
 
 export function invalid(message: string): never {
   throw new ConnectorCallError("invalid_args", message);
@@ -115,9 +107,11 @@ export const vercelErrors: VendorErrors = {
   detail: ({ body, status, withheld, facts }) => {
     const root = record(withholdEmbeddedUrlsIn(body));
     const error = record(root["error"]);
-    const code = text(error["code"]);
+    const code = nonBlankText(error["code"]);
     const message =
-      text(error["message"])?.trim() ?? text(root["message"])?.trim() ?? `Vercel returned HTTP ${status}.`;
+      nonBlankText(error["message"])?.trim() ??
+      nonBlankText(root["message"])?.trim() ??
+      `Vercel returned HTTP ${status}.`;
     const reviewed = withheld ? facts["code"] : reviewedCode(code);
     const detail =
       tokenPrefix(code ? `Vercel ${code}: ${message}` : message, 1_000) || `Vercel returned HTTP ${status}.`;
@@ -221,10 +215,10 @@ export const named = [currentUser, teams, projects, projectEnv, upsertEnv, updat
 const canonicalTemplate = (path: string) => path.replace(/:([^/]+)/g, "{$1}");
 
 /** Exact operation/media pairs from the pin; named logs also accept bounded equivalents. */
-const LOG_PATHS = [
+const LOG_PATHS = new Set([
   "/v3/deployments/{idOrUrl}/events",
   "/v1/projects/{projectId}/deployments/{deploymentId}/runtime-logs",
-];
+]);
 const FRAMED_MEDIA: Readonly<Record<string, readonly string[]>> = {
   "GET /v1/billing/charges": ["application/jsonl"],
   "GET /v1/billing/contract-commitments": ["application/jsonl"],
@@ -250,7 +244,7 @@ export const VercelApi = {
         (FRAMED_MEDIA[`${operation.method} ${path}`]?.includes(media) ||
           (operation.method === "GET" &&
             operation.flags?.["log"] &&
-            LOG_PATHS.includes(path) &&
+            LOG_PATHS.has(path) &&
             /^(?:application\/(?:json|[^/]+\+json|x-ndjson|jsonl))$/.test(media)))
         ? ("text" as const)
         : undefined;
@@ -488,7 +482,11 @@ export const probe = {
     if (pin) return `Authenticated for pinned team ${pin.teamId}.`;
     const payload = record(data);
     const user = record(payload["user"] ?? payload);
-    const identity = text(user["username"]) ?? text(user["email"]) ?? text(user["name"]) ?? text(user["id"]);
+    const identity =
+      nonBlankText(user["username"]) ??
+      nonBlankText(user["email"]) ??
+      nonBlankText(user["name"]) ??
+      nonBlankText(user["id"]);
     return `Authenticated as ${identity ?? "a Vercel user"}.`;
   },
   failure: (error: ConnectorCallError) => ({
@@ -618,17 +616,19 @@ export const VERCEL_PAGES: NonNullable<HatchDeclaration["pages"]> = Object.fromE
   vercelIndex.ops.flatMap((op) => {
     if (VERCEL_VERDICTS[`${op.method} ${op.path}`] !== "read") return [];
     const names = queryNamesOf(vercelIndex, op),
-      fields = vercelIndex
-        .fields(op)
-        .filter((f) => f.in === "response")
-        .map((f) => f.path);
-    if (fields.includes("pagination")) {
+      fields = new Set(
+        vercelIndex
+          .fields(op)
+          .filter((f) => f.in === "response")
+          .map((f) => f.path),
+      );
+    if (fields.has("pagination")) {
       if (names.has("until")) return [[`${op.method} ${op.path}`, paginationPage("until", true)]];
       if (names.has("next")) return [[`${op.method} ${op.path}`, paginationPage("next")]];
       if (names.has("cursor")) return [[`${op.method} ${op.path}`, paginationPage("cursor")]];
     }
     for (const key of ["nextCursor", "cursor", "next"])
-      if (fields.includes(key) && (names.has(key) || (key === "nextCursor" && names.has("cursor"))))
+      if (fields.has(key) && (names.has(key) || (key === "nextCursor" && names.has("cursor"))))
         return [
           [
             `${op.method} ${op.path}`,

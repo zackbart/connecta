@@ -1,3 +1,4 @@
+import { isRecord } from "../_shared/json.js";
 import { Effect } from "effect";
 import { RequestSecrets } from "../../http/services.js";
 import type { ConnectOptions } from "../../http/vendor.js";
@@ -23,7 +24,7 @@ export function docsSafety(operations: readonly Operation[]): SafetyOptions {
           return Object.fromEntries(
             Object.entries(value).map(([key, child]) => [
               key,
-              key === "imageProperties" && child && typeof child === "object" && !Array.isArray(child)
+              key === "imageProperties" && isRecord(child)
                 ? Object.fromEntries(
                     Object.entries(child).map(([field, item]) => [
                       field,

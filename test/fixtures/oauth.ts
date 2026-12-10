@@ -1,14 +1,15 @@
+import { TEST_VAULT_KEY } from "../helpers.js";
 import { oauthStateDigest } from "../../src/auth/downstream-oauth.js";
 import { encryptedCredentialVault } from "../../src/credentials.js";
 import { identityStorageKey } from "../../src/identity.js";
 import { fakeClerkAuth } from "./http.js";
 import { registerTestMaintainer } from "../helpers/machine-auth.js";
-import { BASE, CLERK_OPTIONS, CREDENTIAL_KEY } from "./ui.js";
+import { BASE, CLERK_OPTIONS } from "./ui.js";
 import { oauthFlowKeys, oauthGrantKeys } from "../../src/storage/keys.js";
 import type { KVStorage } from "../../src/types.js";
 import type { Connecta } from "../../src/index.js";
 
-export const oauthVault = (storage: KVStorage) => encryptedCredentialVault(storage, CREDENTIAL_KEY);
+export const oauthVault = (storage: KVStorage) => encryptedCredentialVault(storage, TEST_VAULT_KEY);
 
 /** A verified browser session for tests of the callback's downstream behavior. */
 export const callbackAuth = registerTestMaintainer(

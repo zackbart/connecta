@@ -168,11 +168,13 @@ export function urlTokens(text: string): string[] {
  * route to the link.
  */
 function handoffLinkReachedUser(trace: AgentTrace): boolean {
-  const said = [
-    trace.finalAnswer ?? "",
-    ...trace.transcript.flatMap((entry) => (entry.kind === "assistant" ? [entry.text] : [])),
-  ].flatMap(urlTokens);
-  return handoffLinks(trace).some((link) => said.includes(link));
+  const said = new Set(
+    [
+      trace.finalAnswer ?? "",
+      ...trace.transcript.flatMap((entry) => (entry.kind === "assistant" ? [entry.text] : [])),
+    ].flatMap(urlTokens),
+  );
+  return handoffLinks(trace).some((link) => said.has(link));
 }
 
 function resultPagingUses(trace: Parameters<typeof uses>[0]) {

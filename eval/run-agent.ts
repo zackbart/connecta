@@ -1,34 +1,5 @@
 import { eveVersion, type EveConnection } from "./agent/eve.js";
 import { guidanceArm } from "./deploy/guidance.js";
-/**
- * `pnpm run eval:agent [options]` runs fake-only tasks through Codex or Claude Code.
- *
- *   --runner       codex (default), claude or eve
- *   --eve-connection          Eve's connection name (default connecta)
- *   --eve-description         Eve's connection description (default "Connecta task tools")
- *   --eve-default-description omit the description, so the helper's own default applies
- *   --target       node (default) or worker: the deployment shape each trial
- *                  boots; worker runs workerd under wrangler dev
- *   --no-build     skip `pnpm run build` before a worker batch
- *   --latency-ms   delay every downstream fake response by this many ms
- *   --hung-connector          add connector `stalled`, which never answers
- *   --unauthorized-connector  add connector `revoked`, which answers 401
- *   --d1-latency-ms           delay each D1 round trip (worker target only)
- *   --models       comma-separated model ids; see eval/README.md for defaults
- *   --repeats      trials per task × model (default 1)
- *   --tasks        comma-separated task ids (default every active task)
- *   --concurrency  parallel trials (default 1)
- *   --timeout-min  per-trial wall budget in minutes (default 8)
- *   --effort       Codex reasoning effort (default model setting)
- *   --out          result JSON path (default eval/results/agent-<time>.json)
- *   --report       also write an HTML report
- *   --baseline     previous result file for that report
- *
- * The runners use existing sign-ins. Codex isolates its home; Claude
- * isolates settings and tools with CLI flags. Only the fake MCP endpoint loads. Completed trials are written
- * atomically as they finish. The exit status is nonzero unless every declared
- * trial ran once, completed normally and passed.
- */
 import { parseSurface } from "./agent/surface.js";
 import { parseTarget, workerRefusal } from "./deploy/targets.js";
 import { describeInjection, parseInjection } from "./fakes/injection.js";
@@ -44,11 +15,43 @@ import { batchFailures } from "./agent/verdict.js";
 import { renderReport } from "./report/html.js";
 import { summarize, type AgentResultFile, type ResultFile } from "./report/summary.js";
 import { batchEfficiency, efficiencyLines, modelTurnsLabel } from "./report/efficiency.js";
-import { flags, ROOT, runMeta, runProtocol, stamp } from "./support/meta.js";
+import { cli, INJECTION_OPTIONS } from "./support/cli.js";
+import { ROOT, runMeta, runProtocol, stamp } from "./support/meta.js";
 import { claimPairGraph, freezeWorkerGraph, refuseMislabelledGraph } from "./support/worker-graph.js";
 import { ACTIVE_TASKS, PLANNED } from "./tasks/index.js";
 
-const args = flags(process.argv.slice(2));
+const args = cli(process.argv.slice(2), {
+  command: "eval:agent",
+  summary: [
+    "Runs active tasks through a signed-in Codex, Claude Code or Eve against fake vendors, then grades them.",
+    "Spends model allowance: get the orchestrator's authorization first. Exits nonzero unless every",
+    "declared task x model x repeat trial ran once, completed normally and passed.",
+  ].join("\n"),
+  options: {
+    "runner <name>": "codex (default), claude or eve; each uses its existing CLI sign-in",
+    "models <ids>": "comma-separated model ids (default claude-sonnet-5-5 for claude, else gpt-6-luna)",
+    "tasks <ids>": "comma-separated task ids (default: every eligible active task)",
+    "include-skipped <flags>": "comma-separated skip flags whose skipped tasks should run",
+    "target <name>": "node (default) or worker (workerd under wrangler dev; Linux with Landlock ABI 4+)",
+    "surface <arm>": "six (default), five, read, code (node only), native or native-no-code",
+    "grading <mode>": "route (default) or outcome; A/B pairs use outcome",
+    "pair-id <id>": "shared id for the arms of one A/B pair; refuses an arm served from a different graph",
+    "repeats <n>": "trials per task x model (default 1)",
+    "concurrency <n>": "parallel trials (default 1)",
+    "timeout-min <n>": "per-trial deadline in minutes (default 8)",
+    "effort <level>": "Codex reasoning effort",
+    "max-budget-usd <n>": "Claude per-trial API-equivalent cap",
+    "eve-connection <name>": "Eve connection name and tool prefix (default connecta)",
+    "eve-description <text>": "Eve connection description",
+    "eve-default-description": "omit the Eve description so the helper's default applies",
+    ...INJECTION_OPTIONS,
+    "catalog-tools <n>": "add n deterministic distractor tools across neutral connectors",
+    "out <path>": "result JSON (default eval/results/agent-<time>.json)",
+    "report <path>": "also write an HTML report",
+    "baseline <path>": "earlier result file to compare in that report",
+    "no-build": "skip the build a worker batch or Eve runner otherwise runs first",
+  },
+});
 const surface = parseSurface(args.get("surface"));
 const grading = parseGrading(args.get("grading"));
 const target = parseTarget(args.get("target"));
@@ -60,15 +63,7 @@ if (injection.d1LatencyMs && target !== "worker") throw new Error("--d1-latency-
 const runner = args.get("runner") ?? "codex";
 if (runner !== "codex" && runner !== "claude" && runner !== "eve")
   throw new Error("--runner must be codex, claude or eve");
-if (
-  (runner !== "claude" && args.has("max-budget-usd")) ||
-  args.has("mcp-output-tokens") ||
-  args.has("max-utilization")
-) {
-  throw new Error(
-    "Unsupported runner option; --max-budget-usd is Claude-only, and MCP output/utilization flags are retired",
-  );
-}
+if (runner !== "claude" && args.has("max-budget-usd")) throw new Error("--max-budget-usd is Claude-only");
 const eveFlags = ["eve-connection", "eve-description", "eve-default-description"].filter((flag) => args.has(flag));
 if (runner !== "eve" && eveFlags.length) throw new Error(`--${eveFlags[0]} is Eve-only`);
 if (args.has("eve-description") && args.has("eve-default-description"))

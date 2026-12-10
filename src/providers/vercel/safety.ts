@@ -190,7 +190,7 @@ const absent = {
     ],
   },
 };
-// Vercel's reviewed value-safety table (decision 0005, "Value safety"), on the
+// Vercel's reviewed value-safety table, on the
 // shared mechanism in `../_shared/rest/value-safety.ts`.
 //
 // No tool response, success or error, returns a credential (API, service, or

@@ -12,7 +12,7 @@ import { redactSentSecrets } from "../../sent-secrets.js";
 import type { ConnectorContext } from "../../types.js";
 import { googleClient, type GoogleRequest, type GoogleRequestOptions } from "../_shared/google/kit.js";
 import { clampText } from "../_shared/google/result-size.js";
-import { asArray, asRecord, compact } from "../_shared/json.js";
+import { asArray, asRecord, compact, text } from "../_shared/json.js";
 import { calendarIndex } from "./lib/hatch.js";
 
 /** Google's own page maximum is 2,500 events and 250 calendars; a listed row is small, so 50 stays in budget. */
@@ -31,10 +31,6 @@ const MAX_FREE_BUSY_CALENDARS = 50;
 const MAX_NEW_ATTENDEES = 100;
 
 type JsonRecord = Record<string, any>;
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 const contextOf = Effect.gen(function* () {
   const operation = yield* Effect.serviceOption(Operation);

@@ -1,3 +1,5 @@
+import { encodeBase64url } from "../../../bytes.js";
+
 // GitHub downloads PKCS#1 PEMs. WebCrypto imports PKCS#8, so wrap the RSA
 // sequence without interpreting or reserializing its private integers.
 function sequence(tag: number, content: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -79,18 +81,12 @@ export function privateKeyDer(pem: string): Uint8Array<ArrayBuffer> {
   }
 }
 
-function base64url(bytes: Uint8Array): string {
-  let text = "";
-  for (const byte of bytes) text += String.fromCharCode(byte);
-  return btoa(text).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-}
-
 export async function appJwt(appId: string, der: Uint8Array<ArrayBuffer>, now: number): Promise<string> {
   const encoder = new TextEncoder();
   const seconds = Math.floor(now / 1000);
-  const data = `${base64url(encoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })))}.${base64url(encoder.encode(JSON.stringify({ iat: seconds - 60, exp: seconds + 540, iss: appId })))}`;
+  const data = `${encodeBase64url(encoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })))}.${encodeBase64url(encoder.encode(JSON.stringify({ iat: seconds - 60, exp: seconds + 540, iss: appId })))}`;
   const key = await crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, [
     "sign",
   ]);
-  return `${data}.${base64url(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, encoder.encode(data))))}`;
+  return `${data}.${encodeBase64url(new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, encoder.encode(data))))}`;
 }

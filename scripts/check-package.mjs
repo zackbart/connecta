@@ -310,7 +310,7 @@ try {
   // one (scripts/prune-declarations.mjs). Packed, it means pruning stopped.
   if (paths.has("dist/operator-ui/generated.d.ts")) {
     throw new Error(
-      "Packed package ships dist/operator-ui/generated.d.ts; the build " + "should have pruned it as unreachable",
+      "Packed package ships dist/operator-ui/generated.d.ts; the build should have pruned it as unreachable",
     );
   }
 
@@ -926,7 +926,7 @@ if (packedSecret !== "sk_packed_0123456789") throw new Error("packed deadboltSou
   // Strip the comment with the line it annotates; leaving it orphaned above a
   // deleted executor would make the fixture read as a deliberate omission.
   const executorLine =
-    "    // Required: model-written programs run in a bounded QuickJS child.\n" + "    executor: quickJsExecutor(),\n";
+    "    // Required: model-written programs run in a bounded QuickJS child.\n    executor: quickJsExecutor(),\n";
   if (!generatedConfig.includes(executorLine)) {
     throw new Error("Generated deployment is missing its required executor");
   }

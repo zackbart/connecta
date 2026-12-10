@@ -1,4 +1,4 @@
-// The shared value-safety engine (decision 0005, "Value safety"): one path
+// The shared value-safety engine: one path
 // language, one heuristic that is the union of the two former vendor engines,
 // and one error policy, for every REST vendor.
 import { describe, expect, it } from "vitest";

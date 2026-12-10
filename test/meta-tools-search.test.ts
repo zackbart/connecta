@@ -323,7 +323,7 @@ describe("description summaries", () => {
   });
 });
 
-describe("describe recovery", () => {
+describe("recovery when describe fails", () => {
   it("classifies and bounds catalog failures without call-path detail", async () => {
     const unavailable: Connector = connectorWith({
       id: "billing",

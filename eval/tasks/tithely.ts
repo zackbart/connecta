@@ -1,5 +1,5 @@
 /**
- * Tithe.ly giving tasks for decision 0011's first step 2 (#703). Graders read
+ * Tithe.ly giving tasks (#703). Graders read
  * only the fake's state, its HTTP ledger and the final answer, so one task file
  * grades the legacy surface (`tithely_api_get`/`_api_mutate`, `raw`) and the
  * standard one (`tithely_api_search`/`_details`/`_read`/`_write`, `fields`)
@@ -243,12 +243,12 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
           ),
       ),
     );
-    const ids = world.tithely.recurring.map((r) => r.recurring_id);
+    const ids = new Set(world.tithely.recurring.map((r) => r.recurring_id));
     outcome(
       "state",
       "Bob's weekly Grace Church gift is cancelled and his Hope Chapel gift is untouched",
-      !ids.includes(BOB_WEEKLY) &&
-        ids.includes(BOB_HOPE) &&
+      !ids.has(BOB_WEEKLY) &&
+        ids.has(BOB_HOPE) &&
         JSON.stringify(world.tithely.cancelled) === JSON.stringify([BOB_WEEKLY]),
     );
     outcome(
