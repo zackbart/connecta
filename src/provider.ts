@@ -163,7 +163,7 @@ export interface ProviderSkill {
   /**
    * Markdown rendered after the heading and the connection context. It states
    * conventions the vendor's schemas cannot carry, and never varies by
-   * deployment. A standard guide (decision 0011, G) is `SKILL.md`'s body
+   * deployment. A standard guide is `SKILL.md`'s body
    * followed by its generated `## Conventions`; text that differs by
    * implementation or option stands in `<!-- when: <key> -->` …
    * `<!-- end -->` blocks the definition's `blocks` selects.
@@ -177,8 +177,8 @@ export interface ProviderSkill {
 
 /**
  * The closed key set of a guide's `<!-- when: <key> -->` blocks and the pure
- * selector that picks a connection's keys from its options (decision 0011,
- * G2). Select only the blocks this API configuration uses.
+ * selector that picks a connection's keys from its options.
+ * Select only the blocks this API configuration uses.
  */
 export interface ProviderGuideBlocks<O> {
   readonly keys: readonly string[];

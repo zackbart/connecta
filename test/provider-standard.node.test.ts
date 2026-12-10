@@ -148,7 +148,7 @@ const guideAndSurfaceViolations = ({ facts, tools }: (typeof folders)[number]) =
     ...(tools ? surfaceViolations(tools) : []),
   ].map((finding) => `${facts.name} ${finding}`);
 
-describe("the provider standard (decision 0011)", () => {
+describe("the provider standard on every provider folder", () => {
   it("holds every provider to layout, evidence, drift and declared Retry-After facts", () => {
     const found = folders.flatMap(folderViolations);
     expect(found).toEqual([]);
@@ -661,7 +661,7 @@ describe("the provider standard's rules", () => {
       );
     expect(guide("\n## Ids\n\n<!-- when: account -->\nSelect the account.\n<!-- end -->\n")).toEqual([]);
     expect(guide("\n<!-- when: region -->\nUS only.\n<!-- end -->\n")).toEqual([
-      "G2: SKILL.md uses the undeclared when-block key region",
+      "G2: SKILL.md uses the undeclared when-block key region; declare it in the definition's blocks.keys",
     ]);
     expect(guide("\nText <!-- when: account -->inline<!-- end -->\n")).toContain(
       "G2: a when-block marker stands alone on its line",
@@ -677,10 +677,10 @@ describe("the provider standard's rules", () => {
     const folder = { ...standard(), read: (path: string) => (path === "SKILL.md" ? guide : undefined) };
     const skeleton = `## Acme\n\n${setupSkeleton("acme")} Replace this line.\n`;
     expect(guideViolations(folder, "# Providers\n")).toEqual([
-      'G7: documentation/providers.md has no "## Acme" section',
+      'G7: documentation/providers.md has no "## Acme" section; add its operator setup there',
     ]);
     expect(guideViolations(folder, skeleton)).toEqual([
-      'G7: documentation/providers.md "## Acme" is still the generated setup skeleton',
+      'G7: documentation/providers.md "## Acme" is still the generated setup skeleton; replace it with the provider\'s setup',
     ]);
     expect(guideViolations(folder, skeleton, { skeleton: true })).toEqual([]);
     expect(guideViolations(folder, "## Acme\n\nSetup for operators.\n")).toEqual([]);

@@ -2,7 +2,7 @@
 // responses may carry a credential or a stored secret value, so a provider's
 // reviewed value-safety table can be checked for completeness offline.
 //
-// The bar (decision 0005, "Value safety"): no tool response returns a
+// The bar: no tool response returns a
 // credential or a stored secret value unless a reviewed named tool exists to
 // return it. Field-by-field redaction over a whole API cannot converge, so
 // every REST vendor reviews each operation this module flags with a verdict —
@@ -524,7 +524,7 @@ async function exists(path) {
 /**
  * A provider's reviewed table (the export with `operations`) and its
  * acknowledged absent paths, for `providers:spec`, which runs under tsx so it
- * can read TypeScript. Under decision 0011's layout the table is in
+ * can read TypeScript. The table is in
  * `safety.ts` and its `absent` field carries the acknowledgements with their
  * reason.
  */

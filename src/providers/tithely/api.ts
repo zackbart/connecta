@@ -488,7 +488,7 @@ function detailFor(payload: unknown, status: number): string {
 }
 
 /**
- * What Tithe.ly's 401, 403 and 404 mean (decision 0011 S4). It documents no
+ * What Tithe.ly's 401, 403 and 404 mean. It documents no
  * status, so each rule says what it cannot know; its error bodies carry no
  * machine-readable code, and nothing documents that it checks keys before
  * acting, so a write answered 401 has an unknown outcome. Every other status

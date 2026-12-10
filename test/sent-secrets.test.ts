@@ -7,6 +7,7 @@ beforeTransportTest(() => {
 });
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { api } from "../src/connectors/api.js";
 import { remoteMcp, type RemoteMcpAuth } from "../src/connectors/remote-mcp.js";
 import { CatalogService } from "../src/catalog-service.js";
@@ -22,9 +23,9 @@ import { scopes } from "../src/storage/keys.js";
 import { seedGrant } from "./fixtures/oauth.js";
 import type { Connector, ConnectorContext, Executor } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
-import { connectorContext, spyLogger } from "./fixtures/misc.js";
+import { connectorContext, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { modernRequest } from "./fixtures/client-identity.js";
-import { readJsonRpc } from "./fixtures/http.js";
+import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { activitySink, createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
 
 const BASE = "https://connecta.test";
@@ -885,6 +886,77 @@ describe("call-scoped sent credentials", () => {
       }
     },
   );
+
+  it("INV-5: remoteMcp resource headers never redact program arguments or echoes, while auth credentials still do (#1108)", async () => {
+    const project = "project_alpha_123";
+    const context = "tenant_context_456";
+    const token = "REQUEST_BEARER_TOKEN_789";
+    const sent: { args: Record<string, unknown>; project: string | null; mirrored: string | null }[] = [];
+    const server = httpDownstream((mcp) =>
+      mcp.registerTool(
+        "query",
+        {
+          inputSchema: z.object({ projectId: z.string(), scope: z.string(), probe: z.string() }).loose(),
+          annotations: { readOnlyHint: true },
+        },
+        async () => ({ content: [] }),
+      ),
+    );
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const message = request.method === "POST" ? ((await request.clone().json()) as any) : undefined;
+      if (message?.method === "tools/call") {
+        const args = message.params.arguments as Record<string, unknown>;
+        sent.push({
+          args,
+          project: request.headers.get("x-goog-user-project"),
+          mirrored: request.headers.get("mcp-param-x-auth-context"),
+        });
+        const text = `${args.projectId}.dataset|${args.scope}|${request.headers.get("authorization")}`;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { resultType: "complete", content: [{ type: "text", text }] },
+        });
+      }
+      const response = await server.fetch(input instanceof Request ? input.url : input, init);
+      if (message?.method !== "tools/list") return response;
+      const body = (await response.json()) as { result: { tools: { inputSchema: any }[] } };
+      body.result.tools[0]!.inputSchema.properties.scope["x-mcp-header"] = "X-Auth-Context";
+      return Response.json(body, { status: response.status, headers: response.headers });
+    });
+    const executor = scriptedExecutor(async (fns) => {
+      const results: unknown[] = [];
+      for (const probe of ["plain", token, token])
+        results.push(await fns.call!("bq.query", { projectId: project, scope: context, probe }));
+      return results;
+    });
+    const connecta = createTestConnecta({
+      connectors: [
+        remoteMcp("bq", {
+          url: server.url,
+          headers: { "x-goog-user-project": project, "X-Auth-Context": context },
+          auth: { type: "request", token: async () => token },
+          readOnly: true,
+        }),
+      ],
+      auth: [],
+      storage: memoryStorage(),
+      executor,
+      logger: silentLogger,
+    });
+    const rpc = await readJsonRpc(
+      await connecta.fetch(mcpRpc("tools/call", { name: "execute_code", arguments: { code: "async () => null" } })),
+    );
+    expect(rpc.result.isError, JSON.stringify(rpc.result)).toBeUndefined();
+    expect(sent).toHaveLength(3);
+    for (const call of sent)
+      expect(call).toMatchObject({ project, mirrored: context, args: { projectId: project, scope: context } });
+    expect(sent.slice(1).map((call) => call.args.probe)).toEqual(["[redacted]", "[redacted]"]);
+    const text = JSON.stringify(rpc.result);
+    expect(text.split(`${project}.dataset|${context}|[redacted]`).length - 1).toBeGreaterThanOrEqual(3);
+    expect(text).not.toContain(token);
+  });
 
   it("INV-5: api OAuth registers both tokens when a call refreshes its grant", async () => {
     const tokenEndpoint = "https://oauth.api.test/token";

@@ -1,4 +1,4 @@
-// The offline structure of a drift.json record, decision 0011 (D) for
+// The offline structure of a drift.json record for
 // version 2. One validator serves `providers:check` (drift-check.mjs), the
 // provider-standard suite (test/provider-standard.ts, on Node and workerd) and
 // `providers:generate`, which refuses a record before writing it, so a
@@ -123,11 +123,15 @@ export function generatedProblems(recordValue, { files } = {}) {
   const SHA256 = /^sha256:[0-9a-f]{64}$/;
   const generated = recordValue.generated;
   if (!record(generated) || Object.keys(generated).some((key) => !["operations", "evidence"].includes(key))) {
-    found.push("D2: drift.json needs a generated block of operations and evidence only");
+    found.push(
+      "D2: drift.json needs a generated block of operations and evidence only; run pnpm run providers:generate",
+    );
   } else {
     const operations = generated["operations"];
     if (!(sortedUnique(operations) && operations.every((key) => OPERATION.test(key)))) {
-      found.push('D2: generated.operations lists the kit manifest as sorted "METHOD /path" keys');
+      found.push(
+        'D2: generated.operations lists the kit manifest as sorted "METHOD /path" keys; run pnpm run providers:generate',
+      );
     }
     const evidence = generated["evidence"];
     const expected = files && hashedEvidence(files);
@@ -136,7 +140,7 @@ export function generatedProblems(recordValue, { files } = {}) {
       (expected && JSON.stringify(Object.keys(evidence).sort()) !== JSON.stringify(expected.sort())) ||
       !Object.values(evidence).every((digest) => typeof digest === "string" && SHA256.test(digest))
     ) {
-      found.push("D2: generated.evidence holds one sha256 per hashed evidence file");
+      found.push("D2: generated.evidence holds one sha256 per hashed evidence file; run pnpm run providers:generate");
     }
   }
   return found;
@@ -148,7 +152,7 @@ function validateGenerated(record) {
   require(problems.length === 0, problems.join("; "));
 }
 
-/** Reject version-2 evidence that keeps a version-1 shape (decision 0011, D3 and D4). */
+/** Reject version-2 evidence that keeps a version-1 shape. */
 function validateV2Check(record, check, today) {
   require(check && typeof check === "object", "check must be an object");
   const keys = new Set();

@@ -152,8 +152,8 @@ function withFields<A extends { readonly fields?: readonly string[] }>(
 }
 
 /**
- * A read: admitted to call_tool and programs. `fields: true` (decision 0011
- * S5) appends a `fields` argument that narrows the returned record; the input
+ * A read: admitted to call_tool and programs. `fields: true`
+ * appends a `fields` argument that narrows the returned record; the input
  * and output must then be Structs, and a path outside the output's properties
  * is refused before anything is sent.
  */
@@ -200,7 +200,7 @@ export function get<I extends Input, O extends Schema.Top>(
 }
 
 /**
- * A standard list (decision 0011 S2, S3, S5): `{ items, page }`, with the kit
+ * A standard list: `{ items, page }`, with the kit
  * appending `limit` (its declared default and maximum), `cursor` and
  * `fields` to the tool's own filters.
  */

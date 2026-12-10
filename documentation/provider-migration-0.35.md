@@ -661,7 +661,7 @@ sending. Before upgrading, review the [scope and access changes](./deploying.md#
 and restrict each pool to its intended Gmail tools. To retain draft-only writes,
 grant only the intended draft tools and omit `gmail_api_write`.
 
-In 0.35 Gmail is the approved exception to decision 0014's four-hatch default:
+In 0.35 Gmail is the approved exception to the four-hatch default:
 `gmail_api_search`, `gmail_api_details` and `gmail_api_read` are added;
 there is no `gmail_api_write`. Draft writes remain exclusively in
 `create_draft` and `update_draft`; sending is never available. All nine named

@@ -23,12 +23,12 @@ describe planned work; a goal is not a claim that it has shipped.
    one SQLite file on Node.
    Effect stays inside; the published edge speaks Promises.
 6. **Agent-maintained.** Rules that matter are tests. Docs state contracts
-   and point at code. Everything else is a decision record a PR may supersede
-   with an argument. History gets a vote, not a veto.
+   and point at code. Everything else is a choice a PR may supersede with
+   an argument. History gets a vote, not a veto.
 
 ## Non-goals
 
-Revisable by decision record: one deployment serves one tenant; nothing
+Revisable by a PR that makes the case: one deployment serves one tenant; nothing
 installs connectors at runtime. Inbound human auth is Clerk or Cloudflare
 Access. Access is Workers-only; Node uses Clerk. Machine clients use `cta_` tokens or
 explicitly bound Vercel OIDC workloads on agent endpoints.
@@ -116,6 +116,4 @@ links the executable checks.
 
 ## Decisions
 
-History lives in [decisions/](./decisions/) as short records. A record
-explains; it does not bind. A PR supersedes one by linking it and making the
-case. [0001](./decisions/0001-ethos-verdict-table.md) freezes the old table.
+The retired decision records remain at [v0.63.0](https://github.com/zackbart/connecta/tree/v0.63.0/decisions); they explain, never bind.

@@ -933,7 +933,7 @@ church hostname; a fresh fake-only credential routes it to loopback. GET
 endpoints have explicit read/write verdicts in the fake ledger. Graders use
 state, requests and final answers, independent of the provider tool surface.
 
-Seven [Tithe.ly tasks](tasks/tithely.ts) cover decision 0011's first step-2
+Seven [Tithe.ly tasks](tasks/tithely.ts) cover the standard
 surface against a loopback Tithe.ly v1 fake reached through the real
 `tithely()` factory's `baseUrl`: filtered fund totals, a recurring/one-time
 join, account paging, an organization's widget id, a donor's phone and street

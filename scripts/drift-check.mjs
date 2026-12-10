@@ -2,7 +2,7 @@ import { canonicalDiscovery, discoveryRefs, discoveryMethods } from "./google-di
 import { contractDigest } from "./drift-contract.mjs";
 // Credential-free maintainer tooling. Provider folders own vendor evidence in
 // versioned drift.json records; no deployment module reads these records.
-// Version 2 (decision 0011, D; scripts/drift-record.mjs) reads
+// Version 2 (scripts/drift-record.mjs) reads
 // endpoint rows keyed by an `operation` from `generated.operations`. Version 1
 // endpoint/manual rows stay readable for historical drift records.
 // Reports are advisory (exit 0), including parser/network failures and required
@@ -510,7 +510,7 @@ async function checkOpenApiIndex(provider, check, options) {
     };
   }
   let version;
-  // A vendored pin (decision 0011, E) digests a document only published in
+  // A vendored pin digests a document only published in
   // another format; the reviewed JSON conversion lives beside it.
   if (source.vendored !== true) {
     try {

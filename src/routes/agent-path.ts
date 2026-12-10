@@ -1,4 +1,4 @@
-// Agent endpoint paths (#837, decisions/0006). Cloudflare Access bypasses
+// Agent endpoint paths (#837). Cloudflare Access bypasses
 // `/agent/*` at the edge after resolving dot segments, folding case, decoding
 // unreserved escapes, and collapsing a leading `//`, while the Worker sees
 // the raw pathname. So connecta claims every path Access might treat as
