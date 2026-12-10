@@ -6,15 +6,16 @@ Cloudflare Workers, with Effect inside and Promises at the published edge.
 
 Read [PRINCIPLES.md](./PRINCIPLES.md) before changing a subsystem, then pick the
 task guide in [documentation/README.md](./documentation/README.md);
-[architecture](./documentation/architecture.md) maps the source. Before
+[architecture](./ARCHITECTURE.md) maps the source. Before
 provider, MCP spec, release or CI work, read the matching skill in
 `.claude/skills/`: add-provider, add-spec-feature, release or triage-ci.
 
 ## Writing docs
 
 - `documentation/`, `templates/` and `examples/worker/` ship for an agent
-  operating a deployment: self-contained rules with neutral examples. Put
-  contributor-only source maps, INV ids and evidence under contributor headings.
+  operating a deployment: self-contained rules with neutral examples.
+  Contributor-only source maps, INV ids and evidence live in `ARCHITECTURE.md`
+  and beside the tests, never in `documentation/`.
 - `README.md` and `guides/` are for people: short and explanatory. They own no
   contracts or setup steps; link to `documentation/` for those.
 - Use neutral names (`assistant`, `alice`, `crm`, `alice@example.com`), never

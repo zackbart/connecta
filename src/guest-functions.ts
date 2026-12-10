@@ -74,8 +74,7 @@ export const GUEST_FUNCTIONS = [
 ] as const satisfies readonly GuestFunction[];
 
 /**
- * One guest function, under a one-line JSDoc purpose that
- * documentation/code-mode.md's contributor table repeats. `budget` is how the
+ * One guest function, under a one-line JSDoc purpose. `budget` is how the
  * host admits each call before its implementation runs, and it fixes the
  * wrapper the guest runtime installs.
  */

@@ -524,18 +524,6 @@ export const missing: [Exclude<keyof GuestApi, keyof Compact>] extends [never] ?
     60_000,
   );
 
-  it("documents every registry function in code-mode's contributor table", () => {
-    const guide = readFileSync(join(ROOT, "documentation", "code-mode.md"), "utf8");
-    const section = guide.slice(guide.indexOf("### Adding a guest function"));
-    const rows = [...section.matchAll(/^\| `(\w+)` +\| `(\w+)` +\| (.+?) +\|$/gm)].map((row) => row.slice(1));
-    // Each entry's one-line JSDoc purpose, which costs the bundle nothing.
-    const source = readFileSync(join(ROOT, "src", "guest-functions.ts"), "utf8");
-    const docs = new Map(
-      [...source.matchAll(/^ {2}\/\*\* (.+) \*\/\n {2}\{\n {4}name: "(\w+)"/gm)].map((m) => [m[2], m[1]]),
-    );
-    expect(rows).toEqual(GUEST_FUNCTIONS.map((fn) => [fn.name, fn.budget, docs.get(fn.name)]));
-  });
-
   it("refuses an authored block the host would reject", () => {
     const program = (block: string) => `${GUEST_API_DECLARATION}\nconnecta.emit(${block});`;
     expect(diagnostics(program('{ type: "image", data: "aGk=", mimeType: "image/png" }'))).toEqual([]);

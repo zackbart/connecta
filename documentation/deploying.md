@@ -62,7 +62,7 @@ Its separate pre-auth request buffer defaults to 4 MiB, matching core's
 authenticated `admission.requests.maxBodyBytes` default. To accept larger MCP
 bodies, configure both core and `listen(..., { maxBodyBytes })`; a smaller
 platform, proxy or adapter cap still wins. See
-[request body limits](./architecture.md#admission-in-two-places).
+[request admission and body limits](./operating.md#request-admission-and-body-limits).
 `listen(..., { maxInFlightBodyBytes })` caps the body bytes all in-flight
 requests hold together, counted from the first chunk until the response finishes
 or the client leaves. It defaults to 64 MiB, or `maxBodyBytes` when that is
@@ -207,10 +207,10 @@ Configuration selects optional factories through explicit slots:
 | `accessTokens` | `accessTokens(storage)` from `@zackbart/connecta/auth/access-tokens` | Stored machine-token authentication                |
 
 Omitting an optional module leaves its implementation inactive. Invalid or
-unknown configuration refuses construction; do not catch it and silently
-fall back. [Configuration](./architecture.md#configuration) owns validation
-and `describeConfig()`, and [optional modules](./architecture.md#optional-deployment-modules)
-owns their composition contracts.
+unknown configuration, at any depth, refuses construction with an error naming
+its path; do not catch it and silently fall back. `describeConfig()` returns a
+secret-free snapshot of the resolved configuration: header values, keys, client
+secrets, credentials, URL userinfo, queries and fragments never appear in it.
 
 Enable `encryptedCredentialVault(storage, key)` before persisting downstream
 OAuth credentials. With no vault, OAuth grants are stored as plaintext. A
@@ -683,34 +683,3 @@ The next paged call creates one replacement key atomically. Do not print or
 inspect its value. Outstanding cursors signed with the old key fail
 `invalid_args`; start each affected search, details walk or list at its first
 page. Other deployment state and credentials remain in the database.
-
-## Contributor reference
-
-### Host surface evaluation
-
-A paired Worker evaluation compared the three surfaces on the same 23 tasks
-with two models: Claude Sonnet 5.5 at five repeats and GPT-6-Luna at three
-([notes](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/notes-surface-decision-w5-1.md)).
-Treat its results as guidance from that run, not a guarantee for other models:
-
-- **Keep `execute_code` on native pools.** Sonnet runs in a host without its
-  own code mode. With code off, its result paging took about twice the turns
-  and about 14 times the input tokens (a median of about 280,000 against
-  20,000), and it passed no more tasks.
-- **`executeCode: false` is a reasonable opt-in for hosts with their own code
-  mode.** Under Codex code mode it matched native's pass rate. It used fewer
-  tokens on joins and more on paging.
-- **The meta surface remains the default.** Native is the token-efficient
-  opt-in. It used fewer input tokens and less wall time at a similar pass
-  rate, but it did not take fewer turns.
-
-### Implementation and evidence
-
-Check the [CLI](https://github.com/zackbart/connecta/blob/main/bin/connecta.mjs),
-[Node configuration](../templates/node/src/connecta.config.ts), and
-[Worker configuration](../examples/worker/src/connecta.config.ts) when changing
-setup. [Deployment-shape tests](https://github.com/zackbart/connecta/blob/main/test/deployment-shapes.node.test.ts),
-[config tests](https://github.com/zackbart/connecta/blob/main/test/config.test.ts),
-and [package smoke](https://github.com/zackbart/connecta/blob/main/scripts/check-package.mjs)
-check the deployment and published package boundaries. Repository verification
-requirements remain in AGENTS.md.

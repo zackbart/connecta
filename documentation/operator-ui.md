@@ -13,7 +13,6 @@ credential ownership, and grants use [Auth](./auth.md).
 | Find what a page shows or where a route goes    | [Pages](#pages)                                                                                                  |
 | Find a member's endpoint or set up their client | [Use the member page](#use-the-member-page)                                                                      |
 | Consume config, provenance, status, or activity | [Operator data contract](#operator-data-contract)                                                                |
-| Change a UI page or data route                  | [Source and tests](#source-and-tests), [browser verification](./operator-tests.md)                               |
 | Diagnose permission refusals                    | [Management permissions](./auth.md#management-permissions), [activity disclosure below](#operator-data-contract) |
 
 ## Setup
@@ -911,76 +910,3 @@ Activity label resolvers receive an optional `AbortSignal`. Pass it to user-dire
 fetches and stop work when it aborts: the reader has left or the label lookup
 budget has expired. Clerk label lookups follow the same lifetime and discard
 late answers after cancellation.
-
-## Contributor reference
-
-### Source and tests
-
-Navigation and Activity input event ordering is covered by `test/browser/operator-shell.spec.ts` and `test/browser/operator-pages.spec.ts`. Build and bundle details are in [Operator UI browser app](./architecture.md#operator-ui-browser-app-contributor).
-
-The browser reads only v2 and checks `role` before reading a
-maintainer-only field. `src/operator-ui/app/services/` holds the Effect
-services (`platform.ts` for configuration, storage, Clerk, the window and the
-transport; `api.ts` for `OperatorApi` and its admission checks; `store.ts` for
-the state cell; `operator.ts` for the controller; `health.ts` for steady
-connector health; `layer.ts` composes them), `src/operator-ui/app/shell/` the
-navigation, content root, routes, page-write queue and Commands, and
-`src/operator-ui/app/pages/` and `app/components/` the pages and their shared
-parts. [Operator UI browser app](./architecture.md#operator-ui-browser-app-contributor)
-maps how they fit together, the no-secrets rule and the `@effect/ui` snapshot
-pin. `test/operator-store.test.ts` drives the controller service built from
-its Layer, and `test/operator-shell.test.ts` runs the shell, content root and
-pages as Effect UI Story and Scene tests.
-
-The request layer is `OperatorApi`; `OperatorController` keeps the
-identity-fenced state with identity and read-cycle AbortControllers and
-revision fences. Its `Transport` dispatch callback runs the session, admission
-and validity checks in the call that invokes `fetch`. Connection writes travel
-from a page to the content root as `PageWrite`s and run as the content root's
-Commands; token actions are forked detached by the Tokens page's Commands. No
-secret enters an Effect UI Model, message, Command argument or props: the
-bearer field is an uncontrolled input a mount submits straight to the
-controller, a credential candidate travels as a one-shot `CandidateHandle`,
-and an issued agent token is shown and copied through an `IssuedTokenHandle`.
-[Operator UI browser app](./architecture.md#operator-ui-browser-app-contributor)
-gives each request's lifetime.
-
-`test/fixtures/operator-contract-v2.ts` holds
-maintainer and member fixtures, and `test/helpers/operator-member-view.ts`
-checks a member response's exact shape and compares its values with a
-projection built from config, membership, the member's own partition status,
-and each personal connector's exact `manage`;
-`test/operator-contract-server.test.ts` runs it against real responses.
-
-The Overview's map and attention rows are pure functions of the contract in
-[connection-map.ts](https://github.com/zackbart/connecta/blob/main/src/operator-ui/connection-map.ts)
-and [overview.ts](https://github.com/zackbart/connecta/blob/main/src/operator-ui/overview.ts),
-exercised in Chromium by `test/browser/operator-overview.spec.ts`; `src/operator-ui/styles/overview.css` holds
-the page's styles.
-
-`src/operator-ui/config-summary.ts` maps the snapshot and its provenance to
-those tiles: one table of limit labels, the formatters, and the walk that turns
-an unmapped key into an Other tile. `app/components/config-tiles.ts` draws them, on
-Settings and on a connector's Configuration card.
-`test/browser/operator-flows.spec.ts` checks Settings provenance through the
-production UI and real routes.
-
-The contract type is [contract.ts](https://github.com/zackbart/connecta/blob/main/src/operator-ui/contract.ts).
-[UI routes](https://github.com/zackbart/connecta/blob/main/src/routes/ui.ts) and
-[UI implementation](https://github.com/zackbart/connecta/blob/main/src/ui.ts)
-serve the authenticated shell and data. The browser lives in
-[src/operator-ui](https://github.com/zackbart/connecta/tree/main/src/operator-ui).
-[UI tests](https://github.com/zackbart/connecta/blob/main/test/ui.test.ts),
-[credential-route tests](https://github.com/zackbart/connecta/blob/main/test/ui-credentials.test.ts),
-[config snapshot tests](https://github.com/zackbart/connecta/blob/main/test/describe-config.test.ts),
-and [browser flows](https://github.com/zackbart/connecta/blob/main/test/browser/operator-ui.spec.ts)
-defend filtering and behavior. Use [Operator UI tests](./operator-tests.md)
-for the browser state matrix and Linux snapshot procedure.
-
-The browser flows also hold configuration and connector reads open across a
-bearer identity switch, observe cancellation of the old HTTP response, and
-require only the replacement viewer's data after navigation. A held OAuth poll
-must abort on navigation without sending its start again; the Access recovery
-flow checks explicit Retry and browser-history navigation without a document
-reload. The packed deployment journey compiles every `OperatorPage` through
-the public `@zackbart/connecta/ui` alias after declaration pruning.

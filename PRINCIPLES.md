@@ -35,7 +35,7 @@ bearer secrets.
 ## Invariants
 
 Defend these contracts through stateful outcome journeys and focused native
-fault probes. The [contributor behavioral evidence map](./documentation/architecture.md#behavioral-evidence-contributor)
+fault probes. The [invariant evidence](./ARCHITECTURE.md#invariant-evidence)
 links the executable checks.
 
 - **INV-1: Fail-closed classification.** A runtime-discovered tool is a read
@@ -65,7 +65,7 @@ links the executable checks.
 - **INV-7: Nothing request-bound outlives its request.** Close request-owned
   transports, streams, signals and waits with their request; state that spans
   requests lives in storage with a TTL. A submitted OAuth refresh is the one
-  handover; see [the two lifetimes](./documentation/architecture.md#the-two-lifetimes).
+  handover; see [the two lifetimes](./ARCHITECTURE.md#the-two-lifetimes).
 - **INV-8: Partial catalog is failure.** Never cache, persist, or serve a
   partial downstream catalog.
 - **INV-9: One attempt per write.** Never automatically replay a dispatched

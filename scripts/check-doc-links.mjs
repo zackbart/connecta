@@ -302,6 +302,15 @@ async function checkStructure(root, markdownCache, errors) {
       markdownCache.set(path, source);
     }
     const headings = headingsFor(source);
+    for (const heading of headings.filter(({ text }) => /contributor/i.test(text))) {
+      addError(
+        errors,
+        root,
+        path,
+        heading.line,
+        `contributor heading "${heading.text}" in a shipped guide; move contributor material to ARCHITECTURE.md or beside its tests`,
+      );
+    }
     const duplicate = headings.find((heading) =>
       headings.some((candidate) => candidate.line < heading.line && candidate.baseSlug === heading.baseSlug),
     );
