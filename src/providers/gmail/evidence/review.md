@@ -124,8 +124,6 @@ Golden deltas are confined to Gmail relative to the merged main branch:
 
 H8 rejects damaged copied threading values before POST/PUT and preserves valid ASCII token bytes. Existing auxiliary ownership on reply and existing-draft GETs remains unchanged. Full MIME, history and raw-message encoded lanes retain decoded sent-secret safety and attachment-size provenance; data beyond the reviewed MIME nesting is refused. No scope, deadline or privacy-widening option is added.
 
-See [the #703 Gmail evaluation and verification notes](../../../../eval/baselines/notes-google-gmail-step2.md) for historical tests and paid trials.
-
 ## Historical pre-#1398 measurements
 
 Node 22.23.3, esbuild 0.28.1, gzip level 9, on `bigserv`. Like-for-like main baseline `aeae16f7` versus this implementation snapshot (before this evidence paragraph): Gmail standalone 358,072 → 378,275 B gzip (+20,203 B); all six Google exports 417,585 → 438,069 B (+20,484 B). The all-six synthetic deployment retaining every candidate index is 523,712 B gzip. The existing root, Worker, UI and example caps pass; no cap is raised. Frozen evidence JSON is outside runtime imports.
@@ -139,8 +137,6 @@ H9 source-loader characterization was one noisy cold/warm run under concurrent f
 Main `ff3f7c3b` was merged, including #1011's checker fixes and #1013's delegated-caller continuation binding. Named cursors now use that shared binding directly; the temporary Gmail-local caller partition is removed. Cross-caller and cross-pool-owner regressions use the real scoped registry context that supplies the shared binding, for both named reads and generic hatch reads. Fixed-subject behavior remains the shared core contract.
 
 All seven named reads preserve top-level `truncated` after `fields` selection. Record selection runs locally over real Effect declarations, with sparse record/page schemas, and rejects unknown roots before dispatch. List selection still narrows items and retains the envelope and size report. The existing provider case proves all seven reads retain cuts even when fields omit the cut value; no test case is added.
-
-The [Step 2 eval notes](../../../../eval/baselines/notes-google-gmail-step2.md) record the historical protocol, 56 paid paired trials and eight paid AFTER-only refresh trials. The refresh covered G3 and G4.
 
 ## Round-1 corrections
 

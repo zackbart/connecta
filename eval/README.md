@@ -283,12 +283,10 @@ which has built `dist/`, so the check adds no build. A failure retains
 
 The final 0.29 baselines for #709 item 1 are
 [Sonnet 5.5](baselines/sonnet-5-5-0.29.json), 30/34 with four N/A trials, and
-[GPT-6-Luna](baselines/gpt-6-luna-0.29.json), 29/38.
-[Baseline notes](baselines/notes-0.29.md) record the live setup, per-task scores,
-failure triage and caveats. Older files retain their historical tools, models
+[GPT-6-Luna](baselines/gpt-6-luna-0.29.json), 29/38. Older files retain their historical tools, models
 and grades and are not directly comparable.
 
-The [#801 REST follow-up notes](baselines/notes-rest-801.md) record the ten
+The [#801 REST follow-up notes](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/notes-rest-801.md) record the ten
 new tasks, live batches, harness corrections and failure triage. The replacement
 baseline from clean commit `aaadc969957f` is **GPT-6-Luna 6/10** and
 **Sonnet 5.5 6/10**, with all ten tasks freshly run for each model. Pre-review
@@ -940,8 +938,7 @@ join, account paging, an organization's widget id, a donor's phone and street
 address (fields only the hatch returns), one duplicate refund, and a
 cancellation that commits before answering HTTP 500. Their graders read only
 fake state, the HTTP ledger and the final answer, so they grade any Tithe.ly
-surface. `eval:selftest --tasks <ids>` checks a subset. The
-[before/after notes](baselines/notes-tithely-step2.md) record the runs.
+surface. `eval:selftest --tasks <ids>` checks a subset.
 Seven [Planning Center tasks](tasks/planning-center.ts) exercise the real
 `planningCenter()` factory against an isolated loopback JSON:API fake: filtered
 People profiles, a Groups/People/Services join, plan items and team identities,
@@ -956,7 +953,6 @@ wrong id, another source or a count given as a string fails. The fake dates its
 future plan and schedules on the first Sunday at least 14 days after the run date
 and its past ones on the first Sunday on or after 35 days before it, fixed once
 per process, so "future schedule" tasks do not decay. No vendor account is used.
-The [paired notes](baselines/notes-planning-center-step2.md) preserve all final and diagnostic trials.
 
 Seven [Stripe step-2 tasks](tasks/stripe.ts) use an isolated extension of the
 REST fake: account/balance scope, filtered customers, a PaymentIntent/charge
@@ -971,8 +967,7 @@ isolated REST fake: filtered deployments, a team/project/domain/alias join,
 137-deployment paging, domain verification through the hatch, bounded logs,
 one environment create, and reconciliation after a committed update returns
 HTTP 500. Frozen prompts and state/HTTP-ledger/final-answer graders serve both
-surfaces. The [paired notes](baselines/notes-vercel-step2.md) retain the initial
-regression and complete final rerun; historical #801 artifacts are unchanged.
+surfaces.
 
 [Planned tasks](tasks/planned.ts) is currently empty.
 The historical #765 paired comparison registered 19 tasks. The current roster
@@ -1152,7 +1147,7 @@ seeded folder, including the Meet file. Program reads count on either
 `execute_code` or `execute_read_code`. Sheets S5/S6 accept equivalent
 A..D append table-search ranges on the exact requested sheet and workbook;
 literal values, insert-rows mode, one write and read-back evidence remain
-required. The [disclosed offline correction](baselines/notes-google-grader-followups.md)
+required. The [disclosed offline correction](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/notes-google-grader-followups.md)
 keeps every original scored table beside the regraded results.
 Long threads, native empty pages, local byte cuts, UTF-16 index pages, revision
 conflicts and post-commit failures are deterministic. The identity controls
@@ -1234,11 +1229,11 @@ For #598 and #602, `cross-connector-join` and `stale-close-and-summarize` each
 ran three times with Codex CLI 0.156.1 and served model `gpt-6-sol`. Each trial
 used the isolated fake deployment described above.
 
-| Wording                                                              | Task passes | Shadowed `connecta` parameter | Tool errors |
-| -------------------------------------------------------------------- | ----------- | ----------------------------- | ----------- |
-| [Before](baselines/codex-2026-09-25-before.json)                     | 6/6         | 5                             | 5           |
-| [First clarification](baselines/codex-2026-09-25-first-wording.json) | 6/6         | 0                             | 0           |
-| [Final clarification](baselines/codex-2026-09-25-final.json)         | 6/6         | 0                             | 0           |
+| Wording                                                                                                                                                      | Task passes | Shadowed `connecta` parameter | Tool errors |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- | ----------------------------- | ----------- |
+| [Before](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/codex-2026-09-25-before.json)                     | 6/6         | 5                             | 5           |
+| [First clarification](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/codex-2026-09-25-first-wording.json) | 6/6         | 0                             | 0           |
+| [Final clarification](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/codex-2026-09-25-final.json)         | 6/6         | 0                             | 0           |
 
 Before the change, five trials began with `async (connecta) => ...`. Programs
 receive no arguments, so that parameter hid the provided global and caused a
@@ -1259,9 +1254,8 @@ representative failed task shows that it would help. No warning was added.
 
 The obsolete 0.24/0.25 main cluster and the removed `p2-refresh-weekly` task's
 batches are archived in Git history. No current runner or selftest loads these
-paths; documentation links to history. The 0.29 files used by selftests and
-referenced step-2/failure evidence remain tracked. Unreferenced step-2 summaries
-and notes are removed. The [REST notes](baselines/notes-rest-801.md) link to
+paths; documentation links to history. The 0.29 files used by selftests remain
+tracked. The [REST notes](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/notes-rest-801.md) link to
 commit `eae53ce` for the original batches, redundant regrades and invalid diagnostics.
 Historical scores below retain their original graders; they are not comparable
 to current outcomes or evidence of current product behavior.
@@ -1325,7 +1319,7 @@ for those interactions. Their traces remain recoverable through the links above.
 
 ## Final 0.29 baselines and offline regrading
 
-[The baseline notes](baselines/notes-0.29.md) classify the final live trials
+[The baseline notes](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/notes-0.29.md) classify the final live trials
 from `14f878be`, regraded at `3bf19a21`, and summarize the earlier `909b4937`
 triage. Both final files have complete grading inputs with no required live
 rerun. The original JSON files stay unchanged.
@@ -1408,8 +1402,7 @@ account/zone/DNS join, complete numbered DNS pagination, token-paged KV metadata
 GraphQL analytics, exactly one targeted purge, and reconciliation after a DNS
 PATCH commits then answers HTTP 500. The graders use state, HTTP requests and
 final answers across either surface. No vendor account is used. The historical
-#801 fake replies remain unchanged. Paired evidence lives in
-[the Cloudflare notes](baselines/notes-cloudflare-step2.md).
+#801 fake replies remain unchanged.
 
 ## Guidance delivery comparison (not yet measured)
 
@@ -1497,7 +1490,7 @@ succeeds while the next turn's `ALL_TOOLS` still lacks the new tools. `native`
 still runs it, because a program can call `connecta.call("billing.…")` once the
 credential exists.
 
-The native/no-code comparison prints the registered rule's inputs for the comparable roster. Apply the rule manually, including any pass-rate loss outside reduction, join and paging. The report marks incomplete rosters as inapplicable. See [the plan](worker-comparison-plan.ts) and [recorded Worker analysis](baselines/notes-surface-decision-w5-1.md). It reports: pass counts and reduction/join/paging medians over the
+The native/no-code comparison prints the registered rule's inputs for the comparable roster. Apply the rule manually, including any pass-rate loss outside reduction, join and paging. The report marks incomplete rosters as inapplicable. See [the plan](worker-comparison-plan.ts) and [recorded Worker analysis](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/notes-surface-decision-w5-1.md). It reports: pass counts and reduction/join/paging medians over the
 comparable roster, each exclusion with its reason, and an explicit "not
 applicable" when the batch omits a comparable roster task. Comparisons that
 involve a native arm regrade every saved trial, as the six/code comparison does,

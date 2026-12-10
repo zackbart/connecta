@@ -152,7 +152,7 @@ The public drift check on 2026-10-24 found no contract or byte drift across the
 against the retained 2026-06-04 pin. This advisory is recorded, not accepted as
 a version update; reviewing that version is separate work.
 
-[Planning Center provider tests](../provider.test.ts) cover paging, fields and refusal behavior. The [step-2 evaluation notes](../../../../eval/baselines/notes-planning-center-step2.md) record historical verification and measurements.
+[Planning Center provider tests](../provider.test.ts) cover paging, fields and refusal behavior.
 
 ## Totals and exclusion-aware discovery (#1039)
 

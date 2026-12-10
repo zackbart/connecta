@@ -689,7 +689,7 @@ page. Other deployment state and credentials remain in the database.
 
 A paired Worker evaluation compared the three surfaces on the same 23 tasks
 with two models: Claude Sonnet 5.5 at five repeats and GPT-6-Luna at three
-([notes](https://github.com/zackbart/connecta/blob/main/eval/baselines/notes-surface-decision-w5-1.md)).
+([notes](https://github.com/zackbart/connecta/blob/5312f848427e23608927c65f33b267cd09536a4e/eval/baselines/notes-surface-decision-w5-1.md)).
 Treat its results as guidance from that run, not a guarantee for other models:
 
 - **Keep `execute_code` on native pools.** Sonnet runs in a host without its

@@ -64,7 +64,7 @@ all diagnostic prose from metadata errors.
 
 The legacy `get_values` positional cursor uses a signed codec bound to read arguments, deployment, connection and caller. Modified and unsigned cursors fail before dispatch; this is content paging, not a vendor token or revision guarantee. Both named reads validate fields before sending, apply projections and retain `truncated`; cell reads also retain their content page. Named create, add and append operations retain `destructiveHint:false` annotations.
 
-The [Sheets provider tests](../provider.test.ts) cover signed cursors and read projections. The [named tool declarations](../tools.ts) define the write annotations. The [step-2 evaluation notes](../../../../eval/baselines/notes-google-sheets-step2.md) record measurements, trials and historical verification.
+The [Sheets provider tests](../provider.test.ts) cover signed cursors and read projections. The [named tool declarations](../tools.ts) define the write annotations.
 
 ### Historical H9 timing samples
 

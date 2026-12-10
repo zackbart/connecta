@@ -59,9 +59,8 @@ H5 incomplete-read wording is enabled. No auth-before-execution assertion or
 idempotency key is claimed. A dispatched write is attempted once. H1's core
 fix is already in the base (#1008); no other provider's golden changes belong
 here. H9 cold/warm Node 22 timing is characterization only, without deadline
-changes. Existing named tools are retained by the approved plan. Paired fake
-evals and post-review verification are recorded in
-`eval/baselines/notes-google-forms-step2.md`; no retirement is proposed.
+changes. Existing named tools are retained by the approved plan.
+No retirement is proposed.
 
 ## OAuth mode (#1375)
 
