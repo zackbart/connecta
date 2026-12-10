@@ -1,9 +1,9 @@
-import { isRecord } from "../../json-record.js";
+import { record } from "../../json-record.js";
 
 export { isRecord, record } from "../../json-record.js";
 
 export function asRecord(value: unknown): Record<string, any> {
-  return isRecord(value) ? value : {};
+  return record(value);
 }
 
 export function asArray(value: unknown): unknown[] {
