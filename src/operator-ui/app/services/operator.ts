@@ -114,6 +114,15 @@ function parseSlot(value: unknown): AgentSlot | null {
   return null;
 }
 
+function sameCandidate(a: unknown, b: unknown): boolean {
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return a === b;
+  const left = Object.entries(a);
+  return (
+    left.length === Object.keys(b).length &&
+    left.every(([key, value]) => Object.hasOwn(b, key) && sameCandidate(value, (b as Record<string, unknown>)[key]))
+  );
+}
+
 function withoutKey<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
   const { [key]: _gone, ...rest } = record;
   return rest;
@@ -968,6 +977,8 @@ export const operatorControllerLayer = Layer.effect(
 
     /* credentials --------------------------------------------------------- */
 
+    let untestedCandidate: { readonly connector: string; readonly body: CredentialBody } | null = null;
+
     const credentialMutation = (
       connector: string,
       action: RowAction,
@@ -978,23 +989,22 @@ export const operatorControllerLayer = Layer.effect(
       const land = (patch: Partial<OperatorState>) => ({
         credentialBusy: null,
         credentialNoticeFor: connector,
+        credentialUntested: null,
         focusIfLost: `credentialNotice-${connector}`,
         ...patch,
       });
+      untestedCandidate = null;
       return mutate({
         request,
         busy: {
           credentialBusy: connector,
           credentialNotice: null,
           credentialNoticeFor: connector,
+          credentialUntested: null,
           confirming: null,
         },
         done: (payload) => land(done(payload)),
-        failed: (facts) =>
-          land({
-            credentialUntested: null,
-            credentialNotice: actionFailedNotice(action, connector, facts, productName),
-          }),
+        failed: (facts) => land({ credentialNotice: actionFailedNotice(action, connector, facts, productName) }),
         reload: reload ? connector : undefined,
       });
     };
@@ -1014,24 +1024,34 @@ export const operatorControllerLayer = Layer.effect(
               verify === "test" ? { ...body, verify } : body,
               valid,
             ),
-          (payload) =>
-            payload?.saved === false
-              ? {
-                  credentialUntested: credentialSaveMaySkipTest(payload) ? connector : null,
-                  credentialNotice: credentialSaveTestNotice(connector, payload),
-                }
-              : {
-                  credentialEditing: null,
-                  credentialUntested: null,
-                  credentialNotice: info(
-                    verify === "test" ? "Credential tested and saved." : "Credential saved without a test.",
-                  ),
-                },
+          (payload) => {
+            if (payload?.saved !== false)
+              return {
+                credentialEditing: null,
+                credentialNotice: info(
+                  verify === "test" ? "Credential tested and saved." : "Credential saved without a test.",
+                ),
+              };
+            const offer = verify === "test" && credentialSaveMaySkipTest(payload);
+            if (offer) untestedCandidate = { connector, body };
+            return {
+              credentialUntested: offer ? connector : null,
+              credentialNotice: credentialSaveTestNotice(connector, payload),
+            };
+          },
         );
       });
 
     const heldCandidates = new Map<string, CredentialBody>();
     let candidateSequence = 0;
+
+    const untestedMatches = (connector: string, body: CredentialBody) =>
+      state().credentialUntested === connector &&
+      untestedCandidate?.connector === connector &&
+      sameCandidate(untestedCandidate.body, body);
+
+    const holdUntestedCandidate = (connector: string, body: CredentialBody) =>
+      untestedMatches(connector, body) ? holdCredentialCandidate(untestedCandidate!.body) : null;
 
     function holdCredentialCandidate(body: CredentialBody): CandidateHandle {
       const handle = `candidate-${++candidateSequence}` as CandidateHandle;
@@ -1781,6 +1801,7 @@ export const operatorControllerLayer = Layer.effect(
       editCredential: (connector) =>
         Effect.sync(() => {
           if (connector && memberDispatch(connector, "save") === null) return;
+          untestedCandidate = null;
           set({
             credentialEditing: connector,
             credentialUntested: null,
@@ -1790,7 +1811,20 @@ export const operatorControllerLayer = Layer.effect(
         }),
       editedCredential: (connector) =>
         Effect.sync(() => {
+          if (untestedCandidate?.connector === connector) untestedCandidate = null;
           if (state().credentialUntested === connector) set({ credentialUntested: null });
+        }),
+      withdrawUntested: (connector) =>
+        Effect.sync(() => {
+          if (untestedCandidate?.connector === connector) untestedCandidate = null;
+          if (state().credentialUntested !== connector) return;
+          set({
+            credentialUntested: null,
+            credentialNotice: failure(
+              "Not saved. The form changed after its test, so it can't be saved unverified. Test and save it again.",
+            ),
+            credentialNoticeFor: connector,
+          });
         }),
       refuseCredential: (connector, copy) =>
         Effect.sync(() => set({ credentialNotice: failure(copy), credentialNoticeFor: connector })),
@@ -1812,6 +1846,8 @@ export const operatorControllerLayer = Layer.effect(
       disconnectOAuth,
       saveCredential,
       holdCredentialCandidate,
+      untestedMatches,
+      holdUntestedCandidate,
       saveHeldCredential,
       removeCredential,
       testCredential,

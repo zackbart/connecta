@@ -13,7 +13,7 @@ import { withDeadlineEffect } from "../runtime/run.js";
 import type { CredentialBindings } from "../credential-contract.js";
 import { offersReferences, readCandidateIn, type StoredCredential } from "../credential-reads.js";
 import { ConnectorCallError } from "../errors.js";
-import { secretSourceMap } from "../secret-resolution.js";
+import { secretSourceMap, unresolvableBinding } from "../secret-resolution.js";
 import { admitReference, type SecretSources } from "../secret-source.js";
 import type { ConnectorCredentialConfig, ConnectorCredentialValues, CredentialFailureClass } from "../types.js";
 import { Answer, authorizedPerson, refuse, serveOperator, managementRegistry } from "./operator.js";
@@ -228,8 +228,9 @@ function credentialRequest(
      * resolved values, resolved once. Settles to an outcome and never fails:
      * whatever goes wrong is the test's result, not the route's. A secret
      * source that cannot produce a value settles to `source` with the
-     * resolution's own message, which names the source and field and never
-     * the reference or the store's text; the vendor is not asked. Each run
+     * resolution's own message, which names the field and the source (by id
+     * when the deployment no longer configures it) and never the reference
+     * or the store's text; the vendor is not asked. Each run
      * gets its own context and request scope, so concurrent tests share no
      * connection.
      *
@@ -240,6 +241,22 @@ function credentialRequest(
      * a failure's class.
      */
     const runTest = (mode: "single" | "multiple", candidate: StoredCredential) => {
+      const refused = unresolvableBinding(sources, candidate, { config: credential, personal, operator: true });
+      return (refused ? Effect.fail(refused) : resolveAndTest(mode, candidate)).pipe(
+        Effect.catch((error) =>
+          Effect.succeed<TestOutcome>({ failure: "source", message: error.message, retryable: error.retryable }),
+        ),
+        Effect.map((outcome): TestOutcome => {
+          if (outcome !== "ok")
+            logFailure(opts.config.logger, "credential test failed", failureRecord({ connector: connectorId }));
+          return outcome;
+        }),
+      );
+    };
+    const resolveAndTest = (
+      mode: "single" | "multiple",
+      candidate: StoredCredential,
+    ): Effect.Effect<TestOutcome, ConnectorCallError> => {
       const request = {};
       readCandidateIn(request, candidate);
       return Effect.tryPromise({
@@ -248,19 +265,12 @@ function credentialRequest(
         catch: (error) => error,
       }).pipe(
         Effect.matchEffect({
-          onFailure: (error): Effect.Effect<TestOutcome> => {
-            if (error instanceof ConnectorCallError) {
-              return Effect.succeed({ failure: "source", message: error.message, retryable: error.retryable });
-            }
+          onFailure: (error): Effect.Effect<TestOutcome, ConnectorCallError> => {
+            if (error instanceof ConnectorCallError) return Effect.fail(error);
             logFailure(opts.config.logger, "credential test threw", failureRecord({ connector: connectorId }, error));
             return Effect.succeed(credentialFailureClass(error));
           },
           onSuccess: (values) => runHook(mode, request, values),
-        }),
-        Effect.map((outcome): TestOutcome => {
-          if (outcome !== "ok")
-            logFailure(opts.config.logger, "credential test failed", failureRecord({ connector: connectorId }));
-          return outcome;
         }),
       );
     };

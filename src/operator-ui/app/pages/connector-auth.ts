@@ -44,6 +44,7 @@ import {
   RefreshConnector,
   RefuseCredential,
   RequestPageWrite,
+  WithdrawUntested,
 } from "./connector-commands.js";
 
 const OAuthMode = Schema.Literals(["continue", "restart"]);
@@ -81,6 +82,7 @@ export const ConnectorAuthMessage = UiSchema.TaggedEnum({
   RefusedCredentialCandidate: { copy: Schema.String },
   SwitchedCredentialField: { field: Schema.String, source: Schema.NullOr(Schema.String) },
   EditedCredentialForm: {},
+  WithdrewUntestedCredential: {},
 });
 type Message = typeof ConnectorAuthMessage.Type;
 type H = Html.H<Message>;
@@ -328,6 +330,7 @@ const CredentialCard = (h: H, props: ConnectorAuthProps, credential: Credential,
             refused: (copy) => ConnectorAuthMessage.RefusedCredentialCandidate({ copy }),
             cancel: ConnectorAuthMessage.ClickedEditCredential({ connector: null }),
             edited: ConnectorAuthMessage.EditedCredentialForm(),
+            withdrawn: ConnectorAuthMessage.WithdrewUntestedCredential(),
             references: model.references,
             switched:
               connector.authScope === "personal"
@@ -385,6 +388,7 @@ export const ConnectorAuthNoDeps = Html.component({
       return $.props.untested ? next.run(EditedCredential.make({ connector: $.props.connector.id })) : next;
     },
     EditedCredentialForm: ($) => $.run(EditedCredential.make({ connector: $.props.connector.id })),
+    WithdrewUntestedCredential: ($) => $.run(WithdrawUntested.make({ connector: $.props.connector.id })),
   },
   view: (h, model) => {
     const props = h.props;
@@ -486,6 +490,7 @@ export const ConnectorAuth = ConnectorAuthNoDeps.pipe(
     CancelConfirm.layer,
     EditCredential.layer,
     EditedCredential.layer,
+    WithdrawUntested.layer,
     RefreshConnector.layer,
     RefuseCredential.layer,
   ]),

@@ -6,6 +6,7 @@ import type { UiData } from "../src/operator-ui/model.js";
 import type { OperatorPage } from "../src/operator-ui/view.js";
 import {
   OperatorController,
+  type CandidateHandle,
   type CredentialBody,
   type OAuthStartMode,
   type OperatorControllerShape,
@@ -64,6 +65,11 @@ function controllerHarness(controller: OperatorControllerShape) {
     saveCredential: (connector: string, body: CredentialBody, verify?: "test" | "skip") =>
       run(controller.saveCredential(connector, body, verify)),
     editedCredential: (connector: string) => run(controller.editedCredential(connector)),
+    withdrawUntested: (connector: string) => run(controller.withdrawUntested(connector)),
+    holdUntestedCandidate: controller.holdUntestedCandidate,
+    untestedMatches: controller.untestedMatches,
+    saveHeldCredential: (connector: string, candidate: CandidateHandle, verify: "test" | "skip") =>
+      run(controller.saveHeldCredential(connector, candidate, verify)),
     removeCredential: (connector: string) => run(controller.removeCredential(connector)),
     testCredential: (connector: string) => run(controller.testCredential(connector)),
     rotateAgentToken: (name: string) => run(controller.rotateAgentToken(name)),
@@ -2320,6 +2326,78 @@ describe("cached admission and scoped observations (#1113)", () => {
     expect(store.getState().credentialUntested).toBe("crm");
     await store.editedCredential("crm");
     expect(store.getState().credentialUntested).toBeNull();
+  });
+
+  it.each([
+    ["a source failure that cannot pass", { ok: false, failure: "source", message: "Gone.", retryable: false }],
+    [
+      "a retryable source failure of the stored credential",
+      { ok: false, failure: "source", message: "Locked.", retryable: true },
+    ],
+    ["a pass", { ok: true }],
+  ])("a standalone Test answering %s withdraws an earlier offer to save unverified", async (_label, answer) => {
+    const { store, fetchMock } = await ready();
+    fetchMock.mockImplementation(async (path: string) =>
+      path === "/ui/credentials/crm"
+        ? Response.json({ saved: false, failure: "source", message: "Locked.", retryable: true })
+        : path === "/ui/credentials/crm/test"
+          ? Response.json(answer)
+          : Response.json(row("crm")),
+    );
+    const tested = { value: "tested-secret" };
+    await store.saveCredential("crm", tested, "test");
+    expect(store.getState().credentialUntested).toBe("crm");
+    await store.testCredential("crm");
+    expect(store.getState().credentialUntested).toBeNull();
+    expect(store.untestedMatches("crm", tested)).toBe(false);
+    expect(store.holdUntestedCandidate("crm", tested)).toBeNull();
+  });
+
+  it("saving unverified saves exactly the tested candidate, and only while the form still matches it", async () => {
+    const { store, fetchMock } = await ready();
+    const bodies: unknown[] = [];
+    fetchMock.mockImplementation(async (path: string, init: RequestInit) => {
+      if (path !== "/ui/credentials/crm") return Response.json(row("crm"));
+      const body = JSON.parse(String(init.body)) as { verify?: string };
+      bodies.push(body);
+      return body.verify === "test"
+        ? Response.json({ saved: false, failure: "source", message: "Locked.", retryable: true })
+        : Response.json({ saved: true });
+    });
+    const tested = {
+      values: { token: "tested-secret" },
+      bindings: { workspace: { source: "team", reference: "store://crm/workspace" } },
+    };
+    await store.saveCredential("crm", tested, "test");
+    expect(store.getState().credentialUntested).toBe("crm");
+    expect(store.untestedMatches("other", tested)).toBe(false);
+    expect(store.untestedMatches("crm", { values: { token: "tested-secret" } })).toBe(false);
+    expect(
+      store.holdUntestedCandidate("crm", {
+        values: { token: "tested-secret" },
+        bindings: { workspace: { source: "ops", reference: "store://crm/workspace" } },
+      }),
+    ).toBeNull();
+    expect(store.untestedMatches("crm", { ...tested, values: { token: "edited-secret" } })).toBe(false);
+    const reordered = { bindings: tested.bindings, values: tested.values };
+    expect(store.untestedMatches("crm", reordered)).toBe(true);
+    const handle = store.holdUntestedCandidate("crm", reordered)!;
+    expect(handle).not.toBeNull();
+    await store.saveHeldCredential("crm", handle, "skip");
+    expect(bodies).toEqual([{ ...tested, verify: "test" }, tested]);
+    expect(store.getState().credentialUntested).toBeNull();
+    expect(JSON.stringify(store.getState())).not.toContain("tested-secret");
+
+    await store.saveCredential("crm", tested, "test");
+    expect(store.getState().credentialUntested).toBe("crm");
+    await store.withdrawUntested("crm");
+    expect(store.getState()).toMatchObject({
+      credentialUntested: null,
+      credentialNoticeFor: "crm",
+      credentialNotice: { tone: "error", message: expect.stringContaining("changed after its test") },
+    });
+    expect(store.holdUntestedCandidate("crm", tested)).toBeNull();
+    expect(JSON.stringify(store.getState())).not.toContain("tested-secret");
   });
 
   it("a slow detail after admission fails only its connector; siblings publish and late data cannot undo a newer mutation", async () => {

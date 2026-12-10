@@ -737,9 +737,10 @@ describe("binding credentials through the operator routes", () => {
       sources?: SecretSource[];
       connectors?: Connector[];
       access?: Pick<Parameters<typeof createTestConnecta>[0], "maintainers" | "pools">;
+      storage?: KVStorage;
     } = {},
   ) {
-    const storage = memoryStorage();
+    const storage = options.storage ?? memoryStorage();
     const source = fakeSecretSource({
       entries: { [REFERENCE]: RESOLVED, "fake://team/wrong": "a-wrong-secret-value", "fake://team/locked": "locked" },
     });
@@ -959,6 +960,28 @@ describe("binding credentials through the operator routes", () => {
     expect(await stored.json()).toEqual({ ok: true });
     expect(seen).toEqual(["new-candidate-secret-2", RESOLVED, RESOLVED]);
     expect(source.calls).toEqual([REFERENCE, REFERENCE]);
+  });
+
+  it("the Test route names a removed source's id to the operator while the agent's call stays generic", async () => {
+    const { connecta: before, storage } = app();
+    await put(before, "/ui/credentials/vaulted", { binding: { source: "fake", reference: REFERENCE }, verify: "skip" });
+    const { connecta } = app({ storage, sources: [] });
+    const response = await credentialRequest(connecta, "/ui/credentials/vaulted/test", { method: "POST" });
+    const answer = (await response.json()) as Record<string, unknown>;
+    expect(answer).toEqual({
+      ok: false,
+      failure: "source",
+      message:
+        'Credential field "value" is bound to secret source "fake", which this deployment does not configure. An operator must configure that source or replace the reference.',
+      retryable: false,
+    });
+    expect(JSON.stringify(answer)).not.toContain(REFERENCE);
+    expect(tested).toEqual([]);
+
+    const { registry } = await boundRegistry({ sources: [] });
+    const { error } = await call(registry);
+    expect(error!.message).toMatch(/bound to a secret source this deployment does not configure/);
+    expect(error!.message).not.toContain("fake");
   });
 
   it("the Test route refuses a personal credential's binding at resolution", async () => {

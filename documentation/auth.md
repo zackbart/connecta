@@ -306,7 +306,8 @@ Rules:
 - Removing a source from `secretSources` leaves its bindings stored; calls
   report `auth_required` until the source returns or the credential is saved
   again. A call error says the field's source is not configured without
-  naming it; status, drift and the operator page name the missing source.
+  naming it; status, drift, the operator page and its credential Test name
+  the missing source's id.
   **Replace** opens such a field on **Reference** with no source chosen and
   no reference filled in, and the page refuses to save until the maintainer
   chooses a source or switches the field to **Value**.
@@ -320,9 +321,10 @@ service and records no verification: it answers
 (Test and save: `{ "saved": false, … }` with the same fields), where
 `message` is the call error's text below, so the operator can tell the store
 from the service. The operator page shows that message, and offers
-**Save without testing** when it is retryable. Any later answer to a save or
-test recomputes that offer, and editing the form withdraws it until a new
-test answer offers it again.
+**Save without testing** when it is retryable. That save stores exactly the
+candidate the failed test ran on. Any later answer to a save or test
+recomputes that offer, and a form that no longer matches the tested candidate
+withdraws it until a new test answer offers it again.
 
 | Cause                                                                    | Code            | Retryable |
 | ------------------------------------------------------------------------ | --------------- | --------- |

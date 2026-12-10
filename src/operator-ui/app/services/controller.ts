@@ -49,6 +49,7 @@ export interface OperatorControllerShape {
   readonly cancelConfirm: (returnFocusTo: string) => Effect.Effect<void>;
   readonly editCredential: (connector: string | null) => Effect.Effect<void>;
   readonly editedCredential: (connector: string) => Effect.Effect<void>;
+  readonly withdrawUntested: (connector: string) => Effect.Effect<void>;
   readonly refuseCredential: (connector: string, copy: string) => Effect.Effect<void>;
   readonly cancelTokenAction: (returnFocusTo?: string) => Effect.Effect<void>;
   readonly dismissCreatedToken: Effect.Effect<void>;
@@ -65,6 +66,8 @@ export interface OperatorControllerShape {
   readonly disconnectOAuth: (connector: string) => Effect.Effect<void>;
   readonly saveCredential: (connector: string, body: CredentialBody, verify?: "test" | "skip") => Effect.Effect<void>;
   readonly holdCredentialCandidate: (body: CredentialBody) => CandidateHandle;
+  readonly untestedMatches: (connector: string, body: CredentialBody) => boolean;
+  readonly holdUntestedCandidate: (connector: string, body: CredentialBody) => CandidateHandle | null;
   readonly saveHeldCredential: (
     connector: string,
     candidate: CandidateHandle,

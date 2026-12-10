@@ -830,9 +830,16 @@ refused in the page before anything is sent. The route's binding refusals
 `"secret_reference_not_allowed"`, `"secret_references_unsupported"`) show the
 page's own sentence, and a source that produced no value shows its
 `failure: "source"` message, offering **Save without testing** only when it is
-`retryable`. Every save or test answer recomputes that offer, and any edit to
-the form (a typed value or reference, a source, a mode switch) withdraws it
-until a new test answer offers it again.
+`retryable`. The form is read-only while a test or save is in flight. The
+offer saves the exact candidate its failed test ran on, never the form's
+current contents. Only a retryable failure of that candidate grants it; every
+other save or test answer, a standalone **Test** included, clears it. Any
+edit to the form (a typed value or reference, a source, a mode switch)
+withdraws it, and so does a form that no longer matches the tested candidate
+when the answer lands or when **Save without testing** is clicked, such as a
+value an autofill changed without an input event. A withdrawn offer says "Not
+saved. The form changed after its test, so it can't be saved unverified. Test
+and save it again." and sends nothing.
 
 Unreadable credential metadata uses `configured: null`, including named fields,
 and renders as unavailable with a retry prompt. It does not claim that the slot

@@ -558,6 +558,105 @@ test("a maintainer binds shared credential fields to secret sources, mixes them 
   await noCsp(page);
 });
 
+test("Save without testing saves only the candidate its failed test ran on, withdrawing the offer once the form differs", async ({
+  page,
+}) => {
+  const card = {
+    label: "GitHub login",
+    fields: [
+      { name: "workspace", label: "Workspace", inputType: "text", configured: true, updatedAt: VISUAL_NOW },
+      {
+        name: "token",
+        label: "Token",
+        inputType: "password",
+        configured: true,
+        lastFour: "9f2a",
+        updatedAt: VISUAL_NOW,
+      },
+    ],
+    configured: true,
+    removable: true,
+    testable: true,
+    secretSources: SOURCES,
+  };
+  const locked: Answer = { json: { saved: false, failure: "source", message: LOCKED, retryable: true } };
+  const waiting: Array<(answer: Answer) => void> = [];
+  const sent = await install(page, crowdedMaintainer(), ({ method, path, body }) => {
+    if (method === "GET" && path.startsWith("/ui/connectors/github"))
+      return withCredential("github", card, { manageSharedAuth: true });
+    if (method === "PUT" && path === "/ui/credentials/github") {
+      if (!JSON.parse(body!).verify) return { json: { saved: true } };
+      return new Promise<Answer>((resolve) => waiting.push(resolve));
+    }
+    return undefined;
+  });
+  await page.goto(VISUAL_ORIGIN + "/connectors/github#auth");
+  const form = page.locator("#credential-github");
+  await form.getByRole("button", { name: "Replace", exact: true }).click();
+  const mode = (field: string, name: "Value" | "Reference") =>
+    form.getByRole("group", { name: `How to supply ${field}` }).getByRole("button", { name, exact: true });
+  const workspace = form.getByLabel("Workspace", { exact: true });
+  const token = form.getByLabel("Token", { exact: true });
+  const notice = form.locator("#credentialNotice-github");
+  const untested = form.getByRole("button", { name: "Save without testing", exact: true });
+  const changed =
+    "Not saved. The form changed after its test, so it can't be saved unverified. Test and save it again.";
+  const lockedNotice = `Not saved. ${LOCKED} You can save it anyway, unverified.`;
+  const testing = async () => {
+    await form.getByRole("button", { name: "Test and save", exact: true }).click();
+    await expect.poll(() => waiting.length).toBe(1);
+  };
+  await workspace.fill("acme");
+  await token.fill("ghp_tested_0001");
+
+  await testing();
+  await expect(token).not.toBeEditable();
+  await expect(workspace).not.toBeEditable();
+  await expect(mode("Token", "Reference")).toBeDisabled();
+  await token.focus();
+  await page.keyboard.insertText("-typed");
+  await mode("Token", "Reference").click({ force: true });
+  await expect(mode("Token", "Value")).toHaveAttribute("aria-pressed", "true");
+  await expect(token).toHaveValue("ghp_tested_0001");
+  await page.evaluate(`{ const input = document.getElementById("credential-input-github-1");
+    input.value += "-pasted";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" })); }`);
+  waiting.shift()!(locked);
+  await expect(notice).toHaveText(changed);
+  await expect(untested).toHaveCount(0);
+
+  await testing();
+  await page.evaluate(`document.getElementById("credential-input-github-0").value = "acme-autofilled"`);
+  waiting.shift()!(locked);
+  await expect(notice).toHaveText(changed);
+  await expect(untested).toHaveCount(0);
+
+  await testing();
+  waiting.shift()!(locked);
+  await expect(notice).toHaveText(lockedNotice);
+  await expect(untested).toHaveCount(1);
+  await expect(token).toBeEditable();
+  await page.evaluate(`document.getElementById("credential-input-github-1").value = "ghp_autofilled_0002"`);
+  await untested.click();
+  await expect(notice).toHaveText(changed);
+  await expect(untested).toHaveCount(0);
+
+  await testing();
+  waiting.shift()!(locked);
+  await expect(untested).toHaveCount(1);
+  await untested.click();
+  await expect(notice).toHaveText("Credential saved without a test.");
+
+  expect(sent.filter((r) => r.method === "PUT").map((r) => JSON.parse(r.body!))).toEqual([
+    { values: { workspace: "acme", token: "ghp_tested_0001" }, verify: "test" },
+    { values: { workspace: "acme", token: "ghp_tested_0001-pasted" }, verify: "test" },
+    { values: { workspace: "acme-autofilled", token: "ghp_tested_0001-pasted" }, verify: "test" },
+    { values: { workspace: "acme-autofilled", token: "ghp_autofilled_0002" }, verify: "test" },
+    { values: { workspace: "acme-autofilled", token: "ghp_autofilled_0002" } },
+  ]);
+  await noCsp(page);
+});
+
 test("a field bound to a removed source opens with no source and never moves to a same-scheme source unasked", async ({
   page,
 }) => {

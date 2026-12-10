@@ -2,14 +2,23 @@ import { Mount } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Effect, Queue, Schema, Stream } from "effect";
 import type { UiCredentialBinding, UiSecretSource } from "../../model.js";
-import type { CandidateHandle, CredentialBinding, CredentialBody } from "../services/controller.js";
+import type {
+  CandidateHandle,
+  CredentialBinding,
+  CredentialBody,
+  OperatorControllerShape,
+} from "../services/controller.js";
 import { OperatorController } from "../services/controller.js";
 import { SegmentedControl } from "./parts.js";
 
 export type Verify = "test" | "skip";
 
-export type Submission =
-  | { readonly _tag: "Held"; readonly candidate: CandidateHandle }
+type Held = { readonly _tag: "Held"; readonly candidate: CandidateHandle };
+type Withdrawn = { readonly _tag: "Withdrawn" };
+export type Submission = Held | { readonly _tag: "Refused"; readonly copy: string };
+
+type FormRead =
+  | { readonly _tag: "Read"; readonly body: CredentialBody }
   | { readonly _tag: "Refused"; readonly copy: string };
 
 /** The single-value slot's one field, as the route names it. */
@@ -32,6 +41,60 @@ type SubmitArgs = {
 const referenceId = (connector: string, index?: number) =>
   index === undefined ? `credential-reference-${connector}` : `credential-reference-${connector}-${index}`;
 
+const readForm = ({ connector, fields, references }: SubmitArgs, read: (id: string) => string): FormRead => {
+  const bound = (name: string, index?: number): CredentialBinding | null => {
+    const source = Object.hasOwn(references, name) ? references[name] : undefined;
+    if (source === undefined) return null;
+    return { source, reference: read(referenceId(connector, index)).trim() };
+  };
+  const unchosen = Object.entries(references).some(
+    ([name, source]) => source === NO_SOURCE && (fields.length ? fields.includes(name) : name === SINGLE_FIELD),
+  );
+  if (unchosen) return { _tag: "Refused", copy: "Choose a source for every reference before saving." };
+  if (!fields.length) {
+    const binding = bound(SINGLE_FIELD);
+    if (binding)
+      return binding.reference
+        ? { _tag: "Read", body: { binding } }
+        : { _tag: "Refused", copy: "Enter a reference before saving." };
+    const value = read(`credential-input-${connector}`).trim();
+    return value ? { _tag: "Read", body: { value } } : { _tag: "Refused", copy: "Paste a credential before saving." };
+  }
+  const values: Record<string, string> = {};
+  const bindings: Record<string, CredentialBinding> = {};
+  for (const [index, name] of fields.entries()) {
+    const binding = bound(name, index);
+    const value = binding ? binding.reference : read(`credential-input-${connector}-${index}`).trim();
+    if (!value) return { _tag: "Refused", copy: "Fill every field before saving." };
+    if (binding) bindings[name] = binding;
+    else values[name] = value;
+  }
+  return { _tag: "Read", body: Object.keys(bindings).length ? { values, bindings } : { values } };
+};
+
+const formSubmissions = <S>(
+  button: EventTarget,
+  initial: SubmitArgs,
+  changes: Stream.Stream<SubmitArgs>,
+  submit: (args: SubmitArgs, on: "mount" | "click") => S | null,
+) =>
+  Stream.callback<S>((queue) =>
+    Effect.gen(function* () {
+      let args = initial;
+      yield* Stream.runForEach(changes, (next) => Effect.sync(() => (args = next))).pipe(Effect.forkScoped);
+      const offer = (on: "mount" | "click") => {
+        const submission = submit(args, on);
+        if (submission) Queue.offerUnsafe(queue, submission);
+      };
+      const onClick = () => offer("click");
+      yield* Effect.acquireRelease(
+        Effect.sync(() => button.addEventListener("click", onClick)),
+        () => Effect.sync(() => button.removeEventListener("click", onClick)),
+      );
+      offer("mount");
+    }),
+  );
+
 export const credentialSubmissions = (
   button: EventTarget,
   hold: (body: CredentialBody) => CandidateHandle,
@@ -39,53 +102,27 @@ export const credentialSubmissions = (
   initial: SubmitArgs,
   changes: Stream.Stream<SubmitArgs>,
 ) =>
-  Stream.callback<Submission>((queue) =>
-    Effect.gen(function* () {
-      let args = initial;
-      yield* Stream.runForEach(changes, (next) => Effect.sync(() => (args = next))).pipe(Effect.forkScoped);
-      const submit = (): Submission => {
-        const { connector, fields, references } = args;
-        const bound = (name: string, index?: number): CredentialBinding | null => {
-          const source = Object.hasOwn(references, name) ? references[name] : undefined;
-          if (source === undefined) return null;
-          return { source, reference: read(referenceId(connector, index)).trim() };
-        };
-        const unchosen = Object.entries(references).some(
-          ([name, source]) => source === NO_SOURCE && (fields.length ? fields.includes(name) : name === SINGLE_FIELD),
-        );
-        if (unchosen) return { _tag: "Refused", copy: "Choose a source for every reference before saving." };
-        if (!fields.length) {
-          const binding = bound(SINGLE_FIELD);
-          if (binding)
-            return binding.reference
-              ? { _tag: "Held", candidate: hold({ binding }) }
-              : { _tag: "Refused", copy: "Enter a reference before saving." };
-          const value = read(`credential-input-${connector}`).trim();
-          return value
-            ? { _tag: "Held", candidate: hold({ value }) }
-            : { _tag: "Refused", copy: "Paste a credential before saving." };
-        }
-        const values: Record<string, string> = {};
-        const bindings: Record<string, CredentialBinding> = {};
-        for (const [index, name] of fields.entries()) {
-          const binding = bound(name, index);
-          const value = binding ? binding.reference : read(`credential-input-${connector}-${index}`).trim();
-          if (!value) return { _tag: "Refused", copy: "Fill every field before saving." };
-          if (binding) bindings[name] = binding;
-          else values[name] = value;
-        }
-        return {
-          _tag: "Held",
-          candidate: hold(Object.keys(bindings).length ? { values, bindings } : { values }),
-        };
-      };
-      const onClick = () => void Queue.offerUnsafe(queue, submit());
-      yield* Effect.acquireRelease(
-        Effect.sync(() => button.addEventListener("click", onClick)),
-        () => Effect.sync(() => button.removeEventListener("click", onClick)),
-      );
-    }),
-  );
+  formSubmissions(button, initial, changes, (args, on): Submission | null => {
+    if (on === "mount") return null;
+    const form = readForm(args, read);
+    return form._tag === "Read" ? { _tag: "Held", candidate: hold(form.body) } : form;
+  });
+
+const untestedSubmissions = (
+  button: EventTarget,
+  untested: Pick<OperatorControllerShape, "untestedMatches" | "holdUntestedCandidate">,
+  read: (id: string) => string,
+  initial: SubmitArgs,
+  changes: Stream.Stream<SubmitArgs>,
+) =>
+  formSubmissions(button, initial, changes, (args, on): Held | Withdrawn | null => {
+    const form = readForm(args, read);
+    if (on === "mount") {
+      return form._tag === "Read" && untested.untestedMatches(args.connector, form.body) ? null : { _tag: "Withdrawn" };
+    }
+    const candidate = form._tag === "Read" ? untested.holdUntestedCandidate(args.connector, form.body) : null;
+    return candidate ? { _tag: "Held", candidate } : { _tag: "Withdrawn" };
+  });
 
 export const readField = (id: string) => {
   const field = document.getElementById(id);
@@ -100,6 +137,15 @@ export const SubmitCredential = Mount.makeStream(
       OperatorController.useSync((controller) =>
         credentialSubmissions(button, controller.holdCredentialCandidate, readField, initial, changes),
       ),
+    ),
+);
+
+const SaveUntestedCredential = Mount.makeStream(
+  "SaveUntestedCredential",
+  { args: SubmitArgs },
+  (button: HTMLElement, initial, changes) =>
+    Stream.unwrap(
+      OperatorController.useSync((controller) => untestedSubmissions(button, controller, readField, initial, changes)),
     ),
 );
 
@@ -171,6 +217,7 @@ const ReferenceInputs = <M>(
     readonly source: string;
     readonly binding: UiCredentialBinding | undefined;
     readonly describedBy?: string | undefined;
+    readonly busy: boolean;
     readonly pick: (source: string) => M;
   },
 ) => {
@@ -185,6 +232,7 @@ const ReferenceInputs = <M>(
         .key("source")
         .attr("id", `${options.id}-source`)
         .attr("aria-label", `${options.label} source`)
+        .disabled(options.busy)
         .value(options.source)
         .on("change", ({ value }) => options.pick(value))
         .children(
@@ -205,6 +253,7 @@ const ReferenceInputs = <M>(
         .attr("data-credential-reference", "true")
         .attr("value", options.binding?.source === options.source ? options.binding.reference : undefined)
         .attr("placeholder", scheme ? `${scheme}:…` : "Reference")
+        .attr("readonly", options.busy ? "" : undefined)
         .attr("autocomplete", "off")
         .attr("autocapitalize", "none")
         .attr("spellcheck", "false"),
@@ -222,6 +271,7 @@ export const CredentialForm = <M>(
     readonly refused: (copy: string) => M;
     readonly cancel: M;
     readonly edited?: M | undefined;
+    readonly withdrawn?: M | undefined;
     /** Fields in reference mode and their source; see `initialReferences`. */
     readonly references?: Readonly<Record<string, string>> | undefined;
     /** A field switched to a source, or back to a value with `null`. */
@@ -242,11 +292,13 @@ export const CredentialForm = <M>(
         submission._tag === "Held" ? options.held(submission.candidate, verify) : options.refused(submission.copy),
       ),
     );
+  const withdrawn = testable && options.untested ? options.withdrawn : undefined;
   const modeSwitch = (field: string, label: string) => {
     const switched = options.switched;
     if (!sources.length || !switched) return null;
     return SegmentedControl<M, Mode>(h, {
       label: `How to supply ${label}`,
+      disabled: busy,
       value: sourceOf(field) === undefined ? "value" : "reference",
       options: [
         { value: "value", label: "Value" },
@@ -276,6 +328,7 @@ export const CredentialForm = <M>(
           source,
           binding,
           describedBy,
+          busy,
           pick: (next) => switched(field, next),
         });
   };
@@ -293,6 +346,7 @@ export const CredentialForm = <M>(
               .attr("type", "password")
               .attr("aria-label", credential.label)
               .attr("placeholder", credential.placeholder || "Paste credential")
+              .attr("readonly", busy ? "" : undefined)
               .attr("autocomplete", "new-password")
               .attr("autocapitalize", "none")
               .attr("spellcheck", "false"),
@@ -302,7 +356,7 @@ export const CredentialForm = <M>(
   const form = h.div.key("credential-form").class("credential-form").attr("data-credential-form", connector);
   const edited = options.edited;
   const watched =
-    testable && options.untested && edited !== undefined
+    withdrawn !== undefined && edited !== undefined
       ? form.onMount(WatchCredentialEdits({}).pipe(Mount.map(() => edited)))
       : form;
   return watched.children(
@@ -348,6 +402,7 @@ export const CredentialForm = <M>(
                       .attr("aria-describedby", describedBy)
                       .attr("type", field.inputType || "password")
                       .attr("placeholder", field.placeholder || field.label)
+                      .attr("readonly", busy ? "" : undefined)
                       .attr("autocomplete", kind === "password" ? "new-password" : "off")
                       .attr("autocapitalize", "none")
                       .attr("spellcheck", "false"),
@@ -365,14 +420,20 @@ export const CredentialForm = <M>(
           .disabled(busy)
           .onMount(submitted(testable ? "test" : "skip"))
           .children(busy ? (testable ? "Testing…" : "Saving…") : testable ? "Test and save" : "Save"),
-        testable && options.untested
+        withdrawn !== undefined
           ? h.button
               .key("untested")
               .class("btn")
               .attr("type", "button")
               .attr("data-save-untested", connector)
               .disabled(busy)
-              .onMount(submitted("skip"))
+              .onMount(
+                SaveUntestedCredential({ connector, fields: names, references }).pipe(
+                  Mount.map((submission) =>
+                    submission._tag === "Held" ? options.held(submission.candidate, "skip") : withdrawn,
+                  ),
+                ),
+              )
               .children("Save without testing")
           : null,
         h.button
