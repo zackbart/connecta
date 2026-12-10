@@ -19,6 +19,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import * as d1 from "../src/d1.js";
 import * as githubSkillsModule from "../src/github-skills.js";
 import * as sqlite from "../src/sqlite.js";
+import * as deadbolt from "../src/deadbolt.js";
 import type { ConnectaConfig, RemoteMcpOptions } from "../src/index.js";
 import { GUEST_API_DECLARATION, GUEST_FUNCTIONS } from "../src/guest-functions.js";
 
@@ -129,6 +130,14 @@ describe("public package boundary", () => {
     expect(retired.stdout).not.toContain("migrate-state");
   });
 
+  it("publishes deadboltSource only from its own Node-only subpath", async () => {
+    expect(Object.keys(deadbolt)).toEqual(["deadboltSource"]);
+    expect(packageJson.exports).toHaveProperty("./deadbolt");
+    expect(readFileSync(join(ROOT, "src", "deadbolt.ts"), "utf8")).toContain('from "node:child_process"');
+    expect(Object.keys(await import("../src/index.js"))).not.toContain("deadboltSource");
+    expect(Object.keys(await import("../src/credentials.js"))).not.toContain("deadboltSource");
+  });
+
   it("publishes githubSkills only from its own subpath", async () => {
     expect(Object.keys(githubSkillsModule).sort()).toEqual(["MAX_GITHUB_SKILL_FILE_BYTES", "githubSkills"]);
     expect(packageJson.exports).toHaveProperty("./github-skills");
@@ -159,6 +168,7 @@ describe("public package boundary", () => {
         "./package.json",
         "./node",
         "./sqlite",
+        "./deadbolt",
         "./d1",
         "./json-schema",
         "./google",

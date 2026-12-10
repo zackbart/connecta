@@ -6,7 +6,7 @@
 // conditions, minified — straight from src/, so the number is the code a
 // deployment ships rather than what tsc happened to emit. The Worker example
 // is bundled too, as the composite a real deployment loads. The Node-only
-// entries (/node, /quickjs, /sqlite) are reported for information and never capped.
+// entries (/node, /quickjs, /sqlite, /deadbolt) are reported for information and never capped.
 // So are the per-provider entries (./providers/*): every deployment already
 // imports the root, which carries the Effect core, so a provider's standalone
 // size double-counts code the deployed shapes pay for once. Their sizes and Δ
@@ -34,7 +34,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const budget = JSON.parse(readFileSync(join(root, "scripts", "bundle-budget.json"), "utf8")).entries;
 
-const NODE_ENTRIES = new Set(["./node", "./quickjs", "./sqlite"]);
+const NODE_ENTRIES = new Set(["./node", "./quickjs", "./sqlite", "./deadbolt"]);
 const isReported = (name) => name.startsWith("./providers/");
 const OPTIONAL_PEERS = Object.keys(manifest.peerDependencies ?? {});
 const WORKER_EXAMPLE = "examples/worker";

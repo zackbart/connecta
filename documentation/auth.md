@@ -13,7 +13,7 @@ credential contracts; use [deployment setup](./deploying.md) for runnable steps.
 | Lay out an agent's pools                                            | [Organizing an agent's pools](#organizing-an-agents-pools)                                                                                                                                                                                                                                                                                                                 |
 | Set up human sign-in                                                | [Access on Workers](#cloudflare-access-on-workers), [Clerk tokens and sessions](#clerk-oauth-tokens-and-operator-sessions), [Clerk Organizations](#one-clerk-instance-one-organization-per-deployment), [management](#human-authentication-management)                                                                                                                     |
 | Enable credential or connection controls                            | [Management permissions](#management-permissions), [start/restart/disconnect](#starting-restarting-and-disconnecting)                                                                                                                                                                                                                                                      |
-| Read a shared credential from a password manager or secrets store   | [Secret sources](#read-a-credential-from-a-secret-source)                                                                                                                                                                                                                                                                                                                  |
+| Read a shared credential from a password manager or secrets store   | [Secret sources](#read-a-credential-from-a-secret-source), [Deadbolt](#deadbolt)                                                                                                                                                                                                                                                                                           |
 | Diagnose consent or token refresh                                   | [State at rest](#downstream-oauth-state-at-rest), [callbacks](#consents-and-callbacks), [refreshing before expiry](#refreshing-before-expiry), [refresh failures](#refresh-failures), [response bounds](#downstream-oauth-response-bounds), [safe errors](#what-a-servers-errors-may-say)                                                                                  |
 | Configure a downstream OAuth client or HTTP handler                 | [Client registration](#downstream-oauth-client-registration), [api() OAuth](#downstream-oauth-on-api), [request-local bearer tokens](#request-local-downstream-bearer-tokens), [principal forwarding](#forwarding-the-admitted-principal), [caller forwarding](#forwarding-the-callers-own-credential), [Google hosted MCP](#google-service-account-tokens-and-hosted-mcp) |
 | Review browser or downstream URL boundaries                         | [Origins](#origins), [advertised URLs](#urls-a-downstream-advertises), [one server per grant](#one-server-per-grant)                                                                                                                                                                                                                                                       |
@@ -232,8 +232,8 @@ export default defineConfig((env) => ({
 // { "binding": { "source": "team", "reference": "store://crm/api/credential" }, "verify": "test" }
 ```
 
-`teamStore` stands for any value implementing `SecretSource`; this release
-ships the contract, not a store-specific source.
+`teamStore` stands for any value implementing `SecretSource`. The package
+ships [`deadboltSource()`](#deadbolt) for Deadbolt on a Node host.
 
 Rules:
 
@@ -306,6 +306,86 @@ from the service. The operator page shows that message, and offers
 | The resolved value is empty, shorter than 8 characters, or padded        | `auth_required` | no        |
 | A personal credential holds a binding                                    | `auth_required` | no        |
 | The store is locked, unreachable or past its deadline, or the call ended | `unavailable`   | yes       |
+
+#### Deadbolt
+
+`deadboltSource()` from `@zackbart/connecta/deadbolt` reads entries from
+[Deadbolt](https://github.com/anomalyco/deadbolt) through the `deadbolt` CLI on
+the deployment's host. It is Node-only: it runs a local command, so a Workers
+deployment cannot use it.
+
+```ts
+import { deadboltSource } from "@zackbart/connecta/deadbolt";
+
+export default defineConfig((env) => ({
+  // …
+  vault: encryptedCredentialVault(storage, env.CONNECTA_CREDENTIAL_KEY),
+  secretSources: [deadboltSource({ id: "deadbolt", allow: ["agents"] })],
+}));
+// PUT /ui/credentials/crm
+// { "binding": { "source": "deadbolt", "reference": "deadbolt://agents/crm/credential" }, "verify": "test" }
+```
+
+| Option      | Default       | Meaning                                                                                                                                                                                                   |
+| ----------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | required      | The source id each binding stores.                                                                                                                                                                        |
+| `allow`     | required      | Vault names, or prefixes that name a vault such as `deadbolt://agents/crm/`. A prefix naming no vault, such as `deadbolt://`, is refused at construction.                                                 |
+| `title`     | `"Deadbolt"`  | What the operator page calls the source.                                                                                                                                                                  |
+| `command`   | `"deadbolt"`  | The CLI, looked up on `PATH` unless absolute. Give an absolute path when the service's `PATH` lacks it.                                                                                                   |
+| `timeoutMs` | `10000`       | One resolution's deadline, including the status check below.                                                                                                                                              |
+| `env`       | `process.env` | Where the CLI's own variables are read from. Only `HOME`, `PATH`, `USER`, `LOGNAME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `DEADBOLT_HOME` are passed on. |
+
+Host rules:
+
+- The Deadbolt daemon must be running and unlocked on the same host, as the
+  same OS user as the connecta process. The CLI finds the daemon through that
+  user's `HOME`, `XDG_RUNTIME_DIR` (or `TMPDIR`) and `DEADBOLT_HOME`, so a
+  service running as another user, or in a container without that socket,
+  does not reach it.
+- Connecta never unlocks the store and never passes `DEADBOLT_PASSPHRASE`.
+  While the store is locked, every bound field reports `unavailable` until a
+  person unlocks it.
+- The unlocked daemon can read every vault on the host. `allow` is what keeps
+  a maintainer from binding an entry the deployment was never meant to send,
+  so list only the vaults that hold this deployment's credentials.
+- Run `deadbolt status --json` as the connecta user to see whether the daemon
+  runs and is unlocked. It prints no values.
+
+References:
+
+- A reference is exactly `deadbolt://<vault>/<item>/<field>`. The vault is
+  always named; a reference without one is refused, so Deadbolt's default
+  vault is never read. The item is a title or short id that exactly one item
+  must match, and the field is the field's exact name.
+- Names may contain spaces, but not leading or trailing spaces, `/`, `%` or
+  control characters. Rename an item whose title holds `/` or `%`; the
+  percent-encoded form Deadbolt accepts is refused here like every `%`.
+- `otp` and `totp` fields, in any case, are refused at save and at every read.
+  A one-time password field under another name resolves to its current
+  6-digit code, which connecta refuses as shorter than 8 characters.
+
+How a read runs:
+
+- Connecta runs `deadbolt read -n -- <reference>` with an argument list and no
+  shell, stdin closed, `DEADBOLT_NO_UI=1` and only the variables above. The
+  value is the CLI's output exactly; nothing is trimmed.
+- The CLI runs in its own process group. The call's abort, the request's end
+  and the deadline kill that group.
+- At most 64 KiB of output is read. Larger output, or output that is not
+  UTF-8, is refused. The CLI's stderr is discarded, and neither stream reaches
+  an error, a log or a failure record.
+- `deadbolt read` exits 1 both for a missing entry and for a daemon that
+  failed, so after an exit 1 connecta runs `deadbolt status --json` within the
+  same deadline to tell them apart.
+
+| CLI outcome                                                                                             | Failure       | Code            | Retryable |
+| ------------------------------------------------------------------------------------------------------- | ------------- | --------------- | --------- |
+| Exit 3: the store is locked                                                                             | `locked`      | `unavailable`   | yes       |
+| Exit 4: the daemon refused the read                                                                     | `refused`     | `auth_required` | no        |
+| Exit 1 while `status --json` reports the store unlocked: no single item matches, or the field is absent | `not_found`   | `auth_required` | no        |
+| Exit 1 while `status --json` reports the store locked                                                   | `locked`      | `unavailable`   | yes       |
+| Exit 1 while `status --json` fails, any other exit, a missing command, the deadline or an abort         | `unreachable` | `unavailable`   | yes       |
+| Output over 64 KiB or not UTF-8, or a reference the source refuses                                      | `refused`     | `auth_required` | no        |
 
 #### Writing a secret source
 
@@ -4302,6 +4382,10 @@ bindings in the vault record, the reference rules, the shared per-request
 resolution and its cancellation, redaction and write refusal of resolved
 values (retained results included), the failure mapping, shape, status, drift
 and readiness checks without source calls, and the binding and Test routes.
+`test/deadbolt-source.node.test.ts` runs `deadboltSource()` against a fake CLI
+(`test/fixtures/fake-deadbolt.mjs`): the conformance suite, its arguments and
+environment, process-group kills on abort and deadline, output bounds, the
+exit-code mapping, OTP refusal and the explicit vault.
 
 `test/remote-mcp-principal-forwarding.test.ts` covers principal and caller
 forwarding on Node and workerd; `test/cloudflare-access-auth.test.ts` covers

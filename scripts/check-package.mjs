@@ -367,6 +367,8 @@ try {
     "dist/d1.d.ts",
     "dist/sqlite.js",
     "dist/sqlite.d.ts",
+    "dist/deadbolt.js",
+    "dist/deadbolt.d.ts",
     "dist/storage/sql.js",
     "dist/storage/keys.js",
   ]) {
@@ -556,6 +558,7 @@ for (const name of [
   "sqliteActivityStore",
   "openSqlite",
   "quickJsExecutor",
+  "deadboltSource",
 ]) {
   if (name in core) throw new Error(name + " leaked into the core entry");
 }
@@ -652,7 +655,23 @@ try {
 } finally {
   await executor.close();
 }
+const { deadboltSource } = await import("@zackbart/connecta/deadbolt");
+const deadbolt = deadboltSource({
+  id: "deadbolt",
+  allow: ["agents"],
+  command: new URL("./fake-deadbolt.sh", import.meta.url).pathname,
+});
+if (!deadbolt.check("deadbolt://agents/crm/credential").ok || deadbolt.check("deadbolt://agents/crm/otp").ok) {
+  throw new Error("packed deadboltSource checked references wrongly");
+}
+const packedSecret = await deadbolt.resolve("deadbolt://agents/crm/credential", { signal: new AbortController().signal });
+if (packedSecret !== "sk_packed_0123456789") throw new Error("packed deadboltSource did not read through the CLI");
 `,
+  );
+  await writeFile(
+    join(work, "fake-deadbolt.sh"),
+    '#!/bin/sh\n[ "$DEADBOLT_NO_UI" = 1 ] && [ "$*" = "read -n -- deadbolt://agents/crm/credential" ] && printf %s sk_packed_0123456789 && exit 0\nexit 1\n',
+    { mode: 0o755 },
   );
   run(npm, ["install", "--ignore-scripts", "--omit=optional", archive], work);
   // The declarations a consumer compiles against, as installed: no Effect

@@ -55,6 +55,10 @@
       "types": "./dist/sqlite.d.ts",
       "import": "./dist/sqlite.js"
     },
+    "./deadbolt": {
+      "types": "./dist/deadbolt.d.ts",
+      "import": "./dist/deadbolt.js"
+    },
     "./d1": {
       "types": "./dist/d1.d.ts",
       "import": "./dist/d1.js"

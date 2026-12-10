@@ -19,7 +19,7 @@ For a new deployment, start with [Deploying Connecta](./deploying.md).
 | Add a person (maintainer or pool member)           | [Add a person](./auth.md#add-a-person), [member page](./operator-ui.md#use-the-member-page)                    |
 | Connect Google hosted MCP with a service account   | [Google tokens and shared-agent/personal-people setup](./auth.md#google-service-account-tokens-and-hosted-mcp) |
 | Connect a shared credential                        | [Connect a shared credential](./auth.md#connect-a-shared-credential)                                           |
-| Read a shared credential from a secret store       | [Secret sources](./auth.md#read-a-credential-from-a-secret-source)                                             |
+| Read a shared credential from a secret store       | [Secret sources](./auth.md#read-a-credential-from-a-secret-source), [Deadbolt](./auth.md#deadbolt)             |
 | Issue, rotate, or revoke an agent token            | [Manage an agent token](./auth.md#issue-rotate-or-revoke-an-agent-token)                                       |
 | Upgrade between versions                           | [Upgrade an existing deployment](./deploying.md#upgrade-an-existing-deployment)                                |
 | Diagnose with `connecta doctor`                    | [Verify and diagnose](./deploying.md#verify-and-diagnose)                                                      |
