@@ -1,4 +1,3 @@
-/** Deterministic Overflow v3 API, with fake-only credentials and stateful writes. */
 import { serveFetch, type Served } from "../support/serve.js";
 import type { CallRecord, Ledger } from "./service.js";
 

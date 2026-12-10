@@ -1,19 +1,9 @@
-/**
- * The `eval:perf` matrix: which deployments run, which requests they answer,
- * and the deterministic counts each request records. See eval/README.md
- * § "Request counts and latency".
- */
-
 export interface Cell {
   id: string;
-  /** `discovery.catalogZeroTtlSeconds`: 0 relists every request, 300 reuses. */
   catalogZeroTtlSeconds: 0 | 300;
   connectors: 1 | 6 | 24;
-  /** Tools on connector `c01`; every other connector has 8. */
   largestCatalog: 8 | 400;
-  /** UTF-8 bytes of the read tool's JSON result. */
   resultBytes: 1_024 | 65_536 | 614_400;
-  /** Each connector declares a credential slot, saved in the vault. */
   secrets: boolean;
   why: string;
 }
@@ -67,24 +57,15 @@ export const CELLS: Cell[] = [
 export const OPERATIONS = ["tools/list", "search_tools", "call_tool", "execute_code"] as const;
 export type Operation = (typeof OPERATIONS)[number];
 
-/** Facts about one upward request, every one of them gated. */
 export interface Counts {
-  /** D1 `all`, `run` and `batch` calls, counted at the binding. */
   storageRoundTrips: number;
-  /** SQL statements in those round trips; a batch of three is three. */
   storageStatements: number;
-  /** Of those round trips, the ones the request's timing trace saw (`d1.*`). */
   tracedRoundTrips: number;
-  /** HTTP requests every fake downstream received while the request ran. */
   downstreamRequests: number;
-  /** Of those, `tools/list` requests. */
   downstreamListings: number;
-  /** Catalog cache probes and accepted hits (trace `catalog.cache.lookup`/`hit`). */
   catalogLookups: number;
   catalogHits: number;
-  /** Catalogs written to storage (trace `catalog.store`). */
   catalogStores: number;
-  /** UTF-8 bytes of the upward HTTP response body. */
   responseBytes: number;
 }
 
@@ -102,7 +83,6 @@ export const COUNTERS = [
 
 export const PHASES = ["first", "warm"] as const;
 
-/** A request's counts the first time it runs in its cell, and once warm. */
 interface OperationCounts {
   first: Counts;
   warm: Counts;
@@ -112,9 +92,7 @@ export type CellCounts = Record<Operation, OperationCounts>;
 
 export interface CellLatency {
   operation: Operation;
-  /** The first request of this operation in its cell. */
   firstMs: number;
-  /** Warm requests timed; the percentiles cover these. */
   samples: number;
   p50Ms: number;
   p90Ms: number;

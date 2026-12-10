@@ -1,4 +1,3 @@
-/** Fake-only CCB v2 JSON/OAuth state; requests retain their production origin guards. */
 import { randomUUID } from "node:crypto";
 import { serveFetch, type Served } from "../support/serve.js";
 import { registerFakeRoute, unregisterFakeRoute } from "./rest.js";
@@ -137,7 +136,6 @@ export class FakeCcb {
         return respond(person);
       }
     }
-    // The vendor's dedicated contact route changes the same profile.
     if (/^\/individuals\/\d+\/contact_info$/.test(path) && request.method === "PUT") {
       const person = this.state.people.find((p) => p.id === Number(path.split("/")[2]));
       if (!person) return respond({ message: "Record not found." }, 404);

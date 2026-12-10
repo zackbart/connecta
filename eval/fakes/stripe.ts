@@ -1,4 +1,3 @@
-/** Isolated step-2 Stripe read universe; the #801 world keeps its original replies. */
 export const STRIPE_STEP2_CUSTOMERS = [
   ...Array.from({ length: 7 }, (_, i) => ({
     id: `cus_ada_${7 - i}`,

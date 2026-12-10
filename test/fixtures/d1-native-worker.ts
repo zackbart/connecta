@@ -1,4 +1,3 @@
-// One module graph shared by genuinely separate workerd requests.
 import { Effect } from "effect";
 import { d1Storage, d1ActivityStore, type D1DatabaseBinding } from "../../src/d1.js";
 import { getNativeStorage, getNativeActivity } from "../../src/runtime/native-storage.js";
@@ -14,8 +13,6 @@ export default {
   async fetch(request: Request, env: { DB: D1DatabaseBinding }): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/memo") {
-      // This Worker's compatibility date predates default weak references and
-      // sets no enable_weak_ref: the request memo must read storage each time.
       const storage = d1Storage(env.DB);
       const reads = new RequestReads();
       let loads = 0;

@@ -64,7 +64,6 @@ test.beforeAll(async () => {
   const accessApp = createTestConnecta({
     connectors: [],
     auth: cloudflareAccessAuth(),
-    // cloudflareAccessAuth() registers no test maintainer; the Access identity below is one (#837).
     maintainers: [{ namespace: "cloudflare-access", id: "access-operator" }],
     storage: memoryStorage(),
   });
@@ -83,7 +82,6 @@ test.beforeAll(async () => {
         : undefined,
     );
     response.writeHead(result.status, Object.fromEntries(result.headers));
-    // Stable fixture URL makes visual snapshots independent of the ephemeral port.
     if (url.pathname === "/")
       response.end(
         renderUiHtml(

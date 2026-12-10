@@ -103,11 +103,6 @@ export function makeMultiCredentialConnecta() {
   return { connecta, storage };
 }
 
-/**
- * Mismatch shape one: named `credential.fields` with only the single-value
- * `testCredential` hook, which reads the vault's reserved `value` field the
- * named set never writes.
- */
 export function makeFieldsWithSingleHookConnecta() {
   const testCredential = vi.fn(async () => ({ ok: true }));
   const connector = api("fieldsonly", {
@@ -133,11 +128,6 @@ export function makeFieldsWithSingleHookConnecta() {
   return { connecta, testCredential };
 }
 
-/**
- * Mismatch shape two: a single-value `credential` with only the named-set
- * `testCredentials` hook, which used to be handed the reserved `{ value }` map
- * by accident of the fallback order.
- */
 export function makeSingleWithFieldsHookConnecta() {
   const testCredentials = vi.fn(async () => ({ ok: true }));
   const connector = api("singleonly", {
@@ -157,11 +147,6 @@ export function makeSingleWithFieldsHookConnecta() {
   return { connecta, testCredentials };
 }
 
-/**
- * Both hooks declared on one shape — no mismatch, so nothing warns and the
- * shape alone decides which one runs. Each hook reports what it received, so a
- * test can tell them apart from the route's response.
- */
 export function makeBothHooksConnecta(shape: CredentialShape) {
   const testCredential = vi.fn(async (value: string) => ({
     ok: true,

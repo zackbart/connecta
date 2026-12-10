@@ -1,4 +1,3 @@
-// Run outside Vitest: the production listener owns this process's signal handlers.
 import assert from "node:assert/strict";
 import childProcess, { execFile, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -14,8 +13,6 @@ import { createConnecta } from "../../src/index.js";
 import { listen } from "../../src/node.js";
 import { memoryStorage } from "../../src/storage/memory.js";
 
-// Observe real sandbox children without replacing their behavior. Checking at
-// close prevents the listener's existing process.exit(0) from hiding an orphan.
 const children: ChildProcess[] = [];
 childProcess.fork = new Proxy(childProcess.fork, {
   apply(fork, receiver, args) {
@@ -98,8 +95,6 @@ const { token } = await manager.rotate("assistant");
 await assert.rejects(doctor(legacy.unbound.token));
 assert.match((await doctor(token)).stdout, /QuickJS executed/);
 
-// Reproduce the spare zero-byte connection left by canceled native-fetch auth
-// probes deterministically, independent of the client's connection-pool timing.
 const accepted = once(server, "connection");
 const spare = createConnection({ host: "127.0.0.1", port: address.port });
 spare.on("error", () => {});
@@ -107,7 +102,6 @@ const [socket] = await accepted;
 assert.equal(socket.bytesRead, 0);
 assert.equal(socket.bytesWritten, 0);
 
-// Keep an admitted execution live too: cleanup must still cancel and reap it.
 void fetch(`${origin}/agent/assistant`, {
   method: "POST",
   headers: {

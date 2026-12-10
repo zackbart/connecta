@@ -22,12 +22,6 @@ async function gitSha(type: string, bytes: Uint8Array): Promise<string> {
   return hex(await crypto.subtle.digest("SHA-1", framed));
 }
 
-/**
- * A GitHub REST API fixture over an in-memory repository: commits by ref,
- * commit objects, trees (recursive or not) and raw blobs. Every request is
- * recorded with its headers; `intercept` answers a request before the fixture
- * does, to inject failures.
- */
 export function githubSkillsApi() {
   const objects = new Map<string, GitObject>();
   const refs = new Map<string, string>();
@@ -112,7 +106,6 @@ export function githubSkillsApi() {
 
   return {
     exchanges,
-    /** Commits `files` as the whole repository on `ref` and returns the commit SHA. */
     async commit(files: Record<string, FixtureFile>, ref = "main"): Promise<string> {
       const tree = await writeTree(files, "");
       const sha = hex(await crypto.subtle.digest("SHA-1", encoder.encode(`${tree}:${++commitCounter}`)));
@@ -120,7 +113,6 @@ export function githubSkillsApi() {
       refs.set(ref, sha);
       return sha;
     },
-    /** The tree SHA at `path` on `ref`. */
     treeAt(path: string, ref = "main"): string {
       let sha = commits.get(refs.get(ref)!)!;
       for (const segment of path ? path.split("/") : []) {
@@ -135,7 +127,6 @@ export function githubSkillsApi() {
     intercept(handler: typeof intercept) {
       intercept = handler;
     },
-    /** Request paths, with `?recursive=1` kept, after the repository prefix. */
     paths(): string[] {
       return exchanges.map((exchange) => exchange.url.pathname.replace(`/repos/${REPO}/`, "") + exchange.url.search);
     },

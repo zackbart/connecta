@@ -83,10 +83,6 @@ function setup(
             }),
             activityActorNamespace: "https://clerk.example.test",
           }));
-  // Alice is a maintainer, so she reaches plain /mcp and, with the operator
-  // UI mounted, a connect link hops through /connectors/service. `bobAdmin`
-  // makes Bob a maintainer too; `bobMember` makes him only a member of a pool
-  // holding the connector. Maintainers alone administer shared auth (#837).
   const namespace = provider === "access" ? "cloudflare-access" : "https://clerk.example.test";
   const build = (maintainerIds: string[]) => {
     const deployment = createTestConnecta({
@@ -112,8 +108,6 @@ function setup(
         }
       : undefined;
   const headers = (user?: string) => (user && provider === "clerk" ? { Cookie: `__session=${user}` } : {});
-  // Existing lifecycle cases continue from the new page's explicit Connect
-  // action. Playwright covers the initial page hand-off itself.
   const browser = async (url: string, user?: string) => {
     const response = await app.fetch(new Request(url, { headers: headers(user) }), undefined, runtime(user));
     const location = response.headers.get("Location");
@@ -156,7 +150,6 @@ function setup(
     vault,
     headers,
     runtime,
-    /** Redeploy over the same storage with Alice no longer a maintainer, as removing her from code does. */
     revoke: () => {
       app = build(["bob"]);
     },
@@ -249,7 +242,6 @@ it("INV-7: connection starts and callbacks preserve retryable pre-auth refusals 
   expect(flow.finishAuth).toHaveBeenCalledTimes(1);
 });
 
-/** The operator UI's link keeps the unsealed v3 encoding; MCP handoffs are sealed. */
 async function operatorLink(flow: ReturnType<typeof setup>): Promise<{ authorizationUrl: string }> {
   const response = await flow.app.fetch(
     new Request(`${BASE}/ui/oauth/service?mode=continue`, {
@@ -271,7 +263,6 @@ it("INV-4: rejects re-encoded payloads with the original valid signature and req
   const signatureText = atob(signature!.replace(/-/g, "+").replace(/_/g, "/"));
   expect(await flow.vault.verifyOAuthHandoff!(`${version}.${body}`, signatureText)).toBe(true);
   const compact = atob(body!.replace(/-/g, "+").replace(/_/g, "/"));
-  // Change the compact force field from false to true while copying the HMAC.
   expect(compact.endsWith("1:00:")).toBe(true);
   const changed = btoa(compact.slice(0, -5) + "1:10:")
     .replace(/\+/g, "-")
@@ -495,7 +486,6 @@ describe("clerk OAuth connection", () => {
       flow.browser(authorizationUrl, "alice"),
       flow.browser(authorizationUrl, "alice"),
     ]);
-    // The second visit either sees the spent link or waits on the start it lost to.
     expect(responses.map((response) => response.status).sort()).toEqual([
       302,
       expect.toSatisfy((s) => s === 400 || s === 409),
@@ -562,8 +552,6 @@ describe("clerk OAuth connection", () => {
   it("INV-4: clerk starts a pool member's personal link directly, while a maintainer's hops through the UI", async () => {
     const flow = setup("clerk", "personal", { bobMember: true });
     const member = await flow.authorize("bob");
-    // The operator UI serves maintainers only until the member view (#837 P6b),
-    // so the member's link starts the flow without the /connectors hop.
     const direct = await flow.app.fetch(
       new Request(member.authorizationUrl, { headers: flow.headers("bob") }),
       undefined,
@@ -587,9 +575,7 @@ describe("clerk OAuth connection", () => {
 
   it("INV-4 INV-5: clerk refuses a pool member every step of shared auth", async () => {
     const flow = setup("clerk", "shared", { bobMember: true });
-    // Issuance: no link for the member.
     expect((await flow.authorize("bob")).recovery).toBe("unavailable");
-    // Start and completion of a maintainer's link, signed in as the member.
     const link = await flow.authorize("alice");
     const start = new URL(link.authorizationUrl);
     start.searchParams.set("start", "1");
@@ -604,7 +590,6 @@ describe("clerk OAuth connection", () => {
     expect(flow.startAuth).toHaveBeenCalledOnce();
     expect((await flow.callback("bob")).status).toBe(400);
     expect(flow.finishAuth).not.toHaveBeenCalled();
-    // The maintainer still completes their own flow.
     expect((await flow.callback("alice")).status).toBe(200);
     expect(flow.finishAuth).toHaveBeenCalledOnce();
   });
@@ -629,9 +614,6 @@ it("requires Clerk or Cloudflare Access rather than a machine bearer", async () 
   expect(flow.startAuth).not.toHaveBeenCalled();
 });
 
-// With the operator UI mounted, the Clerk sign-in page is still preferred over
-// the UI hop (#837): sign-in returns to the link, which then routes a
-// maintainer to the UI and starts a pool member's flow directly.
 it("returns an unauthenticated Clerk browser from hosted sign-in to the same connect link (ui true)", async () => {
   const flow = setup("clerk", "personal", { ui: true });
   const link = await flow.authorize();
@@ -771,8 +753,6 @@ describe("OAuth identity and signature boundaries", () => {
             access: { aud: "test-app", getIdentity: async () => (human ? { user_uuid: "alice" } : undefined) },
           }
         : undefined;
-    // Agents are never maintainers (#837), so the agent reaches the
-    // connector at the agent endpoint of a pool it is a member of.
     const app = createTestConnecta({
       connectors: [connector],
       auth: [humanAuth],
@@ -794,8 +774,6 @@ describe("OAuth identity and signature boundaries", () => {
         { token, agentPool: "agents" },
       ),
     );
-    // An agent has no principal: a personal connector is absent for it, and
-    // a shared one offers no browser consent.
     if (authScope === "personal") expect(rpc.result.content[0].text).toMatch(/^Unknown connector/);
     else expect(JSON.parse(rpc.result.content[0].text).recovery).toBe("unavailable");
     const humanRpc = await readJsonRpc(

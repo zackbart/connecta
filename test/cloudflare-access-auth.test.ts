@@ -188,7 +188,6 @@ describe("cloudflareAccessAuth", () => {
   });
 
   it("INV-7: disposes each RPC identity result once, admitted or refused, despite a failed disposer", async () => {
-    // workerd adds a non-enumerable disposer to every object a JS RPC call returns.
     for (const [identity, ok] of [
       [{ user_uuid: "user-123" }, true],
       [{ user_uuid: "human", service_token_status: true }, false],
@@ -465,7 +464,6 @@ describe("Access identity lookup recovery", () => {
         if (phase === "backoff" || phase === "rejected-then-abort")
           getIdentity.mockRejectedValueOnce(new Error("private lookup failure"));
         if (phase === "rejected-then-abort") getIdentity.mockRejectedValueOnce(new Error("private lookup failure"));
-        // The lookup's own failure settles first; a caller abort after it never relabels it.
         const settlesFirst = phase === "deadline" || phase === "deadline-then-abort" || phase === "rejected-then-abort";
         const pending = cloudflareAccessAuth().authorize(
           new Request(`${BASE}/mcp`, { signal: controller.signal }),
@@ -629,7 +627,6 @@ describe("Access assertion verification without context", () => {
     vi.useRealTimers();
   });
 
-  // The application token Access forwards to the origin; its `sub` is the user id.
   async function token(
     changes: Record<string, unknown> = {},
     header: Record<string, unknown> = {},
@@ -689,7 +686,6 @@ describe("Access assertion verification without context", () => {
     await expect(
       auth.authorize(asserted(value), BASE, runtime({ user_uuid: "operator-1", email: "alice@example.com" })),
     ).resolves.toEqual(expected);
-    // Present context is trusted as before: the assertion is never consulted.
     await expect(auth.authorize(asserted("not-a-jwt"), BASE, runtime({ user_uuid: "operator-1" }))).resolves.toEqual(
       expected,
     );
@@ -1058,7 +1054,6 @@ describe("Access assertion verification without context", () => {
         );
       }
       expect(fetcher).toHaveBeenCalledTimes(1);
-      // The fetch outlives every caller that left, still charged and kept runnable.
       expect(fetcher.mock.calls[0]![1]?.signal?.aborted).toBe(false);
       expect(authenticationSnapshot().active).toBe(baseline + 1);
       release();
@@ -1186,7 +1181,6 @@ describe("Access assertion verification without context", () => {
     await expect(auth.authorize(asserted(before), BASE)).resolves.toMatchObject({ ok: true });
     expect(fetcher).toHaveBeenCalledTimes(1);
 
-    // Access publishes the new key beside the previous one.
     keys = [
       { ...publicNext, kid: "next" },
       { ...publicCurrent, kid: "current" },
@@ -1196,7 +1190,6 @@ describe("Access assertion verification without context", () => {
     await expect(auth.authorize(asserted(before), BASE)).resolves.toMatchObject({ ok: true });
     expect(fetcher).toHaveBeenCalledTimes(2);
 
-    // Unknown kids refresh at most once every thirty seconds.
     const unknown = await token({ exp: now() + 7200 }, { kid: "unknown" });
     await refused(await auth.authorize(asserted(unknown), BASE));
     await refused(await auth.authorize(asserted(unknown), BASE));
@@ -1205,7 +1198,6 @@ describe("Access assertion verification without context", () => {
     await refused(await auth.authorize(asserted(unknown), BASE));
     expect(fetcher).toHaveBeenCalledTimes(3);
 
-    // Cached keys expire after five minutes; a retired key then stops verifying.
     keys = [{ ...publicNext, kid: "next" }];
     vi.setSystemTime(Date.now() + 300_001);
     await refused(await auth.authorize(asserted(before), BASE));

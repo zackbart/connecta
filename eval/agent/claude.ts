@@ -1,4 +1,3 @@
-/** Claude Code sign-in, with CLI isolation and only the fake MCP server per trial. */
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -59,7 +58,7 @@ export async function runClaude(options: ClaudeOptions): Promise<CodexRun> {
       "--model",
       options.model,
       "--tools",
-      // ToolSearch is on by default in real Claude Code; it defers MCP schemas.
+      // Upstream: https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search Claude Code defers MCP schemas through ToolSearch by default
       "ToolSearch",
       "--setting-sources",
       "",
@@ -97,13 +96,10 @@ export async function runClaude(options: ClaudeOptions): Promise<CodexRun> {
     const child = spawn(options.testHost?.executable ?? "claude", argv, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      // Preserve the owner's home/keychain login without reading credentials;
-      // the macOS keychain lookup needs USER as well as HOME.
-      // Do not let inherited API keys, alternate providers, bare mode, or an
-      // enclosing Claude session override subscription auth or CLI isolation.
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
+        // Upstream: https://code.claude.com/docs/en/iam the macOS Keychain login lookup needs USER as well as HOME
         USER: process.env.USER,
         TZ: "UTC",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -150,8 +146,6 @@ export async function runClaude(options: ClaudeOptions): Promise<CodexRun> {
         model = typeof event.model === "string" ? event.model : undefined;
         loadedTools = Array.isArray(event.tools) ? event.tools.map(String) : [];
         try {
-          // Denied tools can be omitted by Claude's inventory, but no built-in
-          // tool, unrelated server, or retired meta-tool is allowed.
           assertSurface(
             [
               ...loadedTools.filter((tool) => tool !== "ToolSearch"),
@@ -161,7 +155,6 @@ export async function runClaude(options: ClaudeOptions): Promise<CodexRun> {
             options.mcpUrl,
           );
           if ([event.plugins, event.skills].some((value) => Array.isArray(value) && value.length)) {
-            // Report only source/name fields, never plugin settings or credentials.
             const plugins = Array.isArray(event.plugins)
               ? event.plugins.map((plugin) => {
                   if (typeof plugin === "string") return plugin;
@@ -241,8 +234,6 @@ export async function runClaude(options: ClaudeOptions): Promise<CodexRun> {
       options.signal?.removeEventListener("abort", kill);
       child.stdin.end();
       if (!ended && child.exitCode === null && child.signalCode === null) {
-        // Claude traps SIGTERM and exits 143. Accept the tiny race where an
-        // independent exit is still unprocessed here: success already streamed.
         completionStopRequested = kill() && conversationEnded;
       }
     }

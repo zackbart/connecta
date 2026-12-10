@@ -1,4 +1,3 @@
-/** An OAuth service and sign-in directory used only by loopback eval deployments. */
 import { ConnectorCallError, type Connector, type InboundAuth } from "@zackbart/connecta";
 import type { Ledger } from "./service.js";
 
@@ -48,8 +47,6 @@ export class FakeOAuth {
       startAuth: async (_ctx, options) => {
         this.starts += 1;
         if (options?.force) this.forcedStarts += 1;
-        // No real consent URL or third-party request. Opening /connect is
-        // the operator's consent for this deterministic service.
         this.connected = true;
         return { state: "ok" };
       },

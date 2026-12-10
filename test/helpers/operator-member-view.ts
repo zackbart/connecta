@@ -1,16 +1,3 @@
-// The member half of operator contract v2 withholds every maintainer fact.
-// This check reads the
-// complete serialized response, so it applies unchanged to fixtures and to
-// real `GET /ui/api/config` bodies.
-//
-// Two layers. The shape layer walks every object with exact keys, closed enums
-// and per-kind unions, so no extra key or free text survives. The value layer
-// compares every member-visible value against a projection the caller builds
-// from config and membership, so a value that reads as a name or label cannot
-// smuggle an owner, another principal, an unadmitted pool or an ungranted tool.
-// The caller supplies what config cannot show: each personal connector's
-// connection in the member's own partition and its exact `manage` value.
-// Unordered collections compare as sets and reject duplicates.
 import { expect } from "vitest";
 import type { DescribedConnector } from "../../src/describe-config.js";
 import type {
@@ -23,7 +10,6 @@ import type {
 import type { UiProblem } from "../../src/operator-ui/model.js";
 import type { ConnectorStatus } from "../../src/types.js";
 
-// Records keyed by the union keep these lists exhaustive and closed.
 const STATES = Object.keys({
   ok: 1,
   per_caller: 1,
@@ -48,7 +34,6 @@ const MANAGE_ACTIONS = {
   credential: ["save", "test", "clear"],
 } satisfies { [K in OperatorMemberManage["kind"]]: Array<ActionsOf<Extract<OperatorMemberManage, { kind: K }>>> };
 
-/** The trusted projection a member response must match, value for value. */
 export interface MemberViewExpectation {
   pools: Array<
     Pick<
@@ -59,52 +44,19 @@ export interface MemberViewExpectation {
   connectors: OperatorMemberConnector[];
 }
 
-/**
- * One personal connector as the tested member's own partition sees it. Both
- * values are trusted inputs, never read from the response under test.
- *
- * The server derives `manage` (`src/routes/ui-config.ts`) from four facts,
- * and its tests check that derivation against real responses, including a
- * disconnect-only connector and a deployment without a vault. Permission: the
- * member's own permission to manage their connection (an interactive person
- * in a pool containing the connector) gates every action; a shared connector
- * is always "none". Deployment availability: every credential action needs a
- * vault, which `src/routes/credentials.ts` checks before anything else;
- * `connect` and `restart` need what `oauthConnectUnavailable` checks
- * (supported interactive auth plus handoff signing and verification). The
- * connector's hooks: `connect` and `restart` need `startAuth`, `finishAuth`
- * and `verifyState` (the callback needs it), and `disconnect` needs
- * `disconnectAuth`, each verb gated on its own hooks in
- * `src/routes/oauth-management.ts`; `restart` is `connect` with `force`.
- * Stored-ness, for a credential: `save` whenever the rest allows; `clear` only
- * when a value is stored in the member's own partition; `test` only when one
- * is stored in the declared shape and `credentialTestRule(connector).mode !==
- * null`. An unreadable partition offers `save` alone. The page reads
- * stored-ness from `actions` alone. Actions that come to nothing are
- * `{ kind: "none" }`. This helper only compares the derived value; it models
- * none of those rules.
- */
 export interface MemberPartition {
-  /** The member's own status from the server's status seam. */
   connection: { state: ConnectorStatus["state"]; problem?: UiProblem };
-  /** The exact expected value, kind and actions included. */
   manage: OperatorMemberManage;
 }
 
 export interface MemberViewSource {
-  /** The human whose view this is. */
   member: { namespace: string; id: string };
-  /** Every pool, with its declared tools and members. */
   pools: OperatorPoolV2[];
-  /** `describeConfig().connectors`. */
   connectors: DescribedConnector[];
-  /** The registry's final verdict for every served tool. */
   catalog: Array<{ address: string; classification: "read" | "write" }>;
-  /** Every personal connector in the member's pools, keyed by connector id. */
   personal: Record<string, MemberPartition>;
 }
 
-/** Build the member projection from config, catalog, membership and partition facts, never from a member response. */
 export function memberViewExpectation(source: MemberViewSource): MemberViewExpectation {
   const isMember = (m: OperatorMember) =>
     m.kind === "human" && m.namespace === source.member.namespace && m.id === source.member.id;
@@ -262,12 +214,7 @@ function connectorShape(value: unknown, path: string): Json {
   return connector;
 }
 
-/**
- * Assert a member-role v2 response has exactly the member shape and carries
- * only the values `expected` (from `memberViewExpectation`) predicts.
- */
 export function expectMemberViewWithholds(response: unknown, expected: MemberViewExpectation): void {
-  // Inspect what crosses the wire, not the in-memory object.
   const body = exact(JSON.parse(JSON.stringify(response)), "response", [
     "schemaVersion",
     "role",
@@ -346,13 +293,10 @@ export function expectMemberViewWithholds(response: unknown, expected: MemberVie
   );
 }
 
-// Order discloses nothing, and duplicates were refused above, so every
-// unordered collection compares as a sorted set.
 const sortBy = <T>(values: readonly T[], key: (value: T) => string) =>
   [...values].sort((a, b) => key(a).localeCompare(key(b)));
 
 function canonicalPools(value: unknown): unknown {
-  // Owner and members were checked null and empty above; the rest is the projection.
   return sortBy(value as MemberViewExpectation["pools"], (p) => p.name).map(
     ({ name, humanPath, agentPath, readOnly, surface, executeCode, tools }) => ({
       name,

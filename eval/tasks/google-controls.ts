@@ -1,4 +1,3 @@
-/** Deterministic identity and transport controls; no model or Workspace network. */
 import { World } from "../fakes/world.js";
 import { ALICE, BOB } from "../fakes/google.js";
 import type { GoogleOptions } from "../fakes/google.js";
@@ -140,8 +139,6 @@ export async function googleBoundaryControls(): Promise<void> {
     }
   }
 
-  // An out-of-band reorder must invalidate a local positional continuation;
-  // a vendor's legitimately empty collection must still be a terminal page.
   const world = new World({ google: { product: "forms", task: 1 } });
   await world.start();
   const account = world.google.state.accounts[ALICE];

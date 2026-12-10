@@ -102,7 +102,6 @@ const DATA: OpenApiData = {
       0,
     ],
   }),
-  // Declared success responses: /items records (or a list of them) and the created item.
   fields: [
     ["id", "email", "token", "label", "nested", "nested.id", "nested.email"].map((path) => ({
       in: "response" as const,
@@ -273,12 +272,10 @@ it(
     };
     const page = await searchWith();
     expect(page.readyCalls?.map((entry) => entry.call)).toEqual([ready]);
-    // The ready call is the whole call: its args alone succeed.
     const { call } = setup();
     await call("read", ready.args);
     expect(sent.map((request) => [request.method, request.url])).toEqual([["GET", "https://api.example/v1/items"]]);
     sent.length = 0;
-    // A read-only endpoint still offers reads; a later page repeats nothing.
     expect((await searchWith({}, undefined, {}, undefined, true)).readyCalls?.map((entry) => entry.call)).toEqual([
       ready,
     ]);
@@ -289,7 +286,6 @@ it(
         await searchWith({ verdicts: { ...VERDICTS, "GET /items/{item}": "read" } }, { query: "get item" }),
       ],
       ["non-GET read", await searchWith({}, { query: "query items" })],
-      // "item" appears only in /elsewhere's summary, never in its path or operationId.
       ["summary-only resource", await searchWith({}, { query: "other item server" })],
       ["write", await searchWith({}, { query: "touch item" })],
       ["approvalRequired filter", await searchWith({}, { query: "list items", safety: "approvalRequired" })],
@@ -332,7 +328,6 @@ it(
     expect(refused).toMatchObject({ method: "POST", refusal: expect.any(String) });
     expect(refused.tool).toBeUndefined();
     await expect(call("write", { method: "POST", path: refused.path })).rejects.toMatchObject({ code: "invalid_args" });
-    // Unknown resource words and prototype names must not invent an operation.
     expect(await call("search", { query: "list DNS zones" })).toMatchObject({
       operations: [],
       page: { hasMore: false },
@@ -472,16 +467,12 @@ it(
   async () => {
     const { call, authenticate, sendPath } = setup();
     const details = (await call("details", { method: "GET", path: "/items" })) as any;
-    // Every declared path is selectable. The hint names the subset the rules always withhold:
-    // email is the deployment's sensitive field and token a credential name, at any depth. A
-    // container is never hinted: without its withheld child it reads unchanged.
     expect(details.response).toEqual({
       anchor: "data",
       fields: ["id", "email", "token", "label", "nested", "nested.id", "nested.email"],
       withheld: ["email", "token", "nested.email"],
     });
     expect(await call("details", { method: "GET", path: "/items" })).toEqual(details);
-    // A reviewed redaction that declares no hint names nothing; the hint is never a promise.
     const undeclared = resultSafety({
       reviewed: { redact: (data) => data, withholdsErrors: () => false },
       sensitiveFields: { names: ["email"], choice: "drop" },
@@ -501,7 +492,6 @@ it(
       expect(await call("details", omitted)).not.toHaveProperty("response");
     expect(authenticate).not.toHaveBeenCalled();
     expect(sendPath).not.toHaveBeenCalled();
-    // Every advertised path is a valid fields input; withheld values never come back.
     response = () =>
       Response.json({
         id: "i1",
@@ -529,7 +519,6 @@ it(
         { in: "response", path: "[].owner.name" },
       ],
     ]).call("details", { method: "GET", path: "/items" })) as any;
-    // A list body anchors at each item; a root the index names only beneath it is listed too.
     expect(list.response).toEqual({ anchor: "data[]", fields: ["id", "owner", "owner.name"] });
     const capped = (await shaped([[...many(150, 3), { in: "response", path: `deep.${"x".repeat(200)}` }]]).call(
       "details",
@@ -576,7 +565,6 @@ it(
     await expect(
       setup({ revision: "r2" }).call("search", { query: "item", cursor: searchPage.page.nextCursor }),
     ).rejects.toMatchObject({ code: "invalid_args" });
-    // Same declared label, different operation content: the old continuation is stale.
     await expect(
       setup({ data: { ...DATA, ops: [...DATA.ops].reverse() } }).call("search", {
         query: "item",
@@ -616,7 +604,6 @@ it(
         personalContext("alice"),
       ),
     ).resolves.toHaveProperty("operations");
-    // A wrapper keeps the registry's configured id rather than its inner adapter id.
     const inner = apiConnector("items", { tools });
     const aliases = new Registry([{ ...inner, id: "alias_items" }], {
       storage,
@@ -655,8 +642,6 @@ it(
       );
       await expect(call("search", { query: "item", cursor })).rejects.toMatchObject({ code: "invalid_args" });
     }
-    // The agent must recover a large description and every required property,
-    // using only public details pages, with a bound continuation and no vendor IO.
     const description = `Reviewed ${"long contract ".repeat(4000)}😀`;
     const fields = Object.fromEntries(Array.from({ length: 240 }, (_, i) => [`field_${i}`, Schema.String]));
     const derived = vendorIndex(
@@ -689,7 +674,6 @@ it(
         connectorContext(storage),
       )) as any;
       expect(new TextEncoder().encode(JSON.stringify(reply)).length).toBeLessThanOrEqual(DETAILS_BUDGET_BYTES);
-      // The response contract travels once, on the first page.
       if (pages === 0) expect(reply.response).toEqual({ anchor: "data", fields: ["id"] });
       else expect(reply).not.toHaveProperty("response");
       for (const name of Object.keys(reply.body?.schema?.properties ?? {})) properties.add(name);
@@ -736,7 +720,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     verdicts?: Parameters<typeof hatch>[0]["verdicts"];
     method?: string;
   }> = [
-    // A sole reviewed read method other than GET is the default, POST and HEAD alike.
     {
       kind: "read",
       verdicts: { "POST /query": "read" },
@@ -831,7 +814,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     { kind: "read", args: { path: "/missing" }, message: "Nearest:" },
     { kind: "read", args: { path: "/items/../touch" }, message: "dot segment" },
     { kind: "read", args: { path: "/items?limit=1" }, message: "query" },
-    // A misspelled key is caller text: the refusal names its position and the declared name it suggests.
     { kind: "read", args: { path: "/items", query: { limt: 2 } }, message: "/query/<key>: expected limit?" },
     {
       kind: "read",
@@ -840,7 +822,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     },
     { kind: "read", args: { path: "/items", body: {} }, message: "takes query" },
     { kind: "write", args: { method: "POST", path: "/items", body: {} }, message: "name" },
-    // A write never leaves with a projection its declared response cannot satisfy.
     {
       kind: "write",
       args: { method: "POST", path: "/items", body: { name: "alice" }, fields: ["nope"] },
@@ -885,7 +866,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       expect(sent[0]?.body).toBe(entry.body);
     }
   }
-  // Typed path contracts are checked before authentication on both runtimes.
   for (const schema of [
     { t: "integer" },
     { t: "integer", l: 0, u: 42 },
@@ -1141,7 +1121,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       expect(sent).toHaveLength(1);
     }
   }
-  // Fold the opt-in page adapters into the existing native request matrix.
   const pageData = (param: string, at: "query" | "body" = "query"): OpenApiData => {
     const details = JSON.parse(DATA.details);
     if (at === "query")
@@ -1150,7 +1129,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       details.o[4][1][1].p[param] = { t: "string" };
       details.o[4][1][1].p["extra"] = { t: "object", x: 1 };
     }
-    // A reviewed POST with the identical request contract isolates method binding.
     details.o[5] = structuredClone(details.o[0]);
     return {
       ...DATA,
@@ -1160,8 +1138,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       ),
     };
   };
-  // Google's opt-in wire mask preserves protocol metadata independently of
-  // Connecta fields, including on an empty intermediate page.
   const batchReview = { kinds: ["insertText"], revision: true };
   expect(
     googleBatchGuard(
@@ -1198,7 +1174,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       review: "Fixture: JSON below a fixed Google root, delegated grant and connection safety.",
       wrapSend: (call, send) => {
         wrappedRequests.push(call.path);
-        // Mutating the detached view cannot change the admitted wire request.
         Object.assign(call, { path: "/blocked" });
         return Effect.gen(function* () {
           const answer = yield* send();
@@ -1212,7 +1187,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
   const googleConnector = tracksEveryRequest(apiConnector("google", { tools: googleTools }));
   const googleCall = (args: Record<string, unknown>) =>
     googleConnector.callTool("google_api_read", args, connectorContext(storage));
-  // An indexed operation without an admission verdict never reaches a send wrapper.
   const beforeUnadmitted = sent.length;
   await expect(googleCall({ path: "/blocked" })).rejects.toMatchObject({ code: "invalid_args" });
   expect(wrappedRequests).toEqual([]);
@@ -1374,7 +1348,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     });
     expect(first.page.nextCursor).not.toBe(row.raw);
     expect(first.data).toEqual(Array.isArray(row.first) ? [{ id: "i1" }] : {});
-    // A continuation belongs to the path, method, filters, fields and revision.
     for (const changed of [
       { ...args, query: { ...args.query, tag: ["a b", "active"], [adapter.param]: first.page.nextCursor } },
       { ...args, query: { tag: ["other"], [adapter.param]: first.page.nextCursor } },
@@ -1433,7 +1406,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     expect(new URL(sent[1]!.url).searchParams.get(adapter.param)).toBe(row.raw);
     expect(new URL(sent[1]!.url).pathname).toBe("/v1/items");
   }
-  // A binding replaces neither guard unless it explicitly owns that check.
   for (const allowOtherServers of [false, true]) {
     for (const allowOtherBodyTypes of [false, true]) {
       const send = vi.fn(() => Effect.succeed({ status: 200, data: { id: "bound" } }));
@@ -1465,7 +1437,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       }
     }
   }
-  // Size-cut metadata and warnings are opt-in, for both result and catalog compatibility.
   for (const enabled of [false, true]) {
     const bound = setup({
       binding: {
@@ -1491,8 +1462,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       });
     }
   }
-  // A separate cursor preserves raw first-request record anchors and keeps
-  // every returned continuation signed, including reverse/search/v2 paging.
   for (const row of [
     {
       adapter: stripePage,
@@ -1595,7 +1564,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       expect(new URL(sent.at(-1)!.url).search).toBe("");
     }
   }
-  // Configured query routing participates in validation and cursor identity.
   const routedTransport = setup();
   let routingDefault = "scope-a";
   const routed = setup({
@@ -1636,7 +1604,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     ...connectorContext(storage),
     credential: { get: async () => "hosting-key", getAll: async () => ({ value: "hosting-key" }) },
   };
-  // Every pinned framed billing/command success remains rows, including a dispatched command write.
   for (const [method, path, media, body] of [
     ["GET", "/v1/billing/charges", "application/jsonl", undefined],
     ["GET", "/v1/billing/contract-commitments", "application/jsonl", undefined],
@@ -1665,7 +1632,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     expect(result.data, `${method} ${path}`).toEqual(rows);
     expect(sent).toHaveLength(1);
   }
-  // Body continuations use the same binding, without ever dispatching the opaque bytes.
   const bodyAdapter: HatchPageAdapter = { ...stripePage, param: "after", in: "body" };
   const bodyPaged = setup({ data: pageData("after", "body"), pages: { "POST /query": bodyAdapter } });
   response = () => Response.json({ data: [{ id: "next-body" }], has_more: true });
@@ -1690,7 +1656,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
   response = () => Response.json({ has_more: false });
   await bodyPaged.call("read", { method: "POST", path: "/query", body: { after: emptyBody.page.nextCursor } });
   expect(sent.at(-1)!.body).toBe('{"after":"next-body"}');
-  // Malformed metadata is a bounded failure; no invented cursor and no extra request.
   for (const [adapter, data] of [
     [stripePage, { has_more: true, data: [] }],
     [cloudflarePage, { result_info: { page: 1, total_pages: "two" } }],
@@ -1751,7 +1716,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
       headers: { link: "<https://api.example/items?page=2&nested=%5Bobject+Object%5D>; rel=next" },
     }),
   ).toThrow();
-  // Optional vendor framing keeps resolution, fields and closed-header checks before dispatch.
   const framedCalls: unknown[] = [];
   const framedDetails = JSON.parse(DATA.details);
   framedDetails.o[4] = [[], ["text/plain", { t: "string" }]];
@@ -1798,7 +1762,6 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
 });
 
 it("INV-5: bounds fields miss warnings and never echoes response keys", NODE, async () => {
-  // A 220 KB key in an open map, missed by all 50 fields entries, once produced about 11 MB of warnings.
   const huge = `zz_${"k".repeat(220_000)}`;
   const { call } = setup({ maxResponseBytes: 1_000_000 });
   response = () => Response.json({ id: "i1", label: { [huge]: 1 }, nested: { [huge]: 1 } });
@@ -1809,12 +1772,10 @@ it("INV-5: bounds fields miss warnings and never echoes response keys", NODE, as
   expect(result.warnings.every((warning) => warning.length <= WARNING_BUDGET.chars)).toBe(true);
   expect(result.warnings.join("").length).toBeLessThanOrEqual(WARNING_BUDGET.totalChars);
   expect(JSON.stringify(result)).not.toContain("zz_k");
-  // Long warnings are cut, reviewed ones included, within the same total.
   expect(boundWarnings(Array.from({ length: 30 }, () => "w".repeat(2_000)))).toEqual([
     ...Array.from({ length: 7 }, () => `${"w".repeat(WARNING_BUDGET.chars - 1)}…`),
     "23 more warnings omitted.",
   ]);
-  // A cut never splits a surrogate pair.
   const [cut] = boundWarnings([`${"a".repeat(WARNING_BUDGET.chars - 2)}😀${"b".repeat(10)}`]);
   expect(cut).toBe(`${"a".repeat(WARNING_BUDGET.chars - 2)}…`);
   expect(cut).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
@@ -1833,8 +1794,6 @@ it("INV-3 INV-5 INV-6 INV-9: preserves admission, privacy, withheld errors and o
       data: [{ id: "i1", email: "private", label: "credential-123456789", token: "stored-secret" }],
       expected: [{ id: "i1", label: "[redacted]", token: "[redacted]" }],
     },
-    // A declared field the privacy projection dropped narrows to nothing and is reported, never refused;
-    // an empty list accepts valid fields without a report.
     {
       args: { path: "/items", fields: ["email", "id"] },
       data: { id: "i1", email: "private" },
@@ -1844,10 +1803,6 @@ it("INV-3 INV-5 INV-6 INV-9: preserves admission, privacy, withheld errors and o
       ],
     },
     { args: { path: "/items", fields: ["id"] }, data: [], expected: [] },
-    // The pinned index declares roots only, so a nested miss is reported with the properties the
-    // contract declares where matching stopped, never refused and never the response's own keys:
-    // in an open map those are data. A path past a scalar keeps it whole, and a path any listed
-    // item matched is no miss.
     {
       args: { path: "/items", fields: ["id.zz_deeper", "nested.zz_nope"] },
       data: { id: "i1", nested: { id: "i2", email: "private", zz_customer_key: "v" } },
@@ -1920,7 +1875,6 @@ it("INV-3 INV-5 INV-6 INV-9: preserves admission, privacy, withheld errors and o
     paged.call("read", { path: "/items", fields: ["data"], query: { starting_after: replay } }),
   ).rejects.toMatchObject({ code: "invalid_args" });
   expect(sent).toHaveLength(count);
-  // A valid cursor still cannot be restored to a placeholder by its adapter.
   for (const decoded of ["[redacted]", "&#91;redacted&#93;", "prefix&#91;redacted&#93;tail"]) {
     const changedDecoder = setup({
       data: {
@@ -1943,7 +1897,6 @@ it("INV-3 INV-5 INV-6 INV-9: preserves admission, privacy, withheld errors and o
     expect(changedDecoder.sendPath).not.toHaveBeenCalled();
     expect(changedDecoder.authenticate).not.toHaveBeenCalled();
   }
-  // Protocol headers are opt-in, sent-secret redacted, and never copied to the tool result.
   const headerPaged = setup({
     data: { ...DATA, details: JSON.stringify(details) },
     pages: {

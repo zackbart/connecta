@@ -106,11 +106,8 @@ describe("connector call admission controller", () => {
     });
     expect(admission.snapshot().queued).toBe(1);
 
-    // Keep the timeout callback pending until after the synchronous release.
-    const blockedAt = Date.now();
-    while (Date.now() - blockedAt < 40) {
-      // Deliberately block timer delivery.
-    }
+    const blockTimerDeliveryUntil = Date.now() + 40;
+    while (Date.now() < blockTimerDeliveryUntil) continue;
     held.release();
     await refusal;
 
@@ -121,7 +118,6 @@ describe("connector call admission controller", () => {
       totals: { admitted: 1, queued: 1, rejected: 1, rateLimited: 0, cancelled: 0 },
       queueWaitMs: { count: 0, total: 0, max: 0 },
     });
-    // Let the waiter's delayed timer run without changing its outcome or counters.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(admission.snapshot()).toEqual(snapshot);
     (await admission.acquire({ toolName: "read", args: {} })).release();

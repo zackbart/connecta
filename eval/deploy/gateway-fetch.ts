@@ -1,14 +1,3 @@
-/**
- * The Worker side of the vendor gateway (eval/deploy/worker.ts), Node-free so
- * workerd bundles it and the selftest drives it with a stand-in network.
- *
- * Loopback fakes are fetched directly; every other hop goes to the gateway
- * with the trial's gateway token. Redirects follow the fake transport's rules
- * (eval/fakes/transport.ts): every physical hop is `redirect: "manual"`, each
- * followed hop is classified again, a cross-origin hop drops Authorization,
- * Cookie and Proxy-Authorization, `redirect: "error"` rejects, and more than
- * 20 hops reject.
- */
 export const GATEWAY_TOKEN_HEADER = "x-eval-gateway-token";
 export const GATEWAY_ERROR_HEADER = "x-eval-gateway-error";
 export const VENDOR_URL_HEADER = "x-eval-vendor-url";
@@ -56,7 +45,6 @@ export function viaGateway(
           redirect: "manual",
           signal: original.signal,
         });
-        // The routed transport rejected the request, as fetch would on Node.
         if (response.headers.get(GATEWAY_ERROR_HEADER)) throw new TypeError(await response.text());
       }
       const location = response.headers.get("location");

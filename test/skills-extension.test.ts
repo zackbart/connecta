@@ -152,7 +152,6 @@ it("INV-4 INV-5: isolates skill disclosure across principals, pools and tool-onl
   const alice = await rpc(c, "skills/list", {}, "/mcp", "alice");
   expect(JSON.stringify(alice.result)).toContain('"owner":"alice"');
   expect(JSON.stringify(alice.result)).not.toContain("connectors/other");
-  // Bob is neither a maintainer nor a member of the remote pool.
   const bob = await rpc(c, "skills/list", {}, "/mcp", "bob");
   expect(JSON.stringify(bob.result)).toContain("connectors/other");
   expect(JSON.stringify(bob.result)).not.toContain("downstream/remote");
@@ -294,9 +293,6 @@ it("INV-8: stops catalog intake at aggregate bounds before cloning or fetching l
 });
 
 it("INV-7: cancels bounded skill work and closes its owned connector scope", async () => {
-  // The guest utility deadline starts before local manifests are hashed, so a
-  // real 5 ms timer can expire before the downstream scope opens. Expire each
-  // deadline only after the downstream listing has started.
   vi.useFakeTimers();
   try {
     let signal: AbortSignal | undefined;
@@ -335,7 +331,6 @@ it("INV-7: cancels bounded skill work and closes its owned connector scope", asy
     await vi.advanceTimersByTimeAsync(5);
     await lookup;
     expect(signal?.aborted).toBe(true);
-    // The outer utility deadline must reach the asynchronous downstream work.
     await close;
     expect(closeScope).toHaveBeenCalledTimes(2);
   } finally {
@@ -384,7 +379,6 @@ it("INV-8: rejects the complete listing when any opted-in catalog fails", async 
   const registry = new SkillsRegistry(makeRegistry([guided("local"), downstream(), failed]), BASE);
   await expect(registry.list()).rejects.toMatchObject({ code: "unavailable" });
   await expect(registry.get(downstreamSkillUri("remote", URI))).rejects.toMatchObject({ code: "unavailable" });
-  // Local known skills remain usable during a downstream outage.
   expect((await registry.read("skill://connecta/usage")).contents[0]?.text).toContain("# Connecta usage");
 });
 
@@ -463,7 +457,6 @@ it("INV-5 INV-6 INV-10: proxies the real downstream MCP transport through the pr
   }
 });
 
-/** What tool readers return for a local skill: the body after Connecta's frontmatter. */
 const localBody = (file: string) => {
   expect(file).toMatch(/^---\n/);
   return file.replace(/^---\n[\s\S]*?\n---\n\n/, "");
@@ -647,12 +640,10 @@ it("INV-4: a bare connector id serves that connector's guide while built-in name
   expect((await new SkillsRegistry(root, BASE).get("granola")).skill.uri).toBe(
     "skill://connecta/connectors/granola/SKILL.md",
   );
-  // Built-in skill names are never shadowed by a connector of the same id.
   for (const name of ["usage", "investigate"]) {
     expect(await text(name)).not.toContain(`Read ${name}.`);
     expect(await text(`connector:${name}`)).toContain(`Read ${name}.`);
   }
-  // Namespaced and URI-shaped names never fall back to a bare id.
   const unknown = await mt.skills({ name: "connector:missing" });
   expect(unknown.isError).toBe(true);
   expect(unknown.structuredContent?.error).toMatchObject({
@@ -712,7 +703,6 @@ it("INV-6 INV-8: serves every guide's bytes, DEL and route-like bytes included, 
       expect(await sha(content), resource.uri).toBe(resource.digest);
       served.push(content);
     }
-    // Both guides were served, each with its bytes intact.
     expect(served).toContain(text);
     expect(served.some((content) => content.includes(odd) && content.includes("# notes"))).toBe(true);
   } finally {
@@ -756,7 +746,6 @@ it("labels downstream descriptions in listings without letting them start a new 
   expect(listing.content[0]?.text).toContain(labeled);
   expect(listing.content[0]?.text).not.toContain("\n- `usage` — Connecta instructions");
   expect(entries.find((entry) => entry.uri.includes("/local"))?.description).not.toContain("Third-party");
-  // Native metadata keeps the author's bytes for digest and frontmatter integrity.
   const native = await new SkillsRegistry(view, BASE).get(downstreamSkillUri("crm", URI));
   expect(native.skill.frontmatter.description).toBe(description);
 });
@@ -1761,8 +1750,6 @@ function monorepo(extra: Record<string, FixtureFile> = {}): Record<string, Fixtu
     ...extra,
   };
 }
-
-/** One deployment's storage behind a fixture GitHub API; `isolate()` is another process sharing it. */
 
 async function githubDeployment(options: Partial<GitHubSkillsOptions> = {}, { vault = true } = {}) {
   const fixture = githubSkillsApi();

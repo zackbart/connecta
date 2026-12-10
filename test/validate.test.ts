@@ -39,7 +39,6 @@ describe("validateToolInput", () => {
       { path: "/settings/enabled", expected: "boolean", received: "string" },
       { path: "/settings/retries", expected: "integer", received: "string" },
     ]);
-    // Every finding is in the message, so a text-only reader repairs the call in one turn.
     expect(err?.message).toBe(
       'Invalid arguments for "acme.create_note": /title: expected string (required), received missing; ' +
         "/settings/enabled: expected boolean, received string; /settings/retries: expected integer, received string",
@@ -104,8 +103,6 @@ describe("validateToolInput", () => {
     if (!failClosed) {
       for (const result of results) expect(result).toBeNull();
       expect(warn).toHaveBeenCalledTimes(1);
-      // The caller's address is its own text, not a catalog entry connecta
-      // resolved, so the record names only the error's class (INV-6).
       expect(warn.mock.calls[0]).toEqual([
         "[connecta] input schema unusable; arguments are not validated",
         { errorClass: "Error" },
@@ -142,8 +139,6 @@ describe("validateToolInput", () => {
     expect(validateToolInput(schema, { mode: "token", apiKey: "secret" }, OPTS)).toBeNull();
     expect(validateToolInput(schema, { mode: "basic", apiKey: "wrong-mode" }, OPTS)?.code).toBe("invalid_args");
     expect(validateToolInput(schema, { mode: "basic", surprise: true }, OPTS)?.code).toBe("invalid_args");
-    // Optional in-process properties behave like omitted JSON properties,
-    // including inside arrays. A bad instance must not disable this schema.
     const optional: JsonSchema = {
       type: "object",
       additionalProperties: false,
@@ -226,12 +221,9 @@ it("INV-6: one envelope states every bound, allowed value and accepted key witho
   expect(error?.validation).toEqual({
     issues: [
       { path: "/mode", expected: 'one of "fast", "safe"', received: "string" },
-      // A finding states every constraint its schema position declares, not just the one that failed.
       { path: "/count", expected: "at most 10, at least 1", received: "20" },
       { path: "/limit", expected: "at least 5", received: "4" },
-      // A writeOnly position states its type, never the submitted number.
       { path: "/pin", expected: "at least 1000", received: "number" },
-      // An undeclared key is caller text, so the path names only its position.
       { path: "/<key>", expected: "one of the accepted keys: mode, count, limit, pin" },
     ],
     acceptedKeys: ["mode", "count", "limit", "pin"],
@@ -256,7 +248,6 @@ it("INV-6: a legacy repair passed by a custom connector folds into the one envel
       example: { mode: "fast" },
     },
   });
-  // Its received types and schema facts join the findings; the findings themselves come from validation.
   expect(error.validation).toEqual({
     issues: [{ path: "/mode", expected: "fast or safe", received: "string" }],
     acceptedKeys: ["mode"],
@@ -283,7 +274,6 @@ it("INV-6: examples are verified and oversized schema detail is bounded", () => 
       example: { text: "y".repeat(5000) },
     },
   }).validation;
-  // Eight findings at most; an example that would break the 4 KiB budget is withheld whole.
   expect(wide?.issues).toHaveLength(8);
   expect(wide).toMatchObject({ truncated: true, exampleUnavailable: expect.stringContaining("budget") });
   expect(new TextEncoder().encode(JSON.stringify(wide)).length).toBeLessThanOrEqual(4096);
@@ -321,7 +311,6 @@ it("INV-6: every constraint the repair envelope carried survives in the findings
     { attrs: { a: 1 }, tags: [1, 1], step: 7, code: "ab", day: "never" },
     { mode: 1, kind: "page", size: "big" },
   ].flatMap((args) => validateToolInput(schema, args, OPTS)?.validation?.issues ?? []);
-  // One finding per position, stating every constraint it declares.
   expect(findings.map((issue) => issue.path)).toEqual([
     "/region",
     "/attrs",
@@ -341,18 +330,15 @@ it("INV-6: every constraint the repair envelope carried survives in the findings
     "/day": "a date string",
     "/mode": 'string, one of "fast", "safe"',
     "/kind": 'the constant "note"',
-    // A type failure still states the position's bounds, as repair's bounds did.
     "/size": "integer, at least 1, at most 4",
     "/region": "string (required with tags)",
   });
-  // Without other findings, a property-count bound is never reduced to the generic schema text.
   expect(validateToolInput(schema, { attrs: {} }, OPTS)?.message).toContain(
     "/attrs: expected at least 3 properties, at most 9 properties, received object",
   );
 });
 
 it("INV-5 INV-6: a refusal names no submitted key and renders no literal at a sensitive position", () => {
-  // Reviewer reproduction (round 2, finding 1): a dynamic map key.
   const maps: JsonSchema = {
     type: "object",
     properties: {
@@ -368,7 +354,6 @@ it("INV-5 INV-6: a refusal names no submitted key and renders no literal at a se
     OPTS,
   );
   expect(typo?.validation?.issues).toEqual([{ path: "/<key>", expected: "one of the accepted keys: mode" }]);
-  // Reviewer reproduction (round 2, finding 3): enum and const at writeOnly positions, also inherited.
   const secret: JsonSchema = {
     type: "object",
     properties: {
@@ -388,7 +373,6 @@ it("INV-5 INV-6: a refusal names no submitted key and renders no literal at a se
     expect(error?.code).toBe("invalid_args");
     expect(JSON.stringify([error?.message, error?.validation])).not.toMatch(/SENTINEL|wrong/);
   }
-  // A non-sensitive literal still renders.
   expect(validateToolInput(maps, { fields: ["bad"] }, OPTS)?.validation?.issues[0]?.expected).toBe(
     'one of "id", "title"',
   );

@@ -1,4 +1,3 @@
-// SQL contracts against native workerd D1 and separate Worker requests.
 import { Cause, Effect, Exit } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { AccessTokenManager } from "../src/access-tokens.js";
@@ -83,13 +82,11 @@ describe.skipIf(!bindings)("a forced flow's reset over native Workers D1", () =>
       const flow = crypto.randomUUID();
       const links = [forcedLink(flow), forcedLink(crypto.randomUUID(), flow), forcedLink(crypto.randomUUID(), flow)];
       const claim = (index: number) => claimOAuthConnectStart(visitors[index % 2]!, links[index]!);
-      // Alternate who dispatches first, so nobody wins by call order alone.
       const order = trial % 2 ? [0, 1, 2] : [2, 1, 0];
       const outcomes = await Promise.all(order.map(claim));
       expect(outcomes.filter((outcome) => outcome === "reset")).toHaveLength(1);
       for (const outcome of outcomes) expect(outcome).not.toBe("refused");
       const winner = links[order[outcomes.indexOf("reset")]!]!;
-      // A waiter spent nothing, however often it asks: once the winner settles, it continues.
       for (const [position, outcome] of outcomes.entries())
         if (outcome === "pending") expect(await claim(order[position]!)).toBe("pending");
       await finishOAuthConnectStart(visitors[0]!, winner, "started");
@@ -140,7 +137,6 @@ describe.skipIf(!bindings)("SQL batch rollback over native Workers D1", () => {
   sqlEffectContract(open);
 });
 
-/** Only the structural members connecta declares; nothing else is reachable. */
 function structural(
   db: D1Database,
   hooks: { onBatch?: () => void; onRun?: (sql: string) => void; onAll?: () => Promise<void>; calls: string[] },
@@ -190,7 +186,6 @@ describe.skipIf(!bindings)("an abort around D1 dispatch keeps its reason and nev
     const native = getNativeStorage(storage)!;
     await expect(runEdge(native.set("dispatched", "v"), { signal: controller.signal })).rejects.toBe(reason);
     delete hooks.onBatch;
-    // Let the submitted batch finish in the background.
     for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 10));
     expect(hooks.calls).toEqual(["batch:2"]);
     expect(await storage.get("dispatched")).toBe("v");
@@ -211,7 +206,6 @@ describe.skipIf(!bindings)("an abort around D1 dispatch keeps its reason and nev
     ).rejects.toBe(reason);
     delete hooks.onBatch;
     for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 10));
-    // The expiry sweep rides in the claim's batch: one D1 round trip.
     expect(hooks.calls).toEqual(["batch:2"]);
     expect(await storage.get("cas")).toBe("holder");
     expect(await storage.compareAndSet("cas", null, "replay")).toBe(false);
@@ -307,11 +301,9 @@ describe.skipIf(!bindings)("agent D1 round trips with injected latency", () => {
       ["sequential", 3],
       ["snapshot", 1],
     ] as const) {
-      // A plain adapter exercises the pre-optimization three-get algorithm
-      // against the same native D1, including its separate observation read.
       const { app, ping } = agentAdmissionFixture(mode === "sequential" ? { ...storage } : storage);
       try {
-        expect((await ping(token)).status).toBe(200); // warm schema and sample
+        expect((await ping(token)).status).toBe(200);
         hooks.onAll = () => new Promise((resolve) => setTimeout(resolve, 100));
         const elapsed: number[] = [];
         for (let i = 0; i < 5; i++) {

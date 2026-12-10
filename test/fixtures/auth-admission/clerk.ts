@@ -2,8 +2,6 @@ import { createConnecta, customExecutor } from "../../../src/index.js";
 import { operatorUi } from "../../../src/ui.js";
 import { clerkAuth } from "../../../src/auth/clerk.js";
 
-// The production bundled SDK and transport run in native separate requests.
-// Only outbound routing changes: Miniflare sends real TCP to the fixture.
 const app = createConnecta({
   ui: operatorUi(),
   readOnly: true, logger: "silent", connectors: [],

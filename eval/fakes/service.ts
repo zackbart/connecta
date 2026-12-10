@@ -1,12 +1,3 @@
-/**
- * Deterministic, stateful fake downstream MCP servers.
- *
- * Each fake is a real streamable-HTTP MCP endpoint on loopback, built with the
- * MCP SDK rather than with anything from connecta, so the harness keeps working
- * however connecta's internals change. Every `tools/call` lands in a shared
- * ledger in arrival order; graders read that ledger and the services' own state,
- * never the agent's prose.
- */
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import type { z } from "zod";
 import { serveFetch, type Served } from "../support/serve.js";
@@ -33,14 +24,8 @@ export interface FakeTool {
   run(args: Record<string, unknown>): FakeResult | Promise<FakeResult>;
 }
 
-/**
- * A scripted failure for one future call. `error-before` refuses without
- * touching state; `error-after` commits and then reports failure — the
- * unknown-outcome write P3 needs; `delay` holds the response.
- */
 export interface Fault {
   tool: string;
-  /** 1-based index among this tool's calls; omitted means the next call. */
   nth?: number;
   kind: "error-before" | "error-after" | "delay";
   delayMs?: number;
@@ -55,7 +40,6 @@ export interface CallRecord {
   args: Record<string, unknown>;
   kind: "read" | "write";
   outcome: "ok" | "tool_error" | "fault";
-  /** A REST retry that the fake vendor proved returned an existing write. */
   deduplicated?: boolean;
   fault?: Fault["kind"];
   error?: string;
@@ -70,7 +54,6 @@ export interface RequestRecord {
   authorized: boolean;
 }
 
-/** One ordering across every fake in a world. */
 export class Ledger {
   seq = 0;
   readonly calls: CallRecord[] = [];

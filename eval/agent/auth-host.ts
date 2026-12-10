@@ -1,13 +1,3 @@
-/** A deterministic 2026-07-28 host around the CLI's MCP transport.
- * The model still chooses tools. This adapter exercises Connecta's real MRTR
- * boundary even when a CLI negotiates an older protocol. It is not evidence
- * that that CLI natively implements URL elicitation. `auto-decline` stands for a
- * client that declares URL elicitation and refuses without showing anyone the
- * prompt, as observed from the Agent SDK. It never opens the link it was given.
- * `accept-first` keeps a real host's ordering: accept is consent to open the link,
- * not proof that it opened, so the retry goes out before the visit lands. `capable`
- * instead finishes the visit first, which makes a round's outcome deterministic.
- */
 import type { Deployment } from "../deploy/node.js";
 import { serveFetch } from "../support/serve.js";
 import type { ActiveTask } from "../tasks/types.js";

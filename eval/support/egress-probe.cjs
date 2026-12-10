@@ -1,6 +1,3 @@
-// Run under the egress guard by eval/tasks/worker-controls.ts: tries every
-// Node network path at a non-loopback sink and prints each outcome as JSON.
-// argv: <sink host or ""> <tcp port> <udp port> <loopback tcp port>
 "use strict";
 const net = require("node:net");
 const tls = require("node:tls");

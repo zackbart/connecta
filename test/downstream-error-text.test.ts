@@ -19,18 +19,11 @@ beforeEach(() => {
   installOwnedTransport();
 });
 
-// Text a downstream or authorization server wrote, planted where each path
-// would carry it: a registration body, an issuer, a runtime error. The issue
-// is #695; none of it may reach an agent, a logger, or the console.
 const SECRET = "planted-secret-7f3a9c";
 const MCP_URL = "https://downstream.example/mcp";
 const ISSUER = "https://auth.example";
 const REDIRECT = "https://connecta.test/oauth/callback/svc";
 
-/**
- * Everything a renderer could print for `value`: each error's string form,
- * stack, and own properties, followed down the `cause` chain.
- */
 function rendered(value: unknown): string {
   const parts: string[] = [];
   const seen = new Set<unknown>();
@@ -55,7 +48,6 @@ function safeJson(value: unknown): string {
   }
 }
 
-/** Every line written to the console, rendered the way a sink would. */
 let consoleLines: string[] = [];
 
 beforeEach(() => {
@@ -80,36 +72,24 @@ function capturingLogger(): { logger: Logger; lines: string[] } {
   return { logger: { debug: sink, info: sink, warn: sink, error: sink }, lines };
 }
 
-/** Asserts the planted text appears nowhere it was rendered. */
 function expectWithheld(...renders: string[]): void {
   for (const text of [...renders, ...consoleLines]) {
     expect(text).not.toContain(SECRET);
   }
 }
 
-/**
- * An MCP endpoint that answers 401 and points at an authorization server
- * whose answers each case chooses.
- */
 function downstream(overrides: {
   endpoint?: string;
   authorizationServer?: string;
   register?: (body: string) => Response | Promise<Response>;
   issuer?: string;
   resource?: string;
-  /** Serve the handshake and challenge only tool calls: a live client's flows. */
   live?: boolean;
-  /** Challenge a live tool call with a 403 `insufficient_scope`: a step-up. */
   stepUp?: boolean;
-  /** Answer the n-th live tool call (from 0): a response, a 401, or a step-up 403. */
   toolCall?: (n: number, id: number | undefined) => Response | "401" | "403";
-  /** Answer every live request but notifications and tool calls: the handshake. */
   handshake?: () => Response;
-  /** The tools a live tools/list serves. */
   tools?: unknown[];
-  /** Refuse a catalog page after a successful handshake. */
   listPage?: () => Response | "401";
-  /** Delay the n-th authorization-server metadata answer (from 0), then name `issuer`. */
   serverMetadata?: (n: number) => Promise<string | undefined>;
   token?: () => Response;
 }): FetchLike {
@@ -203,13 +183,11 @@ function downstream(overrides: {
   };
 }
 
-/** Every refusal body served, in order. */
 let served: string[] = [];
 beforeEach(() => {
   served = [];
 });
 
-/** A refusal that echoes the submitted metadata and plants a secret. */
 const echoingRefusal = (status: number, error?: string) => (body: string) => {
   const text = JSON.stringify({
     ...(error ? { error } : {}),
@@ -219,11 +197,6 @@ const echoingRefusal = (status: number, error?: string) => (body: string) => {
   return new Response(text, { status, headers: { "content-type": "application/json" } });
 };
 
-/**
- * A call's context as an invocation of a read builds it: these suites call
- * `read` directly, and a remote MCP call outside an invocation with no
- * definition to go on is a write (INV-1).
- */
 function readContext(context: ConnectorContext): ConnectorContext {
   attachCallClassification(context, "read");
   return context;
@@ -255,7 +228,6 @@ describe("a refused client registration", () => {
   });
 });
 
-/** Give live-call error probes a resource credential without pre-registering a client. */
 async function credential(context: ConnectorContext): Promise<void> {
   const provider = new KvOAuthProvider("svc", context.storage, REDIRECT);
   if (!(await provider.tokens()))
@@ -265,11 +237,6 @@ async function credential(context: ConnectorContext): Promise<void> {
 describe("an OAuth flow on a live client", () => {
   const modes = ["legacy", "auto"] as const;
 
-  /**
-   * Call with a resource credential in an explicitly authorized fixture:
-   * its 401 reaches the OAuth
-   * failure boundary under test on the connected client.
-   */
   async function liveFailure(
     fetchStub: FetchLike,
     versionNegotiation: (typeof modes)[number],
@@ -338,12 +305,6 @@ describe("an OAuth flow on a live client", () => {
   });
 
   it.each(modes)("tells concurrent flows' failures by each flow's own last request (%s)", async (mode) => {
-    // Two calls on one client each start a flow. The second flow's last
-    // request, its server metadata, is answered only once the first flow has
-    // sent its registration, and that answer fails the second flow: so it
-    // fails while the latest request anywhere on the transport is the first
-    // flow's registration, the attribution a shared trail would get wrong.
-    // The first flow's registration is answered once the second has failed.
     let secondMetadataArrived!: () => void;
     const secondArrived = new Promise<void>((resolve) => (secondMetadataArrived = resolve));
     let registrationArrived!: () => void;
@@ -398,8 +359,6 @@ describe("an OAuth flow on a live client", () => {
     const [firstError, secondError] = (await Promise.all([first, second])) as Error[];
     await connector.closeScope!(context);
 
-    // Cache reads can reorder dispatch. The two flow-local trails must still
-    // identify one failed registration and one failed metadata request.
     const messages = [firstError?.message, secondError?.message];
     expect(messages).toEqual(
       expect.arrayContaining([
@@ -442,9 +401,6 @@ describe("a reply the SDK cannot parse", () => {
       (err: unknown) => err,
     );
     await connector.closeScope!(context);
-    // The SDK reports a frame it cannot parse only to the transport's
-    // `onerror`, which nothing renders; the call itself runs out of time.
-    // The unlisted tool is a direct write, so the timeout is an unknown outcome.
     expect(classifyCallError(error)).toMatchObject({ code: "timeout", retryable: false, writeOutcome: "unknown" });
     expectWithheld(rendered(error), JSON.stringify(classifyCallError(error)), ...lines);
   });
@@ -495,8 +451,6 @@ describe("the SDK seams OAuth flows are bounded at", () => {
         const errors = await Promise.all(
           [0, 1].map(() => connector.callTool("write", {}, context).catch((error: unknown) => error)),
         );
-        // The 401's renewal failed at registration, so its write keeps the
-        // authorization verdict with an unknown outcome.
         expect(errors.map((error) => classifyCallError(error).code).sort()).toEqual([
           "downstream_oauth_required",
           "provider_permission_denied",
@@ -517,7 +471,6 @@ describe("the SDK seams OAuth flows are bounded at", () => {
 describe("the MCP boundary is an allow-list", () => {
   const modes = ["legacy", "auto"] as const;
 
-  /** A live call that fails as `toolCall` answers, rendered everywhere it could be. */
   async function liveFailure(
     toolCall: (n: number, id: number | undefined) => Response,
     versionNegotiation: (typeof modes)[number],
@@ -537,7 +490,6 @@ describe("the MCP boundary is an allow-list", () => {
     const { logger, lines } = capturingLogger();
     const context: ConnectorContext = { ...connectorContext(memoryStorage()), logger, requestScope: {} };
     try {
-      // tools/list first, so a declared output schema reaches the call.
       if (!handshake) await connector.listTools(context).catch(() => undefined);
       const error = await connector.callTool("read", {}, context).then(
         () => null,
@@ -710,7 +662,6 @@ describe("the MCP boundary is an allow-list", () => {
       "fetch",
       downstream({
         live: true,
-        // A listed read: a direct write's abort after dispatch is an unknown outcome instead.
         tools: [{ name: "read", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }],
         toolCall: () => {
           controller.abort(reason);
@@ -726,8 +677,6 @@ describe("the MCP boundary is an allow-list", () => {
       (err: unknown) => err,
     );
     await connector.closeScope!(context);
-    // The Promise boundary preserves the caller's actual reason, including
-    // its class and identity, rather than the SDK's former string wrapper.
     expect(error).toBe(reason);
   });
 });
@@ -888,8 +837,6 @@ describe("SDK failure facts", () => {
         expect((error as Error).cause).toBeUndefined();
         expect(refreshes).toBe(oauth ? 1 : 0);
         expect(calls).toBe(oauth ? 2 : 1);
-        // The post-refresh rejection is a verdict for this scope too. Reads
-        // and another call must not reuse the client or resend its credential.
         const status = await connector.status!(context);
         expect(status.state).toBe("auth_required");
         const started = oauth ? await connector.startAuth!(context, { force: false }) : undefined;
@@ -947,7 +894,6 @@ describe("SDK failure facts", () => {
           register: () =>
             Response.json(
               {
-                // Even a registered transient OAuth code cannot override a registration status.
                 error: malicious ? "temporarily_unavailable" : "invalid_client_metadata",
                 error_description: malicious ? `${hostile} ${SECRET}` : "refused",
               },
@@ -1148,7 +1094,6 @@ describe("ProtocolError payloads at every SDK exit", () => {
 
   it.each(["initialize", "tools/list"] as const)("INV-6: removes allowed wire data at %s", async (method) => {
     const base = downstream({ live: true });
-    // A platform fetch always returns a Promise, including JSON-RPC error responses.
     vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit = {}) => {
       const request = init.method === "POST" ? JSON.parse(String(init.body)) : undefined;
       return request?.method === method

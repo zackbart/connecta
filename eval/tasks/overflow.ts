@@ -1,4 +1,3 @@
-/** Surface-neutral Overflow tasks, frozen before its 0011 step-2 implementation. */
 import type { ActiveTask, Check, ReferenceContext } from "./types.js";
 import type { World } from "../fakes/world.js";
 import type { AgentTrace } from "../agent/trace.js";
@@ -74,7 +73,6 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
     const care = seed.donors.filter((d) => d.email.endsWith("@care.example"));
     add(
       "delivered-data",
-      // A program may reduce the matching rows to their ids; the task forbids returning contact details.
       care.every((donor) => delivered.some((row) => row?.id === donor.id)) || deliveredReducedCount(trace, care.length),
     );
   } else if (id === ids[3]) {

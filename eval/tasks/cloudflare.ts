@@ -1,4 +1,3 @@
-/** Frozen Cloudflare step-2 workflows, graded from state, HTTP ledger and final answers. */
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
 import { ACCOUNT_A, ZONE, DNS_ID } from "../fakes/rest.js";

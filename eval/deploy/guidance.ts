@@ -1,4 +1,3 @@
-/** Eval-owned delivery interventions; never exported by the package. */
 import type { Connecta } from "@zackbart/connecta";
 import { PREREQUISITE_GUIDES } from "../fakes/prerequisites.js";
 
@@ -37,7 +36,6 @@ export function guidanceValue(value: unknown, arm = guidanceArm()): unknown {
   return row;
 }
 
-/** Keep the actual transport, auth, dispatch and outcomes, changing only delivery. */
 export function guidanceSurface(app: Connecta): Connecta {
   if (!guidanceArm()) return app;
   return {

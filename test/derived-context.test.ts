@@ -69,15 +69,12 @@ describe("derived connector contexts", () => {
     expect(callerOf(derived)).toBe(caller);
     expect(callerOf(twice)).toBe(caller);
 
-    // Facts recorded through a copy, after it was made, reach the invocation's context.
     recordRecovery(twice, { idempotencyKey: "key-1" });
     expect(serviceFor(origin, Recovery)).toBe(serviceFor(twice, Recovery));
 
-    // A credential a copy sent is redacted wherever the origin's output is.
     sentSecretsFor(derived).add(SECRET);
     expect(redactSentSecrets(origin, `echo ${SECRET}`)).not.toContain(SECRET);
 
-    // A context outside an invocation keeps itself as its request scope.
     const bare: ConnectorContext = { storage: origin.storage, logger: origin.logger, baseUrl: BASE };
     expect(deriveContext(bare, {}).requestScope).toBe(bare);
   });
@@ -88,7 +85,6 @@ describe("derived connector contexts", () => {
       connector(async (ctx) => {
         seen = ctx;
         const copy = deriveContext(ctx, {});
-        // The second charge spends the enclosing call's permit, so a third is refused.
         await chargeConnectorCall(copy);
         recordRecovery(copy, { idempotencyKey: "key-2" });
         recordRecovery(deriveContext(ctx, {}), { requestId: "request-2" });
@@ -118,7 +114,6 @@ describe("derived connector contexts", () => {
     expect(serviceFor(origin, Recovery)).toBeUndefined();
   });
 
-  /** A caller as a pool view hands one to the registry. */
   const caller = (id: string): ConnectorCaller =>
     ({ identity: { actor: { kind: "user", id }, interactive: true }, authenticated: true, pool: "crm" }) as never;
   const refresh: CompletedCatalogRefresh = {
@@ -138,12 +133,6 @@ describe("derived connector contexts", () => {
     onCompletedCatalogRefresh,
   });
 
-  /**
-   * One row per side table a derived context must share: recording a fresh
-   * value through one copy is read back through a sibling copy and through
-   * the origin. A table that stops keying through `contextKey` on either its
-   * write or its read fails its row.
-   */
   const tables: Array<{
     table: string;
     check: (origin: ConnectorContext, writer: ConnectorContext, reader: ConnectorContext) => Promise<void>;
@@ -161,7 +150,6 @@ describe("derived connector contexts", () => {
       table: "admission permit",
       check: async (origin, writer, reader) => {
         const registry = makeRegistry([connector(async () => ({}))]);
-        // One call admitted out of a budget of two: one auxiliary charge fits, a second is refused.
         attachCallAdmission(writer, await registry.admitCall("crm", { toolName: "read", args: {} }));
         await chargeConnectorCall(reader);
         await expect(chargeConnectorCall(origin)).rejects.toBeDefined();
@@ -172,7 +160,6 @@ describe("derived connector contexts", () => {
       check: async (origin, writer, reader) => {
         recordRecovery(writer, { idempotencyKey: "table-key" });
         expect(serviceFor(reader, Recovery)).toBe(serviceFor(writer, Recovery));
-        // A later fact recorded through another copy merges with the first.
         recordRecovery(reader, { requestId: "table-request" });
         expect(serviceFor(origin, Recovery)).toBe(serviceFor(reader, Recovery));
       },
@@ -226,7 +213,6 @@ describe("derived connector contexts", () => {
       table: "catalog-cache policy: TTL bounds",
       check: async (origin, writer, reader) => {
         attachCatalogCache(writer, catalogPolicy(undefined, 10_000));
-        // Without the policy an hour's hint would stand; with it, the ceiling clamps it.
         expect(catalogIntake(reader, { tools: [], ttlMs: 3_600_000 }).ttlMs).toBe(10_000);
         expect((await catalogClientOptions(reader, "crm", "config", "auth")).defaultCacheTtlMs).toBe(1_000);
         expect(catalogIntake(origin, { tools: [], ttlMs: 3_600_000 }).ttlMs).toBe(10_000);
@@ -245,7 +231,6 @@ describe("derived connector contexts", () => {
     {
       table: "catalog-cache policy: a listing keeps its own",
       check: async (origin, writer, reader) => {
-        // The connection's policy lends itself only to a listing context that has none.
         const connection = makeRegistry([connector(async () => ({}))]).contextFor("crm", BASE);
         attachCatalogCache(connection, catalogPolicy(undefined, 5_000));
         const options = await catalogClientOptions(connection, "crm", "config", "auth");
@@ -259,7 +244,6 @@ describe("derived connector contexts", () => {
       check: async (origin, writer, reader) => {
         observeCatalogFetch(writer, 1_234);
         expect(catalogFetchedAt(reader)).toBe(1_234);
-        // Another method recorded through another copy joins the first.
         observeCatalogFetch(reader, 4_321, "resources/list");
         expect(catalogFetchedAt(origin)).toBe(1_234);
         expect(catalogFetchedAt(origin, "resources/list")).toBe(4_321);
@@ -333,7 +317,6 @@ describe("derived connector contexts", () => {
     expect(oauthSealerFor(authorizing)).toBe(oauthSealerFor(origin));
     expect(oauthPartitionFor(origin)).toBeDefined();
     expect(oauthPartitionFor(authorizing)).toBe(oauthPartitionFor(origin));
-    // A health connect's catalog refresh reaches the registry's drift hook.
     await observeCompletedCatalogRefresh(authorizing, refresh);
     expect(recordChange).toHaveBeenCalledOnce();
     expect(recordChange.mock.calls[0]![1]).toMatchObject({ connectorId: "crm" });
@@ -341,7 +324,6 @@ describe("derived connector contexts", () => {
 
   it("INV-4 INV-5: state recorded for one caller never appears in a context derived for another", async () => {
     const registry = makeRegistry([connector(async () => ({}))]);
-    // The same request scope, even: isolation is by origin, not by request.
     const requestScope = {};
     const alice = caller("alice");
     const bob = caller("bob");
@@ -375,7 +357,6 @@ describe("derived connector contexts", () => {
     expect(sentSecretsFor(bobCopy)).not.toBe(sentSecretsFor(aliceCopy));
     await observeCompletedCatalogRefresh(bobCopy, refresh);
     expect(observed).not.toHaveBeenCalled();
-    // Bob's context holds no permit of Alice's to charge.
     await chargeConnectorCall(bobCopy);
     await chargeConnectorCall(bobCopy);
     await chargeConnectorCall(bobCopy);

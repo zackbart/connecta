@@ -1,16 +1,3 @@
-/**
- * The agent-eval deployment on workerd: `eval/deploy/worker-agent.ts` under
- * `wrangler dev`, one process per trial, plus the Node-side vendor gateway
- * that workerd's non-loopback requests reach the fake vendors through.
- *
- * The gateway dispatches through `globalThis.fetch` with the fake transport
- * held installed, so the Worker's fetch gets exactly the Node deployment's
- * credential routing and fail-closed refusals. The native workerd process is
- * restricted to launch-time TCP destination ports by Landlock. Addresses on
- * allowed ports and UDP remain unrestricted (see eval/README.md).
- * It forwards with `redirect: "manual"`; the Worker sends every followed hop
- * back through the gateway.
- */
 import type { Surface } from "../agent/surface.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
@@ -33,16 +20,8 @@ const HOP_BY_HOP = ["host", "connection", "content-length", "transfer-encoding",
 const LOOPBACK =
   /^(localhost|\[::1?\]|\[::ffff:(7f[0-9a-f]{2}:[0-9a-f]{1,4}|127(\.\d{1,3}){3})\]|127(\.\d{1,3}){3}|0\.0\.0\.0)$/i;
 
-/**
- * The Node side of the vendor gateway. Only the trial's own Worker holds
- * `token`; any other local process is refused before dispatch. The token and
- * gateway headers are stripped before forwarding. Loopback and non-HTTP(S)
- * targets are refused: the Worker fetches loopback fakes directly, so the
- * gateway is never a path to a local service.
- */
 export async function startVendorGateway(token = randomBytes(32).toString("base64url")) {
   const release = holdFakeRouting();
-  /** Every request the gateway dispatched to the fake transport, in order. */
   const forwarded: { method: string; url: string; status: number | "rejected" }[] = [];
   const expected = Buffer.from(token);
   const refuse = (status: number, message: string) =>
@@ -76,7 +55,7 @@ export async function startVendorGateway(token = randomBytes(32).toString("base6
         });
         entry.status = response.status;
         const out = new Headers(response.headers);
-        // Node's fetch already decoded the body.
+        // Upstream: https://github.com/nodejs/undici/issues/2514 fetch decodes the body but keeps its compression headers
         for (const name of ["content-encoding", "content-length", "transfer-encoding"]) out.delete(name);
         const empty = request.method === "HEAD" || [101, 204, 205, 304].includes(response.status);
         return new Response(empty ? null : await response.arrayBuffer(), {
@@ -106,11 +85,6 @@ export async function startVendorGateway(token = randomBytes(32).toString("base6
   }
 }
 
-/**
- * Where any 8-character window of a secret appears in what wrangler printed or
- * logged since `since`: this trial's transcripts, its WRANGLER_LOG_PATH, and
- * wrangler's default global log directories.
- */
 async function secretLeaks(secrets: Record<string, string>, transcripts: string[], logRoot: string, since: number) {
   const sources: { name: string; text: string }[] = transcripts.map((text, index) => ({
     name: `wrangler process ${index + 1} output`,
@@ -186,10 +160,8 @@ export async function startWorkerDeployment(
         EVAL_TRANSPORT_MARKERS: JSON.stringify(servedMarkers()),
         EVAL_D1_LATENCY_MS: String(d1LatencyMs),
       },
-      // Bound as hidden secrets: never echoed in wrangler's output or its log.
       secrets,
       publicUrlVar: true,
-      // A reload would rotate the token the agent's host already holds.
       freeze: true,
       ...(graph ? { graph } : {}),
     });
@@ -212,8 +184,6 @@ export async function startWorkerDeployment(
         return programs;
       },
       observe: async () => (programs = (await (await control("programs")).json()) as ProgramObservation[]),
-      // Each module instance rotates the token, so a different one means a new instance.
-      // A silent or dead process is connectionLost's finding, not a reload.
       reloaded: async () => {
         try {
           const current = await control("token", { signal: AbortSignal.timeout(15_000) });

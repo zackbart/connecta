@@ -1,8 +1,3 @@
-// A pool with `surface: "native"` lists each downstream tool directly for
-// clients that run their own tool search, and runs each call through the same
-// call_tool / call_destructive_tool path. The six-tool surface stays the
-// default; its own suites cover it unchanged.
-
 import { gmail } from "../src/providers/gmail/index.js";
 import { docs } from "../src/providers/docs/index.js";
 import { PRIVATE_KEY } from "./fixtures/rsa.js";
@@ -140,7 +135,6 @@ function deployment(options: { classification?: Record<string, Record<string, "r
 
 type Fetcher = { fetch(request: Request): Promise<Response> };
 
-/** One JSON-RPC exchange, as a modern (2026-07-28) or legacy client sends it. */
 async function rpc(
   c: Fetcher,
   token: string,
@@ -284,14 +278,12 @@ describe("native tool surface", () => {
       expect(read.description).toBe("Get a person by id\n\nProgram address: crm.get_person");
       expect(read._meta).toEqual({ "dev.connecta/address": "crm.get_person" });
       expect(read.outputSchema).toBeUndefined();
-      // A downstream that says "not destructive" is still a write here: the verdict is binary.
       expect(tools.find((tool) => tool.name === "crm__WRITE__create_person")!.annotations).toEqual({
         readOnlyHint: false,
         destructiveHint: true,
         openWorldHint: true,
       });
       if (modern) expect(listed.result).toMatchObject({ ttlMs: 300_000, cacheScope: "private" });
-      // Native names are what a deferring host's tool search indexes; no entry tool loads upfront.
       expect(tools.filter((tool) => tool._meta?.["anthropic/alwaysLoad"] !== undefined)).toEqual([]);
     }
     const meta = await rpc(connecta, token, "meta", "tools/list", {});
@@ -550,7 +542,6 @@ describe("native tool surface", () => {
           );
           const instructions = init.result.instructions;
           expect(instructions).toContain(mixed ? "Writes need endpoint and connector access" : "can't perform writes");
-          // No catalog reaches instructions: connector ids may, tool addresses may not.
           expect(instructions).not.toMatch(/\b(?:notes|crm)\.\w/);
           expect(
             (
@@ -582,7 +573,6 @@ describe("native tool surface", () => {
     const tool = listed.result.tools.find((entry: { name: string }) => entry.name === "crm__WRITE__get_person");
     expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(listed.result.tools.some((entry: { name: string }) => entry.name === "crm__get_person")).toBe(false);
-    // A write the deployment names by its read name is refused, and the refusal is recorded.
     const stale = await rpc(deployed.connecta, token, "native", "tools/call", {
       name: "crm__get_person",
       arguments: { id: "p1" },
@@ -592,7 +582,6 @@ describe("native tool surface", () => {
     expect(deployed.events.map((event) => [event.source, event.address, event.classification])).toEqual([
       ["native", "crm.get_person", "write"],
     ]);
-    // And the call takes the write route: it runs once, as call_destructive_tool would.
     const called = await rpc(deployed.connecta, token, "native", "tools/call", {
       name: "crm__WRITE__get_person",
       arguments: { id: "p1" },
@@ -602,7 +591,6 @@ describe("native tool surface", () => {
   });
 
   describe("a host that replays read-annotated calls after a connection failure", () => {
-    /** One call, then the replay a real host sends when the annotation it listed says read-only. */
     async function callAndMaybeReplay(
       app: Fetcher,
       token: string,
@@ -670,12 +658,10 @@ describe("native tool surface", () => {
         expect(native.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
         await callAndMaybeReplay(app, token, "native", "crm__WRITE__set_status", { id: "A-1" });
         expect(physical).toEqual([{ id: "A-1" }]);
-        // The read name the override used to serve is refused unsent, however often a host resends it.
         const stale = await rpc(app, token, "native", "tools/call", { name: "crm__set_status", arguments: {} }, false);
         expect(envelope(stale.result).error).toMatchObject({ code: "destructive_tool_requires_approval" });
         expect(physical).toHaveLength(1);
 
-        // call_tool is annotated read-only, so the host may replay it; both attempts are refused unsent.
         const refused = await callAndMaybeReplay(app, token, "meta", "call_tool", {
           address: "crm.set_status",
           args: { id: "A-2" },
@@ -736,7 +722,6 @@ describe("native tool surface", () => {
         );
         expect(nativeCall.result.isError).toBeFalsy();
 
-        // The duplicate the deployment accepted: a host that resends a read reaches the vendor twice.
         physical.length = 0;
         await callAndMaybeReplay(app, token, "native", "crm__set_status", { id: "A-1" });
         expect(physical).toEqual([{ id: "A-1" }, { id: "A-1" }]);
@@ -853,8 +838,6 @@ describe("native tool surface", () => {
           listing.result.tools.find((tool: { name: string }) => tool.name === "crm__get").annotations.readOnlyHint,
         ).toBe(true);
         write = true;
-        // A host that cached the read may resend it after its transport closes, and each
-        // replay is a fresh stateless request, so nothing can tell it from the original.
         for (const attempt of [0, 1, 2]) {
           const replay = await rpc(app, token, "native", "tools/call", { name: "crm__get", arguments: {} }, modern);
           expect(replay.result.isError, `attempt ${attempt}`).toBe(true);
@@ -893,7 +876,6 @@ describe("native tool surface", () => {
         }
         expect(calls).toBe(1);
 
-        // The other way a name goes stale: the host approved a write, and the tool is a read now.
         write = false;
         const relaxed = await rpc(app, token, "native", "tools/list", {}, modern);
         expect(relaxed.result.tools.map((tool: { name: string }) => tool.name)).toContain("crm__get");
@@ -925,7 +907,6 @@ describe("native tool surface", () => {
       for (const modern of [true, false]) {
         for (const name of ["crm__nope", "crm__wrong__get_person", "crm__export_all", "crm__export.all"]) {
           const unknown = await rpc(connecta, token, "native", "tools/call", { name, arguments: { id: "p1" } }, modern);
-          // Illegal names are rejected by the SDK; legal misses are bounded tool failures.
           expect(unknown.error || unknown.result.isError).toBeTruthy();
           if (unknown.result)
             expect(envelope(unknown.result).error).toMatchObject({ code: "unknown_tool", retryable: false });
@@ -934,7 +915,6 @@ describe("native tool surface", () => {
       expect(JSON.stringify(invalid.result)).not.toMatch(
         /search_tools|call_tool|call_destructive_tool|authorize_connector/,
       );
-      // The findings name the fix, so nothing sends the agent off to search first.
       expect(envelope(invalid.result).error.validation).toMatchObject({
         issues: expect.any(Array),
         acceptedKeys: expect.any(Array),
@@ -943,7 +923,6 @@ describe("native tool surface", () => {
       expect(envelope(invalid.result).error.retry).toBe("Correct the listed arguments and retry crm__get_person.");
     }
     expect(sent).toEqual([]);
-    // A downstream tool may itself be named after a meta wrapper.
     for (const tool of ["call_tool", "execute_code"]) {
       const recovery = nativeRecovery(
         {
@@ -1323,7 +1302,6 @@ describe("native tool surface", () => {
         }
       }
     }
-    // Hashed names bind the same way, with the connector's id cut short or the tool's name unsafe.
     for (const [connector, toolName] of [
       ["c".repeat(30), "set"],
       ["crm", "set.all"],
@@ -1418,8 +1396,6 @@ describe("native tool surface", () => {
   });
 
   it("INV-1 INV-9: a name a read held before write names existed stays that read, never another tool's write", async () => {
-    // Before names bound a classification, `crm.WRITE__get` was already `crm__WRITE__get_373b87`,
-    // and a host may hold it across the upgrade. `crm.get_373b87` is an unrelated write.
     const cached = "crm__WRITE__get_373b87";
     for (const readStillRead of [true, false]) {
       const storage = memoryStorage();
@@ -1458,7 +1434,6 @@ describe("native tool surface", () => {
           expect(resent.result.isError).toBeUndefined();
           expect(sent).toEqual(["WRITE__get"]);
         } else {
-          // The cached read's own tool became a write: refused, not run under a name that reads like a write.
           expect(envelope(resent.result).error).toMatchObject({
             code: "destructive_tool_requires_approval",
             nextAction: { tool: await nativeToolName("crm", "WRITE__get", "write") },
@@ -1483,7 +1458,6 @@ describe("native tool surface", () => {
       connectors: [
         {
           id: "crm",
-          // The first load answers resolution as a read, and every later one says write.
           listTools: async () => [{ name: "set", annotations: { readOnlyHint: loads++ === 0 } }],
           callTool: async () => {
             sent.push("set");
@@ -1512,7 +1486,6 @@ describe("native tool surface", () => {
   });
 
   it("INV-2: a name listing omits for a collision on either alias does not dispatch", async () => {
-    // `a.b__x` hashes to the read name `a__b__x_87f747`, the plain read name of `a__b.x_87f747`.
     const shared = "a__b__x_87f747";
     expect(await nativeToolName("a", "b__x", "read")).toBe(shared);
     expect(await nativeToolName("a__b", "x_87f747", "read")).toBe(shared);
@@ -1550,7 +1523,6 @@ describe("native tool surface", () => {
         for (const name of aliases) {
           const called = await rpc(app, token, "native", "tools/call", { name, arguments: {} });
           expect(called.result.isError, name).toBe(true);
-          // A claimant of the other alias that cannot load cannot prove the name unique.
           expect(envelope(called.result).error.code, name).toBe(siblingDown ? "catalog_lookup_failed" : "unknown_tool");
         }
         expect(sent).toEqual([]);
@@ -1599,7 +1571,6 @@ describe("native tool surface", () => {
       expect(fresh.result.ttlMs).toBe(300_000);
       hung = true;
       const stale = await rpc(app, token, "native", "tools/list", {});
-      // The connector stays listed, and neither its read hint nor the usual cache time is vouched for.
       expect(tool(stale).annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
       expect(tool(stale)._meta["dev.connecta/stale"]).toEqual({ code: "timeout", ageMs: expect.any(Number) });
       expect(stale.result.ttlMs).toBe(60_000);
@@ -1830,7 +1801,6 @@ describe("native tool names", () => {
   it("are <connector>__<tool> when exact, and a stable hashed head otherwise", { tags: ["node"] }, async () => {
     expect(await nativeToolName("crm", "get_person", "read")).toBe("crm__get_person");
     expect(await nativeToolName("crm", "get-person2", "read")).toBe("crm__get-person2");
-    // Lossy, a nested separator, a leading underscore, or overlong: head + six hex.
     for (const [connector, tool] of [
       ["crm", "export.all"],
       ["crm", "a__b"],
@@ -1845,7 +1815,6 @@ describe("native tool names", () => {
     expect(await nativeToolName("crm", "export.all", "read")).not.toBe(
       await nativeToolName("crm", "export_all", "read"),
     );
-    // A connector id that does not start with a letter gets an uppercase prefix no id can contain.
     expect(await nativeToolName("1pass", "get", "read")).toBe("C1pass__get");
     for (const name of [await nativeToolName("1pass", "get", "read"), await nativeToolName("crm", "é", "read")]) {
       expect(name).toMatch(/^[A-Za-z][A-Za-z0-9_-]*$/);
@@ -1858,9 +1827,7 @@ describe("native tool names", () => {
     async () => {
       expect(await nativeToolName("crm", "create_person", "write")).toBe("crm__WRITE__create_person");
       expect(await nativeToolName("1pass", "set", "write")).toBe("C1pass__WRITE__set");
-      // Eve displays the last `__` segment, so that stays the tool.
       expect((await nativeToolName("crm", "create_person", "write")).split("__").at(-1)).toBe("create_person");
-      // The name every tool had before names bound a classification, whatever it is now.
       const legacy = async (connector: string, tool: string) => {
         const part = /^[a-z]/.test(connector) ? connector : `C${connector}`;
         const safe = tool.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -1873,7 +1840,6 @@ describe("native tool names", () => {
       };
       const pairs: (readonly [string, string])[] = [
         ["crm", "get"],
-        // A name that reads like a write's still stays a read's.
         ["crm", "get_write"],
         ["crm", "write"],
         ["crm", "WRITE"],
@@ -1898,12 +1864,10 @@ describe("native tool names", () => {
         ["crm", "é"],
         ["crm_", "get"],
         ["crm", "_get"],
-        // A write whose plain name would end like a hashed read's takes a hashed name instead.
         ["crm", "get_373b87"],
         ["crm", "abcdef"],
         ["crm", "x_000000"],
       ];
-      // Every old name that carries the marker, with the tool a write's plain name would take it from.
       const reachable = await Promise.all(pairs.map(([connector, tool]) => legacy(connector, tool)));
       for (const old of reachable) {
         const at = old.indexOf("__WRITE__");
@@ -1914,10 +1878,8 @@ describe("native tool names", () => {
       for (const [connector, tool] of pairs) {
         const read = await nativeToolName(connector, tool, "read");
         const write = await nativeToolName(connector, tool, "write");
-        // Every read keeps its name, so nothing a host cached needs reserving.
         expect(read).toBe(await legacy(connector, tool));
         expect(write).toContain("__WRITE__");
-        // The rule: an old name carries the marker only when hashed, and a write never ends like a hash.
         expect(write).not.toMatch(/_[0-9a-f]{6}$/);
         if (read.includes("__WRITE__")) expect(read).toMatch(/_[0-9a-f]{6}$/);
         for (const name of [read, write]) {
@@ -1994,7 +1956,6 @@ describe("route names per surface", () => {
         /search_tools|call_tool|call_destructive_tool|authorize_connector/,
       );
     }
-    // A legacy request: the modern one would also need the address header.
     const meta = await rpc(
       connecta,
       token,
@@ -2078,7 +2039,6 @@ describe("route names per surface", () => {
       readOnly: false,
       executor: customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" }),
     };
-    // The mark is on this object, so it goes to createConnecta as it is.
     renderRoutesAsPrograms(config);
     const coded = createConnecta(config);
     const plain = createTestConnecta({ connectors: connectors(), publicUrl: BASE, logger: silentLogger });

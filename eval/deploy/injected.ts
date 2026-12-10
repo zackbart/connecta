@@ -1,9 +1,3 @@
-/**
- * Injection for the fixed smoke Worker compositions (worker-fakes, -granola,
- * -quickbooks). Node-free. `EVAL_INJECTED` carries the injected connector
- * specs as JSON and `EVAL_D1_LATENCY_MS` the D1 round-trip delay; both are
- * absent when the run injects nothing. See eval/fakes/injection.ts.
- */
 import { remoteMcp } from "@zackbart/connecta";
 import { withD1Latency } from "./d1-latency.js";
 
@@ -53,7 +47,6 @@ export function injectedD1(db: D1Database, env: InjectedEnv): D1Database {
   return ms > 0 ? withD1Latency(db, ms) : db;
 }
 
-/** Add the injected connectors to every pool. */
 export function withInjectedPools<T extends Record<string, { tools: string[] }>>(pools: T, env: InjectedEnv): T {
   const ids = injectedIds(env);
   if (!ids.length) return pools;
@@ -63,7 +56,6 @@ export function withInjectedPools<T extends Record<string, { tools: string[] }>>
 }
 
 const installed = new WeakSet<object>();
-/** Install before fixed-origin interception captures fetch. */
 export function installFakeAttribution(env: InjectedEnv): void {
   if (!env.EVAL_TRANSPORT_MARKERS || installed.has(env)) return;
   installed.add(env);

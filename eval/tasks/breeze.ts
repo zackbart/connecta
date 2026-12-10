@@ -1,4 +1,3 @@
-/** Frozen, surface-neutral Breeze step-2 tasks and outcome graders. */
 import type { ActiveTask, ReferenceContext, Check } from "./types.js";
 import type { World } from "../fakes/world.js";
 import type { AgentTrace } from "../agent/trace.js";

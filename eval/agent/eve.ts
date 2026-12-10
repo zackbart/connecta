@@ -1,4 +1,3 @@
-/** Real Eve host, subscription model, and operator-authored helper definitions per trial. */
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -15,11 +14,8 @@ const helper = join(ROOT, "packages/connecta-eve");
 const requireEve = createRequire(join(helper, "package.json"));
 const EVE_VERSION: string = JSON.parse(readFileSync(join(helper, "package.json"), "utf8")).devDependencies.eve;
 
-/** Which helper configuration a batch tests; the defaults keep earlier batches comparable. */
 export interface EveConnection {
-  /** Eve names a connection after its file; tools become `<connection>__<tool>`. */
   connection?: string;
-  /** Connection description; `null` omits it, so the helper's own default applies. */
   description?: string | null;
 }
 
@@ -35,7 +31,6 @@ function isEveReady(payload: unknown): boolean {
   );
 }
 
-/** Why the helper this runner imports cannot load, in terms an operator can act on. */
 export function eveHelperProblem(dir = helper): string | undefined {
   if (!existsSync(join(dir, "node_modules/eve/package.json")))
     return `Eve runner needs the helper's dependencies: ${join(dir, "node_modules/eve")} is missing. Run pnpm install.`;
@@ -90,7 +85,6 @@ export async function runEve(options: CodexOptions & EveConnection & { testModel
       mkdir(join(root, "agent/instructions"), { recursive: true }),
       mkdir(join(root, "node_modules/@zackbart"), { recursive: true }),
     ]);
-    // Resolve the installed Eve once; no install, registry request, or shared build.
     await symlink(join(helper, "node_modules/eve"), join(root, "node_modules/eve"));
     await symlink(helper, join(root, "node_modules/@zackbart/connecta-eve"));
     await writeFile(
@@ -124,8 +118,6 @@ export default connectaConnection({ ...${common},${description === null ? "" : `
     );
     const observed = join(root, "model.jsonl");
     if (options.testModelSource) await writeFile(join(root, "fixture.mjs"), options.testModelSource);
-    // Observe the actual provider request inventory and response metadata, rather
-    // than trusting /info's configured model. No prompts or credentials are logged.
     await writeFile(
       join(root, "model.mjs"),
       `
@@ -156,8 +148,6 @@ export default { specificationVersion: base.specificationVersion, provider: base
     const reservation = await serveFetch(async () => new Response());
     const port = reservation.port;
     await reservation.close();
-    // startProcess owns the detached group. Bootstrap clears inherited keys,
-    // provider overrides and CODEX_HOME before Eve or app-server is imported.
     await writeFile(
       join(root, "boot.mjs"),
       `
@@ -204,13 +194,10 @@ await import("eve/bin/eve.js");
       agent_version: eveVersion(),
       tools: loadedTools,
     });
-    // Every Eve deferred search is observed, so zero host searches is a measurement.
     push({ type: "host_raw_observed" });
     const { session } = await client.sessions.create({ signal });
     const calls = new Set<string>();
     const settledDeferred = new Set<string>();
-    // A mistaken name never reaches call.requested. Record it where the model saw
-    // the refusal, because such an error is what a connection guide should prevent.
     const recordUnresolvedDeferred = async () => {
       const lines = (await readFile(observed, "utf8").catch(() => "")).trim().split("\n").filter(Boolean);
       for (const line of lines) {
@@ -220,9 +207,7 @@ await import("eve/bin/eve.js");
         let input = entry.input as { name?: unknown; input?: unknown } | string | undefined;
         try {
           if (typeof input === "string") input = JSON.parse(input) as { name?: unknown; input?: unknown };
-        } catch {
-          // A malformed call is still a refused attempt; its raw text stays in the trace.
-        }
+        } catch {}
         push({
           type: "assistant",
           message: { content: [{ type: "tool_use", id: entry.id, name: "eve__tool", input }] },
@@ -265,7 +250,6 @@ await import("eve/bin/eve.js");
             throw new Error(`Eve requested ${data.modelId} instead of ${options.model}`);
           if (event.type === "call.requested") {
             const name = data.capability.name;
-            // Eve records the resolved inner tool name for deferred calls.
             const input = data.input ?? {};
             const inner = name === "eve__tool" ? input.name : name;
             const args = name === "eve__tool" ? input.input : input;
@@ -299,7 +283,6 @@ await import("eve/bin/eve.js");
                     type: "tool_result",
                     tool_use_id: data.callId,
                     is_error: data.outcome !== "completed" || output?.isError === true,
-                    // A host rejection is one refused attempt, whatever Eve's own wording.
                     content:
                       data.outcome === "rejected"
                         ? [

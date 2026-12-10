@@ -1,9 +1,3 @@
-/**
- * Negative controls for the worker target (#1173 item 0.2): the vendor
- * gateway's credential and loopback refusal, the Worker-side redirect rules,
- * process-group cleanup after a launcher crash, the egress guard on wrangler's
- * own Node processes, and comparator provenance across targets.
- */
 import { Server as HttpServer } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { createSocket as createDgramSocket } from "node:dgram";
@@ -67,7 +61,6 @@ async function rejects(action: () => Promise<unknown>, pattern: RegExp, message:
   throw new Error(message);
 }
 
-/** Only the trial's Worker may use the gateway, and never to reach a local service. */
 export async function gatewayControls() {
   const seen: Headers[] = [];
   const local = await serveFetch(async (request) => {
@@ -120,7 +113,6 @@ export async function gatewayControls() {
   }
 }
 
-/** The Worker's wrapper follows redirects under the fake transport's rules. */
 export async function gatewayRedirectControls() {
   const GATEWAY = "http://127.0.0.1:1/gateway";
   const calls: { url: string; method: string; headers: Headers; hasBody: boolean }[] = [];
@@ -145,7 +137,6 @@ export async function gatewayRedirectControls() {
     return wrapped(input, { headers: sensitive, ...init });
   };
 
-  // Cross-origin hop onto another loopback service: no credential follows.
   await run([() => redirect(302, "http://127.0.0.1:9/other"), () => new Response("ok")]);
   const crossed = calls[1]!;
   if (crossed.url !== "http://127.0.0.1:9/other") throw new Error("Wrapper sent a loopback hop to the gateway");
@@ -154,7 +145,6 @@ export async function gatewayRedirectControls() {
   if (calls[0]!.headers.get(GATEWAY_TOKEN_HEADER) !== "trial-token")
     throw new Error("Gateway hop did not carry the trial credential");
 
-  // A stripped header stays stripped on a later hop back to the first origin.
   await run([
     () => redirect(307, "https://files.stripe.com/f"),
     () => redirect(307, "https://api.stripe.com/v1/b"),
@@ -162,12 +152,10 @@ export async function gatewayRedirectControls() {
   ]);
   if (calls[2]!.headers.has("authorization")) throw new Error("A stripped credential returned on a later hop");
 
-  // Same-origin hop keeps the credential.
   await run([() => redirect(301, "/v1/c"), () => new Response("ok")]);
   if (calls[1]!.headers.get("authorization") !== "Bearer sk_secret")
     throw new Error("Same-origin redirect dropped the credential");
 
-  // 303 after POST becomes a bodiless GET without body headers.
   await run([() => redirect(303, "/v1/d"), () => new Response("ok")], {
     method: "POST",
     body: "x=1",
@@ -202,10 +190,6 @@ export async function gatewayRedirectControls() {
   );
 }
 
-/**
- * A crashed wrangler launcher must not orphan its CLI or workerd, and every
- * wrangler Node process runs with the egress guard and no update banner.
- */
 export async function workerdProcessControls() {
   const unavailable = spawnSync(join(ROOT, "eval", "support", "workerd-landlock.py"), ["--version"], {
     env: { PATH: process.env.PATH },
@@ -227,7 +211,6 @@ export async function workerdProcessControls() {
     });
     await new Promise<void>((resolve) => sink.listen(0, address, resolve));
     const sinkPort = (sink.address() as AddressInfo).port;
-    // Known limit: a loopback listener authorizes this port at every address.
     let allowedReceived = 0;
     const allowedLoopback = createNetServer((socket) => socket.destroy());
     await new Promise<void>((resolve) => allowedLoopback.listen(0, "127.0.0.1", resolve));
@@ -291,7 +274,6 @@ export default { async fetch(request) {
     for (const cleanup of ["close", "killAll"] as const) {
       await writeFile(main, 'export default { fetch: () => new Response("ok") };\n');
       const dev = await wranglerDev({ name: "connecta-workerd-control", main, bootMs: 60_000, freeze: true });
-      // Source edits cannot invalidate a running trial's token or model evidence.
       await writeFile(main, 'export default { fetch: () => new Response("changed") };\n');
       await new Promise((resolve) => setTimeout(resolve, 1200));
       if ((await (await fetch(dev.origin + "/health")).text()) !== "ok")
@@ -329,12 +311,6 @@ export default { async fetch(request) {
   }
 }
 
-/**
- * The egress guard on wrangler's Node processes. Every Node network path is
- * aimed at a sink bound to a non-loopback local interface: the sink must
- * receive nothing, every DNS path must be refused, and loopback must work.
- * Without the guard the same sink is reachable, so the control is not vacuous.
- */
 export async function egressGuardControls() {
   const address = Object.values(networkInterfaces())
     .flat()
@@ -356,7 +332,6 @@ export async function egressGuardControls() {
     if (address) {
       tcpPort = await listen(sink, address);
       udpPort = await new Promise<number>((resolve) => udpSink.bind(0, address, () => resolve(udpSink.address().port)));
-      // Unguarded, the sink is reachable: the guarded run below proves the guard, not the network.
       await new Promise<void>((resolve, reject) =>
         connectNet(tcpPort, address)
           .once("connect", function (this: Socket) {
@@ -406,19 +381,10 @@ export async function egressGuardControls() {
     for (const server of [sink, local]) if (server.listening) server.close();
     try {
       udpSink.close();
-    } catch {
-      // never bound
-    }
+    } catch {}
   }
 }
 
-/**
- * The Worker code under test (connecta's fetch, provider calls, OAuth) sends
- * every non-loopback request through the authenticated gateway: each vendor
- * hop the fake transport handled in a worker trial arrived through the
- * gateway, none was refused, and the reference still passed against the
- * fakes. The trial's hidden secrets never surface in wrangler's output or logs.
- */
 export async function gatewayRoutingControls() {
   if (!existsSync(join(ROOT, "dist", "worker.js"))) {
     const built = spawnSync("pnpm", ["run", "build"], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
@@ -460,7 +426,6 @@ export async function gatewayRoutingControls() {
   }
 }
 
-/** A batch from the frozen baseline, relabelled as a measured run on one target. */
 async function fixture(target: "node" | "worker", surface: "six" | "code"): Promise<AgentResultFile> {
   const frozen = JSON.parse(
     await readFile(new URL("../baselines/gpt-6-luna-0.29.json", import.meta.url), "utf8"),
@@ -497,10 +462,8 @@ async function fixture(target: "node" | "worker", surface: "six" | "code"): Prom
   return file;
 }
 
-/** Runner-specific fields and the served graph are part of what a comparison must match. */
 export async function comparatorServedControls() {
   const fresh = fixture;
-  // Eve arms compare on Eve's own version and served model, not on empty Codex fields.
   const eveArm = async (surface: "six" | "code") => {
     const file = await fresh("worker", surface);
     file.config.runner = "eve";
@@ -527,7 +490,6 @@ export async function comparatorServedControls() {
     if (!/served model for/.test(String(error)))
       throw new Error(`Eve served models were not compared: ${String(error)}`, { cause: error });
   }
-  // Each arm's graph must be recorded, match its commit, and match the other arm's.
   const graphs: [string, (file: AgentResultFile) => void][] = [
     [
       "another arm's graph",
@@ -553,7 +515,6 @@ export async function comparatorServedControls() {
   }
 }
 
-/** Node and worker results pair only as a diagnostic, and only from measured, consistent batches. */
 export async function comparatorTargetControls() {
   const fresh = fixture;
   if (!crossTarget(await fresh("node", "six"), await fresh("worker", "six")).startsWith("CROSS-TARGET DIAGNOSTIC"))
@@ -565,7 +526,6 @@ export async function comparatorTargetControls() {
   }
   if (!compare(await fresh("worker", "six"), await fresh("worker", "code")).includes("target worker"))
     throw new Error("Two worker arms did not compare as worker");
-  // A check's name may contain "unknown"; an unknown model or runner field still may not.
   const named = async (surface: "six" | "code") => {
     const file = await fresh("worker", surface);
     file.trials[0]!.checks.push({ id: "unknown-no-replay", description: "", pass: true, kind: "outcome" });
@@ -583,7 +543,6 @@ export async function comparatorTargetControls() {
     ["an offline regrade", (f) => (f.regrade = { source: "x", meta: f.meta })],
     ["an unknown target", (f) => ((f.config as { target: string }).target = "edge")],
   ];
-  // Every shared batch setting must match across targets, as it must across arms.
   const settings: [string, (file: AgentResultFile) => void][] = [
     ["concurrency", (f) => (f.config.concurrency = 32)],
     ["MCP output limit", (f) => (f.config.mcpOutputTokens = 25_000)],
@@ -627,10 +586,8 @@ export async function comparatorTargetControls() {
     if (!message.includes(`Targets must use the same ${label}`))
       throw new Error(`Cross-target diagnostic did not refuse a different ${label}: ${message || "accepted"}`);
   }
-  // A trial contradicting its batch's target is refused even as a provenance diagnostic.
   const inconsistent = new Set(["a node trial in a worker batch", "an unknown target"]);
   for (const [label, mutate] of mutations) {
-    // Both files carry the defect, so no cross-file inequality can be what refuses it.
     const node = await fresh("node", "six"),
       worker = await fresh("worker", "six");
     mutate(worker);
@@ -646,13 +603,7 @@ export async function comparatorTargetControls() {
   }
 }
 
-/**
- * Opt-in injection (#1173 item 0.4): latency reaches the fakes, injected
- * connectors join every pool, a hung server cannot hold a world open, a D1
- * batch is one delayed round trip, and differing injection never pairs.
- */
 export async function injectionControls() {
-  // Latency is delivered on the fake's side and released with the world.
   const timed = async (injection: Injection) => {
     const world = new World({}, injection);
     await world.start();
@@ -667,8 +618,6 @@ export async function injectionControls() {
   const [plain, delayed] = [await timed(NO_INJECTION), await timed({ ...NO_INJECTION, latencyMs: 300 })];
   if (delayed < 300) throw new Error(`Latency not delivered: ${plain} ms plain, ${delayed} ms at 300`);
 
-  // Both real deployment targets traverse the shared fake-side delay exactly
-  // once for every physical HTTP request, including MCP setup requests.
   const task = ACTIVE_TASKS.find((candidate) => candidate.id === "p5-known-read-routing")!;
   for (const target of ["node", "worker"] as const) {
     await playReference(
@@ -695,7 +644,6 @@ export async function injectionControls() {
     );
   }
 
-  // Disabled injection contributes neither connectors nor pool membership.
   for (const options of [{}, { quickbooks: true }] as WorldOptions[]) {
     const world = new World(options, NO_INJECTION);
     await world.start();
@@ -727,7 +675,6 @@ export async function injectionControls() {
     }
   }
 
-  // Injected connectors join every pool, the task's own and QuickBooks' included.
   const faults = { ...NO_INJECTION, hungConnector: true, unauthorizedConnector: true };
   for (const options of [{}, { quickbooks: true }] as WorldOptions[]) {
     const world = new World(options, faults);
@@ -760,7 +707,6 @@ export async function injectionControls() {
     }
   }
 
-  // A request held open by the hung server cannot keep its world from stopping.
   const hung = new World({}, { ...NO_INJECTION, hungConnector: true });
   await hung.start();
   const pending = fetch(hung.connectorSpecs().find((spec) => spec.id === "stalled")!.url, { method: "POST" }).then(
@@ -803,9 +749,7 @@ export async function injectionControls() {
     });
   }
 
-  // One D1 batch is one delayed round trip carrying the original statements.
   const delay = 50;
-  // A timer can fire just under its delay as performance.now() measures it.
   const atLeastDelay = delay - 1;
   const inner = { bind: (...values: unknown[]) => ({ ...inner, values }), all: async () => ({ results: [] }) };
   let batched: unknown[] = [];
@@ -826,7 +770,6 @@ export async function injectionControls() {
   await wrapped.prepare("SELECT 1").bind(1).all();
   if (performance.now() - started < atLeastDelay) throw new Error("A statement round trip was not delayed");
 
-  // Count waits instead of imposing an upper wall-clock bound on a busy host.
   let waits = 0;
   const countWait = async () => {
     waits++;
@@ -856,7 +799,6 @@ export async function injectionControls() {
   await counted.exec("SELECT 1");
   if (waits !== 1) throw new Error(`D1 exec waited ${waits} times instead of once`);
 
-  // Differing injection never pairs, in either comparison; equal injection does.
   const injected = async (target: "node" | "worker", surface: "six" | "code", injection: Partial<Injection>) => {
     const file = await fixture(target, surface);
     file.config.injection = { ...NO_INJECTION, ...injection };
@@ -890,13 +832,6 @@ export async function injectionControls() {
   if (isInjected(parseInjection(flags([])))) throw new Error("Injection is not off by default");
 }
 
-/** Force a candidate to be occupied by another listener, then recover before serving. */
-/**
- * Agent trials serve a frozen snapshot, so a source edit in this checkout must not
- * reach one, and a reload that does happen must be reported as a reload. Smokes keep
- * Wrangler's bundler and watcher, so build hooks that rewrite identical bytes would
- * reload them. Every edited file here is this control's own; hooks must not write.
- */
 export async function workerReloadControls() {
   if (stopsBatch(WORKER_RELOADED) || /authentication/i.test(WORKER_RELOADED))
     throw new Error("A Worker reload must read as its own infrastructure error");
@@ -910,7 +845,6 @@ export async function workerReloadControls() {
   const dir = await mkdtemp(join(tmpdir(), "connecta-worker-reload-"));
   const entry = join(dir, "worker.ts");
   const dep = join(dir, "dep.ts");
-  // Module state resets on reload. Random values are refused at global scope.
   await writeFile(
     entry,
     `import { revision } from "./dep.ts";
@@ -930,8 +864,6 @@ export default { fetch: () => new Response(JSON.stringify({ instance: (instance 
   const world = new World();
   let deployment: Awaited<ReturnType<typeof startWorkerDeployment>> | undefined;
   try {
-    // The smoke shape. Prove the watcher is live with real edits first, repeated
-    // because a watcher still starting misses a write, then require the hooks to do nothing.
     smoke = await wranglerDev({ name: "connecta-worker-reload-smoke", main: entry });
     const before = await served(smoke.origin);
     let revision = 1;
@@ -946,9 +878,7 @@ export default { fetch: () => new Response(JSON.stringify({ instance: (instance 
       if ((await served(smoke.origin).catch(() => before)).instance !== before.instance) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    // Scale later negative waits to the latency just measured on this machine.
     settleMs = Math.max(settleMs, (Date.now() - lastWrite) * 3);
-    // A write already on its way would read as a reload below, so let it land.
     await new Promise((resolve) => setTimeout(resolve, settleMs));
     const reloaded = await served(smoke.origin);
     hooks();
@@ -959,7 +889,6 @@ export default { fetch: () => new Response(JSON.stringify({ instance: (instance 
     smoke = undefined;
     console.log("ok   rerunning the build hooks leaves a Worker under Wrangler's bundler alone");
 
-    // The agent-trial shape: the same edit never reaches its frozen snapshot.
     trial = await wranglerDev({ name: "connecta-worker-reload-trial", main: entry, freeze: true });
     const snapshot = join(trial.persist, "snapshot", "worker.mjs");
     const bytes = await readFile(snapshot, "utf8");
@@ -977,7 +906,6 @@ export default { fetch: () => new Response(JSON.stringify({ instance: (instance 
     trial = undefined;
     console.log("ok   a source edit leaves a running trial's snapshot and module instance unchanged");
 
-    // Reload detection, through the real deployment and its real token rotation.
     await world.start();
     deployment = await startWorkerDeployment(world.connectorSpecs());
     const initialize = () =>
@@ -1030,11 +958,6 @@ export default { fetch: () => new Response(JSON.stringify({ instance: (instance 
   }
 }
 
-/**
- * A batch serves one graph, however sources move around it. Editing between two boots
- * proves the hazard: a boot that bundles for itself serves the edit under the same
- * clean label. Files here are this control's own, in throwaway checkouts.
- */
 export async function workerGraphControls() {
   const dir = await mkdtemp(join(tmpdir(), "connecta-worker-graph-"));
   const git = (cwd: string, ...args: string[]) => {
@@ -1087,7 +1010,6 @@ export async function workerGraphControls() {
       throw new Error("An altered snapshot still read as the batch's graph");
     console.log("ok   a source edit between trials cannot split a batch's one frozen graph");
 
-    // The edit also has to stop a batch from claiming the commit it no longer serves.
     const edited = await freezeWorkerGraph(first.entry, first.root);
     if (edited.hash === graph.hash || edited.matchesHead) throw new Error("An edited graph read as the commit");
     const head = git(first.root, "rev-parse", "--short=12", "HEAD");
@@ -1100,9 +1022,6 @@ export async function workerGraphControls() {
       () => refuseMislabelledGraph(graph, { commit: "000000000000", dirty: false }),
       "A batch labelled another commit than its graph",
     );
-    // An ignored input isn't in the commit, so it needs its own proof. A generated file
-    // must match its generator, using the real path and script name; installed packages
-    // are pinned by the lockfile; any other ignored or untracked source is dirty.
     const stray = await checkout("stray", 1);
     const generated = join(stray.root, "src", "operator-ui", "generated.ts");
     await mkdir(join(stray.root, "src", "operator-ui"), { recursive: true });
@@ -1148,7 +1067,6 @@ export async function workerGraphControls() {
     git(stray.root, "commit", "-qm", "use untracked");
     if ((await freezeWorkerGraph(stray.entry, stray.root)).matchesHead)
       throw new Error("An untracked source read as the commit");
-    // The real generator keeps the interface this relies on.
     const realGenerator = spawnSync(process.execPath, [join(ROOT, "scripts", "build-operator-ui.mjs"), "--check"], {
       cwd: ROOT,
       stdio: "inherit",
@@ -1156,7 +1074,6 @@ export async function workerGraphControls() {
     if (realGenerator.status !== 0) throw new Error("The operator UI generator's --check mode failed");
     console.log("ok   a clean label refuses any Worker graph that differs from its commit");
 
-    // Arms from separate worktrees agree on sources, wherever each checkout lives.
     const same = await checkout("elsewhere/same", 1);
     const other = await checkout("elsewhere/other", 7);
     const sameGraph = await freezeWorkerGraph(same.entry, same.root);
@@ -1202,11 +1119,9 @@ export async function portCollisionControls() {
       "Repeated collisions must fail boundedly",
     );
     if (failures !== 3) throw new Error("Collision retries were not bounded");
-    // fetch refuses the port below the draw floor, so a Worker there could never pass /health.
     const refusal = await fetch(`http://127.0.0.1:${FIRST_EVAL_PORT - 1}/`).catch((error: Error) => error);
     if (!(refusal instanceof Error) || !/bad port/.test(String(refusal.cause)))
       throw new Error("The eval port floor no longer sits just above fetch's blocked ports");
-    // A claimed port stays unavailable to other evals until its owner dies or releases it.
     const claimed = 9_999;
     await releasePortClaim(claimed);
     if (!(await claimPort(claimed, process.ppid))) throw new Error("A free port claim was refused");
@@ -1216,10 +1131,8 @@ export async function portCollisionControls() {
     if (!(await claimPort(claimed, Number(dead)))) throw new Error("A free port claim was refused");
     if (!(await claimPort(claimed))) throw new Error("A dead process's stale port claim blocked its port");
     await releasePortClaim(claimed);
-    // A restart keeps its public port: a brief holder delays it instead of failing it.
     const restartDir = await mkdtemp(join(tmpdir(), "connecta-restart-collision-"));
     let restarting: Awaited<ReturnType<typeof wranglerDev>> | undefined;
-    // Refuse each probe at once, so health checks see a closed port and close() can finish.
     const holder = createNetServer((socket) => socket.destroy());
     try {
       const entry = join(restartDir, "worker.js");
@@ -1256,8 +1169,6 @@ export async function portCollisionControls() {
       if (holder.listening) await new Promise<void>((resolve) => holder.close(() => resolve()));
       await rm(restartDir, { recursive: true, force: true });
     }
-    // Steal the inspector after its availability probe. Landlock requires an
-    // explicit port, so this remaining reservation race must recover natively.
     const netClose = NetServer.prototype.close;
     const nativeDir = await mkdtemp(join(tmpdir(), "connecta-inspector-collision-"));
     const inspectorSquatter = createNetServer();
@@ -1296,8 +1207,6 @@ export async function portCollisionControls() {
       await rm(nativeDir, { recursive: true, force: true });
     }
     const task = ACTIVE_TASKS.find((task) => task.id === "cross-connector-join")!;
-    // Reproduce #1303 at the old freePort close callback, before startup
-    // resumes. With port 0 there is no reservation release to intercept.
     const close = HttpServer.prototype.close;
     const squatters: ReturnType<typeof createNetServer>[] = [];
     HttpServer.prototype.close = function (callback) {

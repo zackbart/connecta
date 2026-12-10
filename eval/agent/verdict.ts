@@ -1,4 +1,3 @@
-/** Whether live trials, and a batch of them, actually passed. A cached `status` alone never does. */
 import { passes, type Grading } from "../tasks/grading.js";
 import type { AgentResultFile } from "../report/summary.js";
 import type { TrialResult } from "./run.js";
@@ -7,7 +6,6 @@ export function observation(trial: TrialResult, runner: "codex" | "claude" | "ev
   return runner === "eve" ? trial.eve : runner === "claude" ? trial.claude : trial.codex;
 }
 
-/** One outcome predicate supplies rates, paired deltas, infrastructure vetoes and batch status. */
 export function trialOutcome(trial: TrialResult, runner: "codex" | "claude" | "eve", grading: Grading = "outcome") {
   const observed = observation(trial, runner);
   const timeout = observed?.timedOut === true;
@@ -23,8 +21,6 @@ export function trialOutcome(trial: TrialResult, runner: "codex" | "claude" | "e
     !observed.resultSubtypes.length ||
     observed.resultSubtypes.some((s) => s !== "success") ||
     !trial.checks.some((c) => c.id === "conversation-completed" && c.pass);
-  // Older Claude observations predate the explicit cleanup marker. Their 143
-  // is accepted only with successful completion evidence and no failure flags.
   const expectedTermination =
     runner === "claude" &&
     !timeout &&
@@ -43,10 +39,6 @@ export function trialOutcome(trial: TrialResult, runner: "codex" | "claude" | "e
   };
 }
 
-/**
- * Every declared task × model × repeat must appear exactly once and pass.
- * Returns the reasons the batch failed; an empty list is a pass.
- */
 export function batchFailures(file: AgentResultFile): string[] {
   const runner = file.config.runner ?? "codex";
   const grading = file.config.grading ?? "route";

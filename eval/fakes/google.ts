@@ -1,4 +1,3 @@
-/** Frozen Workspace universe. Only owned in-memory routes; never a real Google account. */
 import { createHash, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { URL } from "node:url";
@@ -22,7 +21,6 @@ const SCOPES: Record<GoogleProduct, string[]> = {
   forms: ["forms.body", "forms.responses.readonly"],
   meet: ["meetings.space.created", "meetings.space.readonly", "meetings.space.settings"],
 };
-/** Google's scope URL for a short name; full-mailbox access has its own origin. */
 const scopeUrl = (scope: string) => (scope.startsWith("https://") ? scope : `https://www.googleapis.com/auth/${scope}`);
 const HOSTS = new Set([
   "gmail.googleapis.com",
@@ -39,11 +37,9 @@ export interface GoogleOptions {
   task: number;
   fault?: "500" | "network" | "body";
   boundary?: "split" | "base64" | "binary" | "cursor" | "decision";
-  /** Serve `product` alone in OAuth mode: each person connects their own account. */
   oauth?: "personal";
 }
 
-/** Google's OAuth 2.0 web-server endpoints, as the fake answers them. */
 const GOOGLE_AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_ISSUER = "https://accounts.google.com";
 
@@ -165,7 +161,6 @@ interface GoogleAccount {
   revisions: Row[];
   messages: Row[];
   drafts: Row[];
-  /** Mail Gmail sent, as the decoded RFC 2822 source of each send. */
   sent: Row[];
   document: Row;
   spreadsheet: Row;
@@ -187,7 +182,6 @@ interface MeetState {
   recordings: Row[];
   transcripts: Row[];
 }
-/** One Meet space with three conferences, attendance and artifacts, plus another space's conference. */
 function meetState(): MeetState {
   const conference = "conferenceRecords/conf1";
   return {
@@ -248,7 +242,6 @@ function meetState(): MeetState {
     ],
   };
 }
-/** Meet's documented filter grammar, as far as the fake serves it: AND of simple comparisons. */
 function meetFilter(filter: unknown): (row: Row) => boolean {
   if (typeof filter !== "string" || !filter) return () => true;
   const terms = filter.split(" AND ").map((term) => {
@@ -279,7 +272,6 @@ function meetFilter(filter: unknown): (row: Row) => boolean {
   });
   return (row) => terms.every((term) => term(row));
 }
-/** Selectors use slash, dotted or nested field-mask spelling. */
 function selectsField(mask: string | undefined, field: string): boolean {
   return mask === undefined || mask === "*" || new RegExp(`(?:^|[/,(.])${field}(?:[/(),.]|$)`).test(mask);
 }
@@ -293,7 +285,6 @@ function valuesForSheet(a: GoogleAccount, title: string): any[][] {
     : a.values;
 }
 
-/** The exact grid view served by the fake and reused by equivalent-read controls. */
 export function googleSpreadsheet(a: GoogleAccount, includeGrid: boolean, ranges: readonly string[] = []): Row {
   const requested = ranges.map((range) => {
     const named = a.spreadsheet.namedRanges.find((entry: Row) => entry.name === range);
@@ -600,9 +591,7 @@ export function googleState() {
   return {
     accounts: { [ALICE]: account(ALICE), [BOB]: account(BOB) },
     mints: [] as { subject: string; scopes: string[] }[],
-    /** Authorization-code consents, exchanges and refreshes, by the account that consented. */
     oauth: [] as { kind: "consent" | "exchange" | "refresh"; subject: string; scopes: string[] }[],
-    /** API requests answered 401 because their OAuth access token expired. */
     expiredRejections: 0,
     faulted: false,
     stale: false,
@@ -617,7 +606,6 @@ export class FakeGoogle {
   private publicKey!: ReturnType<typeof generateKeyPairSync>["publicKey"];
   private catalogBytes = "";
   private readonly grants = new Map<string, { subject: string; scopes: string[] }>();
-  /** This world's OAuth client, so concurrent Google worlds route apart. */
   readonly oauthClient = {
     clientId: `${randomBytes(8).toString("hex")}.apps.googleusercontent.com`,
     clientSecret: `GOCSPX-${randomBytes(12).toString("hex")}`,
@@ -702,8 +690,6 @@ export class FakeGoogle {
     });
   }
 
-  /** Only this world's issuer and minted tokens reach here; the registry refuses everything else. */
-  /** Injected per-request latency; see eval/fakes/injection.ts. */
   latencyMs = 0;
 
   private async vendor(request: Request): Promise<Response> {
@@ -738,11 +724,6 @@ export class FakeGoogle {
     return this.handle(request, grant.subject, grant.scopes);
   }
 
-  /**
-   * The person's browser at Google's consent screen: check the request the
-   * connector built, approve it as `subject`, and return the callback URL
-   * Google would redirect to.
-   */
   consent(authorizationUrl: string, subject: string): URL {
     const url = new URL(authorizationUrl);
     const scopes = (url.searchParams.get("scope") ?? "").split(" ").sort();
@@ -773,7 +754,6 @@ export class FakeGoogle {
     return callback;
   }
 
-  /** Authorization-code exchange and refresh for this world's OAuth client, credentials in the body. */
   private exchange(parameters: URLSearchParams): Response {
     if (parameters.get("client_secret") !== this.oauthClient.clientSecret)
       return Response.json({ error: "invalid_client" }, { status: 401 });
@@ -810,7 +790,6 @@ export class FakeGoogle {
     });
   }
 
-  /** An hour passing: every OAuth access token now answers 401 until refreshed. */
   expireOAuthAccess(): void {
     for (const token of this.oauthAccess) {
       this.grants.delete(token);
@@ -819,7 +798,6 @@ export class FakeGoogle {
     this.oauthAccess.clear();
   }
 
-  /** A token no catalog or source text contains, so sent-secret redaction never touches fixtures. */
   private freshToken(): string {
     let token: string;
     do {

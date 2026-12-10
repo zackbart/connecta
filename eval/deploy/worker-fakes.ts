@@ -1,10 +1,3 @@
-/**
- * The Worker example's composition — D1 storage, the Dynamic Worker executor,
- * Cloudflare Access auth, the vault, the operator UI — with the Node-hosted
- * fake downstreams as its connectors, so a write can be verified on workerd.
- * The example itself ships no write-capable tool; this is its shape, not a
- * third deployment scaffold.
- */
 import { workerExecutor } from "@zackbart/connecta/worker";
 import { createConnecta, remoteMcp } from "@zackbart/connecta";
 import { cloudflareAccessAuth } from "@zackbart/connecta/auth/cloudflare-access";
@@ -41,8 +34,6 @@ function build(env: Env) {
     storage,
     executor: workerExecutor({ loader: env.LOADER }),
     auth: [cloudflareAccessAuth()],
-    // The Access stand-in's user, the one maintainer plain /mcp admits and
-    // the one who manages connector auth (#837).
     maintainers: ["eval-operator"],
     pools: withInjectedPools({ personal: { tools: ["billing"], members: ["eval-member"], readOnly: true } }, env),
     vault,

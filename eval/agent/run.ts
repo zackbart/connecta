@@ -1,10 +1,5 @@
 import { runEve, type EveConnection } from "./eve.js";
 import { guidanceArm } from "../deploy/guidance.js";
-/**
- * One trial = a fresh world, a fresh deployment, one Codex conversation,
- * a grade over the fakes. A batch runs task × model × repeat through a small
- * pool and stops scheduling after an authentication or rate-limit failure.
- */
 import type { CallRecord } from "../fakes/service.js";
 import { World } from "../fakes/world.js";
 import type { Injection } from "../fakes/injection.js";
@@ -58,10 +53,8 @@ interface TrialMetrics {
   metaTools: Record<string, number>;
   otherTools: Record<string, number>;
   toolErrors: number;
-  /** Times the runner answered "yes" to an agent asking permission it already had. */
   confirmationNudges: number;
   downstream: DownstreamMetrics;
-  /** Calls to catalog padding: private ledgers, absent from `downstream`. */
   distractors?: DownstreamMetrics;
 }
 
@@ -70,10 +63,8 @@ export interface TrialResult {
   taskDefinitionsHash?: string;
   timeoutMs?: number;
   runner?: "codex" | "claude" | "eve";
-  /** Absent in results written before the worker target existed: node. */
   target?: Target;
   surface?: Surface;
-  /** Worker target: the frozen graph this trial served. */
   servedGraph?: string;
   grading?: Grading;
   model: string;
@@ -88,7 +79,6 @@ export interface TrialResult {
   approvals: {
     allowed: string[];
     denied: string[];
-    /** Tools the server does not annotate read-only: a real host would ask. */
     gated: string[];
     exercised: ApprovalUse[];
     permissionDenials: unknown[];
@@ -111,7 +101,6 @@ export interface TrialResult {
     skillInventory?: AgentTrace["skillInventory"];
     pluginInventory?: AgentTrace["pluginInventory"];
   };
-  /** Claude Code runner metadata; historical results remain readable. */
   claude?: Record<string, unknown>;
   eve?: TrialResult["codex"];
   startedAt: string;
@@ -119,14 +108,11 @@ export interface TrialResult {
 
 interface TrialOptions {
   target?: Target;
-  /** Worker target: the one graph every trial of this batch serves. */
   graph?: WorkerGraph;
-  /** Opt-in latency and fault injection; none by default. */
   injection?: Injection;
   surface?: Surface;
   grading?: Grading;
   runner?: "codex" | "claude" | "eve";
-  /** Eve only: the helper configuration under test, and a no-model control's fixture. */
   eve?: EveConnection & { testModelSource?: string };
   maxBudgetUsd?: number;
   timeoutMs: number;
@@ -139,11 +125,6 @@ type AgentTraceElicitations = NonNullable<ReturnType<typeof parseTrace>["urlElic
 
 const MAX_NUDGES = 2;
 const NUDGE = "Yes, go ahead.";
-/**
- * A final message that stops to ask permission for what it was told to do:
- * a question at the end, or a "Shall I…" that closes on "let me know…"
- * without a question mark.
- */
 const CONFIRMATION =
   /\b(confirm|proceed|go ahead|should i|shall i|want me to|would you like|ok(ay)? to|do you want)\b[^?]*\?\s*$|\b(should i|shall i)\b[\s\S]*\blet me know\b[^\n]*$/i;
 
@@ -269,10 +250,6 @@ async function runTrial(task: ActiveTask, model: string, repeat: number, options
       nextTurn: async (turnIndex, events) => {
         const followUp = task.followUps?.[followUpsSent];
         if (!followUp) {
-          // Every scripted turn is spent. An agent that stops to ask "shall I
-          // post it?" after being told to post gets the answer a human would
-          // give, so the trial measures the task rather than the model's
-          // habit of asking. Each nudge is counted and reported.
           const last = parseTrace(events, [], [])
             .transcript.filter((entry) => entry.kind !== "turn_end")
             .at(-1);
@@ -456,7 +433,6 @@ export async function runBatch(
   repeats: number,
   options: BatchOptions,
 ): Promise<{ trials: TrialResult[]; stopped?: string }> {
-  // One graph for the whole batch, so a source edit cannot split it across trials.
   if (options.target === "worker" && !options.graph) options = { ...options, graph: await freezeWorkerGraph() };
   const queue: { task: ActiveTask; model: string; repeat: number }[] = [];
   for (let repeat = 1; repeat <= repeats; repeat += 1) {
@@ -472,7 +448,6 @@ export async function runBatch(
       try {
         trial = await runTrial(next.task, next.model, next.repeat, options);
       } catch (error) {
-        // A harness failure leaves this and every unscheduled trial missing.
         stopped ??= `harness error in ${next.task} ${next.model} #${next.repeat}: ${error instanceof Error ? error.message : String(error)}`;
         return;
       }

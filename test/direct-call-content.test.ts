@@ -65,7 +65,6 @@ describe("direct-call result projections", () => {
           expect(result.isError).toBeFalsy();
           expect(result.structuredContent).toBeUndefined();
           expect(result._meta).toEqual({ "dev.connecta/format": format });
-          // A host preferring structuredContent must fall back to actual data.
           expect(result.structuredContent ?? result.content).toEqual(result.content);
           if (truncated) {
             const rendered = result.content[0].text as string;

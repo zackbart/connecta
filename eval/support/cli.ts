@@ -1,7 +1,6 @@
 export interface Usage {
   command: string;
   summary: string;
-  /** Keyed by `name` or `name <value>`. */
   options: Record<string, string>;
 }
 
@@ -24,7 +23,6 @@ function render(usage: Usage): string {
   ].join("\n");
 }
 
-/** Parses `--name value` and `--flag`, prints `--help`, and exits 2 on anything it does not know. */
 export function cli(argv: string[], usage: Usage): Map<string, string> {
   const known = new Set(Object.keys(usage.options).map((key) => key.split(" ")[0]!));
   const args = new Map<string, string>();

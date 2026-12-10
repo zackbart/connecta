@@ -1,4 +1,3 @@
-/** Deterministic distractors use private ledgers, never the task ledger. */
 import { z } from "zod";
 import { FakeService, Ledger, type FakeTool } from "./service.js";
 

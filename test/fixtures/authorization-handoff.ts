@@ -101,7 +101,6 @@ export function handoffFixture(options: {
   return { app, rpc, browser, complete, vault, sign, connector };
 }
 
-/** Runs against both actual guest bridges, including concurrent and catalog failures. */
 export async function checkAuthHandoffProgram(executor: Executor): Promise<void> {
   const flow = handoffFixture({ catalogAuth: true, executor });
   try {

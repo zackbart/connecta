@@ -15,9 +15,6 @@ import { calcConnector, makeRegistry } from "./helpers.js";
 
 describe("compactSchema const", () => {
   it("renders a discriminated union with its discriminator values", () => {
-    // The standard "one of these request bodies" shape. Without `const` every
-    // branch renders as `{ type: string, … }` and the field that selects the
-    // branch is erased, which is exactly the information the caller needs.
     const schema: JsonSchema = {
       oneOf: [
         {
@@ -190,8 +187,6 @@ describe("bounded catalog rendering", () => {
       let leafReads = 0;
       const schema = branchingSchema(40, () => {
         leafReads += 1;
-        // A broken work guard must not make this synchronous test walk 40⁴
-        // branches before its assertion gets a chance to run.
         if (leafReads > 2_000) throw new Error("schema work guard exceeded");
       });
       const result = render(schema);
@@ -269,7 +264,6 @@ describe("catalog search argument validation", () => {
       code: "invalid_args",
       message: "connector must be at most 512 UTF-8 bytes.",
     });
-    // Exactly 512 bytes is still an ordinary (unknown) scope, not a refusal.
     const analysed = await service.search({ query: "add", connector: "x".repeat(512) });
     expect(analysed.total).toBe(0);
   });

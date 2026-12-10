@@ -12,10 +12,6 @@ import { connectorWith } from "./fixtures/connectors.js";
 import { BASE, registry, textOf } from "./fixtures/meta-tools.js";
 import { activitySink, calcConnector, makeRegistry, required, silentLogger } from "./helpers.js";
 
-/**
- * One connecta.result page, read the way a client does: a one-line JSON header,
- * a newline, and the raw page text.
- */
 function pageOf(result: { content: { text: string }[] }): {
   offset: number;
   nextOffset?: number | undefined;
@@ -77,7 +73,6 @@ describe("a direct call with no response time left", () => {
     });
     expect(error.message).toContain("not sent");
     expect(error).not.toHaveProperty("uncertainCall");
-    // Under the 100 ms floor is too little as well: nothing could answer in time.
     const nearly = createMetaTools(registry, BASE, {
       responseCeilingMs: 1_000,
       requestStartedAt: Date.now() - 950,
@@ -88,15 +83,12 @@ describe("a direct call with no response time left", () => {
       error: { code: "timeout", retryable: true, details: { stage: "response ceiling" } },
     });
     expect(calls).toEqual([]);
-    // Nothing timed out downstream: cancelled events of no attempts, the reason as their code.
     expect(events).toMatchObject([
       { outcome: "cancelled", attempts: 0, errorCode: "timeout" },
       { outcome: "cancelled", attempts: 0, errorCode: "timeout" },
     ]);
   });
 
-  // Synchronous work crosses the ceiling before its timer can run, so only a
-  // check of the clock at dispatch can tell.
   describe.each([
     { route: "callDestructiveTool", address: "t.close", tool: "close" },
     { route: "callTool", address: "t.get", tool: "get" },
@@ -204,11 +196,6 @@ describe("call_tool", () => {
   });
 
   it("keeps a routing refusal small when the address is not", async () => {
-    // The argument echo was bounded; the *address* was not. It reaches the
-    // refusal twice over — once in the error message, once as the recovery
-    // record's search query — and each of those lands in both the text content
-    // and structuredContent, so a 50 KB invented address produced a 200 KB
-    // refusal against a deployment that capped results at 1 KB.
     const mt = createMetaTools(makeRegistry([calcConnector], { maxResultBytes: 1_000 }), BASE);
     const filler = "x".repeat(50_000);
 
@@ -224,14 +211,10 @@ describe("call_tool", () => {
     };
     expect(address.error.code).toBe("unknown_address");
     expect(address.error.message).toContain("Unknown address");
-    // Clamped, not dropped: the caller still learns which address was refused,
-    // and the marker says it is not the whole of what it sent.
     expect(address.error.message).toContain("…");
     expect(address.error.nextAction.arguments.query).toContain("…");
     expect(address.error.nextAction.arguments.query.length).toBeLessThan(600);
 
-    // Same bypass one resolution step later: the connector exists, the tool
-    // name is the caller's invention.
     const unknownTool = await mt.callTool({ address: `calc.${filler}` });
     expect(unknownTool.isError).toBe(true);
     expect(JSON.stringify(unknownTool).length).toBeLessThan(4_000);
@@ -247,7 +230,6 @@ describe("call_tool", () => {
     expect(tool.error.nextAction.arguments.connector).toBe("calc");
     expect(tool.error.nextAction.arguments.query.length).toBeLessThan(600);
 
-    // A typo names the near tool, as describe does, from the tools search lists, refused writes included.
     const nearby = makeRegistry([
       {
         id: "tickets",
@@ -287,7 +269,6 @@ describe("call_tool", () => {
     };
     expect(distant.error).not.toHaveProperty("suggestions");
 
-    // The common case must stay exact — a short address is corrected verbatim.
     const short = textOf(await mt.callTool({ address: "ghost.read_items" })) as {
       error: { message: string; nextAction: { arguments: { query: string } } };
     };
@@ -318,8 +299,6 @@ describe("call_tool", () => {
       reason: "The user asked to remove the duplicate they selected.",
     });
 
-    // `reason` is context for the host's approval view and stops there. It is
-    // not authority, and a connector must never see it as an input.
     expect(seen).toEqual([{ target: "duplicate" }]);
     expect(Object.keys(required(seen[0]) as object)).toEqual(["target"]);
   });
@@ -389,7 +368,6 @@ describe("call_tool", () => {
   });
 });
 
-// An API connector returning a result large enough to exercise paging.
 const dataConnector: Connector = connectorWith({
   id: "data",
   kind: "api",
@@ -443,8 +421,6 @@ describe("call_tool size guard + connecta.result", () => {
   });
 
   it("pages multi-byte content at a codepoint-splitting boundary byte-exactly", async () => {
-    // "aa😀bb" — the emoji is 4 UTF-8 bytes, so a 4-byte page ending at byte 4
-    // lands mid-codepoint. Reassembly must equal the original with no U+FFFD.
     const original = JSON.stringify({ v: "aa😀bb界🎉cc" });
     const conn: Connector = connectorWith({
       id: "mb",
@@ -459,7 +435,6 @@ describe("call_tool size guard + connecta.result", () => {
       ],
       call: async () => JSON.parse(original),
     });
-    // cap of 4 forces truncation and 4-byte pages that split codepoints.
     const mt = createMetaTools(makeRegistry([conn], { maxResultBytes: 4 }), BASE);
     const call = await mt.callTool({ address: "mb.get" });
     const lines = required(call.content[0]).text.split("\n");
@@ -479,11 +454,9 @@ describe("call_tool size guard + connecta.result", () => {
   });
 });
 
-// ASCII, so byte length == char length, and it JSON-encodes to one line.
 const PAYLOAD = "x".repeat(500);
-const FULL = JSON.stringify(PAYLOAD); // 502 bytes
+const FULL = JSON.stringify(PAYLOAD);
 
-/** An api connector returning PAYLOAD, optionally under its own byte cap. */
 function capped(id: string, maxResultBytes?: number): Connector {
   return connectorWith({
     id,
@@ -508,7 +481,6 @@ describe("per-connector maxResultBytes override", () => {
     totalBytes: number;
   }
 
-  /** Split a guarded text result into its head and its truncation notice. */
   function truncation(result: { content: { text: string }[] }): {
     head: string;
     notice: Notice;
@@ -541,10 +513,8 @@ describe("per-connector maxResultBytes override", () => {
 });
 
 describe("maxResultBytes validation", () => {
-  /** Caps that are accepted today but silently do something wrong (issue #32). */
   const BAD_CAPS = [0, 1.5, Number.NaN];
 
-  /** Stash an oversized result and hand back its page id. */
   async function stash(): Promise<{
     mt: ReturnType<typeof createMetaTools>;
     resultId: string;
@@ -571,13 +541,11 @@ describe("maxResultBytes validation", () => {
   });
 });
 
-/** UTF-8 byte length, the unit every cap and offset in these suites is in. */
 function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
 describe("mcp-mode content size guard", () => {
-  /** A kind:"mcp" connector whose one tool returns `content` verbatim. */
   function downstream(content: unknown[]): Connector {
     return connectorWith({
       id: "down",
@@ -601,7 +569,6 @@ describe("mcp-mode content size guard", () => {
     );
   }
 
-  /** What `call_tool` stashes and pages for an oversized mcp result. */
   function envelope(content: unknown[]): string {
     return JSON.stringify(content);
   }
@@ -613,11 +580,6 @@ describe("mcp-mode content size guard", () => {
   }
 
   it("measures the envelope it truncates, not just the text inside it", async () => {
-    // 12 blocks of 20 characters: 240 bytes of text, but a 700+ byte envelope
-    // once block wrappers, keys, quoting and indentation are counted. Pre-fix
-    // the decision used the 240 while the head and totalBytes were cut from
-    // the envelope, so a cap between the two returned everything inline and a
-    // cap under both described a string it never compared against (issue #43).
     const content = Array.from({ length: 12 }, (_, i) => ({
       type: "text",
       text: `block-${i}`.padEnd(20, "x"),
@@ -635,8 +597,6 @@ describe("mcp-mode content size guard", () => {
     const notice = JSON.parse(required(lines[0])) as Notice;
     const head = lines.slice(1).join("\n");
     expect(notice.truncated).toBe(true);
-    // One unit for the cap and totalBytes: the envelope. The preview is the
-    // blocks' readable text, bounded by the same cap.
     expect(notice.totalBytes).toBe(byteLength(full));
     expect(head).toBe(
       content
@@ -649,8 +609,6 @@ describe("mcp-mode content size guard", () => {
 });
 
 describe("connecta.result offset validation and alignment", () => {
-  // Stored as `"aa😀bb"` — byte 3 starts the 4-byte emoji, so bytes 4, 5 and 6
-  // are inside a character and byte 3 is the boundary they belong to.
   const EMOJI_PAYLOAD = "aa😀bb";
   const EMOJI_FULL = JSON.stringify(EMOJI_PAYLOAD);
   const EMOJI_START = 3;
@@ -671,9 +629,6 @@ describe("connecta.result offset validation and alignment", () => {
         },
       ],
     });
-    // A cap of 9, one byte under the payload, stashes it whole; pages are
-    // clamped to that cap, so it is also wide enough for the 100-byte requests
-    // below to reach the end from any offset.
     const mt = createMetaTools(makeRegistry([conn], { maxResultBytes: 9 }), BASE);
     const call = await mt.callTool({ address: "mb.get" });
     const lines = required(call.content[0]).text.split("\n");
@@ -682,10 +637,6 @@ describe("connecta.result offset validation and alignment", () => {
   }
 
   it.each([-50, Number.NaN])("rejects in-process offset %s", async (offset) => {
-    // The tier #32 chose to defend for maxBytes: MCP callers are stopped by the
-    // registered schema, in-process callers of createMetaTools are not. Pre-fix
-    // `offset: NaN` answered with `"offset": null`, empty text and no
-    // nextOffset — the result silently vanished instead of erroring (issue #38).
     const { mt, resultId } = await stashEmoji();
     const result = await mt.readResult({ id: resultId, offset });
     expect(result.isError, `offset ${String(offset)}`).toBe(true);
@@ -693,7 +644,6 @@ describe("connecta.result offset validation and alignment", () => {
   });
 
   it.each([5])("aligns offset %s landing inside a character", async (requested) => {
-    // Pre-fix these decoded the severed bytes as U+FFFD.
     const { mt, resultId } = await stashEmoji();
     const page = pageOf(await mt.readResult({ id: resultId, offset: requested, maxBytes: 100 }));
     expect(page.text, `offset ${requested}`).not.toContain("�");
@@ -965,12 +915,9 @@ describe("bounded result stash", () => {
       },
     });
     const call = () => createMetaTools(root, BASE).callTool({ address: "large.big" });
-    // The write persisted, then failed, and its cleanup failed too: the
-    // charge stays booked, so the bound still covers the orphaned bytes.
     expect(notice(await call())).not.toHaveProperty("resultId");
     expect(await storage.list("results:result:")).toHaveLength(1);
     expect(notice(await call())).not.toHaveProperty("resultId");
-    // With deletion working, an unconfirmed write still holds its reservation.
     failDelete = false;
     failWrite = true;
     await storage.delete("result-stash:v1:ledger");
@@ -983,12 +930,8 @@ describe("bounded result stash", () => {
     now.mockRestore();
   });
 
-  // One page, two results whose sizes differ by a factor of four. Counting the
-  // characters storage hands back is structural: it fails if a page's read grows
-  // with the stash rather than with the page, however fast the machine is.
   it("reads the same bytes for one page whatever the stored result's size", async () => {
     const pageRead = async (repeats: number) => {
-      // Ten UTF-8 bytes per repeat, plus the two quotes JSON adds around it.
       const payload = "aé界😀".repeat(repeats);
       const inner = memoryStorage();
       let chars = 0;
@@ -1008,23 +951,17 @@ describe("bounded result stash", () => {
       });
       const root = makeRegistry([connector], { maxResultBytes: 100, storage });
       const id = notice(await createMetaTools(root, BASE).callTool({ address: "large.read" })).resultId;
-      // Chunks widen rather than multiply past a point, so no result turns into
-      // an unbounded pile of keys — and of writes — on the way in.
       expect((await inner.list!("results:result:")).length).toBeLessThanOrEqual(33);
       chars = 0;
-      // One byte past JSON's opening quote plus 10,000 whole repeats: a page
-      // deep inside both results, at the same byte, from a different chunk index.
       const page = pageOf(await createMetaTools(root, BASE).readResult({ id, offset: 100_001, maxBytes: 1024 }));
       expect(page.totalBytes).toBe(repeats * 10 + 2);
       expect(page.text.startsWith("aé界😀")).toBe(true);
       expect(page.text).not.toContain("�");
       return { chars, text: page.text };
     };
-    const small = await pageRead(30_000); // 300 KB stored
-    const large = await pageRead(120_000); // 1.2 MB stored, same page
+    const small = await pageRead(30_000);
+    const large = await pageRead(120_000);
     expect(large.text).toBe(small.text);
-    // Identical but for the decimal digits `totalBytes` adds to the header, and
-    // a couple of chunks rather than the megabyte behind them.
     expect(large.chars - small.chars).toBeLessThan(8);
     expect(large.chars).toBeLessThan(200_000);
   });
@@ -1048,8 +985,6 @@ describe("bounded result stash", () => {
 });
 
 describe("truncated results lead with their connecta.result handle", () => {
-  // JSON lines: quote-heavy, so a serialized content envelope would escape
-  // every one of them and a preview cut from it would read `\"ts\":…`.
   const JSON_LINES = Array.from({ length: 400 }, (_, i) =>
     JSON.stringify({
       ts: `2026-09-16T00:${String(i % 60).padStart(2, "0")}:00Z`,
@@ -1058,7 +993,6 @@ describe("truncated results lead with their connecta.result handle", () => {
     }),
   ).join("\n");
 
-  /** A kind:"mcp" connector returning `content`, read-only or write-capable. */
   function downstream(content: unknown[], readOnly: boolean): Connector {
     return connectorWith({
       id: "down",
@@ -1077,7 +1011,6 @@ describe("truncated results lead with their connecta.result handle", () => {
     hint: string;
   }
 
-  /** The first line of a truncated text result is its notice; the rest is the preview. */
   function lead(result: { content: { text: string }[] }): { notice: LeadingNotice; preview: string } {
     expect(result.content).toHaveLength(1);
     const text = required(result.content[0]).text;
@@ -1135,11 +1068,8 @@ describe("truncated results lead with their connecta.result handle", () => {
   );
 
   it.each([["callDestructiveTool", false]] as const)(
-    "keeps the %s handle inside what a cutting client still shows",
+    "keeps the %s handle inside the first 2,000 characters of JSON.stringify(content, null, 2) that Claude Code still shows",
     async (method, readOnly) => {
-      // Claude Code replaces an oversized MCP result with its first 2,000
-      // characters of `JSON.stringify(content, null, 2)`. A tail notice never
-      // survives that; a leading one must.
       const mt = createMetaTools(
         makeRegistry([downstream([{ type: "text", text: JSON_LINES }], readOnly)], { maxResultBytes: 10_000 }),
         BASE,
@@ -1208,7 +1138,6 @@ describe("connecta.result pages raw text, clamped to the result's cap", () => {
     nextOffset?: number;
   }
 
-  /** A page is one text block: a one-line JSON header, a newline, the raw text. */
   function rawPage(result: { content: { text: string }[]; isError?: boolean }): {
     header: PageHeader;
     body: string;
@@ -1288,8 +1217,6 @@ describe("connecta.result pages raw text, clamped to the result's cap", () => {
         },
       };
       const cap = 1_000;
-      // Quote-heavy JSON, so a preview escaped into value mode's JSON envelope
-      // would grow well past the cap if it were cut at `cap` bytes before escaping.
       const connector = connectorWith({
         id: "api",
         kind: "api",
@@ -1357,7 +1284,6 @@ describe("previews of reads over the cap", () => {
     }
     return text;
   }
-  /** Every value the view shows sits at the same path in the original. */
   function expectSubset(view: unknown, original: unknown, path = "$"): void {
     if (Array.isArray(view)) {
       expect(Array.isArray(original), path).toBe(true);
@@ -1376,7 +1302,6 @@ describe("previews of reads over the cap", () => {
         return { content: [{ type: "text", text, ...extra }] };
       },
     });
-  /** Today's route for a result over the cap: a notice, then its first bytes. */
   const expectFirstBytes = (seen: Awaited<ReturnType<typeof call>>, whole: string, cap = 24_000) => {
     expect(seen.notice).toMatchObject({ truncated: true, nextOffset: cap, nextAction: { tool: "execute_code" } });
     expect(seen.notice).not.toHaveProperty("rows");
@@ -1414,7 +1339,6 @@ describe("previews of reads over the cap", () => {
     const shown = JSON.parse(body);
     expect(shown.items).toHaveLength(count);
     expect(new TextEncoder().encode(JSON.stringify(shown.items)).length).toBeLessThanOrEqual(1_501);
-    // Continuation, totals, warnings, format, false and 0 all survive.
     expect(shown).toEqual({ ...value, items: value.items.slice(0, count) });
     expect(shown.items[0].off).toBe(false);
     expectSubset(shown, value);
@@ -1446,7 +1370,6 @@ describe("previews of reads over the cap", () => {
         expect(seen.notice).toBeUndefined();
         expect(await retained(storage)).toEqual([]);
       }
-      // One byte more is cut today, so it previews, and only that stashes.
       const storage = memoryStorage();
       const over = await call(direct(textBlock("x".repeat(cap + 1)), undefined, { storage, maxResultBytes: cap }));
       expect(over.notice.text).toBeDefined();
@@ -1593,14 +1516,12 @@ describe("previews of reads over the cap", () => {
       });
       const registry = makeRegistry([connector], { classification: { crm: { list: "read" } } });
       const mt = createMetaTools(registry, BASE, { programTool: "execute_code" });
-      // call_tool refuses a source-declared write, so only the write route can reach this.
       const sent = await mt.callDestructiveTool({ address: "crm.list", args: {} });
       const text = (sent.content[0] as { text: string }).text;
       const newline = text.indexOf("\n");
       const seen = { notice: JSON.parse(text.slice(0, newline)), body: text.slice(newline + 1) };
       expect(seen.notice).not.toHaveProperty("rows");
       expect(seen.notice.hint).toContain("This write already ran");
-      // Repeating it inside a program is the replay the notice forbids.
       expect(seen.notice.hint).not.toContain("repeat this read");
       expect(seen.notice.nextOffset).toBe(24_000);
       expect(JSON.stringify(large).startsWith(seen.body)).toBe(true);
@@ -1673,11 +1594,9 @@ describe("previews of reads over the cap", () => {
     const narrow = await call(direct({ ...textBlock("x".repeat(9_000)), maxResultBytes: 1_000 } as Connector));
     expect(narrow.notice).not.toHaveProperty("text");
     expect(narrow.body).toBe("x".repeat(1_000));
-    // A list a low cap could show whole has no sample to offer.
     const pretty = JSON.stringify({ items: rows(3) }, null, 1);
     const whole = await call(direct({ ...textBlock(pretty), maxResultBytes: pretty.length - 1 } as Connector));
     expect(whole.notice).not.toHaveProperty("rows");
-    // A connector's raised cap returns a list a preview would have cut, whole.
     const raised = { items: rows(1_000) };
     const wide = await call(direct(reading(raised, { maxResultBytes: 200_000 })));
     expect(wide.text).toBe(JSON.stringify(raised));

@@ -319,6 +319,41 @@ async function checkStructure(root, markdownCache, errors) {
   }
 }
 
+async function checkBudget(root, markdownPaths, errors) {
+  const budgetPath = resolve(root, "scripts/doc-budget.json");
+  let budget;
+  try {
+    budget = JSON.parse(await readFile(budgetPath, "utf8"));
+  } catch {
+    addError(errors, root, budgetPath, 1, "missing or unreadable doc budget");
+    return;
+  }
+  const { defaultCeiling, exempt, ceilings } = budget;
+  const shown = new Set(markdownPaths.map((path) => displayPath(root, path)));
+  for (const entry of [...exempt, ...Object.keys(ceilings)]) {
+    if (!shown.has(entry)) {
+      addError(errors, root, budgetPath, 1, `entry "${entry}" names no Markdown file; delete it`);
+    }
+  }
+  for (const path of markdownPaths) {
+    const file = displayPath(root, path);
+    if (exempt.includes(file)) continue;
+    const ceiling = ceilings[file] ?? defaultCeiling;
+    const { size } = await stat(path);
+    if (size <= ceiling) continue;
+    const which = file in ceilings ? "its" : "the default";
+    addError(
+      errors,
+      root,
+      path,
+      1,
+      `${size} B is over ${which} ${ceiling} B ceiling in scripts/doc-budget.json by ${size - ceiling} B. ` +
+        "Cut or move text: state a rule once and link to it; put declarations in types, JSDoc or check messages. " +
+        "Raise a ceiling only in a PR whose description says what operator or contributor need the new text serves.",
+    );
+  }
+}
+
 const { root, checkStructure: shouldCheckStructure, packed, files } = parseArguments(process.argv.slice(2));
 const errors = [];
 let successMessage;
@@ -335,12 +370,13 @@ if (packed) {
   const markdownPaths = paths.filter((path) => extname(path).toLowerCase() === ".md");
   const markdownCache = new Map();
   await checkLinks(root, markdownPaths, markdownCache, errors);
+  await checkBudget(root, markdownPaths, errors);
   if (shouldCheckStructure) {
     await checkStructure(root, markdownCache, errors);
   }
   successMessage = `documentation check passed (${markdownPaths.length} Markdown files${
     shouldCheckStructure ? ", structure verified" : ""
-  })`;
+  }, within budget)`;
 }
 
 errors.sort(

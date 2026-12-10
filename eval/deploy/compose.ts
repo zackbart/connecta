@@ -1,10 +1,3 @@
-/**
- * The agent-eval composition both targets share: one task's connector specs
- * and deployment passthrough turned into a `createConnecta` configuration.
- * Node-free, so `eval/deploy/worker-agent.ts` bundles it for workerd and
- * `eval/deploy/node.ts` serves it with `listen()`. Only the platform slots
- * differ: storage, executor, vault key and, on Workers, Access.
- */
 import { codeConfig, readArmConfig } from "./code-surface.js";
 import type { Surface } from "../agent/surface.js";
 import { quickbooksConnectors, quickbooksAuth, quickbooksPools } from "./quickbooks.js";
@@ -34,7 +27,6 @@ type Vault = {
   setAll(id: string, values: Record<string, string>, actor: string): Promise<unknown>;
 };
 
-/** Fixture identifiers owned by Node-only fake modules, passed in so this file stays bundleable. */
 interface EvalFixtures {
   alice: string;
   accountA: string;
@@ -46,21 +38,12 @@ const QUIET = { debug() {}, info() {}, warn() {}, error() {} };
 export interface EvalComposition {
   surface?: Surface;
   connectors: ConnectorSpec[];
-  /** The task's untyped `deployment` passthrough. */
   extra: Record<string, unknown>;
   fixtures: EvalFixtures;
   readOnly: boolean;
-  /** Connector ids the endpoint adds to every pool, such as injected faults. */
   everyPool?: string[];
 }
 
-/**
- * `extra` is a task's untyped passthrough, spread over the config last, so a
- * later phase's task can switch on a config key the adapters have never heard
- * of without a harness change. `pool`, `pools`, `quickbooksWrites` and
- * `executorTimeoutMs`, the run deadline of the executor each target builds,
- * are the adapters' own keys.
- */
 export function evalConfig(
   composition: EvalComposition,
   slots: Pick<Config, "storage" | "executor" | "vault" | "publicUrl" | "accessTokens" | "ui"> & {
@@ -199,7 +182,6 @@ function evalConnector(spec: ConnectorSpec, fixtures: EvalFixtures) {
   });
 }
 
-/** The operator's saved credentials when the trial starts. CCB connects through OAuth instead. */
 export async function presetCredentials(vault: Vault, connectors: ConnectorSpec[]): Promise<void> {
   for (const spec of connectors) {
     if (spec.rest === "ccb" || !spec.credential?.value) continue;
@@ -214,7 +196,6 @@ export async function presetCredentials(vault: Vault, connectors: ConnectorSpec[
   }
 }
 
-/** Complete CCB's system OAuth against the fake, as an operator would before the trial. */
 export async function connectCcb(connecta: Connecta, connectors: ConnectorSpec[], origin: string): Promise<void> {
   for (const spec of connectors.filter((entry) => entry.rest === "ccb")) {
     const connector = connecta.registry.getConnector(spec.id)!;
@@ -226,7 +207,6 @@ export async function connectCcb(connecta: Connecta, connectors: ConnectorSpec[]
   }
 }
 
-/** Agents use /agent/<pool>; human endpoints refuse their cta_ token (#837). */
 export function evalMcpPath(extra: Record<string, unknown>, oauth: boolean): string {
   const pool = typeof extra.pool === "string" ? extra.pool : oauth ? undefined : "eval";
   return !oauth && typeof pool === "string" ? `/agent/${pool}` : `/mcp${typeof pool === "string" ? `/${pool}` : ""}`;

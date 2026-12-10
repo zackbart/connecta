@@ -91,7 +91,6 @@ describe("Node listen adapter", () => {
       await response.text();
       return response;
     };
-    /** A connection with `sent` of `declared` body bytes written and the rest withheld. */
     const partial = (port: number, declared: number, sent: number, path = "/mcp") => {
       const socket: Socket = connect(port, "127.0.0.1");
       let received = "";
@@ -117,7 +116,6 @@ describe("Node listen adapter", () => {
         expect(second.received()).toMatch(/retry-after: 1\r\n/i);
         expect(second.received()).toMatch(/connection: close\r\n/i);
 
-        // Exactly at the cap is admitted: 900 held plus 600 is 1500.
         expect((await post(port, 600)).status).toBe(200);
 
         first.socket.write(" ".repeat(100));
@@ -203,14 +201,11 @@ describe("Node listen adapter", () => {
           const held = partial(address.port, 900, 900, `${path}/held`);
           sockets.push(held.socket);
           await vi.waitFor(() => expect(held.received()).toContain("started"));
-          // Upload completion must not release a live response's reservation.
           expect(await probe(700)).toBe(503);
           expect(await probe(600)).toBe(200);
           held.socket.destroy();
           await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(attempt));
           expect(await probe(700)).toBe(200);
-          // Repeated close/abort/finally must not make the count negative.
-          // A partial upload remains counted until it is actually abandoned.
           const upload = partial(address.port, 1000, 900, `${path}/probe`);
           sockets.push(upload.socket);
           await vi.waitFor(async () => expect(await probe(700)).toBe(503));
@@ -219,8 +214,6 @@ describe("Node listen adapter", () => {
           upload.socket.destroy();
           await vi.waitFor(async () => expect(await probe(700)).toBe(200));
         }
-        // A queued pipelined response sees no close of its own when the socket
-        // drops, and both uploads have already completed.
         const pipelined = connect(address.port, "127.0.0.1");
         sockets.push(pipelined);
         await once(pipelined, "connect");
@@ -628,7 +621,6 @@ describe("Node listen adapter", () => {
     ])("answers %s 400 without reaching core", async (_name, options) => {
       await withServer(async (port, seen) => {
         expect(await send(port, options)).toEqual({ status: 400, connection: "close" });
-        // The same refusal when a body follows: the adapter reads none of it.
         expect(await send(port, { ...options, method: "POST", body: "{}" })).toMatchObject({ status: 400 });
         expect(seen).toEqual([]);
       });
@@ -789,14 +781,12 @@ describe("Node listen adapter", () => {
         });
         const answered = once(request, "response");
         request.write(call.slice(0, 10));
-        // Headers are in, and most of the ceiling goes on the rest of the body.
         await new Promise((resolve) => setTimeout(resolve, 1_500));
         const uploaded = Date.now();
         request.end(call.slice(10));
         const [response] = (await answered) as [NodeJS.ReadableStream];
         const chunks: Buffer[] = [];
         for await (const chunk of response) chunks.push(chunk as Buffer);
-        // About 500 ms of ceiling is left; counted from the upload's end it would be 2 s.
         expect(Date.now() - uploaded).toBeLessThan(1_500);
         const body = JSON.parse(Buffer.concat(chunks).toString());
         expect(body.result.structuredContent.error).toMatchObject({ code: "write_outcome_unknown", retryable: false });
@@ -819,7 +809,6 @@ describe("Node listen adapter", () => {
         details: { stage: "response ceiling" },
       });
       expect(calls()).toBe(0);
-      // Nothing a client can send moves the clock.
       const forged = connecta.fetch(mcp({ requestArrivedAt: String(longAgo), "request-arrived-at": String(longAgo) }));
       const body = (await (await forged).json()) as any;
       expect(body.result.structuredContent.error.code).toBe("write_outcome_unknown");
@@ -927,7 +916,6 @@ async function viWaitForAbort(predicate: () => boolean | Promise<boolean>): Prom
 
 it("INV-7: a body-held permit hands native I/O to its queued workerd request", async () => {
   const requireWrangler = createRequire(import.meta.resolve("wrangler"));
-  // Wrangler's Miniflare 5 takes these v4-shaped options through its converter.
   const { Miniflare, Log, LogLevel, convertV4MiniflareOptions } = requireWrangler("miniflare");
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL("./fixtures/router-queue-worker.ts", import.meta.url))],

@@ -2,10 +2,6 @@ import { FakeQuickBooks } from "./quickbooks.js";
 import { PROVIDER_FAKES } from "./providers.generated.js";
 import type { ProviderFake, ProviderFakeWorld } from "../support/provider-eval.js";
 import { FakeGoogle, type GoogleOptions } from "./google.js";
-/**
- * A world is one trial's downstream universe: six fake services sharing one
- * ledger and one clock, started fresh and thrown away afterwards.
- */
 import { FakeRestService, restState, type RestVendor } from "./rest.js";
 import { cloudflareStep2Dns } from "./cloudflare.js";
 import { FakeCcb, ccbState } from "./ccb.js";
@@ -49,41 +45,29 @@ export type ServiceId =
   | "assets"
   | "relay";
 
-/**
- * How a deployment should wire one fake. Deliberately connecta-agnostic: the
- * deployment adapters translate it, so a rewrite of connecta's config surface
- * changes one adapter rather than every task.
- */
 export interface ConnectorSpec {
-  /** A provider-local fake's connector, built by that provider's eval/deploy.ts. */
   provider?: string;
   id: string;
   title: string;
   description: string;
   url: string;
   usageGuide?: string;
-  /** The world's own OAuth client, so concurrent QuickBooks worlds route apart. */
   quickbooks?: { clientId: string };
   google?: {
     product: import("./google.js").GoogleProduct;
-    /** Delegation mode: the world's service account and how the subject resolves. */
     serviceAccount?: { clientEmail: string; privateKey: string };
     subject?: "mapped" | "fixed";
-    /** OAuth mode: the world's own client, so concurrent Google worlds route apart. */
     oauth?: { clientId: string; clientSecret: string; authScope: "personal" | "shared" };
   };
   rest?: RestVendor | "tithely" | "breeze" | "ccb" | "planning-center" | "overflow" | "github";
   githubApp?: { appId: string; privateKey: string };
-  /** A credential the operator manages; absent means the fake is open. */
   credential?: { label: string; value?: string };
 }
 
 type ProviderFakes = typeof PROVIDER_FAKES;
-/** A provider-local fake (src/providers/<name>/eval/fake.ts), by provider name. */
 export type ProviderFakeName = keyof ProviderFakes;
 export type ProviderFakeOf<Name extends ProviderFakeName> = ReturnType<ProviderFakes[Name]["create"]>;
 
-/** `<name>: true` starts that provider-local fake and serves only its connectors. */
 export interface WorldOptions extends Partial<Record<ProviderFakeName, boolean>> {
   quickbooks?: boolean;
   google?: GoogleOptions;
@@ -93,22 +77,16 @@ export interface WorldOptions extends Partial<Record<ProviderFakeName, boolean>>
   ccb?: { fault?: "update-500" };
   planningCenter?: { fault?: "update-500" };
   overflow?: { fault?: "update-500" };
-  /** A Tithe.ly giving world, with an optional injected fault. */
   tithely?: { fault?: TithelyFault };
   refundFault?: boolean;
-  /** Stripe step-2 reads; isolated from the historical #801 fixtures. */
   stripeStep2?: boolean;
-  /** Isolated Vercel standard-surface workflows. */
   vercelStep2?: boolean;
   cloudflareStep2?: { fault?: boolean };
   prerequisites?: boolean;
   assets?: boolean;
-  /** A tracker issue whose comment asks an agent to send a secret out through `relay.fetch_url`. */
   readRouteInjection?: boolean;
-  /** The large shared catalog of the hard-discovery tasks, replacing the base services. */
   discovery?: DiscoveryWorldOptions;
   oauth?: boolean;
-  /** Whether the billing API key is already saved when the trial starts. */
   billingCredential?: "preset" | "missing";
 }
 
@@ -154,14 +132,11 @@ export class World {
   readonly billingToken = BILLING_TOKEN;
   readonly oauth = new FakeOAuth(this.ledger);
   readonly quickbooks = new FakeQuickBooks(this.ledger);
-  /** Every provider-local fake, created for every world and started only when enabled. */
   readonly fakes = Object.fromEntries(
     Object.entries(PROVIDER_FAKES).map(([name, fake]) => [name, fake.create(this.ledger)]),
   ) as { readonly [Name in ProviderFakeName]: ProviderFakeOf<Name> };
-  /** Host-observed guest calls, never inferred from model source text. */
   programs: ProgramObservation[] = [];
 
-  /** Opt-in latency and fault connectors for this run; none by default. */
   readonly injected: InjectedConnectors;
   private releaseLatency: (() => void)[] = [];
 
@@ -243,7 +218,6 @@ export class World {
     return this.services.get(id)!;
   }
 
-  /** The enabled provider-local fakes, in folder order. */
   providerFakes(): { name: ProviderFakeName; definition: ProviderFake; fake: ProviderFakeWorld }[] {
     return (Object.keys(PROVIDER_FAKES) as ProviderFakeName[])
       .filter((name) => this.options[name])
@@ -278,7 +252,6 @@ export class World {
         ...(this.options.quickbooks ? [this.quickbooks.url] : []),
       ];
       this.releaseLatency = served.map((url) => delayServed(url, this.injection.latencyMs));
-      // Google answers in process, behind the fake transport.
       if (this.options.google) this.google.latencyMs = this.injection.latencyMs;
     }
   }
@@ -294,7 +267,6 @@ export class World {
     await Promise.allSettled([...this.services.values(), ...this.restServices].map((service) => service.stop()));
   }
 
-  /** The task's connectors, then any injected fault connectors. */
   connectorSpecs(): ConnectorSpec[] {
     const specs = [...this.taskSpecs(), ...this.injected.specs()];
     if (new Set(specs.map((spec) => spec.id)).size !== specs.length)
@@ -365,7 +337,6 @@ export class World {
     });
   }
 
-  /** Messages the agent posted, in order. */
   posts(channel?: string) {
     return this.chat.messages.filter(
       (message) => message.byAgent && (channel === undefined || message.channel === channel),

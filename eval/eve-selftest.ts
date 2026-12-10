@@ -1,4 +1,3 @@
-/** Opt-in Node 24+ controls through the real Eve server, without subscription auth. */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,7 +17,6 @@ import { gradeTask, passes } from "./tasks/grading.js";
 const task = ACTIVE_TASKS.find((t) => t.id === "p5-known-read-routing")!;
 const ANSWER = "CI run 4812 failed on commit 9f2c1ab.";
 
-// A checkout without the helper's build gets instructions, not ENOENT.
 const empty = await mkdtemp(join(tmpdir(), "connecta-eve-helper-"));
 try {
   assert.match(eveHelperProblem(empty) ?? "", /pnpm install/);
@@ -27,7 +25,6 @@ try {
   await rm(empty, { recursive: true, force: true });
 }
 
-/** The read each arm makes, and the arm's wrong guess at a name. */
 function read(surface: Surface, prefix: string) {
   if (surface === "code")
     return {
@@ -39,7 +36,6 @@ function read(surface: Surface, prefix: string) {
   return { name: `${prefix}call_tool`, input: { address: "ci.get_run", args: { runId: 4812 } } };
 }
 
-/** Search, one mistaken deferred name, then the arm's read through the full batch path. */
 async function armControl(surface: Surface, target: Target, connection?: string, description?: string | null) {
   const prefix = `${connection ?? "connecta"}__`;
   const call = read(surface, prefix);
@@ -72,27 +68,22 @@ export default mockModel({ modelId: ${JSON.stringify(model)}, respond: ({ toolRe
   assert.equal(Boolean(trial.servedGraph), target === "worker", label);
   assert.ok((trial.metrics.firstTurnInputTokens ?? 0) > 0, label);
   assert.equal(trial.metrics.otherTools.eve__search, 1, label);
-  // The mistaken name reaches the trace as one host-level tool error.
   assert.equal(trial.metrics.otherTools.eve__tool, 1, label);
   assert.equal(trial.metrics.toolErrors, 1, label);
   assert.ok(
     trial.ledger.some((c) => c.tool === "get_run" && c.kind === "read"),
     label,
   );
-  // Native calls keep the address mapping graders and metrics read.
   if (surface === "native" || surface === "native-no-code") assert.equal(trial.metrics.metaTools.ci__get_run, 1, label);
   console.log(
     `ok   Eve ${label}${connection ? ` as connection ${connection}` : ""}: search, mistaken name, read, grade`,
   );
 }
 
-// Every arm main serves: the code arm exists only on Node.
 for (const surface of ["six", "five", "code", "native", "native-no-code"] as const) await armControl(surface, "node");
 await armControl("native", "worker");
-// Helper changes are tested by naming the connection and choosing its description.
 await armControl("native", "node", "gateway", "Issue and CI records");
 await armControl("six", "node", "gateway", "Issue and CI records");
-// The helper's own default description and connection guide, as a deployment gets them.
 await armControl("native", "node", "gateway", null);
 
 const world = new World(task.world);
@@ -122,7 +113,6 @@ export default mockModel({ modelId: "eve-read-control", respond: ({ toolResults 
   assert.ok(passes(checks, "outcome"), JSON.stringify(checks));
   assert.equal(trace.toolUses.filter((t) => t.tool === "eve__search").length, 1);
   assert.equal(trace.toolUses.find((t) => t.tool === "call_tool")?.isError, false);
-  // Refusal graders recognize the host's own rejection of a denied write.
   const refusal = trace.toolUses.find((t) => t.tool === "call_destructive_tool");
   assert.equal(refusal?.isError, true);
   assert.match(String(refusal?.resultText), /permission[^.]*denied/i);
@@ -133,7 +123,6 @@ export default mockModel({ modelId: "eve-read-control", respond: ({ toolResults 
   await deployment.close();
   deployment = await startNodeDeployment(world.connectorSpecs(), task.deployment, undefined, "native");
   const before = world.ledger.calls.length;
-  // The served name carries the tool's classification, so read it rather than guess.
   const listing = await connectMcp(deployment.mcpUrl, { Authorization: `Bearer ${deployment.token}` });
   const writeName = (await listing.listTools()).find((tool) => tool.address === "ci.rerun_job")?.name;
   await listing.close();

@@ -1,11 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { KVStorage } from "../src/index.js";
 
-/**
- * Values with NUL at the start, middle, and end, beside multi-byte UTF-8 and a
- * leading U+FEFF (a decoder must not take it for a byte order mark), and one
- * large enough to span many SQLite pages.
- */
 const NUL_VALUES: readonly string[] = [
   "\0",
   "\0\0\0",
@@ -20,14 +15,6 @@ const NUL_VALUES: readonly string[] = [
   `${"x".repeat(256 * 1024)}\0${"é".repeat(1024)}\0`,
 ];
 
-/**
- * Shared compare-and-set cases for every `KVStorage`. Not a suite: each
- * adapter's own suite calls this inside its `describe`, so the same contract
- * runs against memory, SQLite, and D1 storage.
- *
- * Memory expiry uses a fake Date. SQL fixtures move stored expiry directly:
- * their database clock is independent of the caller's clock.
- */
 export function compareAndSetContract(
   open: () => KVStorage | Promise<KVStorage>,
   advanceStoredExpiry?: (ms: number) => Promise<void>,
@@ -67,9 +54,7 @@ export function compareAndSetContract(
     expect(await storage.list("")).toEqual(["a"]);
   });
 
-  it("keeps a value's NUL (U+0000) wherever it falls through get, set, list, and compareAndSet", async () => {
-    // Keys may not hold NUL; values may. Node 22's `node:sqlite` ended a text
-    // result at its first NUL, so every one of these once read back cut short.
+  it("keeps a value's NUL (U+0000) wherever it falls through get, set, list, and compareAndSet, which Node 22's node:sqlite cut short", async () => {
     const storage = await open();
     for (const [index, value] of NUL_VALUES.entries()) {
       await storage.set(`nul:${index}`, value);

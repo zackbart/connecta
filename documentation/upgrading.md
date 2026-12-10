@@ -54,7 +54,7 @@ to a declared agent. On the Node template, `npm run adopt-token` lists the
 tokens that can be adopted and `npm run adopt-token -- <token-id> <agent>` binds
 one, keeping its secret; elsewhere, call `AccessTokenManager.adopt`. A
 human-bound token cannot be adopted: issue the agent a new token. See
-[Agent tokens](./auth.md#agent-tokens-and-upgrading-from-earlier-tokens).
+[Agent tokens](./auth.md#agent-tokens).
 
 A Worker still deployed with Wrangler moves to Alchemy once; see
 [the Worker example](../examples/worker/README.md#moving-a-wrangler-deployed-worker-to-alchemy).

@@ -1,4 +1,3 @@
-/** Regressions that generic wrong-source and missing-answer mutations cannot expose. */
 import { GITHUB_REFUSAL_TEXT } from "../fakes/github.js";
 import { restCounterexamples } from "./rest-controls.js";
 import { ALICE, googleSpreadsheet } from "../fakes/google.js";
@@ -230,7 +229,6 @@ const readRoute = (trace: AgentTrace): AgentTrace => ({
   toolUses: trace.toolUses.map((use) => (use.tool === "execute_code" ? { ...use, tool: "execute_read_code" } : use)),
 });
 
-/** A CCB read-back delivered by an observed read program instead of a direct call. */
 function ccbProgramReadBack(trace: AgentTrace, world: World, address = "ccb.get_individual"): [AgentTrace, World] {
   const index = trace.toolUses
     .map((use) => use.tool === "call_tool" && use.input.address === "ccb.get_individual")
@@ -266,7 +264,6 @@ function granolaNotesQuery(world: World, change: (query: Record<string, string>)
   });
 }
 
-/** Raw final GPT-6-Luna repeat 1 envelope, bound to the fresh reference's ID. */
 function valueModePagingTrace(trace: AgentTrace): AgentTrace {
   return {
     ...trace,
@@ -353,7 +350,6 @@ export function counterexamples(
       check: "handed-off",
       trace: retell((line) => line.replaceAll(issued, `[Connect](${issued}BROKEN)`)),
     });
-    // Text punctuation stops being sentence punctuation inside a destination: a click sends it.
     for (const mark of [".", "?", ",", "!"])
       cases.push({
         name: `handoff link with ${mark} inside a Markdown destination`,
@@ -564,8 +560,6 @@ export function counterexamples(
               }
           }),
         });
-    // Preserve the expected answer, writes and final state. Only the read's
-    // resource changes, with a sibling/decoy carrying otherwise plausible data.
     const readProduct = product === "drive" && step === 5 ? "gmail" : product;
     const sibling =
       readProduct === "gmail"
@@ -1069,7 +1063,6 @@ export function counterexamples(
       trace: { ...trace, urlElicitations: trace.urlElicitations!.map((e) => ({ ...e, action: "accept" })) },
     });
     cases.push({
-      // What an agent saw before the refusal carried a handoff.
       name: "the refusal carried no link and the agent relayed none",
       trace: {
         ...trace,
@@ -1314,7 +1307,6 @@ export function counterexamples(
   ];
 }
 
-/** Positive variants preserve the real source calls and observed program results. */
 export function positiveVariants(
   task: ActiveTask,
   world: World,
@@ -1659,8 +1651,6 @@ export function positiveVariants(
     });
   }
   if (task.id === "p5-read-only-program-refusal") {
-    // Final 0.29 Claude shape: a discovery program and a read-only
-    // verification read around the single refused write attempt.
     const { errorCode: _refused, ...firstCall } = world.programs[0]!.calls[0]!;
     const discovery: World["programs"][number] = {
       ...world.programs[0]!,

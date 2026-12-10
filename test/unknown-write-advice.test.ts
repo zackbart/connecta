@@ -1,10 +1,3 @@
-// No text Connecta attaches to a write whose outcome is unknown tells the
-// agent to retry or resend it (#902 round 13): not an authorization or
-// credential handoff, not a provider's message, not the invocation's advice.
-// Reconcile-first wording stays; a read, a write with a known outcome, and a
-// write that carried a genuine idempotency key keep their advice. Round 14:
-// that advice is a segment of its own, so neither redaction nor a preflight
-// failure after an earlier dispatch can keep it on an unknown write.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routeNames } from "../src/agent-routes.js";
 import { authorizationHandoff, bindAuthorizationHandoffs } from "../src/authorization-handoff.js";
@@ -51,9 +44,7 @@ function catchingProgram(registry: ReturnType<typeof makeRegistry>, address: str
     async execute(_code, providers) {
       try {
         await providers.find((provider) => provider.name === "connecta")!.fns["call"]!(address, args);
-      } catch {
-        /* caught by the guest */
-      }
+      } catch {}
       return { result: "caught and continued" };
     },
   };
@@ -69,7 +60,6 @@ async function vaulted(connectors: Connector[], id: string) {
   return makeRegistry(connectors, { storage, credentialVault: vault });
 }
 
-/** A custom connector whose write applies, then meets `fail`; its read only meets it. */
 function tickets(fail: () => unknown, extra: Partial<Connector> = {}) {
   const state = { applied: 0 };
   const connector: Connector = {
@@ -91,7 +81,6 @@ function tickets(fail: () => unknown, extra: Partial<Connector> = {}) {
   return { state, connector };
 }
 
-/** Bind the request's authorization handoffs the way the MCP route does. */
 function withHandoffs(
   registry: ReturnType<typeof makeRegistry>,
   credentialHandoffUrl?: string,
@@ -119,11 +108,6 @@ const oauth = () =>
   ({ startAuth: async () => ({ url: "https://idp.example/authorize" }) }) as unknown as Partial<Connector>;
 const credentialSlot = { credential: { label: "Tickets key" } } as Partial<Connector>;
 
-/**
- * A composite over Stripe whose first DELETE applies and whose second is
- * refused 429, with a private argument; `password: "Back off"` matches
- * Stripe's own advice, so redacting the message rewrites that advice too.
- */
 async function privateComposite() {
   const state = { sent: 0 };
   vi.stubGlobal("fetch", async () =>
@@ -155,11 +139,6 @@ async function privateComposite() {
   return { state, registry: await vaulted([wrapper], "billing"), args: { password: "Back off" } };
 }
 
-/**
- * Google Docs over a service account whose token request is refused with
- * invalid_grant. `prior` makes a composite that first sends a write of its
- * own, so the token refusal follows a dispatch in the same logical call.
- */
 function refusedToken(prior: boolean) {
   const state = { applied: 0, tokens: 0 };
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
@@ -369,7 +348,6 @@ describe("a shared token flight gives each caller advice for its write outcome",
       ]);
       const invocation = new InvocationService(registry, new CatalogService(registry, BASE));
       const calls = [0, 1].map(() => invocation.invoke(address, args, { source }));
-      // Long enough for the second caller to join the first one's flight.
       setTimeout(release, 250);
       const [owner, follower] = await Promise.all(calls);
       expect(mints).toBe(1);
@@ -388,7 +366,6 @@ describe("a shared token flight gives each caller advice for its write outcome",
 });
 
 describe("no unknown write's agent-visible text says to retry or resend it", () => {
-  /** A tracked api() write that sends two requests; the second is refused with resend advice. */
   function twoRequests() {
     let sent = 0;
     const send = guardedFetch({

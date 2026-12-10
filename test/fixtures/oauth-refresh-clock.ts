@@ -4,7 +4,6 @@ import type { KVStorage } from "../../src/types.js";
 import { deferred } from "./misc.js";
 import { seedGrant, storedGrant } from "./oauth.js";
 
-/** Two SQL adapters share a database while their caller clocks disagree. */
 export async function skewedRefresh(storage: KVStorage, contenderStorage: KVStorage): Promise<void> {
   const issuer = "https://issuer.example";
   const tokens = { access_token: "old", refresh_token: "old-refresh", token_type: "Bearer" };

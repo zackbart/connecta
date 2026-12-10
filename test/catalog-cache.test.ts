@@ -1,5 +1,5 @@
-// @module-tag node
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { NODE } from "./fixtures/runtime-tags.js";
 import { Client, InMemoryTransport, specTypeSchemas } from "@modelcontextprotocol/client";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import {
@@ -38,10 +38,8 @@ import { calcConnector, makeRegistry, required, silentLogger } from "./helpers.j
 import type { ConnectorContext, KVStorage } from "../src/types.js";
 
 const BASE = "https://connecta.test";
-// No eight-unit run in common: a shared run is itself a fragment of the other token.
 const TOKEN_A = "pA4-k9Xm/2Vq+=";
 const TOKEN_B = "pB7-w3Lz/8Rn+=";
-// Each half is shorter than the eight units a fragment needs, so only a walk that reads both as neighbours finds it.
 const LATER = "Lz9QwR4tXk2MvB";
 const LATER_HALVES = [LATER.slice(0, 7), LATER.slice(7)];
 const closers: Array<() => void | Promise<void>> = [];
@@ -52,11 +50,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-// One portable suite, real D1 in workerd and the same SQL KV on node:sqlite.
 async function storage(): Promise<KVStorage> {
   return (await database())();
 }
-/** Opens a separate storage instance over one database each call, as each isolate does. */
 async function database(): Promise<() => KVStorage> {
   try {
     const module = "cloudflare:test";
@@ -140,16 +136,12 @@ async function fixture(
         ? ((await request.clone().json()) as { method: string; id: string; params?: { cursor?: string } })
         : undefined;
     if (body?.method) requests.push(body.method);
-    // Refused at every step, the handshake included.
     if (mode === "denied" && body?.method) return new Response("Refused", { status: 403 });
     if (body?.method === "tools/list") {
       listings++;
       const token = request.headers.get("authorization")!.slice(7);
       if (mode === "transient") return new Response(null, { status: 503 });
       if (mode === "unauthorized") return new Response(null, { status: 401 });
-      // Held until its caller gives up, or until the downstream recovers: a
-      // listing already sent when the test leaves "stalled" is then answered,
-      // however early it was dispatched.
       if (mode === "stalled")
         await new Promise<void>((resolve, reject) => {
           const signal = init?.signal;
@@ -295,7 +287,6 @@ async function fixture(
       },
       ...(toolAccess ? { toolAccess } : {}),
     });
-  // One unscoped search as one request, with the search and the call after it sharing its service.
   const discover = async <T>(
     view: ReturnType<typeof viewFor>,
     use: (service: CatalogService) => Promise<T>,
@@ -349,7 +340,7 @@ async function fixture(
   };
 }
 
-describe("SQL-backed SDK catalog cache", () => {
+describe("SQL-backed SDK catalog cache", NODE, () => {
   it("INV-6 INV-8: observes one completed SDK catalog refresh with previous and new digests, excluding hits and failures", async () => {
     const store = await storage();
     const id = `refresh_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -610,7 +601,6 @@ describe("SQL-backed SDK catalog cache", () => {
     const recordChange = vi.fn();
     let description = "Read a record";
     let listings = 0;
-    // The SDK server's default catalog hint is `ttlMs: 0`.
     const downstream = httpDownstream(
       (mcp) =>
         mcp.registerTool("read", { description, annotations: { readOnlyHint: true } }, async () => ({ content: [] })),
@@ -636,7 +626,6 @@ describe("SQL-backed SDK catalog cache", () => {
       }
     };
     const writes = () => (["set", "compareAndSet", "delete"] as const).map((method) => vi.spyOn(store, method));
-    // An unchanged call only clears the zero-TTL cache slots; it writes no baseline.
     const baselineUntouched = ([set, compareAndSet, remove]: ReturnType<typeof writes>) => {
       expect(set).not.toHaveBeenCalled();
       expect(compareAndSet).not.toHaveBeenCalled();
@@ -651,7 +640,6 @@ describe("SQL-backed SDK catalog cache", () => {
     expect(baseline).toHaveLength(1);
     const written = await store.get(baseline[0]!);
 
-    // Budget: a warm unchanged call still lists, never reuses, and writes no baseline.
     let spies = writes();
     expect(await call()).toEqual(["Read a record"]);
     expect(listings).toBe(2);
@@ -660,14 +648,12 @@ describe("SQL-backed SDK catalog cache", () => {
     expect(recordChange).not.toHaveBeenCalled();
     vi.restoreAllMocks();
 
-    // An hour on, the unchanged baseline is rewritten once and reports no drift.
     vi.spyOn(Date, "now").mockImplementation(() => now);
     now += 60 * 60 * 1000;
     await call();
     expect(await store.get(baseline[0]!)).not.toBe(written);
     expect(recordChange).not.toHaveBeenCalled();
 
-    // A changed catalog writes its baseline and records drift once.
     description = "Read one record";
     spies = writes();
     expect(await call()).toEqual(["Read one record"]);
@@ -736,9 +722,7 @@ describe("SQL-backed SDK catalog cache", () => {
       for (const connector of pair)
         expect((await connector.listTools(ctx)).map((tool) => tool.name)).toEqual(["old_catalog"]);
       expect(listings).toBe(1);
-      // The second instance served the complete cached catalog without connecting.
       expect(servers).toHaveLength(1);
-      // A live status probe connects it, so both instances hold connections.
       for (const connector of pair) expect((await connector.status!(ctx)).state).toBe("ok");
       expect(servers).toHaveLength(2);
       await pair[closing]!.closeScope!(ctx);
@@ -753,8 +737,6 @@ describe("SQL-backed SDK catalog cache", () => {
       expect((await live.listTools(ctx)).map((tool) => tool.name)).toEqual(["new_catalog"]);
       expect(listings).toBe(2);
       await live.closeScope!(ctx);
-      // A later temporary client in this still-live outer request owns a fresh
-      // lifetime and can reuse the surviving client's complete publication.
       expect((await instance().listTools(ctx)).map((tool) => tool.name)).toEqual(["new_catalog"]);
       expect(listings).toBe(2);
       await expect(pair[closing]!.listTools(ctx)).rejects.toThrow("scope ended");
@@ -825,8 +807,6 @@ describe("SQL-backed SDK catalog cache", () => {
       await connector.closeScope!(root.contextFor(id, BASE, seed));
       const listingScope = {};
       if (operation === "listing") closers.push(() => connector.closeScope!(root.contextFor(id, BASE, listingScope)));
-      // A cached catalog is served without connecting. Invalidate it so the
-      // opening listing connects and fetches, leaving a live client behind.
       if (operation === "listing") await invalidateCatalogCache(store, id);
       const opened = operation === "listing" ? 1 : 0;
       let completed: ConnectorContext | undefined;
@@ -866,15 +846,12 @@ describe("SQL-backed SDK catalog cache", () => {
           changed = true;
           await servers[1]!.notification({ method: "notifications/tools/list_changed" });
           await waitFor(async () => (await store.get(responseCacheKeys.generation(id))) !== generation);
-          // This is the same live client whose opening operation already ended.
           expect((await liveList()).map((tool) => tool.name)).toEqual(["new_catalog"]);
           expect(listings).toBe(2 + opened);
           for (const key of await store.list(responseCacheKeys.prefix(id)))
             expect(await store.get(key)).not.toContain(TOKEN_A);
           expect((await liveList()).map((tool) => tool.name)).toEqual(["new_catalog"]);
           expect(listings).toBe(2 + opened);
-          // If rotation storage fails later, the real SDK must still delete both
-          // current-generation slots after the previous listing's signal ended.
           const set = store.set.bind(store);
           const deletion = vi.spyOn(store, "delete");
           const writing = vi
@@ -895,8 +872,6 @@ describe("SQL-backed SDK catalog cache", () => {
           expect((await liveList()).map((tool) => tool.name)).toEqual(["old_catalog"]);
           expect(listings).toBe(3 + opened);
           const fresh = {};
-          // Workerd forbids reading another request's signal. A SQL cache hit must
-          // carry no operation context from the request that published its catalog.
           const foreignSignal = vi.spyOn(required(ctx.signal), "aborted", "get").mockImplementation(() => {
             throw new Error("Another request read the completed operation signal.");
           });
@@ -978,7 +953,6 @@ describe("SQL-backed SDK catalog cache", () => {
         await rejected;
         expect(endedSignal?.aborted).toBe(true);
         expect(liveSignal).not.toBe(endedSignal);
-        // The live listing must complete while the old storage write is blocked.
         await expect(live).resolves.toHaveLength(1);
         expect(f.listings()).toBe(2);
         expect(chunks).toBe(3);
@@ -1040,7 +1014,6 @@ describe("SQL-backed SDK catalog cache", () => {
 
   it.each([0, 0.5])("INV-8: never reuses an invalid or zero hint %s", async (ttl) => {
     const f = await fixture({ ttl });
-    // Invalid modern wire hints fail validation; no catalog may be cached.
     const first = await f.read(f.registry()).catch((error) => error);
     const second = await f.read(f.registry()).catch((error) => error);
     expect(f.listings()).toBe(2);
@@ -1292,8 +1265,6 @@ describe("SQL-backed SDK catalog cache", () => {
     async ({ oldScope, newScope, versionNegotiation }) => {
       const store = await storage();
       const id = `notification_${crypto.randomUUID().replaceAll("-", "")}`;
-      // Both clients start in one established generation. The first refresh
-      // must pin it even though the SDK deliberately skips all cache reads.
       await new Registry([], { storage: store, logger: silentLogger }).invalidateStored(id);
       const entered = deferred<void>();
       const release = deferred<void>();
@@ -1303,8 +1274,6 @@ describe("SQL-backed SDK catalog cache", () => {
       const sdkList = Client.prototype.listTools;
       let first = true;
       vi.spyOn(Client.prototype, "listTools").mockImplementation(function (this: Client, params, options) {
-        // A refresh skips cache reads. Its first eventual publication must
-        // already belong to the generation from before the wire request.
         const refresh = first;
         first = false;
         return sdkList.call(this, params, refresh ? { ...options, cacheMode: "refresh" } : options);
@@ -1370,9 +1339,6 @@ describe("SQL-backed SDK catalog cache", () => {
         const generation = await store.get(responseCacheKeys.generation(id));
         deletes = 0;
         await servers[1]!.notification({ method: "notifications/tools/list_changed" });
-        // Wait for the real SDK eviction to finish before releasing the old wire
-        // response. SDK 2.3.1 deletes both slots; a rotated generation also makes
-        // them unreachable, without depending on an arbitrary sleep.
         await waitFor(async () => deletes === 2 || (await store.get(responseCacheKeys.generation(id))) !== generation);
         release.resolve();
         expect((await old).map((tool) => tool.name)).toEqual(["old_catalog"]);
@@ -1411,7 +1377,6 @@ describe("SQL-backed SDK catalog cache", () => {
       let closed = false;
       let chunks = 0;
       const late: string[] = [];
-      // Discovery health settles in the request after its probe; it is not cache I/O.
       const start = (operation: string, key?: string) => {
         if (key?.startsWith("connector-health:")) return;
         if (closed || ctx?.signal?.aborted) late.push(operation);
@@ -1541,6 +1506,7 @@ describe("SQL-backed SDK catalog cache", () => {
 
 it.each([0, 1_000])(
   "INV-9: host expiry records original fetch age and zero TTL %s through cache hits",
+  NODE,
   async (ttlMs) => {
     const store = await storage();
     const ctx = connectorContext(store);
@@ -1579,103 +1545,109 @@ it.each([0, 1_000])(
   },
 );
 
-it("INV-9 INV-8: stale tool fallback preserves expiry, remains partitioned and ends after five minutes", async () => {
-  const f = await fixture({ ttl: 1_000 });
-  let now = Date.now();
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-  const root = f.registry();
-  await f.read(root);
-  now += 1_100;
-  f.mode("error");
-  // Permission failures never reuse stale facts, and a later outage cannot bring them back.
-  await expect(f.read(root)).rejects.toMatchObject({ code: "provider_permission_denied" });
-  f.mode("transient");
-  await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
-  // A listing that succeeds is what restores reuse.
-  f.mode("ok");
-  await f.read(root);
-  now += 1_100;
-  f.mode("transient");
-  const fallback = await f.read(root);
-  expect(fallback).toHaveLength(1);
-  expect(catalogIsFresh(fallback)).toBe(false);
-  expect(root.catalogAgeMs(f.id)).toBe(1_100);
-  expect((await root.statusFor(f.id, BASE)).catalogAccess?.state).toBe("stale");
-  await expect(f.read(root, "b")).rejects.toMatchObject({ code: "connector_call_failed" });
-  now += 300_000;
-  await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
-});
-
-it("INV-1 INV-8: a request relists a failed or stale revalidation once, and keeps a fresh or zero-TTL catalog's rules", async () => {
-  let now = Date.now();
-  vi.spyOn(Date, "now").mockImplementation(() => now);
-  const revalidatingCalls = async (
-    f: Awaited<ReturnType<typeof fixture>>,
-    root: Registry,
-    steps: Array<() => void>,
-  ) => {
-    const before = f.listings();
-    const resolved = await f.discover(f.viewFor(root), async (service) => {
-      const results = [];
-      for (const step of steps) {
-        step();
-        results.push(await runEdge(service.resolve(`${f.id}.read`, {}, true)));
-      }
-      return results;
-    });
-    return {
-      outcomes: resolved.map((resolution) => (resolution.ok ? "ok" : resolution.error.code)),
-      listings: f.listings() - before,
-    };
-  };
-  const expire = (f: Awaited<ReturnType<typeof fixture>>, mode: Parameters<typeof f.mode>[0]) => () => {
+it(
+  "INV-9 INV-8: stale tool fallback preserves expiry, remains partitioned and ends after five minutes",
+  NODE,
+  async () => {
+    const f = await fixture({ ttl: 1_000 });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const root = f.registry();
+    await f.read(root);
     now += 1_100;
-    f.mode(mode);
-  };
-  const keep = () => {};
-
-  const refused = await fixture({ ttl: 1_000 });
-  const refusedRoot = refused.registry();
-  await refused.read(refusedRoot);
-  expect(await revalidatingCalls(refused, refusedRoot, [keep, expire(refused, "error"), keep, keep, keep])).toEqual({
-    outcomes: ["ok", ...Array(4).fill("provider_permission_denied")],
-    listings: 1,
-  });
-
-  const unavailable = await fixture({ ttl: 1_000 });
-  const unavailableRoot = unavailable.registry();
-  await unavailable.read(unavailableRoot);
-  const pastFallback = () => {
+    f.mode("error");
+    await expect(f.read(root)).rejects.toMatchObject({ code: "provider_permission_denied" });
+    f.mode("transient");
+    await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
+    f.mode("ok");
+    await f.read(root);
+    now += 1_100;
+    f.mode("transient");
+    const fallback = await f.read(root);
+    expect(fallback).toHaveLength(1);
+    expect(catalogIsFresh(fallback)).toBe(false);
+    expect(root.catalogAgeMs(f.id)).toBe(1_100);
+    expect((await root.statusFor(f.id, BASE)).catalogAccess?.state).toBe("stale");
+    await expect(f.read(root, "b")).rejects.toMatchObject({ code: "connector_call_failed" });
     now += 300_000;
-  };
-  expect(
-    await revalidatingCalls(unavailable, unavailableRoot, [
-      keep,
-      expire(unavailable, "transient"),
-      keep,
-      keep,
-      pastFallback,
-      keep,
-    ]),
-  ).toEqual({
-    outcomes: ["ok", "ok", "ok", "ok", "connector_call_failed", "connector_call_failed"],
-    listings: 2,
-  });
+    await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
+  },
+);
 
-  const zeroTtl = await fixture({ ttl: 0 });
-  expect(await revalidatingCalls(zeroTtl, zeroTtl.registry(), [keep, keep, keep, keep, keep])).toEqual({
-    outcomes: Array(5).fill("ok"),
-    listings: 5,
-  });
+it(
+  "INV-1 INV-8: a request relists a failed or stale revalidation once, and keeps a fresh or zero-TTL catalog's rules",
+  NODE,
+  async () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const revalidatingCalls = async (
+      f: Awaited<ReturnType<typeof fixture>>,
+      root: Registry,
+      steps: Array<() => void>,
+    ) => {
+      const before = f.listings();
+      const resolved = await f.discover(f.viewFor(root), async (service) => {
+        const results = [];
+        for (const step of steps) {
+          step();
+          results.push(await runEdge(service.resolve(`${f.id}.read`, {}, true)));
+        }
+        return results;
+      });
+      return {
+        outcomes: resolved.map((resolution) => (resolution.ok ? "ok" : resolution.error.code)),
+        listings: f.listings() - before,
+      };
+    };
+    const expire = (f: Awaited<ReturnType<typeof fixture>>, mode: Parameters<typeof f.mode>[0]) => () => {
+      now += 1_100;
+      f.mode(mode);
+    };
+    const keep = () => {};
 
-  const fresh = await fixture({ ttl: 60_000 });
-  const freshRoot = fresh.registry();
-  await fresh.read(freshRoot);
-  expect(await revalidatingCalls(fresh, freshRoot, [keep, keep, keep, keep, keep])).toEqual({
-    outcomes: Array(5).fill("ok"),
-    listings: 0,
-  });
-});
+    const refused = await fixture({ ttl: 1_000 });
+    const refusedRoot = refused.registry();
+    await refused.read(refusedRoot);
+    expect(await revalidatingCalls(refused, refusedRoot, [keep, expire(refused, "error"), keep, keep, keep])).toEqual({
+      outcomes: ["ok", ...Array(4).fill("provider_permission_denied")],
+      listings: 1,
+    });
+
+    const unavailable = await fixture({ ttl: 1_000 });
+    const unavailableRoot = unavailable.registry();
+    await unavailable.read(unavailableRoot);
+    const pastFallback = () => {
+      now += 300_000;
+    };
+    expect(
+      await revalidatingCalls(unavailable, unavailableRoot, [
+        keep,
+        expire(unavailable, "transient"),
+        keep,
+        keep,
+        pastFallback,
+        keep,
+      ]),
+    ).toEqual({
+      outcomes: ["ok", "ok", "ok", "ok", "connector_call_failed", "connector_call_failed"],
+      listings: 2,
+    });
+
+    const zeroTtl = await fixture({ ttl: 0 });
+    expect(await revalidatingCalls(zeroTtl, zeroTtl.registry(), [keep, keep, keep, keep, keep])).toEqual({
+      outcomes: Array(5).fill("ok"),
+      listings: 5,
+    });
+
+    const fresh = await fixture({ ttl: 60_000 });
+    const freshRoot = fresh.registry();
+    await fresh.read(freshRoot);
+    expect(await revalidatingCalls(fresh, freshRoot, [keep, keep, keep, keep, keep])).toEqual({
+      outcomes: Array(5).fill("ok"),
+      listings: 0,
+    });
+  },
+);
 
 it.each(["error", "transient"] as const)(
   "INV-1 INV-8: a request reads another isolate's newer catalog before reusing its failed or stale revalidation (%s)",
@@ -1711,9 +1683,8 @@ it.each(["error", "transient"] as const)(
   },
 );
 
-describe("stored catalog reads", () => {
+describe("stored catalog reads", NODE, () => {
   const leaks = (value: unknown) => LATER_HALVES.filter((half) => JSON.stringify(value).includes(half));
-  /** Rewrites each stored tool listing in place, under a fingerprint that matches, as an earlier version could have written it. */
   const rewriteStored = async (
     store: KVStorage,
     id: string,
@@ -1749,7 +1720,6 @@ describe("stored catalog reads", () => {
     const root = f.registry();
     await f.read(root);
     const requestScope = {};
-    // Another connector's credential, so this request's walks are made, and marked, before LATER enters.
     sentSecretsForRequest(requestScope).add(TOKEN_B);
     const read = (view = f.viewFor(root)) =>
       f.discover(
@@ -1768,7 +1738,6 @@ describe("stored catalog reads", () => {
     expect(leaks(before?.tools())).toEqual(LATER_HALVES);
     const unbuilt = await peek();
     sentSecretsForRequest(requestScope).add(LATER);
-    // A peek read before the credential entered builds its listing against the set as it is now.
     expect(unbuilt?.tools()).toHaveLength(2);
     expect(leaks(unbuilt?.tools())).toEqual([]);
     expect(leaks((await peek())?.tools())).toEqual([]);
@@ -1795,7 +1764,6 @@ describe("stored catalog reads", () => {
     await f.read(root);
     const inline = "data:image/png;base64,iVBORw0KGgo=";
     const linked = "https://example.com/read.png";
-    // _meta parts the split credential until a read strips it, so only a walk of the served shape sees it whole.
     await rewriteStored(f.store, f.id, ({ tools }) => {
       const { name, title, ...rest } = tools[0]!;
       tools[0] = {
@@ -1862,9 +1830,8 @@ describe("stored catalog reads", () => {
   );
 });
 
-describe("stale catalog listing", () => {
+describe("stale catalog listing", NODE, () => {
   const search = (service: CatalogService) => service.search({ query: "read" });
-  // A native listing still probes an expired catalog, so its timeout is what starts a refresh.
   const list = async (service: CatalogService) => {
     const [entry] = await service.listCatalogs(undefined, true);
     return entry && "tools" in entry ? catalogStaleness(entry.tools) : undefined;
@@ -1895,7 +1862,6 @@ describe("stale catalog listing", () => {
         ageMs: 2_000,
       },
     ]);
-    // A scoped search asks for the live answer, so it reports the failure and lists nothing.
     const scoped = await f.discover(f.viewFor(root), (service) => service.search({ query: "read", connector: f.id }));
     expect(scoped.entries).toEqual([]);
     expect(scoped.catalogErrors[0]).toMatchObject({ code: "timeout" });
@@ -1924,7 +1890,6 @@ describe("stale catalog listing", () => {
     expect(second.entries.map((entry) => entry.tool.name)).not.toEqual(first.entries.map((entry) => entry.tool.name));
     expect(second.catalogErrors[0]).toMatchObject({ code: "timeout", stale: true });
     expect(second.catalogErrors[0]?.retryAfterMs).toBeGreaterThan(50_000);
-    // The record still spares the connector: the second page asked nothing.
     expect(f.listings()).toBe(listings);
   });
 
@@ -1937,9 +1902,7 @@ describe("stale catalog listing", () => {
     time.now += 2_000;
     await f.discover(f.viewFor(root), async (service) => {
       expect((await search(service)).entries).toHaveLength(1);
-      // Still hanging: the call fails on its own deadline. Nothing stale resolves it.
       await expect(service.resolveTool(`${f.id}.read`, { signal: AbortSignal.timeout(100) })).rejects.toThrow();
-      // The downstream removed the tool: the listed address is unknown to a call.
       f.mode("renamed");
       const removed = await service.resolveTool(`${f.id}.read`);
       expect(removed).toMatchObject({ ok: false, error: { code: "unknown_tool" } });
@@ -2001,7 +1964,6 @@ describe("stale catalog listing", () => {
     await f.read(root);
     f.mode("error");
     time.now += 2_000;
-    // A generous deadline: the downstream's refusal is what this search must see.
     const page = await f.discover(f.viewFor(root), search, { probeTimeoutMs: 5_000, unscopedProbeTimeoutMs: 5_000 });
     expect(page.entries).toEqual([]);
     expect(page.catalogErrors).toEqual([expect.objectContaining({ code: "provider_permission_denied" })]);
@@ -2031,7 +1993,6 @@ describe("stale catalog listing", () => {
     }));
     expect(past.page.entries).toHaveLength(1);
     expect(past.page.catalogErrors[0]).toMatchObject({ code: "connector_call_failed", stale: true });
-    // Past the call fallback the listing remains and the call does not.
     expect(past.resolved.ok).toBe(false);
   });
 
@@ -2066,8 +2027,6 @@ describe("stale catalog listing", () => {
   });
 
   describe("revision hints", { tags: ["workers"] }, () => {
-    // Two isolates over one database: each has its own storage instance, so
-    // its own revision hints and request memos, and the same deployment key.
     async function isolates() {
       const open = await database();
       let tool = "first";
@@ -2084,8 +2043,6 @@ describe("stale catalog listing", () => {
         },
       );
       const id = `hinted_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-      // workerd shares one database across this file; leave no rows behind
-      // for suites that scan every row. Runs before node:sqlite closes.
       closers.unshift(async () => {
         const store = open();
         for (const key of await store.list("")) if (key.includes(id)) await store.delete(key);
@@ -2101,8 +2058,6 @@ describe("stale catalog listing", () => {
           storage: store,
           credentialVault: new CredentialVault(store, btoa(String.fromCharCode(...new Uint8Array(32).fill(9)))),
         });
-        // One request: a new request scope whose connector scope closes when it
-        // ends. Its read memo stays open, as until the request owner closes.
         const search = async (requestScope: object = {}) => {
           try {
             const result = await new CatalogService(registry, BASE, { requestScope }).search({
@@ -2135,26 +2090,19 @@ describe("stale catalog listing", () => {
       const mine = d.isolate();
       const theirs = d.isolate();
       expect(await mine.search()).toEqual([expect.stringContaining("first")]);
-      // A warm request from the hint lists nothing.
       expect(await mine.search()).toEqual([expect.stringContaining("first")]);
       expect(d.listings()).toBe(1);
       const previous = new Map<string, string>();
       for (const key of await d.chunks(mine.store)) previous.set(key, (await mine.store.get(key))!);
       expect(previous.size).toBeGreaterThan(0);
-      // Past the TTL, the other isolate lists a changed catalog and publishes
-      // a new revision, removing the previous revision's chunks.
       time.now += 61_000;
       d.setTool("second");
       expect(await theirs.search()).toEqual([expect.stringContaining("second")]);
       expect(d.listings()).toBe(2);
-      // Restore the superseded chunks, complete and intact: this isolate's
-      // locating read selects them by its hint, beside the new manifest.
       for (const [key, value] of previous) await theirs.store.set(key, value, { ttlSeconds: 600 });
       const request = {};
       expect(await mine.search(request)).toEqual([expect.stringContaining("second")]);
       expect(d.listings()).toBe(2);
-      // The obsolete revision's chunks are released once the manifest selects
-      // another, not held until the request closes.
       for (const key of previous.keys()) expect(requestReads(request).take(mine.store, key)).toBeUndefined();
     });
 
@@ -2165,8 +2113,6 @@ describe("stale catalog listing", () => {
       await mine.search();
       const chunks = await d.chunks(mine.store);
       expect(chunks.length).toBeGreaterThan(0);
-      // Drop the manifest but keep its chunks: the locating read still selects
-      // them by the hint, and the slot's miss must let them go.
       for (const key of (await mine.store.list("response-cache:")).filter(
         (key) => key.includes(d.id) && !key.includes(":chunk:") && !key.endsWith(":generation"),
       ))
@@ -2186,7 +2132,6 @@ describe("stale catalog listing", () => {
       for (const key of await d.chunks(mine.store)) await d.isolate().store.delete(key);
       expect(await mine.search()).toEqual([expect.stringContaining("first")]);
       expect(d.listings()).toBe(2);
-      // The relisted catalog serves warm again.
       expect(await mine.search()).toEqual([expect.stringContaining("first")]);
       expect(d.listings()).toBe(2);
     });
@@ -2200,8 +2145,6 @@ describe("stale catalog listing", () => {
     await f.read(root);
     time.now += 2_000;
     f.mode("stalled");
-    // Only the probe deadline advances. Storage and the tail can settle at
-    // their own pace without spending a wall-clock refresh budget.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const tails: Promise<unknown>[] = [];
     const defer = (work: Promise<unknown>) => void tails.push(work);
@@ -2217,12 +2160,10 @@ describe("stale catalog listing", () => {
     await vi.advanceTimersByTimeAsync(100);
     await discovery;
     expect(tails).toHaveLength(1);
-    // The downstream recovers after the request ended; the tail's listing owns its own signal and connection.
     f.mode("ok");
     await Promise.all(tails);
     const listings = f.listings();
     const page = await f.discover(f.viewFor(root), search, { defer });
-    // A warmed cache with a cleared record: the next search reports nothing and asks nothing.
     expect(page.catalogErrors).toEqual([]);
     expect(page.entries).toHaveLength(1);
     expect(f.listings()).toBe(listings);
@@ -2288,16 +2229,13 @@ describe("stale catalog listing", () => {
         const refused = await f.discover(f.viewFor(root), search, generous);
         expect(refused.entries).toEqual([]);
         expect(refused.catalogErrors).toEqual([expect.objectContaining({ code })]);
-        // The next request times out: the denied catalog does not come back.
         f.mode("stalled");
         const after = await f.discover(f.viewFor(root), search);
         expect(after.entries).toEqual([]);
         expect(after.catalogErrors[0]?.stale).toBeUndefined();
-        // Nor in another isolate, which shares nothing with this one but storage.
         const elsewhere = await f.discover(f.viewFor(f.registry(f.newConnector())), search);
         expect(elsewhere.entries).toEqual([]);
         expect(elsewhere.catalogErrors[0]?.stale).toBeUndefined();
-        // A complete listing restores reuse, of the catalog it just published.
         f.mode("ok");
         time.now += 61_000;
         expect(await f.read(root)).toHaveLength(1);
@@ -2319,18 +2257,15 @@ describe("stale catalog listing", () => {
       own.mode("error");
       await own.discover(own.viewFor(root), search, generous);
       own.mode("stalled");
-      // Another person's refusal says nothing about this person's access.
       const unaffected = await own.discover(own.viewFor(root, "b"), search);
       expect(unaffected.entries).toHaveLength(1);
       expect(unaffected.catalogErrors[0]).toMatchObject({ stale: true });
-      // The same refusal of a credential everyone shares says it about all of them.
       const shared = await fixture({ ttl: 1_000, operatorShared: true });
       const sharedRoot = shared.registry();
       await shared.read(sharedRoot);
       await shared.read(sharedRoot, "b", "two");
       time.now += 2_000;
       shared.mode("stalled");
-      // Listed until the refusal, so what follows is the fence and not a miss.
       expect((await shared.discover(shared.viewFor(sharedRoot, "b", "two"), search)).entries).toHaveLength(1);
       shared.mode("error");
       await shared.discover(shared.viewFor(sharedRoot), search, generous);
@@ -2372,7 +2307,6 @@ describe("stale catalog listing", () => {
       expect(await read(await instance())).toBeDefined();
     });
 
-    // Holds the next wire request of this method; it is answered as the mode says once released.
     const holdNext = (method: string) => {
       const inner = globalThis.fetch;
       const started = deferred<void>();
@@ -2433,12 +2367,10 @@ describe("stale catalog listing", () => {
         f.rotate(TOKEN_B);
         hold.release();
         await expect(attempt).rejects.toMatchObject({ code: "provider_permission_denied" });
-        // B was never refused, so its catalog still stands in for it.
         f.mode("stalled");
         const unrefused = await f.discover(f.viewFor(root), search);
         expect(unrefused.entries).toHaveLength(1);
         expect(unrefused.catalogErrors[0]).toMatchObject({ stale: true });
-        // A was, so neither a later failure nor a timeout brings its catalog back.
         f.rotate(TOKEN_A);
         f.mode("transient");
         await expect(f.read(root)).rejects.toMatchObject({ code: "connector_call_failed" });
@@ -2484,21 +2416,18 @@ describe("stale catalog listing", () => {
 
     it("INV-5 INV-8: a listing that skips the cache read lifts only the fence captured before it dispatched", async () => {
       const f = await cacheFixture();
-      // With nothing captured a publication lifts nothing, whatever it reads at the end.
       const first = await f.open();
       await first.cache.withListing(first.ctx, async () => {
         await f.refused();
         await f.publish(first);
       });
       expect(await f.list(await f.open())).toBeUndefined();
-      // What an SDK refresh captures before it asks: the fence already there is lifted.
       const refresh = await f.open();
       await refresh.cache.withListing(refresh.ctx, async () => {
         await refresh.cache.captureFence();
         await f.publish(refresh);
       });
       expect(await f.list(await f.open())).toBeDefined();
-      // And one landing after that capture stays.
       const raced = await f.open();
       await raced.cache.withListing(raced.ctx, async () => {
         await raced.cache.captureFence();
@@ -2522,7 +2451,6 @@ describe("stale catalog listing", () => {
       await seed();
       identity = "tokens-b";
       await seed();
-      // A listing's own refusal, after the grant moved on.
       identity = "tokens-a";
       const running = await f.open();
       await running.cache.withListing(running.ctx, async () => {
@@ -2531,14 +2459,12 @@ describe("stale catalog listing", () => {
       });
       expect(await reads("tokens-b")).toBe(true);
       expect(await reads("tokens-a")).toBe(false);
-      // A handshake's: the credential read for it is pinned, and the resolver is not asked again.
       const handshake = await f.open();
       identity = "tokens-c";
       const bound = await handshake.cache.bindListing(handshake.ctx, { credentialIdentity: "tokens-b" });
       await handshake.cache.fenceTools(handshake.ctx, bound);
       expect(await reads("tokens-c")).toBe(false);
       expect(await reads("tokens-b")).toBe(false);
-      // An invalidation since retired that generation, so its fence reaches nothing newer.
       identity = "tokens-d";
       await seed();
       const late = await f.open();
@@ -2577,7 +2503,6 @@ describe("stale catalog listing", () => {
         },
       });
       const list = () => view.getTools(id, BASE, {});
-      // The connector hangs, so what discovery lists is whatever stands in for it.
       const hungSearch = async () => {
         const before = answer;
         answer = () => new Promise<never>(() => undefined);
@@ -2589,7 +2514,6 @@ describe("stale catalog listing", () => {
           answer = before;
         }
       };
-      // The next listing waits for release; `started` says it has been dispatched.
       const holdNext = (outcome: (ctx: ConnectorContext) => Promise<typeof tools>) => {
         const started = deferred<void>();
         const released = deferred<void>();
@@ -2617,7 +2541,6 @@ describe("stale catalog listing", () => {
             throw denied();
           };
         },
-        // A skip from the last hung search must not stand between tests of one store.
         clearHealth: async () => {
           for (const key of await store.list("connector-health:")) await store.delete(key);
         },
@@ -2809,9 +2732,7 @@ describe("stale catalog listing", () => {
       ),
     );
     for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
-    // A listing that started late skips the record, which carries a retry time; the rest each asked once.
     const asked = listings.filter((stale) => stale?.retryAfterMs === undefined).length;
-    // The record's one owner asked once more.
     expect(f.listings() - listed).toBe(asked + 1);
   });
 
@@ -2877,7 +2798,6 @@ describe("stale catalog listing", () => {
     await f.read(root);
     time.now += 2_000;
     f.mode("stalled");
-    // Health writes in order: the search's settlement, the claim, the refresh's settlement.
     let healthWrites = 0;
     const slowed = async (key: string) => {
       if (key.includes("discovery") && ++healthWrites === slowCall)
@@ -2903,7 +2823,6 @@ describe("stale catalog listing", () => {
     const started = performance.now();
     for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
     expect(performance.now() - started).toBeLessThan(2_500);
-    // One ask from the search, and one from the refresh only if its claim landed in time.
     expect(f.listings() - listed).toBe(1 + dispatched);
   });
 
@@ -2950,7 +2869,7 @@ describe("stale catalog listing", () => {
   });
 });
 
-it("INV-9 INV-8: an explicit zero-TTL refresh removes a previous reusable listing", async () => {
+it("INV-9 INV-8: an explicit zero-TTL refresh removes a previous reusable listing", NODE, async () => {
   const store = await storage();
   const ctx = connectorContext(store);
   const cache = await catalogClientOptions(
@@ -2976,7 +2895,6 @@ it.each(["zero-TTL write", "cleanup delete"] as const)(
   async (removal) => {
     const store = await storage();
     const id = `race_${crypto.randomUUID().replaceAll("-", "")}`;
-    // One stored generation, so every instance addresses the same slot.
     await invalidateCatalogCache(store, id);
     const instance = async () => {
       const ctx = connectorContext(store);
@@ -2987,14 +2905,11 @@ it.each(["zero-TTL write", "cleanup delete"] as const)(
     const b = await instance();
     const key = { method: "tools/list", partition: JSON.stringify(["server", a.cache.cachePartition]) };
     await a.cache.withListing(a.ctx, async () => {
-      // A reads the slot as missing and lists the downstream.
       expect(await a.store.get(key)).toBeUndefined();
-      // B, holding an older catalog with a positive TTL, publishes into the slot.
       await b.store.set(key, {
         value: JSON.stringify({ tools: [{ name: "stale", inputSchema: { type: "object" } }], ttlMs: 60_000 }),
         expiresAt: Date.now() + 60_000,
       });
-      // A's newer answer refuses reuse; the slot must not keep B's catalog.
       if (removal === "zero-TTL write")
         await a.store.set(key, {
           value: JSON.stringify({ tools: [{ name: "fresh", inputSchema: { type: "object" } }], ttlMs: 0 }),
@@ -3002,14 +2917,12 @@ it.each(["zero-TTL write", "cleanup delete"] as const)(
         });
       else await a.store.delete(key);
     });
-    // A later request, connectionless or not, finds nothing to serve.
     const later = await instance();
     expect(await later.store.get(key)).toBeUndefined();
     expect(await later.cache.cachedTools(later.ctx)).toBeUndefined();
   },
 );
 
-/** A stateful 2025-era downstream: every connection pays initialize, initialized, a standalone GET and a DELETE. */
 function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
   const requests: string[] = [];
   const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
@@ -3019,9 +2932,7 @@ function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
   };
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     control.asked++;
-    // Held until the test lets it through, however long its caller waits.
     await control.held;
-    // A connector too slow for any deadline: it ends only when its caller gives up.
     if (control.stalled)
       await new Promise((_, reject) => {
         const signal = init?.signal;
@@ -3069,7 +2980,7 @@ function legacyDownstream(name: string, hint: { ttlMs?: number } = {}) {
   };
 }
 
-describe("pre-connect cached catalogs", () => {
+describe("pre-connect cached catalogs", NODE, () => {
   async function deployment(
     hint: { ttlMs?: number } = {},
     options: {
@@ -3078,7 +2989,6 @@ describe("pre-connect cached catalogs", () => {
       vaultKey?: number;
       header?: string;
       url?: string;
-      /** The shared connector without auth, so its URL is its only configured value. */
       bare?: boolean;
     } = {},
   ) {
@@ -3093,7 +3003,6 @@ describe("pre-connect cached catalogs", () => {
     const pinned = legacyDownstream("notes", hint);
     const ids = { shared: `crm_${suffix}`, keyed: `tickets_${suffix}`, pinned: `notes_${suffix}` };
     const connectors = [
-      // Negotiates once, then reuses the stored legacy verdict.
       remoteMcp(ids.shared, {
         url: options.url ?? "https://crm.test/mcp",
         fetch: shared.fetch,
@@ -3107,8 +3016,6 @@ describe("pre-connect cached catalogs", () => {
     ];
     await vault.set(ids.keyed, TOKEN_A, "operator");
     const downstreams = [shared, keyed, pinned];
-    // Each search is one request: a fresh registry over the same storage, as
-    // in a new isolate, whose connector scopes close when it ends.
     const search = async (
       registry = makeRegistry(connectors, { storage: store, credentialVault: vault }),
       service: ConstructorParameters<typeof CatalogService>[2] = {},
@@ -3122,7 +3029,6 @@ describe("pre-connect cached catalogs", () => {
           await connector.closeScope?.(registry.contextFor(connector.id, BASE, requestScope));
       }
     };
-    // One request's service across several searches and listings, as a program's are.
     const request = (service: ConstructorParameters<typeof CatalogService>[2] = {}) => {
       const registry = makeRegistry(connectors, { storage: store, credentialVault: vault });
       const requestScope = {};
@@ -3160,7 +3066,6 @@ describe("pre-connect cached catalogs", () => {
 
   it("INV-8 INV-10: a warm search over cached legacy connectors sends no downstream request and writes nothing", async () => {
     const d = await deployment();
-    // A miss connects every legacy connector and publishes its complete catalog.
     const cold = await d.search();
     expect(names(cold)).toEqual(["crm_read", "notes_read", "tickets_read"]);
     expect(d.handshakes()).toBe(3);
@@ -3170,7 +3075,6 @@ describe("pre-connect cached catalogs", () => {
     const warm = await d.search();
     expect(names(warm)).toEqual(names(cold));
     expect(warm.queryAnalysis?.catalogError).toBeUndefined();
-    // Budget: zero handshakes, zero listings, zero session cleanup.
     expect(d.downstreams.map((downstream) => downstream.requests)).toEqual([[], [], []]);
     for (const write of writes) expect(write).not.toHaveBeenCalled();
   });
@@ -3224,7 +3128,6 @@ describe("pre-connect cached catalogs", () => {
     const defer = (work: Promise<unknown>) => void deferred.push(work);
     const started = performance.now();
     const page = await d.search(undefined, { defer, unscopedProbeTimeoutMs: 2_000, probeTimeoutMs: 5_000 });
-    // Every downstream is held, so a search that asked one would have waited its deadline.
     expect(performance.now() - started).toBeLessThan(1_000);
     expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
     expect(page.catalogErrors).toHaveLength(3);
@@ -3266,7 +3169,6 @@ describe("pre-connect cached catalogs", () => {
     expect(page.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
     await Promise.all(deferred);
     const refreshed = d.downstreams.map((downstream, index) => downstream.listings() - before[index]!);
-    // crm was listed last, so one of the two older catalogs went first.
     expect(refreshed[0]).toBe(0);
     expect(refreshed[1]! + refreshed[2]!).toBe(1);
   });
@@ -3289,12 +3191,10 @@ describe("pre-connect cached catalogs", () => {
         Array.from({ length: 4 }, () => d.search(undefined, { defer: (work) => void deferred.push(work) })),
       );
       for (const page of pages) expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
-      // Every search that read no lease scheduled a refresh; only one claim per connector dispatched.
       const listings = d.listings();
       release();
       for (let settled = 0; settled < deferred.length; settled++) await deferred[settled];
       expect(d.listings() - listings).toBe(3);
-      // A search while a refresh holds the lease lists stale and asks nothing, reported as not asked.
       let hold!: () => void;
       const again = new Promise<void>((resolve) => (hold = resolve));
       offset += 301_000;
@@ -3330,7 +3230,6 @@ describe("pre-connect cached catalogs", () => {
         expect(names(page)).toEqual(["crm_read", "notes_read", "tickets_read"]);
         expect(page.catalogErrors.map((error) => error.code)).toEqual(["not_asked", "not_asked", "not_asked"]);
       }
-      // Nothing the program waits on shares its connections with a refresh.
       expect(deferred).toEqual([]);
       expect(d.downstreams.map((downstream) => downstream.control.asked)).toEqual(asked);
     } finally {
@@ -3396,10 +3295,8 @@ describe("pre-connect cached catalogs", () => {
     const tried: number[] = [];
     for (let round = 0; round < 3; round++) {
       tried.push((await refreshedBy()).indexOf(true));
-      // Past the failure record's retry time and its linger, so only the isolate remembers the attempt.
       offset += 130_000;
     }
-    // tickets holds the oldest catalog, so it goes first; its failure then lets the others have a turn.
     expect(tried[0]).toBe(1);
     expect(new Set(tried).size).toBe(3);
   });
@@ -3421,7 +3318,6 @@ describe("pre-connect cached catalogs", () => {
     await waitFor(() => d.downstreams.every((downstream, index) => downstream.control.asked > asked[index]!));
     const leases = await Promise.all((await d.health()).map((key) => d.store.get(key)));
     expect(leases.every((raw) => JSON.parse(raw!).refresh === true)).toBe(true);
-    // The refreshes stay held; the native listing's own requests go straight through.
     for (const downstream of d.downstreams) delete downstream.control.held;
     const native = d.request();
     try {
@@ -3446,7 +3342,6 @@ describe("pre-connect cached catalogs", () => {
     vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
     await d.search();
     offset += 301_000;
-    // Two connectors with nothing stored hang; the third, configured after them, kept its expired catalog.
     await invalidateCatalogCache(d.store, d.ids.shared);
     await invalidateCatalogCache(d.store, d.ids.keyed);
     d.downstreams[0]!.control.stalled = true;
@@ -3471,7 +3366,6 @@ describe("pre-connect cached catalogs", () => {
     expect(neverAsked.message).toBe(
       `Connector "${neverAsked.connector}" was not asked: this search's discovery budget ran out first. Search with connector "${neverAsked.connector}" to try it now.`,
     );
-    // Not asked records nothing, so the next search asks it.
     expect(await d.store.list(`connector-health:v1:${neverAsked.connector}:`)).toEqual([]);
     await Promise.all(deferred);
   });
@@ -3479,10 +3373,8 @@ describe("pre-connect cached catalogs", () => {
   it("a current catalog takes no probe slot, so it never waits behind a connector that must be asked", async () => {
     const d = await deployment();
     await d.search();
-    // Only the first connector has lost its catalog, and it now has to be asked.
     await invalidateCatalogCache(d.store, d.ids.shared);
     d.downstreams[0]!.control.stalled = true;
-    // One slot, spent whole by the first connector before the budget ends.
     const page = await d.search(undefined, { concurrency: 1, unscopedProbeTimeoutMs: 400, discoveryBudgetMs: 150 });
     expect(names(page)).toEqual(["notes_read", "tickets_read"]);
     expect(page.catalogErrors.map((error) => error.connector)).toEqual([d.ids.shared]);
@@ -3541,12 +3433,10 @@ describe("pre-connect cached catalogs", () => {
     expect(keyed!.handshakes()).toBe(1);
     expect(keyed!.listings()).toBe(1);
     d.reset();
-    // The new partition is now warm; the old value's entry is never consulted.
     await d.search();
     expect(d.requests()).toBe(0);
   });
 
-  // Every stored row that addresses a downstream catalog, negotiation verdict or health record.
   const cacheRows = async (store: KVStorage, suffix = "") =>
     Promise.all(
       (await store.list(""))
@@ -3554,8 +3444,6 @@ describe("pre-connect cached catalogs", () => {
         .map(async (key) => [key, (await store.get(key)) ?? ""] as const),
     );
 
-  // Two searches, each with a bounded fan-out and three sequential transport
-  // closes. The test runner must allow the fixture's complete request budget.
   it(
     "INV-5 INV-6: cache keys depend on the deployment key, never on a guessable configured value alone",
     async () => {
@@ -3564,22 +3452,16 @@ describe("pre-connect cached catalogs", () => {
       const url = `https://crm.test/mcp?key=${TOKEN_B}`;
       const first = await deployment({}, { store, suffix, url });
       await first.search();
-      // Other tests share D1: inspect only this deployment's rows, including
-      // its negotiation and health records, regardless of suite/repeat order.
       const rows = () => cacheRows(store, suffix);
       const before = await rows();
-      // No row holds a configured secret, or a plain digest of a guess at one.
       const guesses = [TOKEN_A, TOKEN_B, `Bearer ${TOKEN_A}`, `?key=${TOKEN_B}`, url];
       const digests = await Promise.all(guesses.map((guess) => sha256Hex(guess)));
       const needles = [...guesses, ...guesses.map(encodeURIComponent), ...digests];
       expect(
         before.flatMap(([key, value]) => needles.filter((needle) => key.includes(needle) || value.includes(needle))),
       ).toEqual([]);
-      // The same secrets under another deployment key address none of those
-      // rows: a stored key is no function of public inputs and a guessed secret.
       const second = await deployment({}, { store, suffix, url, vaultKey: 9 });
       await second.search();
-      // Every connector's configuration is keyed whole, so each lists again.
       expect(second.downstreams.map((downstream) => downstream.listings())).toEqual([1, 1, 1]);
       expect(second.handshakes()).toBe(3);
       const keys = (rows: (readonly [string, string])[]) =>
@@ -3603,7 +3485,6 @@ describe("pre-connect cached catalogs", () => {
       return d;
     };
     const shared = `crm_${suffix}`;
-    // The catalog configuration digests and negotiation keys stored for the endpoint.
     const fingerprints = async () =>
       new Set(
         (await store.list("")).flatMap((key) => {
@@ -3615,22 +3496,17 @@ describe("pre-connect cached catalogs", () => {
         }),
       );
     expect((await search(tokenA)).downstreams[0]!.listings()).toBe(1);
-    // The same token is warm.
     expect((await search(tokenA)).requests()).toBe(0);
     const first = await fingerprints();
     expect(first.size).toBe(2);
-    // Another token is its own partition; the other connectors stay warm.
     const other = await search(tokenB);
     expect(other.downstreams.map((downstream) => downstream.listings())).toEqual([1, 0, 0]);
     expect((await fingerprints()).size).toBe(4);
-    // A rotated deployment key changes both fingerprints for the same token;
-    // the original key finds its entries again.
     const before = await fingerprints();
     expect((await search(tokenA, 9)).downstreams[0]!.listings()).toBe(1);
     const rotated = [...(await fingerprints())].filter((fingerprint) => !before.has(fingerprint));
     expect(rotated).toHaveLength(2);
     expect((await search(tokenA)).requests()).toBe(0);
-    // No row holds a path token, or a plain digest of it or of the URL.
     const guesses = [tokenA, tokenB, url(tokenA), url(tokenB), `/mcp/${tokenA}`, `/mcp/${tokenB}`];
     const needles = [
       ...guesses,
@@ -3653,7 +3529,6 @@ describe("pre-connect cached catalogs", () => {
     const [shared, keyed, pinned] = rotated.downstreams;
     expect([shared!.handshakes(), shared!.listings()]).toEqual([1, 1]);
     expect([...keyed!.requests, ...pinned!.requests]).toEqual([]);
-    // Each header keeps its own partition: the earlier one is still warm.
     const restored = await deployment({}, { store, suffix });
     await restored.search();
     expect(restored.requests()).toBe(0);
@@ -3728,24 +3603,20 @@ describe("pre-connect cached catalogs", () => {
     expect(downstream.requests).toEqual([]);
     for (const write of writes) expect(write).not.toHaveBeenCalled();
     vi.restoreAllMocks();
-    // New tokens in the same epoch are a new identity: the pre-connect read misses.
     await grant("access-2");
     await search();
     expect([downstream.handshakes(), downstream.listings()]).toEqual([1, 1]);
     downstream.requests.length = 0;
-    // A re-authorization moves the epoch, which partitions the catalog anew.
     await grant("access-2", "v3:reauthorized");
     await search();
     expect([downstream.handshakes(), downstream.listings()]).toEqual([1, 1]);
     downstream.requests.length = 0;
-    // A grant without tokens can neither reuse the cache nor connect anonymously.
     await seedGrant(store, { issuer: "https://calendar.test" }, "v3:reauthorized", scopes.connector(id));
     expect(names(await search())).toEqual([]);
     expect([downstream.handshakes(), downstream.listings()]).toEqual([0, 0]);
     expect(downstream.requests).toEqual([]);
   });
 
-  /** One OAuth connector over a legacy downstream, searched by a fresh registry per request. */
   async function oauthDeployment(
     options: { vault?: boolean; vaultKey?: number; store?: KVStorage; id?: string; clientMetadataUrl?: string } = {},
   ) {
@@ -3808,7 +3679,6 @@ describe("pre-connect cached catalogs", () => {
     released.resolve();
     expect((await refused).catalogErrors).toEqual([expect.objectContaining({ code: "provider_permission_denied" })]);
     refuse = false;
-    // The next searches have no answer, so what they list is what stands in for each grant.
     time.now += 61_000;
     const unrefused = await d.search();
     expect(unrefused.entries).toHaveLength(1);
@@ -3841,7 +3711,6 @@ describe("pre-connect cached catalogs", () => {
           scopes.connector(id),
         );
       await seed();
-      // The configuration digest each catalog namespace is stored under.
       const configs = async () =>
         new Set(
           (await store.list(responseCacheKeys.prefix(id)))
@@ -3852,10 +3721,8 @@ describe("pre-connect cached catalogs", () => {
       expect((await search(TOKEN_A, 7)).requests).toEqual([]);
       const first = await configs();
       expect(first.size).toBe(1);
-      // The query partitions exactly: another value lists for itself.
       expect((await search(TOKEN_B, 7)).listings()).toBe(1);
       expect((await configs()).size).toBe(2);
-      // No row holds the query, or a plain digest of a guess at the URL or its query.
       const guesses = [
         TOKEN_A,
         TOKEN_B,
@@ -3878,12 +3745,7 @@ describe("pre-connect cached catalogs", () => {
           expect(key).not.toContain(needle);
           expect(value).not.toContain(needle);
         }
-      // A rotated deployment key stores the same configuration under a new
-      // digest, and addresses none of the earlier entries; the original key
-      // finds them again.
       const before = await configs();
-      // Reconnect under each key: a grant sealed by the previous deployment
-      // cannot authorize an anonymous catalog read after key rotation.
       await seed();
       expect((await search(TOKEN_A, 9)).listings()).toBe(1);
       const rotated = [...(await configs())].filter((config) => !before.has(config));
@@ -3899,8 +3761,6 @@ describe("pre-connect cached catalogs", () => {
     await d.grant("access-1", "v3:first");
     await d.search();
     d.downstream.requests.length = 0;
-    // The first grant read sees the old epoch; every later read sees a
-    // re-authorization that happens to carry the same token bytes.
     const get = d.store.get.bind(d.store);
     let swapped = false;
     vi.spyOn(d.store, "get").mockImplementation(async (key) => {
@@ -3913,7 +3773,6 @@ describe("pre-connect cached catalogs", () => {
     });
     expect(names(await d.search())).toEqual(["calendar_read"]);
     expect(swapped).toBe(true);
-    // The pre-read refused the stale partition, and the connect bound the new epoch.
     expect([d.downstream.handshakes(), d.downstream.listings()]).toEqual([1, 1]);
   });
 
@@ -3921,7 +3780,6 @@ describe("pre-connect cached catalogs", () => {
     const d = await oauthDeployment({ vault: true });
     await d.grant("access-1");
     await d.search();
-    // The connect sealed the grant. Restore the plaintext layout-3 record.
     expect(JSON.parse((await d.store.get(d.grantKey))!).sealed).toBeDefined();
     await d.grant("access-1");
     const plaintext = await d.store.get(d.grantKey);
@@ -3957,7 +3815,6 @@ describe("pre-connect cached catalogs", () => {
       true,
     );
     expect((await reader.cachedTools(ctx))?.tools.map((tool) => tool.name)).toEqual(["read"]);
-    // The generation expires right after the listing pins it.
     const get = store.get.bind(store);
     let expired = false;
     vi.spyOn(store, "get").mockImplementation(async (requested) => {
@@ -4003,7 +3860,6 @@ describe("pre-connect cached catalogs", () => {
     };
     await withRegistry((ctx) => connector.listTools(ctx));
     expect(listings).toBe(1);
-    // A modern connection reads the cached catalog without a request.
     await withRegistry((ctx) => connector.listTools(ctx));
     expect(listings).toBe(1);
     expect(await withRegistry((ctx) => connector.testCredential!(TOKEN_A, ctx))).toMatchObject({ ok: true });
@@ -4053,7 +3909,6 @@ it("reuses only frozen validated JSON after fresh storage checks, without WeakRe
   expect(Object.isFrozen(validated.value.tools[0].inputSchema)).toBe(true);
   const parses = () => parse.mock.calls.filter(([raw]) => raw.includes(`"name":"${id}"`)).length;
   expect(parses()).toBe(1);
-  // Separate request, no weak references: neither catalog parse nor validation.
   expect(await read()).toEqual(first);
   expect(validate).toHaveBeenCalledTimes(1);
   expect(parses()).toBe(1);
@@ -4072,7 +3927,6 @@ it("reuses only frozen validated JSON after fresh storage checks, without WeakRe
   }
   expect(withoutWeakRefs).toEqual(first);
 
-  // A missing chunk is still a miss even with an already validated object.
   const keys = await store.list("");
   const chunk = keys.find((entry) => entry.includes(id) && entry.includes(":chunk:"));
   expect(chunk).toBeDefined();
@@ -4149,15 +4003,19 @@ async function publicCatalogReader(description: string) {
   return async (owner: string) => (await open(owner)).responseCacheStore!.get(key);
 }
 
-it("reuses warm partitions in rotation past four owners and does not reuse public facts across owners", async () => {
-  const read = await publicCatalogReader("Read a record");
-  const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
-  const owners = ["alice", "bob", "carol", "dave", "erin", "frank"];
-  for (const owner of owners) expect(await read(owner)).toBeDefined();
-  expect(validate).toHaveBeenCalledTimes(owners.length);
-  for (const owner of owners) expect(await read(owner)).toBeDefined();
-  expect(validate).toHaveBeenCalledTimes(owners.length);
-});
+it(
+  "reuses warm partitions in rotation past four owners and does not reuse public facts across owners",
+  NODE,
+  async () => {
+    const read = await publicCatalogReader("Read a record");
+    const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
+    const owners = ["alice", "bob", "carol", "dave", "erin", "frank"];
+    for (const owner of owners) expect(await read(owner)).toBeDefined();
+    expect(validate).toHaveBeenCalledTimes(owners.length);
+    for (const owner of owners) expect(await read(owner)).toBeDefined();
+    expect(validate).toHaveBeenCalledTimes(owners.length);
+  },
+);
 
 it("evicts the least recently used validated catalog at the byte budget", { tags: ["workers"] }, async () => {
   const read = await publicCatalogReader("x".repeat(1400 * 1024));
@@ -4172,6 +4030,5 @@ it("evicts the least recently used validated catalog at the byte budget", { tags
   expect(await validates("alice")).toBe(false);
   expect(await validates("carol")).toBe(true);
   expect(await validates("alice")).toBe(false);
-  // Bob was least recently used; SQL still supplies a valid catalog.
   expect(await validates("bob")).toBe(true);
 });

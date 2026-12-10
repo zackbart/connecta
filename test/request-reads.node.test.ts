@@ -2,15 +2,6 @@
 import { hasTimingTraces, startTimingTrace, traceFor, type TimingFamily } from "../src/timing-trace.js";
 import { RequestScope } from "../src/runtime/request-scope.js";
 import { getNativeStorage } from "../src/runtime/native-storage.js";
-// Node-only: node:sqlite stands in for D1 so every round trip and statement is counted, and QuickJS runs programs.
-//
-// The request read memo (src/runtime/request-reads.ts), then request budgets:
-// downstream requests, D1 round trips and SQL statements for the request
-// shapes that repeat most, on a production-shaped deployment. A round trip is
-// one `all`, `run` or `batch` call; a statement is one SQL statement, so a
-// batch of two is one round trip and two statements. Workers Free allows 50 D1
-// queries per invocation. The numbers are ceilings: lower is fine, higher is a
-// regression to explain. `D1_BUDGET_REPORT=1` prints each measurement.
 import { withD1Latency } from "../eval/deploy/d1-latency.js";
 import { Registry } from "../src/registry.js";
 import { randomUUID } from "node:crypto";
@@ -57,7 +48,6 @@ interface Count {
   afterRead?: ((params: unknown[]) => Promise<void>) | undefined;
 }
 
-/** A structural D1 binding over one in-memory SQLite database, counting. */
 function countingD1(db: DatabaseSync, count: Count): D1DatabaseBinding {
   type Bound = ReturnType<D1DatabaseBinding["prepare"]> & { sql: string; params: unknown[] };
   const statement = (sql: string, params: unknown[] = []): Bound => ({
@@ -101,7 +91,6 @@ function countingD1(db: DatabaseSync, count: Count): D1DatabaseBinding {
   };
 }
 
-/** `D1_BUDGET_REPORT=1` prints each measurement, to set or explain a ceiling. */
 function report(label: string, count: Count, extra: Record<string, number> = {}) {
   if (process.env.D1_BUDGET_REPORT)
     console.log(JSON.stringify({ label, roundTrips: count.roundTrips, statements: count.statements, ...extra }));
@@ -173,7 +162,6 @@ describe("SQL stash batch budgets and faults", () => {
       await commit!();
       expect(await storage.get(scopes.results + resultKeys.chunk("delayed", 1))).toBe("one");
       expect(await registry.stashResult("still-full", ["x"], 900)).toBe(false);
-      // Age storage's authoritative deadlines as well as the caller's clock.
       const now = Date.now();
       vi.spyOn(Date, "now").mockReturnValue(now + 931_000);
       d1.db.prepare("UPDATE connecta_kv SET expires_at_ms = 1 WHERE expires_at_ms IS NOT NULL").run();
@@ -217,7 +205,6 @@ describe("SQL stash batch budgets and faults", () => {
   );
 });
 
-/** A stateful downstream with one read tool, behind optional OAuth. */
 function downstream(
   origin: string,
   options: { oauth?: boolean; beforePageTwo?: () => Promise<void>; writeProbe?: boolean } = {},
@@ -271,7 +258,6 @@ function downstream(
     }
     const sid = request.headers.get("mcp-session-id");
     if (options.beforePageTwo && sid && request.method === "POST") {
-      // A paginated catalog: page one names a cursor, page two the tool.
       const message = (await request.clone().json()) as { id?: unknown; method?: string; params?: { cursor?: string } };
       if (message.method === "tools/list") {
         const tool = (name: string) => ({
@@ -350,7 +336,6 @@ async function callToolText(app: { fetch(request: Request): Promise<Response> },
     }),
   );
   const text = await response.text();
-  // Let detached session cleanup settle before the next count.
   await new Promise((resolve) => setTimeout(resolve, 20));
   return text;
 }
@@ -359,7 +344,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A view storing `key` at `prefix + key`, as the registry's namespaces do. */
 function view(storage: KVStorage, prefix: string): KVStorage {
   return observeStorageWrites(
     {
@@ -404,7 +388,6 @@ describe("request read memo", () => {
     expect(requestReads(identity)).toBe(reads);
     expect(await read(reads, storage, "k")).toBe("v1");
     expect(loads).toEqual(["k", "k"]);
-    // Another request never sees this one's entries.
     expect(await read(new RequestReads(), storage, "k")).toBe("v1");
     expect(loads).toHaveLength(3);
   });
@@ -417,10 +400,8 @@ describe("request read memo", () => {
     const reads = new RequestReads();
     await read(reads, a, "k");
     await read(reads, a, "other");
-    // A second view of the same partition shares the entry...
     expect(await read(reads, view(storage, "conn:a:"), "k")).toBe("v1");
     expect(loads).toEqual(["k", "other"]);
-    // ...and a write through the root, by anyone, is never hidden.
     await storage.set("conn:a:k", "v2");
     expect(await read(reads, a, "k")).toBe("v2");
     expect(await read(reads, a, "other")).toBe("o1");
@@ -471,7 +452,6 @@ describe("request read memo", () => {
     await entered;
     await scoped.set("a", "new");
     await storage.set("b", "fresh");
-    // The fresh read started after prefetch wins even if prefetch settles last.
     expect(
       await runEdge(
         reads.read(
@@ -585,18 +565,13 @@ describe("request read memo", () => {
     await alice.set("chunk", "alice");
     await bob.set("chunk", "bob");
     const reads = new RequestReads();
-    // Nothing read yet: a take answers nothing and reads no storage.
     expect(reads.take(alice, "chunk")).toBeUndefined();
     await read(reads, alice, "chunk");
-    // Bob's partition never answers from Alice's entry.
     expect(reads.take(bob, "chunk")).toBeUndefined();
-    // Peeking leaves it; another view of the same partition takes it once,
-    // then the memo holds nothing.
     expect(reads.peek(alice, "chunk")).toBe("alice");
     expect(reads.peek(bob, "chunk")).toBeUndefined();
     expect(reads.take(view(storage, "principal:alice:"), "chunk")).toBe("alice");
     expect(reads.take(alice, "chunk")).toBeUndefined();
-    // Discarding stops holding a value without reading anything.
     await read(reads, alice, "chunk");
     reads.discard(alice, "chunk");
     expect(reads.peek(alice, "chunk")).toBeUndefined();
@@ -607,7 +582,6 @@ describe("request read memo", () => {
     reads.close();
     expect(reads.take(alice, "chunk")).toBeUndefined();
     expect(loads).toEqual(["chunk", "chunk", "chunk", "chunk"]);
-    // A store whose writes are unobserved is never answered.
     const plain: KVStorage = { ...memoryStorage() };
     const other = new RequestReads();
     await read(other, plain, "chunk");
@@ -617,8 +591,6 @@ describe("request read memo", () => {
   it.each(["effect", "promise"] as const)(
     "never lets an older read overwrite a newer fresh read (%s path)",
     async (path) => {
-      // Review of #1184: another isolate's write lands between two reads of
-      // this request; the earlier read settles last and must not record.
       const storage = memoryStorage();
       const reads = new RequestReads();
       const read = (value: () => Promise<string>, fresh: boolean) =>
@@ -643,8 +615,7 @@ describe("request read memo", () => {
     },
   );
 
-  it("memoizes nothing in a runtime without weak references", async () => {
-    // workerd before 2025-05-05 without enable_weak_ref has neither global.
+  it("memoizes nothing in a runtime without weak references, as workerd before 2025-05-05 lacks them without enable_weak_ref", async () => {
     for (const missing of ["WeakRef", "FinalizationRegistry"]) {
       vi.stubGlobal(missing, undefined);
       try {
@@ -739,9 +710,6 @@ describe("request read memo and OAuth", () => {
   });
 
   it("never sends a bearer token after another isolate disconnects the grant mid-listing", async () => {
-    // Review of #1184: a disconnect between paginated tools/list responses,
-    // written by another isolate the memo cannot observe, must stop the
-    // walk before page two. A disconnect need not revoke the vendor token.
     installOwnedTransport();
     const origin = "https://oauth-disconnect.example";
     const db = new DatabaseSync(":memory:");
@@ -768,9 +736,6 @@ describe("request read memo and OAuth", () => {
 });
 
 describe("credential reads honor vault overrides", () => {
-  // Review of #1184: the request memo must never substitute the built-in
-  // vault reader for a subclass's own getAll or metadata, including the
-  // fresh read behind a dispatch.
   const SAVED = /\\?"saved\\?":true/;
   class RefusingVault extends CredentialVault {
     override async getAll() {
@@ -791,7 +756,6 @@ describe("credential reads honor vault overrides", () => {
 
   async function overridden(Vault: typeof RefusingVault | typeof ThrowingVault) {
     const storage = memoryStorage();
-    // The stored credential is real; only the override refuses it.
     await new CredentialVault(storage, TEST_VAULT_KEY).set("crm", "stored-secret-123456", "operator");
     const writes: string[] = [];
     const app = createTestConnecta({
@@ -879,21 +843,10 @@ describe("credential reads honor vault overrides", () => {
 });
 
 describe("request budgets", () => {
-  // The common request shapes against a production-shaped deployment: D1
-  // storage, a sealed vault holding the API credential and the OAuth grant,
-  // Cloudflare Access with the access-token module, a D1 activity sink settled
-  // through waitUntil, the operator UI and the QuickJS executor. Dynamic
-  // Worker startup needs workerd; QuickJS is its Node stand-in, and neither
-  // sends a downstream request or touches D1 on its own.
   const executor = quickJsExecutor({ cpuTimeMs: 5_000 });
   afterAll(async () => {
     await executor.close?.();
   });
-  // Grant reads after a warm locating read, which carries the hinted chunks:
-  // acceptance reads the grant with its generation fence, then the call's
-  // admission, then the SDK before each message. A fault injected after N of
-  // them lands at that boundary: 0 between the catalog data and its acceptance,
-  // 1 before admission, 2 between admission and the first send.
   const GRANT_READS_BEFORE = { chunks: 0, admission: 1, dispatch: 2 } as const;
 
   async function production(
@@ -994,8 +947,6 @@ describe("request budgets", () => {
     const grantKey = `${scopes.connector("oauth")}${oauthGrantKeys.grant}`;
     await storage.set(grantKey, seededGrant(origins.oauth));
     const headers = { type: "headers" as const, headers: { Authorization: "Bearer downstream-key" } };
-    // Each build is a fresh isolate over the same database, with its own
-    // storage, vault and activity store as a Worker isolate constructs them.
     const build = () => {
       const storage = d1.storage();
       return createConnecta({
@@ -1053,14 +1004,12 @@ describe("request budgets", () => {
       });
     };
 
-    // Cloudflare Access hands the Worker a verified identity on ctx.access.
     const waits: Promise<unknown>[] = [];
     const runtime = {
       access: { aud: "connecta-budget", getIdentity: async () => ({ user_uuid: "operator-1" }) },
       waitUntil: (promise: Promise<unknown>) => void waits.push(promise),
     };
     const settle = async () => {
-      // Deferred activity writes and detached session cleanup count too.
       do {
         await Promise.allSettled(waits.splice(0));
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1121,10 +1070,7 @@ describe("request budgets", () => {
         expect(catalog, catalog.join("\n")).toHaveLength(2);
         expect(catalog[0]).toContain("negotiation:");
         expect(catalog[0]).toContain(":generation");
-        // The isolate's revision hint puts the chunks in the locating read.
         expect(catalog[0]).toContain(":chunk:");
-        // This SELECT must follow the chunks, separate from the locating batch.
-        // OAuth reads the grant fresh in the same statement as the fence.
         expect(catalog[1]).toMatch(
           label.startsWith("OAuth")
             ? /^all \["conn:oauth:oauth:grant","response-cache:.*:generation"\]$/
@@ -1132,14 +1078,19 @@ describe("request budgets", () => {
         );
       }
       if (label.endsWith(", warm") || label === "execute_code, 5 calls") {
-        // A warm isolate's revision hints put chunks in the locating read.
         const chunkReads = d1.count.log.filter((line) => line.startsWith("all ") && line.includes(":chunk:"));
         for (const line of chunkReads) expect(line, `${label}: separate chunk read`).toContain(":generation");
       }
       const budget = BUDGETS[label];
-      expect(measured.downstream, `${label}: downstream\n${log}`).toBeLessThanOrEqual(budget.downstream);
+      expect(measured.downstream, `${label}: downstream\n${log}`).toBe(budget.downstream);
       expect(measured.roundTrips, `${label}: D1 round trips\n${log}`).toBeLessThanOrEqual(budget.roundTrips);
       expect(measured.statements, `${label}: SQL statements\n${log}`).toBeLessThanOrEqual(budget.statements);
+      expect(measured.roundTrips, `${label}: D1 round trips fell, so tighten the ceiling`).toBeGreaterThanOrEqual(
+        budget.roundTrips - ceilingHeadroom(budget.roundTrips),
+      );
+      expect(measured.statements, `${label}: SQL statements fell, so tighten the ceiling`).toBeGreaterThanOrEqual(
+        budget.statements - ceilingHeadroom(budget.statements),
+      );
       return { ...measured, log: [...d1.count.log] };
     };
     const otherStorage = d1.storage();
@@ -1220,7 +1171,6 @@ describe("request budgets", () => {
     expect(disposed).toHaveBeenCalled();
     expect(d.traceLogs).toHaveLength(1);
     expect(hasTimingTraces()).toBe(false);
-    // The next unsampled request must not inherit the failed trace's active state.
     const unsampled = await production();
     await unsampled.call(unsampled.build(), "modern.echo");
     await unsampled.settle();
@@ -1303,7 +1253,6 @@ describe("request budgets", () => {
     const d = await production();
     const app = d.build();
     await d.call(app, "oauth.echo");
-    // The first connect sealed the seeded plaintext grant.
     expect(JSON.parse((await d.storage.get(d.grantKey))!).sealed).toEqual(expect.any(String));
     const warm = await d.measure("OAuth call, warm", () => d.call(app, "oauth.echo"));
     expect([warm.roundTrips, warm.statements]).toEqual([11, 12]);
@@ -1313,17 +1262,10 @@ describe("request budgets", () => {
       }),
     );
     expect([program.roundTrips, program.statements]).toEqual([11, 12]);
-    // The partition snapshot, acceptance with its fence, admission, and the
-    // SDK before initialize, initialized, the SSE GET, the call and the DELETE,
-    // plus the epoch check after the handshake that sent the token.
     expect(warm.log.filter((line) => line.startsWith("all ") && line.includes(d.grantKey))).toHaveLength(9);
     expect(program.log.filter((line) => line.startsWith("all ") && line.includes(d.grantKey))).toHaveLength(9);
     await d.measure("OAuth call, cold isolate", () => d.call(d.build(), "oauth.echo"));
 
-    // The rotation stores a token 75 seconds from expiry, outside the
-    // one-minute renewal window. One call lists the catalog on it, keyed by
-    // token; 20 seconds later the next call renews first, and the downstream
-    // never sees the old token answer 401.
     d.oauth.token = "rotated-elsewhere";
     d.oauth.expiresIn = 75;
     await d.measure("OAuth call, 401 refresh", () => d.call(app, "oauth.echo"));
@@ -1346,13 +1288,11 @@ describe("request budgets", () => {
     const app = d.build();
     await d.call(app, "oauth.echo");
     for (const route of ["direct", "program"]) {
-      const measured = await d.measure("OAuth call, warm", () =>
+      const measured = await d.measure("modern OAuth call, warm", () =>
         route === "direct"
           ? d.call(app, "oauth.echo")
           : d.tool(app, "execute_code", { code: 'async () => connecta.call("oauth.echo", { text: "hi" })' }),
       );
-      // The partition snapshot, acceptance with its fence, admission, and the
-      // SDK before the call. The connect sends nothing and reads nothing.
       expect(measured.log.filter((line) => line.startsWith("all ") && line.includes(d.grantKey))).toHaveLength(4);
       expect(measured.downstream).toBe(1);
       expect([measured.roundTrips, measured.statements]).toEqual([6, 7]);
@@ -1403,8 +1343,6 @@ describe("request budgets", () => {
           expect(finished).toBe(false);
           release();
         }
-        // Legacy session DELETE has an explicit completion signal; idle samples
-        // cannot prove that teardown has even entered the counted fetch shim.
         if (!oauthModern) await d.oauthCleanup;
         await d.settle();
         d.oauthRequests.length = 0;
@@ -1415,13 +1353,9 @@ describe("request budgets", () => {
           const chunk = params.some((key) => typeof key === "string" && key.includes(":chunk:"));
           if (chunk) pastChunks = true;
           if (pastChunks && params.includes(d.grantKey)) grantReads++;
-          // Publish after the boundary's SELECT captured the old value; the
-          // next stage must read again.
           if (!pastChunks || grantReads !== GRANT_READS_BEFORE[boundary]) return;
           d.afterRead(undefined);
           changed = true;
-          // A separate provider and SQL storage instance publishes between reads,
-          // without notifying this request's storage memo.
           const other = d.otherProvider();
           if (change === "disconnect") await other.resetAuthorization(true);
           else {
@@ -1444,8 +1378,6 @@ describe("request budgets", () => {
           for (const request of d.oauthRequests) expect(request.method).toBe("DELETE");
           d.oauthRequests.length = 0;
         });
-        // A connection bound to the old epoch refuses at its next read: a rotation
-        // after admission, or for modern after the catalog read bound it.
         const refused =
           change === "disconnect" ||
           (change === "rotation" && (boundary === "dispatch" || (oauthModern && boundary === "chunks")));
@@ -1486,7 +1418,6 @@ describe("request budgets", () => {
             access_token: "access-2",
             refresh_token: "refresh-2",
           });
-          // A later call retains the committed refresh and never redeems it again.
           await d.call(app, "oauth.echo");
           await d.settle();
           expect(d.oauth.issued).toBe(1);
@@ -1501,8 +1432,6 @@ describe("request budgets", () => {
     [true, false],
     [true, true],
   ])("OAuth write refuses same-epoch token invalidation modern=%s program=%s", async (oauthModern, program) => {
-    // Adapted from the independent #1227 write probe: this downstream accepts
-    // anonymous writes, so its physical ledger catches a missing bearer header.
     const d = await production({ oauthModern, oauthWriteProbe: true });
     const app = d.build();
     await d.tool(app, "call_destructive_tool", { address: "oauth.echo", args: { text: "warmup" } });
@@ -1516,8 +1445,6 @@ describe("request budgets", () => {
     let changed = false;
     d.afterRead(async (params) => {
       if (params.some((key) => typeof key === "string" && key.includes(":chunk:"))) pastChunks = true;
-      // Invalidate after admission captured valid tokens: the SDK's read before
-      // the send finds none, and the transport refuses the tokenless request.
       if (!pastChunks || !params.includes(d.grantKey) || ++grantReads !== GRANT_READS_BEFORE.dispatch) return;
       d.afterRead(undefined);
       changed = true;
@@ -1537,7 +1464,6 @@ describe("request budgets", () => {
     await d.settle();
     expect(changed).toBe(true);
     expect(d.oauth.mutations).toEqual([]);
-    // No handshake, tool call, anonymous leg, refresh or replay is sent.
     expect(d.oauthRequests).toEqual([]);
     expect(await d.otherProvider().tokens()).toBeUndefined();
     const result = JSON.parse(text).result;
@@ -1598,8 +1524,6 @@ describe("request budgets", () => {
     const expectedToken =
       change === "expiry" ? "access-2" : change === "replacement" ? "replaced-access" : old.access_token;
     expect(calls).toEqual([{ method: "tools/call", token: `Bearer ${expectedToken}` }]);
-    // The fresh admission read, rather than a later SDK read, must observe a
-    // shortened expiry in time to renew without sending the stale access token.
     expect(d.oauth.issued).toBe(change === "expiry" ? 2 : 1);
     expect(d.oauth.rejected, JSON.stringify(d.oauthRequests)).toBe(0);
     const stored = await d.otherProvider().tokens();
@@ -1704,13 +1628,9 @@ describe("request budgets", () => {
       await d.detail(app, id);
       const read = await d.measure(`UI detail, ${id}`, async () => expect((await d.detail(app, id)).status).toBe("ok"));
       if (id === "keyed") {
-        // Status, drift and the card share one memoized credential read; the
-        // probe's read stays fresh.
         expect(read.log.filter((line) => line.includes(":credential:")).length).toBeLessThanOrEqual(3);
       }
     }
-    // A stored read answers from the observation the live reads recorded,
-    // without the probe or the catalog listing.
     for (const id of ["rest", "keyed", "oauth"] as const)
       await d.measure(`UI stored detail, ${id}`, async () =>
         expect((await d.detail(app, id, "?observation=stored")).observedAgeMs).toBeGreaterThanOrEqual(0),
@@ -1718,23 +1638,6 @@ describe("request budgets", () => {
   });
 });
 
-// Measured ceilings for the request budgets above, on the fixture they
-// describe. A downstream request is one HTTP request to a vendor: an MCP
-// message, OAuth discovery or token call, or session cleanup. A D1 round trip
-// is one `all`, `run` or `batch`; a SQL statement is one statement, so a batch
-// of two is one round trip and two statements. D1 ceilings carry about 10%
-// headroom (at least one); downstream ceilings are exact, since each request
-// is a protocol message. Lower is fine; tighten a ceiling when a change lowers
-// it, and explain any raise. Every ceiling below is the November 2026
-// measurement plus that headroom. Warm calls additionally pin exact counts and
-// the separate post-chunk fence, for both direct and one-call programs, and
-// every warm catalog request (calls, programs, unscoped search) must read its
-// chunks inside the locating read: headroom alone would admit a separate chunk
-// read again, for example on the five-call program.
-// Before the request read memo (#1184) a warm OAuth
-// call took 21 round trips and a refresh 51 statements without the vault or
-// activity sink.
-/** Every full redaction walk by its root, to count the walks over one result or catalog. */
 function redactionWalks() {
   type Walker = { project(this: SentSecrets, value: unknown, ...rest: unknown[]): unknown };
   const prototype = SentSecrets.prototype as unknown as Walker;
@@ -1758,12 +1661,15 @@ function redactionWalks() {
   };
 }
 
+const ceilingHeadroom = (ceiling: number) => Math.max(1, Math.ceil(ceiling / 10));
+
 const BUDGETS = {
   "legacy call, warm": { downstream: 5, roundTrips: 4, statements: 5 },
   "legacy call, cold isolate": { downstream: 5, roundTrips: 8, statements: 11 },
   "modern call, warm": { downstream: 1, roundTrips: 4, statements: 5 },
   "modern call, cold isolate": { downstream: 1, roundTrips: 8, statements: 11 },
   "OAuth call, warm": { downstream: 5, roundTrips: 12, statements: 13 },
+  "modern OAuth call, warm": { downstream: 1, roundTrips: 7, statements: 8 },
   "OAuth call, cold isolate": { downstream: 5, roundTrips: 17, statements: 20 },
   "OAuth call, 401 refresh": { downstream: 9, roundTrips: 34, statements: 44 },
   "OAuth call, proactive refresh": { downstream: 6, roundTrips: 30, statements: 39 },
@@ -1773,9 +1679,6 @@ const BUDGETS = {
   "execute_code, 5 calls": { downstream: 9, roundTrips: 8, statements: 14 },
   "execute_code, one read": { downstream: 1, roundTrips: 4, statements: 5 },
   "execute_code, one 600 KB read": { downstream: 1, roundTrips: 4, statements: 5 },
-  // A live detail records its stored status observation (#1173 item 2.3):
-  // one write, batched with the expiry sweep, and, for a static api()
-  // catalog whose listing reads no generation, the generation read.
   "UI detail, rest": { downstream: 0, roundTrips: 6, statements: 7 },
   "UI detail, keyed": { downstream: 4, roundTrips: 11, statements: 13 },
   "UI detail, oauth": { downstream: 4, roundTrips: 18, statements: 19 },
@@ -1783,6 +1686,10 @@ const BUDGETS = {
   "UI stored detail, keyed": { downstream: 0, roundTrips: 5, statements: 5 },
   "UI stored detail, oauth": { downstream: 0, roundTrips: 3, statements: 3 },
 };
+
+it("keeps every request budget within Workers Free's 50 D1 queries per invocation", () => {
+  for (const [label, budget] of Object.entries(BUDGETS)) expect(budget.statements, label).toBeLessThanOrEqual(50);
+});
 
 it("pins warm agent admission and observation to one D1 read, without a catalog", async () => {
   const d1 = counted();

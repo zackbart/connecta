@@ -20,7 +20,6 @@ import { STRIPE_TASKS } from "./stripe.js";
 import { READ_ROUTE_INJECTION_TASK } from "./read-route.js";
 import { DISCOVERY_TASKS } from "./discovery.js";
 
-/** Retained tasks from the historical 19-task #765 paired experiment. */
 export const COMPARISON_TASKS: ActiveTask[] = [
   ...BASELINE_TASKS.map((task) => withCorrectness(task, EXISTING_CORRECTNESS[task.id]!)),
   ...P5_TASKS,

@@ -1,6 +1,4 @@
 import { guestError, guestErrorText, guestFailureFacts, guestSource } from "./fixtures/misc.js";
-// Focused program accounting/drain and classification-drift fault probes.
-// HTTP policy, private payloads and one-send recovery live in identity-write-journey.node.test.ts.
 import { describe, expect, it, vi } from "vitest";
 import type { ActivityRequestContext, ToolCallActivityEvent } from "../src/activity.js";
 import { recordToolActivity } from "../src/activity.js";
@@ -60,11 +58,9 @@ function scriptedExecutor(programs: Map<string, Program>): Executor {
 interface WorldOptions {
   classification?: Record<string, Record<string, "read" | "read-repeatable" | "write" | "hidden">>;
   readOnly?: boolean;
-  /** The tracker stands for a boundary, so its own refusal marks hold (round 13). */
   provesRefusals?: boolean;
   write?: (name: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
   read?: (name: string, args: Record<string, unknown>, context: ConnectorContext) => Promise<unknown> | unknown;
-  /** The tracker answers as a hosted MCP tool does, so `isError` is its own answer. */
   trackerKind?: "mcp";
   maxResultChars?: number;
   logger?: typeof silentLogger;
@@ -141,7 +137,6 @@ function world(options: WorldOptions = {}) {
   return {
     registry,
     events,
-    /** Register a closure and run the program text that names it. */
     run(program: Program, diagnostics?: boolean) {
       const code = `async () => program${next++}`;
       programs.set(code, program);
@@ -270,13 +265,11 @@ describe("read programs (execute_read_code)", () => {
     expect(found.described).toEqual([undefined, false]);
     expect(w.writes().map((call) => call.address)).toEqual(["tracker.close_issue"]);
 
-    // A plain read over a declared write stays a write, so a read program refuses it too.
     const plain = readProgram({ tracker: { close_issue: "read" } });
     const refused = value(await plain.run((connecta) => connecta.call!("tracker.close_issue", { id: 1 })));
     expect(refused.error).toMatchObject({ code: "destructive_tool_requires_approval", retryable: false });
     expect(plain.writes()).toEqual([]);
 
-    // It stays a source write: a failure after dispatch is an unknown outcome, sent once.
     const failing = world({
       readProgram: true,
       classification: { tracker: { close_issue: "read-repeatable" } },
@@ -447,9 +440,7 @@ const registerLate =
 const attempt = async (call: () => Promise<unknown>) => {
   try {
     await call();
-  } catch {
-    // The program carries on, as one that catches a failed write can.
-  }
+  } catch {}
 };
 const programResult = (result: { content: { text?: string }[] }) => JSON.stringify(result);
 
@@ -775,14 +766,12 @@ describe("writable-endpoint programs (#706, #820)", () => {
           throw new ConnectorCallError("not_found", "Read refused");
         },
         write: () => {
-          // A refusal the connector proved: an error code alone is no evidence.
           if (state === "failed") throw knownProviderFailure(new ConnectorCallError("invalid_args", "Write refused"));
           if (state === "unknown") throw new ConnectorCallError("timeout", "No write response");
           return { ok: true };
         },
       });
       const result = await w.run(async (connecta) => {
-        // A guest catching host failures still owns every write it dispatched.
         try {
           await connecta.call!("reader.get", {});
         } catch {}
@@ -838,14 +827,12 @@ describe("writable-endpoint programs (#706, #820)", () => {
         await connecta.call!("reader.get", { id: 9 });
         return "done";
       };
-    // The write outlives the program, finishes, and is recorded as it ended.
     const done = await w.run(fireAndReturn(1));
     expect(value(done).result).toBe("done");
     expect(w.writes()).toEqual([{ address: "tracker.close_issue", args: { id: 1 } }]);
     expect(w.events.filter((event) => event.address === "tracker.close_issue").map((event) => event.outcome)).toEqual([
       "success",
     ]);
-    // One that turns unknown is the result, not a plain success.
     dispatched = new Promise<void>((resolve) => {
       writeStarted = resolve;
     });
@@ -886,9 +873,7 @@ describe("writable-endpoint programs (#706, #820)", () => {
         for (let i = 0; i < 213; i++) {
           try {
             await connecta.call!("reader.get", { id: 9 });
-          } catch {
-            /* A budget refusal must never get here. */
-          }
+          } catch {}
         }
         return "must not be returned";
       });
@@ -932,7 +917,6 @@ describe("writable-endpoint programs (#706, #820)", () => {
 
 describe("classification and pool endpoints (#706)", () => {
   it("INV-9: accounts a write overridden to read on every surface, routed descriptions included", async () => {
-    // A declared description makes each non-meta surface route its own copy of the tool.
     const note = routeDescription((phrases) => `What to save, ${phrases.forDirect}.`);
     const accounted: Record<string, unknown> = {};
     for (const surface of ["meta", "native-code", "code"] as const) {
@@ -1138,7 +1122,6 @@ describe("classification and pool endpoints (#706)", () => {
     expect(found.result).toContainEqual(["tracker.close_issue", "read"]);
     expect(readOnly.writes()).toHaveLength(1);
 
-    // Still a source write: a failure after dispatch is an unknown outcome, not a retry.
     const failing = world({
       classification,
       write: () => {
@@ -1226,7 +1209,6 @@ describe("classification and pool endpoints (#706)", () => {
       expect(await registry.getTools("notes", BASE, {})).toEqual([]);
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('"notes.returning" is dormant'));
       await registry.getTools("notes", BASE, {});
-      // Other callers reading the same catalog in this runtime add nothing.
       for (const subjectKey of ["alice", "bob"]) {
         await registry.scoped({ connectorIds: "all", subjectKey }).getTools("notes", BASE, {});
       }
@@ -1239,7 +1221,6 @@ describe("classification and pool endpoints (#706)", () => {
       await registry.getTools("notes", BASE, {});
       expect(logger.warn.mock.calls.filter(([message]) => message.includes("is dormant"))).toHaveLength(2);
     }
-    // Each principal's registry shares the deployment's report.
     const logger = { ...silentLogger, warn: vi.fn() };
     const personal: Connector = {
       id: "mine",

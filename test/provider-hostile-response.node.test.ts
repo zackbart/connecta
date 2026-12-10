@@ -39,7 +39,7 @@ it("INV-5 INV-9: reconciles committed writes after hostile HTTP acknowledgements
         },
       );
     sends.push(id);
-    deleted.add(id); // The vendor commits before it constructs the hostile acknowledgement.
+    deleted.add(id);
     if (id === "cus_html") return new Response("<html>accepted</html>", { headers: { "content-type": "text/html" } });
     if (id === "cus_broken") return new Response('{"deleted":', { headers: { "content-type": "application/json" } });
     if (id === "cus_large") return Response.json({ padding: "x".repeat(8 * 1024 * 1024) });
@@ -65,7 +65,6 @@ it("INV-5 INV-9: reconciles committed writes after hostile HTTP acknowledgements
         args: { method: "DELETE", path: `/v1/customers/${id}` },
         resultMode: "value",
       });
-    // A refusal must really prevent a mutation, even though the vendor would accept it.
     expect((await remove("cus_refused")).isError).toBe(true);
     expect(sends).toEqual([]);
     expect(deleted.size).toBe(0);
@@ -74,9 +73,6 @@ it("INV-5 INV-9: reconciles committed writes after hostile HTTP acknowledgements
     await deployment.close();
     deployment = await startNodeDeployment([spec]);
     session = await connectMcp(deployment.mcpUrl, { Authorization: `Bearer ${deployment.token}` });
-    // Unlike an ambiguous acknowledgement, Stripe's reviewed v1 401 with a
-    // Request-Id proves the vendor refused before execution. Recovery must
-    // retain that distinction without replaying the physical request.
     const refused = await remove("cus_auth");
     expect(refused.isError, refused.text).toBe(true);
     expect(refused.structured).toMatchObject({ ok: false, error: { code: "auth_required" } });
@@ -101,8 +97,6 @@ it("INV-5 INV-9: reconciles committed writes after hostile HTTP acknowledgements
       expect(deleted.has(id)).toBe(true);
       expect(sends.filter((sent) => sent === id)).toHaveLength(1);
     }
-    // Read failures retain actionable facts and recover actual data through
-    // both direct calls and the guest bridge; vendor prose stays private.
     for (const [status, code, retryable] of [
       [403, "provider_permission_denied", false],
       [429, "rate_limited", true],

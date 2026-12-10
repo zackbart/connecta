@@ -1,9 +1,3 @@
-// The `clerk-organization` Worker in the workers project (vitest.config.ts):
-// one organization-mode clerkAuth that every request to this Worker shares,
-// as a deployment's isolate does. Each request is authorized as it arrives,
-// and the reply carries its status and the denial reasons logged for it.
-// The SDK's authentication is replaced at bundle time by
-// clerk-organization-transport.ts; the Backend API calls are real fetches.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { clerkAuth } from "../../src/auth/clerk.js";
 import type { InboundAuth } from "../../src/types.js";

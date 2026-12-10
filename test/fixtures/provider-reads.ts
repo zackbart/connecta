@@ -1,7 +1,3 @@
-// Maintained providers wired to reach their vendor through one stubbed fetch, so a
-// test can serve any body to a real hatch read: credentials of each slot's shape,
-// OAuth grants completed against a token stub, Google delegation with a fixed
-// subject, and GitHub's App installation exchange.
 import { expect, vi } from "vitest";
 import { makeRegistry } from "../helpers.js";
 import { providerFixtures } from "../providers.generated.js";
@@ -13,7 +9,6 @@ import { installOwnedTransport } from "./owned-transport.js";
 export interface ReadWorld {
   readonly connector: Connector;
   readonly context: () => ConnectorContext;
-  /** The body every later vendor read answers with. */
   serve(body: unknown): void;
 }
 
@@ -29,7 +24,6 @@ const VALUES = {
 
 const TOKEN = { access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600, token_type: "bearer" };
 
-/** Credential exchanges and grants answer with a token; everything else with the served body. */
 function grant(url: URL, init: RequestInit | undefined): boolean {
   const body = typeof init?.body === "string" ? init.body : init?.body instanceof URLSearchParams ? `${init.body}` : "";
   return /grant_type=/.test(body) || /\/oauth2?\/.*token|\/token$/.test(url.pathname);
@@ -71,7 +65,6 @@ export async function readWorld(name: string): Promise<ReadWorld> {
   return { connector, context, serve: (body) => void (served = body) };
 }
 
-/** Every value at a `fields` path, through lists; a missing step reads as the marker. */
 export function valuesAt(root: unknown, path: string): unknown[] {
   let values: unknown[] = [root];
   for (const name of path.split(".").map((part) => part.replace(/\[\]$/, ""))) {
@@ -86,7 +79,6 @@ export function valuesAt(root: unknown, path: string): unknown[] {
   return values;
 }
 
-/** A body holding `leaf(i)` at every declared path, one item per list, in the response's coordinates. */
 export function populated(
   response: { readonly anchor: "data" | "data[]"; readonly fields: readonly string[]; readonly withheld?: readonly string[] },
   leaf: (index: number) => unknown,
@@ -125,12 +117,6 @@ export function populated(
   return response.anchor === "data[]" ? [root] : root;
 }
 
-/**
- * Hold one operation's details to an actual vendor body: each named path is a
- * selectable field (and in the `withheld` hint where `hinted`), the contract
- * makes no readability promise, and a real read selecting the paths returns
- * none of `secrets` and changes the value at each.
- */
 export async function expectRedactedOnRead(options: {
   readonly details: () => Promise<any>;
   readonly read: (fields: readonly string[]) => Promise<any>;

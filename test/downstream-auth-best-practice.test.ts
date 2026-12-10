@@ -1,7 +1,6 @@
 import { beforeEach as beforeTransportTest } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 
-// Stand in for the Node host while preserving this suite's fetch leaves.
 beforeTransportTest(() => {
   installOwnedTransport();
 });
@@ -44,9 +43,7 @@ function setup(
     registeredClientSecret?: string;
     clientMethod?: "client_secret_basic" | "client_secret_post";
     echo?: string;
-    /** Authorization server issuer; `https://accounts.google.com` exercises Google's defaults. */
     issuer?: string;
-    /** Like Google, answer a refresh token only for a consent URL that carried `access_type=offline`. */
     refreshTokenOnlyOffline?: boolean;
   } = {},
 ) {
@@ -470,7 +467,6 @@ describe("downstream OAuth best practice", () => {
     const refreshes = flow.sent.filter((request) => request.form.get("grant_type") === "refresh_token");
     expect(refreshes).toHaveLength(1);
     expect(refreshes[0]!.form.get("refresh_token")).toBe("REFRESH_TOKEN_SENTINEL");
-    // Browser-only: never sent to the token endpoint, metadata or the MCP server.
     for (const request of flow.sent) {
       expect(new URL(request.url).searchParams.has("access_type")).toBe(false);
       expect(request.form.has("access_type")).toBe(false);
@@ -557,7 +553,6 @@ describe("downstream OAuth best practice", () => {
     expect(consumed.consumed).toBe(true);
     expect(consumed.verifier).toBeUndefined();
     expect(consumed.url).toBeUndefined();
-    // Reissuing the browser handoff must not revive the underlying consent.
     await bindCallback(flow.app, "svc", state);
     const replay = await flow.callback(status.authorizationUrl!, { code: "CODE_SENTINEL", iss: ISSUER });
     expect(replay.status).toBe(400);
@@ -584,8 +579,6 @@ describe("downstream OAuth best practice", () => {
       await bothVerified;
       return matched;
     };
-    // Bypass only the earlier handoff CAS to exercise the consent CAS with
-    // two callbacks that both captured its unconsumed record.
     vi.spyOn(flow.app.registry, "consumeOAuthHandoff").mockResolvedValue(true);
     let releaseLoser!: () => void;
     const winnerFinished = new Promise<void>((resolve) => {

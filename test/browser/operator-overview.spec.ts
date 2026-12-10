@@ -16,11 +16,6 @@ import {
 import { createTestConnecta } from "../helpers.js";
 import { machineAuth } from "../helpers/machine-auth.js";
 
-// The Overview in the browser: headline, "Needs attention" with each fix,
-// and the connection map's hover, keyboard and narrow behavior. API reads are
-// the frozen v2 fixtures; HTML and assets come from a real deployment, so its
-// production CSP applies.
-
 let app: ReturnType<typeof createTestConnecta>;
 let data: UiData;
 
@@ -43,7 +38,6 @@ test.afterAll(async () => {
 
 const maintainer = () => structuredClone(OPERATOR_V2_MAINTAINER) as OperatorUiContractV2;
 
-/** Serve one contract and its `/ui/data`; record every operator API path. */
 async function install(page: Page, contract: OperatorUiContractV2, served: UiData = data) {
   const sent: string[] = [];
   await page.clock.setFixedTime(new Date(VISUAL_NOW));
@@ -96,7 +90,6 @@ test("the overview is the maintainer's landing page, with health, attention and 
   await expect(page.getByRole("link", { name: "View endpoints", exact: true })).toHaveAttribute("href", "/endpoints");
   await expect(page.locator(".map-column")).toHaveText(["Callers7", "Endpoints4", "Connectors6", "Tools9"]);
   await expect(page.locator(".map-node")).toHaveCount(17);
-  // Read-only grants are dashed, and a tokenless agent's access is dotted.
   await expect(page.locator("svg.map-svg .map-edge.read-only")).toHaveCount(2);
   await expect(page.locator("svg.map-svg .map-edge.no-token")).toHaveCount(1);
   await expect(mapNode(page, "connector:notes")).toHaveClass(/problem-warn/);

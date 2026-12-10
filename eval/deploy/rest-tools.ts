@@ -1,4 +1,3 @@
-/** Classify attempts from the published providers' complete static REST catalogs. */
 import { github } from "@zackbart/connecta/providers/github";
 import { ccb } from "@zackbart/connecta/providers/ccb";
 import { stripe } from "@zackbart/connecta/providers/stripe";

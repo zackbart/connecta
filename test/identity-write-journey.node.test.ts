@@ -46,7 +46,6 @@ it("INV-1 INV-2 INV-3 INV-4 INV-5 INV-6 INV-9 INV-10: identities discover only t
         name: "save",
         description: "Save team notes",
         input: z.object({ intent: z.string(), password: z.string().meta({ writeOnly: true }) }),
-        // Missing hints must fail closed even though the tool's name sounds harmless.
         annotations: {},
         run: (args) => {
           committed.push(args as { intent: string; password: string });
@@ -133,7 +132,6 @@ it("INV-1 INV-2 INV-3 INV-4 INV-5 INV-6 INV-9 INV-10: identities discover only t
     expect(search.text).toContain("notes.read");
     expect(search.text).toContain("notes.save");
     expect(search.text).not.toMatch(/account\.read|notes\.hidden/);
-    // Discovery and status must not send a tool or begin authorization.
     expect(ledger.calls).toEqual([]);
     expect(accountReads).toEqual([]);
     const refusals = new Set<string>();
@@ -193,7 +191,6 @@ it("INV-1 INV-2 INV-3 INV-4 INV-5 INV-6 INV-9 INV-10: identities discover only t
     expect((await locked.call("skills", { name: "connector:notes" })).text).toContain("notes.save");
     expect(ledger.calls).toEqual([]);
 
-    // Arguments naming a broader pool cannot widen an exact pool grant.
     const reader = await session("/mcp", "frank");
     const exact = await reader.call("search_tools", { query: "", limit: 50, pool: "team" });
     expect(JSON.parse(exact.text).tools.map((tool: { address: string }) => tool.address)).toEqual(["notes.read"]);
@@ -211,7 +208,6 @@ it("INV-1 INV-2 INV-3 INV-4 INV-5 INV-6 INV-9 INV-10: identities discover only t
     expect(saved.text).toContain("first");
     expect(leakedRun(JSON.stringify(saved), privateValue)).toBeUndefined();
     fail = true;
-    // Catching the guest exception cannot turn an ambiguous dispatched write into success.
     const unknown = await bob.call("execute_code", {
       code: `async () => {
       try { await connecta.call("notes.save", ${JSON.stringify({ ...args, intent: "lost" })}); } catch {}
@@ -245,7 +241,6 @@ it("INV-1 INV-2 INV-3 INV-4 INV-5 INV-6 INV-9 INV-10: identities discover only t
       ledger.calls.length,
     );
 
-    // Personal credentials share a connector, never an owner.
     for (const [user, value] of [
       ["alice", aliceKey],
       ["carol", carolKey],
@@ -439,7 +434,6 @@ it.each([false, true])(
           { operation: { name: "skill" }, errorCode: "invalid_args", outcome: "error" },
         ]);
       } else expect(rows).toHaveLength(0);
-      // The response arrived while every activity storage promise was still held.
       release();
       await pendingWrites;
     } finally {
