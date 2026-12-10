@@ -18,6 +18,7 @@ import { classifyCallError, ConnectorCallError, type CallErrorDetails } from "..
 import { createExecuteTool } from "../src/execute.js";
 import { identityStorageKey } from "../src/identity.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import { oauthCallbackOutcome } from "../src/oauth-callback-outcome.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { classifyWriteOutcome } from "../src/write-outcome.js";
 import { oauthFlowKeys, oauthGrantKeys, scopes } from "../src/storage/keys.js";
@@ -598,6 +599,17 @@ describe("api() oauth authorization start", () => {
 });
 
 describe("api() oauth agent recovery", () => {
+  it("runs a replacement callTool without the built-in connector's grant check, which it does not inherit", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const connector = ccb();
+    connector.callTool = async () => ({ replaced: true });
+    const mt = createMetaTools(makeRegistry([connector]), BASE);
+    const out = await mt.callTool({ address: "ccb.whoami" });
+    expect(out.isError, JSON.stringify(out.structuredContent)).toBeFalsy();
+    expect(provider.apiAuthorizations).toEqual([]);
+  });
+
   it("routes call_tool's auth_required to authorize_connector, which hands back consent", async () => {
     const provider = fakeProvider();
     install(provider);
@@ -2393,3 +2405,10 @@ it.each(["call", "consent"])("ordinary Connect preserves a grant recovered by %s
   expect(await get(key)).toBe(recovered);
   expect((await connector.status!(ctx())).state).toBe("ok");
 });
+
+it.each(["denied", "provider_error", "invalid_callback"] as const)(
+  "INV-4: the %s callback page, reachable before the state check, never names a connector",
+  (reason) => {
+    expect(oauthCallbackOutcome(reason, { id: "crm", title: "Planted CRM" })).toEqual(oauthCallbackOutcome(reason));
+  },
+);

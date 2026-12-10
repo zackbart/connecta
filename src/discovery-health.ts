@@ -1,33 +1,3 @@
-// Bounded per-connector discovery health, shared across requests (INV-7).
-//
-// One hung or failing connector would otherwise add its whole probe deadline
-// to every unscoped search, every time. A failed discovery leaves a record:
-// the connector-health family's `discovery` key, a typed code, when it was
-// seen, and when to try again (INV-6: never downstream text, tools or
-// credentials). Unscoped search skips a connector whose record is current and
-// reports it as unavailable in `catalogErrors` with `retryAfterMs`, listing its
-// last complete catalog, marked stale, when one exists; it never serves tools
-// from the failed or interrupted walk (INV-8). Scoped search, describe and calls
-// still reach the connector.
-//
-// Records sit beside the catalog cache, in its store and owner partition:
-// principal, subject, caller identity and pool, origin, the admitted endpoint,
-// the connector's value-free described configuration and the package version
-// (INV-4, INV-5). Each record
-// also carries the connector's catalog invalidation generation as it was when
-// written. A credential change, OAuth connect or disconnect, or operator
-// invalidation rotates that generation, so every partition's record lapses at
-// once, in every isolate. A record is a bounded observation: it grants and
-// starts nothing (INV-10).
-//
-// After its retry time a record lingers, so exactly one request can claim the
-// next probe by compare-and-set as it dispatches it; the others keep skipping
-// until that probe settles or its lease lapses. Every write is conditional on
-// the record its request read, so concurrent failures record once and a lease
-// is never overwritten. A success, or an auth failure that proves the
-// connector answers, clears the record. A fast failure is not recorded:
-// asking again costs the next search nothing. Caller cancellation and a probe cut
-// short by the discovery budget record nothing.
 import { Effect } from "effect";
 import { healthAddress } from "./connector-health.js";
 export { bindDiscoveryEndpoint } from "./connector-health.js";
@@ -40,13 +10,8 @@ import { storageCompareAndSet, storageGetMany } from "./runtime/storage.js";
 import { connectorHealthKeys, CONNECTOR_HEALTH_LINGER_MS } from "./storage/keys.js";
 import type { KVStorage, Logger } from "./types.js";
 
-/** How long unscoped search skips a connector after a failed discovery. */
 const DISCOVERY_RETRY_MS = 60_000;
 
-/**
- * A retryable failure slower than this is recorded; a faster one is cheap to
- * ask again. A timeout, or a downstream that names its own wait, always is.
- */
 const SLOW_FAILURE_MS = 1_000;
 
 /** One connector's record in one owner partition, as this request read it. */
@@ -126,7 +91,6 @@ export function readDiscoveryHealth(
   options: { skip: boolean },
 ): Effect.Effect<HealthVerdict[]> {
   return Effect.gen(function* () {
-    // Authored static catalogs never hang, so discovery keeps no health for them.
     const addresses = yield* Effect.forEach(
       ids,
       (id) =>
@@ -138,7 +102,6 @@ export function readDiscoveryHealth(
       },
     );
     const verdicts: HealthVerdict[] = ids.map(() => ({}));
-    // One getMany per store: every record and its generation in one round trip.
     const stores = new Map<KVStorage, number[]>();
     addresses.forEach((address, index) => {
       if (!address) return;
@@ -264,14 +227,11 @@ export function settleDiscoveryHealth(
             : DISCOVERY_RETRY_MS;
         fact = { v: 1, code, observedAt: now, retryAt: now + window, generation: slot.generation };
       } else {
-        // A deterministic refusal is not a health fact, and a fast failure
-        // costs the next search nothing to ask again; leave the record.
         return Effect.succeed({ slot });
       }
     }
     if (!fact) {
       if (slot.raw === null) return Effect.succeed({ slot });
-      // Clear only the record this request saw: a newer failure stays.
       return storageCompareAndSet(slot.key, slot.raw, null).pipe(
         Effect.provideService(Storage, slot.storage),
         Effect.map((cleared) => {
@@ -288,8 +248,6 @@ export function settleDiscoveryHealth(
     }
     const encoded = encodeFact(fact);
     const skip = { code: fact.code, retryAt: fact.retryAt };
-    // Against the record this request read: a concurrent failure or a held
-    // lease stays, and this request learns it does not own what follows.
     return storageCompareAndSet(slot.key, slot.raw, encoded.raw, { expiresAtMs: encoded.expiresAtMs }).pipe(
       Effect.provideService(Storage, slot.storage),
       Effect.map((recorded) => {

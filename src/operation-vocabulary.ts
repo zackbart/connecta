@@ -1,21 +1,13 @@
-// Private, request-free discovery facts. No provider, schema, handler or I/O dependency.
 import { lexicalSearchContent, lexicalQueryTerms } from "./catalog.js";
 import type { Connector, ToolDef } from "./types.js";
 
-/** A fully determined read: its route's `{ path }` alone is the complete call. */
 type Ready = { readonly path: string; readonly summary: string };
 type Row = {
   readonly text: string;
   readonly route: string | undefined;
   readonly write: boolean;
-  /** `operationId` names the resource with the path; the summary never does. */
   readonly ready?: (Ready & { readonly operationId: string }) | undefined;
 };
-/**
- * A ready row's resource identity. Each path segment, and the operationId
- * without its action and version words, is one whole name: `event_destinations`
- * is ["event", "destination"], never "event" alone. `terms` holds all their words.
- */
 type Resource = {
   readonly names: readonly (readonly string[])[];
   readonly last: readonly string[];
@@ -29,14 +21,8 @@ type Vocabulary = (
   refusesWrite: (route: string) => boolean,
   synonyms?: Groups,
 ) => { matched: boolean; ready: Array<Ready & { route: string }> };
-/** Ready calls one vocabulary offers a search: only its top-ranked operation. */
 const MAX_READY_PER_VOCABULARY = 1;
-/**
- * Normalized action words. A summary may supply these; every other query word
- * names an object and must match the operation's resource identity.
- */
 const ACTIONS = new Set(["get", "list", "count", "show", "create", "update", "delete"]);
-/** Path tokens that version an API rather than name a resource. */
 const VERSION = /^v?\d+$/;
 const tools = new WeakMap<object, Vocabulary>();
 const connectors = new WeakMap<object, ReadonlyMap<string, Vocabulary>>();
@@ -71,7 +57,6 @@ const aliases: Readonly<Record<string, string>> = {
 };
 const normal = (word: string) => aliases[word] ?? token(word);
 const terms = (text: string) => [...new Set(lexicalQueryTerms(lexicalSearchContent(text)).map(normal))];
-/** Resource words of a path segment or operation id, without version or action words. */
 const identity = (text: string) => terms(text).filter((word) => !VERSION.test(word) && !ACTIONS.has(word));
 function resourceOf(path: string, operationId: string): Resource {
   const segments = path.slice(0, OPERATION_VOCABULARY_BOUNDS.rowChars).split("/").map(identity);
@@ -90,14 +75,12 @@ export function registerSearchSynonyms(connector: Connector, groups: Groups): vo
   synonymGroups.set(connector, groups);
 }
 
-/** A connector's groups, including those a provider stamp inherits. */
 function groupsOf(connector: Connector): Groups | undefined {
   let target: object | null = connector;
   while (target && !synonymGroups.has(target)) target = Object.getPrototypeOf(target);
   return target ? synonymGroups.get(target) : undefined;
 }
 
-/** The other words of every group holding `word`, each word under `normalize`. */
 function synonymsIn(groups: Groups, word: string, normalize = (raw: string) => raw): string[] {
   return groups.flatMap((group) => {
     const words = group.map(normalize);
@@ -121,7 +104,6 @@ export function registerOperationVocabulary(tool: object, rows: () => Iterable<R
     if (query.length > OPERATION_VOCABULARY_BOUNDS.queryChars) return none;
     const wanted = terms(query);
     if (!wanted.length || wanted.length > OPERATION_VOCABULARY_BOUNDS.terms) return none;
-    // Each wanted word matches through itself or any declared synonym.
     const alternatives = wanted.map((word) => [word, ...(synonyms ? synonymsIn(synonyms, word, normal) : [])]);
     if (!postings) {
       postings = new Map();
@@ -166,17 +148,12 @@ export function registerOperationVocabulary(tool: object, rows: () => Iterable<R
       if (cache.size >= OPERATION_VOCABULARY_BOUNDS.cache) cache.delete(cache.keys().next().value!);
       cache.set(key, found);
     }
-    // The same endpoint, safety and visibility checks decide both answers.
     const admitted = found.filter((id) => {
       const row = routes[id]!;
       if (row.write && (row.route === undefined || refusesWrite(row.route))) return false;
       if ((safety === "readOnly" && row.write) || (safety === "approvalRequired" && !row.write)) return false;
       return row.route !== undefined && visible.has(row.route);
     });
-    // A ready call must name what the query asks for. Every object word, or
-    // a declared synonym, belongs to a whole resource name whose words the
-    // query states in order. A word met only in a summary, or only as part of
-    // a compound name, can route a search, never stand in for the resource.
     const objects = alternatives.filter((words) => !ACTIONS.has(words[0]!));
     const at = (name: readonly string[], start: number) =>
       start + name.length <= objects.length && name.every((word, offset) => objects[start + offset]!.includes(word));
@@ -201,8 +178,6 @@ export function registerOperationVocabulary(tool: object, rows: () => Iterable<R
                   summary: ready.summary,
                   route,
                   id,
-                  // Relevance first: the last segment names the resource asked
-                  // for, then the fewest resource words the query did not ask for.
                   last: Number(objects.some((_, start) => ready.last.length > 0 && at(ready.last, start))),
                   extra: [...ready.terms].filter((word) => !asked.has(word) && !ACTIONS.has(word)).length,
                 },

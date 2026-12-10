@@ -1,5 +1,3 @@
-// Pure policy shared by the Promise and Effect transports. No runtime or kit imports.
-
 /** Statuses that instruct a client to re-send somewhere else. Never followed. */
 export const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -38,8 +36,6 @@ export function retryAfterMs(headers: Headers): number | undefined {
   if (Number.isFinite(seconds)) {
     return seconds < 0 ? undefined : Math.trunc(seconds * 1000);
   }
-  // Require the HTTP-date shape, so Date.parse cannot reinterpret "-1" as
-  // a calendar date on runtimes that accept loose date strings.
   if (!/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw.trim())) return undefined;
   const date = Date.parse(raw);
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;

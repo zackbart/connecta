@@ -1,7 +1,3 @@
-/**
- * One Google account, every Google product: the connectors `googleAccount()`
- * returns share one OAuth grant, so a person connects the account once (#1416).
- */
 import { sharedOAuthGrant } from "./auth/static-oauth.js";
 import { assertKnownOptions, keys, optionsOf } from "./config-schema.js";
 import { CALL_ADMISSION, MEMBERS } from "./connectors/option-shapes.js";

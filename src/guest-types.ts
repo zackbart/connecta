@@ -112,9 +112,7 @@ interface CatalogSearchFailure extends CatalogFailureDetail {
     { tool: "authorize_connector" } | { url: string } | { action: string }
   >;
   retry?: string;
-  /** This connector's tools are listed from its last complete catalog; a call still checks the live one. */
   stale?: true;
-  /** With `stale`: milliseconds since the downstream last confirmed that catalog. */
   ageMs?: number;
 }
 interface CatalogSearchPage {
@@ -149,7 +147,6 @@ interface CatalogSearchPage {
 }
 type CatalogSearchResult = CatalogSearchPage & {
   tools: CatalogSearchTool[];
-  /** Complete operation reads: pass args unchanged to connecta.call(address, args). */
   readyCalls?: Array<{
     address: string;
     args: { path: string };
@@ -158,7 +155,6 @@ type CatalogSearchResult = CatalogSearchPage & {
     guideRequired?: true;
     guideRequiredReasons?: GuideRequiredReason[];
   }>;
-  /** Facts shared by a connector's rows, keyed by the id before the address's first dot. */
   connectors?: Record<string, { title?: string; account?: ConnectorAccount; guide?: string; guideSummary?: string }>;
 };
 interface CatalogDescription {
@@ -167,7 +163,6 @@ interface CatalogDescription {
   name?: string;
   description?: string;
   descriptionTruncated?: true;
-  /** The account of a product this tool's connector reaches. */
   account?: ConnectorAccount;
   guide?: string;
   guideSummary?: string;
@@ -180,7 +175,6 @@ interface CatalogDescription {
   inputSchemaTruncated?: true;
   outputSchemaTruncated?: true;
   annotations?: ToolDef["annotations"];
-  /** False when this endpoint, connector, pool or `execute_read_code` refuses the tool because it can write. */
   callable?: false;
   error?: string;
   errorDetails?: CatalogDescriptionFailureDetail;
@@ -188,11 +182,8 @@ interface CatalogDescription {
 type CatalogSearchTool = {
   name: string;
   address: string;
-  /** Other addresses of this same tool on connectors the caller can see, ranked below `address`. */
   alsoOn?: string[];
-  /** Another account of the product offers this tool and search matched none, or the account the query named did not answer: pick the account before calling. */
   accountUnspecified?: true;
-  /** The query named another account of this product, and its catalog did not answer: this tool is not that account's. */
   namedAccountUnavailable?: { connector: string; code: string; retryAfterMs?: number };
   description?: string;
   descriptionTruncated?: true;
@@ -208,7 +199,6 @@ type CatalogSearchTool = {
   outputKeys?: string[];
   annotations?: ToolDef["annotations"];
   classification?: ToolDef["classification"];
-  /** False when this endpoint, connector, pool or `execute_read_code` refuses the tool because it can write. */
   callable?: false;
   guideRequired?: true;
   guideRequiredReasons?: GuideRequiredReason[];

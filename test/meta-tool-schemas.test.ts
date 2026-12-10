@@ -395,7 +395,7 @@ describe("search_tools output schema", () => {
 
 describe("always-loaded agent surface budgets", () => {
   it.each([false, true])(
-    "keeps tools/list, instructions, usage and search rows within budget (readOnly %s)",
+    "keeps tools/list, instructions, usage and search rows within budget, since Codex resends every description each turn (readOnly %s)",
     async (readOnly) => {
       const app = budgetFixture(readOnly);
       try {

@@ -1,9 +1,3 @@
-// Who may open which endpoint (#837): `maintainers` open plain
-// `/mcp` for the whole catalog, each person listed in a pool opens plain
-// `/mcp` for that pool, and each agent opens `/agent/<pool>`. References are
-// resolved once at construction; a request is matched against them and never
-// names its own scope (INV-4). Pure, so core reads it without any auth module.
-
 import { isAgentName } from "./agent-identity.js";
 import { ConfigError } from "./config-schema.js";
 import type { ConnectorAccess } from "./connector-access.js";
@@ -128,10 +122,6 @@ function resolveRef(value: unknown, path: string, context: MemberContext): Membe
 const memberKey = (member: Member): string =>
   member.kind === "agent" ? `agent\0${member.name}` : `human\0${member.namespace}\0${member.id}`;
 
-/**
- * Resolve one list of references, throwing on any that is malformed,
- * ambiguous, unknown, or repeated (INV-11).
- */
 function resolveMembers(value: unknown, path: string, context: MemberContext): Member[] {
   if (!Array.isArray(value)) {
     throw new ConfigError(`${path} must be an array of principal ids, { namespace, id }, or "agent:<name>".`);

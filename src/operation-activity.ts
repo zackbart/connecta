@@ -1,4 +1,3 @@
-// The root graph calls the optional recorder, never the /activity implementation.
 import { Cause, Effect, Exit } from "effect";
 import { InvocationFailure } from "./invocation-failure.js";
 import { ExecutorAdmissionError } from "./executor-admission.js";
@@ -33,7 +32,6 @@ export function operationActivity<A, E, R>(
   return Effect.suspend(() => {
     const started = performance.now();
     const connectors = registry.listConnectors();
-    // Human operations stay owner-only, including discovery of private catalogs.
     let personal = Boolean(context.principalActor);
     try {
       personal ||= connectors.some(
@@ -72,8 +70,6 @@ export function operationActivity<A, E, R>(
                     : result?.structuredContent?.error?.code,
                 );
           try {
-            // Result pages already measure their payload. Other operations have no
-            // reusable measurement: never serialize discovery or media for telemetry.
             const page =
               name === "result" && Exit.isSuccess(exit)
                 ? (exit.value as { bytes?: unknown; structuredContent?: { bytes?: unknown } } | undefined)
@@ -106,9 +102,7 @@ export function operationActivity<A, E, R>(
               const event = operationEvent(input);
               if (event) context.recordTool!(context, event);
             }
-          } catch {
-            /* Optional recording cannot replace the operation's result. */
-          }
+          } catch {}
         }),
       ),
     );

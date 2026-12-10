@@ -85,7 +85,6 @@ export interface DownstreamRequestState {
 interface PendingInput {
   connector: string;
   address: string;
-  /** The suspended call was a write, so it may already have applied. */
   write: boolean;
   requestState?: string;
   inputRequests: InputRequests;
@@ -163,8 +162,6 @@ const captureDownstreamInputNative = /* @__PURE__ */ registerAuth(
           if (typeof params.message !== "string" || typeof params.url !== "string") return invalidInput();
           try {
             const url = new URL(params.url);
-            // An opaque downstream nonce is retained. Credentials are never put
-            // in browser URLs; refusal preserves semantics instead of rewriting it.
             if (
               url.protocol !== "https:" ||
               url.username ||
@@ -190,8 +187,6 @@ const captureDownstreamInputNative = /* @__PURE__ */ registerAuth(
             ),
           );
           if (parsed.issues) return invalidInput();
-          // A schema controls the accepted answer. Refuse redaction changes rather
-          // than asking the host to submit different field names or enum values.
           if (secrets.changes(parsed.value.requestedSchema)) return invalidInput();
           inputRequests[namespace(connector, index)] = inputRequired.elicit({
             message: `Downstream ${connector}: ${parsed.value.message}`,
@@ -200,8 +195,6 @@ const captureDownstreamInputNative = /* @__PURE__ */ registerAuth(
         }
         inputs[namespace(connector, index)] = { key, mode };
       }
-      // Opaque state is private even when a downstream echoes it in a prompt,
-      // URL, or schema. Keep the continuation intact and refuse the public prompt.
       assertDownstreamOutputSafe(scope, inputRequests);
       assertNoPrivateStateEchoes(inputRequests, raw.requestState !== undefined ? [raw.requestState as string] : []);
       if (pendingInputs.has(scope)) return invalidInput();
@@ -218,8 +211,6 @@ const captureDownstreamInputNative = /* @__PURE__ */ registerAuth(
 );
 
 function failure(code: string, message: string, write = false): ToolResult {
-  // A handler asks for input from inside its run: a suspended write may
-  // already have applied, so it is never told to start over (INV-9).
   const error = write
     ? {
         code,
@@ -392,11 +383,7 @@ export class DownstreamElicitation {
             );
             if (requestState.length > MAX_RELAY_STATE_CHARS)
               return failure("input_required_limit", "The sealed downstream state exceeds 128 KiB.", pending.write);
-            // Authenticated, encrypted Connecta state, never the vendor's plaintext
-            // state: a coincidental match must not corrupt it.
             sentSecretsForRequest(scope).mintedState(requestState);
-            // Opaque echoes and mutable schemas/URLs were refused during capture.
-            // Downstream prompt messages are prose under the payload rules.
             return sentSecretsForRequest(scope).redact(
               inputRequired({
                 ...(Object.keys(pending.inputRequests).length ? { inputRequests: pending.inputRequests } : {}),
@@ -450,7 +437,6 @@ export class DownstreamElicitation {
                 throw new ProtocolError(INVALID_PARAMS, "Invalid downstream input response", {
                   reason: "invalid_input_response",
                 });
-              // URL acknowledgements and decline/cancel never carry form data.
               responses[key] =
                 mode === "url" || parsed.value.action !== "accept" ? { action: parsed.value.action } : parsed.value;
             }
@@ -463,8 +449,6 @@ export class DownstreamElicitation {
               self.options.endpoint,
               self.options.requestScope,
             ).storage;
-            // Claim before any downstream dispatch, including decline/cancel. A failed
-            // or ambiguous continuation must not leave a reusable write permission.
             if (
               !(yield* upwardStep(
                 authStorage<boolean>(storage, "compareAndSet", [
@@ -504,8 +488,6 @@ export class DownstreamElicitation {
               if (!result.isError || !stateObject(result.structuredContent)) return result;
               const error = result.structuredContent.error;
               if (!stateObject(error)) return result;
-              // The nonce is spent even when the downstream failure would normally
-              // allow a retry. Preserve write reconciliation and auth prerequisites.
               const echoed = downstreamArgumentEcho(self.options.requestScope);
               const recoveryError = { ...error };
               const freshRead =

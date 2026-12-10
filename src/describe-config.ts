@@ -1,17 +1,3 @@
-// `Connecta.describeConfig()`: a secret-free snapshot of what a deployment
-// runs with, built once at construction for the operator UI and
-// `connecta doctor --config`.
-//
-// It is an allowlist serializer. Every value is copied field by field from a
-// known type, and nothing is spread: a config object, a module, a connector,
-// or a connector's own `describe()` result can carry a secret beside the
-// fields named here, and spreading it would publish that secret the day
-// someone adds one. Functions become "custom"/"default" or a boolean and are
-// never called or stringified; every URL, absolute or root-relative, passes
-// through one sanitizer in src/described.ts and keeps origin and path at most;
-// headers keep their names. test/describe-config.test.ts plants a sentinel secret in every
-// secret-bearing position and asserts none survives.
-
 import type { ClassificationOverride } from "./tool-safety.js";
 import { resolveBranding } from "./branding.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
@@ -185,7 +171,6 @@ const str = (value: unknown): string | undefined => (typeof value === "string" ?
 const num = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
-/** Copy only the named keys whose values are strings or numbers. */
 function pick<K extends string>(
   value: unknown,
   keys: readonly K[],
@@ -206,7 +191,6 @@ function ownValue(value: unknown, key: string): unknown {
     : undefined;
 }
 
-/** Each resolved value, with "config" where the deployment set it explicitly. */
 function limitGroup<K extends string>(
   resolved: Readonly<Record<K, unknown>>,
   raw: unknown,
@@ -223,7 +207,6 @@ function limitGroup<K extends string>(
   return out;
 }
 
-/** An endpoint from a string or an `{ origin, path }` pair, re-parsed so only origin and path survive. */
 function endpointOf(value: unknown): DescribedEndpoint | undefined {
   if (typeof value === "object" && value !== null && !(value instanceof URL)) {
     const { origin, path } = value as Record<string, unknown>;
@@ -237,7 +220,6 @@ function endpointOf(value: unknown): DescribedEndpoint | undefined {
 const AUTH_MODES = new Set(["none", "headers", "credential", "oauth", "request", "caller"]);
 const SOURCE_KINDS = new Set(["remote-mcp", "api", "custom"]);
 
-/** Re-validate a connector's own description: a custom describe() may return anything. */
 function copyAuth(value: unknown): ConnectorAuthDescription | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const auth = value as Record<string, unknown>;
@@ -383,7 +365,6 @@ function describeConnector(
   } as DescribedConnector;
 }
 
-/** A shipped adapter's own kind; anything else is `"custom"`, so a description carries no free text. */
 type DescribedStoreKind = "memory" | "d1" | "sqlite" | "custom";
 const STORE_KINDS: ReadonlySet<string> = new Set(["memory", "d1", "sqlite"]);
 const storeKind = (described: { kind?: unknown } | undefined): DescribedStoreKind =>

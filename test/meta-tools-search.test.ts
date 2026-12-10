@@ -23,6 +23,11 @@ import {
   MAX_INLINE_DISCOVERY_BYTES,
   MAX_SEARCH_LIMIT,
 } from "../src/meta-tools.js";
+import {
+  operationVocabularyMatches,
+  registerConnectorVocabulary,
+  registerOperationVocabulary,
+} from "../src/operation-vocabulary.js";
 import type { Connector, ToolDef } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { BASE, connectorIds, textOf, toolsByConnector, type SearchResult } from "./fixtures/meta-tools.js";
@@ -1076,6 +1081,41 @@ describe("search_tools", () => {
     const unrelated = textOf(await mt.searchTools({ connector: "other", query: "list households" })) as SearchResult;
     expect(unrelated.matchMode).toBe("partial");
     expect(unrelated.queryAnalysis?.unmatchedTerms).toEqual(["households"]);
+  });
+
+  it("matches no operation through a write the endpoint refuses", () => {
+    const tool = { name: "crm_read", classification: "read" as const };
+    registerOperationVocabulary(tool, () => [
+      { text: "/v1/notes createNote Create a note", route: "crm_write", write: true },
+    ]);
+    const connector = connectorWith({ id: "crm", tools: [] });
+    registerConnectorVocabulary(connector, [tool]);
+    const catalog = [tool, { name: "crm_write", classification: "write" }] as ToolDef[];
+    const matches = (refuses: boolean) =>
+      operationVocabularyMatches(connector, catalog, "create note", undefined, () => refuses).tools.length;
+    expect(matches(false)).toBe(1);
+    expect(matches(true)).toBe(0);
+  });
+
+  it("ranks the ready call whose last path segment is the resource first, then the one with fewest unasked words", () => {
+    const topReady = (paths: string[]) => {
+      const tool = { name: "crm_read", classification: "read" as const };
+      registerOperationVocabulary(tool, () =>
+        paths.map((path) => ({
+          text: `${path} listNotes List notes`,
+          route: "crm_read",
+          write: false,
+          ready: { path, summary: "List notes", operationId: "listNotes" },
+        })),
+      );
+      const connector = connectorWith({ id: "crm", tools: [] });
+      registerConnectorVocabulary(connector, [tool]);
+      return operationVocabularyMatches(connector, [tool as ToolDef], "list notes", undefined, () => false).ready.map(
+        (call) => call.path,
+      );
+    };
+    expect(topReady(["/notes/v2", "/v1/team/notes"])).toEqual(["/v1/team/notes"]);
+    expect(topReady(["/v1/team/notes", "/v1000000/notes"])).toEqual(["/v1000000/notes"]);
   });
 
   it("offers a ready call only when its resource is what the query names and no authored tool answers", async () => {

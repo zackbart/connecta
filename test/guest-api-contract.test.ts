@@ -75,6 +75,21 @@ describe("guest API contract (executor-independent)", () => {
     expect((once as { preview: string }).preview).not.toContain('"truncated"');
   });
 
+  it("[R2] shrinks a value already guarded at a larger cap without nesting notices or losing its original size", () => {
+    const value = { blob: "x".repeat(100_000) };
+    const wide = guardExecuteResultValue(value, 50_000);
+    const narrow = guardExecuteResultValue(wide, 24_000);
+
+    expect(narrow).toMatchObject({ truncated: true, totalChars: JSON.stringify(value).length });
+    expect(JSON.stringify(narrow).length).toBeLessThanOrEqual(24_000);
+    expect((narrow as { preview: string }).preview).not.toContain('"truncated"');
+  });
+
+  it("[R2] fits the cap even when every previewed character escapes", () => {
+    const guarded = guardExecuteResultValue({ blob: '"\\'.repeat(50_000) }, 24_000);
+    expect(JSON.stringify(guarded).length).toBeLessThanOrEqual(24_000);
+  });
+
   it("keeps the Dynamic Worker arm from skipping silently", () => {
     expect(inWorkerd ? workerExecutor !== undefined : true).toBe(true);
   });

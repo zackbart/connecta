@@ -475,6 +475,51 @@ describe("discovery health across requests", () => {
     ]);
   });
 
+  it.each(["auth_required", "provider_permission_denied"] as const)(
+    "clears a record when %s proves the connector answers",
+    async (code) => {
+      const storage = memoryStorage();
+      let answer: "hang" | "refuse" = "hang";
+      const flaky = connectorWith({
+        id: "hung",
+        tools: async (ctx) => {
+          if (answer === "refuse") throw new ConnectorCallError(code, "Sign in first.");
+          return new Promise((_, reject) => {
+            const signal = ctx.signal!;
+            if (signal.aborted) reject(signal.reason);
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        },
+      });
+      const registry = makeRegistry([flaky, healthy], { storage });
+      await searchOnce(registry, { query: "read" });
+      expect(await storage.list("connector-health:v1:hung:")).toHaveLength(1);
+      answer = "refuse";
+      await searchOnce(registry, { connector: "hung", query: "" });
+      expect(await storage.list("connector-health:v1:hung:")).toEqual([]);
+    },
+  );
+
+  it("a recovery clears only the record it read, so a newer failure written meanwhile stays", async () => {
+    const base = memoryStorage();
+    let newer: string | undefined;
+    const storage: KVStorage = {
+      ...base,
+      compareAndSet: async (key, expected, next, opts) => {
+        if (newer && next === null && key.startsWith("connector-health:v1:hung:")) await base.set(key, newer);
+        return base.compareAndSet(key, expected, next, opts);
+      },
+    };
+    const state = { healthy: false, listings: 0 };
+    const registry = makeRegistry([hangingConnector("hung", state), healthy], { storage });
+    await searchOnce(registry, { query: "read" });
+    const [key] = await storage.list("connector-health:v1:hung:");
+    newer = JSON.stringify({ ...JSON.parse((await storage.get(key!))!), observedAt: Date.now() + 1 });
+    state.healthy = true;
+    await searchOnce(registry, { connector: "hung", query: "" });
+    expect(await storage.get(key!)).toBe(newer);
+  });
+
   it("forgets a record when the connector's catalog generation rotates on a credential change", async () => {
     const storage = memoryStorage();
     const state = { healthy: false, listings: 0 };

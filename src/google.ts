@@ -32,8 +32,6 @@ export function googleServiceAccountToken(options: GoogleServiceAccountTokenOpti
   try {
     account = parseServiceAccount("googleServiceAccountToken", input);
   } catch {
-    // The legacy Workspace parser may quote a JSON credential's type. Never
-    // reflect arbitrary credential-file fields through this public helper.
     throw new ConfigError(
       "googleServiceAccountToken.serviceAccount requires a valid Google service-account JSON key or { clientEmail, privateKey, clientId? } with a PKCS#8 RSA key of at least 2048 bits.",
     );

@@ -312,6 +312,46 @@ it("records top-level search, skill, result and authorize operations once, inclu
   expect(JSON.stringify(rows)).not.toContain("planted-");
 });
 
+it("marks an operation personal for a principal or when a catalog check throws, and a throwing recorder leaves its result", async () => {
+  const personal: boolean[] = [];
+  const context: ActivityRequestContext = {
+    sink: { record: () => {} },
+    recordOperation: (_context, input) => {
+      personal.push(input.operation.personal);
+    },
+    actor: { kind: "access_token", id: "assistant" },
+    requestId: "request",
+    serverInfo: { name: "connecta", version: "0.1.0" },
+    logger: silentLogger,
+  };
+  const registry = (describe: () => unknown) =>
+    ({ listConnectors: () => [{ id: "notes", staticTools: [], describe }] }) as unknown as Parameters<
+      typeof operationActivity
+    >[1];
+  const open = registry(() => ({ auth: { mode: "none" } }));
+  await runEdge(operationActivity(context, open, "search", Effect.succeed(1)));
+  await runEdge(
+    operationActivity(
+      { ...context, principalActor: { kind: "access_token", id: "alice" } },
+      open,
+      "search",
+      Effect.succeed(1),
+    ),
+  );
+  const failing = registry(() => {
+    throw new Error("planted-describe");
+  });
+  await runEdge(operationActivity(context, failing, "search", Effect.succeed(1)));
+  expect(personal).toEqual([false, true, true]);
+  const throwing = {
+    ...context,
+    recordOperation: () => {
+      throw new Error("planted-recorder");
+    },
+  };
+  expect(await runEdge(operationActivity(throwing, open, "search", Effect.succeed(1)))).toBe(1);
+});
+
 it("records an interrupted meta operation as cancelled without its abort payload", async () => {
   const rows: ToolCallActivityEvent[] = [];
   const module = activityHistory({

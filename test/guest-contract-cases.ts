@@ -3750,7 +3750,7 @@ return fs;
   },
   {
     clauses: "L9, L3, X1",
-    name: "a program polling budget() still ends at its run deadline",
+    name: "a program polling budget() still ends at its run deadline, though workerd runs no timer between back-to-back RPC replies",
     runDeadline: true,
     code: `async () => {
       for (let index = 0; index < 1000000; index += 1) await connecta.budget();
