@@ -2183,7 +2183,7 @@ quote the secret it rejected, so the details payload carries only a classified
 `problem`, which picks fixed on-screen copy and a fixed fix prompt. Server
 logs contain only checked failure records, with no raw text. OAuth and
 credential Test notices keep the same rule: those routes answer failures in
-fixed words (Test returns `{ ok: true }` or `{ ok: false, failure }` with a fixed failure class; missing or mismatched stored credentials return 409 with `credential_required` or `credential_mismatch`), log checked facts, and let the page
+fixed words (Test returns `{ ok: true }`, `{ ok: false, failure }` with a fixed failure class, or `{ ok: false, failure: "source", message }` with a secret source resolution's own message, which names the source and field and never the reference or the store's text; missing or mismatched stored credentials return 409 with `credential_required` or `credential_mismatch`), log checked facts, and let the page
 pick a sentence by outcome. Credential handoff URLs exist only while the UI is
 mounted; OAuth callbacks never need it.
 

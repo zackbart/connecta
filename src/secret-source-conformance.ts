@@ -69,6 +69,20 @@ export async function checkSecretSource(source: SecretSource, cases: SecretSourc
   if (cases.outside !== undefined && admitReference(source, cases.outside) !== "outside_allowlist") {
     fail("allow must refuse a reference outside it");
   }
+  const admitted = cases.resolves.reference;
+  const rest = admitted.slice(admitted.indexOf(":"));
+  for (const escape of [
+    `${admitted}/../outside`,
+    `${admitted}/%2e%2e/outside`,
+    `${admitted}/..%2foutside`,
+    `${admitted}\\..\\outside`,
+    `${admitted}?vault=outside`,
+    `${admitted}#outside`,
+    `${admitted}\u0000`,
+    `x${source.scheme}${rest}`,
+  ]) {
+    if (admitReference(source, escape) === "ok") fail(`allow must refuse ${JSON.stringify(escape)}`);
+  }
 
   const value = await source.resolve(cases.resolves.reference, { signal: new AbortController().signal });
   if (value !== cases.resolves.value) fail("resolve must return the stored value");

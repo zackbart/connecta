@@ -164,6 +164,7 @@ export function makeRegistry(
     storage?: KVStorage;
     credentialVault?: CredentialVault;
     secretSources?: import("../src/registry.js").RegistryOptions["secretSources"];
+    credentialOwner?: string;
     logger?: Logger;
   } = {},
 ): Registry {

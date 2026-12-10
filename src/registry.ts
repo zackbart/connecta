@@ -65,8 +65,8 @@ import { getNativeStorage, hasNativeStorage, registerNativeStorage } from "./run
 import { observeStorageWrites } from "./runtime/request-reads.js";
 import { attachStorageDigestKey } from "./storage-digest.js";
 import { requestReads } from "./runtime/request-scope.js";
-import { readStoredCredential, storedFields } from "./credential-reads.js";
-import { resolveCredential } from "./secret-resolution.js";
+import { candidateIn, readStoredCredential, storedFields } from "./credential-reads.js";
+import { resolveCredential, unresolvableBinding } from "./secret-resolution.js";
 import type { SecretSources } from "./secret-source.js";
 import { provideRegistryPrograms, registryEdgeProgram, registryProgram } from "./runtime/registry.js";
 import { causeError, runEdge } from "./runtime/run.js";
@@ -401,6 +401,12 @@ export interface RegistryView {
    * `requestScope`, the read joins that request's read memo.
    */
   credentialDriftFor(id: string, requestScope?: object): Promise<string | undefined>;
+  /**
+   * Whether the stored credential holds every declared field, a binding
+   * counting as present when it could be resolved here. No secret source is
+   * asked and no downstream is called.
+   */
+  credentialReadyFor(id: string, requestScope?: object): Promise<boolean>;
   /** Value-free shape learned from successful calls, never a provider declaration. */
   observedOutputSchema(connectorId: string, definition: ToolDef): ToolDef["outputSchema"] | undefined;
   /** Passively learn one successful unwrapped result; failures stay isolated. */
@@ -967,15 +973,24 @@ export class Registry implements RegistryView {
       const owner = this.opts.credentialOwner;
       const sources = this.opts.secretSources;
       const personal = connector?.authScope === "personal";
+      const candidate = candidateIn(requestScope);
       credentialProgram = Effect.tryPromise({
-        try: () => readStoredCredential(vault, requestReads(requestScope), id, owner, true),
+        try: () =>
+          candidate
+            ? Promise.resolve(candidate)
+            : readStoredCredential(vault, requestReads(requestScope), id, owner, true),
         catch: (error) => error,
       }).pipe(
         Effect.flatMap((stored) => {
           const shape = storedCredentialShape(credentialConfig, storedFields(stored));
           if (shape.state === "mismatch") return Effect.fail(new ConnectorCallError("auth_required", shape.message));
           return stored
-            ? resolveCredential(sources, stored, { request: requestScope, signal: callOptions.signal, personal })
+            ? resolveCredential(sources, stored, {
+                request: requestScope,
+                signal: callOptions.signal,
+                personal,
+                config: credentialConfig,
+              })
             : Effect.succeed(null);
         }),
       );
@@ -1321,6 +1336,40 @@ export class Registry implements RegistryView {
     });
   }
 
+  /**
+   * The stored credential's shape, and whether its declared bindings could
+   * be resolved here, from the request's memoized read and without asking
+   * any secret source. Undefined for a connector without a credential slot.
+   */
+  private storedCredentialState(
+    id: string,
+    requestScope: object | undefined,
+  ): Effect.Effect<
+    { state: "missing" | "valid" } | { state: "mismatch" | "unresolvable"; message: string } | undefined,
+    unknown
+  > {
+    const connector = this.connectors.get(id);
+    const credential = connector?.credential;
+    if (!credential) return Effect.succeed(undefined);
+    const vault = this.opts.credentialVault;
+    if (!vault) return Effect.succeed({ state: "missing" as const });
+    return Effect.tryPromise({
+      try: () => readStoredCredential(vault, requestReads(requestScope ?? {}), id, this.opts.credentialOwner),
+      catch: (error) => error,
+    }).pipe(
+      Effect.map((stored) => {
+        const shape = storedCredentialShape(credential, storedFields(stored));
+        if (shape.state === "missing") return { state: "missing" as const };
+        if (shape.state === "mismatch") return { state: "mismatch" as const, message: shape.message };
+        const refused = unresolvableBinding(this.opts.secretSources, stored!, {
+          config: credential,
+          personal: connector.authScope === "personal",
+        });
+        return refused ? { state: "unresolvable" as const, message: refused.message } : { state: "valid" as const };
+      }),
+    );
+  }
+
   /** See {@link RegistryView.peekCatalog}. Same classification and filtering as `loadTools`. */
   private loadPeek(
     id: string,
@@ -1488,6 +1537,10 @@ export class Registry implements RegistryView {
 
   credentialDriftFor(id: string, requestScope?: object): Promise<string | undefined> {
     return runEdge(registryEdgeProgram(Registry.prototype, this, "credentialDriftFor", id, requestScope));
+  }
+
+  credentialReadyFor(id: string, requestScope?: object): Promise<boolean> {
+    return runEdge(registryEdgeProgram(Registry.prototype, this, "credentialReadyFor", id, requestScope));
   }
 
   /** Age of a complete cache entry; reads never refresh it. */
@@ -1748,32 +1801,26 @@ export class Registry implements RegistryView {
           );
         }),
       credentialDriftFor: (self, id, requestScope) =>
-        Effect.gen(function* () {
-          const credential = self.connectors.get(id)?.credential;
-          const vault = self.opts.credentialVault;
-          if (!credential || !vault) return undefined;
-          // Memoized per request: drift only labels a status or detail view.
-          // A dispatch reads its credential fresh (contextFor).
-          return yield* Effect.tryPromise({
-            try: () => readStoredCredential(vault, requestReads(requestScope ?? {}), id, self.opts.credentialOwner),
-            catch: (error) => error,
-          }).pipe(
-            Effect.map((stored) => {
-              const shape = storedCredentialShape(credential, storedFields(stored));
-              return shape.state === "mismatch" ? shape.message : undefined;
+        self.storedCredentialState(id, requestScope).pipe(
+          Effect.map((stored) =>
+            stored?.state === "mismatch" || stored?.state === "unresolvable" ? stored.message : undefined,
+          ),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              logFailure(
+                self.opts.logger,
+                "credential shape read failed",
+                failureRecord({ connector: id }, causeError(cause)),
+              );
+              return undefined;
             }),
-            Effect.catchCause((cause) =>
-              Effect.sync(() => {
-                logFailure(
-                  self.opts.logger,
-                  "credential shape read failed",
-                  failureRecord({ connector: id }, causeError(cause)),
-                );
-                return undefined;
-              }),
-            ),
-          );
-        }),
+          ),
+        ),
+      credentialReadyFor: (self, id, requestScope) =>
+        self.storedCredentialState(id, requestScope).pipe(
+          Effect.map((stored) => stored?.state === "valid"),
+          Effect.orElseSucceed(() => false),
+        ),
       statusFor: (self, id, baseUrl, requestScope = {}, callOptions = {}, scope) =>
         Effect.suspend(() => {
           const connector = self.connectors.get(id);
@@ -1784,21 +1831,13 @@ export class Registry implements RegistryView {
             self.withCatalogObservations(id, baseUrl, status, scope);
           return duringViewEffect(ctx, () =>
             Effect.gen(function* () {
-              if (connector.credential) {
-                // Memoized per request: this read only picks the status shown.
-                // The probe that follows reads the credential it sends fresh.
-                const vault = self.opts.credentialVault;
-                const stored = yield* Effect.tryPromise({
-                  try: () =>
-                    vault
-                      ? readStoredCredential(vault, requestReads(requestScope), id, self.opts.credentialOwner)
-                      : Promise.resolve(null),
-                  catch: (error) => error,
-                });
-                const shape = storedCredentialShape(connector.credential, storedFields(stored));
-                if (shape.state === "missing") return withObservations(ownStatus({ state: "credential_required" }));
-                if (shape.state === "mismatch") return withObservations(ownStatus({ state: "auth_required" }));
-              }
+              // Memoized per request: this read only picks the status shown.
+              // The probe that follows reads the credential it sends fresh.
+              const stored = yield* self.storedCredentialState(id, requestScope);
+              if (stored?.state === "missing") return withObservations(ownStatus({ state: "credential_required" }));
+              if (stored?.state === "mismatch") return withObservations(ownStatus({ state: "auth_required" }));
+              if (stored?.state === "unresolvable")
+                return withObservations(ownStatus({ state: "auth_required", message: stored.message }));
               if (connector.status) {
                 yield* attachForwardedCredential(ctx, connector);
                 return withObservations(yield* authInvoke<ConnectorStatus>(connector, "status", [ctx]));
@@ -1989,6 +2028,10 @@ class ScopedRegistryView implements RegistryView {
     return runEdge(registryEdgeProgram(ScopedRegistryView.prototype, this, "credentialDriftFor", id, requestScope));
   }
 
+  credentialReadyFor(id: string, requestScope?: object): Promise<boolean> {
+    return runEdge(registryEdgeProgram(ScopedRegistryView.prototype, this, "credentialReadyFor", id, requestScope));
+  }
+
   observedOutputSchema(connectorId: string, definition: ToolDef): ToolDef["outputSchema"] | undefined {
     return this.registryFor(connectorId)?.observedOutputSchema(connectorId, definition);
   }
@@ -2088,6 +2131,11 @@ class ScopedRegistryView implements RegistryView {
           return registry
             ? registryProgram(registry, "credentialDriftFor", id, requestScope)
             : Effect.succeed(undefined);
+        }),
+      credentialReadyFor: (self, id, requestScope) =>
+        Effect.suspend(() => {
+          const registry = self.registryFor(id);
+          return registry ? registryProgram(registry, "credentialReadyFor", id, requestScope) : Effect.succeed(false);
         }),
       statusFor: (self, ...args) =>
         Effect.suspend(() => {

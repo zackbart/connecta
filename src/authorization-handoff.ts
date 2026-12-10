@@ -1,7 +1,6 @@
 import { handoffInHand, routePhrases } from "./agent-routes.js";
 import type { AgentRouteNames } from "./types.js";
 import { upwardStep } from "./upward.js";
-import type { ConnectorCredentialValues } from "./types.js";
 import { authCall, authInvoke, authFlow, registerAuth } from "./auth/native.js";
 import { Context, Deferred, Effect, Exit, Scheduler } from "effect";
 import { forkRequest, fromSignal, runEdge } from "./runtime/run.js";
@@ -207,17 +206,15 @@ const authorizeConnectorNative = /* @__PURE__ */ registerAuth(
   authorizeConnector,
   function (...args: Parameters<typeof authorizationHandoff>) {
     return authFlow<AuthorizeConnectorResult>(function* () {
-      const [registry, baseUrl, requestScope, , input] = args;
+      const [registry, , requestScope, , input] = args;
       const handoff = yield* upwardStep(authCall<AuthorizationHandoff>(authorizationHandoff, [...args]));
       const connector = registry.getConnector(input.connector)!;
       if (connector.startAuth || !connector.credential) return handoff;
-      const ctx = registry.contextFor(connector.id, baseUrl, requestScope);
       try {
-        const values = yield* upwardStep(
-          authCall<ConnectorCredentialValues | null | undefined>(ctx.credential?.getAll, [], ctx.credential),
+        const ready = yield* upwardStep(
+          authCall<boolean>(registry.credentialReadyFor, [connector.id, requestScope], registry),
         );
-        const fields = connector.credential.fields?.map((field) => field.name) ?? ["value"];
-        if (values && fields.every((field) => typeof values[field] === "string" && values[field]!.length > 0)) {
+        if (ready) {
           // A later HTTP request cannot know whether a previous call rejected this
           // key. Keep its recovery fields and state the condition, without probing.
           return {
@@ -229,7 +226,7 @@ const authorizeConnectorNative = /* @__PURE__ */ registerAuth(
           };
         }
       } catch {
-        // An unreadable or declaration-mismatched slot needs operator repair.
+        // An unreadable slot needs operator repair.
       }
       return handoff;
     });

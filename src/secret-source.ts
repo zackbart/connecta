@@ -50,11 +50,18 @@ export interface SecretSource {
   readonly allow: readonly string[];
   /** The resolution deadline in milliseconds. Default 10000. */
   readonly timeoutMs?: number;
-  /** Check a reference's syntax without resolving it. Never throws. */
+  /**
+   * Check a reference's syntax without resolving it. Never throws. Connecta
+   * admits only a reference that starts with `<scheme>:` and holds no `%`,
+   * `\`, `?`, `#`, control character or `.`/`..` path segment, whatever
+   * this reports.
+   */
   check(reference: string): SecretReferenceCheck;
   /**
-   * Resolve one reference to its value. Rejects with a `SecretSourceError`
-   * for a known failure, and stops its work when `signal` aborts.
+   * Resolve one reference to its value, exactly as stored and without
+   * surrounding whitespace: connecta refuses a value that has any. Rejects
+   * with a `SecretSourceError` for a known failure, and stops its work when
+   * `signal` aborts.
    */
   resolve(reference: string, options: SecretResolveOptions): Promise<string>;
 }
@@ -84,6 +91,10 @@ export function secretSourceProblem(value: unknown): string | undefined {
   ) {
     return "allow must list at least one vault or reference prefix";
   }
+  const scheme = source.scheme;
+  if ((source.allow as string[]).some((entry) => entry.endsWith("/") && !entry.startsWith(`${scheme}:`))) {
+    return `allow prefixes must start with "${scheme}:"`;
+  }
   if (
     source.timeoutMs !== undefined &&
     (typeof source.timeoutMs !== "number" || !Number.isInteger(source.timeoutMs) || source.timeoutMs < 1)
@@ -108,8 +119,25 @@ export function assertSecretSources(sources: readonly SecretSource[] | undefined
   }
 }
 
+const UNSAFE_REFERENCE_CHARACTERS = new Set(["%", "\\", "?", "#"]);
+
+function unsafeReference(reference: string): boolean {
+  for (const character of reference) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || UNSAFE_REFERENCE_CHARACTERS.has(character)) return true;
+  }
+  return false;
+}
+
 /** A reference's verdict before any store is asked: its syntax, then the allowlist. */
 export function admitReference(source: SecretSource, reference: string): "ok" | "invalid" | "outside_allowlist" {
+  if (
+    !reference.startsWith(`${source.scheme}:`) ||
+    unsafeReference(reference) ||
+    reference.split("/").some((segment) => segment === "." || segment === "..")
+  ) {
+    return "invalid";
+  }
   let checked: SecretReferenceCheck;
   try {
     checked = source.check(reference);
@@ -117,7 +145,6 @@ export function admitReference(source: SecretSource, reference: string): "ok" | 
     return "invalid";
   }
   if (!checked?.ok || typeof checked.vault !== "string") return "invalid";
-  if (reference.split("/").some((segment) => segment === "." || segment === "..")) return "invalid";
   const allowed = source.allow.some((entry) =>
     entry.endsWith("/") ? reference.startsWith(entry) : entry === checked.vault,
   );

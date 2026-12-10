@@ -9,12 +9,13 @@ import {
   type CredentialVerification,
 } from "../credential-verification.js";
 import { closeScope } from "../runtime/connector-scope.js";
-import { runEdge, withDeadlineEffect } from "../runtime/run.js";
+import { withDeadlineEffect } from "../runtime/run.js";
 import type { CredentialBindings } from "../credential-contract.js";
-import { offersReferences, type StoredCredential } from "../credential-reads.js";
-import { resolveCredential, secretSourceMap } from "../secret-resolution.js";
+import { offersReferences, readCandidateIn, type StoredCredential } from "../credential-reads.js";
+import { ConnectorCallError } from "../errors.js";
+import { secretSourceMap } from "../secret-resolution.js";
 import { admitReference, type SecretSources } from "../secret-source.js";
-import type { ConnectorCredentialConfig, ConnectorCredentialValues } from "../types.js";
+import type { ConnectorCredentialConfig, ConnectorCredentialValues, CredentialFailureClass } from "../types.js";
 import { authorizedPerson, refuse, serveOperator, managementRegistry, type Answer } from "./operator.js";
 import { boundedText, mayManageConnector, isSameOrigin, msg, privateJson, type RouteContext } from "./shared.js";
 
@@ -23,6 +24,9 @@ interface CredentialInput {
   values: ConnectorCredentialValues;
   bindings: CredentialBindings;
 }
+
+/** A test's result: `ok`, the vendor's failure class, or a secret source that produced no value. */
+type TestOutcome = "ok" | CredentialFailureClass | { failure: "source"; message: string; retryable: boolean };
 
 type CredentialBody = { value?: unknown; values?: unknown; binding?: unknown; bindings?: unknown };
 
@@ -198,30 +202,42 @@ function credentialRequest(
     /**
      * Run the connector's test hook on `candidate` — the stored credential or
      * an unsaved candidate, which stays in this request's memory — under the
-     * deployment's probe deadline. Bound fields are resolved first, inside
-     * that deadline, and the hook receives the resolved values; the hook's
-     * context shares the resolution's request, so a read through
-     * `ctx.credential` does not resolve again. Settles to an outcome class and never
-     * fails: whatever goes wrong is the test's result, not the route's. Each
-     * run gets its own context and request scope, so concurrent tests share
-     * no connection.
+     * deployment's probe deadline. The test's context reads `candidate`, never
+     * the vault: bound fields are resolved first, inside that deadline, and
+     * the hook and `ctx.credential` both see the resolved values, resolved
+     * once. Settles to an outcome and never fails: whatever goes wrong is the
+     * test's result, not the route's. A secret source that cannot produce a
+     * value settles to `source` with the resolution's own message, which
+     * names the source and field and never the reference or the store's
+     * text; the vendor is not asked. Each run gets its own context and
+     * request scope, so concurrent tests share no connection.
      *
-     * Only the class leaves. A hook's message, and anything it throws, can
-     * quote the downstream's reply, and that reply can quote the credential
-     * it just rejected — so neither the page nor the log repeats it (INV-6):
-     * the page says fixed copy for the class, and the log records a
-     * failure's class.
+     * Otherwise only the class leaves. A hook's message, and anything it
+     * throws, can quote the downstream's reply, and that reply can quote the
+     * credential it just rejected — so neither the page nor the log repeats
+     * it (INV-6): the page says fixed copy for the class, and the log records
+     * a failure's class.
      */
     const runTest = (mode: "single" | "multiple", candidate: StoredCredential) => {
       const timeoutError = new Error("credential test timed out");
       return withDeadlineEffect(
         (signal) => {
           const request = {};
+          readCandidateIn(request, candidate);
           const ctx = registry.contextFor(connectorId, baseUrl, request, { signal });
           const releaseCleanup = claimConnectorScopeCleanup(ctx, connectorId);
           return Effect.tryPromise({
-            try: async () => {
-              const values = await runEdge(resolveCredential(sources, candidate, { request, signal, personal }));
+            try: async (): Promise<TestOutcome> => {
+              let values: ConnectorCredentialValues;
+              try {
+                values = (await ctx.credential!.getAll())!;
+              } catch (error) {
+                if (signal.reason === timeoutError) return "timeout";
+                if (error instanceof ConnectorCallError) {
+                  return { failure: "source", message: error.message, retryable: error.retryable };
+                }
+                throw error;
+              }
               const result =
                 mode === "multiple"
                   ? await connector.testCredentials!(values, ctx)
@@ -250,7 +266,7 @@ function credentialRequest(
           logFailure(opts.config.logger, "credential test threw", failureRecord({ connector: connectorId }, error));
           return Effect.succeed(credentialFailureClass(error));
         }),
-        Effect.map((outcome) => {
+        Effect.map((outcome): TestOutcome => {
           if (outcome !== "ok")
             logFailure(opts.config.logger, "credential test failed", failureRecord({ connector: connectorId }));
           return outcome;
@@ -329,6 +345,7 @@ function credentialRequest(
         return privateJson({ error: shape.message, problem: "credential_mismatch" }, { status: 409 });
       }
       const outcome = yield* runTest(mode, { values: stored.values!, bindings: stored.bindings });
+      if (typeof outcome === "object") return privateJson({ ok: false, ...outcome });
       if ("metadata" in stored) yield* record(outcome, stored.metadata.revision);
       return privateJson(outcome === "ok" ? { ok: true } : { ok: false, failure: outcome });
     }
@@ -346,6 +363,7 @@ function credentialRequest(
         const { mode, mismatch } = credentialTestRule(connector);
         if (!mode) return yield* untestable(mismatch);
         const outcome = yield* runTest(mode, { values: input.values, bindings: input.bindings });
+        if (typeof outcome === "object") return privateJson({ saved: false, ...outcome });
         if (outcome !== "ok") return privateJson({ saved: false, failure: outcome });
       }
       const metadata = yield* Effect.tryPromise({

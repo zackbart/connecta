@@ -7,8 +7,11 @@ import { checkSecretSource, CredentialVault, encryptedCredentialVault } from "..
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
-import { secretSourceMap } from "../src/secret-resolution.js";
-import { SecretSourceError, type SecretSource } from "../src/secret-source.js";
+import { credentialSaveTestNotice, credentialTestNotice } from "../src/operator-ui/view.js";
+import { requestOwner } from "../src/runtime/request-scope.js";
+import { runEdge } from "../src/runtime/run.js";
+import { resolveCredential, secretSourceMap } from "../src/secret-resolution.js";
+import { admitReference, SecretSourceError, type SecretSource } from "../src/secret-source.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { credentialKeys } from "../src/storage/keys.js";
 import type { Connector, ConnectorContext, Executor, KVStorage, Logger } from "../src/types.js";
@@ -23,6 +26,9 @@ import {
   makeRegistry,
 } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
+import { connectorWith } from "./fixtures/connectors.js";
+import { textOf } from "./fixtures/meta-tools.js";
+import { scriptedExecutor } from "./fixtures/misc.js";
 import { fakeSecretSource, type FakeSecretSource } from "./helpers/secret-source.js";
 
 const RESOLVED = "sk_bound_9fQ2xL7mZr4Tw";
@@ -149,6 +155,39 @@ describe("the SecretSource contract", () => {
         invalid: "nope",
       }),
     ).rejects.toThrow(/already aborted/);
+  });
+
+  it("admits only the source's scheme and refuses text a store could decode outside a prefix", () => {
+    const permissive: SecretSource = {
+      ...fakeSecretSource({ allow: ["fake://team/crm/"] }),
+      check: () => ({ ok: true, vault: "team" }),
+    };
+    expect(admitReference(permissive, "fake://team/crm/api-key")).toBe("ok");
+    for (const escape of [
+      "fake://team/crm/%2e%2e/%2e%2e/private/x",
+      "fake://team/crm/..%2f..%2fprivate/x",
+      "fake://team/crm/x\\..\\..\\private",
+      "fake://team/crm/x?vault=private",
+      "fake://team/crm/x#private",
+      "fake://team/crm/x\u0000",
+      "fake://team/crm/../private/x",
+      "fake://team/crm/./x",
+      "other://team/crm/x",
+      "xfake://team/crm/x",
+    ]) {
+      expect(admitReference(permissive, escape), escape).toBe("invalid");
+    }
+  });
+
+  it("construction refuses an allow prefix in another scheme", () => {
+    expect(() =>
+      createTestConnecta({
+        connectors: [],
+        storage: memoryStorage(),
+        vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+        secretSources: [fakeSecretSource({ allow: ["other://team/"] })],
+      }),
+    ).toThrow(/allow prefixes must start with "fake:"/);
   });
 
   it("INV-11: construction refuses repeated ids, malformed sources, and a vault that stores no bindings", () => {
@@ -341,6 +380,149 @@ describe("resolving bound credentials", () => {
     expect((await call(registry)).error!.message).toMatch(/shorter than 8 characters/);
   });
 
+  it("refuses a resolved value with surrounding whitespace, so no trimmed form shorter than eight characters is sent", async () => {
+    for (const value of ["abcdefg\n", ` ${RESOLVED}`, `${RESOLVED}\n`]) {
+      const { registry } = await boundRegistry({ value });
+      const { error } = await call(registry);
+      expect(error).toMatchObject({ code: "auth_required", retryable: false });
+      expect(error!.message).toMatch(/leading or trailing whitespace/);
+    }
+  });
+
+  const STORED = {
+    values: { email: "alice@example.com" },
+    bindings: { apiKey: { source: "fake", reference: REFERENCE } },
+  };
+  const reader = (source: FakeSecretSource, request: object) => (signal?: AbortSignal) =>
+    runEdge(
+      resolveCredential(secretSourceMap([source]), STORED, { request, signal, personal: false, config: CREDENTIAL }),
+    );
+
+  it("a reader's abort leaves the request's one resolution to its other readers", async () => {
+    let release!: (value: string) => void;
+    const until = new Promise<string>((resolve) => (release = resolve));
+    const source = fakeSecretSource({ entries: { [REFERENCE]: { until } } });
+    const read = reader(source, {});
+    const first = new AbortController();
+    const abandoned = read(first.signal);
+    const kept = read(new AbortController().signal);
+    await vi.waitFor(() => expect(source.calls).toHaveLength(1));
+    first.abort();
+    await expect(abandoned).rejects.toMatchObject({ code: "unavailable", retryable: true });
+    expect(source.signals[0]!.aborted).toBe(false);
+    release(RESOLVED);
+    await expect(kept).resolves.toMatchObject({ apiKey: RESOLVED });
+    await expect(read()).resolves.toMatchObject({ apiKey: RESOLVED });
+    expect(source.calls).toEqual([REFERENCE]);
+  });
+
+  it("the last reader leaving stops the source, and the request never asks it again", async () => {
+    const source = fakeSecretSource({ entries: { [REFERENCE]: { hang: true } } });
+    const read = reader(source, {});
+    const [a, b] = [new AbortController(), new AbortController()];
+    const readers = [read(a.signal), read(b.signal)];
+    await vi.waitFor(() => expect(source.calls).toHaveLength(1));
+    a.abort();
+    expect(source.signals[0]!.aborted).toBe(false);
+    b.abort();
+    await Promise.allSettled(readers);
+    expect(source.signals[0]!.aborted).toBe(true);
+    await expect(read()).rejects.toMatchObject({ code: "unavailable" });
+    expect(source.calls).toEqual([REFERENCE]);
+  });
+
+  it("the request ending stops its resolution", async () => {
+    const source = fakeSecretSource({ entries: { [REFERENCE]: { hang: true } } });
+    const request = {};
+    const pending = reader(source, request)(new AbortController().signal);
+    await vi.waitFor(() => expect(source.calls).toHaveLength(1));
+    requestOwner(request).close();
+    await expect(pending).rejects.toMatchObject({ code: "unavailable" });
+    expect(source.signals[0]!.aborted).toBe(true);
+  });
+
+  it("ignores a stale binding for a field the connector no longer declares", async () => {
+    const storage = memoryStorage();
+    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    await vault.setBound(
+      "crm",
+      { email: "alice@example.com" },
+      {
+        apiKey: { source: "fake", reference: REFERENCE },
+        legacy: { source: "retired", reference: "retired://old/key" },
+      },
+      "alice",
+    );
+    const source = fakeSecretSource({ entries: { [REFERENCE]: RESOLVED } });
+    const registry = makeRegistry(
+      [crm(async (ctx) => ({ fields: Object.keys((await ctx.credential!.getAll())!).sort() }))],
+      { storage, credentialVault: vault, secretSources: secretSourceMap([source]) },
+    );
+    expect(await call(registry)).toEqual({ fields: ["apiKey", "email"] });
+    expect((await registry.statusFor("crm", BASE, {})).state).toBe("ok");
+    expect(await registry.credentialDriftFor("crm", {})).toBeUndefined();
+  });
+
+  it("a built-in vault with its own getAll reads a bound credential's values and bindings from one save", async () => {
+    const SECOND = "fake://team/crm/second-key";
+    class SavingVault extends CredentialVault {
+      override async getAll(connectorId: string, owner?: string) {
+        const values = await super.getAll(connectorId, owner);
+        await super.setBound(
+          connectorId,
+          { email: "bob@example.com" },
+          { apiKey: { source: "fake", reference: SECOND } },
+          "bob",
+          owner,
+        );
+        return values;
+      }
+    }
+    const storage = memoryStorage();
+    const vault = new SavingVault(storage, CREDENTIAL_KEY);
+    await vault.setBound(
+      "crm",
+      { email: "alice@example.com" },
+      { apiKey: { source: "fake", reference: REFERENCE } },
+      "alice",
+    );
+    const source = fakeSecretSource({ entries: { [REFERENCE]: RESOLVED, [SECOND]: "sk_second_4Hn8pQ2wRt" } });
+    const registry = makeRegistry(
+      [
+        crm(async (ctx) => {
+          const values = (await ctx.credential!.getAll())!;
+          return { alice: values.email === "alice@example.com", first: values.apiKey === RESOLVED };
+        }),
+      ],
+      { storage, credentialVault: vault, secretSources: secretSourceMap([source]) },
+    );
+    expect(await call(registry)).toEqual({ alice: true, first: true });
+  });
+
+  it("refuses a binding on a personal credential at resolution without asking the source", async () => {
+    const storage = memoryStorage();
+    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    await vault.setBound(
+      "crm",
+      { email: "alice@example.com" },
+      { apiKey: { source: "fake", reference: REFERENCE } },
+      "alice",
+      "owner-alice",
+    );
+    const source = fakeSecretSource({ entries: { [REFERENCE]: RESOLVED } });
+    const registry = makeRegistry([{ ...crm(), authScope: "personal" }], {
+      storage,
+      credentialVault: vault,
+      secretSources: secretSourceMap([source]),
+      credentialOwner: "owner-alice",
+    });
+    const { error } = await call(registry);
+    expect(error).toMatchObject({ code: "auth_required", retryable: false });
+    expect(error!.message).toMatch(/personal credential cannot be read from a secret source/);
+    expect((await registry.statusFor("crm", BASE, {})).state).toBe("auth_required");
+    expect(source.calls).toEqual([]);
+  });
+
   const failures: Array<
     [string, { entry?: unknown; allow?: string[]; sources?: "none"; timeoutMs?: number }, string, boolean]
   > = [
@@ -377,12 +559,14 @@ describe("resolving bound credentials", () => {
     const controller = new AbortController();
     const pending = call(registry, controller.signal);
     await vi.waitFor(() => expect(source.calls).toHaveLength(1));
+    expect(source.signals[0]!.aborted).toBe(false);
     controller.abort();
     const settled = await Promise.race([
       pending.then(() => "settled"),
       new Promise((resolve) => setTimeout(() => resolve("stalled"), 2_000)),
     ]);
     expect(settled).toBe("settled");
+    expect(source.signals[0]!.aborted).toBe(true);
   });
 
   it("INV-6: resolved values, references and source text never reach storage, activity, logs or failure records", async () => {
@@ -411,6 +595,53 @@ describe("resolving bound credentials", () => {
     expect(source.calls).toEqual([]);
   });
 
+  it.each([
+    ["a removed source", "removed"],
+    ["a reference its allowlist no longer admits", "narrowed"],
+  ])("INV-10: status and drift report %s without asking the source", async (_label, setup) => {
+    const source = fakeSecretSource({
+      allow: setup === "narrowed" ? ["other"] : ["team"],
+      entries: { [REFERENCE]: RESOLVED },
+    });
+    const { registry } = await boundRegistry({ source, sources: setup === "removed" ? [] : [source] });
+    const scope = {};
+    const status = await registry.statusFor("crm", BASE, scope);
+    expect(status).toMatchObject({ state: "auth_required", message: expect.stringContaining('"apiKey"') });
+    expect(await registry.credentialDriftFor("crm", scope)).toMatch(/"apiKey"/);
+    expect(JSON.stringify(status)).not.toContain("crm/api-key");
+    expect(textOf(await createMetaTools(registry, BASE).authorizeConnector({ connector: "crm" }))).not.toMatchObject({
+      recovery: "ready",
+    });
+    expect(source.calls).toEqual([]);
+  });
+
+  it("authorize_connector counts a bound field as present without asking the source", async () => {
+    const source = fakeSecretSource({ entries: { [REFERENCE]: "locked" } });
+    const { registry } = await boundRegistry({ source });
+    expect(textOf(await createMetaTools(registry, BASE).authorizeConnector({ connector: "crm" }))).toMatchObject({
+      recovery: "ready",
+    });
+    expect(source.calls).toEqual([]);
+  });
+
+  it("INV-5: a resolved value is redacted from a retained result read back through connecta.result", async () => {
+    const { registry } = await boundRegistry({
+      connector: crm(async (ctx) => ({ key: await ctx.credential!.get("apiKey"), pad: "x".repeat(120_000) })),
+    });
+    const direct = await createMetaTools(registry, BASE).callTool({ address: "crm.read", resultMode: "value" });
+    expect(JSON.stringify(direct)).not.toContain(RESOLVED);
+    const { resultId } = direct.structuredContent!.data as { resultId: string };
+    const read = await createExecuteTool(
+      registry,
+      BASE,
+      scriptedExecutor((fns) => fns.result!(resultId, { offset: 0 })),
+      recordingLogger().logger,
+    )({ code: "async () => await connecta.result(id)" });
+    const text = JSON.stringify(read);
+    expect(text).toContain("[redacted]");
+    expect(text).not.toContain(RESOLVED);
+  });
+
   it("a status probe that sends the credential resolves it", async () => {
     const connector: Connector = {
       ...crm(),
@@ -436,19 +667,27 @@ describe("binding credentials through the operator routes", () => {
       tools: [],
     });
 
-  function app(options: { vault?: Vault; sources?: SecretSource[] } = {}) {
+  function app(
+    options: {
+      vault?: (storage: KVStorage) => Vault;
+      sources?: SecretSource[];
+      connectors?: Connector[];
+      access?: Pick<Parameters<typeof createTestConnecta>[0], "maintainers" | "pools">;
+    } = {},
+  ) {
     const storage = memoryStorage();
     const source = fakeSecretSource({
-      entries: { [REFERENCE]: RESOLVED, "fake://team/wrong": "a-wrong-secret-value" },
+      entries: { [REFERENCE]: RESOLVED, "fake://team/wrong": "a-wrong-secret-value", "fake://team/locked": "locked" },
     });
     tested.length = 0;
     const connecta = createTestConnecta({
-      connectors: [single(), single("personal")],
+      connectors: options.connectors ?? [single(), single("personal")],
       auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
       storage,
       publicUrl: BASE,
-      vault: options.vault ?? encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: options.vault?.(storage) ?? encryptedCredentialVault(storage, CREDENTIAL_KEY),
       ...(options.sources !== undefined ? { secretSources: options.sources } : { secretSources: [source] }),
+      ...options.access,
     });
     return { connecta, storage, source };
   }
@@ -492,7 +731,13 @@ describe("binding credentials through the operator routes", () => {
       binding: { source: "fake", reference: "fake://team/absent" },
       verify: "test",
     });
-    expect(await failed.json()).toEqual({ saved: false, failure: "rejected" });
+    expect(await failed.json()).toEqual({
+      saved: false,
+      failure: "source",
+      message:
+        'Secret source "Fake store" refused the reference bound to credential field "value". An operator must fix the entry or replace the reference.',
+      retryable: false,
+    });
     expect(await storage.list("")).not.toContain(credentialKeys.credential("vaulted"));
 
     const saved = await put(connecta, "/ui/credentials/vaulted", {
@@ -500,7 +745,7 @@ describe("binding credentials through the operator routes", () => {
       verify: "test",
     });
     expect(await saved.json()).toMatchObject({ saved: true, verification: { outcome: "ok" } });
-    expect(tested.at(-1)).toEqual([RESOLVED, RESOLVED]);
+    expect(tested).toEqual([[RESOLVED, RESOLVED]]);
     expect(source.calls).toEqual(["fake://team/absent", REFERENCE]);
   });
 
@@ -516,19 +761,123 @@ describe("binding credentials through the operator routes", () => {
     expect(source.calls).toEqual([REFERENCE]);
   });
 
-  it("refuses an unknown source, a malformed reference and one outside the allowlist at save", async () => {
-    const { connecta, source } = app();
-    for (const [binding, message] of [
-      [{ source: "missing", reference: REFERENCE }, /unknown secret source/],
-      [{ source: "fake", reference: "not a reference" }, /not valid for secret source "Fake store"/],
-      [{ source: "fake", reference: PRIVATE }, /does not allow that reference/],
-      [{ source: "fake", reference: "fake://team/../private/crm" }, /not valid/],
+  it.each(["test", "skip"])(
+    "refuses an unknown source, a malformed reference and one outside the allowlist at save (verify %s)",
+    async (verify) => {
+      const { connecta, source, storage } = app();
+      for (const [binding, message] of [
+        [{ source: "missing", reference: REFERENCE }, /unknown secret source/],
+        [{ source: "fake", reference: "not a reference" }, /not valid for secret source "Fake store"/],
+        [{ source: "fake", reference: PRIVATE }, /does not allow that reference/],
+        [{ source: "fake", reference: "fake://team/../private/crm" }, /not valid/],
+        [{ source: "fake", reference: "fake://team/%2e%2e/private/crm" }, /not valid/],
+      ] as const) {
+        const response = await put(connecta, "/ui/credentials/vaulted", { binding, verify });
+        expect(response.status).toBe(400);
+        expect(((await response.json()) as { error: string }).error).toMatch(message);
+      }
+      expect(source.calls).toEqual([]);
+      expect(await storage.list("")).not.toContain(credentialKeys.credential("vaulted"));
+    },
+  );
+
+  it("the Test route reports a secret source's failure as the store's, not the vendor's, and records nothing", async () => {
+    const { connecta, storage } = app();
+    for (const [reference, message, retryable] of [
+      ["fake://team/absent", /refused the reference bound to credential field "value"/, false],
+      ["fake://team/locked", /is locked, so credential field "value" could not be read/, true],
     ] as const) {
-      const response = await put(connecta, "/ui/credentials/vaulted", { binding, verify: "test" });
-      expect(response.status).toBe(400);
-      expect(((await response.json()) as { error: string }).error).toMatch(message);
+      await put(connecta, "/ui/credentials/vaulted", { binding: { source: "fake", reference }, verify: "skip" });
+      const before = await Promise.all((await storage.list("")).map((key) => storage.get(key)));
+      const response = await credentialRequest(connecta, "/ui/credentials/vaulted/test", { method: "POST" });
+      const answer = (await response.json()) as Record<string, unknown>;
+      expect(answer).toMatchObject({
+        ok: false,
+        failure: "source",
+        message: expect.stringMatching(message),
+        retryable,
+      });
+      expect(JSON.stringify(answer)).not.toContain(reference);
+      expect(await Promise.all((await storage.list("")).map((key) => storage.get(key)))).toEqual(before);
     }
+    expect(tested).toEqual([]);
+  });
+
+  it("the page shows a secret source's own reason, offering an unverified save only when it may pass", () => {
+    const locked = 'Secret source "Fake store" is locked, so credential field "value" could not be read.';
+    expect(credentialTestNotice("vaulted", { ok: false, failure: "source", message: locked }).message).toBe(locked);
+    expect(credentialSaveTestNotice("vaulted", { failure: "source", message: locked, retryable: true }).message).toBe(
+      `Not saved. ${locked} You can save it anyway, unverified.`,
+    );
+    expect(
+      credentialSaveTestNotice("vaulted", { failure: "source", message: "Refused.", retryable: false }).message,
+    ).toBe("Not saved. Refused.");
+  });
+
+  it("a custom test hook reading ctx.credential sees the candidate, resolved once, never the saved credential", async () => {
+    const seen: unknown[] = [];
+    const custom = connectorWith({
+      id: "custom",
+      kind: "api",
+      description: "Custom",
+      credential: { label: "API token" },
+      testCredential: async (value, ctx) => {
+        const read = await ctx.credential!.get();
+        const again = await ctx.credential!.getAll();
+        seen.push(read);
+        return { ok: read === value && again?.value === value };
+      },
+    });
+    const { connecta, source } = app({ connectors: [custom] });
+    await put(connecta, "/ui/credentials/custom", { value: "old-saved-secret-1", verify: "skip" });
+    const plain = await put(connecta, "/ui/credentials/custom", { value: "new-candidate-secret-2", verify: "test" });
+    expect(await plain.json()).toMatchObject({ saved: true, verification: { outcome: "ok" } });
+    const bound = await put(connecta, "/ui/credentials/custom", {
+      binding: { source: "fake", reference: REFERENCE },
+      verify: "test",
+    });
+    expect(await bound.json()).toMatchObject({ saved: true, verification: { outcome: "ok" } });
+    expect(source.calls).toEqual([REFERENCE]);
+    const stored = await credentialRequest(connecta, "/ui/credentials/custom/test", { method: "POST" });
+    expect(await stored.json()).toEqual({ ok: true });
+    expect(seen).toEqual(["new-candidate-secret-2", RESOLVED, RESOLVED]);
+    expect(source.calls).toEqual([REFERENCE, REFERENCE]);
+  });
+
+  it("the Test route refuses a personal credential's binding at resolution", async () => {
+    class PersonalBindingVault extends CredentialVault {
+      override async snapshot(connectorId: string, owner?: string) {
+        const saved = await super.snapshot(connectorId, owner);
+        return saved && connectorId === "notes"
+          ? { ...saved, values: {}, bindings: { value: { source: "fake", reference: REFERENCE } } }
+          : saved;
+      }
+    }
+    const { connecta, source } = app({ vault: (storage) => new PersonalBindingVault(storage, CREDENTIAL_KEY) });
+    expect((await put(connecta, "/ui/credentials/notes", { value: "personal-secret-1", verify: "skip" })).status).toBe(
+      200,
+    );
+    const response = await credentialRequest(connecta, "/ui/credentials/notes/test", { method: "POST" });
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      failure: "source",
+      message: expect.stringMatching(/personal credential cannot be read from a secret source/),
+    });
     expect(source.calls).toEqual([]);
+    expect(tested).toEqual([]);
+  });
+
+  it("INV-4: refuses a binding write from a signed-in person who is not a maintainer", async () => {
+    const { connecta, source, storage } = app({
+      access: { maintainers: ["user_maintainer"], pools: { team: { tools: ["vaulted"], members: ["user_123"] } } },
+    });
+    const response = await put(connecta, "/ui/credentials/vaulted", {
+      binding: { source: "fake", reference: REFERENCE },
+      verify: "skip",
+    });
+    expect(response.status).toBe(403);
+    expect(source.calls).toEqual([]);
+    expect(await storage.list("")).not.toContain(credentialKeys.credential("vaulted"));
   });
 
   it("refuses a reference on a personal credential", async () => {
@@ -553,7 +902,7 @@ describe("binding credentials through the operator routes", () => {
       delete: (...args) => inner.delete(...args),
     };
     expect(offersReferences(plain)).toBe(false);
-    const { connecta } = app({ vault: plain, sources: [] });
+    const { connecta } = app({ vault: () => plain, sources: [] });
     const response = await put(connecta, "/ui/credentials/vaulted", {
       binding: { source: "fake", reference: REFERENCE },
       verify: "skip",

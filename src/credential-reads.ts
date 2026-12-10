@@ -54,9 +54,10 @@ export interface StoredCredential {
 }
 
 /**
- * The stored values and, from a vault that offers references, the bindings
- * of the same save. A vault without bindings, or a built-in vault whose
- * `getAll` is overridden, answers its values through `getAll`.
+ * The stored values and bindings of one save. A vault without bindings
+ * answers through `getAll`. A vault that offers references answers through
+ * `snapshot`, except that a built-in vault whose `getAll` is overridden
+ * answers an unbound credential through that override.
  */
 export async function readStoredCredential(
   vault: CredentialVault,
@@ -66,15 +67,29 @@ export async function readStoredCredential(
   fresh = false,
 ): Promise<StoredCredential | null> {
   const reader = credentialReads(vault, reads, fresh);
-  const registered = readers.get(vault);
-  const ownGetAll = registered !== undefined && vault.getAll !== registered.canonical.getAll;
-  if (!offersReferences(vault) || ownGetAll) {
+  if (!offersReferences(vault)) {
     const values = await reader.getAll(connectorId, owner);
-    if (!values || !offersReferences(vault)) return values && { values, bindings: {} };
-    return { values, bindings: (await reader.snapshot(connectorId, owner))?.bindings ?? {} };
+    return values && { values, bindings: {} };
   }
   const snapshot = await reader.snapshot(connectorId, owner);
-  return snapshot && { values: snapshot.values, bindings: snapshot.bindings ?? {} };
+  const bindings = snapshot?.bindings ?? {};
+  const registered = readers.get(vault);
+  if (Object.keys(bindings).length === 0 && registered && vault.getAll !== registered.canonical.getAll) {
+    const values = await reader.getAll(connectorId, owner);
+    return values && { values, bindings: {} };
+  }
+  return snapshot && { values: snapshot.values, bindings };
+}
+
+const candidates = new WeakMap<object, StoredCredential>();
+
+/** Make every credential read in `request` answer `candidate` instead of the vault: a credential under test. */
+export function readCandidateIn(request: object, candidate: StoredCredential): void {
+  candidates.set(request, candidate);
+}
+
+export function candidateIn(request: object): StoredCredential | undefined {
+  return candidates.get(request);
 }
 
 /** Every stored field name, a bound one counting as present without being resolved. */
