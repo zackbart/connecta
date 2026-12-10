@@ -46,12 +46,12 @@ reads skills and the cached snapshot is due for a refresh. See
 
 ## What it protects
 
-| Boundary         | What Connecta does                                                                                                                             |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Access           | A pool limits the tools its members can reach; it lists only people or only agents.                                                            |
-| Writes           | For tools marked as writes, once a change is sent, Connecta won't automatically send it again.                                                 |
-| Secrets          | Known secrets are redacted from agent output. Enable the credential vault to encrypt stored credentials and OAuth tokens.                      |
-| Read-only access | Read-only access blocks tools marked as writes unless the pool names specific exceptions. A read-only connection blocks its writes everywhere. |
+| Boundary         | What Connecta does                                                                                                                                                               |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Access           | A pool limits the tools its members can reach; it lists only people or only agents.                                                                                              |
+| Writes           | For tools marked as writes, once a change is sent, Connecta won't automatically send it again.                                                                                   |
+| Secrets          | Known secrets are redacted from agent output. Enable the credential vault to encrypt stored credentials and OAuth tokens, or read shared credentials from your own secret store. |
+| Read-only access | Read-only access blocks tools marked as writes unless the pool names specific exceptions. A read-only connection blocks its writes everywhere.                                   |
 
 Read-only protection and single-attempt writes depend on truthful tool labels.
 The AI app using Connecta decides when to ask for approval; a writable pool

@@ -13,6 +13,7 @@ credential contracts; use [deployment setup](./deploying.md) for runnable steps.
 | Lay out an agent's pools                                            | [Organizing an agent's pools](#organizing-an-agents-pools)                                                                                                                                                                                                                                                                                                                 |
 | Set up human sign-in                                                | [Access on Workers](#cloudflare-access-on-workers), [Clerk tokens and sessions](#clerk-oauth-tokens-and-operator-sessions), [Clerk Organizations](#one-clerk-instance-one-organization-per-deployment), [management](#human-authentication-management)                                                                                                                     |
 | Enable credential or connection controls                            | [Management permissions](#management-permissions), [start/restart/disconnect](#starting-restarting-and-disconnecting)                                                                                                                                                                                                                                                      |
+| Read a shared credential from a password manager or secrets store   | [Secret sources](#read-a-credential-from-a-secret-source)                                                                                                                                                                                                                                                                                                                  |
 | Diagnose consent or token refresh                                   | [State at rest](#downstream-oauth-state-at-rest), [callbacks](#consents-and-callbacks), [refreshing before expiry](#refreshing-before-expiry), [refresh failures](#refresh-failures), [response bounds](#downstream-oauth-response-bounds), [safe errors](#what-a-servers-errors-may-say)                                                                                  |
 | Configure a downstream OAuth client or HTTP handler                 | [Client registration](#downstream-oauth-client-registration), [api() OAuth](#downstream-oauth-on-api), [request-local bearer tokens](#request-local-downstream-bearer-tokens), [principal forwarding](#forwarding-the-admitted-principal), [caller forwarding](#forwarding-the-callers-own-credential), [Google hosted MCP](#google-service-account-tokens-and-hosted-mcp) |
 | Review browser or downstream URL boundaries                         | [Origins](#origins), [advertised URLs](#urls-a-downstream-advertises), [one server per grant](#one-server-per-grant)                                                                                                                                                                                                                                                       |
@@ -168,6 +169,9 @@ Failure classes are typed facts, never downstream text:
 | `timeout`     | No answer within the probe deadline.                               |
 | `failed`      | Anything else.                                                     |
 
+A test hook's `ctx.credential` reads the credential under test, the unsaved
+candidate or the stored value, never another save.
+
 A custom hook may return `{ ok: false, failure: "scope" }` to name its class;
 an unclassified failure is `failed`, and a thrown error is classified from its
 `ConnectorCallError` code. Neither the response nor the log carries the value,
@@ -188,6 +192,146 @@ its `metadata` carries a per-save `revision` and, for Test, it implements
 Reading the record is side-effect free: the operator page only reads it,
 never tests the credential or updates the record. OAuth connectors keep no
 verification record; their status is unchanged.
+
+### Read a credential from a secret source
+
+A field of a shared credential can be bound to an entry in an external secret
+store instead of holding a stored value. Connecta reads the entry from the
+store whenever a call, status probe or catalog read sends the credential, so a
+rotation in the store reaches the next call without a save or a restart.
+
+1. Configure each store as a secret source in `secretSources`. Each source has
+   a deployment-unique `id`, a `title` the operator page shows, a reference
+   `scheme`, and an `allow` list: the vault names, or reference prefixes
+   ending in `/` and starting with the source's `<scheme>:`, it may resolve.
+   A reference outside `allow` is refused at save and at every read, so a
+   maintainer cannot bind an entry the deployment never meant to expose.
+   Several sources may share a scheme.
+   Sources need a vault that stores bindings: `encryptedCredentialVault`
+   does; a custom vault must implement `setBound` and return `bindings` from
+   `snapshot`. Construction refuses repeated ids, a malformed source and a
+   vault without those members.
+2. Bind the field. `PUT /ui/credentials/<id>` takes
+   `{ "binding": { "source": "<source id>", "reference": "<reference>" } }`
+   for a single-value slot, or `"bindings": { "<field>": { … } }` beside
+   `"values"` for a multi-field slot, with every declared field in exactly
+   one of the two. A reference names its vault explicitly; a source never
+   falls back to a default vault.
+3. Check the binding with **Test and save** (`verify: "test"`), which
+   resolves the candidate reference and tests the resolved value before
+   storing anything. `verify: "skip"`, which is also what a body without
+   `verify` asks for, stores the binding without resolving it.
+
+```ts
+export default defineConfig((env) => ({
+  // …
+  vault: encryptedCredentialVault(storage, env.CONNECTA_CREDENTIAL_KEY),
+  secretSources: [teamStore({ id: "team", title: "Team store", allow: ["crm"] })],
+}));
+// PUT /ui/credentials/crm
+// { "binding": { "source": "team", "reference": "store://crm/api/credential" }, "verify": "test" }
+```
+
+`teamStore` stands for any value implementing `SecretSource`; this release
+ships the contract, not a store-specific source.
+
+Rules:
+
+- Only a maintainer may save a reference, and only on a shared credential.
+  A personal credential refuses a binding with 403, and a vault that stores no
+  bindings refuses it with 400. Saving checks the source exists, the
+  reference's syntax, and the allowlist; each failure is a 400 naming the
+  field and source.
+- A reference must start with its source's `<scheme>:` and may not contain
+  `%`, `\`, `?`, `#`, a control character, or a `.` or `..` path segment,
+  whatever the source's own `check` says. Connecta refuses it as malformed at
+  save and at every read, so no encoding or separator a store might
+  interpret can lead a prefix in `allow` outside itself.
+- Connecta never decides a field is a reference from its text: a saved value
+  that starts with `op://` or any other scheme stays a value.
+- The binding is stored in the same encrypted record as the credential's
+  values, beside them. A build that predates bindings reads the bound fields
+  as missing and reports a credential mismatch, not a corrupted credential.
+  Downgrading therefore needs the credential saved again with values.
+- Each request resolves a reference at most once. The resolution belongs to
+  the request, not to the call that started it: a call that ends stops only
+  its own wait, and the resolution stops when its request ends, its deadline
+  passes, or every call waiting on it has ended. A stopped resolution is not
+  retried in that request. No resolved value is kept
+  across requests, written to storage, or recorded in activity, logs or
+  failure records. A resolved value joins the request's sent secrets exactly
+  like a stored one: it is redacted from results, retained pages and errors,
+  and a program write that carries it is refused unsent.
+- A resolved value shorter than 8 characters is refused, because it could not
+  be redacted. So is one with leading or trailing whitespace, since a
+  connector may send it trimmed.
+- Only declared fields are resolved. A binding left on a field the connector
+  no longer declares is ignored, so a retired source does not break it.
+- Resolution honors the call's signal and the source's `timeoutMs` (default
+  10000). A credential Test resolves bound fields before the
+  `discovery.probeTimeoutMs` deadline starts, so that deadline times only the
+  service, and a store past its own deadline answers `failure: "source"`.
+- Shape checks (status pre-checks, drift, the operator page's credential
+  card, and `authorize_connector`'s readiness) count a bound field as present
+  without asking the store. `authorize_connector` counts a stored value as
+  present only when it is a nonempty string. Status and drift report `auth_required` with the
+  reason, still without asking the store, when a declared field's binding
+  names a source the deployment no longer configures, a reference its source
+  no longer admits, or sits on a personal credential. A status
+  probe or catalog read that sends the credential does resolve it, so a
+  locked store fails that connector's discovery as well as its calls, and a
+  rotated value moves the connector to a fresh catalog partition.
+- The operator page shows a bound field as its source title and reference,
+  never a masked value. A last verification of a bound credential is shown
+  with its date, since the entry can change after it.
+- Removing a source from `secretSources` leaves its bindings stored; calls
+  report `auth_required` naming the missing source until the source returns
+  or the credential is saved again.
+
+Failures reach the agent as typed call errors that name the source and field,
+never the reference or anything the store said. A credential Test or
+**Test and save** whose source cannot produce a value does not ask the
+service and records no verification: it answers
+`{ "ok": false, "failure": "source", "message": <message>, "retryable": <boolean> }`
+(Test and save: `{ "saved": false, … }` with the same fields), where
+`message` is the call error's text below, so the operator can tell the store
+from the service. The operator page shows that message, and offers
+**Save without testing** when it is retryable.
+
+| Cause                                                                    | Code            | Retryable |
+| ------------------------------------------------------------------------ | --------------- | --------- |
+| The store refused the reference or holds no such entry                   | `auth_required` | no        |
+| The reference is malformed or outside the source's `allow`               | `auth_required` | no        |
+| The binding names a source the deployment no longer configures           | `auth_required` | no        |
+| The resolved value is empty, shorter than 8 characters, or padded        | `auth_required` | no        |
+| A personal credential holds a binding                                    | `auth_required` | no        |
+| The store is locked, unreachable or past its deadline, or the call ended | `unavailable`   | yes       |
+
+#### Writing a secret source
+
+A source implements `SecretSource`, exported as a type from
+`@zackbart/connecta` and `@zackbart/connecta/credentials`:
+
+- `check(reference)` returns `{ ok: true, vault }` or `{ ok: false, reason }`
+  without resolving anything and never throws.
+- `resolve(reference, { signal })` returns the value exactly as stored and
+  without surrounding whitespace, stops its work when
+  `signal` aborts (a source that runs a process kills it), and rejects with
+  `SecretSourceError` carrying `failure`: `"refused"`, `"not_found"`,
+  `"locked"` or `"unreachable"`. Any other rejection counts as unreachable.
+  The error's message is never shown, so it may be specific.
+- The contract is fetch-native with a Promise edge. A source that needs Node
+  ships under a Node-only module; a fetch-native source can still be
+  unreachable from Workers when its server is on a private network.
+
+`checkSecretSource(source, cases)` from `@zackbart/connecta/credentials` is
+the conformance suite every source must pass. It needs no test framework:
+give it a resolvable reference and its value, a well-formed reference to a
+missing entry, an invalid reference, and optionally one outside `allow` and
+one whose resolution hangs until aborted. It also checks that escapes built
+from the resolvable reference (dot segments, percent-encoding, backslashes,
+a query or fragment, a control character, another scheme) are refused. It
+rejects with the first rule the source breaks.
 
 ## Issue, rotate, or revoke an agent token
 
@@ -4152,6 +4296,12 @@ upstream version and source hash, applies the transport and diagnostic hooks,
 and regenerates the adapter with its license notices. `check:clerk-sdk` checks
 freshness in both verification loops. Updating the locked Clerk SDK requires a
 deliberate adapter update and the real-SDK Node and Workers auth tests.
+
+`test/secret-sources.test.ts` covers secret sources: the conformance suite,
+bindings in the vault record, the reference rules, the shared per-request
+resolution and its cancellation, redaction and write refusal of resolved
+values (retained results included), the failure mapping, shape, status, drift
+and readiness checks without source calls, and the binding and Test routes.
 
 `test/remote-mcp-principal-forwarding.test.ts` covers principal and caller
 forwarding on Node and workerd; `test/cloudflare-access-auth.test.ts` covers

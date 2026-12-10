@@ -239,25 +239,47 @@ const CREDENTIAL_FAILURE_COPY: Record<UiCredentialFailure, string> = {
   failed: "Credential test failed. The deployment log has the reason.",
 };
 
-/** A credential Test's result. `ok` and the failure class are the only parts it reads. */
-export function credentialTestNotice(connectorId: string, answer: { ok?: unknown; failure?: unknown } | null): Notice {
+/** A secret source's own reason it produced no value, which names the source and field. */
+function sourceFailureOf(answer: { failure?: unknown; message?: unknown } | null): string | undefined {
+  return answer?.failure === "source" && typeof answer.message === "string" && answer.message
+    ? answer.message
+    : undefined;
+}
+
+/** A credential Test's result. `ok`, the failure class and a secret source's message are the only parts it reads. */
+export function credentialTestNotice(
+  connectorId: string,
+  answer: { ok?: unknown; failure?: unknown; message?: unknown } | null,
+): Notice {
   return answer?.ok === true
     ? info("Credential is valid.")
-    : failure(CREDENTIAL_FAILURE_COPY[credentialFailureOf(answer)], {
+    : failure(sourceFailureOf(answer) ?? CREDENTIAL_FAILURE_COPY[credentialFailureOf(answer)], {
         kind: "credential_test_failed",
         connectorId,
       });
 }
 
+/** Whether a refused test-then-save may be saved unverified: a secret source's refusal only when retrying could pass. */
+export function credentialSaveMaySkipTest(answer: { failure?: unknown; retryable?: unknown } | null): boolean {
+  return answer?.failure !== "source" || answer.retryable === true;
+}
+
 /**
  * A save whose candidate failed its test: nothing was stored. When the
- * service may only be down, the copy says the value can be saved anyway.
+ * service or secret source may only be down, the copy says the value can be
+ * saved anyway.
  */
-export function credentialSaveTestNotice(connectorId: string, answer: { failure?: unknown } | null): Notice {
+export function credentialSaveTestNotice(
+  connectorId: string,
+  answer: { failure?: unknown; message?: unknown; retryable?: unknown } | null,
+): Notice {
+  const source = sourceFailureOf(answer);
   const failed = credentialFailureOf(answer);
-  const anyway = failed === "unreachable" || failed === "timeout" || failed === "failed";
+  const anyway = source
+    ? credentialSaveMaySkipTest(answer)
+    : failed === "unreachable" || failed === "timeout" || failed === "failed";
   return failure(
-    `Not saved. ${CREDENTIAL_FAILURE_COPY[failed]}${anyway ? " You can save it anyway, unverified." : ""}`,
+    `Not saved. ${source ?? CREDENTIAL_FAILURE_COPY[failed]}${anyway ? " You can save it anyway, unverified." : ""}`,
     { kind: "credential_test_failed", connectorId },
   );
 }

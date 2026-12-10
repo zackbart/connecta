@@ -38,6 +38,14 @@ export type UiProblem =
   | "credential_mismatch"
   | "catalog_failed";
 
+/** Where a bound credential field is read from. Never a value. */
+export interface UiCredentialBinding {
+  source: string;
+  /** null when the deployment no longer configures that source. */
+  sourceTitle: string | null;
+  reference: string;
+}
+
 /** A stored credential that cannot be used, by cause. */
 export type UiCredentialProblem = "credential_mismatch" | "credential_unreadable";
 
@@ -51,6 +59,7 @@ interface UiCredentialField {
   configured: boolean | null;
   lastFour?: string;
   updatedAt?: string;
+  binding?: UiCredentialBinding;
 }
 
 /** Mirrors `CredentialVerification` in src/credential-verification.ts. */
@@ -73,6 +82,8 @@ interface UiCredential {
   removable?: boolean;
   lastFour?: string;
   updatedAt?: string;
+  /** A single-value credential bound to a secret source. */
+  binding?: UiCredentialBinding;
   testable: boolean;
   error?: string;
   /** Present exactly when `error` is: the cause, for the fix prompt. */

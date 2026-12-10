@@ -393,7 +393,7 @@ const MISSING: SharedRunsAs = { kind: "shared", source: "missing", savedAt: null
 
 /**
  * Where a shared connector's credential comes from (`OperatorSharedSource`).
- * A declared slot is "vault" or "missing"; shared OAuth is "oauth" unless the
+ * A declared slot is "vault", "secret" when a field is bound to a secret source, or "missing"; shared OAuth is "oauth" unless the
  * connector reports it needs authorizing; a remote MCP server that declares
  * no auth is "unauthenticated"; everything else lives in deployment code.
  */
@@ -410,9 +410,11 @@ function sharedSource(
       context,
       () =>
         attempt(() => vault.metadata(connector.id)).pipe(
-          Effect.map((metadata): SharedRunsAs =>
-            metadata ? { kind: "shared", source: "vault", savedAt: metadata.updatedAt } : MISSING,
-          ),
+          Effect.map((metadata): SharedRunsAs => {
+            if (!metadata) return MISSING;
+            const bound = Object.values(metadata.fields ?? {}).some((field) => field.binding);
+            return { kind: "shared", source: bound ? "secret" : "vault", savedAt: metadata.updatedAt };
+          }),
         ),
       // An unreadable or stalled vault claims nothing was saved; the overlay says why.
       () => Effect.succeed(MISSING),

@@ -5,6 +5,7 @@ import {
   activityReadable,
   actionFailedNotice,
   collectionFailureCopy,
+  credentialSaveMaySkipTest,
   credentialSaveTestNotice,
   credentialTestNotice,
   failure,
@@ -1011,7 +1012,10 @@ export const operatorControllerLayer = Layer.effect(
             ),
           (payload) =>
             payload?.saved === false
-              ? { credentialUntested: connector, credentialNotice: credentialSaveTestNotice(connector, payload) }
+              ? {
+                  credentialUntested: credentialSaveMaySkipTest(payload) ? connector : null,
+                  credentialNotice: credentialSaveTestNotice(connector, payload),
+                }
               : {
                   credentialEditing: null,
                   credentialUntested: null,

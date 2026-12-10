@@ -163,6 +163,8 @@ export function makeRegistry(
     /** Share one store between a registry and a credential vault. */
     storage?: KVStorage;
     credentialVault?: CredentialVault;
+    secretSources?: import("../src/registry.js").RegistryOptions["secretSources"];
+    credentialOwner?: string;
     logger?: Logger;
   } = {},
 ): Registry {

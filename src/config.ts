@@ -15,6 +15,8 @@ import { registerAgentDescriptions } from "./agent-description.js";
 // re-plumbs a field.
 
 import type { CredentialVault } from "./credential-contract.js";
+import { offersReferences } from "./credential-reads.js";
+import { assertSecretSources, secretSourceProblem, type SecretSource } from "./secret-source.js";
 import { CONFIG_DEFAULTS as D } from "./config-defaults.js";
 import {
   array,
@@ -645,6 +647,20 @@ const connectaConfig = {
       }
     },
   }),
+  /**
+   * External secret stores a shared credential field can be bound to instead
+   * of holding a stored value. Ids are unique; each source's `allow` lists
+   * the vaults or reference prefixes it may resolve. Needs a `vault` that
+   * stores bindings, such as encryptedCredentialVault.
+   */
+  secretSources: array(
+    opaque<SecretSource>({
+      check: (value, path) => {
+        const problem = secretSourceProblem(value);
+        if (problem) throw new ConfigError(`${path} ${problem}.`);
+      },
+    }),
+  ),
   /** Optional connection UI, created by operatorUi() from /ui. */
   ui: opaque<OperatorSurface>({
     check: (value) => {
@@ -821,6 +837,13 @@ function assertCoherent(config: Parsed): void {
     sourceIds.add(source.id);
   }
   const { vault } = config;
+  assertSecretSources(config.secretSources);
+  if (config.secretSources?.length && !offersReferences(vault)) {
+    throw new ConfigError(
+      "ConnectaConfig.secretSources needs a vault that stores references (setBound and snapshot): " +
+        "use encryptedCredentialVault(storage, key) from @zackbart/connecta/credentials.",
+    );
+  }
   const oauth = config.connectors.find((connector) => connector.startAuth);
   if (oauth && vault && (typeof vault.seal !== "function" || typeof vault.open !== "function")) {
     throw new ConfigError(

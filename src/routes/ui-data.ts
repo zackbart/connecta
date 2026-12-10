@@ -44,6 +44,8 @@ export interface UiDataOptions {
   activityContext?: import("../activity.js").ActivityRequestContext | undefined;
   serverInfo: { name: string; version: string };
   credentialVault?: CredentialVault | undefined;
+  /** Secret source titles by id, for bound credential fields. */
+  secretSourceTitles?: ReadonlyMap<string, string> | undefined;
   activityEnabled: boolean;
   credentialManagement: CredentialManagementCapability;
   defer?: DeferredWork | undefined;
@@ -260,6 +262,24 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
       // declared credential shape can run, so the button is offered only
       // where a click can succeed (src/credentials.ts).
       const testRule = credentialTestRule(c);
+      type FieldMetadata = NonNullable<NonNullable<Awaited<ReturnType<CredentialVault["metadata"]>>>["fields"]>[string];
+      // A bound field shows where it is read from, never a masked value.
+      const stored = (fieldMetadata: FieldMetadata | undefined) =>
+        fieldMetadata?.binding
+          ? {
+              updatedAt: fieldMetadata.updatedAt,
+              binding: {
+                source: fieldMetadata.binding.source,
+                sourceTitle: options.secretSourceTitles?.get(fieldMetadata.binding.source) ?? null,
+                reference: fieldMetadata.binding.reference,
+              },
+            }
+          : fieldMetadata
+            ? {
+                ...(fieldMetadata.lastFour !== undefined ? { lastFour: fieldMetadata.lastFour } : {}),
+                updatedAt: fieldMetadata.updatedAt,
+              }
+            : {};
       const credentialFields = (metadata?: Awaited<ReturnType<CredentialVault["metadata"]>>) =>
         declared.fields?.map((field) => {
           const fieldMetadata = metadata?.fields?.[field.name];
@@ -270,12 +290,7 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
             ...(field.placeholder ? { placeholder: field.placeholder } : {}),
             inputType: field.inputType ?? "password",
             configured: Boolean(fieldMetadata),
-            ...(fieldMetadata
-              ? {
-                  lastFour: fieldMetadata.lastFour,
-                  updatedAt: fieldMetadata.updatedAt,
-                }
-              : {}),
+            ...stored(fieldMetadata),
           };
         });
       const card = {
@@ -297,7 +312,14 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
           ...(fields?.length ? { fields } : {}),
           configured: shape.state === "valid",
           removable: Boolean(metadata),
-          ...(metadata ? { lastFour: metadata.lastFour, updatedAt: metadata.updatedAt } : {}),
+          ...(metadata
+            ? !declared.fields?.length && metadata.fields?.value?.binding
+              ? stored(metadata.fields.value)
+              : {
+                  ...(metadata.lastFour !== undefined ? { lastFour: metadata.lastFour } : {}),
+                  updatedAt: metadata.updatedAt,
+                }
+            : {}),
           testable: testRule.mode !== null && shape.state !== "mismatch",
           ...(shape.state === "mismatch" ? { error: shape.message, problem: "credential_mismatch" as const } : {}),
           // A dropped field leaves its secret in the vault, and the field

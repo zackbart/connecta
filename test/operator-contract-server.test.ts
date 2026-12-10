@@ -543,6 +543,7 @@ describe("operator contract v2 server", () => {
     const app = deploy({
       connectors: [
         api("vaulted", { credential: { label: "API key" }, tools: [] }),
+        api("bound", { credential: { label: "API key" }, tools: [] }),
         api("slot", { credential: { label: "API key" }, tools: [] }),
         oauthConnector("needs_grant", "shared"),
         oauthConnector("granted", "shared", true),
@@ -562,11 +563,18 @@ describe("operator contract v2 server", () => {
       vault,
     });
     const saved = await vault.set("vaulted", "secret-api-key", "alice");
+    const bound = await vault.setBound!(
+      "bound",
+      {},
+      { value: { source: "store", reference: "store://team/api-key" } },
+      "alice",
+    );
     await vault.setAll("notes", { workspace: "acme", token: "secret-notes-token" }, "bob", await principalKey("bob"));
     const view = await read(sender(app), "alice");
     const cell = (id: string, pool: string | null = null) =>
       view.matrix.find((c) => c.connectorId === id && c.pool === pool)?.runsAs;
     expect(cell("vaulted")).toEqual({ kind: "shared", source: "vault", savedAt: saved.updatedAt });
+    expect(cell("bound")).toEqual({ kind: "shared", source: "secret", savedAt: bound.updatedAt });
     expect(cell("slot")).toEqual({ kind: "shared", source: "missing", savedAt: null });
     expect(cell("needs_grant")).toEqual({ kind: "shared", source: "missing", savedAt: null });
     expect(cell("granted")).toEqual({ kind: "shared", source: "oauth", savedAt: null });

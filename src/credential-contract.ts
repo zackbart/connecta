@@ -1,9 +1,23 @@
 import type { ConnectorCredentialValues } from "./types.js";
+
+/** A credential field read from a configured secret source instead of stored. */
+export interface CredentialBinding {
+  /** The `id` of a source in `secretSources`. */
+  source: string;
+  /** A reference in that source's syntax, such as `deadbolt://crm/api/credential`. */
+  reference: string;
+}
+
+/** Field name to binding. A field is either a stored value or a binding, never both. */
+export type CredentialBindings = Record<string, CredentialBinding>;
+
 interface CredentialFieldMetadata {
   configured: true;
-  /** Only emitted when the value is long enough that four chars don't leak much. */
+  /** Only emitted when the value is long enough that four chars don't leak much. Never on a binding. */
   lastFour?: string;
   updatedAt: string;
+  /** Set when the field is bound to a secret source; no value of it is stored. */
+  binding?: CredentialBinding;
 }
 
 export interface CredentialMetadata {
@@ -41,7 +55,20 @@ export interface CredentialVault {
   snapshot?(
     connectorId: string,
     owner?: string,
-  ): Promise<{ values: ConnectorCredentialValues; metadata: CredentialMetadata } | null>;
+  ): Promise<{ values: ConnectorCredentialValues; metadata: CredentialMetadata; bindings?: CredentialBindings } | null>;
+  /**
+   * Store `values` and `bindings` as one save, the bindings beside the values
+   * and never inside them. `getAll` and `get` keep returning stored values
+   * only. A vault offers secret references only when it implements this and
+   * returns the bindings from `snapshot`.
+   */
+  setBound?(
+    connectorId: string,
+    values: ConnectorCredentialValues,
+    bindings: CredentialBindings,
+    updatedBy: string,
+    owner?: string,
+  ): Promise<CredentialMetadata>;
   /**
    * Encrypt downstream OAuth state (tokens, a registered client, a PKCE
    * verifier) before it enters storage. `purpose` is the storage key the value

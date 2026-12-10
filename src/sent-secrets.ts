@@ -22,7 +22,7 @@ const continuationName = /^(?:next_?)?page_?token$|^(?:next|continuation|sync)_?
 const headerLine =
   /(^|[\r\n])([\t ]*(?:cookie|set-cookie|[a-z0-9-]*(?:key|token|secret|auth|signature|session)[a-z0-9-]*)\s*:\s*)[^\r\n]*/gi;
 // Short credentials can match protocol fields or legitimate configuration.
-const MIN_SECRET_LENGTH = 8;
+export const MIN_SECRET_LENGTH = 8;
 // K: every contiguous run this long of a registered form is matched wherever it appears. It
 // equals MIN_SECRET_LENGTH, so every registered credential and every private value of at least K
 // units is fragment-indexed. Eight units keeps ordinary words, dates, counts and auth framing out

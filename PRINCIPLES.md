@@ -104,7 +104,9 @@ links the executable checks.
   write, including after an ambiguous timeout.
 - **INV-10: Reads have no side effects.** Status, list, and discovery never
   start authorization or mutate auth or capability state. Bounded catalog
-  caching does not grant anything.
+  caching does not grant anything. A status probe or catalog read that sends
+  a credential bound to a secret source reads that external store, which is
+  a read, not a mutation; shape checks never reach the store.
 - **INV-11: Wrong config fails at construction.** Structural mistakes
   throw before the deployment can serve a request.
 - **INV-12: Root purity.** Nothing reachable from `src/index.ts` imports

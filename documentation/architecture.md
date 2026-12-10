@@ -2036,6 +2036,15 @@ Use the existing stateful fixture vendors and published-edge deployment adapters
   cover faults that a successful browser journey cannot reproduce. Retired
   evidence includes the key-prefix source scanner, config expected-object
   matrices, operator structure snapshots and native-composition sentinels.
+- `test/secret-sources.test.ts` binds credential fields to a fake secret
+  source and checks the request memo (one resolution per reference per
+  request, none across requests), redaction of resolved values from results
+  and errors, refusal of a program write that carries one, refusal of short
+  values, the failure mapping including a removed source, a deadline and an
+  aborted call, shape checks that never call the source (INV-10), and that no
+  resolved value, reference or source text reaches storage, activity or logs
+  (INV-5, INV-6). The same suite runs the exported `checkSecretSource`
+  conformance suite against the fake.
 - `test/provider-privacy-journey.node.test.ts` sends credentials through real
   HTTP MCP and a maintained API provider. Unknown vendor fields and keys carry
   raw, escaped, percent-encoded, base64 and Basic echoes through direct calls,
@@ -2174,7 +2183,7 @@ quote the secret it rejected, so the details payload carries only a classified
 `problem`, which picks fixed on-screen copy and a fixed fix prompt. Server
 logs contain only checked failure records, with no raw text. OAuth and
 credential Test notices keep the same rule: those routes answer failures in
-fixed words (Test returns `{ ok: true }` or `{ ok: false, failure }` with a fixed failure class; missing or mismatched stored credentials return 409 with `credential_required` or `credential_mismatch`), log checked facts, and let the page
+fixed words (Test returns `{ ok: true }`, `{ ok: false, failure }` with a fixed failure class, or `{ ok: false, failure: "source", message }` with a secret source resolution's own message, which names the source and field and never the reference or the store's text; missing or mismatched stored credentials return 409 with `credential_required` or `credential_mismatch`), log checked facts, and let the page
 pick a sentence by outcome. Credential handoff URLs exist only while the UI is
 mounted; OAuth callbacks never need it.
 

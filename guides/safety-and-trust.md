@@ -100,6 +100,12 @@ the vault **before connecting accounts**. Follow
 [shared credential setup](../documentation/auth.md#connect-a-shared-credential)
 and [OAuth storage rules](../documentation/auth.md#downstream-oauth-state-at-rest).
 
+If your team already keeps service keys in a password manager or secrets
+store, a maintainer can point a shared credential at the entry instead of
+pasting a copy. Connecta reads it on each call and never stores the value, and
+each store is limited in code to the vaults it may read. See
+[secret sources](../documentation/auth.md#read-a-credential-from-a-secret-source).
+
 Maintained integrations also withhold reviewed sensitive values. A value
 shown as `[redacted]` is unavailable, not a usable credential. Redaction
 covers known values and supported forms; a malicious service can transform

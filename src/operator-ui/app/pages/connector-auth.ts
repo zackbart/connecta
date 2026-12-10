@@ -2,7 +2,7 @@ import { Component, Mount, UiSchema, type View } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Queue, Schema, Stream } from "effect";
 import type { OperatorConnectorOverlay } from "../../contract.js";
-import type { UiConnector } from "../../model.js";
+import type { UiConnector, UiCredentialBinding } from "../../model.js";
 import {
   confirmCopy,
   connectorLoadFailureCopy,
@@ -197,6 +197,19 @@ const Masked = (h: H, lastFour: string | undefined, updatedAt: string | undefine
           updatedAt ? h.span.class("meta").children(`Updated ${formatDate(updatedAt)}`) : null,
         );
 
+const Bound = (h: H, binding: UiCredentialBinding, updatedAt: string | undefined) =>
+  h.span
+    .class("credential-masked")
+    .attr("data-credential-binding", binding.source)
+    .children(
+      h.span.class("meta").children(`From ${binding.sourceTitle ?? `${binding.source} (not configured)`}`),
+      h.code.children(binding.reference),
+      updatedAt ? h.span.class("meta").children(`Bound ${formatDate(updatedAt)}`) : null,
+    );
+
+const StoredValue = (h: H, stored: { lastFour?: string; updatedAt?: string; binding?: UiCredentialBinding }) =>
+  stored.binding ? Bound(h, stored.binding, stored.updatedAt) : Masked(h, stored.lastFour, stored.updatedAt);
+
 const CredentialCard = (h: H, props: ConnectorAuthProps, credential: Credential) => {
   const { connector } = props;
   const id = connector.id;
@@ -226,7 +239,7 @@ const CredentialCard = (h: H, props: ConnectorAuthProps, credential: Credential)
           ),
         StatePill(h, state),
       ),
-      !multi && configured ? Masked(h, credential.lastFour, credential.updatedAt) : null,
+      !multi && configured ? StoredValue(h, credential) : null,
       multi
         ? h.ul.class("credential-field-summary").children(
             credential.fields!.map((field) =>
@@ -235,7 +248,7 @@ const CredentialCard = (h: H, props: ConnectorAuthProps, credential: Credential)
                 .attr("data-field-state", credentialState(field))
                 .children(
                   h.span.class("credential-field-label").children(field.label),
-                  field.configured ? Masked(h, field.lastFour, field.updatedAt) : null,
+                  field.configured ? StoredValue(h, field) : null,
                   StatePill(h, credentialState(field)),
                 ),
             ),
