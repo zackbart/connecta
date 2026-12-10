@@ -14,8 +14,6 @@ import {
   registerAuth,
 } from "./native.js";
 
-// Bound even an SDK path that ignores a body (204/errors), or reads a clone.
-// Only buffered bytes reach the SDK; no upstream body escapes this transport.
 const MAX_SDK_RESPONSE_BYTES = 1_048_576;
 
 function sdkFetch(input: RequestInfo | URL, init: RequestInit | undefined, owner?: AbortSignal): Promise<Response> {
@@ -94,7 +92,7 @@ export function createByteReadingClerkClient(
       });
     }),
   });
-  // The upstream disabled flag does not cover recordLog or debug output.
+  // Upstream: https://github.com/clerk/javascript/blob/main/packages/shared/src/telemetry/collector.ts recordLog sends even with telemetry disabled
   client.telemetry.record = () => {};
   client.telemetry.recordLog = () => {};
   return client;

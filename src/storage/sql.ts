@@ -1,5 +1,3 @@
-// Promise compatibility edges. All SQL orchestration lives in sql-native.ts.
-// Keep these types free of Effect: SqlActivityOptions is publicly reachable.
 import type { ActivityStore } from "../activity.js";
 import type { KVStorage } from "../types.js";
 import { runEdge } from "../runtime/run.js";
@@ -42,7 +40,6 @@ export interface SqlActivityOptions {
 /** `KVStorage` over one `connecta_kv` table. */
 export function sqlStorage(driver: SqlDriver, kind: SqlKind): KVStorage {
   const store = nativeSqlStorage(nativeSqlDriver(driver));
-  // Request read memos see every write begin and settle (request-reads.ts).
   const root = {};
   const native: NativeStorage = {
     ...store,

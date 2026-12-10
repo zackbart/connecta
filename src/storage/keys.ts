@@ -1,28 +1,3 @@
-// Every key connecta stores, in one module.
-//
-// A deployment has one KVStorage (D1 on Workers, SQLite on Node, memory in
-// tests), and every subsystem shares it. Sharing is safe because no two
-// families claim overlapping keys. Build every key here; persistence journeys
-// check actual isolation through the deployment and its physical database.
-//
-// Each family records:
-//
-// - scope: where its keys sit. `root` keys are physical. `partition` keys sit
-//   under a result partition (`results:`, or `subject:<key>:` for a scoped
-//   subject). `connector` keys sit under a connector's namespace
-//   (`conn:<id>:`), which a personal registry nests again under
-//   `principal:<key>:`.
-// - version: the layout the keys and values follow. `in: "key"` families spell
-//   it in the key, so a new layout can be written beside the old one and
-//   migrated; `in: "value"` families carry it inside each record; `untagged`
-//   families predate tags, and their next layout change adds one. A version
-//   changes with a one-shot migration or with a family declared transient.
-// - codec: how a value is written. `json` values are validated by the
-//   subsystem that reads them; nothing here trusts stored bytes.
-// - ttl: `durable` (no expiry), `fixed` seconds, or `configured` by the
-//   deployment. Transient families can change layout freely, because their
-//   data expires within one TTL of a deploy.
-
 /** How one family's values are written and read back. */
 export interface Codec<V> {
   readonly name: "text" | "json";
@@ -30,7 +5,6 @@ export interface Codec<V> {
   decode(raw: string): V;
 }
 
-/** Stored as given. */
 const textCodec: Codec<string> = {
   name: "text",
   encode: (value) => value,
@@ -52,7 +26,6 @@ type KeyTtl =
 interface KeyFamily {
   readonly name: string;
   readonly scope: "root" | "partition" | "connector";
-  /** Static prefixes of every key the family writes, inside its scope. */
   readonly prefixes: readonly string[];
   readonly version: {
     readonly number: number;
@@ -60,11 +33,9 @@ interface KeyFamily {
   };
   readonly codec: Codec<string> | Codec<unknown>;
   readonly ttl: KeyTtl;
-  /** Whether a deployment loses something it cannot recreate without it. */
   readonly durable: boolean;
 }
 
-/** A family's description beside the builders its callers use. */
 type Keyed = { readonly family: KeyFamily } & Record<string, unknown>;
 
 /** SQL TEXT keys must round-trip on every supported Node and D1 runtime. */
@@ -75,21 +46,13 @@ export function validateStorageKey(key: string): string {
   return key;
 }
 
-// --- scopes -------------------------------------------------------------
-
 /** Namespaces core hands to the subsystems below. */
 export const scopes = {
-  /** A personal registry's partition of the root store. */
   principal: (principalKey: string) => validateStorageKey(`principal:${principalKey}:`),
-  /** One connector's namespace: its `ctx.storage`. */
   connector: (connectorId: string) => validateStorageKey(`conn:${connectorId}:`),
-  /** The root result partition. */
   results: "results:",
-  /** A scoped subject's result partition. */
   subject: (subjectKey: string) => validateStorageKey(`subject:${subjectKey}:`),
 } as const;
-
-// --- partition families ---------------------------------------------------
 
 /** Seconds a stashed result stays readable through paging. */
 export const RESULT_TTL_SECONDS = 900;
@@ -111,8 +74,6 @@ export const resultKeys = {
   },
   chunk: (id: string, index: number) => validateStorageKey(index === 0 ? `result:${id}` : `result:${id}#${index}`),
 } as const satisfies Keyed;
-
-// --- root families --------------------------------------------------------
 
 /** Random key for opaque operator viewer partitions; never leaves storage. */
 export const operatorViewerKeys = {
@@ -154,7 +115,6 @@ export const stashLedgerKeys = {
     prefixes: ["result-stash:v1:"],
     version: { number: 1, in: "key" },
     codec: jsonCodec,
-    // Every reservation is finite; the row expires with its latest charge.
     ttl: { kind: "configured", by: "latest live stash reservation deadline" },
     durable: false,
   },
@@ -172,8 +132,6 @@ export const stashExpiryKeys = {
     ttl: { kind: "configured", by: "probed stash charge deadline" },
     durable: false,
   },
-  // Different deadlines cannot overwrite one another's proof. Repeated probes
-  // of the same deadline always use the same value and absolute expiry.
   deadline: (expiresAtMs: number) => `result-stash-expiry:v1:${expiresAtMs}`,
 } as const satisfies Keyed;
 
@@ -186,7 +144,6 @@ export const catalogKeys = {
     name: "catalog",
     scope: "root",
     prefixes: ["catalog:"],
-    // Retired v2/v3 listings expire on their original TTL; no runtime reads them.
     version: { number: 3, in: "value" },
     codec: textCodec,
     ttl: {
@@ -252,7 +209,6 @@ export const responseCacheKeys = {
   generation: (id: string) => validateStorageKey(`response-cache:v1:${id}:generation`),
   namespace: (id: string, config: string, generation: string) =>
     validateStorageKey(`${responseCacheLocatorPrefix(id, config)}${generation}${responseCacheLocatorSeparator}`),
-  /** SQL binds these layout parts around the stored generation; it owns no delimiters. */
   locatorPrefix: responseCacheLocatorPrefix,
   locatorSeparator: responseCacheLocatorSeparator,
   locatedEntry: (prefix: string, generation: string, partition: string) =>
@@ -261,7 +217,6 @@ export const responseCacheKeys = {
   refreshDigest: (id: string, config: string, partition: string) =>
     validateStorageKey(`response-cache:v1:${id}:refresh-digest:${config}:${partition}`),
   chunk: (entry: string, revision: string, index: number) => validateStorageKey(`${entry}:chunk:${revision}:${index}`),
-  /** A chunk's locator suffix: `entry(namespace, chunkSuffix(p, r, i))` is `chunk(entry(namespace, p), r, i)`. */
   chunkSuffix: (partition: string, revision: string, index: number) =>
     validateStorageKey(`${partition}:chunk:${revision}:${index}`),
 } as const satisfies Keyed;
@@ -354,7 +309,6 @@ export const accessTokenKeys = {
   record: (id: string) => validateStorageKey(`access-token:v1:record:${id}`),
   lookup: (tokenHash: string) => validateStorageKey(`access-token:v1:lookup:${tokenHash}`),
   agent: (name: string) => validateStorageKey(`access-token:v1:agent:${name}`),
-  /** Write-once claim that a legacy token record has been taken by one agent's adoption. */
   adopted: (legacyRecordId: string) => validateStorageKey(`access-token:v1:adopted:${legacyRecordId}`),
   active: "access-token:v1:active",
 } as const satisfies Keyed;
@@ -390,8 +344,6 @@ export const credentialKeys = {
   credential: (connectorId: string, owner?: string) =>
     `${owner ? scopes.principal(owner) : ""}${scopes.connector(connectorId)}credential:v1`,
 } as const satisfies Keyed;
-
-// --- connector families ---------------------------------------------------
 
 /** Seconds a consent's flow record stays claimable, the same as its link. */
 export const OAUTH_FLOW_TTL_SECONDS = 15 * 60;
@@ -492,8 +444,6 @@ export const oauthConnectKeys = {
     prefixes: ["oauth:connect-used:", "oauth:connect-reset:", "oauth:request-used:", "oauth:connect-link:"],
     version: { number: 1, in: "untagged" },
     codec: textCodec,
-    // A link's remaining lifetime, fifteen minutes for a round, or thirty for a
-    // reset, which must outlive every link its flow can issue.
     ttl: { kind: "fixed", seconds: 30 * 60 },
     durable: false,
   },
@@ -536,7 +486,6 @@ export const negotiationKeys = {
     prefixes: ["negotiation:v1:"],
     version: { number: 1, in: "key" },
     codec: jsonCodec,
-    // The longest verdict lifetime; a modern verdict expires sooner.
     ttl: { kind: "fixed", seconds: LEGACY_NEGOTIATION_TTL_SECONDS },
     durable: false,
   },

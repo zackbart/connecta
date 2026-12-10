@@ -1,27 +1,3 @@
-// One SQL key-value store and one SQL activity store, over two drivers.
-//
-// D1 (`src/d1.ts`) and Node's built-in SQLite (`src/sqlite.ts`) speak the same
-// SQLite dialect, so every statement here runs unchanged on both. A driver is
-// three methods; nothing in this module knows which one it has. It imports no
-// platform module, so the Worker subpath can carry it.
-//
-// Atomicity. Every compare-and-set comparison and mutation share one statement.
-// SQLite executes a statement atomically against the database file, and D1
-// runs one database's statements one at a time against its primary, so a comparison and its write
-// cannot interleave with another request's: of fifty concurrent claims on an
-// absent key, exactly one changes a row.
-//
-// The database clock creates and checks KV expiry inside each statement.
-// Isolate clock skew cannot shorten another holder's TTL. An expired row reads
-// as absent at once and is removed
-// physically by later writes, a bounded batch at a time, so no request starts
-// a background job and no cron is required.
-//
-// Schema. Each store creates its own tables and indexes the first time one of
-// its methods runs in an isolate or process, with idempotent statements, so a
-// deployment applies no migration by hand. The flag that records it is a
-// boolean, never a shared promise: a request that sees it unset runs the
-// statements itself (INV-7).
 import { KV_SCHEMA } from "./sql-schema.js";
 import { MAX_CATALOG_LOCATOR_SUFFIXES } from "../catalog-limits.js";
 import { Effect } from "effect";
@@ -44,22 +20,11 @@ const sql = (text: string, ...params: SqlValue[]): SqlStatement => ({
   sql: text,
   params,
 });
-// Text holding U+0000. Both drivers bind a string with NUL intact, and SQLite
-// stores and compares TEXT by length, but `node:sqlite` on Node 22 ends a TEXT
-// result at its first NUL: `"before\0after"` reads back as `"before"`. So a
-// read of a text column also selects its bytes, only when they hold a zero
-// byte, and the bytes win. Reading every value as a BLOB would also work, but
-// D1 returns a BLOB as an array of numbers, several times the value's size on
-// the wire, and stash chunks are large.
+// Upstream: https://developers.cloudflare.com/d1/worker-api/#type-conversion D1 returns a BLOB column as an array of numbers, so values are read as TEXT
 type TextBytes = Uint8Array | readonly number[];
-/** Select `column`, and beside it `<column>_bytes` when it holds a NUL. */
 const textColumn = (column: string) => `${column}, CASE WHEN instr(CAST(${column} AS BLOB), x'00') > 0
     THEN CAST(${column} AS BLOB) END AS ${column}_bytes`;
-// Everything written here was a JavaScript string, so the bytes are UTF-8;
-// a stored row that is not is refused rather than read wrong. A leading
-// U+FEFF is part of the value, not a byte order mark.
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-/** A text column's value, from its bytes when the read selected them. */
 function textOf(text: string | null, bytes: TextBytes | null | undefined, what: string): string | null {
   if (bytes == null) return text;
   try {
@@ -68,7 +33,6 @@ function textOf(text: string | null, bytes: TextBytes | null | undefined, what: 
     throw new TypeError(`${what} is not valid UTF-8`);
   }
 }
-/** Run `ddl` once per store object; a failure leaves it to the next call. */
 function schemaOnce(
   driver: NativeSqlDriver,
   ddl: (driver: NativeSqlDriver) => Effect.Effect<void, unknown>,
@@ -81,10 +45,7 @@ function schemaOnce(
       ready = true;
     });
 }
-// --- key-value ----------------------------------------------------------
-/** Keys one `getMany` statement binds. */
 const GET_MANY_KEYS = 64;
-/** Expired rows one write removes on its way. */
 const SWEEP_ROWS = 16;
 function ttlMillis(ttlSeconds?: number): number | null {
   if (ttlSeconds === undefined || ttlSeconds === 0) return null;
@@ -96,16 +57,12 @@ function ttlMillis(ttlSeconds?: number): number | null {
 /** `KVStorage` over one `connecta_kv` table. */
 export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
   const ensure = schemaOnce(driver, (d) => Effect.asVoid(d.batch(KV_SCHEMA.map((statement) => sql(statement)))));
-  // SQLite and D1 evaluate 'now' in the database, never in a caller isolate.
   const now = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
   const live = `(expires_at_ms IS NULL OR expires_at_ms > ${now})`;
   const expirySweep = () =>
     sql(`DELETE FROM connecta_kv WHERE key IN (
       SELECT key FROM connecta_kv WHERE expires_at_ms <= ${now} LIMIT ${SWEEP_ROWS}
     )`);
-  // One atomic batch, one round trip, as `set()` pays. The comparison and
-  // mutation stay one statement; only its affected-row count decides the
-  // result, never the sweep's.
   const runCas = (statement: SqlStatement) =>
     Effect.map(driver.batch([expirySweep(), statement]), (changes) => changes[1] ?? 0);
   const expiryOptions = (opts?: Parameters<KVStorage["set"]>[2]) => {
@@ -137,10 +94,6 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
       return Effect.gen(function* () {
         const key = accessTokenKeys.lookup(hash);
         yield* ensure();
-        // The links select candidate rows only. Admission still parses every
-        // raw value and addresses it by its physical key, so JSON extraction
-        // differences (e.g. duplicate fields) cannot substitute another slot.
-        // json_valid guards malformed stored JSON; expiry uses the DB clock.
         const rows = yield* driver.all<{ key: string; value: string; value_bytes: TextBytes | null }>(
           sql(
             `WITH lookup AS (
@@ -207,9 +160,7 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
         for (const key of keys) validateStorageKey(key);
         if (keys.length === 0) return [];
         yield* ensure();
-        // One statement for every key: a chunked value costs one round trip.
-        // Rows answer by position, never by the key text a driver returns.
-        // Bound parameters stay under D1's per-statement limit of 100.
+        // Upstream: https://developers.cloudflare.com/d1/platform/limits/ D1 binds at most 100 parameters per query, so GET_MANY_KEYS stays below it
         const values: (string | null)[] = keys.map(() => null);
         for (let offset = 0; offset < keys.length; offset += GET_MANY_KEYS) {
           const batch = keys.slice(offset, offset + GET_MANY_KEYS);
@@ -299,8 +250,6 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
             prefix,
           ),
         );
-        // Sort in JavaScript: SQLite orders UTF-8 bytes, the contract orders
-        // the UTF-16 code units every other adapter sorts by.
         return rows.map((row) => row.key).sort();
       });
     },
@@ -309,7 +258,6 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
         validateStorageKey(key);
         yield* ensure();
         if (next === null && expected === null) {
-          // Nothing to write; the claim holds exactly when no live row exists.
           return (yield* current(key)) === null;
         }
         if (next === null) {
@@ -321,14 +269,10 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
         try {
           expiry = expiryOptions(opts);
         } catch (error) {
-          // Invalid write options do not change a failed comparison's result.
-          // Ordinary claims still use one atomic statement without this read.
           if ((yield* current(key)) !== expected) return false;
           throw error;
         }
         if (expected === null) {
-          // Insert, or take over a row that has expired. A live row makes the
-          // upsert's WHERE false, so nothing changes and the claim is refused.
           return (
             (yield* runCas(
               sql(
@@ -361,13 +305,6 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
     },
   };
 }
-// --- activity -----------------------------------------------------------
-/**
- * The activity table, with keyset paging on `(occurred_at_ms, id)`. Its shape
- * is the 0.28 Worker example's `tool_call_activity`; a table created before
- * later actor, friction, approval, client, or package columns existed gets
- * those columns added without changing old rows.
- */
 const ACTIVITY_SCHEMA: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS tool_call_activity (
     id              TEXT PRIMARY KEY,
@@ -406,7 +343,6 @@ const ACTIVITY_SCHEMA: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS tool_call_activity_connector_recent
     ON tool_call_activity (connector_id, occurred_at_ms DESC, id DESC)`,
 ];
-/** Columns added after the table first shipped, in the order they arrived. */
 const LATER_ACTIVITY_COLUMNS = [
   "actor_namespace",
   "friction",
@@ -448,7 +384,6 @@ interface ActivityRow {
   attempts: number;
   error_code: string | null;
   friction: ToolCallActivityEvent["friction"] | null;
-  /** Null on every row since 0.28.0; history for `approved` rows before it. */
   approval: ToolCallActivityEvent["approval"] | null;
   package_version: string | null;
   server_name: string;
@@ -457,7 +392,6 @@ interface ActivityRow {
   client_version: string | null;
   deployment_id: string | null;
 }
-/** Every activity column but the three integers, read through `textOf`. */
 const ACTIVITY_TEXT_COLUMNS = [
   "id",
   "request_id",
@@ -505,7 +439,6 @@ function activityRow(read: Record<string, unknown>): ActivityRow {
   }
   return row as unknown as ActivityRow;
 }
-// Operation metadata shares the existing kind-tagged text slot; no new columns.
 function parseOperation(raw: string | null): unknown {
   try {
     return raw === null ? undefined : JSON.parse(raw);
@@ -515,9 +448,6 @@ function parseOperation(raw: string | null): unknown {
 }
 
 function rowToEvent(row: ActivityRow): ToolCallActivityEvent {
-  // Rows written before `friction` had a column derive it from the code.
-  // Friction without a code — an oversized but successful result — exists
-  // only in the column, which is why the column exists.
   const friction =
     row.event_kind === "operation" ? undefined : (row.friction ?? agentFrictionForCode(row.error_code ?? undefined));
   const packageVersion = activityPackageVersion(row.package_version);
@@ -586,9 +516,7 @@ function decodeCursor(value: string): {
   }
   return { occurredAtMs, id };
 }
-/** The closed options both activity factories accept; see `assertKnownOptions`. */
 const SQL_ACTIVITY_OPTIONS = optionsOf<SqlActivityOptions>()(keys("retentionDays"));
-/** Older rows one write removes on its way. Above one: writes catch up. */
 const RETENTION_SWEEP_ROWS = 16;
 /**
  * One append-only row per completed downstream call. Rows carry no arguments,
@@ -617,10 +545,6 @@ export function nativeSqlActivityStore(
             }>(sql("PRAGMA table_info(tool_call_activity)"))).map((column) => column.name),
           );
         });
-      // Isolates and processes upgrade an old table concurrently, each from its
-      // own read of the columns. One column per statement, and a refused ALTER
-      // re-reads the table: if another upgrader added the column, this one
-      // moves on to the next instead of failing the write that started it.
       let present = yield* columns();
       for (const name of LATER_ACTIVITY_COLUMNS) {
         if (present.has(name)) continue;
@@ -671,9 +595,6 @@ export function nativeSqlActivityStore(
             event.durationMs,
             event.attempts,
             event.errorCode ?? null,
-            // Stored beside the code rather than derived from it: a truncated
-            // result is friction on a call that succeeded, and
-            // `error_code IS NOT NULL` stays an honest count of failures.
             event.kind === "operation" ? null : (event.friction ?? null),
             event.approval ?? null,
             activityPackageVersion(event.packageVersion) ?? null,

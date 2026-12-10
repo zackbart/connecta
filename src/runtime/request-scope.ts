@@ -1,6 +1,4 @@
 import { traceFor } from "../timing-trace.js";
-// One owner per existing upstream request identity. Facts survive revocation;
-// retaining them never reconstitutes a call capability or a live operation.
 import { Context, Effect, Exit, Scope } from "effect";
 import type { AuthorizationHandoff } from "../errors.js";
 import type { SentSecrets } from "../sent-secrets.js";
@@ -59,8 +57,6 @@ export class RequestOwner {
   readonly scope = Scope.makeUnsafe();
   /** Credential reads whose values have yet to join this request's secret set. */
   readonly credentialReads = new PendingWork();
-  // Initialize secrets only when data is sent. Metadata-only UI imports must
-  // not retain the payload matcher merely to revoke a request.
   readonly retained = {
     secrets: undefined as SentSecrets | undefined,
     invocations: { entered: [], authFailures: new Map(), retryReads: new Map() } as RequestInvocations,
@@ -95,8 +91,6 @@ export class RequestOwner {
     this.retained.reads?.close();
     attempt(() => this.controller.abort(new Error("The request ended.")));
     for (const finalizer of this.finalizers.splice(0).reverse()) attempt(finalizer);
-    // A synchronous published close revokes first. The runtime scope contains
-    // only native children and their cleanup; it cannot renew live authority.
     void detach(Scope.close(this.scope, Exit.void));
     if (failures.length)
       throw new AggregateError(failures, `Closing the request: ${failures.length} cleanup step(s) failed.`);

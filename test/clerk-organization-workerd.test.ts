@@ -130,6 +130,23 @@ describe.skipIf(!worker)("clerkAuth organization lookups in workerd", () => {
     expect(await exchanges(userId)).toHaveLength(2);
   });
 
+  it("INV-7: requests that leave free their lookup slots even when workerd drops their continuations", async () => {
+    const userId = newUser();
+    await script(userId, ["hold", "hold", "member"]);
+    const callers = [new AbortController(), new AbortController()];
+    const leaving = [authorize(jwt(userId), callers[0]!.signal)];
+    await sent(userId, 1);
+    leaving.push(authorize(jwt(userId), callers[1]!.signal));
+    await sent(userId, 2);
+    for (const caller of callers) caller.abort();
+    for (const request of leaving) await expect(request).rejects.toThrow();
+    await vi.waitFor(
+      async () => expect((await exchanges(userId)).map(({ outcome }) => outcome)).toEqual(["closed", "closed"]),
+      { timeout: 10_000, interval: 20 },
+    );
+    await expect(authorize(jwt(userId))).resolves.toEqual({ status: 200, denials: [] });
+  });
+
   it("INV-6 INV-7: separate requests share only counters for the two-lookups-per-identity cap", async () => {
     const userId = newUser();
     await script(userId, ["hold", "hold", "member"]);

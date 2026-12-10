@@ -108,6 +108,28 @@ export function stashClockSkewContract(open: StashFixtureFactory): void {
       f.restore();
     }
   });
+
+  it("INV-7: keeps a live charge's expiry proof apart from a concurrent probe of an older deadline", async () => {
+    const f = await clocked(open);
+    try {
+      expect(await make(f.storage).stashResult("first", ["x"], 900)).toBe(true);
+      await f.tick(TTL_MS - 60_000);
+      f.skewCaller(120_000);
+      const olderDeadline = f.now() - 1;
+      const interleaved: KVStorage = Object.assign(Object.create(f.storage) as KVStorage, {
+        get: async (key: string) => {
+          if (key.startsWith("result-stash-expiry:")) {
+            await f.storage.set(stashExpiryKeys.deadline(olderDeadline), "live", { expiresAtMs: olderDeadline });
+          }
+          return f.storage.get(key);
+        },
+      });
+      expect(await make(interleaved).stashResult("second", ["x"], 900)).toBe(false);
+      expect(await f.storage.get(chunk("second"))).toBeNull();
+    } finally {
+      f.restore();
+    }
+  });
 }
 
 export function stashChargeContract(open: StashFixtureFactory): void {

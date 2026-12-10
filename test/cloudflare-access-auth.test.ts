@@ -985,7 +985,7 @@ describe("Access assertion verification without context", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it("INV-4 INV-7: a fetch past its monotonic bounds is replaced, its waiters follow, and its late keys are discarded", async () => {
+  it("INV-4 INV-7: a JWKS fetch past its monotonic bounds is replaced, as workerd drops a cancelled invocation's I/O, its waiters follow, and its late keys are discarded", async () => {
     const retired = await token({ exp: now() + 7200 });
     const rotated = await token({ exp: now() + 7200 }, { kid: "next" }, next.privateKey);
     const auth = cloudflareAccessAuth({ assertion });

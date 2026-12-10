@@ -1,5 +1,3 @@
-// Private execution dispatch. Public shells call their own program directly;
-// only consumers select by method identity, so wrappers may call saved shells.
 import { Effect } from "effect";
 import type { Executor, ExecutorLease, ExecutorProvider, ExecuteResult } from "../types.js";
 
@@ -58,8 +56,6 @@ export function executorProgram(
           ),
         )
       : Effect.tryPromise({
-          // Observe a real Promise leaf even if its waiting fiber has lost a
-          // terminal race. Its synchronous log prefix still belongs to the run.
           try: () =>
             target.execute(code, providers).then(
               (outcome) => {

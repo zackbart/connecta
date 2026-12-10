@@ -14,6 +14,7 @@ import {
   OAuthRefreshCoordinator,
   oauthStateDigest,
 } from "../src/auth/downstream-oauth.js";
+import { refreshResponseOutcome } from "../src/auth/oauth-token-response.js";
 import { invalidateCatalogCache } from "../src/catalog-cache.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { identityStorageKey } from "../src/identity.js";
@@ -749,6 +750,22 @@ describe("OAuthRefreshCoordinator", () => {
       }
     },
   );
+});
+
+describe("refresh response classification", () => {
+  it.each([
+    ["an access token", { access_token: "issued" }],
+    ["a refresh token", { refresh_token: "rotated" }],
+  ])("treats a failure status whose body carries %s as a possible rotation, not a dead grant", async (_label, body) => {
+    await expect(refreshResponseOutcome(Response.json(body, { status: 500 }))).rejects.toThrow(
+      /may contain a rotation/,
+    );
+  });
+
+  it("refuses a non-JSON failure as a dead grant", async () => {
+    const outcome = await refreshResponseOutcome(new Response("<html>bad gateway</html>", { status: 502 }));
+    expect(outcome).toMatchObject({ verdict: { kind: "dead" } });
+  });
 });
 
 describe("waiting on another isolate's refresh", () => {

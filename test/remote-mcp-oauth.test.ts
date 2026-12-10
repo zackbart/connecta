@@ -243,10 +243,10 @@ describe("remoteMcp() challenged resource metadata origin (#1115)", () => {
   });
 
   describe.each(["status", "startAuth", "listTools", "finishAuth"] as const)("cached discovery on %s", (operation) => {
-    it.each(["url-only", "complete", "sdk-fallback"] as const)(
+    it.each(["url-only", "malformed-url", "complete", "sdk-fallback"] as const)(
       "discards foreign metadata from %s before discovery",
       async (cache) => {
-        const foreign = "https://foreign.example/metadata";
+        const foreign = cache === "malformed-url" ? "not a url" : "https://foreign.example/metadata";
         const storage = memoryStorage();
         const cachedIssuer = cache === "sdk-fallback" ? new URL(mcpUrl).origin : issuer;
         let discovery: OAuthDiscoveryState = {
@@ -324,7 +324,7 @@ describe("remoteMcp() challenged resource metadata origin (#1115)", () => {
         } else {
           await expect(c[operation]!(context)).resolves.toMatchObject({ state: "auth_required" });
         }
-        expect(requests.mock.calls.filter(([url]) => new URL(String(url)).href === foreign)).toHaveLength(0);
+        expect(requests.mock.calls.filter(([url]) => String(url) === foreign)).toHaveLength(0);
         expect(
           requests.mock.calls.some(([url]) =>
             new URL(String(url)).pathname.startsWith("/.well-known/oauth-protected-resource"),

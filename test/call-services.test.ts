@@ -43,11 +43,13 @@ import { recordedService } from "../src/runtime/call.js";
 import { sentSecretsForRequest } from "../src/sent-secrets.js";
 import * as runner from "../src/runtime/run.js";
 import { callEntry } from "../src/runtime/call-entry.js";
-import { runEdge } from "../src/runtime/run.js";
+import { fromSignal, runEdge, withDeadlineEffect } from "../src/runtime/run.js";
+import { closeConnectorScope } from "../src/connector-scope.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { makeRegistry, required, TEST_VAULT_KEY } from "./helpers.js";
-import type { ConnectorContext } from "../src/types.js";
+import type { Connector, ConnectorContext } from "../src/types.js";
+import { connectorWith } from "./fixtures/connectors.js";
 import type { RegistryView } from "../src/registry.js";
 
 const BASE = "https://connecta.example";
@@ -655,6 +657,34 @@ describe("native registry and request entry (D.1)", () => {
     },
   );
 
+  it("creates no sent-secret matcher for a request owner that sends no data", () => {
+    const owner = requestOwner({});
+    owner.close();
+    expect(owner.retained.secrets).toBeUndefined();
+  });
+
+  it("INV-13: a replaced handler runs instead of the maintained program registered for the original", async () => {
+    const run = vi.fn(() => Effect.succeed(true));
+    const tool = read(
+      {
+        errors: tithelyErrors,
+        safety: resultSafety({
+          review: "Fixture returns only an authored boolean.",
+          sensitiveFields: { names: [], choice: "drop" },
+        }),
+      },
+      { name: "native", description: "Read a fixture.", input: Schema.Struct({}), output: Schema.Boolean, run },
+    );
+    const replacement = vi.fn(async () => false);
+    tool.handler = replacement;
+    const registry = makeRegistry([api("crm", { tools: [tool] })]);
+    const catalog = new CatalogService(registry, BASE, {});
+    const outcome = await new InvocationService(registry, catalog).invoke("crm.native", {}, { source: "call_tool" });
+    expect(outcome).toMatchObject({ ok: true, value: false });
+    expect(replacement).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it(
     "INV-7 INV-13: a maintained program shares one request owner and one Promise edge through invocation",
     WORKERS,
@@ -819,6 +849,10 @@ describe("native registry and request entry (D.1)", () => {
     await expect(runEdge(storageGet("data:key").pipe(Effect.provideService(Storage, view.storage)))).rejects.toBe(
       reason,
     );
+    calls[0]!.mockImplementation(() => "answered synchronously" as never);
+    expect(await runEdge(storageGet("data:key").pipe(Effect.provideService(Storage, view.storage)))).toBe(
+      "answered synchronously",
+    );
   });
 
   it("INV-4: native registry access honors a replaced Promise method", async () => {
@@ -852,4 +886,206 @@ describe("native registry and request entry (D.1)", () => {
       }
     },
   );
+});
+
+describe("withDeadlineEffect", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("aborts the operation's signal with the labelled error before interrupting it", WORKERS, async () => {
+    vi.useFakeTimers();
+    const timeoutError = new Error("search_tools timed out after 50ms");
+    const events: string[] = [];
+    const running = runEdge(
+      withDeadlineEffect(
+        (signal) => {
+          signal.addEventListener("abort", () => events.push(`abort:${(signal.reason as Error).message}`));
+          return Effect.never.pipe(
+            Effect.onInterrupt(() => Effect.sync(() => events.push(`interrupt:aborted=${signal.aborted}`))),
+          );
+        },
+        { timeoutMs: 50, timeoutError },
+      ),
+    ).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await running).toBe(timeoutError);
+    expect(events).toEqual(["abort:search_tools timed out after 50ms", "interrupt:aborted=true"]);
+  });
+
+  it("does not start an operation after its caller has already aborted", NODE, async () => {
+    const reason = new Error("caller left before dispatch");
+    const operation = vi.fn(() => Effect.succeed("dispatched"));
+    await expect(
+      runEdge(withDeadlineEffect(operation, { signal: AbortSignal.abort(reason), timeoutError: new Error("unused") })),
+    ).rejects.toBe(reason);
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  it(
+    "keeps yielding fibers moving under vitest fake timers, which replace setImmediate",
+    { ...NODE, timeout: 5_000 },
+    async () => {
+      vi.useFakeTimers();
+      const yields = Effect.forEach(Array.from({ length: 5_000 }), () => Effect.yieldNow, { discard: true });
+      expect(await runEdge(yields.pipe(Effect.as("done")))).toBe("done");
+    },
+  );
+
+  it("leaves no abort listener on a signal-shaped wrapper once it fires", NODE, async () => {
+    const inner = new AbortController();
+    const listeners = new Set<EventListenerOrEventListenerObject>();
+    const facade = {
+      get aborted() {
+        return inner.signal.aborted;
+      },
+      get reason() {
+        return inner.signal.reason;
+      },
+      addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.add(listener);
+        inner.signal.addEventListener("abort", listener);
+      },
+      removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.delete(listener);
+        inner.signal.removeEventListener("abort", listener);
+      },
+    } as unknown as AbortSignal;
+    const waiting = runEdge(fromSignal(facade)).catch((error) => error);
+    await Promise.resolve();
+    const reason = new Error("caller left");
+    inner.abort(reason);
+    expect(await waiting).toBe(reason);
+    expect(listeners.size).toBe(0);
+  });
+});
+
+describe("closeConnectorScope", () => {
+  const ctx = {} as ConnectorContext;
+  const closingConnector = (closeScope: Connector["closeScope"]): Connector =>
+    connectorWith({ id: "scoped", kind: "api", description: "Scoped", ...(closeScope ? { closeScope } : {}) });
+
+  afterEach(() => vi.useRealTimers());
+
+  it("waits up to 100ms for a closing hook, and no longer", async () => {
+    vi.useFakeTimers();
+    const done = (closing: Promise<void>) => {
+      const state = { done: false };
+      void closing.then(() => {
+        state.done = true;
+      });
+      return state;
+    };
+    const quick = done(
+      closeConnectorScope(
+        closingConnector(() => new Promise<void>((resolve) => setTimeout(resolve, 50))),
+        ctx,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(49);
+    expect(quick.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(quick.done).toBe(true);
+    const hung = done(
+      closeConnectorScope(
+        closingConnector(() => new Promise<void>(() => {})),
+        ctx,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(99);
+    expect(hung.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hung.done).toBe(true);
+  });
+
+  it("bounds the deferred tail of a close that never settles", async () => {
+    vi.useFakeTimers();
+    const deferred: Array<Promise<unknown>> = [];
+    const closing = closeConnectorScope(
+      closingConnector(() => new Promise<void>(() => {})),
+      ctx,
+      (promise) => deferred.push(promise),
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await closing;
+    let tailDone = false;
+    void deferred[0]!.then(() => {
+      tailDone = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_899);
+    expect(tailDone).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tailDone).toBe(true);
+  });
+
+  it("swallows a throwing hook, a rejecting hook, and a throwing defer", async () => {
+    await expect(
+      closeConnectorScope(
+        closingConnector(() => {
+          throw new Error("sync");
+        }),
+        ctx,
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      closeConnectorScope(
+        closingConnector(() => Promise.reject(new Error("async"))),
+        ctx,
+        () => {
+          throw new Error("defer");
+        },
+      ),
+    ).resolves.toBeUndefined();
+    await expect(closeConnectorScope(closingConnector(undefined), ctx)).resolves.toBeUndefined();
+  });
+});
+
+describe("SharedRead", () => {
+  const honoring = () => {
+    const signals: AbortSignal[] = [];
+    const read = (signal: AbortSignal) =>
+      Effect.callback<string, unknown>((resume) => {
+        signals.push(signal);
+        signal.addEventListener("abort", () => resume(Effect.fail(signal.reason)), { once: true });
+      });
+    return { signals, read };
+  };
+
+  it("lets a reader leave with its own reason while others wait, and cancels the read only with the last", async () => {
+    const { signals, read } = honoring();
+    const shared = new SharedRead(read);
+    const first = new AbortController();
+    const second = new AbortController();
+    const reads = [runEdge(shared.join(first.signal)), runEdge(shared.join(second.signal))];
+    await Promise.resolve();
+    first.abort(new Error("first left"));
+    await expect(reads[0]).rejects.toThrow("first left");
+    expect(signals[0]!.aborted).toBe(false);
+    second.abort(new Error("second left"));
+    await expect(reads[1]).rejects.toThrow("second left");
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
+  it("hands the last reader the read's own answer when it finishes despite that reader's abort", async () => {
+    const shared = new SharedRead((signal) =>
+      Effect.callback<string, unknown>((resume) => {
+        signal.addEventListener("abort", () => setTimeout(() => resume(Effect.succeed("finished anyway")), 10), {
+          once: true,
+        });
+      }),
+    );
+    const reader = new AbortController();
+    const reading = runEdge(shared.join(reader.signal));
+    await Promise.resolve();
+    reader.abort(new Error("reader left"));
+    await expect(reading).resolves.toBe("finished anyway");
+  });
+
+  it("ends a read for its owner as soon as its last reader cancels it, before the read settles", async () => {
+    const ended = vi.fn();
+    const shared = new SharedRead(() => Effect.never, ended);
+    const reader = new AbortController();
+    void runEdge(shared.join(reader.signal)).catch(() => {});
+    await Promise.resolve();
+    reader.abort(new Error("left"));
+    expect(ended).toHaveBeenCalledExactlyOnceWith(false);
+  });
 });
