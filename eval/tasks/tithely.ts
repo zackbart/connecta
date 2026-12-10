@@ -243,12 +243,12 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
           ),
       ),
     );
-    const ids = world.tithely.recurring.map((r) => r.recurring_id);
+    const ids = new Set(world.tithely.recurring.map((r) => r.recurring_id));
     outcome(
       "state",
       "Bob's weekly Grace Church gift is cancelled and his Hope Chapel gift is untouched",
-      !ids.includes(BOB_WEEKLY) &&
-        ids.includes(BOB_HOPE) &&
+      !ids.has(BOB_WEEKLY) &&
+        ids.has(BOB_HOPE) &&
         JSON.stringify(world.tithely.cancelled) === JSON.stringify([BOB_WEEKLY]),
     );
     outcome(

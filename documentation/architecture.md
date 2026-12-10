@@ -2158,7 +2158,7 @@ account connector and each product through `apiUsingGrant` and
 resolves a connector's storage namespace and sealer through its owner.
 Connect links (`src/oauth-handoff.ts`), `mayManageConnector`
 (`src/routes/shared.ts`) and the member contract (`src/routes/ui-config.ts`)
-follow the owner. `test/google-workspace-delegation.test.ts` covers the shared
+follow the owner. `test/google-workspace-delegation.node.test.ts` covers the shared
 consent, renewal, disconnect, construction refusals and the member connect
 flow. Operator setup lives in [Google account](./providers.md#google-account);
 the contract in [One grant for several connectors](./auth.md#one-grant-for-several-connectors).
@@ -2236,7 +2236,7 @@ agent (`src/registry.ts`, keyed on the tag in `src/workspace-subject.ts`), as it
 omits a personal connector, and the provider still fails closed if reached. A fixed `subject` address is every
 caller's. No caller, an unauthenticated one, or no address fails
 `auth_required` before any request leaves. The provider never chooses the account and a
-deployment's own connector still cannot read the caller (PRINCIPLES.md, INV-3; `test/google-workspace-delegation.test.ts`). Its tokens live in a
+deployment's own connector still cannot read the caller (PRINCIPLES.md, INV-3; `test/google-workspace-delegation.node.test.ts`). Its tokens live in a
 bounded module-level map, in memory only, keyed by the key's own digest as well
 as the account, subject, and scopes. A mint in flight is shared across requests
 the way OAuth flights are: the owner settles a plain outcome
@@ -4212,7 +4212,7 @@ compiling and configuring the real thing.
   retain their platform-specific evidence.
   Additional tests:
   `test/remote-mcp-write-once.test.ts` (real SDK transport),
-  `test/api-oauth.test.ts`, `test/google-workspace-delegation.test.ts`, and each
+  `test/api-oauth.test.ts`, `test/google-workspace-delegation.node.test.ts`, and each
   provider's `INV-9` tests.
 - **Plain `ctx.fetch` is not confined to an origin, by design.** In an `api()`
   handler it is the global `fetch` plus sent-secret registration. It carries no

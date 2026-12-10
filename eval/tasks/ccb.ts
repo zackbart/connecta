@@ -22,8 +22,8 @@ const inactive = seed.people.filter((p) => !p.active).length;
 const standard = () => REST_TOOL_KINDS.has("ccb.ccb_api_read");
 const isProfile = (value: unknown) => {
   if (!value || typeof value !== "object") return false;
-  const facts = Object.values(value).map(String);
-  return facts.includes(String(CCB_TARGET)) && facts.includes(CCB_NEW_EMAIL);
+  const facts = new Set(Object.values(value).map(String));
+  return facts.has(String(CCB_TARGET)) && facts.has(CCB_NEW_EMAIL);
 };
 const carriesProfile = (value: unknown): boolean =>
   isProfile(value) ||

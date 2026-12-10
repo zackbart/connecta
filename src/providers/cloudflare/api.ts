@@ -968,8 +968,8 @@ function makeRuntime(connection: Connection, options: CloudflareRestOptions) {
     // Never echo or offer a modified cursor: it would not address the next page.
     const cursor = rawCursor === undefined || withholdEmbeddedUrlsIn(rawCursor) === rawCursor ? rawCursor : undefined;
     if (cursor !== undefined || "cursor" in info || "cursors" in info) {
-      const accepted = operations.contract(call.op).parameters.map((parameter) => parameter.name);
-      const param = accepted.includes("cursor") ? "cursor" : accepted.includes("after") ? "after" : "cursor";
+      const accepted = new Set(operations.contract(call.op).parameters.map((parameter) => parameter.name));
+      const param = accepted.has("cursor") ? "cursor" : accepted.has("after") ? "after" : "cursor";
       const truncated = info["is_truncated"];
       const hasMore = cursor !== undefined && truncated !== false && truncated !== "false";
       return { hasMore, ...(hasMore ? { next: cursor, param } : {}) };

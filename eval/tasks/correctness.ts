@@ -4,7 +4,13 @@ import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
 import type { Surface } from "../agent/surface.js";
 
-const DELIVERED_TOOLS = ["call_tool", "call_destructive_tool", "execute_code", "execute_read_code", "read_result"];
+const DELIVERED_TOOLS = new Set([
+  "call_tool",
+  "call_destructive_tool",
+  "execute_code",
+  "execute_read_code",
+  "read_result",
+]);
 const PAGING_KEYS = new Set(["page", "pagination", "paging"]);
 
 function parseJson(text: string): unknown {
@@ -81,7 +87,7 @@ export function deliveredValues(trace: AgentTrace): any[] {
     else if (value && typeof value === "object") Object.values(value).forEach(visit);
   };
   for (const use of trace.toolUses) {
-    if (use.isError || !DELIVERED_TOOLS.includes(use.tool)) continue;
+    if (use.isError || !DELIVERED_TOOLS.has(use.tool)) continue;
     for (const text of resultTexts(use)) {
       const value = parseJson(text);
       if (value !== undefined) visit(value);

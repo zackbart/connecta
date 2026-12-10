@@ -221,10 +221,10 @@ export const named = [currentUser, teams, projects, projectEnv, upsertEnv, updat
 const canonicalTemplate = (path: string) => path.replace(/:([^/]+)/g, "{$1}");
 
 /** Exact operation/media pairs from the pin; named logs also accept bounded equivalents. */
-const LOG_PATHS = [
+const LOG_PATHS = new Set([
   "/v3/deployments/{idOrUrl}/events",
   "/v1/projects/{projectId}/deployments/{deploymentId}/runtime-logs",
-];
+]);
 const FRAMED_MEDIA: Readonly<Record<string, readonly string[]>> = {
   "GET /v1/billing/charges": ["application/jsonl"],
   "GET /v1/billing/contract-commitments": ["application/jsonl"],
@@ -250,7 +250,7 @@ export const VercelApi = {
         (FRAMED_MEDIA[`${operation.method} ${path}`]?.includes(media) ||
           (operation.method === "GET" &&
             operation.flags?.["log"] &&
-            LOG_PATHS.includes(path) &&
+            LOG_PATHS.has(path) &&
             /^(?:application\/(?:json|[^/]+\+json|x-ndjson|jsonl))$/.test(media)))
         ? ("text" as const)
         : undefined;
@@ -618,17 +618,19 @@ export const VERCEL_PAGES: NonNullable<HatchDeclaration["pages"]> = Object.fromE
   vercelIndex.ops.flatMap((op) => {
     if (VERCEL_VERDICTS[`${op.method} ${op.path}`] !== "read") return [];
     const names = queryNamesOf(vercelIndex, op),
-      fields = vercelIndex
-        .fields(op)
-        .filter((f) => f.in === "response")
-        .map((f) => f.path);
-    if (fields.includes("pagination")) {
+      fields = new Set(
+        vercelIndex
+          .fields(op)
+          .filter((f) => f.in === "response")
+          .map((f) => f.path),
+      );
+    if (fields.has("pagination")) {
       if (names.has("until")) return [[`${op.method} ${op.path}`, paginationPage("until", true)]];
       if (names.has("next")) return [[`${op.method} ${op.path}`, paginationPage("next")]];
       if (names.has("cursor")) return [[`${op.method} ${op.path}`, paginationPage("cursor")]];
     }
     for (const key of ["nextCursor", "cursor", "next"])
-      if (fields.includes(key) && (names.has(key) || (key === "nextCursor" && names.has("cursor"))))
+      if (fields.has(key) && (names.has(key) || (key === "nextCursor" && names.has("cursor"))))
         return [
           [
             `${op.method} ${op.path}`,

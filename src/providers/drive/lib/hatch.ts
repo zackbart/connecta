@@ -109,7 +109,7 @@ const DRIVE_REFUSALS: Readonly<Record<string, string>> = {
   "PATCH /teamdrives/{teamDriveId}":
     "Shared-drive administration and ownership changes are outside this connection; list_shared_drives reads membership.",
 };
-const ROLES = ["reader", "commenter", "writer", "fileOrganizer", "organizer"];
+const ROLES = new Set(["reader", "commenter", "writer", "fileOrganizer", "organizer"]);
 function guard(call: RestCall): string | undefined {
   const refused = DRIVE_REFUSALS[`${call.method} ${call.op.path}`];
   if (refused) return refused;
@@ -124,7 +124,7 @@ function guard(call: RestCall): string | undefined {
   if (call.op.path.endsWith("/permissions/{permissionId}")) {
     if (Object.keys(body).some((key) => !["role", "allowFileDiscovery", "expirationTime"].includes(key)))
       return "Only role, allowFileDiscovery and expirationTime may change; use update_permission for the named workflow.";
-    if (body["role"] !== undefined && !ROLES.includes(String(body["role"])))
+    if (body["role"] !== undefined && !ROLES.has(String(body["role"])))
       return "Ownership and pending ownership are never granted; choose a non-owner permission role.";
     if (!Object.keys(body).length && call.query["removeExpiration"] !== true)
       return "Pass a reviewed permission change; an empty update is not sent.";
