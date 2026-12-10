@@ -42,7 +42,7 @@ export function cli(argv: string[], usage: Usage): Map<string, string> {
       if (hasValue) index += 1;
     }
   }
-  if (args.has("help")) {
+  if (args.has("help") && !problems.length) {
     console.log(render(usage));
     process.exit(0);
   }

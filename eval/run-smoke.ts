@@ -783,7 +783,7 @@ const runners: Record<string, () => Promise<SmokeTarget>> = {
   "worker-example": () => worker("worker-example"),
   "worker-fakes": () => worker("worker-fakes"),
 };
-const unknownTargets = selected.filter((name) => !runners[name]);
+const unknownTargets = selected.filter((name) => !Object.hasOwn(runners, name));
 if (unknownTargets.length)
   throw new Error(`Unknown --targets ${unknownTargets.join(", ")}; known: ${Object.keys(runners).join(", ")}`);
 if (!args.has("no-build")) {

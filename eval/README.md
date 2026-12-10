@@ -177,12 +177,16 @@ tasks=$(node --import tsx --input-type=module -e 'import { COMPARISON_TASKS } fr
 for arm in six code; do
   pnpm run eval:agent --runner claude --models claude-haiku-5-5 --surface "$arm" --grading outcome \
     --tasks "$tasks" --pair-id "$(basename "$pair_dir")" --repeats 5 --out "$pair_dir/$arm.json"
+  status=$?
+  if [ "$status" -ge 128 ]; then exit "$status"; fi
+  node -e 'const f = require(process.argv[1]); const c = f.config; if (f.stopped || !c || !Array.isArray(f.trials) || f.trials.length !== c.tasks.length * c.models.length * c.repeats) { console.error("Stopped or incomplete batch:", process.argv[1]); process.exit(1); }' "./$pair_dir/$arm.json" || exit 1
 done
 pnpm run eval:compare --a "$pair_dir/six.json" --b "$pair_dir/code.json"
 ```
 
-A batch with an expected skipped row exits nonzero, so read each arm's saved
-file and the comparison rather than relying on exit status.
+A batch with failed grades or an expected skipped row exits nonzero, so the
+loop stops only on a signal or a stopped or incomplete batch, before spending
+the next arm.
 `eval:compare` regrades both files and refuses, with reasons and no decision,
 any provenance mismatch: a different commit, harness or task hash, CLI version,
 setting, injection, target or N/A set, a dirty checkout, or a regraded input.
