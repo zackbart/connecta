@@ -62,7 +62,7 @@ same storage. A signed-in maintainer can also issue, rotate and revoke from the
 operator UI. Never expose these scripts as an HTTP route or run them at
 startup. Tokens issued before agents existed must be bound once with
 `npm run adopt-token -- <token-id> <agent>`; see
-[upgrading](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#agent-tokens-and-upgrading-from-earlier-tokens).
+[upgrading](https://github.com/zackbart/connecta/blob/main/documentation/auth.md#agent-tokens).
 
 ## Run it in Docker
 
