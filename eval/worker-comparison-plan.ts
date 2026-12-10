@@ -30,11 +30,8 @@ export const WORKER_COMPARISON = [
     largeCatalog: true,
   })),
 ];
-export const WORKER_DECISION_RULE =
-  "Code earns its place if native beats native-no-code on pass rate, or on model turns or tokens on reduction/join/paging tasks without a pass-rate loss elsewhere, in both cases over the roster minus NO_CODE_CAPABILITY_MISMATCHES. Six should stop being the default for bounded pools if native matches its pass rate with no extra duplicate writes and takes fewer turns. Anything short is inconclusive.";
-
 /**
- * Applies the first sentence of the rule to one paired batch. A partial roster
+ * Applies the first sentence of eval/README.md's Worker decision rule to one paired batch. A partial roster
  * says so rather than reading as a decision, and every excluded task is named.
  */
 export function noCodeDecisionLines(

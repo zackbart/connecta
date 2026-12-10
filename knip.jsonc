@@ -1,5 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreBinaries": ["codex", "flock"],
   "workspaces": {
     ".": {
       "entry": [
@@ -45,12 +46,20 @@
         "src/operator-ui/browser.css",
         "examples/*/src/index.ts",
         "examples/*/alchemy.run.ts",
-        "scripts/*.mjs",
+        "src/operator-ui/app/scheme-init.ts",
+        "scripts/audit-provider-media.mjs",
+        "scripts/audit-vercel-media.mjs",
+        "scripts/prune-declarations.mjs",
+        "scripts/provider-smoke.generated.mjs",
         "test/**/*.test.ts",
         // providers:generate dynamically reads this fixture's conventionToolBlocks.
         "src/providers/planning-center/fixtures.ts",
         // The eval harness: CLI entries, plus the Worker entries wrangler loads.
-        "eval/*.ts",
+        "eval/selftest.ts",
+        "eval/run-agent.ts",
+        "eval/run-outcomes.ts",
+        "eval/run-perf.ts",
+        "eval/run-smoke.ts",
         // eval:perf spawns each matrix cell from this file by path.
         "eval/perf/cell.ts",
         "eval/deploy/worker-*.ts",

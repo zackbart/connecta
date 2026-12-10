@@ -11,7 +11,7 @@ import { Budget, type CallServices } from "../../http/services.js";
 import { list, read, write } from "../../http/tools.js";
 import type { Connection } from "../../http/vendor.js";
 import { Operation } from "../../runtime/call.js";
-import { redactBeforeCut, redactSentSecrets } from "../../sent-secrets.js";
+import { redactSentSecrets } from "../../sent-secrets.js";
 import type { ConnectorContext } from "../../types.js";
 import { asArray, asRecord, compact } from "../_shared/json.js";
 import { googleClient, googleFailureMessage, googleOutcomeOf, type GoogleRequest } from "../_shared/google/kit.js";
@@ -227,7 +227,7 @@ function text(value: unknown): string | undefined {
 /** Cut text at `max` characters and say so in it, after replacing every secret the request sent. */
 function capped(ctx: ConnectorContext, whole: string, max: number, remedy: string): string {
   if (whole.length <= max) return whole;
-  const value = redactBeforeCut(ctx, whole);
+  const value = redactSentSecrets(ctx, whole);
   if (value.length <= max) return value;
   let cut = value.slice(0, max);
   const last = cut.charCodeAt(cut.length - 1);

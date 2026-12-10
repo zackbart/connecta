@@ -7,7 +7,7 @@ import type { Connection } from "../../http/vendor.js";
 import type { ConnectorContext } from "../../types.js";
 import { clampText, jsonBytes, RESULT_BUDGET_BYTES } from "../_shared/google/result-size.js";
 import { googleClient, googleFailureMessage, googleOutcomeOf } from "../_shared/google/kit.js";
-import { encodeForAgent, redactBeforeCut, redactSentSecrets } from "../../sent-secrets.js";
+import { encodeForAgent, redactSentSecrets } from "../../sent-secrets.js";
 import { Integer, isMaxChars, isMinChars } from "../../http/json-schema.js";
 import { boundCursor, StandardPage } from "../../http/paging.js";
 import { read, write } from "../../http/tools.js";
@@ -60,7 +60,7 @@ function integer(value: unknown): number | undefined {
  * is replaced first: a cut through an echo leaves a fragment no later redaction finds. */
 function capped(ctx: ConnectorContext, whole: string | undefined, max: number, remedy: string): string | undefined {
   if (whole === undefined || whole.length <= max) return whole;
-  const value = redactBeforeCut(ctx, whole);
+  const value = redactSentSecrets(ctx, whole);
   if (value.length <= max) return value;
   // Never split a surrogate pair: a lone high surrogate before the marker
   // would make the text ill-formed.

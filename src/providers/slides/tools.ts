@@ -11,7 +11,7 @@ import type { Connection } from "../../http/vendor.js";
 import type { ConnectorContext } from "../../types.js";
 import { RESULT_BUDGET_BYTES, clampRedactedText, clampText, jsonBytes } from "../_shared/google/result-size.js";
 import { googleClient, googleOutcomeOf, googleFailureMessage, type GoogleClient } from "../_shared/google/kit.js";
-import { encodeForAgent, redactBeforeCut, redactSentSecrets } from "../../sent-secrets.js";
+import { encodeForAgent, redactSentSecrets } from "../../sent-secrets.js";
 import { REQUEST_KINDS, COMMENT_KINDS, COMMENTS_UNSAVED } from "./lib/requests.js";
 import { SLIDES_INDEX } from "./api.js";
 import * as contracts from "./lib/schemas.js";
@@ -362,7 +362,7 @@ function textOf(ctx: ConnectorContext, content: unknown): string {
     const run = asRecord(element["textRun"])["content"] ?? asRecord(element["autoText"])["content"];
     if (typeof run === "string") out += run;
   }
-  return redactBeforeCut(ctx, out).replaceAll("\u000b", "\n").replace(/\s+$/, "");
+  return redactSentSecrets(ctx, out).replaceAll("\u000b", "\n").replace(/\s+$/, "");
 }
 
 /** A table as tab-separated cells, one row per line. */
@@ -477,7 +477,7 @@ function readingOrder(ctx: ConnectorContext, elements: unknown): Leaf[] {
   collect(ctx, elements, IDENTITY, undefined, 0, out);
   // Text is cut, and continued from an offset, only with every secret the
   // request sent replaced: a cut through an echo leaves a fragment.
-  for (const leaf of out) leaf.text = redactBeforeCut(ctx, leaf.text);
+  for (const leaf of out) leaf.text = redactSentSecrets(ctx, leaf.text);
   return out.sort(
     (left, right) =>
       Math.round(left.y / EMU_PER_PT) - Math.round(right.y / EMU_PER_PT) ||
@@ -1185,7 +1185,7 @@ function postPart(ctx: ConnectorContext, value: unknown): PostPart {
       imported: post["fromImportedPresentation"] === true || undefined,
     }),
     // Paged from offsets, so replaced before any cut (see readingOrder).
-    content: typeof post["content"] === "string" ? redactBeforeCut(ctx, post["content"]) : "",
+    content: typeof post["content"] === "string" ? redactSentSecrets(ctx, post["content"]) : "",
     idsNotShown:
       (text(post["postId"]) !== undefined && postId === undefined) ||
       (text(author["user"]) !== undefined && user === undefined),
@@ -1276,7 +1276,7 @@ function threadParts(ctx: ConnectorContext, value: unknown, places: ReadonlyMap<
         replies.some((reply) => reply.idsNotShown) ||
         undefined,
     }),
-    quote: typeof thread["plainTextQuote"] === "string" ? redactBeforeCut(ctx, thread["plainTextQuote"]) : "",
+    quote: typeof thread["plainTextQuote"] === "string" ? redactSentSecrets(ctx, thread["plainTextQuote"]) : "",
     head,
     replies,
   };
@@ -1781,7 +1781,7 @@ export function slidesTools({ connection }: { connection: Connection }): ApiTool
               { retryable: false },
             );
           }
-          const comments = redactBeforeCut(ctx, asArray(source["comments"]));
+          const comments = redactSentSecrets(ctx, asArray(source["comments"]));
           const pages = pageObjectId === undefined ? commentPages(source) : [source];
           const state = yield* Effect.promise(() => commentsState(ctx, source["revisionId"], comments, pages));
           assertUnchanged(cursor, state, pageObjectId === undefined ? "deck's comments" : "page's comments");

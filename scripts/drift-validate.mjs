@@ -7,7 +7,7 @@
 
 export const DRIFT_VERSION = 2;
 /** An operation key: `"METHOD /path"`, the kit manifest's spelling. */
-export const OPERATION = /^(GET|HEAD|POST|PUT|PATCH|DELETE) (\/\S*)$/;
+const OPERATION = /^(GET|HEAD|POST|PUT|PATCH|DELETE) (\/\S*)$/;
 /** Evidence that is malformed before any vendor is read. */
 export class EvidenceError extends Error {}
 

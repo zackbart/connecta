@@ -1616,20 +1616,6 @@ and reduced counts run in `eval:outcomes`.
 
 See [Deployment targets](#deployment-targets) for frozen Worker graph provenance and reload behavior.
 
-An inventory alone does not establish model context, deferred search or definition-token cost; report a failed capture as a fidelity limitation, not zero cost. On a workerd-capable host, Codex fidelity can be checked without a paid model using `pnpm run build:operator-ui` followed by
-`pnpm exec tsx eval/codex-fidelity.ts --events`. The capture uses the installed CLI from PATH and records a historical test label: a local scripted Responses
-endpoint requests host `exec` to list `ALL_TOOLS`, then completes. This checks
-model-facing definitions without confusing generic examples in tool descriptions
-with enabled shell tools. On CLI 0.166.0 the capture also exposes a host `collaboration` namespace
-despite `multi_agent=false`; the diagnostic deliberately fails that isolation
-check. The scripted exec completes without hitting the `commandExecution`
-guard. CLI 0.166.0 emits no ordinary app-server item for a host `exec`, so the
-runner reads its raw custom-call events: the scripted run reports
-`hostSearchCalls: 1`, retained in `otherTools` as `host_exec`. Shell
-`commandExecution` items still fail the isolation guard. The eight initial paid probes were interrupted by development
-reloads and are diagnostics, not a valid arm comparison; no paid retries were
-run.
-
 ### Hard discovery tasks
 
 The twelve `discovery-*` tasks make finding the tool the hard part. They ask for

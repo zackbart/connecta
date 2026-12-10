@@ -21,7 +21,7 @@ import { refuseWithheldValues, refuseWithheldLinks } from "../_shared/rest/value
 import * as contracts from "./lib/contracts.js";
 import { driveClient, driveUploadConnection, type DriveClient } from "./api.js";
 import type { DriveOptions } from "./index.js";
-import { encodeForAgent, redactBeforeCut, redactBoundedRead, redactSentSecrets } from "../../sent-secrets.js";
+import { encodeForAgent, redactSentSecrets, redactBoundedRead } from "../../sent-secrets.js";
 /** Rows are one cheap request per page; Drive's own maximum is 1,000. */
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 25;
@@ -175,7 +175,7 @@ function bool(value: unknown): boolean | undefined {
 }
 /** Drive reports sizes as int64 strings. */
 function sizeOf(ctx: ConnectorContext, value: unknown): number | undefined {
-  if (redactBeforeCut(ctx, value) !== value) return undefined;
+  if (redactSentSecrets(ctx, value) !== value) return undefined;
   const size = typeof value === "string" ? Number(value) : value;
   return typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : undefined;
 }
@@ -578,7 +578,7 @@ function capped(
   if (codePointCut(whole, max).total <= max && !partial && fits(whole))
     return { content: whole, contentTruncated: false };
   // Every secret the request sent is replaced before the cut, which could otherwise split one.
-  const body = redactBeforeCut(ctx, whole);
+  const body = redactSentSecrets(ctx, whole);
   const { total } = codePointCut(body, max);
   if (total <= max && !partial && fits(body)) return { content: body, contentTruncated: false };
   const of = partial
