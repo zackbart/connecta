@@ -21,7 +21,6 @@ type StashFixtureFactory = () => Promise<{
   expiries?: () => Promise<(number | null)[]>;
 }>;
 
-/** SQL fixtures age rows and translate new absolute expiries with the mocked clock. */
 async function clocked(open: StashFixtureFactory) {
   const fixture = await open();
   let clock = Date.now();
@@ -30,9 +29,6 @@ async function clocked(open: StashFixtureFactory) {
   const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const liveClock = Clock.Clock.defaultValue();
-  // Drive retry sleeps only after the preceding adapter I/O finishes. Advancing
-  // while D1 is still answering would charge runner load against the budget.
-  // Longer write/completion timers stay pending until explicitly advanced.
   let retryMs = 0;
   const testClock: Clock.Clock = {
     ...liveClock,
@@ -51,16 +47,17 @@ async function clocked(open: StashFixtureFactory) {
     },
   };
   const runOnPartition = storageRuntime.runOnPartition;
-  const runner = vi.spyOn(storageRuntime, "runOnPartition").mockImplementation((effect, partition) =>
-    runOnPartition(
-      effect.pipe(
-        Effect.provideService(Clock.Clock, testClock),
-        // Exercise the largest possible retry windows, without random timing.
-        Effect.provideService(Random.Random, { nextDoubleUnsafe: () => 0.999999, nextIntUnsafe: () => 0 }),
+  const runner = vi
+    .spyOn(storageRuntime, "runOnPartition")
+    .mockImplementation((effect, partition) =>
+      runOnPartition(
+        effect.pipe(
+          Effect.provideService(Clock.Clock, testClock),
+          Effect.provideService(Random.Random, { nextDoubleUnsafe: () => 0.999999, nextIntUnsafe: () => 0 }),
+        ),
+        partition,
       ),
-      partition,
-    ),
-  );
+    );
   return {
     ...fixture,
     start,
@@ -94,8 +91,6 @@ export function stashClockSkewContract(open: StashFixtureFactory): void {
       expect(await make(f.storage).stashResult("first", ["x"], 900)).toBe(true);
       const charged = entries(await f.storage.get(stashLedgerKeys.ledger));
       expect(charged).toHaveLength(1);
-      // Leave ample database-time margin; only the injected Effect clock runs
-      // past the charge deadline. Memory's Date clock remains independent too.
       await f.tick(TTL_MS - 60_000);
       f.skewCaller(120_000);
       expect(await f.storage.get(chunk("first"))).toBe("x");
@@ -104,7 +99,6 @@ export function stashClockSkewContract(open: StashFixtureFactory): void {
       expect(await f.storage.get(chunk("second"))).toBeNull();
       expect(entries(await f.storage.get(stashLedgerKeys.ledger))).toEqual(charged);
       expect(await f.storage.get(stashExpiryKeys.deadline(charged[0]![2]))).toBe("live");
-      // Storage expiry, not the caller's skew, eventually frees the slot.
       await f.tick(120_000);
       expect(await f.storage.get(chunk("first"))).toBeNull();
       expect(await f.storage.get(stashExpiryKeys.deadline(charged[0]![2]))).toBeNull();
@@ -199,7 +193,6 @@ export function stashChargeContract(open: StashFixtureFactory): void {
       ...inner,
       async set(key, value, options) {
         if (key === chunk("rejected", index)) {
-          // The client response fails while the already-dispatched backend is pending.
           late = gate.then(() => inner.set(key, value, options));
           throw new Error("response rejected before backend commit");
         }
@@ -304,7 +297,6 @@ export function stashChargeContract(open: StashFixtureFactory): void {
         await lateDelete;
         finishWrite();
         await lateWrite;
-        // Completing abandoned adapter promises cannot start more cleanup or ledger I/O.
         expect(deletions).toBe(1);
         expect(ledgerWrites).toBe(1);
         expect(await inner.get(chunk("stalled"))).toBeNull();
@@ -437,7 +429,6 @@ export function stashChargeContract(open: StashFixtureFactory): void {
                 (!victim && lostRelease < releaseLosses) ||
                 (victim && victim[2] < booked && lostSettlement < settlementLosses)
               ) {
-                // A real competing stash commits between the victim's read and CAS.
                 expect(await competitor.stashResult(`competitor-${competing++}`, ["x"], 900)).toBe(true);
                 if (victim) lostSettlement++;
                 else lostRelease++;
@@ -550,7 +541,6 @@ export function stashChargeContract(open: StashFixtureFactory): void {
       const storage: KVStorage = {
         ...inner,
         async set(key, value, options) {
-          // No separate completion writes exist, even when their storage fails.
           expect(key.startsWith(stashLedgerKeys.family.prefixes[0])).toBe(false);
           await inner.set(key, value, options);
         },

@@ -404,8 +404,8 @@ it("bounds observation entries and trusts only valid recent stored timestamps", 
   for (let i = 0; i < 256; i++) await runEdge(observeAgentAdmission(storage, `agent${i}`, at, 500));
   get.mockClear();
   await runEdge(observeAgentAdmission(storage, "assistant", at, 500));
-  expect(get).toHaveBeenCalledTimes(1); // evicted scalar; stored observation is recent
+  expect(get).toHaveBeenCalledTimes(1);
   expect(cas).toHaveBeenCalledTimes(257);
   await runEdge(observeAgentAdmission(storage, "assistant", "2026-11-02T23:59:59.000Z", 500));
-  expect(cas).toHaveBeenCalledTimes(257); // never moves persisted time backwards
+  expect(cas).toHaveBeenCalledTimes(257);
 });

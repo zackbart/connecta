@@ -38,7 +38,6 @@ describe.each(providerFixtures as unknown as ContractFixture[])("$name provider 
   });
 });
 
-// The generated fixtures hold delegation mode; OAuth mode (#1375) shares the same `members` option.
 describe.each([
   ["gmail", gmail],
   ["drive", drive],

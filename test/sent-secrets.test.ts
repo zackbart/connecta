@@ -136,9 +136,6 @@ describe("call-scoped sent credentials", () => {
     expect(redacted.message).toContain("Permission refused");
     expect(redacted.message).toContain("Retry after checking permissions");
     expect(error.message).toContain(SECRET);
-    // A sensitive header line in an echo is read before the echo replaces anything, so a private
-    // value that takes part of its name, its `:` or a credential prefix leaves none of its value:
-    // the whole token, every cookie pair, a short tail. A private word opening prose keeps it (#703).
     const scrub = (pin: string, text: string) => {
       const one = new SentSecrets();
       one.arguments({ pin }, { type: "object", properties: { pin: { type: "string", writeOnly: true } } });
@@ -164,7 +161,6 @@ describe("call-scoped sent credentials", () => {
     secrets.add(SECRET);
     const error = new ConnectorCallError("invalid_args", "The token field requires an ordinary repository name.");
     const result = { content: [{ type: "text", text: "Bearer authentication refused for this repository." }] };
-    // An error is always a checked copy of its own class, never the original.
     const safe = secrets.redact(error);
     expect(safe).not.toBe(error);
     expect(safe).toBeInstanceOf(ConnectorCallError);
@@ -442,7 +438,6 @@ describe("call-scoped sent credentials", () => {
     expect(secrets.text("a [redacted] 1234567")).toBe("a [redacted] 1234567");
     secrets.header(`Basic ${btoa(`a:${SECRET}`)}`);
     expect(secrets.text("a valid ordinary diagnostic")).toBe("a valid ordinary diagnostic");
-    // A Basic username beside a registrable password is an identifier, matched whole only.
     expect(secrets.text(`a:${SECRET}`)).toBe("a:[redacted]");
     secrets.add("12345678");
     expect(secrets.text("12345678 [redacted]")).toBe("[redacted] [redacted]");
@@ -595,8 +590,6 @@ describe("call-scoped sent credentials", () => {
         if (!header.hasMore) break;
         offset = header.nextOffset;
       }
-      // Blocks unwrap joined by a newline, so a document split across two is text; each
-      // block keeps its own piece of the match as a placeholder.
       const expectEcho = (data: any) =>
         form === "split"
           ? expect(data).toMatch(/^\{"echo":"\[redacted\]\n\[redacted\]","padding":"x+"\}$/)
@@ -872,7 +865,6 @@ describe("call-scoped sent credentials", () => {
         });
       try {
         await connector.listTools(ctx);
-        // Distinct call contexts share the transport, never the secret set.
         for (let call = 0; call < 2; call++) {
           const error = await connector.callTool("read", {}, { ...ctx }).catch((error) => error);
           expect(error).toBeInstanceOf(Error);

@@ -23,7 +23,6 @@ const human: InboundAuth = {
   activityActorNamespace: "directory",
   authorize: (request) => ({ ok: true, userId: request.headers.get("X-User") ?? "alice" }),
 };
-/** Operator routes serve maintainers only (#837); alice is one, in `human`'s namespace. */
 const maintainers = ["alice"];
 const tools = [
   { name: "read", description: "Read metadata", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
@@ -42,7 +41,6 @@ function connector(
     ...rest,
   };
 }
-/** A maintainer's view, whose config and root are always present. */
 type MaintainerView = OperatorUiContract & {
   config: ConnectaConfigDescription;
   root: NonNullable<OperatorUiContract["root"]>;
@@ -61,8 +59,6 @@ describe("operator config contract", () => {
     const { config, vault, storage } = secretBearingDeployment();
     await vault.set("vaulted_mcp", SECRETS.storedCredential, "operator");
     await storage.set("access-token:sentinel", SECRETS.storedAccessToken);
-    // Preserve every secret-bearing config position. A local status seam
-    // avoids outbound calls while also trying to publish a secret in status.
     for (const c of config.connectors)
       c.status = async () => ({
         state: "error",
@@ -78,7 +74,6 @@ describe("operator config contract", () => {
     expect(json).not.toContain("SENTINEL");
     expect(data.config).toEqual(app.describeConfig());
     expect(data.you.interactive).toBe(false);
-    // The machine operator is a maintainer: plain /mcp serves every connector whole, and every pool is listed.
     const root = data.matrix.filter((cell) => cell.pool === null);
     expect(root.every((cell) => cell.tools === "all")).toBe(true);
     expect(root.map((cell) => cell.connectorId)).toEqual(app.describeConfig().connectors.map((c) => c.id));
@@ -136,7 +131,6 @@ describe("operator config contract", () => {
       ["meta", true],
       ["native", false],
     ]);
-    // The local snapshot is the deployment's own and stays whole.
     expect(open.describeConfig().pools[0]?.owner).toBe("alice@example.com");
 
     const authenticated = deployment({
@@ -319,9 +313,7 @@ describe("operator config contract", () => {
                 kind: "operation",
                 operation: { name: "program", connectors: ["svc"], personal: false },
               }),
-              // Outside the tools the pool it was recorded in declares.
               event("svc", "write", "2026-10-08T01:03:00.000Z", { pool: "reader" }),
-              // Recorded in a pool that is no longer declared.
               event("svc", "read", "2026-10-08T01:04:00.000Z", { pool: "retired" }),
               event("svc", "read", "SENTINEL-time"),
               event("svc", "read", "2026-10-08T01:02:00.000Z", { outcome: "SENTINEL-outcome" }),
@@ -335,7 +327,7 @@ describe("operator config contract", () => {
                 actorBasis: "principal",
                 actor: { kind: "human", id: "bob", namespace: "directory" },
               }),
-              event("personal", "read", "2026-10-08T01:01:00.000Z"), // Legacy subject actor does not prove ownership.
+              event("personal", "read", "2026-10-08T01:01:00.000Z"),
               event("personal", "read", "2026-10-08T01:00:00.000Z", { actorBasis: "principal" }),
             ],
           }),

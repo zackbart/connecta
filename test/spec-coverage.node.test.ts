@@ -16,10 +16,7 @@ const coverage = JSON.parse(readFileSync(new URL("../spec/coverage.json", import
   }>;
 };
 
-// Snapshot of the 2026-07-28 specification's component inventory and official
-// extensions, linked in coverage.sources. Update with a spec revision, not just
-// when deleting an inconvenient row. Deprecated features remain explicit.
-const FEATURES = [
+const SPEC_2026_07_28_FEATURES = [
   "json-rpc",
   "version-negotiation",
   "request-metadata",
@@ -66,7 +63,7 @@ const FEATURES = [
 describe("MCP specification coverage", () => {
   it("records every core component and official extension once for the target revision", () => {
     expect(coverage.revision).toBe("2026-07-28");
-    expect(coverage.features.map(({ id }) => id).sort()).toEqual([...FEATURES].sort());
+    expect(coverage.features.map(({ id }) => id).sort()).toEqual([...SPEC_2026_07_28_FEATURES].sort());
   });
 
   it("links executable evidence for implemented claims and decisions for future choices", () => {

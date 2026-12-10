@@ -78,9 +78,6 @@ describe("MCP subscriptions", () => {
         return pending;
       };
       try {
-        // Start more listens than there are permits, then queue a real call
-        // behind them. Modern refusals must never take a permit; legacy refusals
-        // release theirs on read. An SSE listen would starve the queued call.
         const listens = Array.from({ length: 20 }, (_, i) =>
           send(
             rpc(

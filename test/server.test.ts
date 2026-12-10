@@ -175,11 +175,7 @@ describe("server /mcp end-to-end", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("serves a modern-era (2026-07-28) client the same tool surface", async () => {
-    // Every other test in this suite sends bare JSON-RPC, which the entry
-    // classifies as legacy traffic — so this is the one automated proof that
-    // the modern createMcpHandler leg of serveMcp works at all. PR B owns the
-    // full revision-adoption matrix; this pins the fork itself.
+  it("serves a modern-era (2026-07-28) client the same tool surface, pinned by literal since the SDK's LATEST_PROTOCOL_VERSION is still 2025-11-25", async () => {
     const c = makeDeployment();
     const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
       fetch: (async (url: string | URL, init?: RequestInit) => c.fetch(new Request(url, init))) as typeof fetch,
@@ -187,12 +183,6 @@ describe("server /mcp end-to-end", () => {
     });
     const client = new Client(
       { name: "modern-probe", version: "0.0.0" },
-      // Pinning is the strict spelling: auto would silently fall back to the
-      // legacy leg and this test would stop proving anything. The literal is
-      // deliberate — the pinned SDK's *typed* surface exports no modern
-      // version constant (its LATEST_PROTOCOL_VERSION is still 2025-11-25),
-      // and a pin of a non-modern revision throws at connect, so a stale
-      // literal here fails loudly rather than drifting.
       { versionNegotiation: { mode: { pin: "2026-07-28" } } },
     );
     await client.connect(transport);
@@ -208,8 +198,6 @@ describe("server /mcp end-to-end", () => {
         "search_tools",
         "skills",
       ]);
-      // One tools/call round trip so the modern leg proves results, not just
-      // catalog serving.
       const skills = (await client.callTool({
         name: "skills",
         arguments: {},
@@ -220,15 +208,7 @@ describe("server /mcp end-to-end", () => {
     }
   });
 
-  // Two 5 MiB bodies read and parsed end to end: CPU-bound, with no timing
-  // behavior, and on a loaded host past vitest's 5s default. The budget is a
-  // hang guard, not a speed assertion.
-  it("honors the configured inbound body bound on both protocol legs", async () => {
-    // @modelcontextprotocol/server 2.1.0 started refusing bodies over 4 MiB
-    // with its own 413. Raise Connecta's explicit fetch-native bound so a body
-    // it admits must reach the meta-tools on both SDK protocol legs. Direct
-    // fetch does not pass through listen()'s independent outer transport cap.
-    // JSON whitespace pads past the SDK default without changing the request.
+  it("honors a configured inbound body bound past the SDK server's own 4 MiB limit on both protocol legs", async () => {
     const padding = " ".repeat(5 * 1024 * 1024);
     const c = makeDeployment({ admission: { requests: { maxBodyBytes: 8 * 1024 * 1024 } } });
 
@@ -281,12 +261,7 @@ describe("server /mcp end-to-end", () => {
     }
   }, 30_000);
 
-  it("refuses a 2026-07-28 request that drops MCP-Protocol-Version with HeaderMismatch", async () => {
-    // 2026-07-28 requires the header on every POST and has the server reject a
-    // request missing it, so an intermediary routing on the header and the
-    // server executing the body cannot disagree. @modelcontextprotocol/server
-    // 2.0.0 served such a request anyway; 2.1.0 enforces the rule. A client
-    // the SDK builds always sends the header — here a proxy strips it.
+  it("refuses a 2026-07-28 request that drops MCP-Protocol-Version with HeaderMismatch, which the SDK server enforces from 2.1.0", async () => {
     const c = makeDeployment();
     let refused: { status: number; body: any } | undefined;
     const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
@@ -316,7 +291,7 @@ describe("server /mcp end-to-end", () => {
     }
   });
 
-  it("names every configured connector in a bounded, deterministic inventory without loading a catalog", async () => {
+  it("names every configured connector in a bounded, deterministic inventory without loading a catalog, keeping purposes out of the instructions Codex repeats on every tool", async () => {
     const listTools = vi.fn(async () => {
       throw new Error("inventory must not load a catalog");
     });
@@ -361,7 +336,6 @@ describe("server /mcp end-to-end", () => {
 
     expect(await inventory([])).toBe("Connectors: none.");
     expect(await inventory(["calc", "my-service", "email_api"])).toBe("Connectors: calc, my-service, email_api.");
-    // Titles appear only where they say more than the id; only a required guide is marked.
     expect(
       await inventory([
         { id: "granola", title: "Granola", guide: "required" },
@@ -373,11 +347,9 @@ describe("server /mcp end-to-end", () => {
     ).toBe(
       'Connectors: granola*, google_calendar, github, notes_alice, crm (Customer CRM). *Read connecta.skill("connector:<id>") before its first call.',
     );
-    // An optional guide alone needs no mark and no legend.
     expect(await inventory([{ id: "notes_alice", title: "notes alice", guide: "optional" }])).toBe(
       "Connectors: notes_alice.",
     );
-    // A purpose sits beside the id and title, normalized like a title, unless it only respells them.
     expect(
       await inventory([
         { id: "crm", title: "Customer CRM", description: " Current\n accounts   and contracts. ", guide: "required" },
@@ -388,17 +360,14 @@ describe("server /mcp end-to-end", () => {
     ).toBe(
       'Connectors: crm* (Customer CRM; Current accounts and contracts), crm_old (Retired CRM: audit lookups only), tickets (Support tickets), notes. *Read connecta.skill("connector:<id>") before its first call.',
     );
-    // A purpose caps at 60 UTF-8 bytes on a whole token, never splitting a character.
     const capped = (await inventory([{ id: "crm", description: "données clients ".repeat(8) }]))!;
     expect(capped).toMatch(/^Connectors: crm \(données clients( données clients)*( données)?…\)\.$/);
     expect(bytes(capped.slice("Connectors: crm (".length, -2))).toBeLessThanOrEqual(60);
-    // Text with no token that fits leaves nothing to show, so the entry is the bare id.
     expect(await inventory([{ id: "crm", description: "é".repeat(40) }])).toBe("Connectors: crm.");
     expect(await inventory([{ id: "crm", title: "é".repeat(40) }])).toBe("Connectors: crm.");
     expect(await inventory([{ id: "crm", title: "Customer CRM", description: "é".repeat(40) }])).toBe(
       "Connectors: crm (Customer CRM).",
     );
-    // A purpose drops leading words that repeat the title and clips on a whole clause, never inside parentheses.
     expect(
       await inventory([
         {
@@ -413,7 +382,6 @@ describe("server /mcp end-to-end", () => {
     ).toBe(
       "Connectors: billing (Billing (Global API Key); v4 API over REST (Global API Key, pinned) — invoices…), warehouse (Analytics exports…), shop (Orders, invoices and refunds for the retail storefront…), ledger (Ledger (EU account); Ledger (EU invoices) and refunds).",
     );
-    // Past the cap purposes go first, from the end of registry order, before any title or name.
     const described = Array.from({ length: 16 }, (_, index) => ({
       id: `service_${String(index).padStart(2, "0")}`,
       title: `Team ${index} workspace`,
@@ -438,9 +406,6 @@ describe("server /mcp end-to-end", () => {
     expect(await sharedInventory(shared.slice(0, 1))).toBe(
       "Connectors: service_00 (Renamed workspace; Purpose 0 of this deployment's long-running work).",
     );
-    // A description that differs between reads is never retained under another read's value:
-    // whichever single read returns the private text, a later request serves it only if that
-    // read happened during that request.
     const privateOn = async (privateRead: number) => {
       let reads = 0;
       const shifting = connector({ id: "shifting", title: "Shifting workspace", description: "unused" });
@@ -457,7 +422,6 @@ describe("server /mcp end-to-end", () => {
     for (let privateRead = 1; privateRead <= totalReads; privateRead++) {
       expect((await privateOn(privateRead)).leaked, `private text on read ${privateRead}`).toBe(false);
     }
-    // The entry that first misses is the one that would have overflowed the cap.
     const nextPurpose = /Purpose (\d+) of this/g;
     const kept = [...partial.matchAll(nextPurpose)].map((match) => Number(match[1]));
     expect(kept).toEqual(kept.map((_, index) => index));
@@ -466,7 +430,6 @@ describe("server /mcp end-to-end", () => {
       `service_${String(kept.length).padStart(2, "0")} (Team ${kept.length} workspace; Purpose ${kept.length} of this deployment's long-running work)`,
     );
     expect(bytes(withOneMore)).toBeGreaterThan(CONNECTOR_INVENTORY_MAX_BYTES);
-    // A ten-connector deployment with titles and guides is named in full.
     const ten: Spec[] = Array.from({ length: 10 }, (_, index) => ({
       id: `service_${index}`,
       title: `Workspace ${index} production account`,
@@ -479,7 +442,6 @@ describe("server /mcp end-to-end", () => {
     }
     expect(full).toContain("service_0* (Workspace 0 production account), service_1 (Workspace 1 production account),");
     expect(full).toMatch(/ \*Read connecta\.skill\("connector:<id>"\) before its first call\.$/);
-    // Past the cap, titles go first, then whole entries.
     const guided = (length: number): Spec[] =>
       Array.from({ length }, (_, index) => ({
         id: `connector_${String(index).padStart(2, "0")}`,
@@ -491,7 +453,6 @@ describe("server /mcp end-to-end", () => {
     expect(untitled).not.toContain("more");
     expect(untitled).toContain("connector_00*, connector_01,");
     expect(untitled).toMatch(/connector_29\. \*Read /);
-    // The legend counts against the cap and follows only a mark still shown.
     const marked = (at: number): Spec[] =>
       Array.from({ length: 104 }, (_, index) => ({
         id: `connector-${String(index).padStart(3, "0")}-xxxxxxxx`,
@@ -517,7 +478,6 @@ describe("server /mcp end-to-end", () => {
       expect(bytes(line)).toBeLessThanOrEqual(CONNECTOR_INVENTORY_MAX_BYTES);
     }
     expect((await executeDescription(ids)).length).toBeLessThan(4_037);
-    // Codex repeats instructions on every tool, so purposes stay in this inventory alone.
     const purposeApp = createTestConnecta({
       connectors: [connector({ id: "crm", title: "Customer CRM", description: "Current accounts and contracts" })],
       auth: machineAuth(TOKEN),
@@ -902,7 +862,6 @@ describe("server open routes", () => {
 });
 
 describe("clerk metadata routes (no network)", () => {
-  // Fake publishable key: pk_test_<base64 domain with trailing $>.
   const domain = "clerk.example.com$";
   const pk = "pk_test_" + Buffer.from(domain, "utf8").toString("base64");
 
@@ -1184,8 +1143,6 @@ describe("execute_code registration (code mode)", () => {
         maxWrites: 3,
       }),
     ).toContain("Limits: 7 host calls, 3 writes, 45s default call/result/skill/read.");
-    // Unusable values refuse to construct rather than advertise a limit
-    // nobody chose (INV-11).
     for (const execute of [{ maxHostCalls: 0 }, { hostCallTimeoutMs: Number.NaN }, { maxWrites: -1 }]) {
       await expect(executeDescription(execute)).rejects.toThrow(
         `ConnectaConfig.execute.${Object.keys(execute)[0]} must be a positive whole number`,
@@ -1224,25 +1181,20 @@ describe("execute_code registration (code mode)", () => {
     const pageBytes = (content: { result: { nextAction: { arguments: { code: string } } } }) =>
       Number(/\.slice\(0, (\d+)\)/.exec(content.result.nextAction.arguments.code)?.[1]);
 
-    // The default is unchanged: 100,000 characters are stashed behind a notice.
     const fallback = await run(undefined, 100_000);
     expect(fallback.limit).toEqual({ value: 24_000, source: "default" });
     expect(fallback.content.result).toMatchObject({ truncated: true, resultId: expect.any(String) });
     expect(pageBytes(fallback.content)).toBe(3_829);
 
-    // Raised, the same return arrives whole in one step.
     const raised = await run({ maxResultChars: 150_000 }, 100_000);
     expect(raised.limit).toEqual({ value: 150_000, source: "config" });
     expect(raised.content.result).toEqual({ rows: "x".repeat(100_000) });
 
-    // Past the raised cap, the notice pages in the largest step the stash serves
-    // (calls.maxResultBytes, 24,000), not the 24,829 the return cap alone allows.
     const over = await run({ maxResultChars: 150_000 }, 200_000);
     expect(over.content.result).toMatchObject({ truncated: true, resultId: expect.any(String) });
     expect(pageBytes(over.content)).toBe(24_000);
     expect(JSON.stringify(over.content.result).length).toBeLessThanOrEqual(150_000);
 
-    // Emitted text shares whichever cap the deployment set.
     expect((await run({ maxResultChars: 150_000 }, 10, 30_000)).content.isError).not.toBe(true);
     expect((await run(undefined, 10, 30_000)).content.error).toMatchObject({
       code: "result_too_large",
@@ -1264,7 +1216,6 @@ describe("execute_code registration (code mode)", () => {
     const storage = {
       ...inner,
       async get(key: string) {
-        // A result read that never answers, so only the utility deadline ends it.
         if (key.includes(stalledId)) return new Promise<never>(() => {});
         return inner.get(key);
       },
@@ -1310,9 +1261,7 @@ describe("execute_code registration (code mode)", () => {
   });
 });
 
-it("serves /health over HTTP without redirecting to the public URL", async () => {
-  // Container HEALTHCHECKs hit loopback over plain HTTP; a 308 to the public
-  // origin would make the probe depend on external DNS and TLS.
+it("serves /health over loopback HTTP without redirecting to the public URL, as container health checks need", async () => {
   const c = makeDeployment();
   const res = await c.fetch(new Request("http://127.0.0.1:8787/health"));
   expect(res.status).toBe(200);

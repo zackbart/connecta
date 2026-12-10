@@ -18,12 +18,6 @@ import { connectorContext, deferred } from "./fixtures/misc.js";
 import { oauthVault, seedGrant, storedGrant } from "./fixtures/oauth.js";
 import { createTestConnecta, fetchTestUiDetails, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
-// #1111: a downstream that answers `initialize` and `tools/list` without
-// credentials and challenges only `tools/call`, naming a per-tool
-// protected-resource metadata URL, as Google's hosted BigQuery MCP does.
-// A healthy handshake is not a grant: status, Connect and Restart decide on
-// the stored grant, and a missing one starts consent.
-
 beforeEach(() => {
   installOwnedTransport();
 });
@@ -35,9 +29,7 @@ const BASE = "https://connecta.test";
 const REDIRECT = `${BASE}/oauth/callback/svc`;
 const issuer = "https://auth.example";
 const mcpUrl = "https://downstream.example/mcp";
-/** RFC 9728's path-aware well-known URL for `mcpUrl`. */
 const resourceMetadataUrl = "https://downstream.example/.well-known/oauth-protected-resource/mcp";
-/** The metadata a `tools/call` challenge names for the `ping` tool. */
 const toolMetadataUrl = "https://downstream.example/.well-known/oauth-protected-resource/ping";
 
 interface McpRequest {
@@ -134,9 +126,7 @@ function openListing(
     metadata,
     mcp,
     calls: () => mcp.filter((request) => request.rpc === "tools/call"),
-    /** The downstream stops accepting every token issued so far. */
     revokeAccess: () => valid.clear(),
-    /** The authorization server forgets every refresh token issued so far. */
     revokeRefresh: () => refreshable.clear(),
   };
 }
@@ -151,7 +141,6 @@ const stateOf = (url: string | undefined) => required(new URL(required(url)).sea
 const reader = (storage: KVStorage, seal?: Sealer) =>
   new KvOAuthProvider("svc", storage, REDIRECT, undefined, false, seal);
 
-/** Complete consent for a start's URL through the connector's callback hooks. */
 async function consent(c: Connector, storage: KVStorage, url: string | undefined, seal?: Sealer): Promise<void> {
   const state = stateOf(url);
   const callback = scope(storage, seal);
@@ -159,7 +148,6 @@ async function consent(c: Connector, storage: KVStorage, url: string | undefined
   await c.finishAuth!("consented", callback, new URLSearchParams({ code: "consented", state }));
 }
 
-/** A read call of `ping`, as the invocation layer issues it. */
 async function ping(c: Connector, storage: KVStorage, seal?: Sealer): Promise<unknown> {
   const passive = providerCallContext(scope(storage, seal), "read");
   attachCallClassification(passive, "read");
@@ -177,7 +165,6 @@ async function failureOf(promise: Promise<unknown>) {
   return { error, classified: classifyCallError(error) };
 }
 
-/** A grant carried without discovery, holding `access-0` and `refresh-0`. */
 async function carriedGrant(): Promise<KVStorage> {
   const storage = memoryStorage();
   await seedGrant(storage, {
@@ -188,7 +175,6 @@ async function carriedGrant(): Promise<KVStorage> {
   return storage;
 }
 
-/** Run the unforced start, consent to it, and return the storage holding the grant. */
 async function authorized(c: Connector, seal?: Sealer): Promise<KVStorage> {
   const storage = memoryStorage();
   const started = await c.startAuth!(scope(storage, seal));
@@ -197,7 +183,7 @@ async function authorized(c: Connector, seal?: Sealer): Promise<KVStorage> {
   return storage;
 }
 
-describe("remoteMcp() OAuth when the downstream lists without authorization (#1111)", () => {
+describe("remoteMcp() OAuth when the downstream lists without authorization, as Google's hosted BigQuery MCP does (#1111)", () => {
   it.each(["status", "call"] as const)(
     "starts consent after %s in the same request scope (#1120)",
     async (operation) => {
@@ -343,12 +329,10 @@ describe("remoteMcp() OAuth when the downstream lists without authorization (#11
     const storage = memoryStorage();
     const c = connector();
 
-    // Even a public catalog cannot bypass a configured OAuth requirement.
     const listing = scope(storage, seal);
     await expect(c.listTools(listing)).rejects.toMatchObject({ code: "downstream_oauth_required" });
     await c.closeScope?.(listing);
     expect(await c.status!(scope(storage, seal))).toMatchObject({ state: "auth_required" });
-    // A call without a grant is refused locally; only an explicit start begins consent.
     const refused = await failureOf(ping(c, storage, seal));
     expect(refused.classified).toMatchObject({ code: "downstream_oauth_required" });
     expect(server.mcp).toEqual([]);
@@ -363,7 +347,6 @@ describe("remoteMcp() OAuth when the downstream lists without authorization (#11
     expect(consentUrl.searchParams.get("client_id")).toBe("client-1");
     expect(consentUrl.searchParams.get("resource")).toBe(mcpUrl);
     expect(consentUrl.searchParams.get("redirect_uri")).toBe(REDIRECT);
-    // Discovery used the resource's own well-known metadata; no tool was called.
     expect(server.metadata.slice(challenged)).toEqual([resourceMetadataUrl]);
     expect(server.calls()).toHaveLength(0);
     expect(server.counts.token).toBe(0);
@@ -445,7 +428,6 @@ describe("remoteMcp() OAuth when the downstream lists without authorization (#11
 
     await expect(ping(c, storage)).resolves.toMatchObject({ content: [{ type: "text", text: "pong" }] });
 
-    // No cached discovery: the challenged per-tool URL named the server.
     expect(server.metadata).toEqual([toolMetadataUrl]);
     expect(server.counts.refresh).toBe(1);
     expect(server.calls().map((call) => call.authorization)).toEqual(["Bearer access-0", "Bearer access-1"]);

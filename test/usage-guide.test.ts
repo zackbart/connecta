@@ -2,7 +2,6 @@ import { afterAll, it } from "vitest";
 import type { Executor } from "../src/types.js";
 import { checkUsageExamples } from "./usage-examples.js";
 
-// Only workerd has a real Loader. Absence in that project must fail, never skip.
 let executor: Executor | undefined;
 let inWorkerd = false;
 try {

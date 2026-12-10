@@ -1,10 +1,4 @@
 import { refusalRequest } from "../src/provider-call-facts.js";
-// A write answered HTTP 401 is an unknown outcome by default: a server may act
-// on a request before it rejects the credential. It keeps its authorization
-// code and handoff, is never retryable, and is a refusal only where the
-// transport declares reviewed vendor evidence that the vendor authenticates
-// first (`authBeforeExecution`). Decided once, in `src/write-outcome.ts`, from
-// the status the ledger recorded, before any key or untracked exception.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
 import { guardedFetch } from "../src/connectors/guarded-fetch.js";
@@ -28,7 +22,6 @@ const SENTENCE =
   "The write was sent before Tickets rejected its credential, so whether it took effect is unknown: check the target before repeating it.";
 const RECONCILE = "re-read the target of the write that failed to check whether it took effect before any fresh call";
 
-// Kit providers send writes through the owned transport listen() installs on Node.
 beforeEach(() => {
   installOwnedTransport();
 });
@@ -40,7 +33,6 @@ afterEach(() => {
 
 type Evidence = Parameters<typeof guardedFetch>[0]["authBeforeExecution"];
 
-/** A guarded credential connector whose vendor answers each path with its status. */
 function tickets(statuses: Record<string, number>, authBeforeExecution?: Evidence) {
   const sent: string[] = [];
   const send = guardedFetch({
@@ -100,7 +92,6 @@ function tickets(statuses: Record<string, number>, authBeforeExecution?: Evidenc
   return { connector, sent, send };
 }
 
-/** A registry holding `connector`'s fixture credential. */
 async function registryFor(connector: Connector, values: Record<string, string> = { value: "fixture-secret" }) {
   const storage = memoryStorage();
   const vault = new CredentialVault(storage, TEST_VAULT_KEY);
@@ -125,7 +116,6 @@ async function call(
   return (result.structuredContent as { error: CallErrorDetails }).error;
 }
 
-/** A direct caller's view of a failed call: no invocation, so `classifyCallError` composes advice. */
 async function callDirect(
   connector: Connector,
   tool: string,
@@ -139,7 +129,6 @@ async function callDirect(
   return classifyCallError(failure);
 }
 
-/** A 401 verdict asking for a wait and a resend, as a careless mapper might. */
 const retryingRefusal = (): never => {
   throw resendAdvice(
     new ConnectorCallError("auth_required", "Tickets rejected the configured token.", {
@@ -150,14 +139,6 @@ const retryingRefusal = (): never => {
   );
 };
 
-/**
- * A Tickets write answered 401 inside a larger handler: after an accepted
- * write (`composite`), before a failure of the handler's own (`later`), or
- * around a renewal the handler reports for its read's 401 before a write the
- * vendor fails: a fresh token (`renewed`), the token the read already sent
- * (`reused`), or after a different write's 401 (`unrelated`).
- * `tracked: false` is a handler the ledger cannot vouch for.
- */
 function ticketsAround(kind: "sole" | "composite" | "later" | "renewed" | "reused" | "unrelated", tracked = true) {
   const sent: string[] = [];
   const send = guardedFetch({
@@ -212,7 +193,6 @@ const declared = (matches: Exclude<Evidence, undefined>["matches"]): Evidence =>
   matches,
 });
 
-/** An unknown write's auth handoff: the link goes on, then reconcile, never a retry. */
 const UNKNOWN_WRITE_LINK = {
   url: expect.any(String),
   purpose: expect.stringContaining("re-read the write's target"),
@@ -403,8 +383,6 @@ describe("a write answered 401 is decided before every other exception", () => {
     expect(error).toMatchObject({ code: "auth_required", retryable: false, writeOutcome: "unknown" });
     expect(error.message).toContain(STRIPE_SENTENCE);
     expect(error.message).not.toContain("Reusing it");
-    // The reviewed exception still stands: Stripe's own v1 answer is a
-    // refusal, so its key keeps protecting a deliberate repeat.
     vi.stubGlobal("fetch", vi.fn(stripeRefusal({ "request-id": "req_1" })));
     const declared = await callDirect(connector, "stripe_api_write", args, { value: "sk_test_fixture" });
     expect(declared).toMatchObject({ code: "auth_required", retryable: false });
@@ -431,7 +409,6 @@ describe("a write answered 401 is decided before every other exception", () => {
       writeOutcome: "unknown",
       reconciliationRequired: true,
       nextAction: UNKNOWN_WRITE_LINK,
-      // On the kit the 401 is mapped by Tithe.ly's status table even past the ceiling (B.3), so its words stay.
       message:
         "Tithe.ly returned HTTP 401. Tithe.ly rejected the key pair. It may be revoked, mistyped, or issued for the " +
         "other environment — test keys work only on tithelydev.com, live keys only on tithe.ly. An operator must fix " +
@@ -536,7 +513,6 @@ describe("Q8 across nested boundaries, the invocation's deadline and repeated re
     "The write was sent before Stripe rejected its credential, so whether it took effect is unknown: check the target before repeating it.";
   const REFUND = { method: "POST", path: "/v1/refunds", body: { charge: "ch_1" } };
 
-  /** An inner api() write answered 401, its verdict asking for a wait and a resend. */
   function inner(declaredProof: boolean) {
     const send = guardedFetch({
       provider: "Tickets",
@@ -560,7 +536,6 @@ describe("Q8 across nested boundaries, the invocation's deadline and repeated re
     );
   }
 
-  /** An outer api() write whose handler calls `inner`, and then propagates, fails later, or succeeds. */
   function outer(child: Connector, behavior: "propagate" | "later" | "network" | "success", tracked = false) {
     const connector = api("outer", {
       tools: [
@@ -621,7 +596,6 @@ describe("Q8 across nested boundaries, the invocation's deadline and repeated re
       message: `Tickets rejected the configured token. ${SENTENCE}`,
     });
     expect(direct).not.toHaveProperty("retryAfterMs");
-    // A write an unrenewed 401 left unknown is never a success, served or direct.
     const meta = createMetaTools(await registryFor(outer(inner(false), "success")), BASE);
     const served = (await meta.callDestructiveTool({ address: "outer.create" })).structuredContent as {
       error: CallErrorDetails;
@@ -643,7 +617,6 @@ describe("Q8 across nested boundaries, the invocation's deadline and repeated re
     const connector = outer(inner(true), "propagate", true);
     const ctx = (await registryFor(connector)).contextFor("outer", BASE);
     const failure = await connector.callTool("create", {}, ctx).catch((e: unknown) => e);
-    // The inner declared refusal does not stand for the outer write that wrapped it.
     expect(classifyWriteOutcome({ ok: false, dispatched: true, error: failure as CallErrorDetails })).toBe("unknown");
     const error = classifyCallError(failure);
     expect(error).toMatchObject({
@@ -655,7 +628,6 @@ describe("Q8 across nested boundaries, the invocation's deadline and repeated re
     expect(error).not.toHaveProperty("retryAfterMs");
   });
 
-  /** A Stripe 401 whose body stalls until `release`, so the invocation's deadline or caller ends the call. */
   function stalledStripe(headers: Record<string, string>) {
     const bodies = new Set<ReadableStreamDefaultController<Uint8Array>>();
     const answered = vi.fn();
@@ -727,9 +699,6 @@ describe("Q8 across nested boundaries, the invocation's deadline and repeated re
       timeoutMs: 100,
     });
     stalled.release();
-    // The kit retains the answered status when reading its error body is
-    // interrupted. The legacy path reported the invocation's timeout; both
-    // keep this write unknown, nonretryable, and sent once.
     expect((result.structuredContent as { error: CallErrorDetails }).error).toMatchObject({
       code: "auth_required",
       retryable: false,
@@ -786,9 +755,7 @@ describe("Q8 across nested boundaries, the invocation's deadline and repeated re
     const args = {};
     const write = async () =>
       classifyCallError(await secrets.callTool("create_item", args, ctx).catch((e: unknown) => e));
-    // The first write's 401 earned a fresh login: renewed, so no handoff.
     expect(await write()).toMatchObject({ code: "connector_call_failed", retryable: false, writeOutcome: "unknown" });
-    // The second sent that fresh token, and recovery handed it back: nothing renewed.
     const second = await write();
     expect(second).toMatchObject({ code: "auth_required", retryable: false, writeOutcome: "unknown" });
     expect(second.message).toContain(

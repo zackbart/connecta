@@ -111,8 +111,6 @@ export async function checkProgramResultSurrogates(executor: Executor): Promise<
 }
 
 export async function checkProgramResultBom(executor: Executor): Promise<void> {
-  // The text starts with U+FEFF; both payloads also put one at byte 24,000,
-  // the start of the second page under the default connector cap.
   const text = "\uFEFF" + "x".repeat(23_997) + "\uFEFF" + "x".repeat(276_003);
   const json = { text: "x".repeat(23_991) + "\uFEFF" + "x".repeat(276_009) };
   let writes = 0;
@@ -225,10 +223,6 @@ export async function checkLargeProgramRead(executor: Executor, storage: KVStora
   expect(calls).toBe(2);
 }
 
-/**
- * A preview is presentation: its program runs as offered, and a program's value
- * and the paged handle stay byte-identical to the read a view replaced.
- */
 export async function checkPreviewProgram(executor: Executor, storage: KVStorage = memoryStorage()): Promise<void> {
   const rows = Array.from({ length: 2_000 }, (_, id) => ({
     id: `row_${id}`,
@@ -280,7 +274,6 @@ export async function checkPreviewProgram(executor: Executor, storage: KVStorage
       expect(notice.rows.count).toBe(2_000);
       expect(offeredResult.count).toBe(2_000);
       expect(offeredResult.rows).toEqual(rows.slice(0, 5));
-      // Whatever the view shows, a program sees at the same path.
       expect(JSON.parse(text.slice(text.indexOf("\n") + 1))).toEqual({
         ...value,
         "a.b": { rows: rows.slice(0, notice.rows.shown) },
@@ -318,7 +311,6 @@ export async function checkPreviewProgram(executor: Executor, storage: KVStorage
     });
   }
 
-  // Where the read route is listed, a preview offers it, and what it offers runs there.
   const readRoutes = routeNames("read-route");
   const readMeta = createMetaTools(registry, BASE, { programTool: readRoutes.program, routes: readRoutes });
   const readRun = createExecuteTool(registry, BASE, executor, silentLogger, undefined, {
@@ -340,7 +332,6 @@ export async function checkPreviewProgram(executor: Executor, storage: KVStorage
         ? { count: 2_000, rows: rows.slice(0, 5) }
         : { lines: 6_000, matches: ["FAIL: the real one"] },
     );
-    // The same handle reads whole on that route, for one host call.
     const whole = await readRun({
       code: `async () => {
         const { data, format } = await connecta.result(${JSON.stringify(notice.resultId)}, { all: true });
@@ -354,7 +345,6 @@ export async function checkPreviewProgram(executor: Executor, storage: KVStorage
     expect(whole.structuredContent!.diagnostics ?? {}).not.toHaveProperty("writes");
   }
 
-  // An oversized return reads whole on the read route, from whichever program made it.
   const writingRun = createExecuteTool(registry, BASE, executor, silentLogger, undefined, {
     followUpRoutes: readRoutes,
   });
@@ -422,7 +412,6 @@ export async function checkLargeProgramWrite(executor: Executor, storage: KVStor
   expect(sink.events).toHaveLength(1);
   expect(sink.events[0]).toMatchObject({ outcome: "success", attempts: 1 });
   expect(outcome.structuredContent!.hostCalls).toEqual({ attempted: 3, admitted: 3, succeeded: 3, failed: 0 });
-  // The direct-call reader understands the same id and original connector page cap.
   const direct = await createMetaTools(registry, BASE, { readOnly: false }).readResult({ id: result.handle.resultId });
   const directText = direct.structuredContent!.text as string;
   expect(directText).toBe(result.text.slice(0, directText.length));
@@ -476,7 +465,6 @@ export async function checkProgramPagingFailure(executor: Executor): Promise<voi
         throw new Error("Failure after a completed write");
       }`,
     });
-    // A later program failure exposes the run's accounting for the completed write.
     expect(outcome.structuredContent?.error).toMatchObject({
       code: "program_error",
       writes: { succeeded: 1, failed: 0, unknown: 0 },
@@ -491,9 +479,7 @@ export async function checkProgramPagingFailure(executor: Executor): Promise<voi
   }
 }
 
-/** A completed program return uses the direct stash without replaying its write. */
 export async function checkProgramReturnPaging(executor: Executor): Promise<void> {
-  // Also crosses the QuickJS per-message IPC ceiling and exercises JSON escaping.
   const credential = "pR3-x8Wm-5Kq2-Tz7V";
   const value = { text: '雪"\\\n'.repeat(150_000), credential };
   const expected = { ...value, credential: "[redacted]" };
@@ -546,12 +532,10 @@ export async function checkProgramReturnPaging(executor: Executor): Promise<void
   expect(spilled).toContain("nextAction");
   expect(spilled).toContain("connecta.result");
   expect(spilled).toContain("This write already ran");
-  // nextAction reads the whole return and runs as written, fitting its own return.
   expect(notice.nextAction.arguments.code).toContain("{ all: true }");
   const first = await execute(notice.nextAction.arguments);
   expect(first.isError, JSON.stringify(first.structuredContent)).toBeUndefined();
   expect(first.structuredContent!.result).toEqual(expect.stringContaining("雪"));
-  // Recover the entire JSON in a new guest run and return only verification facts.
   const restored = await execute({
     code: `async () => {
     let text = "", offset = 0, page;
@@ -569,7 +553,6 @@ export async function checkProgramReturnPaging(executor: Executor): Promise<void
     credential: "[redacted]",
     totalBytes: notice.totalBytes,
   });
-  // The same reader obeys the original connector cap and reconstructs all bytes.
   const meta = createMetaTools(registry, BASE, { readOnly: false });
   let text = "",
     offset = 0;
@@ -589,7 +572,6 @@ export async function checkProgramReturnPaging(executor: Executor): Promise<void
   expect(sink.events[0]).toMatchObject({ classification: "write", outcome: "success", attempts: 1 });
 }
 
-/** Stash exhaustion preserves success, the old preview, and the no-replay warning. */
 export async function checkProgramReturnFallback(executor: Executor): Promise<void> {
   for (const write of [false, true]) {
     let calls = 0;
@@ -634,7 +616,6 @@ export async function checkProgramReturnFallback(executor: Executor): Promise<vo
   }
 }
 
-/** Paging a prior write preserves authority without claiming a write ran again. */
 export async function checkProgramReturnWriteWarning(executor: Executor): Promise<void> {
   for (const exhausted of [false, true]) {
     let writes = 0;
@@ -702,19 +683,12 @@ const PAD = "x".repeat(1_100_000);
 const CLEAN = { keep: "kept-clean", PAD };
 
 interface RetainedOptions {
-  /** What `vault.read` and `vault.write` answer. `vault.clean` always answers `CLEAN`. */
   echoed: () => unknown;
   onUse?: () => void;
-  /** What a slow credential read waits for before it answers `LATE_SECRET`. */
   credentialRead?: () => Promise<void>;
-  /** Called by `vault.land`, a program's last act. */
   onLand?: () => void;
 }
 
-/**
- * `vault.use` registers a value, as sending a credential does. `slow` lists its tools
- * by reading its credential, and `vault.wait` answers once that read has begun.
- */
 function retainedRegistry(storage: KVStorage, { echoed, onUse, credentialRead, onLand }: RetainedOptions) {
   const state = { writes: 0, ctx: undefined as ConnectorContext | undefined };
   let reading = () => {};
@@ -774,11 +748,9 @@ function retainedRegistry(storage: KVStorage, { echoed, onUse, credentialRead, o
   return { registry, state };
 }
 
-/** Another request, over the same stored bytes, knowing none of the run's secrets. */
 const laterReader = (storage: KVStorage) =>
   createMetaTools(retainedRegistry(storage, { echoed: () => null }).registry, BASE, { readOnly: false });
 
-/** Everything a later request with an empty secret set can page out of `id`. */
 async function pageFromLaterRun(registry: Registry, id: string): Promise<string> {
   const meta = createMetaTools(registry, BASE, { readOnly: false });
   let text = "";
@@ -817,7 +789,6 @@ const RETAINED_PROGRAM = (tool: string) => `async () => {
   return handle.resultId;
 }`;
 
-/** Bytes a run stored before a later call in it registered a secret, read after it ended. */
 export async function checkRetainedResultsPassFinalSet(executor: Executor): Promise<void> {
   const forms = allForms(RETAINED_SECRET);
   const cases: Array<{ label: string; tool: string; echoed: unknown }> = [
@@ -841,12 +812,10 @@ export async function checkRetainedResultsPassFinalSet(executor: Executor): Prom
       expect(error!.message).toContain("Rerun the read");
       expect(outcome.structuredContent?.note).toContain("Rerun the read");
     }
-    // The old bytes are gone from storage too, not only from what a page returns.
     expectNoForms(await storedResultText(inner));
     expect(state.writes).toBe(tool === "write" ? 1 : 0);
   }
 
-  // A secret split across two text blocks is one match, as it is when the result enters.
   const split = RETAINED_SECRET.length >> 1;
   const inner = memoryStorage();
   const { registry } = retainedRegistry(inner, {
@@ -864,7 +833,6 @@ export async function checkRetainedResultsPassFinalSet(executor: Executor): Prom
     code: "result_not_retained",
   });
 
-  // An id in a program's error is covered as surely as one in its return.
   const failing = retainedRegistry(memoryStorage(), { echoed: () => ({ forms, PAD }) });
   const failed = await createExecuteTool(
     failing.registry,
@@ -882,7 +850,6 @@ export async function checkRetainedResultsPassFinalSet(executor: Executor): Prom
   const id = /id ([0-9a-f-]{36})/.exec(JSON.stringify(failed.structuredContent))![1]!;
   expect(await refusalOf(failing.registry, id)).toMatchObject({ code: "result_not_retained" });
 
-  // A result the grown set finds nothing in stays whole, with no note: only growth was seen.
   const clean = retainedRegistry(memoryStorage(), { echoed: () => CLEAN });
   const kept = await createExecuteTool(
     clean.registry,
@@ -894,7 +861,6 @@ export async function checkRetainedResultsPassFinalSet(executor: Executor): Prom
   expect(JSON.parse(await pageFromLaterRun(clean.registry, kept.structuredContent!.result as string))).toEqual(CLEAN);
 }
 
-/** The same run keeps paging; a run that retained nothing new pays nothing new. */
 export async function checkRetainedResultsSameRunAndCost(executor: Executor): Promise<void> {
   const inner = memoryStorage();
   const sets: string[] = [];
@@ -926,13 +892,11 @@ export async function checkRetainedResultsSameRunAndCost(executor: Executor): Pr
   const result = outcome.structuredContent!.result as { id: string; before: string; after: string; total: number };
   expect(result).toMatchObject({ before: "same-run", after: "xxxxxxxx", total: 1_100_009 });
 
-  // One write per chunk, chunk 0 last, as a stash has always cost; a clean read-back wrote nothing.
   const chunks = Math.ceil(result.total / 49_152);
   expect(sets).toHaveLength(chunks);
   expect(new Set(sets).size).toBe(chunks);
   expect(sets.at(-1)).toBe(scopes.results + resultKeys.chunk(result.id, 0));
 
-  // No growth after the stash: storage sees exactly the stash and nothing is read back.
   sets.length = 0;
   gets = 0;
   const quiet = await execute({
@@ -942,7 +906,6 @@ export async function checkRetainedResultsSameRunAndCost(executor: Executor): Pr
   expect(sets).toHaveLength(chunks);
   expect(new Set(sets).size).toBe(chunks);
   expect(gets).toBe(0);
-  // A run that retained nothing touches no result key.
   sets.length = 0;
   await execute({ code: `async () => 1` });
   expect(sets).toEqual([]);
@@ -957,7 +920,6 @@ type StorageHooks = {
   set?: (key: string, value: string) => unknown;
 };
 
-/** Hooks see result keys once `armed`; a credential read, when given, answers late. */
 function sealingHarness(
   hooks: StorageHooks,
   options: {
@@ -996,7 +958,6 @@ function sealingHarness(
       readOnly: false,
       ...(options.watchdogMs ? { watchdogMs: options.watchdogMs } : {}),
     })({ code: options.code ?? RETAINED_PROGRAM(options.tool ?? "read") });
-    // Later requests read from storage that has recovered: only what is stored counts.
     armed.on = false;
     return outcome;
   };
@@ -1021,7 +982,6 @@ const LATE_READ_PROGRAM = `async () => {
   await connecta.call("vault.land");
   return [first.resultId, second.resultId];
 }`;
-/** A credential read that answers shortly after the program's last act. */
 const landingAfterProgram = () => {
   let open = () => {};
   const landed = new Promise<void>((resolve) => (open = resolve));
@@ -1039,7 +999,6 @@ const expectNothingReadable = async (built: ReturnType<typeof sealingHarness>, i
 const OAUTH_ISSUER = "https://authorization.test";
 const OAUTH_MCP_URL = "https://downstream.test/mcp";
 
-/** Answers discovery and the token endpoint, and calls `sent` when a token request goes out. */
 function stubOAuthFetch(sent: () => void, downstream?: { fetch: typeof fetch }) {
   installOwnedTransport();
   vi.stubGlobal("fetch", (async (input: string | URL, init?: RequestInit) => {
@@ -1073,10 +1032,6 @@ function stubOAuthFetch(sent: () => void, downstream?: { fetch: typeof fetch }) 
   });
 }
 
-/**
- * A result retained before an OAuth refresh starts, in a run that ends while the refresh waits
- * on its claim. Whatever the token request will carry already counts when the run seals.
- */
 async function checkRefreshCredentialCounts(
   executor: Executor,
   setup: (
@@ -1156,7 +1111,6 @@ const dueGrant = (secret: string, mode: string) => ({
   expiresAt: Date.now() - 10_000,
 });
 
-/** `api()`: the configured client secret and token-request headers are part of what counts. */
 const apiRefreshCase = (mode: "refresh-token" | "client-secret" | "token-header") => (executor: Executor) =>
   checkRefreshCredentialCounts(executor, async (secret, namespace, storage) => {
     await seedGrant(storage, dueGrant(secret, mode), "v3:seeded", namespace);
@@ -1185,7 +1139,6 @@ const apiRefreshCase = (mode: "refresh-token" | "client-secret" | "token-header"
     };
   });
 
-/** `remoteMcp()`: a renewal before a write carries the stored grant's credentials the same way. */
 const remoteRefreshCase = (mode: "refresh-token" | "client-secret") => (executor: Executor) =>
   checkRefreshCredentialCounts(executor, async (secret, namespace, storage) => {
     const downstream = httpDownstream(
@@ -1221,7 +1174,6 @@ const remoteRefreshCase = (mode: "refresh-token" | "client-secret") => (executor
     };
   });
 
-/** A run publishes nothing until its secret set is final; every other outcome leaves ids refused. */
 export const retainedSealingCases: Record<string, (executor: Executor) => Promise<void>> = {
   "a refresh's stored refresh token counts when the run seals (api)": apiRefreshCase("refresh-token"),
   "a refresh's client secret counts when the run seals (api)": apiRefreshCase("client-secret"),
@@ -1324,7 +1276,6 @@ export const retainedSealingCases: Record<string, (executor: Executor) => Promis
       code: "result_not_retained",
     });
 
-    // What JSON stores as `{}` holds nothing to check, and a plain object is not binary.
     const published: Array<[string, unknown, unknown]> = [
       ["Blob", new Blob([bytes]), {}],
       ["Map", new Map([[RETAINED_SECRET, RETAINED_SECRET]]), {}],
@@ -1337,7 +1288,6 @@ export const retainedSealingCases: Record<string, (executor: Executor) => Promis
       expect(JSON.parse(await pageFromLaterRun(registry, id)), label).toEqual({ value: stored, PAD });
     }
 
-    // With no growth past the stash, binary holding no match is published as JSON stored it.
     const clean = new TextEncoder().encode("clean");
     const quiet = await run(
       { value: clean, PAD },
@@ -1559,7 +1509,6 @@ export const retainedSealingCases: Record<string, (executor: Executor) => Promis
   },
 };
 
-/** At every storage step of sealing, another request reads only what sealing has published. */
 export async function checkRetainedResultsUnreadableWhileSealing(executor: Executor): Promise<void> {
   const observed: Array<{ id: string; published: boolean; readable: boolean; text: string }> = [];
   let probing = false;
@@ -1603,17 +1552,12 @@ export async function checkRetainedResultsUnreadableWhileSealing(executor: Execu
   expect(steps(matched).length).toBeGreaterThan(0);
   expect(steps(clean).length).toBeGreaterThan(0);
   expect(steps(matched).filter((step) => step.readable)).toEqual([]);
-  // Before its header is stored the clean entry reads as nothing, then it reads whole.
   expect(steps(clean).some((step) => !step.readable)).toBe(true);
   for (const step of steps(clean)) expect(step.readable).toBe(step.published);
   expect(steps(clean).at(-1)!.readable).toBe(true);
   for (const step of observed) expectNoForms(step.text);
 }
 
-/**
- * Past the run's transfer memory, a finished read's stash is reclaimed; a write's and a
- * disclosed handle's stay until they expire.
- */
 export async function checkTransferReclaim(executor: Executor): Promise<void> {
   const storage = memoryStorage();
   const bytes = 600_000;
@@ -1643,17 +1587,14 @@ export async function checkTransferReclaim(executor: Executor): Promise<void> {
     const raw = await storage.get("result-stash:v1:ledger");
     return raw === null ? 0 : (JSON.parse(raw) as { entries: unknown[] }).entries.length;
   };
-  // Sealing runs after the program, so a released id must not get its header back then.
   const stored = () => storage.list(RESULT_PREFIX);
   const run = (code: string) => execute({ code });
 
-  // Read: nothing stays charged or stored once the value is whole and the run has sealed.
   let out = await run(`async () => (await connecta.call("store.read")).data.length`);
   expect(out.structuredContent!.result, JSON.stringify(out.structuredContent)).toBe(bytes);
   expect(await charges()).toBe(0);
   expect(await stored()).toEqual([]);
 
-  // Write: its stash stays until it expires, whether or not the run succeeds.
   out = await run(`async () => (await connecta.call("store.write")).data.length`);
   expect(out.structuredContent!.result, JSON.stringify(out.structuredContent)).toBe(bytes);
   expect(await charges()).toBe(1);
@@ -1662,14 +1603,12 @@ export async function checkTransferReclaim(executor: Executor): Promise<void> {
   expect(out.isError).toBe(true);
   expect(await charges()).toBe(2);
 
-  // An oversized return's nextAction, edited at its mark, reduces the whole value.
   out = await run(`async () => ({ rows: Array.from({ length: 400 }, (_, i) => ({ i, pad: "x".repeat(80) })) })`);
   const notice = out.structuredContent!.result as { nextAction: { arguments: { code: string } } };
   expect(notice.nextAction.arguments.code).toContain("/* reduce data to what you need */");
   out = await run(notice.nextAction.arguments.code.replace(/return .*; \}$/, "return data.rows.length; }"));
   expect(out.structuredContent!.result, JSON.stringify(out.structuredContent)).toBe(400);
 
-  // A handle the guest saw stays readable after it reads the whole thing, in this run or the next.
   const big = 1_200_000;
   out = await run(`async () => {
     const handle = await connecta.call("store.read", { bytes: ${big} });
@@ -1679,16 +1618,13 @@ export async function checkTransferReclaim(executor: Executor): Promise<void> {
   expect(length).toBe(big);
   out = await run(`async () => (await connecta.result(${JSON.stringify(id)}, { all: true })).data.length`);
   expect(out.structuredContent!.result, JSON.stringify(out.structuredContent)).toBe(big);
-  // The two writes, the oversized return, and the handle.
   expect(await charges()).toBe(4);
 }
 
-/** Reads past the run's transfer memory, which stash, page and are reclaimed. */
 const STASHED_TRANSFERS = { readOnly: false, transferMemoryBytes: 0 } as const;
 
 const LEDGER = "result-stash:v1:ledger";
 
-/** Memory storage that logs each call as `<method> <key>`. */
 function loggedStorage() {
   const inner = memoryStorage();
   const calls: string[] = [];
@@ -1706,7 +1642,6 @@ function loggedStorage() {
   return { inner, storage, calls, results };
 }
 
-/** `store.read` and `store.write` answer `bytes` of text; `store.json` answers rows of `bytes`. */
 function transferRegistry(storage: KVStorage, bytes: number) {
   return new Registry(
     [
@@ -1754,7 +1689,6 @@ const TRANSFER_READS = `async () => {
   };
 }`;
 
-/** A run that ends while a read sits held and unpaged releases it, and still retains the read (R9). */
 export async function checkEndedRunReleasesHeldRead(executor: Executor): Promise<void> {
   const memory = watchTransferMemory();
   const outcome = await createExecuteTool(
@@ -1776,7 +1710,6 @@ export async function checkEndedRunReleasesHeldRead(executor: Executor): Promise
   expect(call).toMatchObject({ outcome: "success", resultId: expect.any(String) });
 }
 
-/** A read whose value the guest reconstructs in its own run never reaches result storage. */
 export const memoryTransferCases: Record<string, (executor: Executor) => Promise<void>> = {
   "[L6] a same-run read under the transfer limit arrives whole without touching result storage": async (executor) => {
     const run = async (bytes: number) => {
@@ -1917,7 +1850,6 @@ export const memoryTransferCases: Record<string, (executor: Executor) => Promise
   },
 };
 
-/** A whole read is paging repeated: it sees exactly what a page may, and never more. */
 export const wholeReadSealingCases: Record<string, (executor: Executor) => Promise<void>> = {
   "reads a held entry with no chunk 0 in its own run, then whole in a later run after read-back": async (executor) => {
     const inner = memoryStorage();
@@ -1933,7 +1865,6 @@ export const wholeReadSealingCases: Record<string, (executor: Executor) => Promi
     });
     const { id, keep, length } = outcome.structuredContent!.result as { id: string; keep: string; length: number };
     expect([keep, length]).toEqual(["kept", PAD.length]);
-    // Sealing grew past it, read it back, found no match and published it unchanged.
     expect(outcome.structuredContent).not.toHaveProperty("note");
     expect(await inner.get(RESULT_PREFIX + id)).not.toBeNull();
     const later = await execute({
@@ -1994,12 +1925,10 @@ export const wholeReadSealingCases: Record<string, (executor: Executor) => Promi
       expect(refused.message).toContain(words);
       expect(JSON.stringify(later.structuredContent)).not.toContain("kept");
       expectNoForms(JSON.stringify(later.structuredContent));
-      // Its charge and missing bytes aren't handed back or reissued by asking whole.
       expectNoForms(await storedResultText(inner));
     }
   },
   "an entry sealing never published answers a later whole read with not_found": async (executor) => {
-    // Every storage step after the set grows fails, so neither header nor marker lands.
     const built = sealingHarness(
       {
         set: async () => {
@@ -2037,7 +1966,6 @@ export const wholeReadSealingCases: Record<string, (executor: Executor) => Promi
     expect(JSON.stringify(outcome.structuredContent)).not.toContain(RETAINED_SECRET);
   },
   "a reclaimed transfer leaves no header, charge or refusal after the set grows": async (executor) => {
-    // Under 1 MiB, inlined with no handle shown, and given back before the set grows.
     const inner = memoryStorage();
     const { registry } = retainedRegistry(inner, { echoed: () => ({ keep: "kept", pad: "x".repeat(300_000) }) });
     const outcome = await createExecuteTool(
@@ -2059,7 +1987,9 @@ export const wholeReadSealingCases: Record<string, (executor: Executor) => Promi
     expect(await inner.list(RESULT_PREFIX)).toEqual([]);
     expect(await inner.get("result-stash:v1:ledger")).toBeNull();
   },
-  "a long run of reads stays under D1's query limit, whatever reclaim frees": async (executor) => {
+  "a long run of reads stays under D1's 1,000 queries per Worker invocation, whatever reclaim frees": async (
+    executor,
+  ) => {
     const inner = memoryStorage();
     let queries = 0;
     const counted = new Proxy(inner, {
@@ -2088,9 +2018,7 @@ export const wholeReadSealingCases: Record<string, (executor: Executor) => Promi
       }`,
     });
     expect(outcome.isError, JSON.stringify(outcome.structuredContent)).toBeUndefined();
-    // Reclaimed reads inline, as do those the stash then holds; the rest get a handle, as without reclaim.
     expect(outcome.structuredContent!.result).toBeGreaterThanOrEqual(3);
-    // Room is left under 1,000 for the request's other queries. Uncapped this is about 2,000.
     expect(queries).toBeLessThan(900);
   },
   "a redacted JSON number says to page rather than failing to parse": async (executor) => {
@@ -2163,7 +2091,6 @@ export const wholeReadSealingCases: Record<string, (executor: Executor) => Promi
       }`,
     });
     expect(outcome.structuredContent!.result, JSON.stringify(outcome.structuredContent)).toBe(4);
-    // One reclaim spent the run's budget and the others never tried.
     expect(deletes).toBeGreaterThan(0);
     expect(deletes).toBeLessThanOrEqual(16);
     expect(Date.now() - started).toBeLessThan(10_000);
@@ -2205,7 +2132,6 @@ export const wholeReadSealingCases: Record<string, (executor: Executor) => Promi
     };
     const fast = await time(0);
     const slow = await time(100);
-    // Sequentially these 80 deletes add 8 seconds.
     expect(slow.peak).toBeGreaterThan(1);
     expect(slow.elapsed - fast.elapsed).toBeLessThan(3_000);
   },
@@ -2241,7 +2167,6 @@ export const wholeReadSealingCases: Record<string, (executor: Executor) => Promi
   },
 };
 
-/** Sealing owns an entry from the moment it begins: a later reclaim gives nothing back. */
 export async function checkReclaimAfterSealingBegan(): Promise<void> {
   const secrets = sentSecretsForRequest({});
   const entry = (id: string): HeldResult => ({
@@ -2266,7 +2191,6 @@ export async function checkReclaimAfterSealingBegan(): Promise<void> {
   await Effect.runPromise(releaseStashedResult(registry, held, "given-back", 3));
   expect(releaseResult).toHaveBeenCalledTimes(1);
   expect(held.stored("given-back")).toBeUndefined();
-  // An id this run never held is not this run's to give back.
   await Effect.runPromise(releaseStashedResult(registry, held, "someone-elses", 3));
   expect(releaseResult).toHaveBeenCalledTimes(1);
   expect(held.close().map(({ id }) => id)).toEqual(["kept"]);

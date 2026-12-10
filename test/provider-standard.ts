@@ -1,6 +1,3 @@
-// The provider standard: L layout, E evidence, D drift.json, G guide and S surface checks are plain
-// functions shared by the folder suite, conventions and providers:generate.
-// The generator refuses D and G violations before writing any output.
 import {
   driftRecordProblems,
   generatedProblems,
@@ -10,7 +7,6 @@ import {
 } from "../scripts/drift-validate.mjs";
 import type { Connector, ConnectorContext } from "../src/types.js";
 
-/** Independent of optional H-convention metadata; omission must never skip the S checks. */
 export async function authoredTools(
   _kind: string,
   fixture: { readonly name: string; readonly createAuthored?: () => Pick<Connector, "listTools"> } | undefined,
@@ -24,22 +20,15 @@ export async function authoredTools(
   return tools;
 }
 
-/** What the rules read about one provider folder. */
 export interface ProviderFacts {
   readonly name: string;
-  /** `definition.kind` from the provider's factory. */
   readonly kind: string;
-  /** Display name: `definition.readme ?? definition.title`. */
   readonly display: string;
-  /** Every file in the folder, relative to it and "/"-separated. */
   readonly files: readonly string[];
-  /** A file's text, or undefined when the folder has no such file. */
   readonly read: (path: string) => string | undefined;
-  /** `definition.blocks.keys`: the guide's declared when-block keys, if any. */
   readonly blockKeys?: readonly string[];
 }
 
-/** The parts of a served tool the S rules read. */
 export interface ToolFacts {
   readonly name: string;
   readonly inputSchema?: unknown;
@@ -60,9 +49,7 @@ const ROOT_FILES = new Set([
 ]);
 const TEST_FILE = /^provider(?:\.[a-z][a-z0-9-]*)?(?:\.node)?\.test\.ts$/;
 const EVIDENCE_FILES = new Set(["openapi.json", "openapi.document.json", "value-safety.json", "review.md"]);
-/** Provider-local eval wiring, never shipped (eval/support/provider-eval.ts). */
 const EVAL_FILES = new Set(["fake.ts", "tasks.ts", "deploy.ts", "worker.ts"]);
-/** Evidence whose bytes `providers:generate` hashes into drift.json. */
 const KIND_FILES: Readonly<Record<string, { required: string[]; forbidden: string[] }>> = {
   api: { required: ["api.ts", "tools.ts"], forbidden: ["hosted.ts"] },
 };
@@ -91,7 +78,6 @@ function day(value: unknown, today: string): boolean {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(value) && value <= today;
 }
 
-/** Every key at any depth, for the renamed-key checks. */
 function keysDeep(value: unknown, into: Set<string> = new Set()): Set<string> {
   if (Array.isArray(value)) for (const item of value) keysDeep(item, into);
   else if (record(value)) {
@@ -103,7 +89,6 @@ function keysDeep(value: unknown, into: Set<string> = new Set()): Set<string> {
   return into;
 }
 
-/** L: one fixed folder layout per kind. */
 export function layoutViolations(provider: ProviderFacts): string[] {
   const found: string[] = [];
   const has = (path: string) => provider.files.includes(path);
@@ -149,7 +134,6 @@ export function layoutViolations(provider: ProviderFacts): string[] {
   return found;
 }
 
-/** E: fixed evidence names and formats. */
 export function evidenceViolations(provider: ProviderFacts, today: string): string[] {
   const found: string[] = [];
   const has = (path: string) => provider.files.includes(path);
@@ -272,14 +256,6 @@ export function evidenceViolations(provider: ProviderFacts, today: string): stri
   return found;
 }
 
-/**
- * D: drift.json v2. Humans write sources, reasons, and dates; tools write
- * lists and digests. A record that meets these rules must also be one
- * `providers:check` can read, by the validator it uses (drift-validate.mjs).
- * `recording` admits an endpoint row awaiting the contract `--record` writes:
- * `providers:generate` passes it, so a new operation's row can be generated
- * and then recorded, while this suite requires every contract.
- */
 export function driftViolations(
   provider: ProviderFacts,
   today: string,
@@ -345,10 +321,6 @@ export function driftViolations(
 
 const META_TOOL_NAME = /\b(?:search_tools|call_tool|call_destructive_tool|execute_code|authorize_connector)\b/;
 
-/**
- * S7: provider code names a route through `src/agent-routes.ts` (`routePhrases`,
- * `Routes` or `routeDescription`), so the text matches the surface serving it. Comments, guides, eval wiring and generated files may name tools.
- */
 export function routeNameViolations(provider: ProviderFacts): string[] {
   const found: string[] = [];
   for (const file of provider.files) {
@@ -361,14 +333,8 @@ export function routeNameViolations(provider: ProviderFacts): string[] {
   return found;
 }
 
-/** G: SKILL.md carries agent-facing domain guidance only, rendered by the one guide renderer. */
-/** Marks the setup skeleton `providers:generate` inserts for a provider with no providers.md section. */
 export const setupSkeleton = (name: string) => `<!-- provider-setup-skeleton: ${name} -->`;
 
-/**
- * `skeleton` admits the generated setup skeleton, so `providers:generate` can
- * write it; the standard suite then requires the section to be written.
- */
 export function guideViolations(
   provider: ProviderFacts,
   documentation: string,
@@ -446,7 +412,6 @@ const RETIRED_PAGING = new Set([
   "maxRows",
 ]);
 const PRIVACY_ARGUMENTS = new Set(["raw", "includeSensitive", "sensitiveFields", "unredacted"]);
-/** Size-truncation reports that `truncated` replaces; safety and completeness facts keep their names. */
 const RETIRED_TRUNCATION = new Set([
   "attachmentsOmitted",
   "bodyTruncated",
@@ -482,7 +447,6 @@ function required(schema: unknown, ...names: string[]): boolean {
   return Array.isArray(fields) && names.every((name) => fields.includes(name));
 }
 
-/** Whether every segment of a dot path is a declared property, arrays and unions included. */
 function declares(schema: unknown, path: string): boolean {
   const at = (node: unknown, name: string): unknown[] => {
     if (!record(node)) return [];
@@ -501,12 +465,6 @@ function declares(schema: unknown, path: string): boolean {
 const FIELDS_ANCHOR =
   /Paths start at (the result|each item in items|the response body in data)\b[^.]*, e\.g\. (\[[^\]]*\])\./;
 
-/**
- * S5: a `fields` description names where its paths start and one example
- * path valid there. A named read anchors at its result, a list at each item
- * of `items`, and a hatch call at the vendor body in `data`; the hatch derives
- * its example from a root its own operations declare.
- */
 function fieldsAnchorViolations(tool: ToolFacts, hatchCall: boolean): string[] {
   const fields = properties(tool.inputSchema)["fields"];
   if (!record(fields)) return [];
@@ -531,7 +489,6 @@ function fieldsAnchorViolations(tool: ToolFacts, hatchCall: boolean): string[] {
   return [];
 }
 
-/** S: one agent-facing shape across api() surfaces. */
 export function surfaceViolations(tools: readonly ToolFacts[]): string[] {
   const found: string[] = [];
   const prefixes = new Set<string>();
@@ -577,11 +534,8 @@ export function surfaceViolations(tools: readonly ToolFacts[]): string[] {
       found.push(`S2: ${tool.name} cursor is a string`);
     }
     const rows = !isHatch && /^(?:list|search)_/.test(tool.name);
-    // read({ fields: true }) can omit nested page members. Lists project
-    // items only, and hatch envelopes retain their required paging metadata.
     const sparseRead = !isHatch && !rows && tool.annotations?.readOnlyHint === true && stringArray(input["fields"]);
     const hasMore = properties(output["page"])["hasMore"];
-    // A capped, non-pageable vendor list can declare only a terminal page.
     const fixedLast =
       record(hasMore) &&
       (hasMore["const"] === false ||

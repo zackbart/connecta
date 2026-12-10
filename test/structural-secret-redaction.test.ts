@@ -26,7 +26,6 @@ import { vaultOAuthSealer } from "../src/oauth-sealing.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 
 const BASE = "https://connecta.test";
-/** A pending consent's URL is stored only sealed, so reuse needs a sealing vault. */
 const sealedProvider = (storage: KVStorage) =>
   new KvOAuthProvider(
     "remote",
@@ -288,7 +287,6 @@ it("INV-5: rejects saved metadata and consent URLs in fresh request scopes", asy
     provider.redirectToAuthorization(new URL(`${ISSUER}/authorize?state=one&echo=${TOKEN}`)),
   ).rejects.toMatchObject({ code: "connector_call_failed" });
   expect(await storage.list(oauthFlowKeys.prefix)).toEqual([]);
-  // Simulate a saved consent from before the guard, with the grant still live.
   const flow = await consentKey("saved");
   await storage.set(
     flow,

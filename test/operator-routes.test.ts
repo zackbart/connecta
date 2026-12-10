@@ -1,7 +1,5 @@
 import { responseCacheKeys } from "../src/storage/keys.js";
 import { oauthVault, connectRequest } from "./fixtures/oauth.js";
-// Behavior the operator and activity data routes gained when they moved onto
-// Effect (P1-S18). Each case failed against the async handlers it replaced.
 import { describe, expect, it, vi } from "vitest";
 import { activityHistory } from "../src/activity.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
@@ -22,9 +20,6 @@ async function settle(turns = 50): Promise<void> {
 describe("operator data routes", () => {
   it("stops reading a credential body once it is past the size limit", async () => {
     const { connecta } = makeCredentialConnecta();
-    // Five megabytes of JSON-looking text, pulled a kilobyte at a time. The
-    // limit is 20,000 characters, so nothing past the first few dozen
-    // kilobytes can change the answer.
     const chunk = new TextEncoder().encode("a".repeat(1_024));
     let pulled = 0;
     const body = new ReadableStream<Uint8Array>({
@@ -108,7 +103,6 @@ describe("operator data routes", () => {
       expect(await continued.text()).toContain("already connected");
       expect(await storage.get(responseCacheKeys.generation("oauth"))).toBe("still valid catalog");
 
-      // A restart that ends healthy still reset the grant under the catalog.
       const restarted = await connectRequest(connecta, "/ui/oauth/oauth?mode=restart", { method: "POST" });
       expect(restarted.status).toBe(200);
       expect(await storage.get(responseCacheKeys.generation("oauth"))).not.toBe("still valid catalog");
@@ -147,7 +141,6 @@ describe("operator data routes", () => {
       get: (key) => inner.get(key),
       delete: (key) => inner.delete(key),
       set: (key, value, options) => inner.set(key, value, options),
-      // The restart replaces the grant's epoch with a compare-and-set.
       async compareAndSet(key, expected, next, options) {
         if (key === grantKey && stall) {
           stall = false;
@@ -308,7 +301,6 @@ describe("operator data routes", () => {
     const connecta = createTestConnecta({
       connectors: [calcApi({ title: "Calculator", inputSchema: "object" })],
       auth,
-      // The bare id resolves in the one interactive provider's namespace.
       maintainers: ["operator"],
       activity: activityHistory({
         store: {
@@ -332,7 +324,6 @@ describe("operator data routes", () => {
     for (let turn = 0; turn < 200 && activityActorLabel.mock.calls.length < 8; turn++) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
-    // Eight lookups in flight, four still queued.
     expect(activityActorLabel).toHaveBeenCalledTimes(8);
 
     controller.abort();
@@ -342,8 +333,6 @@ describe("operator data routes", () => {
     for (const release of pending.splice(0)) release();
     await settle();
 
-    // Nobody is waiting for the page, so the queued four never reach the
-    // identity provider.
     expect(activityActorLabel).toHaveBeenCalledTimes(8);
   });
 });

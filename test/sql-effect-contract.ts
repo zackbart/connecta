@@ -1,4 +1,3 @@
-// Focused SQL failure, expiry, atomicity and privacy probes on SQLite and native D1.
 import { Cause, Effect, Exit, Random, Tracer } from "effect";
 import { expect, it, vi } from "vitest";
 import { getNativeActivity, getNativeStorage } from "../src/runtime/native-storage.js";
@@ -20,8 +19,6 @@ export function sqlEffectContract(open: () => Promise<SqlFixture>): void {
     const db = await open();
     const factory = vi.spyOn(sqlStores, "sqlStorage");
     const registerStorage = nativeStores.registerNativeStorage;
-    // Proof sentinels belong to the original registered edge. Replacing a
-    // method after registration intentionally selects the Promise override.
     const registration = beforeRegister
       ? vi.spyOn(nativeStores, "registerNativeStorage").mockImplementation((edge, native) => {
           beforeRegister(edge);
@@ -232,7 +229,6 @@ export function sqlEffectContract(open: () => Promise<SqlFixture>): void {
       await expect(
         runEdge(native.compareAndSet("committed", null, "holder"), { signal: controller.signal }),
       ).rejects.toBe(reason);
-      // The sweep and the claim travel in one batch.
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(dispatch.mock.calls[0]![0].map((statement) => statement.sql.trimStart().split(" ")[0])).toEqual([
         "DELETE",
@@ -266,8 +262,6 @@ export function sqlEffectContract(open: () => Promise<SqlFixture>): void {
         return span;
       },
     });
-    // Exercise a SqlClient Statement as well as the native batch below: batch
-    // alone bypasses Statement tracing and cannot detect a missing suppression.
     expect(await runEdge(native.get("secret-key").pipe(Effect.withTracer(tracer)))).toBe("secret-value");
     const error = await runEdge(
       native.compareAndSet("secret-key", "secret-value", "next").pipe(Effect.withTracer(tracer)),

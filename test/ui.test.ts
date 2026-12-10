@@ -22,7 +22,6 @@ import { machineAuth } from "./helpers/machine-auth.js";
 
 const CALC_OPTIONS = { title: "Calculator", inputSchema: "object" } as const;
 
-/** A connector whose listTools always throws — exercises broken-connector isolation. */
 function broken(): Connector {
   return {
     id: "broken",
@@ -45,7 +44,6 @@ function uiDeploymentConfig(extra: Connector[] = []) {
   };
 }
 
-/** The `src` of every `<script>` tag on a page, in document order. */
 function scriptSrcs(body: string): string[] {
   return (body.match(/<script[^>]*>/g) ?? [])
     .map((tag) => /\bsrc="([^"]*)"/.exec(tag)?.[1])
@@ -92,7 +90,6 @@ describe("status UI", () => {
     expect(policy.split(";")[0]).not.toMatch(/unsafe-inline|unsafe-eval|\*/);
     const tags = (await res.text()).match(/<script[^>]*>/g) ?? [];
     const clerkTag = tags.find((tag) => tag.includes("data-clerk"));
-    // The blocking loader settles before the deferred application boots.
     expect(clerkTag).not.toContain(" defer");
     expect(tags.every((tag) => !tag.includes("nonce="))).toBe(true);
   });
@@ -113,12 +110,9 @@ describe("status UI", () => {
       });
       const res = await c.fetch(new Request(`${BASE}/`));
       const body = await res.text();
-      // The shell still renders — a rejected loader origin drops the loader, it
-      // does not fail the page.
       expect(res.status).toBe(200);
       expect(scriptSrcs(body)).toEqual([SCHEME_PATH, SCRIPT_PATH]);
       expect(body).not.toContain("clerk.browser.js");
-      // Nor may it reach the page through the inline AUTH object.
       expect(body).not.toContain(frontendApiUrl);
       expect(res.headers.get("content-security-policy")).not.toMatch(/cloudflare|clerk|blob:/);
     }
@@ -140,12 +134,8 @@ describe("status UI", () => {
       });
       const res = await c.fetch(new Request(`${BASE}/`));
       const body = await res.text();
-      // Only the navigation targets drop: the page and its loader still render,
-      // and Clerk.load falls back to its own sign-in defaults.
       expect(res.status).toBe(200);
       expect(body).toContain("clerk.browser.js");
-      // The inline AUTH object is the only path into the page for these two, so
-      // an absent key is the whole check — plus the raw value nowhere at all.
       expect(body).not.toContain('"signInUrl"');
       expect(body).not.toContain('"signUpUrl"');
       expect(body).not.toContain(url);
@@ -493,7 +483,6 @@ describe("status UI", () => {
         { id: "slow", status: "ok" },
       ],
     });
-    // The rejection's text is classified, not shipped.
     expect(JSON.stringify(settled)).not.toContain("future unguarded rejection");
     expect(slowFinished).toBe(true);
     expect(closedMidProbe).toBe(false);
@@ -732,8 +721,6 @@ describe("status UI", () => {
           headers: { Authorization: "Bearer operator" },
         }),
       );
-      // Authorization includes native async work. Wait for actual resolver
-      // entry without spending any of its request-owned virtual deadline.
       await resolverStarted;
       expect(resolveLabel).toHaveBeenCalledExactlyOnceWith("local-user", expect.any(AbortSignal));
       await vi.advanceTimersByTimeAsync(1_500);
@@ -785,10 +772,6 @@ describe("status UI", () => {
 });
 
 describe("isSafeHttpsUrl", () => {
-  // Stricter than the branding href gate on purpose: the loader origin is
-  // derived rather than typed, and the sign-in/sign-up targets are hosted
-  // Account Portal addresses, which are https too — so there is no dev-loopback
-  // or cleartext case to accommodate for any of the three.
   it("rejects http, other schemes, relative values, and non-strings", () => {
     expect(isSafeHttpsUrl("http://clerk.x.test")).toBe(false);
     expect(isSafeHttpsUrl("http://localhost:3000")).toBe(false);
@@ -850,9 +833,6 @@ describe("isSafeIconHref", () => {
     expect(isSafeIconHref("\\\\evil.test/icon.svg")).toBe(false);
   });
 
-  // The origin comparison resolves against a fixed probe host, so a value whose
-  // own authority is that host would pass it. The structural single-slash check
-  // is what rejects these; without it the gate is only as good as the constant.
   it("rejects an authority that collides with the probe origin", () => {
     expect(isSafeIconHref("//connecta.invalid/x.svg")).toBe(false);
     expect(isSafeIconHref("//CONNECTA.INVALID/x")).toBe(false);
@@ -946,12 +926,9 @@ it("INV-6 INV-8 INV-10: answers a stored detail from the last live read at once,
       overlay: { observedAgeMs?: number; tools: unknown[] };
     };
   try {
-    // Nothing stored yet: the stored request reads live and records it.
     const first = await read();
     expect(first.observedAgeMs).toBeUndefined();
     expect(statuses).toBe(1);
-    // Force a millisecond rollover on every sample, including consecutive
-    // reads while building the connector and its overlay.
     let now = Date.now();
     const clock = vi.spyOn(Date, "now").mockImplementation(() => ++now);
     let stored: Awaited<ReturnType<typeof read>>;
@@ -964,7 +941,6 @@ it("INV-6 INV-8 INV-10: answers a stored detail from the last live read at once,
     expect(stored).toMatchObject({ status: "ok", toolCount: 1, permissions: { use: true } });
     expect(stored.observedAgeMs).toBeGreaterThanOrEqual(0);
     expect(stored.overlay.observedAgeMs).toBe(stored.observedAgeMs);
-    // The observation names a count; the tools wait for the live read (INV-8).
     expect(stored.overlay.tools).toEqual([]);
     const keys = (await storage.list("connector-health:v1:crm:")).filter((key) => key.endsWith(":status"));
     expect(keys).toHaveLength(1);
@@ -975,10 +951,8 @@ it("INV-6 INV-8 INV-10: answers a stored detail from the last live read at once,
       "toolCount",
       "v",
     ]);
-    // A plain read is always live, and records again.
     expect((await read("")).observedAgeMs).toBeUndefined();
     expect(statuses).toBe(2);
-    // A rotated catalog generation (credential change, OAuth, invalidation) lapses it.
     await storage.set(responseCacheKeys.generation("crm"), "rotated");
     expect((await read()).observedAgeMs).toBeUndefined();
     expect(statuses).toBe(3);
@@ -1018,7 +992,6 @@ describe("stored operator status", () => {
     (await storage.list(`connector-health:v1:${id}:`)).filter((key) => key.endsWith(":status"));
 
   it("records an authored static catalog's status, which still checks auth", async () => {
-    // An api() connector serves static tools, but its status reads credentials.
     const tools = [{ name: "read_contact", annotations: { readOnlyHint: true } }];
     const { connector, calls } = counted({ staticTools: tools, listTools: async () => tools });
     const storage = memoryStorage();
@@ -1060,8 +1033,6 @@ describe("stored operator status", () => {
     }
   });
 
-  // A store whose status-observation writes wait for `release`, counting
-  // the writes started and still pending.
   const heldStatusWrites = () => {
     const backing = memoryStorage();
     let release!: () => void;
@@ -1135,7 +1106,6 @@ describe("stored operator status", () => {
       const response = app.fetch(new Request(`${BASE}/ui/connectors/crm`));
       const state = settles(response);
       await writeStarted;
-      // Past the retired one-second write deadline, the response still waits.
       await tick(1_200);
       expect(state.settled).toBe(false);
       release();
@@ -1170,7 +1140,6 @@ describe("stored operator status", () => {
       expect(writes.pending).toBe(1);
       release();
       await response;
-      // The request ended with its write: nothing is left to commit later.
       expect(writes.pending).toBe(0);
       expect(writes.started).toBe(1);
       expect(await statusKeys(backing)).toHaveLength(1);
@@ -1196,11 +1165,9 @@ describe("stored operator status", () => {
     try {
       expect((await detail(app, as("alice-token"), "")).observedAgeMs).toBeUndefined();
       expect(calls.status).toBe(1);
-      // Bob has no observation of his own, so his stored read probes live.
       expect((await detail(app, as("bob-token"))).observedAgeMs).toBeUndefined();
       expect(calls.status).toBe(2);
       expect(await statusKeys(storage)).toHaveLength(2);
-      // Each now reads only their own.
       expect((await detail(app, as("alice-token"))).observedAgeMs).toBeGreaterThanOrEqual(0);
       expect((await detail(app, as("bob-token"))).observedAgeMs).toBeGreaterThanOrEqual(0);
       expect(calls.status).toBe(2);

@@ -23,10 +23,6 @@ import { machineAuth } from "./helpers/machine-auth.js";
 
 describe("status UI credential management", () => {
   it("keeps a stored superset usable, testable, and flagged as leftover", async () => {
-    // The redeploy issue #79's review probed: the connector used to declare
-    // { email, apiKey } and now declares only { apiKey }. The stored secret
-    // still answers every read the connector makes, so nothing may break —
-    // but the operator is told the vault is carrying a passenger.
     const storage = memoryStorage();
     await new CredentialVault(storage, TEST_VAULT_KEY).setAll(
       "superset",
@@ -67,7 +63,6 @@ describe("status UI credential management", () => {
     });
     expect(credential).not.toHaveProperty("error");
     expect(credential.notice).toContain("email");
-    // Non-blocking: it names the leftover, it does not demand a replacement.
     expect(credential.notice).toContain("keeps working");
 
     const html = await (
@@ -78,14 +73,11 @@ describe("status UI credential management", () => {
       )
     ).text();
     expect(html).not.toContain("live-key-secret");
-    // Credentials is rendered from /ui/data, so the page ships both branches:
-    // the notice prints as muted copy, not the `.msg` block an error gets.
     expect(html).toMatch(/src="\/ui\/assets\/[^" ]+\.js"/);
 
     const test = await credentialRequest(connecta, "/ui/credentials/superset/test", { method: "POST" });
     expect(test.status).toBe(200);
     await expect(test.json()).resolves.toEqual({ ok: true });
-    // The hook sees what the vault holds, exactly as a real call would.
     expect(testCredentials).toHaveBeenCalledWith(
       { email: "operator@example.com", apiKey: "live-key-secret" },
       expect.anything(),
@@ -114,9 +106,6 @@ describe("status UI credential management", () => {
       testable: false,
       error: STORED_CREDENTIAL_SHAPE_MISMATCH_ERROR,
     });
-    // Drift is the connector's /ui/data status, not just a credential sidecar.
-    // The connector carries it as a classified problem; the explanatory text
-    // rides only on the credential card above.
     expect(payload.connectors[0]).toMatchObject({
       status: "auth_required",
       problem: "credential_mismatch",
@@ -265,7 +254,6 @@ it.each(["resolves", "throws", "never settles"] as const)(
     const testCredential = vi.fn(async (_value: string, _ctx: ConnectorContext) => {
       active++;
       if (hook === "throws") throw new Error("test failed");
-      // A custom hook that ignores its signal: only the deadline ends it.
       if (hook === "never settles") return new Promise<never>(() => {});
       return { ok: true };
     });
@@ -290,7 +278,6 @@ it.each(["resolves", "throws", "never settles"] as const)(
     const response = await credentialRequest(connecta, "/ui/credentials/key/test", { method: "POST" });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(expected);
-    // Test then save takes the same path for a candidate.
     const saved = await credentialRequest(connecta, "/ui/credentials/key", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -302,14 +289,12 @@ it.each(["resolves", "throws", "never settles"] as const)(
     expect(closeScope).toHaveBeenCalledTimes(2);
     for (const [index, [, ctx]] of testCredential.mock.calls.entries()) {
       expect(closeScope.mock.calls[index]).toEqual([ctx]);
-      // The request the test ran in is closed, not merely abandoned.
       expect(openRequest(ctx.requestScope!).signal.aborted).toBe(true);
     }
     expect(active).toBe(0);
   },
 );
 
-/** The connector's operator detail row: its shown status and last verification. */
 async function detailRow(registry: Parameters<typeof buildUiData>[0], id: string, vault?: CredentialVault) {
   const data = await buildUiData(registry, BASE, { name: "test", version: "0" }, vault);
   return data.connectors.find((connector) => connector.id === id)!;
@@ -319,10 +304,6 @@ describe("test then save", () => {
   const STORED = "stored-secret-value-1234";
   const CANDIDATE = "candidate-secret-value-5678";
 
-  /**
-   * An api() bearer connector whose test answers `outcome` for the
-   * candidate, the way a real hook meets a vendor, and passes the stored value.
-   */
   async function bearer(
     outcome: (value: string, ctx: ConnectorContext) => Promise<{ ok: boolean; message?: string; failure?: any }>,
   ) {
@@ -378,9 +359,7 @@ describe("test then save", () => {
     ["unreachable", async () => Promise.reject(unavailableCallError(new Error(CANDIDATE)))],
     ["unreachable", async () => Promise.reject(new ConnectorCallError("rate_limited", "slow down"))],
     ["timeout", async () => Promise.reject(new ConnectorCallError("timeout", "slow"))],
-    // A hook that never answers ends at the deployment's probe deadline.
     ["timeout", (_value: string, ctx: ConnectorContext) => new Promise<never>(() => void ctx)],
-    // A hook that turns the deadline's abort into a result still timed out.
     [
       "timeout",
       (_value: string, ctx: ConnectorContext) =>
@@ -424,9 +403,7 @@ describe("test then save", () => {
     expect(passing.body).toMatchObject({ saved: true, verification: { outcome: "ok" } });
     await expect(stored()).resolves.toEqual({ value: "passing-secret-value-0000" });
     expect((await detailRow(connecta.registry, "key", vault())).verification).toMatchObject({ outcome: "ok" });
-    // The hook received each candidate as its value, never the stored one.
     expect(testCredential.mock.calls.map(([value]) => value)).toEqual([CANDIDATE, "passing-secret-value-0000"]);
-    // A save without `verify` keeps working for API callers, unverified.
     const plain = await put({ value: STORED });
     expect(plain.body).toMatchObject({ saved: true, verification: { outcome: "unverified" } });
     expect(testCredential).toHaveBeenCalledTimes(2);
@@ -464,7 +441,6 @@ describe("test then save", () => {
     vi.spyOn(storage, "set").mockImplementation(async (name, value, options) => {
       await set(name, value, options);
       if (name !== key || !hold) return;
-      // Candidate A is stored; hold its save before it reports back.
       const gate = hold;
       hold = undefined;
       reached();
@@ -472,16 +448,13 @@ describe("test then save", () => {
     });
     const a = put({ value: CANDIDATE, verify: "test" });
     await written;
-    // Operator B replaces it untested while A's save is still answering.
     const b = await put({ value: "replacement-secret-value-0000" });
     expect(b.body).toMatchObject({ saved: true, verification: { outcome: "unverified" } });
     release();
     const saved = (await a).body;
-    // A reports its own save, never B's.
     expect(saved).toMatchObject({ saved: true, credential: { lastFour: "5678" }, verification: { outcome: "ok" } });
     expect(saved.credential).not.toHaveProperty("revision");
     await expect(stored()).resolves.toEqual({ value: "replacement-secret-value-0000" });
-    // B was never tested, so nothing says it is verified.
     expect((await detailRow(connecta.registry, "key", vault())).verification?.outcome).not.toBe("ok");
   });
 
@@ -494,13 +467,11 @@ describe("test then save", () => {
       const raw = await get(name);
       if (name === key && armed) {
         armed = false;
-        // A concurrent save lands right after the Test read the stored value.
         await vault().set("key", CANDIDATE, "operator-b");
       }
       return raw;
     });
     const test = await credentialRequest(connecta, "/ui/credentials/key/test", { method: "POST" });
-    // The value tested is the one that was read: the stored one, which passes.
     expect(await test.json()).toEqual({ ok: true });
     expect(testCredential.mock.calls.map(([value]) => value)).toEqual([STORED]);
     await expect(stored()).resolves.toEqual({ value: CANDIDATE });

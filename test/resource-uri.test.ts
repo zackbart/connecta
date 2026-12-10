@@ -74,8 +74,6 @@ it.each([
 });
 
 it.each(["https"])("INV-3 INV-4: refuses a WHATWG host absent from the RFC 3986 %s template", (scheme) => {
-  // The final ! makes the capture boundary deterministic, so host checking
-  // must refuse this after expansion rather than at template parsing.
   const uri = `${scheme}:/evil.com/static!`;
   const uriTemplate = `${scheme}:{/a}/static!`;
   expect(new URL(uri).host).toBe("evil.com");
@@ -176,8 +174,6 @@ it("INV-3 INV-7: scans almost the full match budget before an end-of-URI mismatc
   const uriTemplate = "x:{v*}";
   const templates = Array.from({ length: 31 }, () => ({ uriTemplate }));
   const uri = "x:" + "a".repeat(8189) + "?";
-  // Each template parses and captures the entire URI before the last character
-  // refuses the value. 31 full scans charge 254,138 of the 262,144 work budget.
   expect(resourceUriMatchesTemplate(uri.slice(0, -1) + "a", uriTemplate)).toBe(true);
   expect(uri.length).toBe(8192);
   expect(templates.length * (uri.length + uriTemplate.length)).toBe(254_138);

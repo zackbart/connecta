@@ -1,10 +1,4 @@
-// Node-only: AsyncLocalStorage shows which request's async context a queued
-// continuation or a QuickJS host call runs in (#1106).
-//
-// Shared admission queues are handed a waiter's permit from inside whichever
-// request released one. On Workers, resuming the waiter there throws; Node
-// throws nothing, so these suites pin the same rule through the async
-// context each continuation observes and the order it runs in.
+// Node-only: on Workers a waiter resumed inside the request that released its permit throws, so AsyncLocalStorage pins that rule here (#1106).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Effect, Exit } from "effect";
 import { describe, expect, it, vi } from "vitest";
@@ -18,7 +12,6 @@ import { Settlement } from "../src/runtime/settlement.js";
 
 const request = new AsyncLocalStorage<string>();
 
-/** Run `effect` as request `name` would, recording where it resumes. */
 function waitIn<A>(name: string, effect: Effect.Effect<A, unknown>, events: string[]): Promise<A> {
   return request.run(name, () =>
     runEdge(
@@ -44,7 +37,6 @@ describe("a Settlement", () => {
     expect(await bob).toBe("granted");
     expect(await carol).toBe("granted");
     expect(events).toEqual(["alice settled", "bob resumed in bob", "carol resumed in carol"]);
-    // A late waiter reads the recorded outcome at once.
     expect(await runEdge(settlement.wait())).toBe("granted");
   });
 
@@ -72,7 +64,6 @@ describe("shared admission queues hand a permit across requests", () => {
     });
     const lease = await bob;
     expect(events).toEqual(["alice released", "bob resumed in bob"]);
-    // Shutdown refuses the next waiter in its own request too.
     const carol = waitIn("carol", admit(admission), events).catch((error: unknown) => error);
     request.run("alice", () => {
       admission.close();
@@ -85,7 +76,6 @@ describe("shared admission queues hand a permit across requests", () => {
   });
 
   it("INV-7: a waiter pruned by another request's admission is refused in its own request", async () => {
-    // Only Date moves, so alice's prune decides before bob's own queue timer.
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const admission = new AdmissionController({ concurrency: 1, maxQueueSize: 2, queueTimeoutMs: 1_000 });
@@ -123,8 +113,6 @@ describe("shared admission queues hand a permit across requests", () => {
 });
 
 describe("a permit granted before its waiter hears of it", () => {
-  // The grant is recorded in the releasing request and heard a turn later.
-  // A shutdown in that gap must win.
   it("INV-7: is given back when execution admission closes first", async () => {
     const admission = new AdmissionController({ concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 1_000 });
     const held = await runEdge(admit(admission));
@@ -173,14 +161,12 @@ describe("QuickJS host calls", () => {
       },
     ];
     try {
-      // Alice's request spawns the warm child that serves every later run.
       expect(
         await request.run("alice", () => executor.execute("async () => host.read()", host("alice"))),
       ).toMatchObject({ result: "alice" });
       expect(await request.run("bob", () => executor.execute("async () => host.read()", host("bob")))).toMatchObject({
         result: "bob",
       });
-      // Dave queues behind Carol and is handed her slot.
       const [carol, dave] = await Promise.all([
         request.run("carol", () =>
           executor.execute("async () => { await host.read(); return host.read(); }", host("carol")),
