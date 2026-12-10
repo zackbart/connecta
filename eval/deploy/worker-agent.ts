@@ -1,19 +1,3 @@
-/**
- * The agent-eval composition on workerd: D1 storage, the Dynamic Worker
- * executor, Cloudflare Access for people and stored agent tokens at
- * /agent/<pool>, the vault and the operator UI, over one task's fakes. The
- * connector mapping is compose.ts, shared with the Node deployment.
- *
- * Loopback fakes are fetched directly. Every other outbound request goes to
- * the Node harness's vendor gateway (eval/deploy/worker.ts), which dispatches
- * it through the credential-routed fake transport and its fail-closed rules.
- * Each hop of a followed redirect goes back through the wrapper
- * (gateway-fetch.ts), so the wrapper never lets workerd follow a Location itself.
- * This covers code that uses globalThis.fetch; workerd itself is not
- * network-sandboxed (see eval/README.md).
- *
- * `/__eval/*` are local process controls, never product routes.
- */
 import { forSurface } from "./code-surface.js";
 import { workerExecutor } from "@zackbart/connecta/worker";
 import { createConnecta } from "@zackbart/connecta";
@@ -33,13 +17,10 @@ interface Env {
   LOADER: WorkerLoader;
   PUBLIC_URL: string;
   CREDENTIAL_ENCRYPTION_KEY: string;
-  /** JSON EvalComposition. */
   EVAL_COMPOSITION: string;
   EVAL_GATEWAY: string;
-  /** This trial's gateway credential; the gateway refuses requests without it. */
   EVAL_GATEWAY_TOKEN: string;
   EVAL_TRANSPORT_MARKERS: string;
-  /** Injected D1 round-trip latency; "0" for none. */
   EVAL_D1_LATENCY_MS: string;
 }
 
@@ -86,7 +67,6 @@ async function setup(env: Env): Promise<Live> {
           executor: observed.executor,
           vault,
           ui: operatorUi(),
-          // People arrive through Access; the eval stand-in's user maintains (#837).
           auth: { auth: [cloudflareAccessAuth()], maintainers: ["eval-operator"] },
         },
       ),

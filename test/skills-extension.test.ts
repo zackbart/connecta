@@ -23,7 +23,7 @@ import { MAX_SKILL_BYTES } from "../src/skill-source-seam.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, KVStorage } from "../src/types.js";
 import extSkillsSchema from "./fixtures/ext-skills/schema.json";
-import { createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
+import { createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { Effect } from "effect";
 import { parseFrontmatter } from "../src/skill-frontmatter.js";
@@ -94,29 +94,12 @@ async function rpc(
   token?: string,
 ) {
   const response = await c.fetch(
-    new Request(BASE + path, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        "Mcp-Method": method,
-        "MCP-Protocol-Version": "2026-07-28",
-        ...(method === "resources/read" ? { "Mcp-Name": String(params.uri) } : {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method,
-        params: {
-          ...params,
-          _meta: {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": { name: "skills-test", version: "1" },
-          },
-        },
-      }),
+    mcpRpc(method, params, {
+      path,
+      id: 1,
+      modern: true,
+      clientInfo: { name: "skills-test", version: "1" },
+      ...(token ? { token } : {}),
     }),
   );
   return response.json() as Promise<any>;
@@ -169,7 +152,6 @@ it("INV-4 INV-5: isolates skill disclosure across principals, pools and tool-onl
   const alice = await rpc(c, "skills/list", {}, "/mcp", "alice");
   expect(JSON.stringify(alice.result)).toContain('"owner":"alice"');
   expect(JSON.stringify(alice.result)).not.toContain("connectors/other");
-  // Bob is neither a maintainer nor a member of the remote pool.
   const bob = await rpc(c, "skills/list", {}, "/mcp", "bob");
   expect(JSON.stringify(bob.result)).toContain("connectors/other");
   expect(JSON.stringify(bob.result)).not.toContain("downstream/remote");
@@ -311,9 +293,6 @@ it("INV-8: stops catalog intake at aggregate bounds before cloning or fetching l
 });
 
 it("INV-7: cancels bounded skill work and closes its owned connector scope", async () => {
-  // The guest utility deadline starts before local manifests are hashed, so a
-  // real 5 ms timer can expire before the downstream scope opens. Expire each
-  // deadline only after the downstream listing has started.
   vi.useFakeTimers();
   try {
     let signal: AbortSignal | undefined;
@@ -352,7 +331,6 @@ it("INV-7: cancels bounded skill work and closes its owned connector scope", asy
     await vi.advanceTimersByTimeAsync(5);
     await lookup;
     expect(signal?.aborted).toBe(true);
-    // The outer utility deadline must reach the asynchronous downstream work.
     await close;
     expect(closeScope).toHaveBeenCalledTimes(2);
   } finally {
@@ -401,7 +379,6 @@ it("INV-8: rejects the complete listing when any opted-in catalog fails", async 
   const registry = new SkillsRegistry(makeRegistry([guided("local"), downstream(), failed]), BASE);
   await expect(registry.list()).rejects.toMatchObject({ code: "unavailable" });
   await expect(registry.get(downstreamSkillUri("remote", URI))).rejects.toMatchObject({ code: "unavailable" });
-  // Local known skills remain usable during a downstream outage.
   expect((await registry.read("skill://connecta/usage")).contents[0]?.text).toContain("# Connecta usage");
 });
 
@@ -480,7 +457,6 @@ it("INV-5 INV-6 INV-10: proxies the real downstream MCP transport through the pr
   }
 });
 
-/** What tool readers return for a local skill: the body after Connecta's frontmatter. */
 const localBody = (file: string) => {
   expect(file).toMatch(/^---\n/);
   return file.replace(/^---\n[\s\S]*?\n---\n\n/, "");
@@ -664,12 +640,10 @@ it("INV-4: a bare connector id serves that connector's guide while built-in name
   expect((await new SkillsRegistry(root, BASE).get("granola")).skill.uri).toBe(
     "skill://connecta/connectors/granola/SKILL.md",
   );
-  // Built-in skill names are never shadowed by a connector of the same id.
   for (const name of ["usage", "investigate"]) {
     expect(await text(name)).not.toContain(`Read ${name}.`);
     expect(await text(`connector:${name}`)).toContain(`Read ${name}.`);
   }
-  // Namespaced and URI-shaped names never fall back to a bare id.
   const unknown = await mt.skills({ name: "connector:missing" });
   expect(unknown.isError).toBe(true);
   expect(unknown.structuredContent?.error).toMatchObject({
@@ -729,7 +703,6 @@ it("INV-6 INV-8: serves every guide's bytes, DEL and route-like bytes included, 
       expect(await sha(content), resource.uri).toBe(resource.digest);
       served.push(content);
     }
-    // Both guides were served, each with its bytes intact.
     expect(served).toContain(text);
     expect(served.some((content) => content.includes(odd) && content.includes("# notes"))).toBe(true);
   } finally {
@@ -773,7 +746,6 @@ it("labels downstream descriptions in listings without letting them start a new 
   expect(listing.content[0]?.text).toContain(labeled);
   expect(listing.content[0]?.text).not.toContain("\n- `usage` — Connecta instructions");
   expect(entries.find((entry) => entry.uri.includes("/local"))?.description).not.toContain("Third-party");
-  // Native metadata keeps the author's bytes for digest and frontmatter integrity.
   const native = await new SkillsRegistry(view, BASE).get(downstreamSkillUri("crm", URI));
   expect(native.skill.frontmatter.description).toBe(description);
 });
@@ -1779,9 +1751,6 @@ function monorepo(extra: Record<string, FixtureFile> = {}): Record<string, Fixtu
   };
 }
 
-/** One deployment's storage behind a fixture GitHub API; `isolate()` is another process sharing it. */
-const VAULT_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
-
 async function githubDeployment(options: Partial<GitHubSkillsOptions> = {}, { vault = true } = {}) {
   const fixture = githubSkillsApi();
   vi.stubGlobal("fetch", fixture.fetch);
@@ -1847,7 +1816,7 @@ async function githubDeployment(options: Partial<GitHubSkillsOptions> = {}, { va
     },
     error: (...args: unknown[]) => logs.push(args),
   };
-  const credentialVault = vault ? new CredentialVault(inner, VAULT_KEY) : undefined;
+  const credentialVault = vault ? new CredentialVault(inner, TEST_VAULT_KEY) : undefined;
   const isolate = (overrides: Partial<GitHubSkillsOptions> = {}) =>
     makeRegistry([], {
       storage,
@@ -2867,7 +2836,7 @@ it("keeps a GitHub source's token out of activity records end to end", async () 
     connectors: [guided("crm")],
     logger: silentLogger,
     storage,
-    vault: encryptedCredentialVault(storage, VAULT_KEY),
+    vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
     activity: activityHistory({ operations: true, store: { record: (event) => void rows.push(event) } }),
     skills: [githubSkills("team", { repo: REPO, path: SKILLS_PATH, ref: "main", token: TOKEN })],
   });

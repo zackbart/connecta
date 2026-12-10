@@ -18,7 +18,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const script = fileURLToPath(new URL("../scripts/generate-providers.mjs", import.meta.url));
 
-/** The maintainer OpenAPI compiler, typed for these tests (it is plain ESM). */
 interface OpenApiGenerator {
   buildOperationIndex(document: unknown, source: object): any;
   renderOpenApiModule(data: unknown, source: object): string;
@@ -173,7 +172,6 @@ describe("provider folder generation", () => {
     expect(read(root, "README.md")).toContain("Vendor alpha, and Vendor beta");
     expect(read(root, "README.md")).toContain("Unrelated text.");
     expect(run(root, true).status).toBe(0);
-    // A provider without a setup section gets a mechanical skeleton the standard suite still flags (G7).
     const docs = read(root, "documentation/providers.md");
     write(root, "documentation/providers.md", docs.replace("\n## Vendor beta\n\nSetup for operators.\n", ""));
     expect(run(root, true).stderr).toContain("documentation/providers.md");
@@ -182,9 +180,6 @@ describe("provider folder generation", () => {
       '## Vendor beta\n\n<!-- provider-setup-skeleton: beta --> Replace this line with the construction example\'s purpose and options, the credential, vendor prerequisites and limits.\n\n```ts\nimport { factory } from "@zackbart/connecta/providers/beta";\n```\n',
     );
     expect(run(root, true).status).toBe(0);
-    // Run the bundled fixtures with fake installed subpaths. Their factory is
-    // deliberately different from the source factory: bundling that source
-    // accidentally would make this fail even though the import smoke passed.
     const installed = join(root, "node_modules/@zackbart/connecta");
     mkdirSync(installed, { recursive: true });
     writeFileSync(
@@ -244,7 +239,6 @@ describe("provider folder generation", () => {
     expect(tasks).toContain('{ name: "alpha", worker: "src/providers/alpha/eval/worker.ts", tasks: tasks0 }');
     expect(tasks).toContain('{ name: "gamma", tasks: tasks1 }');
     expect(fakes + tasks).not.toContain("beta");
-    // Generated wiring never enrolls a provider suite in workerd.
     expect(read(root, "vitest.config.ts")).toBe('const WORKERS_SUITES = ["test/storage-sql-d1.test.ts"];\n');
     expect(run(root, true).status).toBe(0);
 
@@ -269,7 +263,7 @@ describe("provider folder generation", () => {
     const before = snapshot(root);
     const result = run(root);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(`src/providers/alpha: missing required file ${file}`);
+    expect(result.stderr).toContain(`src/providers/alpha: missing ${file};`);
     expect(snapshot(root)).toEqual(before);
   });
 
@@ -296,7 +290,6 @@ describe("provider folder generation", () => {
     const moved = run(root, true);
     expect(moved.status).toBe(1);
     expect(moved.stderr).toContain("src/providers/alpha/openapi.generated.ts");
-    // The offline pass reports; only the network-backed providers:spec writes an index.
     expect(snapshot(root)).toEqual(before);
     expect(run(root).status).toBe(1);
     expect(read(root, "src/providers/alpha/openapi.generated.ts")).toBe(generated);
@@ -305,15 +298,12 @@ describe("provider folder generation", () => {
 
 interface StandardOptions {
   node?: boolean;
-  /** TypeScript spread into the definition: blocks and kit. */
   definition?: string;
   skill?: string;
   checks?: unknown[];
   files?: Record<string, string>;
 }
 
-/** One current-format provider fixture for discovery, guide, drift and package generation. */
-// Standard providers declare their error meanings and idempotency fact for the Conventions.
 const KIT_FACTS = `errors: { unknownId: "connector_call_failed", provesAbsence: false, conflicts: [] }, idempotencyKey: false`;
 const DEFAULT_KIT = `kit: { operations: [], ${KIT_FACTS} },`;
 
@@ -374,9 +364,7 @@ export const createAuthored = () => ({ staticTools: [{ name: "get_item", inputSc
   let existing = "# Providers\n";
   try {
     existing = readFileSync(docs, "utf8");
-  } catch {
-    // The first standard provider creates the page.
-  }
+  } catch {}
   writeFileSync(docs, `${existing}\n## Vendor ${name}\n\nSetup for operators.\n`);
 }
 
@@ -385,7 +373,7 @@ const generatedSkill = (root: string, name: string) => {
   return JSON.parse(source.slice(source.indexOf("= ") + 2, source.lastIndexOf(" as const")));
 };
 
-describe("decision 0011 guides and drift records", () => {
+describe("generated guides and drift records", () => {
   const KIT = `kit: { operations: ["POST /b", "GET /a", "GET /a"], pageSize: { default: 25, max: 100 }, ${KIT_FACTS},
     hatch: { name: "alpha", verdicts: { "GET /a": "read", "POST /b": "write", "DELETE /c": "refuse" } } },`;
 
@@ -521,10 +509,8 @@ export const createAuthored = () => ({ staticTools: [
       expect(snapshot(root)).toEqual(before);
     }
     write(root, "src/providers/alpha/fixtures.ts", authoredFixture);
-    // Generation accepts the rows --record will complete; the suite does not accept them committed.
     expect(run(root).status).toBe(0);
     const guide = generatedSkill(root, "alpha").content;
-    // Paging lives on each tool's schema, so generation names no paged tool.
     expect(guide).not.toContain("**Paging:**");
     for (const name of ["get_widget", "list_terminal", "get_summary"]) expect(guide).not.toContain(`\`${name}\``);
     const { checkToolBlocks, renderConventions } = await import(
@@ -547,7 +533,6 @@ export const createAuthored = () => ({ staticTools: [
       [],
     ])
       expect(() => checkToolBlocks({ ...ordinary, keys: ["services"], toolBlocks })).toThrow(/conventionToolBlocks/);
-    // Only provider-specific facts render: absence and conflict meanings, the key rule when one exists.
     const conventions = renderConventions({ name: "alpha", kind: "api", kit });
     expect(conventions).toBe(
       "## Conventions\n\n- **Errors:** An unknown id, or one these credentials cannot reach, fails as `connector_call_failed`; this API does not tell the two apart.",
@@ -839,8 +824,6 @@ describe("OpenAPI operation index generation", () => {
         );
       }
       if (pin.provider === "meet") {
-        // A reserved `{+name}` resource name splits into its flatPath segments,
-        // without the whole name's pattern on any one segment.
         expect(index.resolve("GET", "/conferenceRecords/c1/participants/p1")).toMatchObject({
           op: { operationId: "meet.conferenceRecords.participants.get" },
           params: { conferenceRecordsId: "c1", participantsId: "p1" },
@@ -870,7 +853,6 @@ describe("OpenAPI operation index generation", () => {
     ]);
     expect(data.ops[3]).toEqual(["POST", "/v1/uploads", "PostUploads", "Upload", 1, 1]);
     const details = JSON.parse(data.details);
-    // The repeated address schema is one shared node referenced twice.
     const create = details.o[1][1][1];
     expect(create.p.shipping).toEqual({ $: expect.any(Number) });
     expect(create.p.billing).toEqual(create.p.shipping);
@@ -879,16 +861,12 @@ describe("OpenAPI operation index generation", () => {
       d: "Postal address.",
       p: { city: { t: "string" }, line1: { t: "string" } },
     });
-    // Past the depth an object keeps its type and is marked truncated; top-level descriptions are clipped.
     expect(create.p.deep).toEqual({ t: "object", p: { inner: { t: "object", x: 1 } } });
     expect(details.o[0][0]).toEqual([
       ["limit", "query", 0, { t: "integer" }, "A limit."],
       ["created", "query", 0, { t: "object", p: { gte: { t: "integer" } } }],
     ]);
-    // An empty form body is no body at all.
     expect(details.o[2]).toEqual([[["thing", "path", 1, { t: "string" }]], 0]);
-    // Response metadata is independent of request depth, shared, deterministic,
-    // and consumable by the standard hatch's field search and preflight.
     const success = {
       content: {
         "application/json": {
@@ -935,7 +913,6 @@ describe("OpenAPI operation index generation", () => {
       { vendor: "fixture", title: "Fixture" },
     );
     expect(union.responseRoots(union.ops[0]!)?.has("accepted_only")).toBe(true);
-    // Root arrays, union variants, local response refs and recursive schemas.
     withResponses.components.responses = {
       list: {
         content: {
@@ -969,7 +946,6 @@ describe("OpenAPI operation index generation", () => {
     expect(wildcardIndex().responseRoots(wildcardIndex().ops[0]!)).toBeUndefined();
     const admitted = wildcardIndex({ additionalResponseMediaTypes: ["*/*"] });
     expect([...admitted.responseRoots(admitted.ops[0]!)!]).toEqual(["reviewed_name"]);
-    // Only the provider opt-in opens an explicitly empty, implicitly open object.
     const emptyRequests = structuredClone(document) as any;
     emptyRequests.paths["/v1/uploads"].post.requestBody = {
       content: {
@@ -1002,7 +978,6 @@ describe("OpenAPI operation index generation", () => {
       expect(() => open.check(open.operation("POST", "/v1/uploads")!, {}, { [key]: { vendor_filter: 1 } })).toThrow(
         `/body/${key}/<key>`,
       );
-    // Bound pathological documents without treating a partial root set as complete.
     withResponses.components.responses.list.content["application/problem+json"].schema = {
       properties: Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`field_${i}`, {}])),
     };
@@ -1011,8 +986,6 @@ describe("OpenAPI operation index generation", () => {
       title: "Fixture",
     });
     expect(bounded.responseRoots(bounded.ops[0]!)).toBeUndefined();
-    // Open roots (also through refs/composition or root-array items) have no
-    // exhaustive property set against which fields can safely refuse a key.
     for (const schema of [
       { properties: { known: {} }, additionalProperties: true },
       { allOf: [{ properties: { known: {} } }, { additionalProperties: {} }] },
@@ -1041,15 +1014,11 @@ describe("OpenAPI operation index generation", () => {
     const options = { versionHeader: "vendor-version" };
     expect(buildOperationIndex(versioned(["2026-03-11"]), { ...source, options }).version).toBe("2026-03-11");
     expect(buildOperationIndex(versioned(["2026-03-11"]), source).version).toBe("1.0.0");
-    // Two offered versions would pin one silently, so generation refuses.
     expect(() => buildOperationIndex(versioned(["2025-09-03", "2026-03-11"]), { ...source, options })).toThrow(
       "expected one vendor-version header value in the document, found 2",
     );
   });
 
-  // Shapes from Cloudflare's and Vercel's documents: DNS records are oneOf
-  // allOf (shared fields plus per-type fields), KV bulk writes take a root
-  // array, uploads take binary, and Vercel serves HEAD for artifacts.
   const vendor = {
     openapi: "3.0.0",
     info: { version: "1" },
@@ -1159,7 +1128,6 @@ describe("OpenAPI operation index generation", () => {
     expect(refusal?.code).toBe("invalid_args");
     expect(refusal.validation.issues).toEqual(
       expect.arrayContaining([
-        // The misspelled key is caller text: the path names its position and the suggestion a declared name.
         { path: "/body/<key>", expected: expect.stringMatching(/^type\? one of /), received: "string" },
         { path: "/body/<key>", expected: expect.stringMatching(/^name\? one of /), received: "string" },
       ]),
@@ -1240,7 +1208,6 @@ describe("OpenAPI operation index generation", () => {
     expect(properties.priority.enum).toEqual([]);
     expect(() => index.check(create, {}, { type: "A" })).not.toThrow();
     expect(() => index.check(create, {}, { type: "CNAME" })).toThrow("/body/type: expected one of A");
-    // Disjoint constraints admit nothing, and say so rather than naming an empty list.
     for (const value of ["A", "MX", "anything"]) {
       expect(() => index.check(create, {}, { kind: value })).toThrow(
         "/body/kind: expected no value: this field's combined constraints admit none",
@@ -1324,10 +1291,8 @@ describe("value-safety candidate detection", () => {
                           properties: {
                             id: { type: "string" },
                             client_secret: { type: "string" },
-                            // Containment (Vercel's former rule) reads every field.
                             password: { type: "string", writeOnly: true },
                             has_token: { type: "boolean" },
-                            // Suffixes (Cloudflare's) read only fields that carry a value back.
                             headers: { type: "object" },
                             header_count: { type: "integer", description: "Counts api keys." },
                             stream_keys: { type: "integer" },
@@ -1363,7 +1328,6 @@ describe("value-safety candidate detection", () => {
       "POST /v1/keys": { fields: [...fields, "result.intent.client_secret"].sort(), named: true },
       "GET /zones/{id}/presign": { fields: [], named: true },
     });
-    // Stripe: an id-or-object expansion is its own operation's candidate.
     expect(valueSafetyCandidates(document, { expansions: false })["POST /v1/keys"]?.fields).toEqual(fields);
   });
 
@@ -1390,7 +1354,6 @@ describe("value-safety candidate detection", () => {
     const table = {
       operations: {
         "GET /v1/hooks/{id}": { verdict: "redact", reason: "r", paths: ["secret", "origin:url", "url.missing"] },
-        // A named segment reaches through a list, as the engine applies it.
         "GET /v1/hooks": { verdict: "redact", reason: "r", paths: ["data.secret", "data[].url#url"] },
         "GET /v1/wrapped": { verdict: "safe", reason: "r", keep: ["secret"] },
       },
@@ -1406,7 +1369,6 @@ describe("value-safety candidate detection", () => {
       bindings: {},
       unresolved: ["GET /v1/hooks/{id}: url.missing", "resource hook: nope", "resource ghost: no schema declares it"],
     });
-    // A guest condition is held to the schema's binding fields: identity-named fields and Customer or Account references.
     const sessionDocument = {
       openapi: "3.0.0",
       components: {
@@ -1438,9 +1400,7 @@ describe("value-safety candidate detection", () => {
     expect(reviewedPaths(sessionDocument, guarded).bindings).toEqual({
       session: ["customer", "customer_account", "payer", "saved_payment_method_options"],
     });
-    // Without the envelope's data root, the wrapped keep names nothing.
     expect(reviewedPaths(document, table).unresolved).toContain("GET /v1/wrapped: secret");
-    // An acknowledged absence passes; one that resolves, or a miss nobody acknowledged, is a problem.
     const { problems } = renderValueSafety(
       document,
       { digest: "sha256:x", options: { valueSafety: { dataRoot: "result" } } },
@@ -1521,7 +1481,7 @@ describe("value-safety candidate detection", () => {
   });
 });
 
-describe("decision 0011 evidence names in providers:spec and value safety", () => {
+describe("standard evidence names in providers:spec and value safety", () => {
   interface Spec {
     composeOpenApi(directory: string, source: object): Promise<{ document: any; digest: string }>;
     checkOpenApiOutputs(root: string, providers: { directory: string }[]): Promise<string[]>;
@@ -1586,7 +1546,6 @@ describe("decision 0011 evidence names in providers:spec and value safety", () =
     const candidates = JSON.parse(readFileSync(join(directory, "evidence/value-safety.json"), "utf8"));
     expect(candidates).toMatchObject({ digest: pin.digest, reviewed: { operations: { "GET /v1/keys": ["secret"] } } });
     expect(await checkOpenApiOutputs(root, [provider])).toEqual([]);
-    // Without its absent acknowledgement, a path the schema lacks fails the review.
     const unacknowledged = folder({ "evidence/openapi.json": JSON.stringify(pin), "safety.ts": table(false) });
     expect((await specProvider(unacknowledged.provider, { file })).problems).toEqual([
       "GET /v1/keys: legacy_secret (not in the response schema)",
@@ -1628,7 +1587,6 @@ describe("decision 0011 evidence names in providers:spec and value safety", () =
     expect(readFileSync(output, "utf8")).toContain(`// document: ${sha256(normalized)}`);
     expect(readdirSync(join(derived.directory, "evidence"))).not.toContain("openapi.document.json");
     expect(await checkOpenApiOutputs(derived.root, [derived.provider])).toEqual([]);
-    // Summary edits change the derived document even when original bytes stay pinned.
     const primary = JSON.parse(readFileSync(join(derived.directory, "evidence/openapi.json"), "utf8"));
     primary.discovery.summaries = { "forms.forms.get": "A reviewed new summary" };
     writeFileSync(join(derived.directory, "evidence/openapi.json"), JSON.stringify(primary));
@@ -1670,7 +1628,6 @@ describe("decision 0011 evidence names in providers:spec and value safety", () =
     await specProvider(provider);
     const output = join(directory, "openapi.generated.ts");
     expect(await checkOpenApiOutputs(root, [provider])).toEqual([]);
-    // The published-byte pin is unchanged, but the index it would compile is not.
     const moved = document.replace('"version":"1"', '"version":"2"');
     writeFileSync(join(directory, "evidence/openapi.document.json"), moved);
     expect(await checkOpenApiOutputs(root, [provider])).toEqual(["acme/openapi.generated.ts"]);
@@ -1678,12 +1635,9 @@ describe("decision 0011 evidence names in providers:spec and value safety", () =
     expect(readFileSync(output, "utf8")).toContain('version: "2"');
     expect(readFileSync(output, "utf8")).toContain(`// document: ${sha256(moved)}`);
     expect(await checkOpenApiOutputs(root, [provider])).toEqual([]);
-    // A non-vendored module states no conversion digest.
     writeFileSync(join(directory, "evidence/openapi.json"), JSON.stringify({ ...pin, vendored: undefined }));
     unlinkSync(join(directory, "evidence/openapi.document.json"));
     expect(await checkOpenApiOutputs(root, [provider])).toEqual(["acme/openapi.generated.ts"]);
-    // A multi-document API keeps every actual public URL and namespaces local
-    // refs, rather than pinning an invented combined public specification.
     const { composeOpenApi } = await spec();
     const { buildOperationIndex } = await generator();
     const { OperationIndex } = await import("../src/providers/_shared/rest/operation-index.js");

@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import type { JsonSchema } from "./types.js";
 
 /** Sensitivity only, independent of validation or which alternative matches. */
@@ -13,9 +14,6 @@ const OMITTED = Symbol("omitted argument");
 const MAX_DEPTH = 32;
 const MAX_SCHEMAS = 2048;
 
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 function sensitive(plan: Plan): boolean {
   return Object.keys(plan).length > 0;
 }
@@ -83,7 +81,7 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
   function walk(schema: unknown, depth: number): Plan {
     if (++visited > MAX_SCHEMAS || depth > MAX_DEPTH) return unresolved();
     if (typeof schema === "boolean") return PUBLIC;
-    if (!object(schema) || active.has(schema)) return unresolved();
+    if (!isRecord(schema) || active.has(schema)) return unresolved();
     if (schema["writeOnly"] !== undefined && typeof schema["writeOnly"] !== "boolean") return unresolved();
     if (schema["writeOnly"] === true) return OMIT;
     if (
@@ -98,7 +96,7 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
       const child = (value: unknown) => walk(value, depth + 1);
       if (schema["$ref"] !== undefined) plan = merge(plan, child(reference(schema["$ref"])));
       if (schema["properties"] !== undefined) {
-        if (!object(schema["properties"])) return unresolved();
+        if (!isRecord(schema["properties"])) return unresolved();
         const properties = Object.entries(schema["properties"])
           .map(([name, value]) => [name, child(value)] as const)
           .filter(([, value]) => sensitive(value))
@@ -140,7 +138,7 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
         if (schema[keyword] !== undefined && sensitive(child(schema[keyword]))) return unresolved();
       for (const keyword of ["patternProperties", "dependentSchemas", "dependencies"]) {
         if (schema[keyword] === undefined) continue;
-        if (!object(schema[keyword])) return unresolved();
+        if (!isRecord(schema[keyword])) return unresolved();
         for (const value of Object.values(schema[keyword])) {
           if (keyword === "dependencies" && Array.isArray(value)) continue;
           if (sensitive(child(value))) return unresolved();
@@ -166,7 +164,7 @@ function apply(value: unknown, plan: Plan, mark: (value: unknown) => void, depth
     const values = value.map((entry, index) => apply(entry, item(plan, index), mark, depth + 1));
     return values.includes(OMITTED) ? OMITTED : values;
   }
-  if (!object(value)) return value;
+  if (!isRecord(value)) return value;
   return Object.fromEntries(
     Object.entries(value).flatMap(([name, entry]) => {
       const field = Object.hasOwn(plan.properties ?? {}, name) ? plan.properties![name]! : PUBLIC;

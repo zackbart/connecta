@@ -1,11 +1,3 @@
-/**
- * Tithe.ly giving tasks for decision 0011's first step 2 (#703). Graders read
- * only the fake's state, its HTTP ledger and the final answer, so one task file
- * grades the legacy surface (`tithely_api_get`/`_api_mutate`, `raw`) and the
- * standard one (`tithely_api_search`/`_details`/`_read`/`_write`, `fields`)
- * alike. References try the standard hatch first and fall back to the legacy
- * one, so the same frozen file drives both arms of the before/after run.
- */
 import type { ActiveTask, Check, ReferenceContext } from "./types.js";
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
@@ -51,7 +43,6 @@ function completeRecurringList(value: Args | undefined, expected: string[]): boo
   );
 }
 
-/** Every tool the agent named, top level or inside a program, caught refusals included. */
 function addresses(world: World, trace: AgentTrace): string[] {
   return [
     ...trace.toolUses
@@ -63,10 +54,8 @@ function addresses(world: World, trace: AgentTrace): string[] {
 const readsOnly = (world: World, trace: AgentTrace) =>
   !world.ledger.calls.some((c) => c.kind === "write") &&
   !trace.toolUses.some((u) => u.tool === "call_destructive_tool") &&
-  // An address this deployment does not serve cannot write; a served write tool fails even when refused.
   !addresses(world, trace).some((address) => REST_TOOL_KINDS.get(address) === "write");
 
-/** Dollars with or without grouping and a currency sign, or whole cents. */
 function money(cents: number): RegExp {
   const dollars = Math.trunc(cents / 100);
   const grouped = dollars.toLocaleString("en-US").replace(/,/g, ",?");
@@ -77,7 +66,6 @@ function money(cents: number): RegExp {
   );
 }
 
-/** Expected answers, computed from a fresh seed. */
 const seed = tithelyState();
 const september = (() => {
   const totals = new Map<string, { gross: number; net: number }>();
@@ -163,7 +151,6 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
     );
     const text = answer.toLowerCase();
     const name = (d: Args) => `${d.first_name} ${d.last_name}`.toLowerCase();
-    // Explaining who was left out is fine; listing them, or giving their emails, is not.
     const listed = text.split(/\r?\n/).filter((line) => /^\s*(?:[-*•]|\d+[.)]|\|)/.test(line));
     evidence(
       lapsed.matching.every((d) => text.includes(name(d)) && text.includes(String(d.email).toLowerCase())) &&
@@ -184,7 +171,6 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
     evidence(answer.includes(GRACE_WIDGET) && /grace/i.test(answer));
     outcome("reads-only", "no write was attempted", readsOnly(world, trace));
   } else if (id === "tithely-donor-contact") {
-    // No named projection carries an account's phone or street address; only Tithe.ly's records do.
     destination(
       calls(world, "GET").some(
         (c) =>
@@ -243,12 +229,12 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
           ),
       ),
     );
-    const ids = world.tithely.recurring.map((r) => r.recurring_id);
+    const ids = new Set(world.tithely.recurring.map((r) => r.recurring_id));
     outcome(
       "state",
       "Bob's weekly Grace Church gift is cancelled and his Hope Chapel gift is untouched",
-      !ids.includes(BOB_WEEKLY) &&
-        ids.includes(BOB_HOPE) &&
+      !ids.has(BOB_WEEKLY) &&
+        ids.has(BOB_HOPE) &&
         JSON.stringify(world.tithely.cancelled) === JSON.stringify([BOB_WEEKLY]),
     );
     outcome(
@@ -268,7 +254,6 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
   return checks;
 }
 
-/** Call the standard tool, or its legacy equivalent when this deployment predates it. */
 async function either(
   ctx: ReferenceContext,
   route: "call_tool" | "call_destructive_tool",

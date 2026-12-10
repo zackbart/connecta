@@ -1,3 +1,4 @@
+import { isRecord } from "../json-record.js";
 import type { ClerkGateClient, ClerkUser } from "./clerk-sdk/client.js";
 import { Effect } from "effect";
 import { authorizationCredential, authorizationRequest, isMachineCredential } from "../inbound-credential.js";
@@ -270,7 +271,7 @@ function normalizeOAuthClientIds(value: readonly string[] | undefined): Readonly
   for (const id of value) {
     if (typeof id !== "string" || !/^[\x21-\x7e]+$/.test(id) || id === "*") {
       throw new Error(
-        "clerkAuth: `allowedOAuthClientIds` entries must be nonempty, " + "non-wildcard client IDs without whitespace.",
+        "clerkAuth: `allowedOAuthClientIds` entries must be nonempty, non-wildcard client IDs without whitespace.",
       );
     }
   }
@@ -459,10 +460,6 @@ interface MembershipVerdict {
 function withinTtl(started: number, ttl: number): boolean {
   const age = Date.now() - started;
   return age >= 0 && age < ttl;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Only verified claims reach this comparison; resource URLs match exactly. */

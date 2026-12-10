@@ -1,3 +1,4 @@
+import { bestEffort, orAbsent } from "../../../failure.js";
 /**
  * Items of a possibly cut-off JSON array, or complete NDJSON lines: a bounded
  * log read stops mid-body, and the rows it finished are still the answer.
@@ -8,20 +9,12 @@ export function completeRows(body: string): unknown[] {
     const rows: unknown[] = [];
     for (const line of body.split("\n")) {
       if (line.trim() === "") continue;
-      try {
-        rows.push(JSON.parse(line));
-      } catch {
-        // A line the read cut off, or one Vercel did not finish.
-      }
+      bestEffort(() => rows.push(JSON.parse(line)));
     }
     return rows;
   }
-  try {
-    const whole = JSON.parse(trimmed) as unknown;
-    if (Array.isArray(whole)) return whole;
-  } catch {
-    // Cut off: scan for the complete top-level items below.
-  }
+  const whole = orAbsent((): unknown => JSON.parse(trimmed));
+  if (Array.isArray(whole)) return whole;
   const rows: unknown[] = [];
   let depth = 0;
   let start = -1;
@@ -45,11 +38,8 @@ export function completeRows(body: string): unknown[] {
       depth -= 1;
       if (depth < 0) break;
       if (depth === 0 && start >= 0) {
-        try {
-          rows.push(JSON.parse(trimmed.slice(start, at + 1)));
-        } catch {
-          // Not a complete item.
-        }
+        const item = trimmed.slice(start, at + 1);
+        bestEffort(() => rows.push(JSON.parse(item)));
         start = -1;
       }
     }

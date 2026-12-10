@@ -7,14 +7,9 @@ import { vaultOAuthSealer, type OAuthStateSealer } from "../src/oauth-sealing.js
 import { memoryStorage } from "../src/storage/memory.js";
 import { OAUTH_FLOW_TTL_SECONDS, oauthConnectKeys, oauthFlowKeys, oauthGrantKeys } from "../src/storage/keys.js";
 import type { KVStorage, Logger } from "../src/types.js";
-import { required, silentLogger } from "./helpers.js";
+import { required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { deferred, spyLogger } from "./fixtures/misc.js";
 import { consentKey, storedGrant } from "./fixtures/oauth.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
-
-// The provider over layout 3: one grant record per owner (`oauth:grant`) and
-// one flow record per consent (`oauth:flow:<sha256(state)>`). The refresh coordinator and remoteMcp()'s
-// flows have suites of their own.
 
 const BASE = "https://connecta.test";
 const REDIRECT = `${BASE}/oauth/callback/svc`;
@@ -24,7 +19,6 @@ const ctxA = { issuer: ISSUER };
 const ctxB = { issuer: "https://auth-b.example" };
 const BINDING = "same-config";
 const OTHER_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(9)));
-// Its advice to try again is a separate segment, composed only at output.
 const SUPERSEDED = /authorization changed while this request was in flight\./;
 
 const tokens: OAuthTokens = {
@@ -51,7 +45,7 @@ function provider(
 }
 
 function sealerFor(
-  key = CREDENTIAL_KEY,
+  key = TEST_VAULT_KEY,
   logger: Logger = silentLogger,
   connectorId = "svc",
   owner?: string,
@@ -59,7 +53,6 @@ function sealerFor(
   return required(vaultOAuthSealer(new CredentialVault(memoryStorage(), key), connectorId, owner, logger));
 }
 
-/** Publish a consent the way the SDK starts one: state, verifier, redirect. */
 async function publish(
   p: KvOAuthProvider,
   verifier = "verifier",
@@ -103,7 +96,6 @@ describe("KvOAuthProvider over memoryStorage", () => {
     };
     await provider(storage).saveDiscoveryState(state);
     await expect(provider(storage).discoveryState()).resolves.toEqual(state);
-    // Discovery names the grant's server.
     expect((await storedGrant(storage))?.body).toEqual({ issuer: ISSUER, discovery: state });
   });
 
@@ -113,11 +105,8 @@ describe("KvOAuthProvider over memoryStorage", () => {
     await p.saveClientInformation(client, ctxA);
     await p.saveTokens(tokens, ctxA);
 
-    // An issuer-aware read hands back the stamp, so the SDK's own SEP-2352
-    // check reads the value as bound rather than warning on the console.
     expect(await p.clientInformation(ctxA)).toEqual({ ...client, ...ctxA });
     expect(await p.tokens(ctxA)).toEqual({ ...tokens, ...ctxA });
-    // Token attachment has no issuer context: it reads the grant as stored.
     expect(await p.tokens()).toEqual(tokens);
     expect(await storedGrant(storage)).toEqual({
       connectaOAuth: 3,
@@ -135,11 +124,9 @@ describe("KvOAuthProvider over memoryStorage", () => {
     await p.saveDiscoveryState(discovery);
     const before = await storage.get(GRANT);
 
-    // A read for another server gets nothing, and changes nothing.
     expect(await p.clientInformation(ctxB)).toBeUndefined();
     expect(await p.tokens(ctxB)).toBeUndefined();
     expect(await storage.get(GRANT)).toBe(before);
-    // Discovery for the same server keeps the client and tokens beside it.
     expect((await storedGrant(storage))?.body).toEqual({
       issuer: ISSUER,
       client: { value: client, registrationPath: "dcr" },
@@ -147,14 +134,12 @@ describe("KvOAuthProvider over memoryStorage", () => {
       discovery,
     });
 
-    // Tokens for another server replace the whole grant.
     const other = { access_token: "b-access", token_type: "Bearer" };
     await p.saveTokens(other, ctxB);
     expect((await storedGrant(storage))?.body).toEqual({ issuer: ctxB.issuer, tokens: other });
     expect(await p.clientInformation()).toBeUndefined();
     expect(await p.tokens(ctxA)).toBeUndefined();
 
-    // So does discovery naming a third.
     await p.saveDiscoveryState({ authorizationServerUrl: "https://auth-c.example" });
     expect((await storedGrant(storage))?.body).toEqual({
       issuer: "https://auth-c.example",
@@ -171,7 +156,6 @@ describe("KvOAuthProvider over memoryStorage", () => {
     await p.saveCodeVerifier("v-123");
     expect(await p.codeVerifier()).toBe("v-123");
 
-    // Across request scopes it travels in its consent, found by state.
     const { state } = await publish(p, "v-456");
     const callback = provider(storage);
     await expect(callback.codeVerifier()).rejects.toThrow(/verifier/i);
@@ -182,16 +166,13 @@ describe("KvOAuthProvider over memoryStorage", () => {
   it("state() mints a random opaque value its stored consent verifies by digest", async () => {
     const storage = memoryStorage();
     const p = provider(storage);
-    // Nothing stored yet: fail closed.
     expect(await p.verifyState("anything")).toBe(false);
     const s = await p.state();
     expect(s).toMatch(/^[0-9a-f]{64}$/);
-    // Held in memory until its consent is published.
     expect(await provider(storage).verifyState(s)).toBe(false);
     await p.saveCodeVerifier("v");
     await p.redirectToAuthorization(new URL(`${ISSUER}/authorize?state=${s}`));
 
-    // Stored under its digest, which the grant points at.
     const digest = await oauthStateDigest(s);
     expect(await storage.list(oauthFlowKeys.prefix)).toEqual([oauthFlowKeys.flow(digest)]);
     expect((await storedGrant(storage))?.flow).toBe(digest);
@@ -237,14 +218,12 @@ describe("KvOAuthProvider over memoryStorage", () => {
     const { url } = await publish(p);
     expect(await sealed().reusablePendingAuthorizationUrl()).toBe(url);
 
-    // Past ten minutes it is only pending.
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now + 10 * 60 * 1000);
     expect(await sealed().reusablePendingAuthorizationUrl()).toBeUndefined();
     expect(await sealed().pendingAuthorizationUrl()).toBe(url);
     vi.restoreAllMocks();
 
-    // A consent naming another client is not handed back.
     const other = await publish(sealed(), "v", `${ISSUER}/authorize?client_id=other`);
     expect(await sealed().reusablePendingAuthorizationUrl()).toBeUndefined();
     expect(await sealed().pendingAuthorizationUrl()).toBe(other.url);
@@ -270,7 +249,6 @@ describe("KvOAuthProvider epochs", () => {
     ]) {
       expectSuperseded(await rejection(work()));
     }
-    // A consent it starts is refused, and its flow record removed.
     expectSuperseded(await rejection(publish(flow)));
     expect(await storage.list(oauthFlowKeys.prefix)).toEqual([]);
     expect((await storedGrant(storage))?.body).toBeUndefined();
@@ -302,7 +280,6 @@ describe("KvOAuthProvider epochs", () => {
     await late;
 
     expect((await storedGrant(backing))?.body).toEqual({ tokens });
-    // Later writes from the overtaken flow land nowhere, quietly.
     await stale.saveTokens({ access_token: "resurrected", token_type: "Bearer" });
     await stale.saveClientInformation({ client_id: "resurrected" });
     expect((await storedGrant(backing))?.body).toEqual({ tokens });
@@ -333,7 +310,6 @@ describe("KvOAuthProvider epochs", () => {
     controller.abort();
     release.resolve();
     await save;
-    // Nor does it publish a consent once cancelled.
     const state = await p.state();
     await p.redirectToAuthorization(new URL(`${ISSUER}/authorize?state=${state}`));
     expect(await p.consentUrl()).toBeUndefined();
@@ -345,7 +321,6 @@ describe("KvOAuthProvider epochs", () => {
     const p = provider(storage, { binding: BINDING });
     await p.saveClientInformation(client, ctxA);
     await p.saveTokens(tokens, ctxA);
-    // A disconnect never carries the registration.
     await p.resetAuthorization(true, true);
     const tombstone = required(await storedGrant(storage));
     expect(tombstone).toEqual({ connectaOAuth: 3, epoch: expect.stringMatching(/^disconnected:/) });
@@ -362,7 +337,6 @@ describe("KvOAuthProvider epochs", () => {
     expect(await p.operatorDisconnected()).toBe(false);
   });
 
-  /** A grant whose client, tokens, and discovery a configured provider stored for `ctxA`. */
   async function granted(storage: KVStorage) {
     const p = provider(storage, { binding: BINDING });
     await p.saveDiscoveryState(discovery);
@@ -393,7 +367,6 @@ describe("KvOAuthProvider epochs", () => {
       expect(grant.body).toBeUndefined();
       return;
     }
-    // Only the registration, marked carried; never tokens or discovery.
     expect(grant.body).toEqual({
       issuer: ISSUER,
       client: { value: required(before).value, binding: BINDING, carried: true, registrationPath: "dcr" },
@@ -412,17 +385,14 @@ describe("KvOAuthProvider epochs", () => {
     await flow.beginFlow();
     await flow.clientInformation(ctxA);
     await flow.tokens(ctxA);
-    // Another request stores newer tokens meanwhile.
     const newer = { access_token: "newer", token_type: "Bearer", refresh_token: "newer-refresh" };
     await provider(storage).saveTokens(newer, ctxA);
     await flow.invalidateCredentials("all");
     expect((await storedGrant(storage))?.body).toEqual({ issuer: ISSUER, tokens: newer });
 
-    // A flow that read nothing removes nothing.
     await provider(storage).invalidateCredentials("tokens");
     expect((await storedGrant(storage))?.body?.tokens).toEqual(newer);
 
-    // A flow a restart overtook removes nothing from the new epoch, quietly.
     const stale = provider(storage);
     await stale.beginFlow();
     await stale.tokens(ctxA);
@@ -445,9 +415,6 @@ describe("KvOAuthProvider epochs", () => {
   });
 });
 
-// With no vault there is nothing to seal with, so the pending flow record keeps
-// only what its callback needs: no consent URL, no URL userinfo, query or
-// fragment, and a discovery digest that does not cover them.
 describe("KvOAuthProvider pending flow without a vault", () => {
   const SECRET = "config-secret";
   const metadata = (token_endpoint: string) =>
@@ -525,8 +492,6 @@ describe("KvOAuthProvider pending flow without a vault", () => {
     const { state, url } = await publish(p, "legacy-verifier");
     const key = await consentKey(state);
     const { epoch, at } = JSON.parse(required((await storage.get(key)) ?? undefined)) as { epoch: string; at: number };
-    // The previous no-vault encoder stored the URL, full discovery hash and
-    // plaintext verifier. Preserve that shape to exercise the upgrade fence.
     const raw = JSON.stringify({
       connectaOAuthFlow: 1,
       epoch,
@@ -547,7 +512,7 @@ describe("KvOAuthProvider pending flow without a vault", () => {
     const error = await rejection(callback.bindFlow());
     expectSuperseded(error);
     expect(String(error)).not.toContain("legacy-secret");
-    expect(await storage.get(key)).toBe(raw); // no claim or exchange on refusal
+    expect(await storage.get(key)).toBe(raw);
     expect(await callback.tokens()).toBeUndefined();
 
     await provider(storage).resetAuthorization();
@@ -565,9 +530,6 @@ describe("KvOAuthProvider pending flow without a vault", () => {
   });
 });
 
-// Tokens, client registration, and discovery (the grant body) and the pending
-// flow's binding, URL and verifier are ciphertext at rest when the deployment
-// has a vault that seals.
 describe("KvOAuthProvider sealed state", () => {
   it("seals the grant body and the whole pending flow; only its epoch and time stay plaintext", async () => {
     const storage = memoryStorage();
@@ -615,7 +577,6 @@ describe("KvOAuthProvider sealed state", () => {
     expect(await reader.codeVerifier()).toBe("secret-verifier");
     expect(await reader.pendingAuthorizationUrl()).toBe(url);
 
-    // Without the sealer the ciphertext is nothing a caller could use.
     const unsealed = provider(storage);
     expect(await unsealed.tokens()).toBeUndefined();
     expect(await unsealed.clientInformation()).toBeUndefined();
@@ -642,28 +603,28 @@ describe("KvOAuthProvider sealed state", () => {
     await p.saveClientInformation(client, ctxA);
     const { state, url } = await publish(p, "secret-verifier");
     const key = await consentKey(state);
-    const { epoch, at } = JSON.parse(required((await storage.get(key)) ?? undefined)) as { epoch: string; at: number };
-    // 1d8a8695 (0.40.0), consent.ts: discoveryBinding + redirectToAuthorization
-    // + encodeFlow. Only the verifier was sealed, under key:epoch; the full
-    // discovery JSON was hashed, including URL secrets. Do not use today's encoder.
-    await storage.set(
-      key,
-      JSON.stringify({
-        connectaOAuthFlow: 1,
-        epoch,
-        at,
-        url,
-        binding: {
-          issuer: ISSUER,
-          tokenEndpoint: previousDiscovery.authorizationServerMetadata!.token_endpoint,
-          issRequired: true,
-          discovery: await oauthStateDigest(JSON.stringify(previousDiscovery)),
-          clientId: client.client_id,
-        },
-        verifier: await sealer.seal(`${key}:${epoch}`, "secret-verifier"),
-        sealed: true,
-      }),
-    );
+    const writtenToday = JSON.parse(required((await storage.get(key)) ?? undefined)) as { epoch: string; at: number };
+    const { epoch, at } = writtenToday;
+    const writtenBy040 = {
+      connectaOAuthFlow: 1,
+      epoch,
+      at,
+      url,
+      binding: {
+        issuer: ISSUER,
+        tokenEndpoint: previousDiscovery.authorizationServerMetadata!.token_endpoint,
+        issRequired: true,
+        discovery: await oauthStateDigest(JSON.stringify(previousDiscovery)),
+        clientId: client.client_id,
+      },
+      verifier: await sealer.seal(`${key}:${epoch}`, "secret-verifier"),
+      sealed: true,
+    };
+    expect(
+      writtenToday,
+      "Spell the 0.40.0 record out by hand: only its verifier was sealed and its digest covered the whole discovery JSON",
+    ).not.toMatchObject({ url, binding: { discovery: writtenBy040.binding.discovery } });
+    await storage.set(key, JSON.stringify(writtenBy040));
     const reader = provider(storage, { sealer: sealerFor() });
     expect(await reader.pendingAuthorizationUrl()).toBe(url);
     expect(await reader.verifyState(state)).toBe(true);
@@ -721,8 +682,6 @@ describe("KvOAuthProvider sealed state", () => {
     expect(await provider(storage, { sealer: sealerFor(OTHER_KEY, wrongKey.logger) }).tokens()).toBeUndefined();
     expect(wrongKey.warnings().join("\n")).toMatch(/"svc" has a sealed OAuth grant/);
 
-    // Flip one base64 digit in the ciphertext's middle: still well-formed,
-    // no longer authentic.
     const flip = (value: string) => {
       const at = Math.floor(value.length * 0.75);
       return value.slice(0, at) + (value[at] === "A" ? "B" : "A") + value.slice(at + 1);
@@ -730,15 +689,14 @@ describe("KvOAuthProvider sealed state", () => {
     const envelope = JSON.parse(sealed) as { sealed: string };
     await storage.set(GRANT, JSON.stringify({ ...envelope, sealed: flip(envelope.sealed) }));
     const tampered = spyLogger();
-    expect(await provider(storage, { sealer: sealerFor(CREDENTIAL_KEY, tampered.logger) }).tokens()).toBeUndefined();
+    expect(await provider(storage, { sealer: sealerFor(TEST_VAULT_KEY, tampered.logger) }).tokens()).toBeUndefined();
     expect(tampered.warnings()).toHaveLength(1);
 
-    // A tampered verifier refuses its callback.
     const key = await consentKey(state);
     const flow = JSON.parse(required((await storage.get(key)) ?? undefined)) as { record: string };
     await storage.set(key, JSON.stringify({ ...flow, record: flip(flow.record) }));
     const consent = spyLogger();
-    expect(await provider(storage, { sealer: sealerFor(CREDENTIAL_KEY, consent.logger) }).verifyState(state)).toBe(
+    expect(await provider(storage, { sealer: sealerFor(TEST_VAULT_KEY, consent.logger) }).verifyState(state)).toBe(
       false,
     );
     expect(consent.warnings().join("\n")).toMatch(/"svc" has a sealed OAuth consent/);
@@ -758,8 +716,8 @@ describe("KvOAuthProvider sealed state", () => {
     expect(await provider(storage, { sealer: sealerFor() }).tokens()).toEqual(tokens);
 
     for (const sealer of [
-      sealerFor(CREDENTIAL_KEY, silentLogger, "other"),
-      sealerFor(CREDENTIAL_KEY, silentLogger, "svc", "owner-a"),
+      sealerFor(TEST_VAULT_KEY, silentLogger, "other"),
+      sealerFor(TEST_VAULT_KEY, silentLogger, "svc", "owner-a"),
     ]) {
       const elsewhere = memoryStorage();
       await elsewhere.set(GRANT, raw);
@@ -809,7 +767,7 @@ describe("retired OAuth layouts", () => {
         delete: vi.fn(backing.delete),
       };
       const logger = spyLogger();
-      const sealer = sealerFor(CREDENTIAL_KEY, logger.logger);
+      const sealer = sealerFor(TEST_VAULT_KEY, logger.logger);
       const open = vi.spyOn(sealer, "open");
       const p = provider(storage, { sealer });
       await expect(p.tokens(ctxA)).resolves.toBeUndefined();
@@ -826,8 +784,8 @@ describe("retired OAuth layouts", () => {
       expect(warnings).toContain("unsupported pre-layout-3 OAuth grant");
       expect(warnings).toContain("Connect again to authorize");
       expect(warnings).toContain("0.37.1");
+      expect(warnings).toContain("documentation/upgrading.md");
       expect(warnings).not.toContain(secret);
-      // Fresh consent replaces the absent grant; old keys cannot be resurrected by reset.
       await p.saveTokens(tokens, ctxA);
       expect(await p.tokens(ctxA)).toEqual({ ...tokens, ...ctxA });
       await p.resetAuthorization(true);
@@ -891,7 +849,7 @@ describe("grant revision observations", () => {
     await a.tokens(ctxA);
     const old = { epoch: a.observed!.epoch, revision: a.observed!.revision };
     const b = provider(storage);
-    await b.saveTokens(tokens, ctxA); // Even an identical token is a new consent revision.
+    await b.saveTokens(tokens, ctxA);
     await b.tokens(ctxA);
     const current = { epoch: b.observed!.epoch, revision: b.observed!.revision };
     expect(current.epoch).toBe(old.epoch);

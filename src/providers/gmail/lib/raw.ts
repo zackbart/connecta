@@ -1,3 +1,4 @@
+import { isRecord } from "../../_shared/json.js";
 import { decodeBase64url } from "../../../bytes.js";
 import { carriesWithheldLink } from "../../_shared/rest/value-safety.js";
 
@@ -48,12 +49,7 @@ export function refuseWithheldRaw(body: unknown): string | undefined {
   if (body === null || typeof body !== "object" || Array.isArray(body)) return undefined;
   const record = body as Record<string, unknown>;
   const message = record["message"];
-  const lanes = [
-    record["raw"],
-    message !== null && typeof message === "object" && !Array.isArray(message)
-      ? (message as Record<string, unknown>)["raw"]
-      : undefined,
-  ];
+  const lanes = [record["raw"], isRecord(message) ? message["raw"] : undefined];
   for (const raw of lanes) {
     if (raw === undefined) continue;
     if (typeof raw !== "string") return "Gmail raw must be a base64url string of an RFC 2822 message.";

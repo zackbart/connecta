@@ -203,8 +203,6 @@ describe("personal registry eviction", () => {
     const refreshing = root.scoped({ connectorIds: "all", principalKey: "0" }).getTools("mine", BASE);
     await vi.waitFor(() => expect(calls).toBe(1));
 
-    // Fill the personal-registry bound while principal 0's listing is live,
-    // then let principal 0 come back and change its credential.
     for (let i = 1; i <= 1_024; i++) {
       root.scoped({ connectorIds: "all", principalKey: String(i) });
     }
@@ -230,8 +228,6 @@ it("warns without leaking guide text or rejecting weak summaries", () => {
   expect(warn).toHaveBeenCalledTimes(3);
   expect(JSON.stringify(warn.mock.calls)).not.toContain("REST access token");
   warn.mockClear();
-  // A guide with no paragraph derives its summary from a heading, however long,
-  // and read-only decoration does not make that summary actionable.
   for (const connector of [
     { ...calcConnector, usageGuide: "# CRM Guide" },
     { ...calcConnector, usageGuide: "# Documentation" },
@@ -245,7 +241,6 @@ it("warns without leaking guide text or rejecting weak summaries", () => {
   warn.mockClear();
   for (const summary of [
     "Load when querying CRM contacts.",
-    // A capability description is actionable without a task verb.
     "Customer messaging campaigns, segments and delivery metrics.",
     "Söhne-Kampagnen und Segmente im CRM.",
   ]) {
@@ -258,7 +253,6 @@ it("warns without leaking guide text or rejecting weak summaries", () => {
   });
   expect(warn).not.toHaveBeenCalled();
 
-  // The deployment registry warns once; a personal registry repeats nothing.
   const root = makeRegistry(
     [{ ...calcConnector, authScope: "personal", usageGuide: { content: "# Guide", summary: "Token is configured." } }],
     { logger: { ...silentLogger, warn } },

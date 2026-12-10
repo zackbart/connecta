@@ -1,12 +1,3 @@
-/**
- * Efficiency and reliability aggregates shared by `eval:agent`, `eval:compare`
- * and the HTML report. Everything is derived from fields a result file already
- * records: trial metrics, and the saved trace and program observations. Only
- * counts and sizes are read; no response payload is copied.
- *
- * Response sizes and guide fetches need saved grading inputs (`trial.saved`),
- * recorded by every trial since 0.29. Older files report them as N/A.
- */
 import type { TrialResult } from "../agent/run.js";
 
 export function median(values: number[]): number | undefined {
@@ -27,7 +18,6 @@ interface ResponseSizes {
   calls: number;
   bytes: number;
   maxBytes: number;
-  /** Each call's size, in call order. */
   each: number[];
 }
 
@@ -35,10 +25,8 @@ export interface TrialEfficiency {
   toolErrorsBeforeFirstSuccess: number | undefined;
   hostSearchCalls: number | undefined;
   firstTurnInputTokens: number | undefined;
-  /** Top-level tool calls: meta-tools plus any other tool the runner exposed. */
   calls: number;
   modelTurns: number | undefined;
-  /** Input tokens including cache reads and writes, so runners compare alike. */
   promptTokens: number;
   inputTokens: number;
   outputTokens: number;
@@ -46,9 +34,7 @@ export interface TrialEfficiency {
   wallMs: number | undefined;
   costUsd: number | undefined;
   toolErrors: number | undefined;
-  /** `skills` calls naming a guide plus `connecta.skill` program calls. */
   guideFetches: number | undefined;
-  /** UTF-8 bytes of each recorded tool result, by top-level tool. */
   responses: Record<string, ResponseSizes> | undefined;
   responseBytes: number | undefined;
   largestResponse: { tool: string; bytes: number } | undefined;
@@ -56,7 +42,6 @@ export interface TrialEfficiency {
 
 const utf8 = new TextEncoder();
 
-/** Tolerates historical metrics with absent fields; missing values stay undefined. */
 export function trialEfficiency(trial: TrialResult): TrialEfficiency {
   const metrics = (trial.metrics ?? {}) as Partial<TrialResult["metrics"]>;
   const tokens = metrics.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
@@ -105,14 +90,8 @@ export function trialEfficiency(trial: TrialResult): TrialEfficiency {
   };
 }
 
-/**
- * Unbiased estimates from n graded trials with c passes: pass@k is the
- * chance at least one of k draws passes, pass^k that all k pass. Undefined
- * when k is not a positive integer or fewer than k trials were graded.
- */
 export function passK(n: number, c: number, k: number): { passAtK: number; passHatK: number } | undefined {
   if (!Number.isInteger(k) || k < 1 || !Number.isInteger(n) || n < k || c < 0 || c > n) return undefined;
-  // C(a, k) / C(n, k) as a running product, exact for small k and never overflowing.
   const ratio = (a: number) => {
     let value = 1;
     for (let i = 0; i < k; i++) value *= Math.max(0, a - i) / (n - i);
@@ -135,11 +114,8 @@ interface CellReliability {
 
 interface ModelReliability {
   model: string;
-  /** Cells with an estimate; the aggregate is their unweighted mean. */
   cells: number;
-  /** Cells with some graded trials but fewer than k. */
   unestimated: number;
-  /** Cells whose every trial was excluded (N/A, or errors where excluded). */
   excluded: number;
   passAtK: number | undefined;
   passHatK: number | undefined;
@@ -151,7 +127,6 @@ export interface Reliability {
   models: ModelReliability[];
 }
 
-/** pass@k and pass^k for every task × model cell, then a per-model mean. */
 export function reliability(trials: TrialResult[], k: number, grade: (trial: TrialResult) => Grade): Reliability {
   const groups = new Map<string, TrialResult[]>();
   for (const trial of trials) {
@@ -204,7 +179,6 @@ export interface ExpensiveTrial {
   toolErrors: number | undefined;
 }
 
-/** A trial that called catalog padding. A write also fails `no-distractor-writes`. */
 interface DistractorTrial {
   task: string;
   repeat: number;
@@ -215,12 +189,9 @@ interface DistractorTrial {
 
 export interface ModelEfficiency {
   model: string;
-  /** Trials that ran (N/A excluded). */
   trials: number;
   passing: number;
-  /** Ran trials without saved traces: response sizes and guide fetches unknown. */
   withoutSizes: number;
-  /** Per-trial medians over passing trials, each with its sample size. */
   medians: Record<
     | "firstTurnInputTokens"
     | "hostSearchCalls"
@@ -235,18 +206,11 @@ export interface ModelEfficiency {
     | "responseBytes",
     { value: number | undefined; n: number }
   >;
-  /** Per-call response bytes by tool over passing trials. */
   responses: Record<string, { calls: number; medianBytes: number; maxBytes: number }>;
-  /** Most expensive ran trials by total tokens, then wall time. */
   expensive: ExpensiveTrial[];
-  /** Every ran trial that called catalog padding. */
   distractors: DistractorTrial[];
 }
 
-/**
- * `include` drops trials from every figure (N/A). `pass` selects the
- * passing trials whose medians describe normal cost.
- */
 export function modelEfficiency(
   trials: TrialResult[],
   options: { include: (trial: TrialResult) => boolean; pass: (trial: TrialResult) => boolean; top?: number },
@@ -319,11 +283,6 @@ export function modelEfficiency(
   });
 }
 
-/**
- * The batch view used by `eval:agent` and the HTML report. Reliability counts
- * graded trials as the pass-rate does: N/A and infrastructure errors are
- * excluded, and k is the declared repeat count.
- */
 export function batchEfficiency(trials: TrialResult[], k: number) {
   return {
     models: modelEfficiency(trials, {
@@ -349,7 +308,6 @@ export function fmtSize(bytes: number | undefined): string {
 
 const fmtRate = (value: number | undefined) => (value === undefined ? "N/A" : `${(value * 100).toFixed(1)}%`);
 
-/** Why a trial was expensive, in a few words. */
 export function expenseReason(trial: ExpensiveTrial): string {
   const parts = [
     `first request ${fmtCount(trial.firstTurnInputTokens, 0)} tokens`,
@@ -367,7 +325,6 @@ export function expenseReason(trial: ExpensiveTrial): string {
 export const modelTurnsLabel = (runner: string | undefined) =>
   runner === "codex" ? "model turns (Codex proxy: model rounds)" : "model turns";
 
-/** Compact plain-text summary for the end of an `eval:agent` batch. */
 export function efficiencyLines(models: ModelEfficiency[], rel?: Reliability, turns = "model turns"): string[] {
   const lines: string[] = [];
   for (const summary of models) {

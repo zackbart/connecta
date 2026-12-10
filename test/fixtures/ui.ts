@@ -4,13 +4,11 @@ import { machineAuth } from "../helpers/machine-auth.js";
 import { api } from "../../src/connectors/api.js";
 import { memoryStorage } from "../../src/storage/memory.js";
 import type { Connector } from "../../src/types.js";
-import { createTestConnecta, silentLogger } from "../helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "../helpers.js";
 import { fakeClerkAuth } from "./http.js";
 
 export const TOKEN = "test-token-123";
 export const BASE = "https://connecta.test";
-export const CREDENTIAL_KEY =
-  "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
 
 export const CLERK_OPTIONS = {
   frontendApiUrl: "https://clerk.example.com",
@@ -56,7 +54,7 @@ export function makeCredentialConnecta() {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage,
     publicUrl: BASE,
-    vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
   });
   return { connecta, storage };
 }
@@ -100,16 +98,11 @@ export function makeMultiCredentialConnecta() {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage,
     publicUrl: BASE,
-    vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
   });
   return { connecta, storage };
 }
 
-/**
- * Mismatch shape one: named `credential.fields` with only the single-value
- * `testCredential` hook, which reads the vault's reserved `value` field the
- * named set never writes.
- */
 export function makeFieldsWithSingleHookConnecta() {
   const testCredential = vi.fn(async () => ({ ok: true }));
   const connector = api("fieldsonly", {
@@ -129,17 +122,12 @@ export function makeFieldsWithSingleHookConnecta() {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage: memoryStorage(),
     publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     logger: silentLogger,
   });
   return { connecta, testCredential };
 }
 
-/**
- * Mismatch shape two: a single-value `credential` with only the named-set
- * `testCredentials` hook, which used to be handed the reserved `{ value }` map
- * by accident of the fallback order.
- */
 export function makeSingleWithFieldsHookConnecta() {
   const testCredentials = vi.fn(async () => ({ ok: true }));
   const connector = api("singleonly", {
@@ -153,17 +141,12 @@ export function makeSingleWithFieldsHookConnecta() {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage: memoryStorage(),
     publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     logger: silentLogger,
   });
   return { connecta, testCredentials };
 }
 
-/**
- * Both hooks declared on one shape — no mismatch, so nothing warns and the
- * shape alone decides which one runs. Each hook reports what it received, so a
- * test can tell them apart from the route's response.
- */
 export function makeBothHooksConnecta(shape: CredentialShape) {
   const testCredential = vi.fn(async (value: string) => ({
     ok: true,
@@ -194,7 +177,7 @@ export function makeBothHooksConnecta(shape: CredentialShape) {
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage: memoryStorage(),
     publicUrl: BASE,
-    vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
   });
   return { connecta, testCredential, testCredentials };
 }
@@ -230,7 +213,7 @@ export function makeShapeDriftConnecta(
     auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
     storage,
     publicUrl: BASE,
-    vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
   });
   return { connecta, testCredential, testCredentials };
 }

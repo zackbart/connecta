@@ -5,9 +5,8 @@ import { ConnectorCallError } from "../src/errors.js";
 import { fixture as stripeFixture } from "../src/providers/stripe/fixtures.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
-import { createTestConnecta } from "./helpers.js";
+import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 
 const apps: ReturnType<typeof handoffFixture>["app"][] = [];
 afterEach(async () => {
@@ -38,7 +37,6 @@ it.each(["direct", "search"])(
       authorizationUrl: expect.stringMatching(SHORT_CONNECT_LINK),
       instructions: expect.any(String),
     });
-    // The link goes on as it is, so what the agent passes along is what was signed.
     expect(error.nextAction.url).toBe(error.authorizationUrl);
     expect(error.nextAction.purpose).toBe(
       "Give this link to the user, unchanged, then stop. Retry after they confirm.",
@@ -68,7 +66,6 @@ it("INV-4 INV-7: repeated and concurrent program and catalog errors reuse one ha
 });
 
 it("INV-4 INV-5 INV-10: auth handoffs preserve management boundaries and stateless credential recovery", async () => {
-  // A pool member who is not a maintainer cannot manage a shared connector (#837).
   const flow = setup({ catalogAuth: true, authScope: "shared" });
   const result = (await flow.rpc("execute_code", { code: AUTH_PROGRAM })).structuredContent.result;
   for (const error of [
@@ -83,8 +80,6 @@ it("INV-4 INV-5 INV-10: auth handoffs preserve management boundaries and statele
     expect(error).not.toHaveProperty("authorizationUrl");
   }
   expect(flow.sign).not.toHaveBeenCalled();
-  // Each tools/call is a fresh HTTP request: the explicit handoff cannot
-  // depend on the previous request's auth-failure scope (#994, #998 B1).
   const generic: Connector = {
     id: "service",
     kind: "api",
@@ -98,7 +93,7 @@ it("INV-4 INV-5 INV-10: auth handoffs preserve management boundaries and statele
   for (const connector of [generic, stripeFixture.create("payments")]) {
     for (const withUi of [true, false]) {
       const storage = memoryStorage();
-      const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+      const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
       const secret = connector === generic ? "evk_rejected_0000" : "not-a-stripe-key-0000";
       await vault.setAll(
         connector.id,
@@ -131,7 +126,6 @@ it("INV-4 INV-5 INV-10: auth handoffs preserve management boundaries and statele
           ? { url: called.error?.operatorUrl, purpose: expect.stringContaining("for the operator to open") }
           : { action: "contact_operator", purpose: expect.stringContaining("the operator must fix this connector") },
       });
-      // The error says one thing to do; no route text still points at authorize_connector.
       expect(called.error.message).not.toContain("authorize_connector");
       if (connector !== generic) expect(called.error.message).toContain("not a Stripe secret");
       const authorized = await rpc("authorize_connector", { connector: connector.id });

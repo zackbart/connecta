@@ -9,17 +9,14 @@ const coverage = JSON.parse(readFileSync(new URL("../spec/coverage.json", import
     id: string;
     status: string;
     spec: string;
-    notes: string;
+    notes?: string;
     issue?: string;
     decision?: string;
     evidence?: string[];
   }>;
 };
 
-// Snapshot of the 2026-07-28 specification's component inventory and official
-// extensions, linked in coverage.sources. Update with a spec revision, not just
-// when deleting an inconvenient row. Deprecated features remain explicit.
-const FEATURES = [
+const SPEC_2026_07_28_FEATURES = [
   "json-rpc",
   "version-negotiation",
   "request-metadata",
@@ -66,14 +63,18 @@ const FEATURES = [
 describe("MCP specification coverage", () => {
   it("records every core component and official extension once for the target revision", () => {
     expect(coverage.revision).toBe("2026-07-28");
-    expect(coverage.features.map(({ id }) => id).sort()).toEqual([...FEATURES].sort());
+    expect(coverage.features.map(({ id }) => id).sort()).toEqual([...SPEC_2026_07_28_FEATURES].sort());
   });
 
   it("links executable evidence for implemented claims and decisions for future choices", () => {
     for (const feature of coverage.features) {
       expect(["supported", "partial", "planned", "declined"], feature.id).toContain(feature.status);
       expect(feature.spec, feature.id).toMatch(/^https:\/\/modelcontextprotocol\.io\//);
-      expect(feature.notes.trim().length, feature.id).toBeGreaterThan(0);
+      if (feature.status === "supported") {
+        expect(feature.notes, `${feature.id}: supported rows carry evidence, not notes`).toBeUndefined();
+      } else {
+        expect(feature.notes?.trim().length ?? 0, `${feature.id}: name the gap in notes`).toBeGreaterThan(0);
+      }
       if (["supported", "partial"].includes(feature.status)) {
         expect(feature.evidence?.length ?? 0, feature.id).toBeGreaterThan(0);
       } else {

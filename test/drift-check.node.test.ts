@@ -14,7 +14,6 @@ import {
   validOpenApiComposition,
   validSupplementalPin,
 } from "../scripts/drift-validate.mjs";
-// Hosted reviewed names and endpoints are vendor evidence, independent of runtime modules.
 const providerDirectory = fileURLToPath(new URL("../src/providers", import.meta.url));
 async function driftRecord(provider: string, directory = providerDirectory): Promise<any> {
   return JSON.parse(await readFile(join(directory, provider, "drift.json"), "utf8"));
@@ -24,10 +23,6 @@ const checker = fileURLToPath(new URL("../scripts/drift-check.mjs", import.meta.
 const manifestDirectory = providerDirectory;
 const temporary: string[] = [];
 
-// Every case spawns real checker processes — up to five, and the `--docs` ones
-// read vendor records directly. Process startup is wall-clock nothing here can
-// fake, so this is a hang guard sized for the heaviest case, not a speed
-// assertion: vitest's 5s default failed these for load, never for behavior.
 const CASE_TIMEOUT_MS = 60_000;
 
 interface Endpoint {
@@ -54,10 +49,6 @@ async function committed(provider: string): Promise<Manifest> {
   return JSON.parse(await readManifestFile(join(manifestDirectory, provider, "drift.json")));
 }
 
-/**
- * Fixture helpers read/write the endpoint check, preserving its versioned record wrapper. A version 2
- * record is read as the checker reads it: rows keyed by operation become method and path, pages join.
- */
 async function readManifestFile(path: string): Promise<string> {
   const record = JSON.parse(await readFile(path, "utf8"));
   const check = record.checks.find((item: any) => item.type === "endpoints" || item.type === "versioned-endpoints");
@@ -76,7 +67,6 @@ async function writeManifestFile(path: string, text: string): Promise<void> {
   );
 }
 
-/** One synthetic operation, distinguishable by the marker in its parameters. */
 function operation(marker: string): Record<string, unknown> {
   return {
     summary: `synthetic ${marker}`,
@@ -90,11 +80,6 @@ function operation(marker: string): Record<string, unknown> {
   };
 }
 
-/**
- * A specification that documents exactly what a manifest touches, plus two
- * endpoints it does not. The untouched pair is the whole point: the checker
- * must stay silent about them no matter what happens to them.
- */
 function specificationFor(manifest: Manifest, version = "test-1"): Record<string, any> {
   const paths: Record<string, Record<string, unknown>> = {
     "/untouched/thing": { get: operation("untouched"), delete: operation("untouched") },
@@ -122,8 +107,6 @@ async function workspace(providers: string[]): Promise<{
     specifications[provider] = specificationFor(manifest);
     await writeManifestFile(
       join(directory, provider, "drift.json"),
-      // Committed digests are of the real published document, so a fixture
-      // starts from the rows alone and records its own.
       `${JSON.stringify(
         {
           ...manifest,
@@ -191,8 +174,6 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
           endpoint.path !== gonePath.path && endpoint.path !== goneMethod.path && endpoint.path !== deprecated.path,
       )!;
 
-      // Everything the provider does not touch moves at once: one path gone,
-      // one operation deprecated, one contract rewritten.
       delete specification.paths["/untouched/other"];
       specification.paths["/untouched/thing"].get.deprecated = true;
       specification.paths["/untouched/thing"].delete = operation("rewritten");
@@ -207,7 +188,6 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
       const result = run(directory, [provider], ["--json"]);
       expect(result.status).toBe(0);
       const reported = findings(result.output, provider);
-      // gonePath may carry more than one method; every one of them is a finding.
       const goneRows = endpoints.filter((endpoint) => endpoint.path === gonePath.path);
       expect(reported.filter((finding) => finding.kind === "path-gone")).toEqual(
         goneRows.map((endpoint) =>
@@ -246,9 +226,6 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
   );
 
   it("reads a Google Discovery document for a Workspace provider, scopes included", async () => {
-    // Workspace APIs publish Discovery, not OpenAPI. The checker re-keys its
-    // methods by full path, resolves its bare $refs into `schemas`, and also
-    // reports a touched method that stops accepting the provider's scopes.
     const manifest = (await committed("gmail")) as Manifest & { scopes: string[] };
     const directory = await mkdtemp(join(tmpdir(), "connecta-drift-discovery-"));
     temporary.push(directory);
@@ -298,8 +275,6 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
                       userId: { type: "string", location: "path", required: true, enumDescriptions: ["prose"] },
                     },
                     response: { $ref: "Draft" },
-                    // Dropping leaves the draft write on a modify-only scope,
-                    // which no delegated grant here includes.
                     scopes:
                       dropScope !== undefined &&
                       endpoint.method === "POST" &&
@@ -328,13 +303,11 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
     expect(recorded.scopes).toEqual(manifest.scopes);
     expect(recorded.endpoints.every((row: Endpoint) => row.specRevision === "20260101")).toBe(true);
 
-    // A new revision with the same contract, reworded prose, is quiet.
     await writeFile(source, JSON.stringify(discovery("20260202")));
     const quiet = check(["--json"]);
     expect(quiet.status).toBe(0);
     expect(findings(quiet.stdout, "gmail")).toEqual([]);
 
-    // A referenced schema changing moves every contract that reaches it.
     await writeFile(source, JSON.stringify(discovery("20260303", "integer")));
     const drifted = check(["--json"]);
     expect(drifted.status).toBe(0);
@@ -342,7 +315,6 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
       new Set(["contract-changed"]),
     );
 
-    // A touched method that stops accepting the provider's scopes is reported.
     await writeFile(source, JSON.stringify(discovery("20260101", "string", "drop")));
     const scoped = check(["--json"]);
     expect(scoped.status).toBe(0);
@@ -361,10 +333,6 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
     const specification = specifications["vercel"]!;
     const [alpha, beta] = manifests["vercel"]!.endpoints as [Endpoint, Endpoint];
 
-    // Both providers' real documents write whole response objects as
-    // references. A digest that reads `.content` off the reference itself sees
-    // nothing at all — every such endpoint digests identically, and a rewritten
-    // component is invisible. Two different components must digest differently.
     specification["components"] = {
       schemas: {
         alpha: { type: "object", properties: { id: { type: "string" } } },
@@ -400,7 +368,6 @@ describe("maintainer drift check", { timeout: CASE_TIMEOUT_MS }, () => {
       recorded.endpoints.find((row) => row.method === endpoint.method && row.path === endpoint.path)!.contract;
     expect(digestFor(alpha)).not.toBe(digestFor(beta));
 
-    // A change inside the referenced schema is a change to the contract.
     specification["components"].schemas.alpha.properties.id = { type: "number" };
     await writeFile(join(directory, "vercel-spec.json"), JSON.stringify(specification));
     const result = run(directory, ["vercel"], ["--json"]);
@@ -467,11 +434,6 @@ interface VersionedManifest {
   endpoints: Endpoint[];
 }
 
-/**
- * Planning Center's manifest names one OpenAPI document and one documentation
- * graph per product. A fixture rewrites every source to a local file, so the
- * whole versioned path runs offline.
- */
 async function planningCenterWorkspace(): Promise<{
   directory: string;
   manifest: VersionedManifest;
@@ -555,7 +517,6 @@ describe("Planning Center's per-product drift check", { timeout: CASE_TIMEOUT_MS
     for (const endpoint of after.endpoints) {
       expect(endpoint.contract).toMatch(/^sha256:[0-9a-f]{64}$/);
     }
-    // A beta is not a publication a pin can move to.
     expect(after.specifications["people"]!.latestPublished).toBe(manifest.specifications["people"]!.version);
     expect(runPlanningCenter(directory).status).toBe(0);
 
@@ -580,7 +541,6 @@ describe("Planning Center's per-product drift check", { timeout: CASE_TIMEOUT_MS
       expect.objectContaining({ kind: "contract-changed", method: touched.method, path: touched.path }),
     ]);
 
-    // Reviewed and recorded, neither is news again.
     expect(runPlanningCenter(directory, ["--record"]).status).toBe(0);
     expect(runPlanningCenter(directory).status).toBe(0);
   });
@@ -603,16 +563,11 @@ describe("Planning Center's per-product drift check", { timeout: CASE_TIMEOUT_MS
       expect(entry.documentation).toBe(`https://api.planningcenteronline.com/${app}/v2/documentation`);
     }
     const operation = (endpoint: Pick<Endpoint, "method" | "path">) => `${endpoint.method} ${endpoint.path}`;
-    // The manifest now covers the whole hatch index, including operations
-    // whose convenience wrappers were retired. Keep exact coverage both ways.
     expect(manifest.endpoints.map(operation).sort()).toEqual(PCO_INDEX.ops.map(operation).sort());
 
     const { installOwnedTransport } = await import("./fixtures/owned-transport.js");
     const transport = installOwnedTransport();
 
-    // Call every named tool with its smallest valid arguments and require
-    // each request to be a reviewed row: a tool that starts calling a new
-    // endpoint fails here, not in a release that never checked it.
     const sent = new Set<string>();
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
@@ -668,7 +623,6 @@ describe("Planning Center's per-product drift check", { timeout: CASE_TIMEOUT_MS
               : [minimal(schema)];
         for (const args of variants) await connector.callTool(tool.name, args, ctx);
       }
-      // The retained named list's optional person id selects a nested collection.
       await connector.callTool("list_donations", { personId: "1" }, ctx);
     } finally {
       transport.restore();
@@ -813,7 +767,7 @@ describe("drift evidence validation", () => {
   });
 });
 
-describe("version 2 drift records (decision 0011, D)", { timeout: CASE_TIMEOUT_MS }, () => {
+describe("version 2 drift records", { timeout: CASE_TIMEOUT_MS }, () => {
   const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
   const generated = (operations: string[] = []) => ({ operations, evidence: {} });
   const v2 = (checks: unknown[], extra: object = {}) => ({
@@ -846,7 +800,6 @@ describe("version 2 drift records (decision 0011, D)", { timeout: CASE_TIMEOUT_M
   });
 
   it("keys endpoint rows by operation, records them in that spelling, and reports a manifest operation no row covers", async () => {
-    // Supplemental contracts are pinned offline; a second endpoints check still records every operation.
     const supplemental = JSON.stringify({
       openapi: "3.1.0",
       info: { version: "1" },
@@ -892,8 +845,6 @@ describe("version 2 drift records (decision 0011, D)", { timeout: CASE_TIMEOUT_M
         expect.objectContaining({ kind: "evidence-invalid" }),
       );
     }
-    // Supplemental pins hash exact bytes, like generated.evidence, even when
-    // decoding JSON replaces an invalid UTF-8 byte in an otherwise valid string.
     const rawSupplement = Buffer.from(supplemental.replace('"version":"1"', '"version":"1","description":"raw-byte"'));
     rawSupplement[rawSupplement.indexOf("raw-byte")] = 0xff;
     await writeFile(join(evidencePath, "query.document.json"), rawSupplement);
@@ -906,8 +857,6 @@ describe("version 2 drift records (decision 0011, D)", { timeout: CASE_TIMEOUT_M
     ]);
     await writeFile(join(evidencePath, "query.document.json"), supplemental);
     await writeFile(join(evidencePath, "query.json"), JSON.stringify(pin));
-    // A simple filename may still escape via a symlink. Check both the pin
-    // and its document against the provider's real evidence directory.
     for (const name of ["query.json", "query.document.json"]) {
       const path = join(evidencePath, name);
       const original = await readFile(path);
@@ -1050,14 +999,9 @@ describe("version 2 drift records (decision 0011, D)", { timeout: CASE_TIMEOUT_M
     expect(run()).toEqual([
       expect.objectContaining({ kind: "spec-drift", detail: expect.stringContaining("evidence/openapi.json") }),
     ]);
-    // Review #1009: Forms revision 20261022 was served with raw digests
-    // afb96ccb…, 4e3e4e03…, 528344719…; canonical digest stayed d25147cc….
-    // Canned order variants of that archived document require no network.
     const { canonicalDiscovery } = await import(new URL("../scripts/google-discovery.mjs", import.meta.url).href);
     const bytes = await readFile(new URL("../src/providers/forms/evidence/discovery.document.json", import.meta.url));
     const discovery = JSON.parse(bytes.toString());
-    // The reviewer used Python's spaced JSON separators; drift uses compact
-    // JSON. Both serialize the same sorted-key document reproducibly.
     const spaced = (value: any): string =>
       Array.isArray(value)
         ? `[${value.map(spaced).join(", ")}]`
@@ -1278,8 +1222,6 @@ it("INV-11: ref-graph-v1 matches locally resolvable acyclic inline sensitivity a
     mutate(changed);
     return { before: base, after: changed };
   });
-  // Swapping targets inside one component must still change the digest when
-  // the component's members and reachable structure remain the same.
   const backEdgeTargets = structuredClone(base);
   backEdgeTargets.components.schemas.Cycle.properties.other = { $ref: "#/components/schemas/Edge" };
   backEdgeTargets.components.schemas.Edge = {
@@ -1336,9 +1278,6 @@ it("INV-11: ref-graph-v1 matches locally resolvable acyclic inline sensitivity a
   delete renamedCycleMember.components.schemas.Edge;
   renamedCycleMember.components.schemas.Cycle.properties.next.$ref = "#/components/schemas/Edge2";
   cyclePairs.push({ label: "non-entry cycle member rename", before: twoMemberCycle, after: renamedCycleMember });
-  // Graph sensitivity agrees for locally resolvable acyclic mutations. In cycles
-  // it also retains all member identities and structural back-edge siblings;
-  // inline drops the siblings and retains the reference name where expansion stops.
   for (const { label, before, after } of cyclePairs) {
     expect(contractDigest(before, cycleOperation(before)), label).toBe(contractDigest(after, cycleOperation(after)));
     expect(contractDigest(before, cycleOperation(before), "ref-graph-v1"), label).not.toBe(

@@ -1,16 +1,9 @@
 import { CATALOG_SEARCH_RESULT_SCHEMA, CatalogService, flatSearchResult } from "../src/catalog-service.js";
 import { fixture as granolaFixture } from "../src/providers/granola/fixtures.js";
-import { makeRegistry } from "./helpers.js";
+import { makeRegistry, TEST_VAULT_KEY } from "./helpers.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { EXECUTE_OUTPUT, SEARCH_OUTPUT } from "../src/meta-output.js";
 import { CONNECTOR_INVENTORY_MAX_BYTES } from "../src/execute.js";
-// Golden: the input schema of every meta-tool exactly as `tools/list` renders
-// it today, from the zod definitions in meta-tools.ts and execute.ts.
-//
-// This is the wire contract a client's model reads. Any schema-library change
-// must preserve it unless the tool's input intentionally changes. This file
-// changes only alongside that intended change, never to make a refactor pass.
-// Key order is not compared; a JSON Schema's meaning does not depend on it.
 
 import { describe, expect, it } from "vitest";
 import { Validator } from "@cfworker/json-schema";
@@ -26,7 +19,6 @@ import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ExecuteResult, ExecutorProvider } from "../src/types.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { guestErrorText, guestFailureFacts } from "./fixtures/misc.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { createTestConnecta, required, silentLogger } from "./helpers.js";
 import { ExecutorAdmissionError } from "../src/executor-admission.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
@@ -123,7 +115,7 @@ const GOLDEN: Record<string, unknown> = {
 GOLDEN.execute_read_code = GOLDEN.execute_code;
 
 describe("meta-tool input schemas", () => {
-  it("renders all seven exactly as the golden records", async () => {
+  it("renders all seven exactly as the golden records, which change only with an intended input change, never to pass a refactor", async () => {
     const body = await readJsonRpc(
       await mcpRpc(makeDeployment({ executor: stubExecutor }), "tools/list", {}, { token: TOKEN }),
     );
@@ -193,7 +185,6 @@ describe("meta-tool output schemas", () => {
       expect(list.result.tools).toHaveLength(7);
       for (const tool of list.result.tools) {
         const directCall = tool.name === "call_tool" || tool.name === "call_destructive_tool";
-        // Guidance is text-only, so skills cannot promise a structured result.
         const undeclared = directCall || tool.name === "skills";
         if (undeclared) expect(tool.outputSchema, tool.name).toBeUndefined();
         else expect(tool.outputSchema, tool.name).toMatchObject({ type: "object", properties: expect.any(Object) });
@@ -211,7 +202,6 @@ describe("meta-tool output schemas", () => {
           );
         }
       }
-      // Advertised schemas state required keys and top-level types and leave every other field open.
       const advertised = list.result.tools.flatMap((tool: { outputSchema?: object }) =>
         tool.outputSchema ? [JSON.stringify(tool.outputSchema)] : [],
       );
@@ -234,7 +224,6 @@ describe("meta-tool output schemas", () => {
         expect(accepts(incomplete), key).toBe(false);
       }
       expect(searchValidator.validate({ ...flat, tools: [{ name: "add" }] }).valid).toBe(false);
-      // The typed failure stays closed on the server, which checks every page it sends.
       const failure = { connector: "calc", code: "unavailable", message: "Down", retryable: true };
       expect(accepts(flat)).toBe(true);
       expect(accepts({ ...flat, catalogErrors: [failure] })).toBe(true);
@@ -242,10 +231,8 @@ describe("meta-tool output schemas", () => {
       expect(accepts({ ...flat, catalogErrors: [unscoped] })).toBe(false);
       expect(accepts({ ...flat, catalogErrors: [{ ...failure, extra: 1 }] })).toBe(false);
       expect(accepts({ ...flat, tools: [{ name: "add", address: "calc.add", extra: 1 }] })).toBe(false);
-      // A client's copy stays open to the same pages.
       expect(searchValidator.validate({ ...flat, catalogErrors: [{ ...failure, extra: 1 }] }).valid).toBe(true);
       const execute = list.result.tools.find((tool: { name: string }) => tool.name === "execute_code");
-      // The paging rule no guide repeats: stop before the limit and resume in the next program.
       expect(execute.description).toContain("return partial results with nextOffset or provider cursor");
       expect(new Validator(execute.outputSchema).validate({ result: null }).valid).toBe(false);
       const hostCalls = { attempted: -1, admitted: 0, succeeded: 0, failed: 0 };
@@ -257,24 +244,11 @@ describe("meta-tool output schemas", () => {
   });
 });
 
-// Fixed-cost budgets for the always-loaded agent surface, enforced like the
-// bundle caps: each is the measured size plus modest headroom, in UTF-16
-// characters of the wire JSON. Raising one is a deliberate change that states
-// why the always-loaded context should grow. The connector inventory in the
-// execute_code description varies with connector count, so the fixture below
-// is pinned: four connectors, one carrying a guide, one known read.
 const BUDGETS = {
-  // Grew for each description's routing first line, the only line some hosts show,
-  // then 69 (67 raw plus two escaped newlines) for the result(id, { all: true }) overload that recovery text names
-  // and the Data type it shares with emit,
-  // then 50 for the skills tool's file argument and connecta.skill's { file } option that read a skill's supporting files.
   total: 9_119,
-  // A writable endpoint's execute_read_code: description, shared input and output schemas.
   readRouteTotal: 1_560,
   readRouteInstructions: 550,
   readRouteInstructionsPeak: 1_130,
-  // The pinned fixture's instructions, then the most a pool can serve: a
-  // 500-unit description plus a connector list at its 120-byte cap.
   instructions: 460,
   instructionsPeak: 1_040,
   description: {
@@ -282,21 +256,12 @@ const BUDGETS = {
     search_tools: 480,
     call_tool: 240,
     call_destructive_tool: 350,
-    // Grew to say when no call is needed: an auth error that already carries its link.
     authorize_connector: 580,
-    // Grew 36 characters for the fixture's connector purposes, which told look-alike connectors apart in a paid trial,
-    // then 97 for connecta.budget(), which lets a program return partial results before a terminal budget stop,
-    // then 67 for the result(id, { all: true }) overload that recovery text names and the Data type it shares with emit.
     execute_code: 3_197,
-    // Carries the same inventory: a host may load only this tool for read work.
     execute_read_code: 790,
   },
-  // Open summaries: the full contracts stay on the server, in meta-output.ts.
   outputSchema: { search_tools: 400, authorize_connector: 110, execute_code: 170, execute_read_code: 170 },
-  // Measured 5,880: connecta.budget() beside the host-call rule, then guideRequired called advisory with conditional search fields,
-  // then 142 for what to do with accountUnspecified, the only place that says which account a write may use.
   usage: 5_890,
-  // Rows carry only tool facts; connector title and guide sit once in the page's connectors map.
   searchRow: { default: 240, compact: 520 },
   searchPage: { default: 470, compact: 730 },
 } as const;
@@ -410,7 +375,6 @@ describe("search_tools output schema", () => {
       ];
       expect(pages[0].catalogErrors[0]).toMatchObject({ connector: "service", recovery: expect.any(String) });
       expect(pages[1].queryAnalysis.catalogError).toMatchObject({ recovery: expect.any(String) });
-      // Typed handoff fields stay typed on the server, through the shared definition.
       const mistyped = structuredClone(pages[0]);
       mistyped.catalogErrors[0].recovery = "anything";
       expect(SEARCH_OUTPUT["~standard"].validate(mistyped)).toHaveProperty("issues");
@@ -762,7 +726,6 @@ it("names the right call shape when a direct call uses MCP's own argument names,
 
 it("front-loads configured scope and guidance within the instructions budget", async () => {
   const { endpointInstructions } = await import("../src/skills.js");
-  // The largest id list the cap admits, so this is the peak a pool can serve.
   const connectorIds = Array.from({ length: 40 }, (_, index) => `service_${String(index).padStart(2, "0")}`);
   for (const native of [undefined, { executeCode: true }, { executeCode: false }]) {
     for (const description of ["x".repeat(500), "😀".repeat(250), "a😀".repeat(166) + "ab"]) {
@@ -798,7 +761,7 @@ it("front-loads configured scope and guidance within the instructions budget", a
 describe("meta-tool results under advertised output schemas", () => {
   it("INV-3: every result path of a tool declaring an outputSchema conforms or carries its JSON in text alone", async () => {
     const storage = memoryStorage();
-    let connected = false;
+    const connected = false;
     const authRequired = () => new ConnectorCallError("auth_required", "PRIVATE_DOWNSTREAM");
     const service: Connector = {
       id: "service",
@@ -925,7 +888,7 @@ describe("meta-tool results under advertised output schemas", () => {
     const app = createTestConnecta({
       connectors: [calcApi(), notes, flaky, big, service, asker],
       storage,
-      vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       publicUrl: HANDOFF_BASE,
       logger: "silent",
       executor,

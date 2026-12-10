@@ -49,6 +49,7 @@ import { carriesIllegalHeaderChar, credentialHeaderValue } from "./config.js";
 import { AUTH_OR_THROTTLE, promised, recordWireErrors, requiresAuthorization } from "./errors.js";
 import { MAX_TOOL_PAGES } from "./catalog.js";
 import { SKILLS_EXTENSION } from "./resources.js";
+import { bestEffort } from "../../failure.js";
 
 type ObservedGrant = { epoch: string; identity?: string };
 
@@ -124,11 +125,7 @@ export function retainCleanup(state: ConnectionState, release: Effect.Effect<unk
   if (state.closing) state.closing = Promise.all([state.closing, pending]).then(() => {});
   // Register at the release itself as well: a late connect can acquire a
   // session after the owner's first close has already settled.
-  try {
-    state.defer?.(pending);
-  } catch {
-    // Runtime hooks are best-effort; the bounded cleanup is already running.
-  }
+  bestEffort(() => state.defer?.(pending));
   void pending.then(() => state.cleanup.delete(pending));
   return pending;
 }

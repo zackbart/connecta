@@ -28,6 +28,7 @@ import { READ_ONLY, ACCOUNT, MEMBERS, CALL_ADMISSION, REMOTE_MCP_AUTH, USAGE_GUI
 import type { FetchLike } from "@modelcontextprotocol/client";
 import type { ConnectorContext, ConnectorCredentialConfig } from "../../types.js";
 import type { RemoteMcpAuth, RemoteMcpCallerAuth, RemoteMcpOptions } from "../remote-mcp.js";
+import { bestEffort, orAbsent } from "../../failure.js";
 
 interface RequestAuthFields {
   type: "request";
@@ -265,13 +266,14 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   if (staticClient && clientMetadataUrl !== undefined)
     throw new Error(`[connecta] connector "${id}" OAuth client and clientMetadataUrl are mutually exclusive.`);
   if (clientMetadataUrl !== undefined) {
-    let valid = false;
-    try {
-      const url = new URL(clientMetadataUrl);
-      valid = url.protocol === "https:" && url.pathname !== "/" && !url.username && !url.password && !url.hash;
-    } catch {
-      /* Invalid configuration is rejected below without echoing its value. */
-    }
+    const url = orAbsent(() => new URL(clientMetadataUrl));
+    const valid =
+      url !== undefined &&
+      url.protocol === "https:" &&
+      url.pathname !== "/" &&
+      !url.username &&
+      !url.password &&
+      !url.hash;
     if (!valid)
       throw new Error(
         `[connecta] connector "${id}" clientMetadataUrl must be an HTTPS URL with a non-root path, without credentials or a fragment.`,
@@ -293,13 +295,11 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
       if (!/key|token|secret|password|auth|signature|session/i.test(name)) continue;
       const basic = /^Basic\s+(.+)$/i.exec(value);
       if (basic) {
-        try {
+        bestEffort(() => {
           const decoded = atob(basic[1]!);
           const colon = decoded.indexOf(":");
           if (colon !== -1) warnShortSecret(decoded.slice(colon + 1), logger);
-        } catch {
-          /* Invalid Basic configuration is not a short password. */
-        }
+        });
       } else warnShortSecret(value.replace(/^(?:Bearer|token)\s+/i, ""), logger);
     }
   }

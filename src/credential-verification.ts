@@ -17,8 +17,16 @@ export interface CredentialVerification {
   observedAt: string;
 }
 
-const FAILURES: readonly unknown[] = ["rejected", "scope", "unreachable", "timeout", "failed"];
-const OUTCOMES: readonly unknown[] = ["ok", "unverified", "rejected", "scope", "unreachable", "timeout", "failed"];
+const FAILURES: ReadonlySet<unknown> = new Set(["rejected", "scope", "unreachable", "timeout", "failed"]);
+const OUTCOMES: ReadonlySet<unknown> = new Set([
+  "ok",
+  "unverified",
+  "rejected",
+  "scope",
+  "unreachable",
+  "timeout",
+  "failed",
+]);
 /** Each typed code that names a class; every other code is `failed`. */
 const CLASS_OF: Partial<Record<string, CredentialFailureClass>> = {
   auth_required: "rejected",
@@ -35,12 +43,12 @@ export const credentialFailureClass = (error: unknown): CredentialFailureClass =
 
 /** A hook's answer as an outcome. Only its typed fields count; `message` never does. */
 export const credentialTestOutcome = (result: CredentialTestResult | undefined): "ok" | CredentialFailureClass =>
-  result?.ok === true ? "ok" : FAILURES.includes(result?.failure) ? result!.failure! : "failed";
+  result?.ok === true ? "ok" : FAILURES.has(result?.failure) ? result!.failure! : "failed";
 
 /** A checked copy, or undefined: nothing here trusts stored bytes. */
 function checkedVerification(value: unknown): CredentialVerification | undefined {
   const { outcome, observedAt } = (value ?? {}) as Partial<CredentialVerification>;
-  return OUTCOMES.includes(outcome) &&
+  return OUTCOMES.has(outcome) &&
     typeof observedAt === "string" &&
     observedAt.length < 64 &&
     !Number.isNaN(Date.parse(observedAt))

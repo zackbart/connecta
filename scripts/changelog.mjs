@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 const types = ["added", "changed", "fixed", "removed", "security"];
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-// Deliberately a small frontmatter format, not a general YAML parser.
 function parseFragment(text, file) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
   if (!match) throw new Error(`${file}: expected --- frontmatter and an entry body`);
@@ -122,7 +121,7 @@ function main() {
     writeFileSync(file, changelog.slice(0, insertion) + section + changelog.slice(insertion));
     for (const entry of entries) unlinkSync(entry.file);
   } catch (error) {
-    throw new Error(`Changelog assembly failed: ${error.message}. Recover with: ${recovery}`);
+    throw new Error(`Changelog assembly failed: ${error.message}. Recover with: ${recovery}`, { cause: error });
   }
   console.log(
     `Assembled ${entries.length} fragments into ${version}. Review and commit CHANGELOG.md and the deletions.`,

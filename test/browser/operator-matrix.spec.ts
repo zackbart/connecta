@@ -10,15 +10,9 @@ import { createTestConnecta } from "../helpers.js";
 import { machineAuth } from "../helpers/machine-auth.js";
 import { expectMemberViewWithholds } from "../helpers/operator-member-view.js";
 
-// Operator contract v2 in the browser: the maintainer's connector × endpoint
-// matrix and endpoint breakdown, and the role gate. Every API read is
-// intercepted with the frozen v2 fixtures; HTML and assets come from a real
-// deployment, so its production CSP applies.
-
 let app: ReturnType<typeof createTestConnecta>;
 
 test.beforeAll(async () => {
-  // Every page route exists, so a member's visit to a maintainer path reaches the shell.
   const storage = memoryStorage();
   app = createTestConnecta({
     connectors: [],
@@ -34,13 +28,11 @@ test.afterAll(async () => {
   await app.close();
 });
 
-// P6b: `/ui/data` is maintainer-only, so a member gets the private 404.
 const PRIVATE_404: Answer = { status: 404, json: { error: "Not found" } };
 const MAINTAINER_ONLY = ["/ui/data", "/ui/connectors/", "/ui/api/activity", "/ui/access-tokens"];
 const maintainerOnly = (requested: string[]) =>
   requested.filter((path) => MAINTAINER_ONLY.some((prefix) => path.startsWith(prefix)));
 
-/** A JSON answer with its status, for routes that refuse. */
 interface Answer {
   status: number;
   json: unknown;
@@ -49,14 +41,8 @@ interface Answer {
 const answered = (value: unknown): value is Answer =>
   typeof value === "object" && value !== null && "status" in value && "json" in value;
 
-/**
- * Serve one contract body (or a refusal) and record every operator API path
- * the page asked for. `data` may be a refusal too: P6b makes `/ui/data`
- * maintainer-only, answering a member with the private 404.
- */
 async function install(page: Page, contract: unknown, data: UiData | Answer, clock: "fixed" | "controlled" = "fixed") {
   const requested: string[] = [];
-  // A controlled clock lets a test step through recovery timers and deadlines.
   if (clock === "controlled") await page.clock.install({ time: new Date(VISUAL_NOW) });
   else await page.clock.setFixedTime(new Date(VISUAL_NOW));
   await page.addInitScript(`localStorage.setItem("connecta:token", ${JSON.stringify(VISUAL_TOKEN)});
@@ -93,7 +79,6 @@ async function noCsp(page: Page) {
   expect(await page.evaluate("window.__csp")).toEqual([]);
 }
 
-/** The operator navigation's links, empty when it renders none. */
 const navLinks = (page: Page) => page.getByRole("navigation", { name: "Operator pages" }).getByRole("link");
 
 test("a member sees which account a verified personal grant is bound to (#1381)", async ({ page }) => {
@@ -109,7 +94,6 @@ test("a member sees which account a verified personal grant is bound to (#1381)"
   await page.goto(VISUAL_ORIGIN + "/");
   const slack = page.locator(".account-row", { has: page.getByRole("heading", { name: "Slack", exact: true }) });
   await expect(slack.locator("[data-connected-account]")).toContainText("lin@example.com");
-  // Only a grant whose account was verified carries one.
   await expect(page.locator("[data-connected-account]")).toHaveCount(1);
   await noCsp(page);
 });
@@ -118,7 +102,6 @@ test("INV-4 INV-6: a member gets their own page on every path and never asks for
   const requested = await install(page, OPERATOR_V2_MEMBER, PRIVATE_404);
   const served = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/api/config");
   await page.goto(VISUAL_ORIGIN + "/");
-  // The body the page received withholds every maintainer fact.
   expectMemberViewWithholds(await (await served).json(), OPERATOR_V2_MEMBER_EXPECTED);
   await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeVisible();
   const rows = page.locator("#memberView .member-endpoint");
@@ -136,13 +119,11 @@ test("INV-4 INV-6: a member gets their own page on every path and never asks for
   await expect(dialog).toContainText("claude mcp add");
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
-  // Maintainer paths render the same page, and fetch nothing maintainer-only.
   for (const path of ["/connectors?view=matrix", "/connectors/github#tools", "/settings", "/activity", "/tokens"]) {
     await page.goto(VISUAL_ORIGIN + path);
     await expect(page.getByRole("heading", { name: "Your connections", exact: true })).toBeVisible();
     await expect(page.locator(".endpoint-table, .matrix-table")).toHaveCount(0);
   }
-  // The contract alone admits a member: nothing maintainer-only is ever asked for.
   expect(requested.filter((path) => path === "/ui/api/config").length).toBeGreaterThan(0);
   expect(maintainerOnly(requested)).toEqual([]);
   const body = page.locator("body");

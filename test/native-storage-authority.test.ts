@@ -101,7 +101,6 @@ describe("current storage authority", () => {
         expect(custom).toHaveBeenCalledTimes(1);
         expect(shells).not.toHaveBeenCalled();
         expect(nativeCalls).not.toHaveBeenCalled();
-        // An already-selected program rechecks at execution, too.
         await runEdge(Reflect.apply(selected[key], selected, [...args[key]]));
         expect(custom).toHaveBeenCalledTimes(2);
         Object.defineProperty(store, key, { value: saved, writable: true, configurable: true });
@@ -121,7 +120,7 @@ describe("current storage authority", () => {
         const { store, shells, nativeCalls, prototype } = fixture(inherited),
           view = namespace(store);
         const receiver = inherited ? prototype : store;
-        const saved = Reflect.get(receiver, key) as Function;
+        const saved = Reflect.get(receiver, key) as (...args: unknown[]) => unknown;
         const decorated = vi.fn(function (this: KVStorage, ...values: unknown[]) {
           return Reflect.apply(saved, this, values);
         });

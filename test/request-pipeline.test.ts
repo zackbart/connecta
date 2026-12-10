@@ -1,7 +1,4 @@
 import { WORKERS } from "./fixtures/runtime-tags.js";
-// The request pipeline's lifetime rules (P1-S17): a request is one fiber tied
-// to its signal, and what it holds — the admission permit, its McpServer, its
-// discovery probes — ends with it, however it ends.
 import { McpServer } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Connector, InboundAuth } from "../src/types.js";
@@ -20,7 +17,6 @@ async function waitFor(predicate: () => boolean | Promise<boolean>): Promise<voi
   throw new Error("Condition was not reached.");
 }
 
-/** Settles within `ms`, or reports that it did not. */
 function within<T>(promise: Promise<T>, ms = 500): Promise<T | "still pending"> {
   return Promise.race([
     promise,
@@ -41,7 +37,6 @@ const ONE_PERMIT = {
   requests: { concurrency: 1, maxQueueSize: 2, queueTimeoutMs: 5_000 },
 };
 
-/** The maintainer the auth fixtures here admit, so plain /mcp serves them (#837). */
 const OPERATOR = { namespace: "connecta:test", id: "operator" };
 
 describe("request pipeline lifetime", () => {
@@ -73,8 +68,6 @@ describe("request pipeline lifetime", () => {
   });
 
   it("releases the permit of a legacy /mcp request whose client leaves mid-call", WORKERS, async () => {
-    // A downstream read ignores cancellation. The request permit must still
-    // end with the request. OAuth starts now belong to the browser route.
     let started = false;
     const connector: Connector = {
       id: "stalled",

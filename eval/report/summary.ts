@@ -1,7 +1,3 @@
-/**
- * Result-file shapes and the aggregation both the CLI and the HTML report use.
- * A result file is self-describing: its `kind` says which runner wrote it.
- */
 import type { TrialResult } from "../agent/run.js";
 import type { RunMeta } from "../support/meta.js";
 import type { Cell, CellResult } from "../perf/matrix.js";
@@ -13,7 +9,6 @@ export interface AgentResultFile {
   version: 1;
   meta: RunMeta;
   protocol?: ReturnType<typeof import("../support/meta.js").runProtocol>;
-  /** CLI versions, present for the selected runner. */
   codexVersion?: string;
   claudeVersion?: string;
   eveVersion?: string;
@@ -30,20 +25,15 @@ export interface AgentResultFile {
     maxBudgetUsd?: number;
     mcpOutputTokens?: number | "host default";
     runner?: "codex" | "claude" | "eve";
-    /** Worker target: the one source graph every trial served. */
     servedGraph?: { hash: string; inputs: number; matchesHead: boolean };
-    /** Eve only: the helper configuration under test. */
     eve?: import("../agent/eve.js").EveConnection;
-    /** Absent in results written before the worker target existed: node. */
     target?: import("../deploy/targets.js").Target;
-    /** Absent in results written before injection existed: none. */
     injection?: import("../fakes/injection.js").Injection;
   };
   tasks: { id: string; title: string; measures: string; introducedIn: string }[];
   planned: PlannedTask[];
   trials: TrialResult[];
   skipped?: { id: string; flag: string; reason: string }[];
-  /** Tasks a default worker batch refused, with the reason; never run. */
   refused?: { id: string; reason: string }[];
   stopped?: string;
   regrade?: { source: string; meta: RunMeta };
@@ -58,14 +48,10 @@ export interface PerfResultFile {
     platform: string;
     minifiedBytes: number;
     gzipBytes: number;
-    /** Largest inputs by bytes in the minified output. */
     topInputs: { path: string; bytes: number }[];
   };
-  /** Version 2: matrix repetitions; gated counts were identical across them or the run failed. */
   runs?: number;
-  /** Version 2: the first run's counts and latency for each cell. */
   cells?: ({ cell: Cell } & CellResult)[];
-  /** Version 1 files, such as historical snapshots: four operations on six fakes, no counts. */
   latency?: {
     deployment: string;
     samples: number;
@@ -86,7 +72,6 @@ export interface SmokeTarget {
   status: "pass" | "fail" | "skipped";
   reason?: string;
   checks: SmokeCheck[];
-  /** Base64 PNG of the operator UI, embedded in the report. */
   screenshot?: string | undefined;
 }
 
@@ -94,7 +79,6 @@ export interface SmokeResultFile {
   kind: "connecta-eval/smoke";
   version: 1;
   meta: RunMeta;
-  /** Absent in results written before injection existed: none. */
   injection?: import("../fakes/injection.js").Injection;
   targets: SmokeTarget[];
 }
@@ -109,7 +93,6 @@ export interface CellSummary {
   failed: number;
   errored: number;
   skipped: number;
-  /** Passed over graded (errors excluded). */
   passRate: number | undefined;
   medianWallMs: number | undefined;
   medianCostUsd: number | undefined;

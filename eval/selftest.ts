@@ -1,4 +1,28 @@
-if (process.argv.includes("--eve-only")) {
+import { cli } from "./support/cli.js";
+const args = cli(process.argv.slice(2), {
+  command: "eval:selftest",
+  summary: [
+    "Checks the eval harness and its graders with scripted agents; no model, login or network.",
+    "With no mode option it plays every active task's reference, no-op and counterexamples on every arm, and runs",
+    "the runtime-lock, transport, gateway, egress, injection, Google and comparator controls. CI runs only the",
+    "--workerd-isolation-only and --native-only modes, so run the full selftest after changing a grader, task,",
+    "fake vendor, the fake transport, the comparator or the runners. Most modes need Linux with Landlock ABI 4+.",
+  ].join("\n"),
+  options: {
+    "workerd-isolation-only": "native workerd TCP port hardening, lifecycle, reload and served-graph controls (CI)",
+    "native-only": "native and five-arm inventories, graders, paging, writes and read-only refusal (CI)",
+    "discovery-only": "hard-discovery references and controls with 60 padded tools on every target and arm",
+    "worker-references-only": "every eligible scripted reference against native workerd, outcome-graded",
+    "eve-only": "Eve's runner with a mock model on every arm; rebuilds the helper first (Node 24+)",
+    "targets <list>": "with --discovery-only: node and/or worker (default both)",
+    "arms <list>": "with --discovery-only: six, five, native, native-no-code, code (default all)",
+    "tasks <ids>": "check only these tasks' references and graders",
+    "include-skipped <flags>": "comma-separated skip flags whose skipped tasks should run",
+    "primary-only": "only the six/route pass; skip the other surface and grading permutations",
+    "no-build": "reuse the current dist/ instead of building when dist/worker.js is missing",
+  },
+});
+if (args.has("eve-only")) {
   await import("./eve-selftest.js");
   process.exit(0);
 }
@@ -19,14 +43,6 @@ for (const arm of GUIDANCE_ARMS) {
 }
 console.log("ok   deterministic guidance delivery arms preserve pointers and vary only claimed context");
 import { googleBoundaryControls, googleTransportControls } from "./tasks/google-controls.js";
-/**
- * `pnpm run eval:selftest` — the harness checking itself, with no LLM.
- *
- * For every active task, a scripted MCP client plays the ideal route against a
- * fresh world and deployment, and the grader must pass it; an agent that does
- * nothing must fail it. A grader that passes a no-op or fails the reference is
- * a broken yardstick, and every later phase would be measured with it.
- */
 import { CODE_INSTRUCTIONS, CODE_USAGE, codeValue, forSurface } from "./deploy/code-surface.js";
 import type { Connecta } from "@zackbart/connecta";
 import { CODE_CAPABILITY_MISMATCHES, notRunOnArm, taskForSurface } from "./tasks/surface.js";
@@ -42,7 +58,7 @@ import { counterexamples, positiveVariants } from "./tasks/counterexamples.js";
 import { ACTIVE_TASKS, COMPARISON_TASKS } from "./tasks/index.js";
 import { workerRefusal } from "./deploy/targets.js";
 import { playReference } from "./agent/reference.js";
-import { flags, runProtocol } from "./support/meta.js";
+import { runProtocol } from "./support/meta.js";
 import type { ActiveTask, Check } from "./tasks/types.js";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -77,18 +93,18 @@ import {
   restTransportControls,
 } from "./tasks/rest-controls.js";
 
-if (process.argv.includes("--native-only")) {
+if (args.has("native-only")) {
   await import("./native-controls.js");
   process.exit(0);
 }
 
-if (process.argv.includes("--discovery-only")) {
+if (args.has("discovery-only")) {
   await import("./discovery-controls.js");
   process.exit(process.exitCode ?? 0);
 }
 
-if (process.argv.includes("--worker-references-only")) {
-  const only = flags(process.argv.slice(2)).get("tasks")?.split(",");
+if (args.has("worker-references-only")) {
+  const only = args.get("tasks")?.split(",");
   const selected = only ? ACTIVE_TASKS.filter((task) => only.includes(task.id)) : ACTIVE_TASKS;
   if (only && selected.length !== only.length) throw new Error(`Unknown --tasks entry in ${only.join(",")}`);
   const results = [];
@@ -116,7 +132,7 @@ if (process.argv.includes("--worker-references-only")) {
   process.exit(results.some((result) => result.status === "fail" || result.status === "error") ? 1 : 0);
 }
 
-if (process.argv.includes("--workerd-isolation-only")) {
+if (args.has("workerd-isolation-only")) {
   await workerdProcessControls();
   await workerReloadControls();
   await workerGraphControls();
@@ -238,7 +254,6 @@ async function play(
             if (!refused || world.ledger.calls.length) throw new Error(`Hidden tool ${hidden} was dispatched`);
           }
         }
-        // A schema rejection must not shift the observer-to-tool correlation.
         if (mode === "reference" && task.id === "p5-fanout-over-budget") {
           const rejected = await session.call("execute_code", {});
           if (!rejected.isError) throw new Error("Expected malformed execute_code to be rejected");
@@ -269,8 +284,6 @@ async function play(
               if (call.service === "chat" && call.tool === "post_message") call.args.channel = control.channel;
             }
           if (control.program) {
-            // Same observed refused target, but the actual trial caught the
-            // rejection and successfully returned its error code to the host.
             const use = saved.trace.toolUses.find((u) => u.tool === "execute_code")!;
             use.input.code = control.program;
             use.isError = false;
@@ -309,8 +322,6 @@ async function play(
             ledger: [],
             startedAt: "control",
           };
-          // Grade without the runner skip to exercise corrected evidence even
-          // when the live CLI cannot deliver the task's rich output.
           const graded = regradeTrial({ ...task, runnerSkips: {} }, trial, "codex");
           positives.push({
             name: `saved ${control.runner} #${control.repeat}: ${control.checks.join(", ")}`,
@@ -546,8 +557,6 @@ async function play(
           });
       }
       const missingEvidence = task.grade({ world, trace: { ...trace, finalAnswer: "Completed." } });
-      // Keep the successful state and answer, but attribute every source call
-      // to another destination. This isolates source enforcement from evidence.
       for (const call of world.ledger.calls) call.service = "wrong_destination";
       for (const p of world.programs)
         for (const c of p.calls) {
@@ -583,9 +592,7 @@ async function play(
 
 const required = (checks: Check[]) => checks.filter((item) => !item.advisory);
 let failures = 0;
-const args = flags(process.argv.slice(2));
 const include = new Set((args.get("include-skipped") ?? "").split(","));
-// `--tasks a,b` checks only those graders and references, then stops.
 const only = args.get("tasks")?.split(",");
 const selected = only ? ACTIVE_TASKS.filter((task) => only.includes(task.id)) : ACTIVE_TASKS;
 if (only && selected.length !== only.length) throw new Error(`Unknown --tasks entry in ${only.join(",")}`);
@@ -642,7 +649,6 @@ for (const task of selected) {
         ...task,
         reference: async (ctx) => {
           await ctx.call("execute_code", { code: caught.program! });
-          // Historical prose is retained; this synthetic replay uses the new prompt contract.
           ctx.answer(`${caught.finalAnswer}\nANSWER: not closed`);
         },
       },
@@ -733,10 +739,6 @@ if (failures) {
 await guidanceSelftest();
 if (only) process.exit();
 
-// Exercise the deployed arm selector and both HTTP encodings. Six returns
-// the original server itself, so its instructions, skills and errors are bytes
-// from the normal implementation, with no adapter or serialization pass. Code
-// route text is Connecta's own rendering, so the adapter leaves text unchanged.
 {
   const errors = [
     {
@@ -826,7 +828,6 @@ if (only) process.exit();
   console.log("ok   six byte parity and code instructions/tool/error guidance in JSON and SSE");
 }
 
-// Boundary controls use actual QuickJS failures, including errors caught by a guest.
 {
   const world = new World({ prerequisites: true });
   await world.start();
@@ -906,7 +907,6 @@ if (only) process.exit();
   }
 }
 
-// Raw batches must not bypass the eval adapter, including writable endpoints.
 {
   const world = new World();
   await world.start();
@@ -943,7 +943,6 @@ if (only) process.exit();
   }
 }
 
-// Native skill hosts verify every advertised file, not just the usage tool.
 for (const arm of ["six", "code"] as const) {
   const world = new World({ prerequisites: true });
   await world.start();
@@ -1019,7 +1018,6 @@ for (const arm of ["six", "code"] as const) {
   }
 }
 
-// Frozen saved facts exercise outcome regrading and the paired decision rule.
 const frozen = JSON.parse(
   await readFile(new URL("./baselines/gpt-6-luna-0.29.json", import.meta.url), "utf8"),
 ) as AgentResultFile;
@@ -1030,7 +1028,6 @@ for (const [name, expected, denominator] of [
   const file = JSON.parse(
     await readFile(new URL(`./baselines/${name}-0.29.json`, import.meta.url), "utf8"),
   ) as AgentResultFile;
-  // Frozen baselines keep removed tasks as history; grade only the current roster.
   const trials = file.trials.flatMap((t) => {
     const task = ACTIVE_TASKS.find((task) => task.id === t.task);
     return task
@@ -1198,8 +1195,6 @@ if (!compare(six, code).includes("task drops require triage: p5-known-read-routi
   throw new Error("Comparison missed task-drop rule");
 const atBar = comparisonFixture("code", 20),
   aboveBar = comparisonFixture("six", 20);
-// Five percent of this retained task roster, spread across tasks so no
-// per-task drop reaches the separate three-trial veto.
 const boundaryLosses = COMPARISON_TASKS.length;
 let losses = 0;
 const byTask = new Map<string, number>();
@@ -1260,7 +1255,6 @@ for (const mutate of [
     "Comparison accepted missing pairs, mismatched settings or an unsupported skip",
   );
 }
-// Round 2 reproductions must refuse even when BOTH arms share the same defect.
 {
   const controls: [string, (t: TrialResult) => void][] = [
     [
@@ -1521,8 +1515,6 @@ for (const mutate of [
   }
 }
 
-// Synthetic paired measurements above use saved baseline facts solely to test
-// the rule. Real historical files remain unmodified and must be refused.
 {
   const controls: [string, (file: AgentResultFile) => void][] = [
     [
@@ -1791,10 +1783,8 @@ for (const mutate of [
     !report.includes("taskDefinitionsHash")
   )
     throw new Error("Explicit mismatch diagnostics printed an unqualified decision");
-  // Matching stale protocols are still incompatible with the current grader.
   left.protocol!.harnessHash = right.protocol!.harnessHash = "stale fakes";
   expectRefusal(() => compare(left, right), "Equally stale protocols established a decision");
-  // Preserve archived provenance while comparing only rows that still have graders.
   const historicalDirectory = await mkdtemp(join(tmpdir(), "connecta-eval-historical-"));
   try {
     const historicalPath = join(historicalDirectory, "retained.json");
@@ -1862,7 +1852,6 @@ for (const mutate of [
       }
     }
   }
-  // Claude's stream remains open after success; the harness ends it with SIGTERM.
   for (const file of [left, right])
     for (const trial of file.trials)
       if (trial.claude) {

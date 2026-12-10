@@ -7,7 +7,7 @@ import { write } from "../../http/tools.js";
 import type { Connection } from "../../http/vendor.js";
 import { Operation } from "../../runtime/call.js";
 import { adminFor, type IntercomAdmin } from "./lib/admin.js";
-import { record } from "./api.js";
+import { record } from "../_shared/json.js";
 import { NAMED_WRITES } from "./safety.js";
 
 const MAX_BODY = 65_536;

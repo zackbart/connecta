@@ -189,7 +189,7 @@ async function loadEnvFile(path) {
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
     if (code === "ENOENT") return;
-    throw new Error(`--dotenv file could not be read${code ? ` (${code})` : ""}.`);
+    throw new Error(`--dotenv file could not be read${code ? ` (${code})` : ""}.`, { cause: error });
   }
   const parsed = parseEnv(text);
   for (const name of DOCTOR_CREDENTIALS) {
@@ -294,15 +294,14 @@ async function init() {
       recursive: true,
     });
 
-    // npm excludes .gitignore files and symlinks from packed dependencies.
-    // Restore both conventions explicitly in the generated project.
+    // Upstream: https://github.com/npm/npm/issues/1862 npm drops .gitignore from packed templates, so init writes it
     await writeFile(join(stage, ".gitignore"), ".connecta.sqlite*\n.env\nnode_modules/\n");
+    // Upstream: https://github.com/npm/npm-packlist npm packs a symlink's target, not the link, so init recreates CLAUDE.md as a link
     await rm(join(stage, "CLAUDE.md"), { force: true });
     try {
       await symlink("AGENTS.md", join(stage, "CLAUDE.md"));
     } catch {
-      // Some Windows environments disallow symlink creation. A materialized
-      // fallback preserves discovery even though AGENTS.md remains canonical.
+      // Upstream: https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createsymboliclinka Windows can deny symlink creation, so init falls back to a copy
       await copyFile(join(stage, "AGENTS.md"), join(stage, "CLAUDE.md"));
     }
 
@@ -369,11 +368,19 @@ async function healthResponse(response) {
 
 const NATIVE_LISTING_CAP = /This endpoint has (\d{1,9}) tools, over the (\d{1,9})-tool native listing cap\./;
 
-function mcpFailure(error, endpoint, failedPostStatus, overflowed) {
+function mcpFailure(error, endpoint, failedPostStatus, overflowed, agent) {
   for (let cause = error, depth = 0; cause && depth < 8; cause = cause.cause, depth++) {
     if (cause instanceof DoctorFailure) return cause;
   }
   if (overflowed) return new DoctorFailure(`Response from ${endpoint} exceeds ${MCP_BYTE_LIMIT} bytes.`);
+  if (agent && failedPostStatus === 401) {
+    return new DoctorFailure(
+      `MCP 401 from ${endpoint}: the agent token was refused. A token issued before agents admits only after ` +
+        "it is bound once to its agent: on the Node template run `npm run adopt-token` to list adoptable token ids, " +
+        "then `npm run adopt-token -- <token-id> <agent>` (elsewhere, AccessTokenManager.adopt). " +
+        "Otherwise check that CONNECTA_TOKEN is the agent's current token before rotating it.",
+    );
+  }
   if (failedPostStatus !== undefined) return new DoctorFailure(`MCP ${failedPostStatus} from ${endpoint}.`);
   const cap = typeof error?.message === "string" ? NATIVE_LISTING_CAP.exec(error.message) : null;
   if (cap) {
@@ -515,16 +522,12 @@ async function doctor() {
     } catch {
       throw new Error("Deployment returned an invalid config contract.");
     }
-    // Operator contract v2 (#837) serves a pool member their own view, which
-    // carries no config; only a maintainer's carries the snapshot.
     if (contract?.schemaVersion === 2 && contract.role === "member") {
       throw new Error("The config snapshot is for maintainers only.");
     }
     if (contract?.schemaVersion !== 2 || contract.role !== "maintainer" || contract.config?.schemaVersion !== 1) {
       throw new Error("Deployment returned an unsupported config contract.");
     }
-    // The server builds this with describeConfig's allowlist; do not print
-    // the overlay, identity, health deploymentInfo, or a raw error body.
     const snapshot = JSON.stringify(redactConfig(contract.config), null, 2);
     if (containsCredential(snapshot)) {
       throw new DoctorFailure("The config snapshot cannot be printed without a credential and is withheld.");
@@ -537,11 +540,6 @@ async function doctor() {
   if (health?.status !== "ok") {
     throw new Error(`Unexpected health status from /health: ${printable(health?.status)}.`);
   }
-  // Whatever ran the program is what doctor names. The deployment reports its
-  // own sandbox and a deployment that reports none gets an executor-neutral
-  // line — anything else is doctor asserting a sandbox it never saw (#368).
-  // The string arrives from a server and lands in a terminal, so it is
-  // sanitized here too rather than trusted twice.
   const executorLabel = printable(health.executor?.name);
   const executorName = executorLabel === UNPRINTABLE ? "" : executorLabel;
   const sdkConsole = silenceConsole();
@@ -563,7 +561,6 @@ async function checkMcp({ health, executorName, agent, pool, token, authHeaders,
       listMaxPages: MCP_LIST_MAX_PAGES,
     },
   );
-  // Agent endpoints bypass Access at the edge and read only the cta_ token.
   const endpoint = agent ? `/agent/${pool}` : "/mcp";
   let failedPostStatus;
   let overflowed = false;
@@ -600,7 +597,6 @@ async function checkMcp({ health, executorName, agent, pool, token, authHeaders,
       throw new DoctorFailure(
         `Native catalogs unavailable: ${surface.catalogErrors.map(printable).join(", ")}. Inspect connector status and authentication.`,
       );
-    // Tools are listed, from an older catalog, so nothing above notices that the connector did not answer.
     if (native && surface.staleCatalogs?.length)
       throw new DoctorFailure(
         `Native discovery degraded: ${surface.staleCatalogs.map(printable).join(", ")} did not answer and listed from an older catalog. Inspect connector status.`,
@@ -641,7 +637,7 @@ async function checkMcp({ health, executorName, agent, pool, token, authHeaders,
       }
     }
   } catch (error) {
-    throw mcpFailure(error, endpoint, failedPostStatus, overflowed);
+    throw mcpFailure(error, endpoint, failedPostStatus, overflowed, agent);
   } finally {
     await client.close();
   }

@@ -4,7 +4,6 @@ export type FakeEntry = string | SecretSourceFailure | { hang: true } | { until:
 
 export interface FakeSecretSource extends SecretSource {
   readonly calls: string[];
-  /** The signal each resolution was given, in call order. */
   readonly signals: AbortSignal[];
   entries: Record<string, FakeEntry>;
 }
@@ -12,11 +11,6 @@ export interface FakeSecretSource extends SecretSource {
 const FAILURES = new Set<string>(["refused", "not_found", "locked", "unreachable"]);
 const REFERENCE = /^fake:\/\/([A-Za-z0-9_-]+)\/[^\s]+$/;
 
-/**
- * An in-memory store with the `fake://<vault>/<item>` syntax. Every entry a
- * test names is either a value, a typed failure, a hang until abort, a value
- * once a promise settles, or an arbitrary throw; anything else is not found.
- */
 export function fakeSecretSource(
   options: {
     id?: string;

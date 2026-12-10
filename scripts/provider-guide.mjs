@@ -1,9 +1,3 @@
-// The maintained guide of decision 0011 (G): `SKILL.md`'s body with its
-// `<!-- when: <key> -->` … `<!-- end -->` blocks, followed by a
-// `## Conventions` section rendered from the provider's declarations.
-// `providers:generate` writes both into `skill.generated.ts`, and
-// `ProviderContext.usageGuide` selects each connection's blocks.
-
 const MARKER = /^<!--\s*(?:when:\s*([a-z][a-z0-9:-]*)|end)\s*-->$/;
 const HATCH_NAME = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 const VERDICTS = new Set(["read", "write", "destructive", "refuse"]);
@@ -12,12 +6,6 @@ function fail(name, message) {
   throw new Error(`providers/${name}: ${message}`);
 }
 
-/**
- * A standard `SKILL.md`: JSON frontmatter naming the provider and its
- * instructions heading, then Markdown whose when-blocks stand alone on their
- * lines, open and close in turn, and never nest. `providers:generate` checks
- * the rest of G against the loaded definition.
- */
 export function parseGuide(source, name) {
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source);
   let metadata;
@@ -48,7 +36,7 @@ export function parseGuide(source, name) {
     open = marker[1];
     if (open !== undefined) keys.add(open);
   }
-  if (open !== undefined) fail(name, `G2: SKILL.md leaves the when-block ${open} open`);
+  if (open !== undefined) fail(name, `G2: SKILL.md leaves the when-block ${open} open; close it with <!-- end -->`);
   return { body, instructionsHeading: metadata.instructionsHeading, keys };
 }
 
@@ -71,7 +59,6 @@ function hatchLine(name, hatch) {
   );
 }
 
-/** The vendor's declared error meanings (`VendorErrors.meanings`, carried as `kit.errors`). */
 function errorsLine(name, errors) {
   if (
     errors === undefined ||
@@ -88,11 +75,6 @@ function errorsLine(name, errors) {
   return `- **Errors:** ${absence}${conflict}`;
 }
 
-/**
- * Fixture-owned `conventionToolBlocks`: each conditional tool belongs to one
- * declared guide block. `providers:generate` uses them to label the installed
- * inventory, so a bad mapping fails generation.
- */
 export function checkToolBlocks({ name, tools = [], keys = [], toolBlocks }) {
   if (toolBlocks === undefined) return;
   if (!toolBlocks || typeof toolBlocks !== "object" || Array.isArray(toolBlocks))
@@ -105,14 +87,6 @@ export function checkToolBlocks({ name, tools = [], keys = [], toolBlocks }) {
   }
 }
 
-/**
- * The generated `## Conventions` (decision 0011, amended by the note under its
- * G): only what this provider's declarations say that no schema, hatch
- * description or typed refusal already tells the agent at the point of use. A
- * rule common to every provider belongs at that point of use instead. `kit` is
- * the definition's `ProviderKitFacts`: hatch verdicts, error meanings, the
- * idempotency fact and any vendor envelope root.
- */
 export function renderConventions({ name, kind, kit }) {
   if (kind !== "api") fail(name, `a standard provider's kind is api, not ${kind}`);
   const lines = [];

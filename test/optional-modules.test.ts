@@ -1,3 +1,4 @@
+import { TEST_VAULT_KEY } from "./helpers.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activityHistory } from "../src/activity.js";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
@@ -7,10 +8,10 @@ import { memoryStorage } from "../src/storage/memory.js";
 import { operatorUi } from "../src/ui.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 
+const WITHOUT_ADVANCING_FAKE_TIME = { interval: 0 } as const;
 const BASE = "https://connecta.test";
 const executor = customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" });
 const auth = { ...fakeClerkAuth({ token: "human" }), activityActorNamespace: "test-humans" };
-// The spread copy is not a registered test fixture, so it names its maintainer (#837).
 const maintainers = ["user_operator"];
 const headers = { Authorization: "Bearer human", Origin: BASE, "Content-Type": "application/json" };
 function connector(id = "shared", personal = false): Connector {
@@ -50,8 +51,6 @@ describe("optional deployment modules", () => {
   });
 
   it("returns configured connections without touching provider status or tools", async () => {
-    // A fake clock: the probe deadline is what ends the slow status, and on a
-    // loaded host a real 20ms one could end the fast status first.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const slow = connector("slow"),
       fast = connector("fast");
@@ -80,23 +79,16 @@ describe("optional deployment modules", () => {
     });
     const ready = await app.fetch(new Request(BASE + "/ui/connectors/fast", { headers }));
     expect(((await ready.json()) as any).status).toBe("ok");
-    // Identity hashing during authorization can let the fast request overtake
-    // the slow one. Wait for its probe timer without moving the fake clock:
-    // waitFor's default interval would advance it by 50ms on every poll.
     const beforeProbe = Date.now();
-    await vi.waitFor(
-      () => {
-        expect(slow.status).toHaveBeenCalledOnce();
-        expect(vi.getTimerCount()).toBe(1);
-      },
-      { interval: 0 },
-    );
+    await vi.waitFor(() => {
+      expect(slow.status).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(1);
+    }, WITHOUT_ADVANCING_FAKE_TIME);
     expect(Date.now()).toBe(beforeProbe);
     await vi.advanceTimersByTimeAsync(19);
     expect(settled).toBe(false);
     expect(slow.closeScope).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    // Await the response's finalizers and Promise handlers at the same 20ms.
     const response = await pending;
     expect(settled).toBe(true);
     expect(Date.now() - beforeProbe).toBe(20);
@@ -125,7 +117,7 @@ describe("optional deployment modules", () => {
       if (hung === "status") c.status = vi.fn((ctx) => hang(ctx.signal));
       else c.listTools = vi.fn((ctx) => hang(ctx.signal));
       c.closeScope = vi.fn(async () => {});
-      const vault = encryptedCredentialVault(memoryStorage(), btoa("a".repeat(32)));
+      const vault = encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY);
       await vault.set("shared", "key-1234", "user_operator");
       const app = createConnecta({
         readOnly: false,
@@ -142,11 +134,11 @@ describe("optional deployment modules", () => {
       void pending.finally(() => {
         settled = true;
       });
-      // The deadline starts once the probe does; wait for it without moving the clock.
       const started = Date.now();
-      await vi.waitFor(() => expect(hung === "status" ? c.status : c.listTools).toHaveBeenCalledOnce(), {
-        interval: 0,
-      });
+      await vi.waitFor(
+        () => expect(hung === "status" ? c.status : c.listTools).toHaveBeenCalledOnce(),
+        WITHOUT_ADVANCING_FAKE_TIME,
+      );
       expect(Date.now()).toBe(started);
       await vi.advanceTimersByTimeAsync(7999);
       expect(settled).toBe(false);
@@ -169,7 +161,7 @@ describe("optional deployment modules", () => {
   it("bounds a stalled vault read and closes the connector request scope", async () => {
     const c = connector();
     c.closeScope = vi.fn(async () => {});
-    const vault = encryptedCredentialVault(memoryStorage(), btoa("a".repeat(32)));
+    const vault = encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY);
     let release!: () => void;
     vault.getAll = () =>
       new Promise((resolve) => {
@@ -211,7 +203,7 @@ describe("optional deployment modules", () => {
       executor,
       auth,
       maintainers,
-      vault: encryptedCredentialVault(memoryStorage(), btoa("a".repeat(32))),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
       logger: "silent",
       publicUrl: BASE,
     });
@@ -247,7 +239,7 @@ describe("optional deployment modules", () => {
       auth,
       maintainers: ["user_maintainer"],
       pools: { team: { tools: ["oauth"], members: ["user_operator"] } },
-      vault: encryptedCredentialVault(memoryStorage(), btoa("a".repeat(32))),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
       logger: "silent",
       publicUrl: BASE,
     });

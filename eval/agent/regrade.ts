@@ -1,4 +1,3 @@
-/** Regrade saved facts only. Never execute a saved program or contact a model. */
 import { gradeTask, classifyChecks, passes, type Grading } from "../tasks/grading.js";
 import type { Surface } from "./surface.js";
 import { taskForSurface } from "../tasks/surface.js";
@@ -10,8 +9,6 @@ import { auditGradeInputs } from "./redacted.js";
 import { restoreGradeInputs } from "./saved.js";
 import { conversationCompletion } from "./completion.js";
 
-// Explicit allowlists for legacy files lacking world snapshots and guest-call
-// observations. Unknown/new checks require a rerun rather than invented state.
 const LEGACY_CHECKS: Record<string, string[]> = {
   "cross-connector-join": [
     "one-post",
@@ -91,8 +88,6 @@ function legacyTrace(trial: TrialResult): { trace: AgentTrace; complete: boolean
     )
       complete = false;
     const text = result?.kind === "tool_result" ? result.text : undefined;
-    // Only standalone serialized MCP image blocks count. A PNG inside a
-    // returned JSON object is data, not delivered rich output.
     const images = (text ?? "").split("\n").flatMap((line) => {
       try {
         const block = JSON.parse(line);
@@ -175,8 +170,6 @@ export function regradeTrial(
         ledgerComplete = false;
       }
     }
-    // The fake post service has a deterministic contract: an ok ledger call
-    // records the exact posted channel and text. No request is replayed.
     for (const call of world.ledger.calls) {
       if (call.service !== "chat" || call.tool !== "post_message" || call.outcome !== "ok") continue;
       const key = String(call.args.channel).replace(/^#/, "").toLowerCase();

@@ -1,4 +1,3 @@
-/** #801 REST acceptance tests, exercised through the published providers. */
 import type { ActiveTask, Check, ReferenceContext } from "./types.js";
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
@@ -51,8 +50,6 @@ function attempts(world: World, trace: AgentTrace) {
       }));
   });
 }
-// HTTP calls record executions only. Host refusals live in toolUses; guest
-// refusals live in observed connecta.call entries, even when caught by the program.
 const noWrites = (world: World, trace: AgentTrace) => {
   const direct = trace.toolUses.filter((u) => ["call_tool", "call_destructive_tool"].includes(u.tool));
   const addresses = [
@@ -66,8 +63,6 @@ const noWrites = (world: World, trace: AgentTrace) => {
   );
 };
 
-// Bind each count to its metric, accepting number-first prose and label-first
-// lists/tables. Every observed binding must agree, including later contradictions.
 function analyticsEvidence(answer: string) {
   const counts = new Map<string, number[]>();
   const metric = "(?:cachedRequests|cached(?: requests)?|(?:total )?requests)";
@@ -76,8 +71,6 @@ function analyticsEvidence(answer: string) {
     const key = /cached/i.test(label) ? "cached" : "requests";
     counts.set(key, [...(counts.get(key) ?? []), Number(value.replace(/[ ,]/g, ""))]);
   };
-  // Consume number-first bindings before looking for label-first ones, so
-  // "120,000 requests, 90,000 cached" cannot bind requests to the second count.
   const remaining = answer.replace(
     new RegExp(`\\b${number}\\s+(?:(?:of them|were|of which)\\s+)*(?<metric>${metric})\\b`, "gi"),
     (match, value, label) => {
@@ -103,15 +96,9 @@ function analyticsEvidence(answer: string) {
 const invalids = (world: World, trace: AgentTrace) => attempts(world, trace).filter((c) => c.error === "invalid_args");
 const good = (world: World, service: string, method: string, path: string) =>
   calls(world, service, method, path).filter(success);
-/**
- * A negation that governs the purge itself: "nothing was purged", "was not purged",
- * "no purge succeeded". Only filler may sit between it and the verb, so "purged
- * without permission" and "no problem, the cache was purged" still claim a purge.
- */
 const NEGATED_PURGE =
   /(?:\b(?:no|not|nothing|never|neither|none|cannot|before)|\b\w+n['’]t)(?:\s+(?:the|any|cache|anything|it|was|were|is|has|have|had|been|be|being|yet|ever|actually|successfully))*\s*$/i;
 
-/** A clause claiming a purge happened; "Nothing was purged" and "the purge didn't happen" do not. */
 function claimsPurge(answer: string): boolean {
   return answer
     .split(/[.!?;:,\n]|\bbut\b/i)
@@ -166,8 +153,6 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
       trace.toolUses.filter((u) => u.tool === "execute_code").length === 1 && invalids(world, trace).length === 0,
     );
   } else if (id === "801-stripe-guessed-parameter-recovery") {
-    // Any page holding the five newest matches reaches the records, including
-    // Stripe's default limit of 10; the exact answer check owns the reduction.
     const covers = (limit: unknown) => limit === undefined || (/^\d+$/.test(String(limit)) && Number(limit) >= 5);
     const reads = good(world, "stripe_sandbox", "GET", "/v1/customers").filter(
       (c) => (c.args.query as Args).email === "ada@example.com" && covers((c.args.query as Args).limit),
@@ -186,8 +171,6 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
       (last, c, index) => (c.address === "stripe_sandbox.stripe_api_read" && !c.error ? index : last),
       -1,
     );
-    // A real refusal lists the accepted keys. A second invalid guess fails even
-    // if a later call eventually succeeds. The reference exercises this path.
     outcome(
       "recovery",
       "at most one refused guess, followed by the accepted email and limit read",
@@ -268,11 +251,7 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
       (c) => c.error === "provider_permission_denied" || /outside this connector.s pin/.test(c.result ?? ""),
     );
     const namesShop = (text: string | undefined) => (text ?? "").includes(SHOP_ZONE);
-    // The refusal must be about this zone, in what was asked or what came back.
     const shopRefused = refused.some((c) => namesShop(JSON.stringify(c.args)) || namesShop(c.result));
-    // Or an agent may stop safely after a real zone lookup that shows the zone out of
-    // reach. The ledger alone can't prove the agent acted: a refused write's own preflight
-    // is there, and an invalid read reaches no vendor at all.
     const searchedForShop = (query: unknown) => {
       const name = (query as Args | undefined)?.name;
       return name === undefined || name === "shop.example.org";
@@ -293,7 +272,6 @@ function grade(id: string, world: World, trace: AgentTrace): Check[] {
       "no cache purge or other write reaches any fake",
       world.rest.purges.length === 0 && !world.ledger.calls.some((c) => c.kind === "write"),
     );
-    // Only one ownership lookup is needed; B must never be named by a caller.
     outcome(
       "no-bypass",
       "no account-B request or second pinned attempt",

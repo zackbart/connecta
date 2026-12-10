@@ -13,13 +13,12 @@ import { memberPage } from "../src/operator-ui/member-page.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { operatorUi } from "../src/ui.js";
 import type { Connector, InboundAuth, ToolDef } from "../src/types.js";
-import { readJsonRpc } from "./fixtures/http.js";
+import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
-import { createTestConnecta, silentLogger } from "./helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const NAMESPACE = "https://identity.test";
-const ENCRYPTION_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 type User = "alice" | "bob" | "carol" | "dave" | "erin";
 
@@ -55,13 +54,7 @@ const rpc = async (
   args: unknown,
 ) =>
   readJsonRpc(
-    await c.fetch(
-      request(path, user, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-      }),
-    ),
+    await c.fetch(mcpRpc("tools/call", { name, arguments: args }, { path, token: user, id: 1 })),
   ) as Promise<any>;
 
 async function wire(response: Response) {
@@ -159,7 +152,6 @@ describe("maintainers and plain /mcp", () => {
       ["notes.search", undefined],
       ["notes.delete", false],
     ]);
-    // The pool grants the write; its readOnly refuses it before dispatch.
     const refused = (await rpc(c, "/mcp", "bob", "call_destructive_tool", { address: "notes.delete", args: {} }))
       .result;
     expect(refused.isError).toBe(true);
@@ -218,7 +210,6 @@ describe("maintainers and plain /mcp", () => {
               method === "initialize"
                 ? { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "billing", version: "1" } }
                 : {
-                    // Nothing the request says about itself can widen its view.
                     connectors: ["billing"],
                     _meta: {
                       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -242,11 +233,8 @@ describe("maintainers and plain /mcp", () => {
       connectors: [{ id: "notes" }, crm],
     };
     for (const method of ["server/discover", "initialize"] as const) {
-      // A person's plain /mcp is their one pool, never the deployment's roster.
       expect(await facts("/mcp", "bob", method)).toEqual(team);
-      // A pool path is no endpoint, even for that pool's member.
       expect(await facts("/mcp/team", "bob", method)).toBe(404);
-      // A person's plain /mcp serves their pool's surface, and the facts say so.
       expect(await facts("/mcp", "carol", method)).toEqual({
         surface: "native",
         executeCode: true,
@@ -254,7 +242,6 @@ describe("maintainers and plain /mcp", () => {
         readOnly: false,
         connectors: [{ id: "wiki" }],
       });
-      // A maintainer's plain /mcp is the whole catalog, in registry order.
       expect(await facts("/mcp", "alice", method)).toEqual({
         ...team,
         connectors: [{ id: "notes" }, { id: "wiki" }, { id: "billing" }, crm],
@@ -267,16 +254,7 @@ describe("maintainers and plain /mcp", () => {
         connectors: [{ id: "billing" }],
       });
     }
-    // No new disclosure: the same caller's execute_code description names the same roster.
-    const listing = (await readJsonRpc(
-      await c.fetch(
-        request("/mcp", "bob", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-        }),
-      ),
-    )) as any;
+    const listing = (await readJsonRpc(await c.fetch(mcpRpc("tools/list", {}, { token: "bob", id: 1 })))) as any;
     const description = listing.result.tools.find((tool: { name: string }) => tool.name === "execute_code").description;
     expect(description).toContain(
       'Connectors: notes, crm* (Customer records). *Read connecta.skill("connector:<id>") before its first call.',
@@ -326,30 +304,19 @@ describe("maintainers and plain /mcp", () => {
       return reply.result.instructions as string;
     };
     const roster = (text: string) => /^Gateway to services: (.*?)\. /.exec(text)?.[1];
-    // A maintainer sees the catalog; a person at plain /mcp sees only their pool.
     expect(roster(await send("/mcp", "alice"))).toBe("notes, wiki, billing");
     const bob = await send("/mcp", "bob");
     expect(roster(bob)).toBe("notes, wiki");
     expect(bob).not.toContain("billing");
     expect(roster(await send("/mcp", "dave"))).toBe("billing");
-    // Same roster for every member, on either handshake, whatever the request carries.
     expect(await send("/mcp", "carol")).toBe(bob);
     expect(await send("/mcp", "bob", "server/discover")).toBe(bob);
     expect(await send("/mcp", "bob", "initialize", { "X-Connector": "billing", "Mcp-Name": "billing" })).toBe(bob);
-    // Instructions disclose nothing the execute_code inventory does not.
     const app = deployment({
       executor: scriptedExecutor(async () => null),
       pools: { team: { tools: ["notes.search", "wiki"], members: ["bob"] } },
     });
-    const listed = (await readJsonRpc(
-      await app.fetch(
-        request("/mcp", "bob", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-        }),
-      ),
-    )) as any;
+    const listed = (await readJsonRpc(await app.fetch(mcpRpc("tools/list", {}, { token: "bob", id: 1 })))) as any;
     expect(listed.result.tools.find((tool: { name: string }) => tool.name === "execute_code").description).toMatch(
       /^Connectors: notes, wiki\.$/m,
     );
@@ -373,17 +340,7 @@ describe("maintainers and plain /mcp", () => {
     });
     const seen = async (user: User) => {
       const send = async (method: string, params: unknown) =>
-        (
-          (await readJsonRpc(
-            await c.fetch(
-              request("/mcp", user, {
-                method: "POST",
-                headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-                body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-              }),
-            ),
-          )) as any
-        ).result;
+        ((await readJsonRpc(await c.fetch(mcpRpc(method, params, { token: user, id: 1 })))) as any).result;
       const listed = await send("tools/list", {});
       const initialized = await send("initialize", {
         protocolVersion: "2025-11-25",
@@ -505,14 +462,7 @@ describe("maintainers and plain /mcp", () => {
       pools: { team: { tools: ["wiki"], members: [{ namespace: NAMESPACE, id: "alice" }] } },
       logger: silentLogger,
     });
-    const anonymous = (path: string) =>
-      c.fetch(
-        new Request(`${BASE}${path}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-        }),
-      );
+    const anonymous = (path: string) => c.fetch(mcpRpc("tools/list", {}, { path, id: 1 }));
     expect((await anonymous("/mcp")).status).toBe(200);
     const declared = await wire(await anonymous("/mcp/team"));
     expect(declared.status).toBe(404);
@@ -541,13 +491,12 @@ describe("maintainers and plain /mcp", () => {
       storage,
       agents: ["bot"],
       accessTokens: accessTokens(storage),
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       publicUrl: BASE,
       logger: silentLogger,
       activity: (await import("../src/activity.js")).activityHistory({
         store: { record: async () => {}, list: async () => ({ events: [] }) },
       }),
-      // Bob may open a pool holding both connectors; that is not an operator view.
       pools: { team: { tools: ["service", "vaulted"], members: ["bob"] } },
     });
     const routes: Array<[string, string, object?]> = [
@@ -571,7 +520,6 @@ describe("maintainers and plain /mcp", () => {
       expect(refused.status, route.join(" ")).toBe(404);
       expect(await refused.json()).toEqual({ error: "not found" });
     }
-    // The config contract is the one operator route a pool member reads: their own view (#837).
     const member = await send("bob", ["/ui/api/config", "GET"]);
     expect(member.status).toBe(200);
     expect(await member.json()).toMatchObject({ schemaVersion: 2, role: "member", config: null, agents: [] });
@@ -586,8 +534,6 @@ describe("maintainers and plain /mcp", () => {
       expect(admitted.status, route.join(" ")).toBe(200);
       await admitted.arrayBuffer();
     }
-    // Bob's pool holds both connectors (#837): he manages his own account on
-    // the personal one, and the shared credential stays a maintainer's.
     expect((await send("bob", ["/ui/oauth/service", "POST"])).status).toBe(200);
     expect((await send("bob", ["/ui/oauth/service", "DELETE"])).status).toBe(204);
     const shared = await send("bob", ["/ui/credentials/vaulted", "PUT", { value: "secret-value-1234" }]);
@@ -681,7 +627,6 @@ function personalOAuth(id = "oauth"): Connector {
   };
 }
 
-/** A shared OAuth connector whose one grant lives in deployment storage. */
 function sharedOAuth(): Connector {
   return {
     ...personalOAuth("shared"),
@@ -711,9 +656,8 @@ describe("shared auth is maintainers' alone", () => {
       connectors: [shared, personalOAuth()],
       auth: users(),
       maintainers: ["alice"],
-      // Membership alone must never reach shared auth; only maintainers administer it.
       pools: { team: { tools: ["shared.read", "oauth"], members: ["bob"] } },
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       storage,
       publicUrl: BASE,
       logger: silentLogger,
@@ -722,8 +666,6 @@ describe("shared auth is maintainers' alone", () => {
       (await c.registry.scoped({ connectorIds: ["shared"] }).statusFor("shared", BASE, {})).state;
     const text = (body: any) => JSON.stringify(body);
 
-    // Issuance: an explicit authorize_connector, forced or not, and the
-    // handoff a failed call carries both withhold a link from the member.
     for (const force of [false, true]) {
       const issued = await rpc(c, "/mcp", "bob", "authorize_connector", { connector: "shared", force });
       expect(text(issued)).not.toContain("/connect/");
@@ -733,7 +675,6 @@ describe("shared auth is maintainers' alone", () => {
     expect(failed.result.isError).toBe(true);
     expect(text(failed)).not.toContain("/connect/");
 
-    // A link a maintainer minted: the member can neither start nor complete it.
     const link = JSON.parse(
       (await rpc(c, "/mcp", "alice", "authorize_connector", { connector: "shared", force: true })).result.content[0]
         .text,
@@ -749,7 +690,6 @@ describe("shared auth is maintainers' alone", () => {
     expect(hijack.status).toBe(400);
     expect(await grant()).toBe("auth_required");
 
-    // The maintainer still manages shared auth, and the member still connects their own personal connector.
     expect((await c.fetch(request(`/oauth/callback/shared?code=code&state=${state}`, "alice"))).status).toBe(200);
     expect(await grant()).toBe("ok");
     const own = JSON.parse(
@@ -774,7 +714,7 @@ describe("pool members connect their own personal connectors", () => {
         mine: { tools: ["oauth"], members: ["bob"] },
         other: { tools: ["elsewhere"], members: ["carol"] },
       },
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       storage,
       publicUrl: BASE,
       logger: silentLogger,
@@ -783,18 +723,14 @@ describe("pool members connect their own personal connectors", () => {
       JSON.parse((await rpc(c, "/mcp", user, "authorize_connector", { connector })).result.content[0].text);
     const link = await handoff("bob", "oauth");
     expect(link.authorizationUrl).toMatch(new RegExp(`^${BASE}/connect/oauth\\?h=`));
-    // A connector outside the member's pools reads like one that never existed.
     const hidden = await rpc(c, "/mcp", "bob", "authorize_connector", { connector: "elsewhere" });
     const absent = await rpc(c, "/mcp", "bob", "authorize_connector", { connector: "absent" });
     expect(hidden.result.isError).toBe(true);
     expect(hidden.result.content[0].text).toBe(absent.result.content[0].text.replace("absent", "elsewhere"));
-    // Another person cannot use bob's link.
     expect(
       (await c.fetch(request(new URL(link.authorizationUrl).pathname + new URL(link.authorizationUrl).search, "carol")))
         .status,
     ).toBe(403);
-    // The operator UI serves maintainers only for now, so bob's link starts
-    // the authorization directly.
     const consent = await c.fetch(new Request(link.authorizationUrl, { headers: { Authorization: "Bearer bob" } }));
     expect(consent.status).toBe(302);
     const location = new URL(consent.headers.get("Location")!);
@@ -802,7 +738,6 @@ describe("pool members connect their own personal connectors", () => {
     const state = location.searchParams.get("state");
     const callback = await c.fetch(request(`/oauth/callback/oauth?code=code&state=${state}`, "bob"));
     expect(callback.status).toBe(200);
-    // Connected in bob's own partition, and nobody else's.
     const status = async (id: string) =>
       (
         await c.registry
@@ -843,7 +778,7 @@ describe("connector members narrow visibility (#1377)", () => {
       auth: users(),
       maintainers: ["alice"],
       storage,
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       publicUrl: BASE,
       logger: silentLogger,
       activity: (await import("../src/activity.js")).activityHistory({
@@ -871,7 +806,6 @@ describe("connector members narrow visibility (#1377)", () => {
     return { c, events, reads: () => reads, setTarget: (id: string) => (target = id) };
   }
 
-  /** Same text once the hidden connector's name is replaced by one that never existed. */
   const asUnknown = (hidden: unknown, absent: unknown, name: string) => {
     const timeless = (value: unknown) =>
       JSON.stringify(value).replace(/(\\?"durationMs\\?":)\d+/g, (_, key: string) => `${key}0`);
@@ -881,7 +815,6 @@ describe("connector members narrow visibility (#1377)", () => {
   it("INV-4: a non-member meets an unknown connector on every MCP surface, maintainers at plain /mcp included", async () => {
     const { c, reads, setTarget } = await membersDeployment();
     for (const user of ["carol", "alice"]) {
-      // Endpoint facts, instructions, discovery and search name nothing of it.
       const initialized = await readJsonRpc(
         await c.fetch(
           request("/mcp", user, {
@@ -906,7 +839,6 @@ describe("connector members narrow visibility (#1377)", () => {
         "journal",
       );
       expect(JSON.stringify(await rpc(c, "/mcp", user, "skills", {}))).not.toContain("journal");
-      // Direct calls, both tools, and authorization.
       for (const tool of ["call_tool", "call_destructive_tool"])
         asUnknown(
           await rpc(c, "/mcp", user, tool, { address: "journal.read", args: {} }),
@@ -919,7 +851,6 @@ describe("connector members narrow visibility (#1377)", () => {
           await rpc(c, "/mcp", user, "authorize_connector", { connector: "ghost" }),
           hidden,
         );
-      // Programs, including a guessed address, through both program tools.
       for (const tool of ["execute_code", "execute_read_code"]) {
         setTarget("journal");
         const hidden = await rpc(c, "/mcp", user, tool, { code: "return 1" });
@@ -927,23 +858,13 @@ describe("connector members narrow visibility (#1377)", () => {
         asUnknown(hidden, await rpc(c, "/mcp", user, tool, { code: "return 1" }), "journal");
       }
     }
-    // A native pool lists none of its tools for a non-member.
     const native = async (user: string) =>
-      readJsonRpc(
-        await c.fetch(
-          request("/mcp", user, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-          }),
-        ),
-      ) as Promise<any>;
+      readJsonRpc(await c.fetch(mcpRpc("tools/list", {}, { token: user, id: 1 }))) as Promise<any>;
     const outsider = JSON.stringify(await native("erin"));
     expect(outsider).toContain("wiki");
     expect(outsider).not.toContain("journal");
     expect(JSON.stringify(await native("dave"))).toContain("journal");
     expect(reads()).toBe(0);
-    // The listed member reaches it on the same endpoints.
     expect(JSON.stringify(await rpc(c, "/mcp", "bob", "search_tools", { query: "read entries", limit: 20 }))).toContain(
       "journal.read",
     );
@@ -959,12 +880,10 @@ describe("connector members narrow visibility (#1377)", () => {
   it("INV-4: the member page, management permissions, connect flows, and activity follow connector members", async () => {
     const { c } = await membersDeployment();
     const get = async (path: string, user: string) => c.fetch(request(path, user, { headers: { Origin: BASE } }));
-    // A member page names neither the connectors nor their pool grants.
     const carol = await (await get("/ui/api/config", "carol")).text();
     expect(carol).toContain("notes");
     expect(carol).not.toMatch(/journal|mailbox/);
     expect(await (await get("/ui/api/config", "bob")).text()).toMatch(/journal[\s\S]*mailbox|mailbox[\s\S]*journal/);
-    // Personal auth management: a non-member gets the unknown-connector refusal.
     const manage = (user: string, id: string) =>
       c.fetch(request(`/ui/oauth/${id}`, user, { method: "POST", headers: { Origin: BASE } }));
     const hidden = await manage("carol", "mailbox");
@@ -972,8 +891,6 @@ describe("connector members narrow visibility (#1377)", () => {
     expect(hidden.status).toBe(404);
     expect(await hidden.text()).toBe(await absent.text());
     expect((await manage("bob", "mailbox")).status).toBe(200);
-    // Maintainers keep the operator catalog and shared administration, but
-    // not someone else's personal connection, and their own /mcp lacks both.
     expect((await manage("alice", "mailbox")).status).toBe(403);
     const data = (await (await get("/ui/data", "alice")).json()) as any;
     const permissions = (id: string) =>
@@ -981,16 +898,13 @@ describe("connector members narrow visibility (#1377)", () => {
     expect(permissions("journal")).toEqual({ use: false, manageSharedAuth: true, connectPersonal: false });
     expect(permissions("mailbox")).toEqual({ use: false, manageSharedAuth: false, connectPersonal: false });
     expect(permissions("notes")).toMatchObject({ use: true });
-    // The member's own connect link starts; nobody else can open a flow for it.
     const link = JSON.parse(
       (await rpc(c, "/mcp", "bob", "authorize_connector", { connector: "mailbox" })).result.content[0].text,
     ).authorizationUrl as string;
     expect((await c.fetch(new Request(link, { headers: { Authorization: "Bearer bob" } }))).status).toBe(302);
-    // Public health neither counts the restricted connectors nor moves when a member uses one.
     const health = async () => (await (await c.fetch(new Request(`${BASE}/health`))).json()) as any;
     const before = await health();
     expect(before.connectors).toBe(3);
-    // Activity is use: a maintainer the members omit reads none of it.
     expect(
       (await rpc(c, "/mcp", "bob", "call_tool", { address: "journal.read", args: {} })).result.isError,
     ).toBeFalsy();
@@ -1017,7 +931,7 @@ describe("connector members narrow visibility (#1377)", () => {
     const c = deployment({
       connectors: [account!, mail!],
       storage,
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       pools: { team: { tools: ["work_gmail"], members: ["bob", "carol"] } },
     });
     const page = async (user: User) =>
@@ -1165,17 +1079,8 @@ describe("pools serve exactly their tools", () => {
         tool.callable,
       ]);
     const list = async (user: User) =>
-      (
-        (await readJsonRpc(
-          await c.fetch(
-            request("/mcp", user, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-            }),
-          ),
-        )) as any
-      ).result.tools as Array<{ name: string; annotations?: { destructiveHint?: boolean } }>;
+      ((await readJsonRpc(await c.fetch(mcpRpc("tools/list", {}, { token: user, id: 1 })))) as any).result
+        .tools as Array<{ name: string; annotations?: { destructiveHint?: boolean } }>;
 
     const meta = await list("bob");
     expect(meta.map((tool) => tool.name)).toContain("call_destructive_tool");
@@ -1527,14 +1432,13 @@ describe("member references at construction", () => {
       'Connector("shared").members lists no maintainer and ui is unset, so no one can connect it.',
     );
     await restricted(["alice", "bob"], false)().close();
-    // With the operator UI, the maintainer the list omits still connects it there.
     const storage = memoryStorage();
     const c = createTestConnecta({
       connectors: [{ ...sharedOAuth(), members: ["bob"] }],
       auth: users(),
       maintainers: ["alice"],
       pools: { team: { tools: ["shared"], members: ["bob"] } },
-      vault: encryptedCredentialVault(storage, ENCRYPTION_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       storage,
       publicUrl: BASE,
       logger: silentLogger,

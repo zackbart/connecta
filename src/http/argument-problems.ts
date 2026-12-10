@@ -1,4 +1,4 @@
-// Internal provider kit (decision 0011 S5). Unreachable from src/index.ts.
+// Internal provider kit. Unreachable from src/index.ts.
 //
 // A provider's own argument checks record every problem before refusing, so
 // one invalid_args carries every finding and an agent repairs the call in one

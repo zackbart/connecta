@@ -1,4 +1,4 @@
-// Payload-free operator failure records. See documentation/architecture.md, "Errors and records".
+// Payload-free operator failure records. See ARCHITECTURE.md, "Errors and records".
 
 import { carryProviderFailure } from "./provider-call-facts.js";
 import { followRedactedCopies, keepErrorName } from "./redaction-identity.js";
@@ -10,6 +10,7 @@ import {
   type CallErrorDetails,
 } from "./errors.js";
 import type { ConnectorStatus, Logger } from "./types.js";
+import { bestEffort } from "./failure.js";
 
 /** Where in connecta's work a failure happened. Closed, so it carries no prose. */
 type FailureStep =
@@ -564,11 +565,7 @@ export function logFailure(
   record: FailureRecord,
   level: "info" | "warn" | "error" = "warn",
 ): void {
-  try {
-    logger[level](`[connecta] ${event}`, built.has(record) ? record : REJECTED_RECORD);
-  } catch {
-    // A failing logger cannot add a failure of its own.
-  }
+  bestEffort(() => logger[level](`[connecta] ${event}`, built.has(record) ? record : REJECTED_RECORD));
 }
 
 /**

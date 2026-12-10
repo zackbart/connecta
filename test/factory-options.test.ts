@@ -1,10 +1,3 @@
-// Closed options at every built-in factory. A misspelled option used to be
-// accepted and ignored, so `api({ maxResultByte })` booted with the default
-// cap and nothing said why. Each factory now walks its options against a
-// shape checked against its published type and throws with the path before
-// reading a value (INV-11). Custom implementations it accepts — stores,
-// handlers, loggers, schemas — pass through uninspected.
-
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "../src/config-schema.js";
 import { api, remoteMcp } from "../src/index.js";
@@ -74,9 +67,6 @@ describe("discriminated factory options", () => {
   const MCP_AUTH = '"request", "caller", "headers", "credential", "oauth"';
   const STRIPE_AUTH = '"apiKey"';
 
-  // A misspelled or missing discriminant used to select no case, so the walk
-  // checked nothing and the factory, finding no known `type`, built the
-  // connector with no authentication at all.
   it.each([
     [
       "remoteMcp() auth with an unknown type",
@@ -96,7 +86,6 @@ describe("discriminated factory options", () => {
       `remoteMcp("docs").auth.type is required: one of ${MCP_AUTH}.`,
     ],
     [
-      // A missing auth selector must fail instead of choosing a connector.
       "a provider's required auth when omitted",
       () => stripe("billing", loose({ purpose: "Revenue" })),
       `stripe("billing") requires auth.type is required: one of ${STRIPE_AUTH}.`,

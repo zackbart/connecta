@@ -1,5 +1,5 @@
 // Whose account a Google Workspace connector acts as, for the operator
-// matrix (#837, decisions/0006). The Workspace providers tag the connector
+// matrix (#837). The Workspace providers tag the connector
 // they build; nothing else can, and nothing a request sends reaches this.
 // The operator contract never shows a mapping function; mapped subjects also
 // mark the connector for the core's caller-bound continuations.

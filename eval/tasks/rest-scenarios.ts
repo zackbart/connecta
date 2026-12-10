@@ -1,4 +1,3 @@
-/** #801 acceptance prompts retained when promoting the planned tasks. */
 export const REST_SCENARIOS = [
   {
     "id": "801-stripe-failed-payment",

@@ -1,6 +1,3 @@
-// Shared leases keep dist/ stable while independent evals run concurrently.
-// Exclusive builds wait for readers. flock releases leases on exit, including
-// SIGKILL; there is no owner file, acquisition window or PID-reuse heuristic.
 import { existsSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { spawn } from "node:child_process";
@@ -11,10 +8,6 @@ export const runtimeLock = resolve("node_modules/.cache/connecta-eval-runtime.fl
 
 export async function withRuntimeLock(exclusive, command, args, options = {}) {
   await mkdir(resolve("node_modules/.cache"), { recursive: true });
-  // Descriptor mode works with both util-linux and Homebrew discoteq/flock.
-  // All three processes share the open file description: acquiring flock,
-  // this wrapper, then the command. Killing the wrapper cannot unlock a live
-  // command, and the kernel releases the lease after the last holder exits.
   const lease = await open(runtimeLock, "a");
   let child;
   const forward = (signal) => child?.kill(signal);
@@ -59,24 +52,23 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } else if (entry === "--build") {
     process.exitCode = await withRuntimeLock(true, "sh", [
       "-c",
-      "pnpm run providers:generate && pnpm run clean && pnpm run build:edge-auth && node node_modules/typescript/bin/tsc -p tsconfig.build.json && node scripts/prune-declarations.mjs",
+      "pnpm run clean && pnpm run build:edge-auth && node node_modules/typescript/bin/tsc -p tsconfig.build.json && node scripts/prune-declarations.mjs",
     ]);
   } else {
-    // Build before taking the shared lease: upgrading with other readers would
-    // deadlock. Suppress the entrypoint's nested build once it has the lease.
-    // Match the entrypoints' --name value / --flag parsing, including repeated flags.
     const flags = new Map();
     for (let i = 0; i < args.length; i++) {
       if (!args[i].startsWith("--")) continue;
       const value = args[i + 1];
       flags.set(args[i].slice(2), value && !value.startsWith("--") ? args[++i] : "true");
     }
+    if (flags.has("help") || args.includes("--")) {
+      process.argv.splice(2, 1);
+      await import("../eval/" + entry + ".ts");
+    }
     const needsBuild =
       (entry === "selftest" && !existsSync("dist/worker.js")) ||
       (!flags.has("no-build") &&
         (entry === "run-smoke" || (entry === "run-agent" && flags.get("target") === "worker")));
-    // The Eve runner imports the helper from its own dist/, which no other step
-    // builds. Rebuild it so a batch cannot test a stale helper.
     const needsEveHelper =
       !flags.has("no-build") &&
       ((entry === "selftest" && flags.has("eve-only")) || (entry === "run-agent" && flags.get("runner") === "eve"));

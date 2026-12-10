@@ -1,12 +1,3 @@
-/**
- * One verified Worker bundle per batch. Each trial used to bundle for itself, so a
- * source edit landing between trials, or between two arms' bundles, served different
- * code under the same clean label with no reload to notice.
- *
- * The identity hashes the exact bytes esbuild bundled, read once through a plugin so
- * no edit can slip between hashing and bundling, keyed by path from the checkout root.
- * Identical sources therefore share one identity across separate worktrees.
- */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -17,15 +8,11 @@ import { build, type Plugin } from "esbuild";
 import { ROOT } from "./meta.js";
 
 export interface WorkerGraph {
-  /** Identity of everything bundled: every input's path and bytes. */
   hash: string;
-  /** What each trial serves, and the bytes each must still hold when it ends. */
   bundle: Uint8Array;
   bundleHash: string;
   inputs: number;
-  /** The commit whose tree the bundled sources were checked against. */
   head: string | undefined;
-  /** Every bundled tracked file equals `head`, and no untracked source was bundled. */
   matchesHead: boolean;
 }
 
@@ -36,7 +23,6 @@ function gitOutput(root: string, args: string[], input?: string): string | undef
   return run.status === 0 ? run.stdout : undefined;
 }
 
-/** Whether these bytes are exactly the commit's, with nothing untracked mixed in. */
 function matchesCommit(root: string, inputs: Map<string, Uint8Array>): boolean {
   const tree = gitOutput(root, ["ls-tree", "-r", "--full-tree", "HEAD"]);
   if (tree === undefined) return false;
@@ -60,8 +46,6 @@ function matchesCommit(root: string, inputs: Map<string, Uint8Array>): boolean {
     if (actual !== blob) return false;
   }
   if (!unknown.length) return true;
-  // Installed packages aren't in the commit, and the lockfile pins them in the harness
-  // hash. Generated files must match their generators; anything else is a stray source.
   const ignored = gitOutput(root, ["check-ignore", "--stdin"], `${unknown.join("\n")}\n`);
   const covered = new Set((ignored ?? "").split("\n").filter(Boolean));
   return unknown.every(
@@ -70,12 +54,10 @@ function matchesCommit(root: string, inputs: Map<string, Uint8Array>): boolean {
 }
 
 const isInstalled = (path: string) => path.startsWith("node_modules/");
-/** Ignored files the commit defines only through a generator. */
 const GENERATORS: Record<string, string[]> = {
   "src/operator-ui/generated.ts": ["scripts/build-operator-ui.mjs", "--check"],
 };
 
-/** What was bundled is on disk, and the commit's own generator would write those bytes. */
 function generatedMatches(root: string, path: string, bundled: Uint8Array): boolean {
   const generator = GENERATORS[path];
   if (!generator) return false;
@@ -130,10 +112,6 @@ export async function freezeWorkerGraph(
   };
 }
 
-/**
- * Refuse a batch whose clean label would misdescribe what it serves. A dirty batch
- * says so, and a comparison refuses it; a clean one must serve exactly its commit.
- */
 export function refuseMislabelledGraph(graph: WorkerGraph, git: { commit: string; dirty: boolean }): void {
   if (graph.head !== git.commit)
     throw new Error(
@@ -147,11 +125,6 @@ export function refuseMislabelledGraph(graph: WorkerGraph, git: { commit: string
 
 const PAIRS = join(homedir(), ".cache", "connecta-eval-pairs");
 
-/**
- * Arms of one comparison may run from separate worktrees, so they agree through the
- * machine: the first arm records its graph, and a later arm with another one refuses
- * before spending a trial. Link makes the first write atomic. A rerun needs a new pair id.
- */
 export async function claimPairGraph(pairId: string, hash: string, directory = PAIRS): Promise<void> {
   await mkdir(directory, { recursive: true });
   const path = join(directory, `${encodeURIComponent(pairId)}.graph`);

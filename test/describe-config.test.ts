@@ -1,13 +1,3 @@
-// Connecta.describeConfig(): the secret-free configuration snapshot the
-// operator UI and `connecta doctor --config` read.
-//
-// The sentinel suite plants a distinct secret in every position that can
-// carry one — header values, machine and Clerk secrets, vault keys, OAuth
-// client secrets, URL userinfo and queries, stored credentials and access
-// tokens, function bodies — and asserts none survives serialization. The
-// snapshot is an allowlist serializer, so a secret added to a config object
-// later stays out by construction; this suite is what notices if it does not.
-
 import { describe, expect, it } from "vitest";
 import { activityHistory } from "../src/activity.js";
 import { d1ActivityStore, d1Storage } from "../src/d1.js";
@@ -21,8 +11,6 @@ const executor = customExecutor({ execute: async () => ({ result: null }) }, { l
 describe("describeConfig", () => {
   it("INV-5: plants a secret in every secret-bearing position and serializes none of them", async () => {
     const { config, storage, vault } = secretBearingDeployment();
-    // Stored material exists before construction: a stored credential and a
-    // managed client token. The snapshot reads configuration, never storage.
     await vault.set("vaulted_mcp", SECRETS.storedCredential, "operator");
     await storage.set("access-token:sentinel", SECRETS.storedAccessToken);
     const app = createConnecta(config);
@@ -33,7 +21,6 @@ describe("describeConfig", () => {
       }
       expect(json.includes(VAULT_KEY), "vault key leaked").toBe(false);
       expect(json).not.toContain("SENTINEL");
-      // Functions became facts, not source.
       expect(json).not.toContain("=>");
       expect(json).not.toContain("function");
     } finally {
@@ -72,8 +59,6 @@ describe("describeConfig", () => {
   });
 
   it("INV-5: describes a store by its shipped kind and retention, and any other store as custom", async () => {
-    // Construction and describeConfig() run no statement, so a binding that
-    // answers nothing stands in for D1.
     const db = { prepare: () => ({ bind: () => ({}) }), batch: async () => [] } as never;
     const shipped = createConnecta({
       readOnly: false,
@@ -96,9 +81,6 @@ describe("describeConfig", () => {
 
 describe("non-web URL schemes", () => {
   const SENTINEL = "SENTINEL-scheme-secret";
-  // `blob:`-style schemes wrap a URL: the parser reports the inner origin
-  // while `pathname` is the whole inner URL, userinfo included. The rest carry
-  // their payload in the path. None is a web URL, so each is omitted.
   const URLS = [
     ["blob:", `blob:https://u:${SENTINEL}@example.com/id`],
     ["blob: over http", `blob:http://u:${SENTINEL}@example.com/id`],

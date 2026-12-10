@@ -126,7 +126,6 @@ describe("repairing error envelopes", () => {
       expect(call).toHaveBeenCalledOnce();
       expect(JSON.stringify(result)).not.toContain("private-password-marker");
       if (!readOnlyHint) {
-        // The connector was entered and nothing proves the write unapplied.
         expect(result.error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
         expect(result.error.nextAction).toBeUndefined();
         expect(result.error.retry).toMatch(/^Do not resend this write\. Re-read its target/);
@@ -306,19 +305,15 @@ describe("repairing error envelopes", () => {
       return outcome.error;
     };
     const args = { query: "query-sentinel", fields: ["field-sentinel"], token: "token-sentinel" };
-    // A connector's own copy of the call is replaced by the schema's synthesized example.
     for (const supplied of [{}, { example: args }]) {
       const error = await invoke(supplied, args);
       expect(error.validation).toMatchObject({ example: { query: "<query>" } });
-      // Without accepted keys the findings may not be enough, so discovery stays as the fallback.
       expect(error.nextAction).toMatchObject({
         purpose: "Only if the validation above is not enough: inspect the schema.",
       });
       expect(error.retry).toContain("notes.find");
       expect(JSON.stringify(error)).not.toMatch(/sentinel/);
     }
-    // A placeholder must stay valid, so a schema that refuses it keeps its plain sample,
-    // and a secret position never echoes even its own name.
     expect(schemaExample({ type: "object", required: ["id"], properties: { id: { type: "string" } } }).example).toEqual(
       { id: "<id>" },
     );
@@ -334,7 +329,6 @@ describe("repairing error envelopes", () => {
         },
       }).example,
     ).toEqual({ id: "", code: "", token: "", pin: "xxxxxxxx" });
-    // A stated reason stands, and no example rides beside it.
     const withheld = await invoke({ exampleUnavailable: "Read notes_api_details." }, args);
     expect(withheld.validation).not.toHaveProperty("example");
     expect(withheld.validation?.exampleUnavailable).toBe("Read notes_api_details.");

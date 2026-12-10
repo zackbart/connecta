@@ -45,8 +45,6 @@ function escapeAttribute(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 }
 
-// Only identity/provider traffic is stubbed. Operator HTML, assets, API reads,
-// mutations, handoffs and callbacks all cross the production Node adapter.
 const test = base.extend<{ deployment: Deployment }>({
   deployment: async ({ context }, use) => {
     const directory = await mkdtemp(join(tmpdir(), "connecta-browser-"));
@@ -55,7 +53,6 @@ const test = base.extend<{ deployment: Deployment }>({
     let storage = sqliteStorage(database);
     let vault = encryptedCredentialVault(storage, SEAL_KEY);
     await storage.get("warm");
-    // Count actual committed rows, including accidental repeated dispatches.
     database.exec(`CREATE TABLE credential_writes (operation TEXT NOT NULL);
       CREATE TRIGGER credential_insert AFTER INSERT ON connecta_kv
       WHEN NEW.key = 'conn:vaulted:credential:v1'
@@ -225,7 +222,6 @@ const test = base.extend<{ deployment: Deployment }>({
         ],
       });
     let app = build();
-    // Keep the HTTP adapter and origin; replace every app/store/vault instance.
     const server = listen(
       { ...app, fetch: (...args) => app.fetch(...args) },
       { port: 0, host: "127.0.0.1", gracefulShutdown: false },
@@ -246,7 +242,6 @@ const test = base.extend<{ deployment: Deployment }>({
     origin = `http://127.0.0.1:${address.port}`;
 
     try {
-      // The binding preserves violations across reloads and the OAuth popup.
       await context.exposeBinding("recordFlowCspViolation", (_source, violation) => {
         violations.push(violation);
       });
@@ -420,7 +415,6 @@ async function openShell(page: Page, deployment: Deployment, path: string, signe
   expect(response!.headers()["content-security-policy"]).toContain(
     "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
   );
-  // Fonts come from the unmodified hashed asset routes, never a CDN.
   await page.evaluate("document.fonts.ready");
   expect(deployment.requests.some((request) => /^\/ui\/assets\/hanken-grotesk-.+\.woff2$/.test(request.path))).toBe(
     true,
@@ -535,8 +529,8 @@ test("INV-4 INV-5 INV-10: OAuth connect traverses signed handoff, consent and ca
   const reread = page.waitForResponse((response) => new URL(response.url()).pathname === "/ui/connectors/oauth");
   await consentPage.close();
   await page.bringToFront();
-  // Headless Chromium does not reliably emit focus when closing a popup.
-  await page.evaluate("window.dispatchEvent(new Event('focus'))");
+  const focusHeadlessChromiumOmitsOnPopupClose = "window.dispatchEvent(new Event('focus'))";
+  await page.evaluate(focusHeadlessChromiumOmitsOnPopupClose);
   const connected = await reread;
   const facts = await connected.json();
   expect(facts.status).toBe("ok");
@@ -583,7 +577,6 @@ test("INV-5: credential save encrypts the vault value and Test sends the saved s
     (response) =>
       new URL(response.url()).pathname === "/ui/credentials/vaulted" && response.request().method() === "PUT",
   );
-  // A testable connector tests the candidate before storing it.
   await card.getByRole("button", { name: "Test and save", exact: true }).click();
   const saveResponse = await saved;
   expect(saveResponse.status()).toBe(200);
@@ -627,8 +620,6 @@ test("INV-5: credential save encrypts the vault value and Test sends the saved s
   await card.getByRole("button", { name: "Replace", exact: true }).click();
   const replacement = SECRET + "-replacement";
   await card.getByLabel("API token", { exact: true }).fill(replacement);
-  // The service refuses the replacement: nothing is stored, and the form
-  // offers saving it without a test.
   await card.getByRole("button", { name: "Test and save", exact: true }).click();
   await expect(card.locator("#credentialNotice-vaulted")).toHaveText(
     "Not saved. Credential test failed. The deployment log has the reason. You can save it anyway, unverified.",

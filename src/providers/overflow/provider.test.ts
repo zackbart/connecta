@@ -9,7 +9,7 @@ import { CredentialVault } from "../../credentials.js";
 import { createExecuteTool } from "../../execute.js";
 import { memoryStorage } from "../../storage/memory.js";
 import { scriptedExecutor } from "../../../test/fixtures/misc.js";
-import { makeRegistry, required, silentLogger } from "../../../test/helpers.js";
+import { makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "../../../test/helpers.js";
 import type { Connector, ConnectorContext } from "../../types.js";
 
 interface StubResponse {
@@ -266,7 +266,7 @@ describe("INV-5: a program on an Overflow connection", () => {
     calls.length = 0;
     queue({ body: { data: [{ name: answer }], totalCount: 1 } }, { status: 204 });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll("giving", { clientId: CLIENT_ID, apiKey: API_KEY, ...values }, "operator");
     const execute = createExecuteTool(
       makeRegistry([connection()], { storage, credentialVault: vault }),

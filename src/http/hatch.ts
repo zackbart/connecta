@@ -1,4 +1,4 @@
-// Internal kit hatch (decisions 0010 B.4, 0011 S1, 0014). Unreachable from src/index.ts.
+// Internal kit hatch. Unreachable from src/index.ts.
 // The operation index validates requests; only an explicit verdict routes
 // them. Connection.sendPath owns admission, dispatch and result safety.
 //
@@ -8,6 +8,7 @@
 // entries (8 at most, 16 KiB of JSON at most, with an explicit continuation
 // cursor) and details return at most 32 KiB, cutting only optional parts and
 // listing them in `truncated`; a required parameter or body field is never cut.
+import { isRecord } from "../json-record.js";
 import { Routes } from "../agent-routes.js";
 import { Effect, Schema } from "effect";
 import { lexicalSearchContent } from "../catalog.js";
@@ -172,10 +173,6 @@ function checked<A>(run: () => A) {
   );
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function withheldCursor(value: string | number): boolean {
   return redactionAltered(value) || (typeof value === "string" && /%5bredacted%5d/i.test(value));
 }
@@ -185,7 +182,7 @@ function signedCursorShape(value: unknown): boolean {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) return false;
   try {
     const decoded = JSON.parse(atob(value.replace(/-/g, "+").replace(/_/g, "/"))) as unknown;
-    return record(decoded) && decoded["v"] === 2 && ["d", "c", "m"].every((key) => typeof decoded[key] === "string");
+    return isRecord(decoded) && decoded["v"] === 2 && ["d", "c", "m"].every((key) => typeof decoded[key] === "string");
   } catch {
     return false;
   }
@@ -250,7 +247,7 @@ function piecesOf(
   const schema = contract.body?.schema as Record<string, unknown> | undefined;
   const properties = schema?.["properties"];
   const required = new Set(Array.isArray(schema?.["required"]) ? (schema["required"] as string[]) : []);
-  const object = properties !== null && typeof properties === "object" && !Array.isArray(properties);
+  const object = isRecord(properties);
   const frame = object
     ? Object.fromEntries(Object.entries(schema!).filter(([key]) => key !== "properties" && key !== "required"))
     : undefined;
@@ -1324,7 +1321,7 @@ export function hatch(
       const adapters = pages.get(`${method} ${op.path}`) ?? [];
       let adapter = adapters[0];
       const at = (entry: HatchPageAdapter) =>
-        entry.in === "query" ? query[entry.param] : record(body) ? body[entry.param] : undefined;
+        entry.in === "query" ? query[entry.param] : isRecord(body) ? body[entry.param] : undefined;
       const supplied = adapters.filter((entry) => at(entry) !== undefined);
       const separateCursor = options.pageCursor === "argument";
       yield* checked(() => {
@@ -1348,7 +1345,7 @@ export function hatch(
             path,
             query: withoutCursors(query, "query"),
             ...(adapters.some((entry) => entry.in === "body")
-              ? { body: withoutCursors(record(body) ? body : {}, "body") }
+              ? { body: withoutCursors(isRecord(body) ? body : {}, "body") }
               : body === undefined
                 ? {}
                 : { body }),
@@ -1368,7 +1365,7 @@ export function hatch(
       if (adapter && numericAnchor) {
         const restored = yield* checked(() => adapter!.decode(value as string | number));
         if (adapter.in === "query") query = { ...query, [adapter.param]: restored };
-        else body = { ...(record(body) ? body : {}), [adapter.param]: restored };
+        else body = { ...(isRecord(body) ? body : {}), [adapter.param]: restored };
       } else if (adapter && value !== undefined) {
         if (adapter.cursorInputMessage && !signedCursorShape(value))
           yield* checked(() => invalid(adapter!.cursorInputMessage!));
@@ -1382,7 +1379,7 @@ export function hatch(
             invalid("This paging cursor contains no valid vendor value.");
           }
           if (separateCursor) {
-            if (!record(token)) invalid("This paging cursor contains no valid vendor parameter.");
+            if (!isRecord(token)) invalid("This paging cursor contains no valid vendor parameter.");
             const payload = token;
             const selected = adapters.find((entry) => entry.param === payload["param"] && entry.in === payload["in"]);
             if (!selected) invalid("This paging cursor belongs to a different vendor parameter.");
@@ -1397,7 +1394,7 @@ export function hatch(
           return decoded;
         });
         if (adapter.in === "query") query = { ...query, [adapter.param]: restored };
-        else body = { ...(record(body) ? body : {}), [adapter.param]: restored };
+        else body = { ...(isRecord(body) ? body : {}), [adapter.param]: restored };
       } else if (separateCursor && supplied.length) {
         yield* checked(() => {
           if (!adapter?.initialAnchor)
@@ -1453,7 +1450,7 @@ export function hatch(
           ...(body === undefined
             ? {}
             : contentType === "application/x-www-form-urlencoded"
-              ? { form: parameters(record(body) ? body : invalid("A form body must be an object.")) }
+              ? { form: parameters(isRecord(body) ? body : invalid("A form body must be an object.")) }
               : { json: JSON.stringify(body) }),
         };
       });

@@ -1,3 +1,4 @@
+import { isRecord } from "../json-record.js";
 import type { OAuthClientInformationMixed, OAuthDiscoveryState, OAuthTokens } from "@modelcontextprotocol/client";
 
 /** A grant body as layout 3 stores it. */
@@ -43,15 +44,11 @@ export function tokenExpiry(tokens: OAuthTokens, issuedAt: number): number | und
     : undefined;
 }
 
-function plainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 /** The issuer a discovery record names, as the SDK derives it. */
 export function discoveryIssuer(state: unknown): string | undefined {
-  if (!plainObject(state) || typeof state.authorizationServerUrl !== "string") return undefined;
+  if (!isRecord(state) || typeof state.authorizationServerUrl !== "string") return undefined;
   const metadata = state.authorizationServerMetadata;
   const issuer =
-    plainObject(metadata) && typeof metadata.issuer === "string" ? metadata.issuer : state.authorizationServerUrl;
+    isRecord(metadata) && typeof metadata.issuer === "string" ? metadata.issuer : state.authorizationServerUrl;
   return issuer === "" ? undefined : issuer;
 }

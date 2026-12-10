@@ -1,6 +1,7 @@
 // Payload-free, request-owned aggregates. The sink accepts only fixed families
 // and finite numeric facts; it never receives keys, identities or error objects.
 import type { Logger } from "./types.js";
+import { bestEffort } from "./failure.js";
 export type TimingFamily =
   | "catalog.cache.lookup"
   | "catalog.cache.hit"
@@ -97,17 +98,15 @@ export class TimingTrace {
   finish(logger: Logger): void {
     if (this.closed) return;
     this.closed = true;
-    try {
+    bestEffort(() =>
       logger.info("connecta.timing", {
         version: 1,
         isolateFirstRequest: this.first,
         durationMs: performance.now() - this.started,
         weakReferences: typeof WeakRef === "function" && typeof FinalizationRegistry === "function",
         operations: Object.fromEntries(this.totals),
-      });
-    } catch {
-      /* Observability cannot change a request's outcome. */
-    }
+      }),
+    );
     this.totals.clear();
   }
 }

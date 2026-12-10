@@ -16,12 +16,9 @@ import { getNativeStorage } from "../src/runtime/native-storage.js";
 import { runEdge } from "../src/runtime/run.js";
 import { MAX_CATALOG_LOCATOR_SUFFIXES } from "../src/catalog-limits.js";
 
-/** Failure injection shared by Node SQLite, proxied D1, and native Workers D1. */
 export function sqlBatchRollbackContract(open: () => Promise<Pick<SqlFixture, "storage" | "exec" | "rows">>): void {
   async function setup() {
     const db = await open();
-    // Capture the actual private driver passed by the public adapter, without
-    // exporting a production test hook or substituting a fake transaction.
     const factory = vi.spyOn(sqlStores, "sqlStorage");
     let storage: KVStorage;
     let driver: sqlStores.SqlDriver;
@@ -53,9 +50,6 @@ export function sqlBatchRollbackContract(open: () => Promise<Pick<SqlFixture, "s
       { sql: "INSERT INTO connecta_kv (key, value) VALUES (?, ?)", params: ["new:last", "last"] },
     ];
     const failing: sqlStores.SqlStatement[] = [...writes];
-    // A valid, preparable statement that fails during execution, after any
-    // preceding inserts/updates/deletes have run. ABORT of one statement alone
-    // would leave those writes behind without the driver's full rollback.
     failing[index] = { sql: "INSERT INTO connecta_kv (key, value) VALUES (?, ?)", params: ["invalid", null] };
     await expect(driver.batch(failing)).rejects.toThrow(/NOT NULL constraint failed: connecta_kv.value/);
     expect(await rows()).toEqual(before);
@@ -110,7 +104,6 @@ export function sqlBatchRollbackContract(open: () => Promise<Pick<SqlFixture, "s
   });
 }
 
-/** Activity writes and first-use DDL must use the same real driver transaction. */
 export function sqlActivityRollbackContract(open: () => Promise<SqlFixture>): void {
   it("rolls back the activity insert when retention pruning fails and recovers on the same store", async () => {
     const db = await open();
@@ -120,7 +113,6 @@ export function sqlActivityRollbackContract(open: () => Promise<SqlFixture>): vo
     const expired = event(1, { occurredAt: new Date(now - 1_800_000).toISOString() });
     await activity.record(retained);
     await activity.record(expired);
-    // Age a row after seeding so record() has not already pruned it.
     await db.exec("UPDATE tool_call_activity SET occurred_at_ms = ? WHERE id = ?", now - 3 * 86_400_000, expired.id);
     const rows = () => db.rows("SELECT * FROM tool_call_activity ORDER BY id");
     const before = await rows();
@@ -170,9 +162,6 @@ export function sqlActivityRollbackContract(open: () => Promise<SqlFixture>): vo
         }
         const native = nativeSqlDriver(driver);
         const batch = native.batch.bind(native);
-        // Keep the actual schema statements and real adapter transaction. The
-        // inserted statement prepares successfully, then fails during execution
-        // after CREATE TABLE but before CREATE INDEX, on every driver.
         const injection = vi
           .spyOn(native, "batch")
           .mockImplementationOnce((statements) =>
@@ -190,8 +179,6 @@ export function sqlActivityRollbackContract(open: () => Promise<SqlFixture>): vo
         expect(await schema()).toEqual(before);
         expect(await db.rows("SELECT name FROM sqlite_master WHERE name IN (?, ?)", table, index)).toEqual([]);
 
-        // schemaOnce must stay unset on failure. The same instance retries, and
-        // IF NOT EXISTS also makes a fresh instance safe over the completed DDL.
         await expect(initialize()).resolves.toBeUndefined();
         expect(
           await db.rows("SELECT name FROM sqlite_master WHERE name IN (?, ?) ORDER BY name", table, index),
@@ -208,10 +195,6 @@ export function sqlActivityRollbackContract(open: () => Promise<SqlFixture>): vo
   );
 }
 
-/**
- * One SQL database as a suite sees it: fresh stores over it, and raw SQL for
- * looking underneath them. `open` must return an empty database each call.
- */
 export interface SqlFixture {
   storage(): KVStorage;
   activity(options?: { retentionDays?: number }): ActivityStore;
@@ -219,7 +202,6 @@ export interface SqlFixture {
   rows<Row>(sql: string, ...params: (string | number | null)[]): Promise<Row[]>;
 }
 
-/** Physical expiry reclamation and CAS results on both real SQL drivers. */
 export function sqlCasExpiryContract(open: () => Promise<Pick<SqlFixture, "storage" | "exec" | "rows">>): void {
   it("reclaims expired unique keys under CAS-only traffic", async () => {
     const db = await open();
@@ -228,7 +210,6 @@ export function sqlCasExpiryContract(open: () => Promise<Pick<SqlFixture, "stora
       expect(await storage.compareAndSet(`nonce:${index}`, null, "claimed", { expiresAtMs: 1 })).toBe(true);
     }
     expect(await storage.list("")).toEqual([]);
-    // Reads hide expired rows; inspect the database to prove writes reclaim them.
     expect(await db.rows("SELECT COUNT(*) AS count FROM connecta_kv")).toEqual([{ count: 1 }]);
     expect(await storage.compareAndSet("live", null, "held")).toBe(true);
     expect(await db.rows("SELECT key, value FROM connecta_kv")).toEqual([{ key: "live", value: "held" }]);
@@ -262,7 +243,6 @@ export function sqlCasExpiryContract(open: () => Promise<Pick<SqlFixture, "stora
         { count: 24 },
       ]);
 
-      // No expired rows remain: the sweep's zero must not turn a successful CAS false.
       await db.exec("DELETE FROM connecta_kv WHERE expires_at_ms = 1");
       expect(await storage.compareAndSet("target", value, "again")).toBe(true);
       expect(await storage.compareAndSet("target", "again", null)).toBe(true);
@@ -302,12 +282,6 @@ export async function sqlStashFixture(db: Pick<SqlFixture, "storage" | "exec" | 
   };
 }
 
-/**
- * The cases both SQL drivers share — D1 through a local Miniflare database,
- * SQLite through `node:sqlite` — so one statement set is proven on each. Not a
- * suite: each driver's suite calls it inside its `describe`.
- */
-/** Several keys in one statement read exactly as one `get` each would. */
 export function sqlGetManyContract(open: () => Promise<Pick<SqlFixture, "storage" | "exec" | "rows">>): void {
   it("locates bounded generation-derived candidates including absent partitions", async () => {
     const db = await open();
@@ -353,7 +327,6 @@ export function sqlGetManyContract(open: () => Promise<Pick<SqlFixture, "storage
     await storage.set(chunk("first", 0), "chunk 0");
     await storage.set(chunk("other", 1), "another generation's chunk");
     const suffixes = [0, 1].map((index) => responseCacheKeys.chunkSuffix("private", "rev-1", index));
-    // A located chunk suffix addresses exactly the key a chunk write uses.
     expect(responseCacheKeys.entry(namespace("first"), suffixes[0]!)).toBe(chunk("first", 0));
     const located = await runEdge(
       getNativeStorage(storage)!.catalogSnapshot!([generationKey], generationKey, prefix, [
@@ -385,7 +358,6 @@ export function sqlGetManyContract(open: () => Promise<Pick<SqlFixture, "storage
         [key, null],
       ]),
     );
-    // Keep a live manifest behind the expired generation: it must not be located.
     await db.exec("UPDATE connecta_kv SET expires_at_ms = NULL WHERE key = ?", key);
     await db.exec("UPDATE connecta_kv SET expires_at_ms = 1 WHERE key = ?", generationKey);
     expect(await snapshot()).toEqual(new Map([[generationKey, null]]));
@@ -431,7 +403,6 @@ export function sqlGetManyContract(open: () => Promise<Pick<SqlFixture, "storage
     const many = (keys: readonly string[]) => runEdge(getNativeStorage(storage)!.getMany!(keys));
     expect(await many([])).toEqual([]);
     expect(await many(["nul", "absent", "a", "gone", "a"])).toEqual(["before\0after", null, "1", null, "1"]);
-    // More keys than one statement binds still answer in order.
     const keys = Array.from({ length: 150 }, (_, i) => `k${i}`);
     for (const key of keys.filter((_, i) => i % 7 === 0)) await storage.set(key, `v-${key}`);
     expect(await many(keys)).toEqual(await Promise.all(keys.map((key) => storage.get(key))));
@@ -441,7 +412,6 @@ export function sqlGetManyContract(open: () => Promise<Pick<SqlFixture, "storage
   it("answers getMany through a replaced get, one key at a time", async () => {
     const storage = (await open()).storage();
     await storage.set("a", "1");
-    // A program that selected the native path before the replacement.
     const native = getNativeStorage(storage)!;
     const original = storage.get;
     storage.get = async (key) => (key === "a" ? "replaced" : original.call(storage, key));
@@ -500,7 +470,6 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
     expect(await b.compareAndSet("holder", "active", "still-active", { ttlSeconds: 120 })).toBe(true);
     vi.spyOn(Date, "now").mockReturnValue(now - 300_000);
     expect(await a.get("holder")).toBe("still-active");
-    // Actual shared expiry, without advancing an isolate clock.
     await db.exec("UPDATE connecta_kv SET expires_at_ms = 1 WHERE key = ?", "holder");
     expect(await a.get("holder")).toBeNull();
     expect(await a.compareAndSet("holder", null, "fresh", { ttlSeconds: 120 })).toBe(true);
@@ -525,7 +494,6 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
 
   it("reads a key-value table the 0.28 Worker example created", async () => {
     const db = await open();
-    // The schema examples/worker/README.md told deployments to apply by hand.
     await db.exec(`CREATE TABLE IF NOT EXISTS connecta_kv (
       key           TEXT PRIMARY KEY,
       value         TEXT NOT NULL,
@@ -545,7 +513,6 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
   it("pages activity newest first without repeating or skipping an event", async () => {
     const activity = (await open()).activity();
     for (let index = 0; index < 7; index++) await activity.record(event(index));
-    // Two events in one millisecond: the id breaks the tie.
     await activity.record(event(7, { occurredAt: event(6).occurredAt }));
     const seen: string[] = [];
     let cursor: string | undefined;
@@ -673,8 +640,6 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
   });
 
   it("round-trips activity text holding NUL (U+0000)", async () => {
-    // Tool names come from downstream servers and actor ids from identity
-    // providers; neither is promised free of NUL.
     const activity = (await open()).activity();
     const recorded = event(4, {
       requestId: "request\0é",
@@ -725,8 +690,6 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
   it("upgrades a 0.28 activity table from many first uses at once", async () => {
     const db = await open();
     await db.exec(LEGACY_ACTIVITY_TABLE);
-    // Separate stores stand in for isolates or processes: each reads the old
-    // columns on first use, and all of them try to add the same ones.
     const stores = Array.from({ length: 8 }, () => db.activity());
     await Promise.all(
       stores.map((store, index) =>
@@ -767,7 +730,6 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
   });
 }
 
-/** The 0.28 example's activity table: no actor_namespace, friction, or approval. */
 const LEGACY_ACTIVITY_TABLE = `CREATE TABLE tool_call_activity (
   id TEXT PRIMARY KEY, occurred_at_ms INTEGER NOT NULL,
   request_id TEXT NOT NULL, actor_kind TEXT NOT NULL, actor_id TEXT,
@@ -801,7 +763,6 @@ function event(index: number, overrides: Partial<ToolCallActivityEvent> = {}): T
   };
 }
 
-/** Same token authority probes on native SQLite and D1. */
 export function sqlAgentAdmissionContract(open: () => Promise<SqlFixture>): void {
   it("INV-4 INV-10: fresh admission refuses rotated, revoked and wrong-pool tokens without recording them", async () => {
     const f = await open();
@@ -814,8 +775,6 @@ export function sqlAgentAdmissionContract(open: () => Promise<SqlFixture>): void
       expect((await ping(first)).status).toBe(200);
       expect((await ping(other)).status).toBe(404);
       expect(await storage.get(agentObservationKeys.agent("other"))).toBeNull();
-      // Keep this isolate and app warm, mutate through another store: no
-      // request-local memo or process cache may hide the authoritative slot.
       await storage.delete(agentObservationKeys.agent("assistant"));
       const second = (await manager.rotate("assistant")).token;
       expect((await ping(first)).status).toBe(401);
@@ -894,7 +853,6 @@ export function sqlAgentAdmissionContract(open: () => Promise<SqlFixture>): void
   });
 }
 
-/** The existing table accepts operation rows without adding columns on either driver. */
 export function sqlOperationActivityContract(open: () => Promise<SqlFixture>): void {
   it("INV-6: operation rows reuse existing columns and persist only checked metadata", async () => {
     const fixture = await open();

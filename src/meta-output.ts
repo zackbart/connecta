@@ -75,7 +75,7 @@ export const EXECUTE_OUTPUT = declaredOutput(
 );
 
 // The server validates every page against the full catalog contract; clients get the open summary.
-const searchValidator = new Validator(CATALOG_SEARCH_RESULT_SCHEMA as never, "2020-12", false);
+const searchValidator = new Validator(CATALOG_SEARCH_RESULT_SCHEMA, "2020-12", false);
 export const SEARCH_OUTPUT = declaredOutput<CatalogSearchResult, CatalogSearchResult>(
   {
     "~standard": {

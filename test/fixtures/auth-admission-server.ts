@@ -21,9 +21,6 @@ export default async function setup(project: TestProject) {
   const server = createServer(async (req, res) => {
     const attributed = req.url?.startsWith(`${prefix}/`) === true;
     if (attributed) req.url = req.url!.slice(prefix.length);
-    // A stateful MCP downstream for program writes, answering over SSE. Each
-    // tools/call is logged as it arrives; `iserror` answers id "refused" with
-    // the tool's own error, as a hosted server does, without applying it.
     if (req.url?.startsWith("/executor/mcp/")) {
       const mode = req.url.split("/")[3]!;
       if (req.url.endsWith("/writes")) {
@@ -95,16 +92,12 @@ export default async function setup(project: TestProject) {
       res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result })}\n\n`);
       return;
     }
-    // A slow downstream for overlapping Worker programs: each host call is a
-    // real TCP request answered only after its own delay.
     if (req.url?.startsWith("/executor/slow")) {
       const url = new URL(req.url, "http://fixture");
       const timer = setTimeout(() => res.end(JSON.stringify({ id: url.searchParams.get("id") })), Number(url.searchParams.get("ms") ?? 0));
       res.on("close", () => clearTimeout(timer));
       return;
     }
-    // Independent of admission's counted waves: a submitted native operation
-    // must let another real request run while its TCP response is pending.
     if (req.url?.startsWith("/submission/")) {
       const url = new URL(req.url, "http://fixture");
       if (url.pathname === "/submission/status") {
@@ -118,8 +111,6 @@ export default async function setup(project: TestProject) {
       }
       return;
     }
-    // A native binding stand-in: each held id ends only on explicit release,
-    // never because its Worker caller disconnected.
     if (req.url?.startsWith("/binding/")) {
       const url = new URL(req.url, "http://fixture");
       if (url.pathname === "/binding/status") {

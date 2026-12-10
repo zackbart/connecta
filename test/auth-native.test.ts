@@ -52,7 +52,6 @@ describe("native auth consumers", () => {
       delete: promiseReentry,
       compareAndSet: promiseReentry,
     });
-    // Register the original shells after instrumentation; later replacements remain authoritative.
     registerNativeStorage(storage, native);
     const requestScope = {};
     const ctx: ConnectorContext = { storage, logger, baseUrl: "https://connecta.example", requestScope };

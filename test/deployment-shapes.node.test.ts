@@ -1,5 +1,5 @@
 // Node-only: walks the template and example trees and runs the Node template's
-// configuration, which opens a SQLite file and a QuickJS pool.
+import { TEST_VAULT_KEY } from "./helpers.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -10,16 +10,10 @@ import { AccessTokenManager } from "../src/access-tokens.js";
 import { createConnecta, customExecutor } from "../src/index.js";
 import nodeConfig from "../templates/node/src/connecta.config.js";
 
-// The Worker executor needs workerd's `cloudflare:` modules, which Node cannot
-// load; this suite checks which modules the configuration switches on, not
-// the sandbox, so a self-managed stand-in takes its place.
 vi.mock("../src/worker.js", () => ({
   workerExecutor: () => customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" }),
 }));
 
-// There are two deployment shapes: the Node template `connecta init` copies —
-// Docker-ready, not Docker-only — and the Cloudflare Worker example.
-// scripts/check-package.mjs checks their packed layout.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TEMPLATE = join(ROOT, "templates", "node");
 
@@ -28,22 +22,16 @@ const WORKER = join(ROOT, "examples", "worker");
 const read = (...segments: string[]) => readFileSync(join(TEMPLATE, ...segments), "utf8");
 const readWorker = (...segments: string[]) => readFileSync(join(WORKER, ...segments), "utf8");
 
-/** A syntactically valid Clerk publishable key; nothing here contacts Clerk. */
 const PUBLISHABLE_KEY = "pk_test_" + Buffer.from("example.clerk.accounts.dev$", "utf8").toString("base64");
-const VAULT_KEY = Buffer.alloc(32, 7).toString("base64");
 
 describe("deployment shapes", () => {
-  // Alchemy deploys the Worker; wrangler.jsonc stays for `wrangler dev`.
-  it("deploys the Worker with an Alchemy stack that keeps its state and secrets", () => {
+  it("deploys the Worker with an Alchemy stack that keeps its state and declares its secrets, since each deploy deletes bindings set elsewhere", () => {
     const stack = readWorker("alchemy.run.ts");
     const code = stack
       .split("\n")
       .filter((line) => !line.trimStart().startsWith("//"))
       .join("\n");
-    // The database survives `alchemy destroy`.
     expect(code).toMatch(/D1\.Database\("ConnectaDB", \{[^}]*\}\)\.pipe\(\s*Alchemy\.RemovalPolicy\.retain\(\)/);
-    // Bindings match the configuration's Env; secrets are declared in-stack,
-    // since each deploy deletes bindings set any other way.
     for (const binding of [
       "CONNECTA_DB: database",
       "LOADER: Cloudflare.WorkerLoader()",
@@ -53,7 +41,6 @@ describe("deployment shapes", () => {
     ]) {
       expect(code).toContain(binding);
     }
-    // Production and local development keep the same runtime opt-ins.
     const flags = [
       "nodejs_compat",
       "enable_request_signal",
@@ -66,14 +53,12 @@ describe("deployment shapes", () => {
       expect(readWorker("wrangler.jsonc").match(/"compatibility_flags":\s*\[([^\]]*)\]/)?.[1]).toContain(`"${flag}"`);
     }
     expect(readWorker("wrangler.jsonc")).toContain('"compatibility_date": "2025-01-01"');
-    // Access is attached to the Worker itself, and the bypass covers only /agent/*.
     expect(code).toMatch(/Cloudflare\.Worker\("Connecta", \{[\s\S]*\n\s+access,\n/);
     expect(code).toContain("/agent/*`");
     expect(code.match(/decision: "bypass"/g)).toHaveLength(1);
     expect(code).toContain("Alchemy.localState()");
     expect(readFileSync(join(ROOT, ".gitignore"), "utf8")).toContain(".alchemy/");
 
-    // The documented pins are the repository's own, and Effect is connecta's.
     const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
       dependencies: Record<string, string>;
       devDependencies: Record<string, string>;
@@ -89,17 +74,10 @@ describe("deployment shapes", () => {
     ]) {
       expect(readme).toContain(pin);
     }
-    expect(readme).toContain("npx alchemy deploy --stage production");
   });
 
-  // Both shapes carry the whole operator feature set — sign-in, vault, access
-  // tokens, activity — as type-checked code that the environment
-  // switches on (#345). A shape that quietly drops one is a deployment whose
-  // operator pages exist for things it cannot do; running the configuration
-  // proves each module is wired rather than described.
-  it("switches every Node template module on from the environment", async () => {
+  it("switches every Node template module on from the environment, reading Compose's empty pass-through as unset", async () => {
     const dir = mkdtempSync(join(tmpdir(), "connecta-template-"));
-    // Each configuration opens its own database, as separate deployments would.
     let files = 0;
     const base = () => ({ CONNECTA_DATABASE: join(dir, `state-${++files}.sqlite`) });
     try {
@@ -109,7 +87,6 @@ describe("deployment shapes", () => {
       expect(() => nodeConfig({ ...base(), CLERK_PUBLISHABLE_KEY: PUBLISHABLE_KEY })).toThrow(
         "needs both CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY",
       );
-      // Compose passes an unset variable through as "", which is unset too.
       const off = createConnecta({ ...nodeConfig({ ...base(), CONNECTA_CREDENTIAL_KEY: "" }), logger: "silent" });
       const quiet = off.describeConfig();
       expect(quiet.auth.map((provider) => provider.kind)).toEqual(["access_token"]);
@@ -130,7 +107,7 @@ describe("deployment shapes", () => {
           CLERK_PUBLISHABLE_KEY: PUBLISHABLE_KEY,
           CLERK_SECRET_KEY: "sk_test_template",
           CONNECTA_MAINTAINERS: "user_one, user_two",
-          CONNECTA_CREDENTIAL_KEY: VAULT_KEY,
+          CONNECTA_CREDENTIAL_KEY: TEST_VAULT_KEY,
           CONNECTA_ACTIVITY: "on",
         }),
         logger: "silent",
@@ -139,7 +116,6 @@ describe("deployment shapes", () => {
       expect(full.auth.map((provider) => provider.kind)).toEqual(["access_token", "clerk"]);
       expect(full.modules).toMatchObject({
         vault: { enabled: true, sealsOAuth: true },
-        // Activity shares the one SQLite file, pruned on write.
         activity: {
           enabled: true,
           readable: true,
@@ -153,14 +129,12 @@ describe("deployment shapes", () => {
         { name: "local-machine", members: [{ kind: "agent", name: "local-machine" }] },
       ]);
       await on.close();
-      // Clerk admits people, so startup refuses it without a maintainer.
       expect(() =>
         createConnecta({
           ...nodeConfig({ ...base(), CLERK_PUBLISHABLE_KEY: PUBLISHABLE_KEY, CLERK_SECRET_KEY: "sk_test_template" }),
           logger: "silent",
         }),
       ).toThrow("ConnectaConfig.maintainers is required with inbound auth");
-      // One Organization per deployment on a shared Clerk instance.
       const organizationId = `org_${"A".repeat(27)}`;
       expect(() => nodeConfig({ ...base(), CLERK_ORGANIZATION_ID: organizationId })).toThrow(
         "CLERK_ORGANIZATION_ID needs CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY",
@@ -173,7 +147,6 @@ describe("deployment shapes", () => {
           CLERK_ORGANIZATION_ID,
           CONNECTA_MAINTAINERS: "user_one",
         });
-      // The template hands the variable to clerkAuth, which checks it.
       expect(() => organization("org_typo")).toThrow("`organizationId` is not a Clerk organization ID");
       await createConnecta({ ...organization(organizationId), logger: "silent" }).close();
     } finally {
@@ -190,15 +163,11 @@ describe("deployment shapes", () => {
       "CONNECTA_ACTIVITY",
     ]) {
       expect(env).toContain(variable);
-      // Compose passes every one through, or setting it would work from
-      // source and silently do nothing in the container.
       expect(read("docker-compose.yml")).toContain(variable);
     }
   });
 
   it("switches every Worker example module on from its environment", async () => {
-    // Construction and describeConfig() run no statement: tables are created
-    // on first use, so a binding that answers nothing is enough here.
     const d1 = { prepare: () => ({ bind: () => ({}) }), batch: async () => [] };
     const base = {
       CONNECTA_DB: d1,
@@ -209,7 +178,6 @@ describe("deployment shapes", () => {
     const env = (extra: Record<string, unknown>) =>
       ({ ...base, ...extra }) as unknown as Parameters<typeof workerConfig>[0];
     const config = workerConfig(env({}));
-    // Maintainers decide management (#837); no resolver remains to configure.
     expect(config).not.toHaveProperty("identity");
     const off = createConnecta({ ...config, logger: "silent" });
     const quiet = off.describeConfig();
@@ -234,7 +202,7 @@ describe("deployment shapes", () => {
     expect(quiet.limits.discovery).toMatchObject({ catalogZeroTtlSeconds: { source: "config", value: 300 } });
     await off.close();
     const on = createConnecta({
-      ...workerConfig(env({ CREDENTIAL_ENCRYPTION_KEY: VAULT_KEY, CONNECTA_ACTIVITY: "on" })),
+      ...workerConfig(env({ CREDENTIAL_ENCRYPTION_KEY: TEST_VAULT_KEY, CONNECTA_ACTIVITY: "on" })),
       logger: "silent",
     });
     expect(on.describeConfig().modules).toMatchObject({
@@ -243,8 +211,6 @@ describe("deployment shapes", () => {
       activity: { enabled: true, deploymentId: "production", store: { kind: "d1", retentionDays: 90 } },
     });
     await on.close();
-    // One D1 database, one Worker Loader, and nothing else: no KV, no second
-    // database, no copied adapter.
     const wrangler = readWorker("wrangler.jsonc")
       .split("\n")
       .filter((line) => !line.trimStart().startsWith("//"))
@@ -319,7 +285,6 @@ describe("deployment shapes", () => {
       const { token } = await manager.rotate("local-machine", "local-provisioning");
       expect(token).toMatch(/^cta_[A-Za-z0-9_-]{43}$/);
       expect((await initialize(token)).status).toBe(200);
-      // Agents reach pools only at /agent/<pool>; human endpoints refuse cta_ (#837).
       expect((await initialize(token, "/mcp")).status).toBe(401);
       const { token: rotated } = await manager.rotate("local-machine", "local-provisioning");
       expect((await initialize(token)).status).toBe(401);

@@ -29,8 +29,6 @@ it.each(["body", "oauth-jwks", "handshake"])(
           publicUrl: "https://connecta.example",
           auth: clerkAuth({ publishableKey: `pk_test_${btoa("clerk.example.test$")}`, secretKey: "sk_test_fake" }),
         });
-    // Use the real Node TCP fetch, only redirecting the SDK's destination. No
-    // adapter, SDK method, cancellation, or response reader is mocked.
     if (!worker)
       vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
@@ -92,8 +90,6 @@ it.each(["body", "oauth-jwks", "handshake"])(
         expect(await busy.json()).toMatchObject({ error: { code: "authentication_busy" } });
         callers.forEach((caller) => caller.abort());
         await Promise.all(batch);
-        // Observe actual upstream response/socket closure, not only completion
-        // of Connecta's caller-facing response or an abort-event spy.
         await vi.waitFor(async () => expect((await status()).ids).toHaveLength(0), { timeout: 5000 });
         expect((await status()).peak).toBe(16);
       }

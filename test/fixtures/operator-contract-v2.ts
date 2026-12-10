@@ -1,8 +1,3 @@
-// Operator contract v2 fixtures, frozen by
-// decisions/0006-pools-are-the-access-model.md. Every value is synthetic.
-// Unlike operator-visual.ts these are literals, not server output: they hold
-// every runsAs variant, labelled people and agents in one view, which the
-// server tests check against real responses part by part.
 import { CONFIG_DEFAULTS } from "../../src/config-defaults.js";
 import type {
   OperatorAgent,
@@ -70,8 +65,6 @@ const config: ConnectaConfigDescription = {
     requests: defaults(CONFIG_DEFAULTS.admission.requests),
   },
   readOnly: false,
-  // Resolved references, as describeConfig() reports them (#837): the same
-  // people the v2 root lists, without directory labels.
   maintainers: [
     { namespace: CLERK, id: "user_ada" },
     { namespace: CLERK, id: "user_grace" },
@@ -148,7 +141,6 @@ const config: ConnectaConfigDescription = {
     connector("gmail", "Gmail", "shared", { source: { kind: "api", provider: "gmail" }, auth: { mode: "request" } }),
     connector("drive", "Drive", "shared", { source: { kind: "api", provider: "drive" }, auth: { mode: "request" } }),
     connector("slack", "Slack", "personal", { auth: { mode: "oauth", scope: "search:read chat:write" } }),
-    // Provisioned out of band: it has disconnectAuth but no startAuth.
     connector("calendar", "Calendar", "personal", { source: { kind: "custom" } }),
     connector("notes", "Notes", "personal", {
       auth: { mode: "credential", header: "Authorization", scheme: "Bearer" },
@@ -176,7 +168,6 @@ const overlay = (id: string, tools: Array<[string, "read" | "write"]>, extra: Pa
 const root: OperatorRootEndpoint = { path: "/mcp", readOnly: false, maintainers: [ada, grace] };
 
 const pools: OperatorPoolV2[] = [
-  // Per-person: agents act as Ada's Workspace address.
   {
     name: "ada",
     humanPath: null,
@@ -209,7 +200,6 @@ const pools: OperatorPoolV2[] = [
     ],
     members: [kai],
   },
-  // A people-only group pool; Workspace mappings use each person.
   {
     name: "team",
     humanPath: "/mcp",
@@ -240,7 +230,6 @@ const matrix: OperatorConnectorPoolCell[] = [
   { connectorId: "github", pool: "ada", tools: ["read"], runsAs: { kind: "shared", source: "vault", savedAt: EARLIER } },
   { connectorId: "github", pool: "support", tools: ["read"], runsAs: { kind: "shared", source: "vault", savedAt: EARLIER } },
   { connectorId: "github", pool: "team", tools: ["read"], runsAs: { kind: "shared", source: "vault", savedAt: EARLIER } },
-  // Plain /mcp admits no agents, so the mapping has no agent subject there.
   { connectorId: "gmail", pool: null, tools: "all", runsAs: { kind: "workspace", humans: "self", agents: null } },
   {
     connectorId: "gmail",
@@ -248,7 +237,6 @@ const matrix: OperatorConnectorPoolCell[] = [
     tools: "all",
     runsAs: { kind: "workspace", humans: "self", agents: "ada@workspace.example" },
   },
-  // A fixed-subject Workspace connector: every caller acts as the subject.
   {
     connectorId: "drive",
     pool: null,
@@ -341,8 +329,6 @@ const memberConnectors: OperatorMemberConnector[] = [
     authScope: "personal",
     tools: [{ address: "notes.query", classification: "read" }],
     connection: { state: "credential_required", problem: "credential_required" },
-    // Nothing is stored in Lin's partition, so only save is offered: test and
-    // clear need a stored value, and the page reads stored-ness from actions.
     manage: {
       kind: "credential",
       label: "Integration token",
@@ -364,7 +350,6 @@ const memberConnectors: OperatorMemberConnector[] = [
   },
 ];
 
-/** Lin's view: only their one pool, stripped of owner and members. */
 export const OPERATOR_V2_MEMBER = {
   schemaVersion: 2,
   role: "member",
@@ -383,17 +368,10 @@ export const OPERATOR_V2_MEMBER = {
 
 const notesSlot = config.connectors.find((c) => c.id === "notes")!.credential!;
 
-/**
- * What each member may do with each personal connector here, as the server
- * derives it from permission, hooks, deployment availability and, for a
- * credential, whether their own partition holds a value.
- */
 const manage = {
   slack: { kind: "oauth", actions: ["connect", "restart", "disconnect"] },
-  // disconnectAuth without startAuth: the member can only drop the grant.
   calendar: { kind: "oauth", actions: ["disconnect"] },
 } satisfies Record<string, OperatorMemberManage>;
-/** Notes has named fields with testCredentials and a vault: save always; test and clear once a value is stored. */
 const notesManage = (stored: boolean): OperatorMemberManage => ({
   kind: "credential",
   label: notesSlot.label,
@@ -401,7 +379,6 @@ const notesManage = (stored: boolean): OperatorMemberManage => ({
   actions: stored ? ["save", "test", "clear"] : ["save"],
 });
 
-/** Each member's own partition status. Ines's and Lin's differ, so neither may see the other's. */
 export const OPERATOR_V2_PARTITIONS = {
   user_lin: {
     slack: { state: "ok" },
@@ -415,15 +392,9 @@ export const OPERATOR_V2_PARTITIONS = {
   },
 } satisfies Record<string, Record<"slack" | "notes" | "calendar", MemberPartition["connection"]>>;
 
-/**
- * The trusted inputs for one member's view: config, catalog, membership, that
- * member's partition status and each connector's derived `manage`, gathered
- * the way P6b gathers them from a real deployment, never from a member response.
- */
 export function operatorV2MemberSource(id: keyof typeof OPERATOR_V2_PARTITIONS): MemberViewSource {
   const connections: Record<"slack" | "notes" | "calendar", MemberPartition["connection"]> =
     OPERATOR_V2_PARTITIONS[id];
-  // Ines's Notes is connected, so that partition holds a value; Lin's holds none.
   const manages = { ...manage, notes: notesManage(connections.notes.state === "ok") };
   const partition = (connector: keyof typeof manages): MemberPartition => ({
     connection: { ...connections[connector] },
@@ -438,5 +409,4 @@ export function operatorV2MemberSource(id: keyof typeof OPERATOR_V2_PARTITIONS):
   };
 }
 
-/** What Lin's view must carry. */
 export const OPERATOR_V2_MEMBER_EXPECTED = memberViewExpectation(operatorV2MemberSource("user_lin"));

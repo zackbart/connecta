@@ -1,4 +1,3 @@
-/** Eval-only redirect. Product URLs and OAuth options remain fixed and unmodified. */
 import { quickbooks } from "@zackbart/connecta/providers/quickbooks";
 import type { InboundAuth } from "@zackbart/connecta";
 
@@ -74,7 +73,6 @@ export const quickbooksPools = (writes = false) => ({
   bob: { tools: ["qb_bob"], members: ["bob"] },
 });
 
-/** All Intuit traffic fails closed onto a local fake, including unexpected credentials. */
 export function interceptQuickBooks(target: string): () => void {
   const forward = globalThis.fetch;
   globalThis.fetch = (async (input, init) => {

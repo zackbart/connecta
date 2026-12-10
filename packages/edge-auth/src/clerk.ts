@@ -72,10 +72,7 @@ const fail = (reason: ClerkFailureReason, message: string): ClerkFailure => ({ o
 
 const userIdPattern = /^user_[A-Za-z0-9]{1,64}$/;
 
-/**
- * The `typ` of a JWT access token (RFC 9068), which is what Clerk's own SDK identifies its OAuth access tokens by
- * (`@clerk/backend`: `OAUTH_ACCESS_TOKEN_TYPES`). Media types compare ignoring case. A session token's `typ` is `JWT`.
- */
+// Upstream: https://www.rfc-editor.org/rfc/rfc9068#section-2.1 a JWT access token's typ is at+jwt or application/at+jwt, compared ignoring case; Clerk's SDK identifies its OAuth access tokens the same way.
 const isOAuthType = (typ: unknown): boolean =>
   typeof typ === "string" && ["at+jwt", "application/at+jwt"].includes(typ.toLowerCase());
 

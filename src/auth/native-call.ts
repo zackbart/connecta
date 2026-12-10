@@ -4,11 +4,11 @@ import { viewServices, viewSignal } from "../runtime/call.js";
 import { RequestScope } from "../runtime/request-scope.js";
 import { fromSignal } from "../runtime/run.js";
 import type { ConnectorContext } from "../types.js";
-import { authCall } from "./native.js";
+import { type AnyFunction, authCall } from "./native.js";
 
 export function authView<A = any>(
   ctx: ConnectorContext,
-  work: Function,
+  work: AnyFunction,
   requestOwned = false,
 ): Effect.Effect<A, unknown> {
   return RequestScope.use((owner) => {

@@ -1,9 +1,3 @@
-// The host side of the emission channel (design record M1–M10): strict block
-// validation, loud budgets, delivery order, discard on failure, and the
-// byte-for-byte promise for programs that never emit. The cross-executor arm
-// lives in the guest API contract cases, which run the same programs on
-// QuickJS and the Dynamic Worker.
-
 import { describe, expect, it, vi } from "vitest";
 import {
   buildSandboxProviders,
@@ -105,7 +99,6 @@ describe("native presentation retention", () => {
       expect(notice).not.toHaveProperty("resultId");
       expect(notice.hint).toContain("acyclic JSON");
       expect(sink.blocks).toEqual([]);
-      // A refusal mints no reference that a guest can replay.
       await expect(required(fns.emit)({ ref: "forged" })).rejects.toThrow();
     },
   );
@@ -131,7 +124,6 @@ describe("native presentation retention", () => {
     expect(result).toMatchObject({ native: { ref: expect.any(String), value: { format: "json" } } });
     await required(fns.emit)({ ref: result.native.ref });
     expect(sink.blocks).toEqual([
-      // Adjacent echoes merge into one placeholder.
       { type: "resource_link", uri: "asset://redacted", name: "redacted", _meta: { pad: "[redacted]" } },
     ]);
   });

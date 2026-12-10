@@ -17,11 +17,9 @@ function timedD1<A, E>(family: TimingFamily, statements: number, operation: Effe
         Effect.tap((value) =>
           Effect.sync(() => {
             // Count serialized application result bytes, not D1 wire bytes.
-            try {
+            bestEffort(() => {
               bytes = utf8Length(JSON.stringify(value) ?? "");
-            } catch {
-              /* no payload retained */
-            }
+            });
           }),
         ),
         Effect.ensuring(Effect.sync(() => trace.record(family, performance.now() - start, bytes, statements))),
@@ -32,6 +30,7 @@ function timedD1<A, E>(family: TimingFamily, statements: number, operation: Effe
 import { effectSqlDriver, sqlDriverEdge, sqlPromise } from "./sql-driver.js";
 import type { SqlDriver, SqlStatement } from "./sql.js";
 import type { D1DatabaseBinding } from "../d1.js";
+import { bestEffort } from "../failure.js";
 
 export function d1Driver(db: D1DatabaseBinding): SqlDriver {
   const prepare = (statement: SqlStatement) =>

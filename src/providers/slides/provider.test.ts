@@ -1,78 +1,18 @@
-import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 // Google Slides fixture regressions cover paging, cursor binding, result bounds,
 // translation, refusals and write outcomes. Delegation, subjects and tokens
-// are covered by test/google-workspace-delegation.test.ts.
+// are covered by test/google-workspace-delegation.node.test.ts.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { googleHarness } from "../../../test/fixtures/google-provider.js";
+import { PRIVATE_KEY } from "../../../test/fixtures/rsa.js";
 import { slides } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
-import { memoryStorage } from "../../storage/memory.js";
-import { makeRegistry, silentLogger } from "../../../test/helpers.js";
-import type { AuthenticatedIdentity, Connector, ConnectorContext } from "../../types.js";
+import { makeRegistry } from "../../../test/helpers.js";
+import type { AuthenticatedIdentity, Connector } from "../../types.js";
 
-const TOKEN_URL = "https://oauth2.googleapis.com/token";
-
-interface ApiCall {
-  url: URL;
-  method: string;
-  body: any;
-}
-
-/** A reply: a JSON body and status, or a whole Response, or a dropped connection. */
-type Route = (call: ApiCall) => { status?: number; body?: unknown; response?: () => Response } | undefined;
-
-let storage = memoryStorage();
-const calls: ApiCall[] = [];
-let tokenCalls = 0;
-let route: Route = () => undefined;
-const realFetch = globalThis.fetch;
-
-beforeEach(() => {
-  calls.length = 0;
-  storage = memoryStorage();
-  tokenCalls = 0;
-  route = () => undefined;
-  globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
-    const url = String(input);
-    if (url === TOKEN_URL) {
-      tokenCalls += 1;
-      return Response.json({ access_token: "token", expires_in: 3599 });
-    }
-    const call: ApiCall = {
-      url: new URL(url),
-      method: init.method ?? "GET",
-      body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
-    };
-    calls.push(call);
-    const reply = route(call) ?? {};
-    if (reply.response) return reply.response();
-    return Response.json(reply.body ?? {}, { status: reply.status ?? 200 });
-  }) as unknown as typeof fetch;
-});
-
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-let accounts = 0;
-function connection(overrides: Record<string, unknown> = {}): Connector {
-  accounts += 1;
-  return slides("decks", {
-    purpose: "Sermon slides",
-    serviceAccount: { clientEmail: `slides-${accounts}@project.iam.gserviceaccount.com`, privateKey: PRIVATE_KEY },
-    subject: "pastor@church.example",
-    ...overrides,
-  } as Parameters<typeof slides>[1]);
-}
-
-function context(): ConnectorContext {
-  return { storage, logger: silentLogger, baseUrl: "https://connecta.example" };
-}
-
-function call(connector: Connector, name: string, args: Record<string, unknown> = {}): Promise<any> {
-  return connector.callTool(name, args, context()) as Promise<any>;
-}
+const harness = googleHarness(slides, { name: "decks", purpose: "Sermon slides", subject: "pastor@church.example" });
+const { calls, connection, context, call } = harness;
 
 /** Text as Slides returns it: runs, an auto-text slide number, a paragraph end. */
 function textContent(...runs: string[]) {
@@ -204,7 +144,7 @@ describe("reading a deck (H9, H10)", () => {
       transform: { scaleX: 1, scaleY: 1, translateX: x, translateY: y, unit: "PT" },
       shape: { shapeType: "TEXT_BOX", text: textContent(objectId) },
     });
-    route = () => ({
+    harness.route = () => ({
       body: {
         presentationId: "deck1",
         slides: [
@@ -319,7 +259,7 @@ describe("every result is deliverable, in a program and directly", { timeout: 60
   }
 
   it("cuts a slide too large for one result to fit, and says the result's size was why", async () => {
-    route = () => ({ body: worstDeck(2, 4, 60_000) });
+    harness.route = () => ({ body: worstDeck(2, 4, 60_000) });
     const result = await call(connection(), "get_presentation", { presentationId: "big1", maxCharsPerSlide: 50_000 });
     expect(bytes(result)).toBeLessThan(BRIDGE_BYTES);
     const [first] = result.slides;
@@ -382,7 +322,7 @@ describe("every result is deliverable, in a program and directly", { timeout: 60
         false,
       ],
     ] as const) {
-      route = () => ({ body });
+      harness.route = () => ({ body });
       const selected = await call(connector, tool, args);
       if (hasCuts) expect(selected.truncated?.length, tool).toBeGreaterThan(0);
       else expect(selected).toEqual({ width: 800 });
@@ -418,7 +358,7 @@ describe("every result is deliverable, in a program and directly", { timeout: 60
         30,
       ],
     ] as const) {
-      route = () => ({ body });
+      harness.route = () => ({ body });
       const first = await call(connector, tool, args);
       expect(first[key]).toHaveLength(firstCount);
       expect(first.page).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
@@ -440,7 +380,7 @@ describe("every result is deliverable, in a program and directly", { timeout: 60
       { code: "invalid_args" },
     );
     expect(calls).toEqual([]);
-    expect(tokenCalls).toBe(0);
+    expect(harness.tokenCalls).toBe(0);
   });
 });
 
@@ -456,7 +396,7 @@ describe("get_page and list_layouts: every page, element, and layout is reachabl
 
   /** Routes the deck to presentations.get and each page to pages.get. */
   function serve(deck: any, pages: Record<string, any> = {}) {
-    route = (request) => {
+    harness.route = (request) => {
       const match = /\/pages\/([^/]+)$/.exec(request.url.pathname);
       if (!match) return { body: deck };
       const id = decodeURIComponent(match[1]!);
@@ -513,7 +453,7 @@ describe("get_page and list_layouts: every page, element, and layout is reachabl
   });
 
   it("INV-4 INV-5: structural hatch reads keep styles and field selection with exact confined URL bytes", async () => {
-    route = () => ({
+    harness.route = () => ({
       body: {
         objectId: "p",
         pageElements: [{ objectId: "shape1", shape: { text: textContent("Hello") }, transform: at(1, 2) }],
@@ -531,7 +471,7 @@ describe("get_page and list_layouts: every page, element, and layout is reachabl
     expect(result.data.pageElements[0].shape.text.textElements[1].textRun.style.bold).toBe(true);
     expect(calls[0]!.url.pathname).toBe("/v1/presentations/deck1/pages/p");
     expect(calls).toHaveLength(1);
-    route = () => ({
+    harness.route = () => ({
       body: {
         objectId: "p",
         pageElements: [
@@ -553,7 +493,7 @@ describe("get_page and list_layouts: every page, element, and layout is reachabl
   });
 });
 
-describe("round three: content-bound cursors, the notes master, bounded replies and links", { timeout: 60_000 }, () => {
+describe("text and list cursors are bound to their content, connector and caller", { timeout: 60_000 }, () => {
   const letters = (length: number, from = 0) =>
     Array.from({ length }, (_, index) => String.fromCharCode(97 + ((index + from) % 26))).join("");
 
@@ -568,17 +508,17 @@ describe("round three: content-bound cursors, the notes master, bounded replies 
       pageElements: [{ objectId: "essay", shape: { shapeType: "TEXT_BOX", text: textContent(content) } }],
     });
     const connector = connection();
-    route = () => ({ body: page(before) });
+    harness.route = () => ({ body: page(before) });
     const first = await call(connector, "get_page", { presentationId: "deck1", pageObjectId: "p" });
     expect(first.page.hasMore).toBe(true);
-    route = () => ({ body: page(after) });
+    harness.route = () => ({ body: page(after) });
     await expect(
       call(connector, "get_page", { presentationId: "deck1", pageObjectId: "p", cursor: first.page.nextCursor }),
     ).rejects.toMatchObject({ code: "conflict" });
   });
 
   it("INV-4: signed content and list cursors reject tampering, another connector and another delegated caller before dispatch", async () => {
-    route = () => ({
+    harness.route = () => ({
       body: {
         objectId: "p",
         revisionId: "rev1",
@@ -619,7 +559,7 @@ describe("round three: content-bound cursors, the notes master, bounded replies 
     const delegated = connection({
       subject: (who: AuthenticatedIdentity) => `${who.principal?.id}@example.com`,
     });
-    const registry = makeRegistry([delegated], { storage });
+    const registry = makeRegistry([delegated], { storage: harness.storage });
     const asCaller = (id: string, tool: string, args: Record<string, unknown>) => {
       const ctx = registry
         .scoped({
@@ -658,13 +598,13 @@ describe("round three: content-bound cursors, the notes master, bounded replies 
       ],
       ["list_comments", { presentationId: "deck1", limit: 1 }, COMMENT_DECK],
     ] as const) {
-      route = () => ({ body });
+      harness.route = () => ({ body });
       const issued = await asCaller("alice", tool, args);
       expect(issued.page.hasMore, tool).toBe(true);
       const cursor = issued.page.nextCursor;
-      const sends = { api: calls.length, tokens: tokenCalls };
+      const sends = { api: calls.length, tokens: harness.tokenCalls };
       await expect(asCaller("bob", tool, { ...args, cursor })).rejects.toMatchObject({ code: "invalid_args" });
-      expect({ api: calls.length, tokens: tokenCalls }, tool).toEqual(sends);
+      expect({ api: calls.length, tokens: harness.tokenCalls }, tool).toEqual(sends);
       const continued = await asCaller("alice", tool, { ...args, cursor });
       expect(continued, tool).toBeTruthy();
       expect(calls.length, tool).toBe(sends.api + 1);
@@ -672,7 +612,7 @@ describe("round three: content-bound cursors, the notes master, bounded replies 
   });
 });
 
-describe("round four: nested reply ids, and every write result bounded", () => {
+describe("bounded write results keep every nested reply id", () => {
   beforeEach(() => {
     installOwnedTransport();
   });
@@ -685,7 +625,7 @@ describe("round four: nested reply ids, and every write result bounded", () => {
   });
 
   it("keeps every nested id while cutting long fields, and names what it cut", async () => {
-    route = () => ({
+    harness.route = () => ({
       body: { presentationId: "deck1", replies: bulkyReplies(100), writeControl: { requiredRevisionId: "rev-2" } },
     });
     const result = await call(connection(), "batch_update_presentation", batch(100));
@@ -704,9 +644,9 @@ describe("round four: nested reply ids, and every write result bounded", () => {
   });
 });
 
-describe("comments: the read path (#696)", { timeout: 60_000 }, () => {
+describe("comment reads page each thread once and refuse incomplete views (#696)", { timeout: 60_000 }, () => {
   it("refuses a reply in any other view mode rather than pass off a list that may be missing threads", async () => {
-    route = () => ({ body: { ...COMMENT_DECK, commentsViewMode: "COMMENTS_VIEW_MODE_OMITTED", comments: [] } });
+    harness.route = () => ({ body: { ...COMMENT_DECK, commentsViewMode: "COMMENTS_VIEW_MODE_OMITTED", comments: [] } });
     const failure = await call(connection(), "list_comments", { presentationId: "deck1" }).catch((error) => error);
     expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false });
     expect(failure.message).toContain("COMMENTS_VIEW_MODE_OMITTED");
@@ -714,7 +654,7 @@ describe("comments: the read path (#696)", { timeout: 60_000 }, () => {
   });
 
   it("pages threads by limit with one opaque cursor, each thread once and in order", async () => {
-    route = () => ({ body: COMMENT_DECK });
+    harness.route = () => ({ body: COMMENT_DECK });
     const connector = connection();
     const first = await call(connector, "list_comments", { presentationId: "deck1", limit: 2 });
     expect(first.items.map((thread: any) => thread.commentId)).toEqual(["c1", "c2"]);
@@ -730,7 +670,7 @@ describe("comments: the read path (#696)", { timeout: 60_000 }, () => {
 
   describe("cursors are bound to the deck, the page, the revision, and the threads", () => {
     async function firstPage(connector: Connector, deck: any, args: Record<string, unknown> = {}) {
-      route = () => ({ body: deck });
+      harness.route = () => ({ body: deck });
       const page = await call(connector, "list_comments", { presentationId: "deck1", limit: 1, ...args });
       expect(page.page.hasMore).toBe(true);
       return page.page.nextCursor as string;
@@ -744,7 +684,7 @@ describe("comments: the read path (#696)", { timeout: 60_000 }, () => {
       });
       const connector = connection();
       const cursor = await firstPage(connector, deck("shapeA"));
-      route = () => ({ body: deck("shapeB") });
+      harness.route = () => ({ body: deck("shapeB") });
       await expect(
         call(connector, "list_comments", { presentationId: "deck1", limit: 1, cursor }),
       ).rejects.toMatchObject({
@@ -758,14 +698,14 @@ describe("comments: the read path (#696)", { timeout: 60_000 }, () => {
   });
 });
 
-describe("comments: writes (#696)", () => {
+describe("comment writes use the one Slides anchor for their target (#696)", () => {
   beforeEach(() => {
     installOwnedTransport();
   });
   const sent = (index = 0) => calls[index]!.body.requests;
 
   it("comments on a page, an element, a range of text, a cell's text, or a whole cell, each as Slides' one anchor", async () => {
-    route = () => ({ body: insertedComment() });
+    harness.route = () => ({ body: insertedComment() });
     const range = (startIndex: number, endIndex: number) => ({ type: "FIXED_RANGE", startIndex, endIndex });
     const cases = [
       [{ objectId: "p" }, { objectId: "p" }],
@@ -839,13 +779,13 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
       ["create_comment_reply", { presentationId: "deck1", commentId: "c1", content: "Done" }],
       ["delete_comment", { presentationId: "deck1", commentId: "c1" }],
     ] as const) {
-      route = () => ({ body: unsaved });
+      harness.route = () => ({ body: unsaved });
       const result = await call(connection(), name, args);
       expect(result.presentationId).toBe("deck1");
       expect(result.revisionId).toBe("rev-2");
       expectReported(result, "ALL_FAILED_UNKNOWN_REASON");
     }
-    route = () => ({ body: { presentationId: "deck1", replies: [{}] } });
+    harness.route = () => ({ body: { presentationId: "deck1", replies: [{}] } });
     const result = await call(connection(), "delete_comment", { presentationId: "deck1", commentId: "c1" });
     expectReported(result, "COMMENT_UPDATE_STATE_UNSPECIFIED");
   });
@@ -861,7 +801,7 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
       const posts = Array.from({ length: 100 }, (_, index) =>
         slidesPost(`p${index}`, "w".repeat(890), SAM, { contentHtml: "h".repeat(890) }),
       );
-      route = () => ({
+      harness.route = () => ({
         body: {
           presentationId: "deck1",
           replies: posts.map((post) => ({ addCommentReply: { post } })),
@@ -900,7 +840,7 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
           author: { user: `users/${longId(`v${reply}_`, index)}` },
         })),
       }));
-      route = () => ({
+      harness.route = () => ({
         body: {
           presentationId: "deck1",
           replies: threads.map((commentThread) => ({ insertComment: { commentThread } })),
@@ -936,7 +876,7 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
           author: { user: `users/${longId(`v${reply}_`, index)}` },
         })),
       }));
-      route = () => ({
+      harness.route = () => ({
         body: {
           presentationId: "deck1",
           replies: threads.map((commentThread) => ({ insertComment: { commentThread } })),
@@ -962,13 +902,13 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
     });
 
     it("reports a batch with comment requests and no state as unspecified, and one without them as settled", async () => {
-      route = () => ({ body: { presentationId: "deck1", replies: [{}] } });
+      harness.route = () => ({ body: { presentationId: "deck1", replies: [{}] } });
       expectReported(
         await call(connection(), "batch_update_presentation", batch({ deleteComment: { commentId: "c1" } })),
         "COMMENT_UPDATE_STATE_UNSPECIFIED",
       );
       for (const state of [undefined, "NO_UPDATES_REQUESTED", "ALL_SAVED"]) {
-        route = () => ({
+        harness.route = () => ({
           body: { presentationId: "deck1", replies: [{}], ...(state ? { commentUpdateState: state } : {}) },
         });
         const result = await call(
@@ -979,7 +919,7 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
         expect(result.commentUpdateState, state).toBeUndefined();
         expect(result.note, state).toBeUndefined();
       }
-      route = () => ({ body: { ...unsaved, replies: [{}, {}] } });
+      harness.route = () => ({ body: { ...unsaved, replies: [{}, {}] } });
       const mixed = await call(
         connection(),
         "batch_update_presentation",
@@ -990,7 +930,7 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
         "re-read with get_presentation or get_page for deck changes, and list_comments for comments",
       );
       // A failure Slides reports for a batch with no comments is still said.
-      route = () => ({ body: unsaved });
+      harness.route = () => ({ body: unsaved });
       expectReported(
         await call(connection(), "batch_update_presentation", batch({ deleteObject: { objectId: "x" } })),
         "ALL_FAILED_UNKNOWN_REASON",
@@ -999,7 +939,7 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
 
     it("never says a comment-only batch applied when Slides did not confirm its comments, even with a summarized reply", async () => {
       const content = "c".repeat(2_048);
-      route = () => ({
+      harness.route = () => ({
         body: insertedComment(
           { plainTextQuote: content, headPost: slidesPost("p9", content) },
           { commentUpdateState: "ALL_FAILED_UNKNOWN_REASON" },
@@ -1019,9 +959,9 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
   });
 });
 
-describe("comments: full JSON through the hatch (#696)", { timeout: 60_000 }, () => {
+describe("the hatch returns comments as full JSON within its boundaries (#696)", { timeout: 60_000 }, () => {
   it("INV-4: the hatch preserves HTML and anchors while named comment fields narrow each item", async () => {
-    route = () => ({ body: COMMENT_DECK });
+    harness.route = () => ({ body: COMMENT_DECK });
     const c = connection();
     const result = await call(c, "slides_api_read", {
       path: "/presentations/deck1",
@@ -1059,11 +999,11 @@ describe("comments: full JSON through the hatch (#696)", { timeout: 60_000 }, ()
         code: "invalid_args",
       });
     expect(calls).toEqual([]);
-    expect(tokenCalls).toBe(0);
+    expect(harness.tokenCalls).toBe(0);
   });
 });
 
-describe("comments: a thread whose anchors alone pass one result (#696)", () => {
+describe("hatch comment batches keep every reply id and report comment save state (#696)", () => {
   it("INV-5 INV-9: hatch batches retain every id and report independent comment saves, including missing state", async () => {
     installOwnedTransport();
     const c = connection();
@@ -1082,7 +1022,7 @@ describe("comments: a thread whose anchors alone pass one result (#696)", () => 
         ],
         ...(state ? { commentUpdateState: state } : {}),
       };
-      route = () => ({ body });
+      harness.route = () => ({ body });
       for (const fields of [undefined, ["replies"]]) {
         const result = await call(c, "slides_api_write", {
           method: "POST",
@@ -1106,7 +1046,7 @@ describe("comments: a thread whose anchors alone pass one result (#696)", () => 
       }
     }
     // A deck-only batch with no comment updates needs no warning.
-    route = () => ({ body: { replies: [], commentUpdateState: "NO_UPDATES_REQUESTED" } });
+    harness.route = () => ({ body: { replies: [], commentUpdateState: "NO_UPDATES_REQUESTED" } });
     expect(
       await call(c, "slides_api_write", {
         method: "POST",
@@ -1115,7 +1055,7 @@ describe("comments: a thread whose anchors alone pass one result (#696)", () => 
       }),
     ).not.toHaveProperty("warnings");
     expect(calls).toHaveLength(11);
-    route = () => ({ status: 500, body: { error: { message: "Temporary failure" } } });
+    harness.route = () => ({ status: 500, body: { error: { message: "Temporary failure" } } });
     await expect(
       call(c, "slides_api_write", {
         method: "POST",

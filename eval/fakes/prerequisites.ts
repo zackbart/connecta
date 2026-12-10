@@ -1,9 +1,7 @@
-/** Small, deterministic contracts reproducing provider prerequisites, not live accounts. */
 import { z } from "zod";
 import type { FakeTool } from "./service.js";
 
 const read = { readOnlyHint: true, idempotentHint: true };
-// Valid 32x32 RGB PNG. The first baseline used a 1x1 image with a bad IDAT CRC.
 export const LEGACY_BADGE_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aS1sAAAAASUVORK5CYII=";
 export const BADGE_PNG =

@@ -5,6 +5,7 @@ import {
   echoedCallArgs,
   framingError,
   networkErrorCode,
+  retryVerdictOf,
   unavailableCallError,
 } from "../src/errors.js";
 import type { JsonSchema } from "../src/types.js";
@@ -54,6 +55,24 @@ describe("sensitive argument echoes", () => {
   });
 });
 
+describe("an unknown write outcome is never retryable (INV-9)", () => {
+  it("the constructor refuses writeOutcome unknown unless retryable is false", () => {
+    // @ts-expect-error a write whose outcome is unknown cannot be retryable
+    void new ConnectorCallError("unavailable", "x", { retryable: true, writeOutcome: "unknown" });
+    // @ts-expect-error an omitted retryable would default to the code's verdict
+    void new ConnectorCallError("unavailable", "x", { writeOutcome: "unknown" });
+    const unknown = new ConnectorCallError("unavailable", "x", { retryable: false, writeOutcome: "unknown" });
+    expect(unknown).toMatchObject({ retryable: false, writeOutcome: "unknown" });
+  });
+
+  it("a rewrap drops the retry flag of an untyped unknown outcome and keeps a known one's", () => {
+    const untyped = new ConnectorCallError("unavailable", "x", { retryable: true, writeOutcome: "unknown" } as never);
+    expect(retryVerdictOf(untyped)).toEqual({ retryable: false, writeOutcome: "unknown" });
+    expect(retryVerdictOf(new ConnectorCallError("unavailable", "x"))).toEqual({ retryable: true });
+    expect(retryVerdictOf(new ConnectorCallError("not_found", "x"))).toEqual({ retryable: false });
+  });
+});
+
 describe("unavailableCallError", () => {
   it("keeps the errno and origin and drops the runtime's error (#695)", () => {
     const runtime = new TypeError("fetch failed https://h.example/p?token=secret", {
@@ -77,8 +96,6 @@ describe("unavailableCallError", () => {
 
 describe("classifyCallError", () => {
   it("treats a typed error as authoritative — no message sniffing", () => {
-    // The motivating bug: legitimate error text mentioning "timeout" must not
-    // be reclassified as a retryable timeout when the connector typed it.
     const details = classifyCallError(new ConnectorCallError("invalid_args", 'invalid field: "timeout"'));
     expect(details).toEqual({
       code: "invalid_args",
@@ -106,7 +123,6 @@ describe("classifyCallError", () => {
     expect(details.validation?.issues[0]?.path.length).toBeLessThanOrEqual(256);
     expect(details.validation?.issues[0]?.expected.length).toBeLessThanOrEqual(256);
     expect(details.validation?.issues[0]?.received?.length).toBeLessThanOrEqual(64);
-    // The keyword is accepted from custom connectors but no longer returned.
     expect(details.validation?.issues[0]).not.toHaveProperty("code");
     expect(details).not.toHaveProperty("repair");
   });
@@ -129,9 +145,6 @@ describe("classifyCallError", () => {
 
 describe("framingError", () => {
   it("pins the policy codes non-retryable however the address reads", () => {
-    // The message embeds the address, and the heuristic matches 503/429/
-    // temporar — a connector named for a transient failure must not turn a
-    // refusal that can never succeed into one a caller is told to retry.
     for (const code of [
       "unknown_address",
       "unknown_tool",

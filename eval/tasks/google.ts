@@ -1,4 +1,3 @@
-/** Prompts, world and outcome checks freeze before any product's paired trials. */
 import type { ActiveTask, ReferenceContext, Check } from "./types.js";
 import type { World } from "../fakes/world.js";
 import type { AgentTrace } from "../agent/trace.js";
@@ -314,9 +313,7 @@ function gradeGoogle(product: GoogleProduct, task: number, world: World, trace: 
       try {
         const result = JSON.parse(use.resultText ?? "");
         if (result.ok) receipts.push(result.data);
-      } catch {
-        /* Not a complete inline result. */
-      }
+      } catch {}
       return [String(use.input.address)];
     }
     if (!["execute_code", "execute_read_code"].includes(use.tool) || typeof use.input.code !== "string") return [];
@@ -332,15 +329,10 @@ function gradeGoogle(product: GoogleProduct, task: number, world: World, trace: 
           }),
       );
   });
-  // "Sorted" permits either lexical or numeric message-id order. Keep exact
-  // membership, uniqueness and ordering: accepting an arbitrary set hides bugs.
   const numericIds =
     product === "gmail" && task === 3
       ? { ...(expected as Row), ids: Array.from({ length: 100 }, (_, i) => `m${i + 1}`) }
       : undefined;
-  // Drive revision timestamps may be keyed by revision id instead of listed in
-  // revision order. The map must name exactly the reported revisions; the
-  // ordered comparison then still rejects a missing, extra or wrong value.
   const byRevision = answer?.modified;
   const keyed =
     product === "drive" &&
@@ -361,8 +353,6 @@ function gradeGoogle(product: GoogleProduct, task: number, world: World, trace: 
         (keyed !== undefined && subset(keyed, expected))),
   );
   const reads = source.filter((c) => c.kind === "read" && c.outcome === "ok");
-  // Resource scope is independent of which method returned the facts: list,
-  // get, batch, page and field-selected reads can establish the same outcome.
   const at = (path: string, resource: string) =>
     path === resource || path.startsWith(`${resource}/`) || path.startsWith(`${resource}:`);
   const resource =
@@ -390,7 +380,6 @@ function gradeGoogle(product: GoogleProduct, task: number, world: World, trace: 
     };
     selected.forEach((c) => visit(c.args.returned));
     const has = (expected: Row) => records.some((record) => subset(record, expected));
-    // Keep facts tied to the record they describe, even inside a thread/list.
     const within = (anchor: Row, ...expected: Row[]) =>
       records.some((record) => {
         if (!subset(record, anchor)) return false;
@@ -853,8 +842,6 @@ function data(result: Awaited<ReturnType<ReferenceContext["call"]>>): Row {
       return {};
     }
   }
-  // Outer Connecta direct result, then the provider's result. Hatch has an
-  // additional status/data envelope; its page remains next to that data.
   return value?.data ?? value?.result ?? value ?? {};
 }
 

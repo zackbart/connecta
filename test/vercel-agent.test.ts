@@ -369,7 +369,6 @@ describe("Vercel workload verification", () => {
         );
       });
       const req = new Request(request(value), { signal: controller.signal });
-      // The caller that left is answered at once; the fetch keeps its own deadline.
       expect((await auth().authorize(req, BASE)).ok).toBe(false);
       expect(ownSignal?.aborted).toBe(false);
       expect(cancelled).toHaveBeenCalledTimes(1);

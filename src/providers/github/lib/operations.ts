@@ -1,5 +1,5 @@
 /** GitHub's documented fine-grained repository permission, selected once per operation.
- * Evidence URLs and the per-operation audit are in evidence/review.md. No method inference. */
+ * Evidence URLs are in evidence/review.md. No method inference. */
 export const READ_PERMISSIONS: Readonly<Record<string, Readonly<Record<string, "read">>>> = {
   "GET /repos/{owner}/{repo}": { metadata: "read" },
   "GET /repos/{owner}/{repo}/issues": { issues: "read" },

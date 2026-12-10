@@ -9,6 +9,7 @@ import type { DeferredWork } from "../connector-scope.js";
 import type { Connector, ConnectorContext } from "../types.js";
 import { openRequest } from "./call.js";
 import { detach } from "./run.js";
+import { bestEffort } from "../failure.js";
 
 /** Enough for local transport abort/close without letting cleanup own latency. */
 const CONNECTOR_SCOPE_CLOSE_BUDGET_MS = 100;
@@ -41,11 +42,7 @@ function waitAtMost(work: Promise<void>, budgetMs: number): Effect.Effect<void> 
  */
 export function closeScope(connector: Connector, ctx: ConnectorContext, defer?: DeferredWork): Effect.Effect<void> {
   return Effect.suspend(() => {
-    try {
-      openRequest(ctx.requestScope ?? ctx).close();
-    } catch {
-      /* Every cleanup step already ran. */
-    }
+    bestEffort(() => openRequest(ctx.requestScope ?? ctx).close());
     let settled: Promise<void>;
     try {
       const closing = connector.closeScope?.(ctx);
@@ -61,13 +58,7 @@ export function closeScope(connector: Connector, ctx: ConnectorContext, defer?: 
       return Effect.void;
     }
     if (defer) {
-      try {
-        detach(waitAtMost(settled, CONNECTOR_SCOPE_DEFER_BUDGET_MS), {
-          waitUntil: defer,
-        });
-      } catch {
-        // A runtime hook is best-effort too; the caller cap still applies.
-      }
+      bestEffort(() => detach(waitAtMost(settled, CONNECTOR_SCOPE_DEFER_BUDGET_MS), { waitUntil: defer }));
     }
     return waitAtMost(settled, CONNECTOR_SCOPE_CLOSE_BUDGET_MS);
   });

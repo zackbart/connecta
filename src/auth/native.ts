@@ -4,15 +4,17 @@ import { Cause, Context, Effect, Exit, Scheduler } from "effect";
 import { getNativeStorage } from "../runtime/native-storage.js";
 import { causeError, detach, fromSignal, runEdge } from "../runtime/run.js";
 import type { KVStorage } from "../types.js";
+import { bestEffort } from "../failure.js";
 
 type Program = (this: any, ...args: any[]) => Effect.Effect<any, unknown>;
-const programs = new WeakMap<Function, Program>();
+export type AnyFunction = (this: any, ...args: any[]) => any;
+const programs = new WeakMap<AnyFunction, Program>();
 const methods = new WeakMap<object, Map<string, Program>>();
 export class AuthenticationWork extends Context.Service<
   AuthenticationWork,
   { track(pending: Promise<unknown>): void }
 >()("connecta/auth/Work") {}
-export function hasAuthProgram(edge: Function): boolean {
+export function hasAuthProgram(edge: AnyFunction): boolean {
   return programs.has(edge);
 }
 
@@ -33,23 +35,19 @@ export function authDetached<A>(
         ),
       );
       if (work._tag === "Some") work.value.track(settlement);
-      try {
-        waitUntil?.(settlement);
-      } catch {
-        /* The bounded coordinator is already running. */
-      }
+      bestEffort(() => waitUntil?.(settlement));
     }),
   );
 }
 
-export function registerAuth<F extends Program>(edge: Function, program: F): F {
+export function registerAuth<F extends Program>(edge: AnyFunction, program: F): F {
   programs.set(edge, program);
   return program;
 }
 export function authProgram<A>(program: Program, args: any[]): Effect.Effect<A, unknown> {
   return Effect.suspend(() => program(...args)).pipe(Effect.catchDefect(Effect.fail));
 }
-export function registerAuthMethod(prototype: object, key: string, program: Program, own: Function): void {
+export function registerAuthMethod(prototype: object, key: string, program: Program, own: AnyFunction): void {
   let entries = methods.get(prototype);
   if (!entries) methods.set(prototype, (entries = new Map()));
   entries.set(key, program);
@@ -82,7 +80,7 @@ export function authOwnMethod<A>(
     Effect.catchDefect(Effect.fail),
   );
 }
-function authOwn<A>(edge: Function, receiver: unknown, args: any[]): Effect.Effect<A, unknown> {
+function authOwn<A>(edge: AnyFunction, receiver: unknown, args: any[]): Effect.Effect<A, unknown> {
   return Effect.suspend(() => programs.get(edge)!.apply(receiver, args)).pipe(Effect.catchDefect(Effect.fail));
 }
 export function authMethod<P extends any[], A>(
@@ -115,7 +113,7 @@ function awaitAuthPromise<A>(pending: Promise<A>): Effect.Effect<A, unknown> {
   return Effect.tryPromise({ try: () => pending, catch: (error) => error });
 }
 export function authCall<A = any>(
-  fn: Function | undefined,
+  fn: AnyFunction | undefined,
   args: any[],
   receiver?: unknown,
 ): Effect.Effect<A, unknown> {
@@ -142,7 +140,7 @@ export function authStorage<A = any>(
   return Effect.suspend(() => {
     const native = getNativeStorage(storage);
     const operation = native
-      ? authValue<A>(() => (Reflect.get(native, key) as Function).apply(native, args))
+      ? authValue<A>(() => (Reflect.get(native, key) as AnyFunction).apply(native, args))
       : authInvoke<A>(storage, key, args);
     // Ownership transfer and native/custom storage submission are one JS
     // reaction, including D2's lazy typed wrapper. Actual I/O can still wait.
@@ -206,15 +204,15 @@ function authSubmission<A>(operation: Effect.Effect<A, unknown>, beforeSubmit: (
 }
 export function authThen(
   effect: Effect.Effect<any, unknown>,
-  success?: Function,
-  failure?: Function,
+  success?: AnyFunction,
+  failure?: AnyFunction,
 ): Effect.Effect<any, unknown> {
   return Effect.matchEffect(effect, {
     onSuccess: (value) => (success ? authCall(success, [value]) : Effect.succeed(value)),
     onFailure: (error) => (failure ? authCall(failure, [error]) : Effect.fail(error)),
   });
 }
-export function authCatch(effect: Effect.Effect<any, unknown>, failure: Function): Effect.Effect<any, unknown> {
+export function authCatch(effect: Effect.Effect<any, unknown>, failure: AnyFunction): Effect.Effect<any, unknown> {
   return Effect.catch(effect, (error) => authCall(failure, [error]));
 }
 export function authAll(values: Iterable<any>, settled = false): Effect.Effect<any, unknown> {

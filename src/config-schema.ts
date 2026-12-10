@@ -12,6 +12,7 @@
 // checked by identity or shape and passed through untouched, never cloned, so
 // a private-field receiver or a frozen object reaches core as configured.
 
+import { isRecord } from "./json-record.js";
 import { keepErrorName } from "./redaction-identity.js";
 
 /** One configuration field: its input type, resolved type, and optionality. */
@@ -87,10 +88,6 @@ keepErrorName(ConfigError, "ConfigError");
 
 function fail(message: string): never {
   throw new ConfigError(message);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function ownValue(value: object, key: string): unknown {
@@ -225,7 +222,7 @@ export function object<S extends Shape>(
     optional: true,
     shape,
     parse: (value, path) => {
-      if (!isPlainObject(value)) fail(`${path} must be an object.`);
+      if (!isRecord(value)) fail(`${path} must be an object.`);
       return resolve(value, path);
     },
     absent: (path) => resolve(undefined, path),
@@ -258,7 +255,7 @@ export function record<In, Out>(
     element: value as Field<unknown, unknown>,
     keyed: true,
     parse: (input, path) => {
-      if (!isPlainObject(input)) fail(`${path} must be an object.`);
+      if (!isRecord(input)) fail(`${path} must be an object.`);
       // Keys are caller-chosen, so `__proto__`, `constructor`, and the like
       // must stay ordinary entries: no prototype to assign through or inherit.
       const out = Object.create(null) as Record<string, Exclude<Out, undefined>>;

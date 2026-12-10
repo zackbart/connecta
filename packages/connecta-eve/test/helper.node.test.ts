@@ -19,7 +19,6 @@ import {
   type Memo,
   defineDynamic,
 } from "eve/instructions";
-// Eve keeps a defineDynamic() function behind a private symbol; read it as its runtime does.
 import { dynamicEvaluate } from "../node_modules/eve/dist/src/dynamic/definition.js";
 import { evaluateApproval, listToolMetadata, rankCandidates, withAgentApproval } from "./eve-internals.js";
 import { createConnecta, customExecutor } from "../../../src/index.js";
@@ -41,20 +40,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// What the helper prepends when a server advertises no endpoint facts.
 const EVE_GUIDE =
   'Connecta tools are deferred: call eve__tool({ name: "connecta__<tool>", input }). Connecta tool names in nextAction omit "connecta__".';
 const guided = (text: string) => `Connecta guidance:\n${EVE_GUIDE}\n${text}`;
 
-// Assignment checks use real Eve types, including the public return types.
 type IsAny<T> = 0 extends 1 & T ? true : false;
 const connectionIsAny: IsAny<ReturnType<typeof connectaConnection>> = false;
 const instructionsAreAny: IsAny<ReturnType<typeof connectaInstructions>> = false;
 void [connectionIsAny, instructionsAreAny];
 
-// Models Eve's memo store for one session of one definition: an evaluation
-// reads the kept JSON results, and only a successful evaluation replaces them
-// with the keys it used. A throwing memo keeps nothing.
 function session(instructions: DynamicSentinel<DynamicInstructionsResult>) {
   let kept = new Map<string, unknown>();
   return async (id: string | null, abortSignal = new AbortController().signal) => {
@@ -67,7 +61,6 @@ function session(instructions: DynamicSentinel<DynamicInstructionsResult>) {
       used.set(memoKey, value);
       return structuredClone(value) as never;
     };
-    // The resolver reads only the turn and memo; the rest of the frame is irrelevant.
     const frame = { memo, turn: id === null ? null : { id, status: "running", input: [] } };
     const result = await dynamicEvaluate(instructions)(frame as unknown as DynamicContext);
     kept = used;
@@ -75,7 +68,6 @@ function session(instructions: DynamicSentinel<DynamicInstructionsResult>) {
   };
 }
 
-// Each call evaluates a new turn of one session per definition unless it names one.
 let turns = 0;
 const sessions = new WeakMap<object, ReturnType<typeof session>>();
 function turn(instructions: DynamicSentinel<DynamicInstructionsResult>, id = `turn_${++turns}`) {
@@ -84,8 +76,6 @@ function turn(instructions: DynamicSentinel<DynamicInstructionsResult>, id = `tu
   return current(id);
 }
 
-// Narrow the real Eve factory's public auth union without replacing Eve's
-// types with ambient stand-ins.
 function authOf(connection: McpClientConnectionDefinition) {
   const auth = connection.auth;
   if (!auth || typeof auth === "function" || !("getToken" in auth) || !auth.getToken) {
@@ -95,7 +85,6 @@ function authOf(connection: McpClientConnectionDefinition) {
 }
 
 function approvalContext(toolAnnotations?: ApprovalContext["toolAnnotations"]): ApprovalContext {
-  // The additional runtime context is irrelevant to an annotation-only policy.
   return { toolName: "crm__read", toolAnnotations } as ApprovalContext;
 }
 
@@ -370,15 +359,12 @@ it("keeps one result per turn and session across Eve's repeated evaluations", as
   expect(await alice("turn_1")).toMatchObject({ content: guided("Guidance 1") });
   expect(signal).toBeInstanceOf(AbortSignal);
   vi.setSystemTime(Date.now() + 1);
-  // A later model call in the same turn reuses the memo despite the expired cache.
   expect(await alice("turn_1")).toMatchObject({ content: guided("Guidance 1") });
   expect(fetches).toBe(1);
-  // Memos are per session: another session's same turn ID fetches its own.
   vi.setSystemTime(Date.now() + 1);
   expect(await session(instructions)("turn_1")).toMatchObject({ content: guided("Guidance 2") });
   vi.setSystemTime(Date.now() + 1);
   expect(await alice("turn_2")).toMatchObject({ content: guided("Guidance 3") });
-  // Before the first turn the key is null, and it is reused like any other.
   const bob = session(instructions);
   vi.setSystemTime(Date.now() + 1);
   expect(await bob(null)).toMatchObject({ content: guided("Guidance 4") });
@@ -394,7 +380,6 @@ it("rethrows Eve's cancellation without keeping a result or delaying other sessi
     fetches++;
     if (fetches === 1) {
       started();
-      // Like a real fetch, reject when the combined signal aborts.
       await new Promise((_, reject) =>
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true }),
       );
@@ -417,8 +402,6 @@ it("rethrows Eve's cancellation without keeping a result or delaying other sessi
   cancelled.abort(new DOMException("Cancelled", "AbortError"));
   await expect(alice("turn_1", cancelled.signal)).rejects.toThrow("Cancelled");
   expect(fetches).toBe(1);
-  // No backoff started: a healthy session fetches at once, and the cancelled
-  // turn kept nothing, so its retry gets the guidance too.
   expect(await session(instructions)("turn_1")).toMatchObject({ content: guided("Healthy guidance") });
   expect(await alice("turn_1")).toMatchObject({ content: guided("Healthy guidance") });
   expect(fetches).toBe(2);
@@ -620,7 +603,6 @@ it("projects opt-in deferred skills through real Eve with caller policy before a
   });
 });
 
-// A real local Connecta over HTTP, as the Eve app reaches a deployment.
 async function localConnecta(
   pool: Partial<NonNullable<Parameters<typeof createConnecta>[0]["pools"]>[string]>,
   run: (url: string, token: string) => Promise<void>,
@@ -669,7 +651,6 @@ async function localConnecta(
   }
 }
 
-// `facts` is what a server advertises in capabilities.extensions.
 function discovering(
   facts: unknown,
   server: { name: string; version: string } = { name: "connecta", version: CONNECTA_VERSION },
@@ -723,12 +704,10 @@ it("prefixes the server's text with the guide for each surface, from a real endp
   expect(readOnly).toBe(META_GUIDE("connecta", "crm, billing, tickets"));
   expect(readOnlyServer).not.toContain("execute_read_code");
   expect(Buffer.byteLength(readOnly!)).toBeLessThanOrEqual(840);
-  // A connection is named after its file, which the helper is told.
   const [renamed] = await guide({}, "workspace");
   expect(renamed).toBe(META_GUIDE("workspace", "crm, billing, tickets", true));
   expect(renamed).not.toContain("connecta__");
   const [native, nativeServer] = await guide({ surface: "native" });
-  // The guide comes first because it answers this server sentence for Eve, which refreshes its list.
   expect(nativeServer).toContain(
     "For missing tools on an admitted connector, use authorize_connector. Refresh the host tool list after repair; reconnect if it stays stale.",
   );
@@ -738,7 +717,6 @@ it("prefixes the server's text with the guide for each surface, from a real endp
   const [lean] = await guide({ surface: "native", executeCode: false });
   expect(lean).toContain('Scope to this connection with "connecta__"');
   expect(lean).not.toContain("execute_code");
-  // A read-only endpoint lists no write, so the guide names none.
   expect((await guide({ surface: "native", readOnly: true }))[0]).not.toContain("WRITE");
   expect((await guide({ unlisted: ["billing"] }))[0]).toBe(META_GUIDE("connecta", "crm, tickets", true));
   await localConnecta({ unlisted: ["billing"] }, async (url, token) => {
@@ -804,7 +782,6 @@ it("keeps Eve's search from widening: the default description matches no capabil
     for (const query of ["invoices", "get invoice", "send an email", "delete"]) {
       expect(search(query, description)).toEqual([]);
     }
-    // Why the roster belongs in instructions: in the description, one word hits every tool.
     expect(search("invoices", "CRM, invoices and tickets")).toHaveLength(result.tools.length);
   });
 });
@@ -833,7 +810,6 @@ it("degrades the roster by bytes, sanitizes it, and treats malformed facts as ab
     executeCode: true,
     connectors: [{ id: "crm", readFirst: "connector:crm" }],
   });
-  // Native tool descriptions already carry their guide pointer.
   expect(native).toContain("Connectors: crm.");
   const account = (id: string, label: string, extra = {}) => ({
     id,
@@ -991,7 +967,6 @@ it("sends extra headers beside auth without letting them replace it", async () =
   expect(sent.get("CF-Access-Client-Id")).toBe("second");
   expect(sent.get("Authorization")).toBe("Bearer cta_agent");
   expect(sent.get("Mcp-Method")).toBe("server/discover");
-  // A plain object, so an app's wrapping fetch can still spread it.
   expect(fetcher.mock.calls[0]![1]!.headers).not.toBeInstanceOf(Headers);
   const skillFetch = vi.fn<typeof fetch>(async () =>
     Response.json({ result: { content: [{ type: "text", text: "G" }] } }),
@@ -1033,7 +1008,6 @@ it("warns once per endpoint when the server is on another release line", async (
   await turn(skewed);
   expect(warn).toHaveBeenCalledOnce();
   expect(warn.mock.calls[0]![0]).toContain("different releases");
-  // Remote version text and URL credentials never reach logs.
   warn.mockClear();
   await turn(
     connectaInstructions({
@@ -1047,7 +1021,6 @@ it("warns once per endpoint when the server is on another release line", async (
   expect(logged).toContain(`${Number(major) + 1}.0.x`);
   expect(logged).toContain("https://connecta.example.com");
   expect(logged).not.toMatch(/Bearer|token-secret|url-secret|query-secret|path-secret|alice/);
-  // Legacy initialize carries serverInfo in the result instead.
   warn.mockClear();
   await turn(
     connectaInstructions({

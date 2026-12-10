@@ -34,7 +34,6 @@ const fixture: Connector = {
   },
 };
 
-/** Read the actual registered description, including every deployment variant. */
 export function usageDescription(executor: Executor, readOnly = false, guided = false): string {
   let description = "";
   const server = {
@@ -51,7 +50,6 @@ export function usageDescription(executor: Executor, readOnly = false, guided = 
   return description;
 }
 
-/** Every JS fence is a runnable guest expression; new examples require an assertion. */
 export function examples(text: string): string[] {
   const fences = [...text.matchAll(/```([^\n]*)\n([\s\S]*?)\n```/g)];
   expect(fences.every((match) => ["js", "ts"].includes(match[1]!))).toBe(true);
@@ -88,7 +86,6 @@ export async function checkUsageExamples(executor: Executor): Promise<void> {
   ];
   expect(guideExamples).toHaveLength(expected.length);
   for (const [index, code] of guideExamples.entries()) {
-    // Replace only the documented direct-result handle with one minted by a real call.
     const result = await run({ code: code.replace('"result-id"', JSON.stringify(resultId)) });
     expect(result.isError, JSON.stringify(result.structuredContent)).toBeFalsy();
     expect(result.structuredContent?.result).toEqual(expected[index]);
@@ -100,8 +97,6 @@ export async function checkUsageExamples(executor: Executor): Promise<void> {
   for (const readOnly of [false, true]) {
     for (const guided of [false, true]) {
       const description = usageDescription(executor, readOnly, guided);
-      // 67 above 3,000 for the result(id, { all: true }) overload that recovery text names and its Data type,
-      // then 29 for connecta.skill's { file } option.
       expect(description.length).toBeLessThan(3_096);
       for (const code of examples(description)) {
         const result = await run({ code });
@@ -110,7 +105,6 @@ export async function checkUsageExamples(executor: Executor): Promise<void> {
       }
     }
   }
-  // The same extracted fan-out cannot hide terminal exhaustion with allSettled or catch.
   const bounded = createExecuteTool(registry, BASE, executor, silentLogger, undefined, { maxHostCalls: 2 });
   const code = guideExamples[1]!;
   const outcome = await bounded({

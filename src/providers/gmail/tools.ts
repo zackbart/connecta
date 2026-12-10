@@ -1,6 +1,6 @@
 import { routePhrases } from "../../agent-routes.js";
-import { asRecord, asArray, compact } from "../_shared/json.js";
-import { decodeBase64url } from "../../bytes.js";
+import { asRecord, asArray, compact, text } from "../_shared/json.js";
+import { decodeBase64url, encodeBase64, encodeBase64url } from "../../bytes.js";
 // Curated Gmail workflows over real Effect declarations and the standard kit boundary.
 import { Effect, Option } from "effect";
 import { defined, type ApiTool } from "../../connectors/api-connector.js";
@@ -56,9 +56,6 @@ const MAX_ATTACHMENT_BYTES = 1024 * 1024;
 /** Same direct-call ceiling and minimum result budget as Drive content reads. */
 const MAX_ATTACHMENT_RESULT_BYTES = 4 * 1024 * 1024;
 type JsonRecord = Record<string, any>;
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 // --- Reading messages -------------------------------------------------------------
 interface Header {
   name?: string;
@@ -940,7 +937,7 @@ function encodedWords(value: string): string {
     size += bytes;
   }
   if (chunk) words.push(chunk);
-  return words.map((word) => `=?UTF-8?B?${base64(encoder.encode(word))}?=`).join("\r\n ");
+  return words.map((word) => `=?UTF-8?B?${encodeBase64(encoder.encode(word))}?=`).join("\r\n ");
 }
 /** `Name <addr>` or `addr`, display name encoded or quoted as needed. */
 function formatAddress(field: string, raw: string): string {
@@ -963,16 +960,9 @@ function formatAddress(field: string, raw: string): string {
     ? `${name} <${address}>`
     : `"${name.replace(/(["\\])/g, "\\$1")}" <${address}>`;
 }
-function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(binary);
-}
 /** Base64 body lines of 76 characters, as RFC 2045 requires. */
 function base64Lines(value: string): string {
-  return (base64(new TextEncoder().encode(value)).match(/.{1,76}/g) ?? []).join("\r\n");
+  return (encodeBase64(new TextEncoder().encode(value)).match(/.{1,76}/g) ?? []).join("\r\n");
 }
 /**
  * Split an address header into its mailboxes, as RFC 5322 reads it: commas
@@ -1107,12 +1097,9 @@ function textEntity(message: Composition): string[] {
     `--${boundary}--`,
   ];
 }
-function base64url(bytes: Uint8Array): string {
-  return base64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
 function buildRawMessage(message: Composition): string {
   const lines = [...headerLines(message), ...textEntity(message)];
-  return base64url(new TextEncoder().encode(`${lines.join("\r\n")}\r\n`));
+  return encodeBase64url(new TextEncoder().encode(`${lines.join("\r\n")}\r\n`));
 }
 function refuseWithheldComposition(raw: string): void {
   const refusal = refuseWithheldRaw({ raw });
@@ -1154,7 +1141,7 @@ function buildForwardMessage(message: Composition, original: Uint8Array, filenam
     bytes.set(part, offset);
     offset += part.length;
   }
-  return base64url(bytes);
+  return encodeBase64url(bytes);
 }
 /**
  * The original's header block without `Bcc` or `Resent-Bcc` fields and their

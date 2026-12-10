@@ -1,4 +1,3 @@
-// Derived from the retained #1040 fixture. No persistent data or model calls.
 import { createConnecta, api, memoryStorage, customExecutor } from "@zackbart/connecta";
 
 export function endpoint(binding, onRead = () => {}, onLifecycle = () => {}) {

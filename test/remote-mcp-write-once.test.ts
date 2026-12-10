@@ -18,16 +18,11 @@ import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { guestErrorText, guestFailureFacts, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { closeConnectorScope } from "../src/connector-scope.js";
 import { seedGrant } from "./fixtures/oauth.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
-import { activitySink, createTestConnecta, makeRegistry, required, silentLogger } from "./helpers.js";
+import { activitySink, createTestConnecta, makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 beforeEach(() => {
   installOwnedTransport();
 });
-
-// Remote MCP writes through the real SDK client and transport against a real
-// MCP server: a write leaves once whatever answers it (INV-9), and a read may
-// be sent again after a refresh or a redirect.
 
 const BASE = "https://connecta.test";
 const STALE = "STALE_ACCESS_CREDENTIAL";
@@ -37,12 +32,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/**
- * How a tools/call is answered. After `307`, `308`, `"mismatch"`, or
- * `"resume"` the server has acted on the call; `"mismatch"` answers
- * HeaderMismatch once, and `"resume"` breaks the answer stream after its
- * priming event, so the answer arrives only on a resumed stream.
- */
 type Answer =
   | "pass"
   | 400
@@ -70,15 +59,9 @@ type Answer =
   | "late-resume"
   | "ids";
 
-/** The text a `huge-*` answer carries: past the 8 MiB default response bound. */
 const HUGE_TEXT_BYTES = 12 * 1024 * 1024;
 const HUGE_CHUNK = new TextEncoder().encode("a".repeat(65_536));
 
-/**
- * An answer to `id` whose text is generated as it is read, so the test sees
- * how far connecta read. `sse` answers as an event stream with CRLF line ends,
- * a notification event first, then the result.
- */
 function hugeAnswer(
   id: unknown,
   sse: boolean,
@@ -133,7 +116,6 @@ function setup(
   options: {
     oauth?: boolean;
     overrideRead?: boolean;
-    /** create_item keeps its declared write and the deployment accepts repeats. */
     repeatable?: boolean;
     sameOriginOAuth?: boolean;
     public?: boolean;
@@ -143,16 +125,11 @@ function setup(
     refresh?: "rotate" | "dead" | "outage";
     redirects?: "same-origin";
     versionNegotiation?: "legacy" | "auto";
-    /** Runs as a tools/call is answered 401, before the answer reaches connecta. */
     onUnauthorized?: () => void;
-    /** What an `isErrorLong` answer says instead of the default long error. */
     toolError?: string;
     maxStashBytes?: number;
-    /** tools/list, or the initialized notification's 202, answers past the bounds. */
     huge?: "tools/list" | "notifications/initialized";
-    /** The first tools/list breaks after its priming event; the resumed stream carries a page of this size. */
     resumeList?: "12 MiB" | "40 MiB";
-    /** The standing GET stream sends one notification past the bound, then asks to be reopened at once. */
     standing?: boolean;
     logger?: import("../src/types.js").Logger;
   } = {},
@@ -163,7 +140,6 @@ function setup(
   const downstream = httpDownstream((server) => {
     server.registerTool(
       "create_item",
-      // A read override applies only where the server is silent about the tool.
       {
         inputSchema: z.object({ id: z.number(), note: z.string().optional() }),
         ...(options.overrideRead && !options.repeatable ? {} : { annotations: { readOnlyHint: false } }),
@@ -182,17 +158,13 @@ function setup(
       },
     );
   });
-  /** Every tools/call POST that left connecta, by tool name and bearer token. */
   const sent: Array<{ name: string; authorization: string | null }> = [];
   const sentArgs: unknown[] = [];
   let refreshes = 0;
   const requests: { url: string; headers: Headers }[] = [];
-  /** How the next tools/call per tool is answered; "pass" lets it through. */
   const answers = new Map<string, Answer>();
-  /** The Last-Event-ID of each resumed stream, and the answer it carries. */
   const resumed: string[] = [];
   let pendingAnswer: string | undefined;
-  /** The stream each resumption's Last-Event-ID reopens. */
   const resumeAnswers = new Map<string, () => Response>();
   let standingGets = 0;
   let eventIds = 0;
@@ -261,7 +233,6 @@ function setup(
       await reply.body?.cancel();
       resumeAnswers.set("ev-list", () => {
         if (size === "40 MiB") return hugeAnswer(id, true, huge, false, 200, 40 * 1024 * 1024);
-        // About 12 MiB of valid tools: past the tool bound, within the catalog ceiling.
         const tools = Array.from({ length: 300 }, (_, n) => ({
           name: `tool_${n}`,
           description: "d".repeat(42_000),
@@ -277,7 +248,6 @@ function setup(
       const reply = await downstream.fetch(input as string, init);
       await reply.body?.cancel();
       const id = (rpc as { id?: unknown }).id;
-      // A listing's bound is the 32 MiB catalog ceiling.
       return rpc.method === "tools/list"
         ? hugeAnswer(id, false, huge, false, 200, 40 * 1024 * 1024)
         : hugeAnswer(id, false, huge, false, 202);
@@ -303,8 +273,6 @@ function setup(
         status: 403,
         headers: { "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="items:write"' },
       });
-    // Everything else reaches the server, which acts on it, and then the
-    // gateway, the connection, or the server's own answer fails the call.
     const reply = await downstream.fetch(downstream.url, init);
     if (answer === "pass" || answer === 401) return reply;
     if (answer === "huge-json" || answer === "huge-declared" || answer === "huge-sse") {
@@ -315,7 +283,6 @@ function setup(
       await reply.body?.cancel();
       return hugeAnswer((rpc as { id?: unknown }).id, false, huge, false, 500);
     }
-    // The handler ran, then the tool answers for call 2: "isError" names calls by `id`.
     if (answer === "isError" || answer === "isErrorLong") {
       if ((rpc.params as { arguments?: { id?: number } }).arguments?.id !== 2) return reply;
       await reply.body?.cancel();
@@ -344,7 +311,6 @@ function setup(
       const id = (rpc as { id?: unknown }).id;
       const eventId = answer === "huge-resume" ? "ev-1" : "ev-late";
       resumeAnswers.set(eventId, () => hugeAnswer(id, true, huge));
-      // A late resumption reconnects after 1.5 s, while other calls stream.
       return new Response(`retry: ${answer === "huge-resume" ? 10 : 1500}\nid: ${eventId}\ndata: \n\n`, {
         headers: { "content-type": "text/event-stream" },
       });
@@ -376,7 +342,6 @@ function setup(
     }
     if (answer === "unsupported") {
       answers.delete(name);
-      // The server now accepts only a 2025-era revision.
       return Response.json(
         {
           jsonrpc: "2.0",
@@ -389,8 +354,6 @@ function setup(
     if (answer === "reset") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
     if (answer === "timeout")
       throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } });
-    // The answer never arrives: the SDK's request deadline or the caller's
-    // signal ends the call, rejecting fetch with its reason.
     if (answer === "deadline") {
       const signal = init!.signal!;
       options.onApplied?.();
@@ -467,7 +430,6 @@ function setup(
       };
     };
   };
-  /** Run a program that calls one tool, catching its failure or not. */
   const program = async (
     caught: boolean,
     count = 1,
@@ -514,7 +476,6 @@ function setup(
   };
 }
 
-/** Exercise the URL-elicitation replay boundary with the same real downstream. */
 async function authRecoveryRow(surface: "program" | "call_tool") {
   const flow = setup({ overrideRead: true, public: true });
   flow.connector.startAuth = async () => ({ state: "auth_required", authorizationUrl: "https://auth.test/authorize" });
@@ -522,7 +483,7 @@ async function authRecoveryRow(surface: "program" | "call_tool") {
   const app = createTestConnecta({
     connectors: [flow.connector],
     storage: flow.storage,
-    vault: encryptedCredentialVault(flow.storage, CREDENTIAL_KEY),
+    vault: encryptedCredentialVault(flow.storage, TEST_VAULT_KEY),
     publicUrl: BASE,
     logger: "silent",
     auth: [fakeClerkAuth({ token: "alice", userId: "alice" })],
@@ -853,7 +814,6 @@ describe("remote MCP OAuth writes after a 401", () => {
           new ConnectorCallError("rate_limited", "Unsent preparation refusal.", { retryAfterMs: 50 }),
         );
       } else if (recover) {
-        // Model recovery/fallback issuing a fresh JSON-RPC id after failure.
         vi.spyOn(Client.prototype, "callTool").mockImplementation(async function (this: Client, params, options) {
           try {
             return (await this.request({ method: "tools/call", params }, options)) as never;
@@ -947,7 +907,6 @@ describe("remote MCP OAuth writes after a 401", () => {
     expect(flow.refreshes()).toBe(1);
     expect(flow.applied).toEqual([]);
 
-    // The explicit repeat is one new call on the refreshed grant.
     expect((await flow.outcome("create_item", { id: 1 })).error).toBeUndefined();
     expect(flow.sent("create_item").map((entry) => entry.authorization)).toEqual([
       `Bearer ${STALE}`,
@@ -970,7 +929,6 @@ describe("remote MCP OAuth writes after a 401", () => {
   });
 
   it("INV-9: a read sent once, answered 401, whose replay the dispatch deadline refuses after the refresh, is never recorded unsent", async () => {
-    // The refresh outlasts the call: the clock reads a minute later from the 401 on.
     let jump = 0;
     const real = Date.now.bind(Date);
     vi.spyOn(Date, "now").mockImplementation(() => real() + jump);
@@ -998,10 +956,8 @@ describe("remote MCP OAuth writes after a 401", () => {
         },
       },
     );
-    // The first send left with the stale grant; the refreshed replay never did.
     expect(flow.refreshes()).toBe(1);
     expect(flow.sent("list_items").map((entry) => entry.authorization)).toEqual([`Bearer ${STALE}`]);
-    // It went out once, so it is no gate refusal: dispatched, one attempt, never `cancelled`.
     expect(outcome).toMatchObject({ ok: false, dispatched: true, attempts: 1 });
     if (outcome.ok) throw new Error("expected the replay's refusal");
     expect(outcome.error.message).not.toBe("svc.list_items was not sent.");
@@ -1017,8 +973,6 @@ describe("remote MCP OAuth writes after a 401", () => {
       await flow.seedOAuth();
       flow.answers.set("create_item", 401);
       const failed = await flow.outcome("create_item", { id: 1 });
-      // The authorization verdict keeps its code and handoff, and says the
-      // write it followed has an unknown outcome.
       expect(failed.error).toMatchObject({
         code: "downstream_oauth_required",
         retryable: false,
@@ -1038,9 +992,6 @@ describe("remote MCP OAuth writes after a 401", () => {
       await flow.seedOAuth();
       flow.answers.set("create_item", 401);
       const result = await flow.program(caught);
-      // Catching the failure cannot make the program's result "done": the
-      // verdict is the result, as a direct call reports it, with the write
-      // counted unknown.
       expect(result.result).toBeUndefined();
       expect(result.error).toMatchObject({
         code: "downstream_oauth_required",
@@ -1066,7 +1017,6 @@ describe("remote MCP OAuth writes after a 401", () => {
     const failed = await flow.connector
       .callTool("create_item", { id: 1 }, flow.context({ signal: controller.signal }))
       .catch((error: unknown) => error);
-    // Renewal never succeeded, so the 401's authorization verdict stands.
     expect(failed).toMatchObject({ code: "downstream_oauth_required", retryable: false, writeOutcome: "unknown" });
     expect(flow.sent("create_item")).toHaveLength(1);
   });
@@ -1134,7 +1084,6 @@ describe("remote MCP writes and SSE resumption", () => {
 
 describe("remote MCP answers past the response byte bound", () => {
   const BOUND = 8 * 1024 * 1024;
-  // Read at most one generated chunk past the bound, and never to the end.
   const stoppedAtBound = (huge: { pulled: number; cancelled: boolean }) => {
     expect(huge.cancelled).toBe(true);
     expect(huge.pulled).toBeLessThanOrEqual(BOUND + 2 * HUGE_CHUNK.length);
@@ -1151,7 +1100,6 @@ describe("remote MCP answers past the response byte bound", () => {
       expect(write.error!.message).toContain("whether it took effect is unknown");
       expect(flow.sent("create_item")).toHaveLength(1);
       expect(flow.applied).toEqual(["create_item 1"]);
-      // A resumed answer stream is bounded and answered as the call it resumes.
       expect(flow.resumed()).toEqual(answer === "huge-resume" ? ["ev-1"] : []);
       stoppedAtBound(flow.huge);
     },
@@ -1179,7 +1127,6 @@ describe("remote MCP answers past the response byte bound", () => {
     const flow = setup({ standing: true, logger: spy.logger });
     const ctx = flow.context();
     await flow.connector.callTool!("list_items", {}, ctx);
-    // The stream asks to be reopened after 1 ms; give the SDK time to try many times.
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(flow.standingGets()).toBe(1);
     expect(flow.huge.cancelled).toBe(true);
@@ -1206,7 +1153,6 @@ describe("remote MCP answers past the response byte bound", () => {
     await closeConnectorScope(flow.connector, ctx);
   });
 
-  // Catalog processing of a 12 MiB listing takes several seconds; the transport is not the slow part.
   it(
     "a resumed tools/list page between the tool bound and the catalog ceiling keeps the catalog ceiling",
     { timeout: 30_000 },
@@ -1249,7 +1195,6 @@ describe("remote MCP answers past the response byte bound", () => {
       expect(read.error!.message).toContain(`answered "list_items" with more than ${BOUND} bytes`);
       expect(read.error!.message).toContain("Narrow the call");
       stoppedAtBound(flow.huge);
-      // A declared length past the bound is refused before its body is read.
       if (answer === "huge-declared") expect(flow.huge.pulled).toBeLessThan(HUGE_CHUNK.length);
 
       flow.huge.pulled = 0;
@@ -1267,7 +1212,6 @@ describe("remote MCP answers past the response byte bound", () => {
     async (answer) => {
       const flow = setup({ maxStashBytes: 16 * 1024 * 1024 });
       flow.answers.set("list_items", answer);
-      // The connector's own answer: result paging of 12 MiB is not under test here.
       const read = (await flow.connector.callTool!("list_items", {}, flow.context())) as {
         content: { type: string; text: string }[];
       };
@@ -1283,7 +1227,6 @@ describe("remote MCP writes and SDK recoveries under a new JSON-RPC id", () => {
   it("INV-9: a direct write with no definition is sent once when the server answers HeaderMismatch", async () => {
     const flow = setup({ versionNegotiation: "auto" });
     flow.answers.set("create_item", "mismatch");
-    // Outside an invocation, with nothing listed: no definition for the SDK.
     await expect(flow.connector.callTool("create_item", { id: 1 }, flow.context())).rejects.toMatchObject({
       retryable: false,
     });
@@ -1296,8 +1239,6 @@ describe("remote MCP writes and SDK recoveries under a new JSON-RPC id", () => {
     flow.answers.set("list_items", "mismatch");
     const ctx = flow.context();
     attachCallClassification(ctx, "read");
-    // A definition-free call has no source read proof. Its effective read
-    // classification cannot relax the fail-closed source class.
     await expect(flow.connector.callTool("list_items", {}, ctx)).rejects.toMatchObject({ retryable: false });
     expect(flow.sent("list_items")).toHaveLength(1);
     expect(flow.applied).toEqual(["list_items"]);
@@ -1360,7 +1301,6 @@ describe("remote MCP writes and SDK recoveries under a new JSON-RPC id", () => {
       writeOutcome: "unknown",
     });
     expect(flow.sent("list_items")).toHaveLength(0);
-    // A direct unlisted call is not proven read either.
     await expect(flow.connector.callTool("unlisted_tool", {}, flow.context())).rejects.toMatchObject({
       code: "connector_call_failed",
       retryable: false,
@@ -1399,7 +1339,6 @@ describe("remote MCP writes and SDK recoveries under a new JSON-RPC id", () => {
   });
 
   it("INV-9: whatever JSON-RPC id the SDK gives a second message for one write, it never leaves", async () => {
-    // Stand in for any SDK recovery that sends one call again as a new message.
     vi.spyOn(Client.prototype, "callTool").mockImplementation(async function (this: Client, params, options) {
       try {
         return (await this.request({ method: "tools/call", params }, options)) as never;
@@ -1418,7 +1357,6 @@ describe("remote MCP writes and SDK recoveries under a new JSON-RPC id", () => {
     expect(flow.sent("create_item")).toHaveLength(1);
     expect(flow.applied).toEqual(["create_item 1"]);
 
-    // A read's second message leaves.
     flow.answers.set("list_items", 502);
     await flow.outcome("list_items");
     expect(flow.sent("list_items")).toHaveLength(2);
@@ -1475,7 +1413,6 @@ describe("remote MCP writes whose tool answers isError", () => {
     expect(failure).toMatchObject({ address: "svc.create_item", code: "connector_call_failed", toolAnswered: true });
     expect(result.error.message.startsWith("svc.create_item answered: Vendor refused")).toBe(true);
     expect(JSON.stringify(result)).not.toContain("HEADER_CREDENTIAL");
-    // Each write left once, and this tool's handler ran even for the one it refused.
     expect(flow.sent("create_item")).toHaveLength(3);
     expect(flow.applied).toEqual(["create_item 1", "create_item 2", "create_item 3"]);
     expect(result).not.toHaveProperty("result");
@@ -1504,7 +1441,6 @@ describe("a long tool error holding an approval link", () => {
     expect(message).toContain("Read its target");
     expect(message).toContain("Give the user any approval link");
     expect(message).toContain("Do not rerun this program");
-    // The words appear once: the entry they came from points at the failure, not a copy.
     expect(unknownWrites).toEqual([{ address: "svc.create_item", code: "connector_call_failed", toolAnswered: true }]);
     expect(flow.sent("create_item")).toHaveLength(3);
   });
@@ -1571,8 +1507,6 @@ describe("remote MCP writes after an ambiguous failure", () => {
   );
 
   it("INV-9: a write answered a bare HTTP 400 on a modern verdict is unknown, and the renegotiation never resends it", async () => {
-    // The downgrade path: a gateway (or a server now refusing the modern era)
-    // answers 400 with no JSON-RPC error after the server acted.
     const flow = setup({ versionNegotiation: "auto" });
     const probes = () => flow.requests.filter((request) => request.headers.get("mcp-method") === "server/discover");
     expect((await flow.outcome("list_items")).error).toBeUndefined();
@@ -1587,7 +1521,6 @@ describe("remote MCP writes after an ambiguous failure", () => {
     });
     expect(flow.sent("create_item")).toHaveLength(1);
 
-    // A direct call reports the uncertainty itself.
     flow.answers.set("create_item", 400);
     const ctx = flow.context();
     await flow.connector.listTools(ctx);
@@ -1598,8 +1531,6 @@ describe("remote MCP writes after an ambiguous failure", () => {
     expect(direct).toMatchObject({ code: "connector_call_failed", retryable: false, writeOutcome: "unknown" });
     expect(flow.applied).toEqual(["list_items", "create_item 1", "create_item 2"]);
 
-    // The unrecognized 400 forgot the verdict: the next call probes again,
-    // and neither write is ever sent a second time.
     const before = probes().length;
     expect((await flow.outcome("list_items")).error).toBeUndefined();
     expect(probes().length).toBeGreaterThan(before);
@@ -1616,17 +1547,12 @@ describe("remote MCP writes after an ambiguous failure", () => {
     const refused = await flow.outcome("create_item", { id: 1 });
     expect(refused.error).toMatchObject({ retryable: false });
     expect(flow.sent("create_item")).toHaveLength(1);
-    // The verdict no longer names a version the server accepts: the next call
-    // probes again, and the refused write is never sent a second time.
     expect((await flow.outcome("list_items")).error).toBeUndefined();
     expect(probes()).toHaveLength(2);
     expect(flow.sent("create_item")).toHaveLength(1);
   });
 
-  it("INV-9: a write whose send reports a refused connection is unknown; a read stays retryable", async () => {
-    // fetch can hide earlier attempts behind its last one (a 421 or HTTP/2
-    // refused-stream resend, a retrying dispatcher), so a refusal proves
-    // nothing about the write.
+  it("INV-9: a write whose send reports a refused connection is unknown, since fetch may have resent it (421, HTTP/2 refused stream); a read stays retryable", async () => {
     const flow = setup();
     flow.answers.set("create_item", "refused");
     const write = await flow.outcome("create_item", { id: 1 });
@@ -1639,10 +1565,8 @@ describe("remote MCP writes after an ambiguous failure", () => {
   });
 
   it("INV-9: a direct write that timed out after the server acted is unknown, never retryable, and stays a timeout", async () => {
-    // A direct callTool has no invocation to report its timeout unknown.
     const flow = setup();
     const ctx = flow.context();
-    // Listed hints classify the direct read as one.
     await flow.connector.listTools(ctx);
     flow.answers.set("create_item", "timeout");
     const direct = (name: string, args: Record<string, unknown>) =>
@@ -1660,13 +1584,11 @@ describe("remote MCP writes after an ambiguous failure", () => {
     });
     expect(flow.applied).toEqual(["create_item 1"]);
 
-    // Control: a direct read's timeout stays retryable.
     flow.answers.set("list_items", "timeout");
     const read = await direct("list_items", {});
     expect(read).toMatchObject({ code: "unavailable", retryable: true, details: { code: "UND_ERR_HEADERS_TIMEOUT" } });
     expect(read.writeOutcome).toBeUndefined();
 
-    // Control: a served write's timeout is unchanged; the invocation reports it.
     const served = await flow.outcome("create_item", { id: 2 });
     expect(served.error).toMatchObject({
       code: "write_outcome_unknown",
@@ -1677,8 +1599,6 @@ describe("remote MCP writes after an ambiguous failure", () => {
     expect(flow.applied).toEqual(["create_item 1", "list_items", "create_item 2"]);
   });
   it("INV-9: a direct write the SDK's request deadline ended after the server acted is unknown and never retryable", async () => {
-    // The SDK's own deadline fails the call with `code: "timeout"`, which no
-    // common-code filter may let past as retryable: each repeat applies again.
     const flow = setup();
     const ctx = flow.context({ timeoutMs: 100 });
     await flow.connector.listTools(ctx);
@@ -1699,12 +1619,10 @@ describe("remote MCP writes after an ambiguous failure", () => {
       });
     expect(flow.applied).toEqual(["create_item 1", "create_item 2"]);
 
-    // Control: a direct read's deadline stays retryable.
     const read = await direct("list_items", {});
     expect(read).toMatchObject({ code: "timeout", retryable: true });
     expect(read.writeOutcome).toBeUndefined();
 
-    // Control: a served write's deadline is unchanged; the invocation reports it.
     const served = await new InvocationService(flow.registry, new CatalogService(flow.registry, BASE)).invoke(
       "svc.create_item",
       { id: 3 },
@@ -1737,8 +1655,6 @@ describe("remote MCP writes after an ambiguous failure", () => {
     controller.abort(reason);
     const error = await pending;
     expect(error).toMatchObject({ retryable: false, writeOutcome: "unknown", details: { name: "Error" } });
-    // The boundary's output redaction (#911) returns a copy of every error it
-    // checked, the cause included: the same class and text, not the object.
     expect(error.cause).toBeInstanceOf(Error);
     expect((error.cause as Error).message).toBe(reason.message);
   });

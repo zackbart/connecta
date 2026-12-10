@@ -1,3 +1,4 @@
+import { isRecord } from "../json.js";
 import { asRecord } from "../json.js";
 /**
  * A Google service account acting as itself or for Workspace users through
@@ -22,6 +23,7 @@ import { asRecord } from "../json.js";
  * and the scopes — both are configuration a reader needs to fix the grant —
  * and never the material that proves it.
  */
+import { encodeBase64url } from "../../../bytes.js";
 import { guardedFetch, retryAfterMs, type GuardedTransport } from "../../../connectors/guarded-fetch.js";
 import { ConnectorCallError, resendAdvice, resendAdviceOf, type ConnectorCallErrorCode } from "../../../errors.js";
 import type { ConnectorContext } from "../../../types.js";
@@ -245,8 +247,8 @@ export function parseServiceAccount(owner: string, input: unknown): ServiceAccou
       );
     }
     fromFile = true;
-  } else if (input && typeof input === "object" && !Array.isArray(input)) {
-    record = input as Record<string, unknown>;
+  } else if (isRecord(input)) {
+    record = input;
   } else {
     throw new Error(`${owner} requires serviceAccount: { clientEmail, privateKey } or the JSON key file's text.`);
   }
@@ -272,14 +274,6 @@ export function parseServiceAccount(owner: string, input: unknown): ServiceAccou
 // --- Signing --------------------------------------------------------------------
 
 const encoder = new TextEncoder();
-
-function base64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
 
 /** One import per key per isolate; a failed import is retried, not cached. */
 const signingKeys = new WeakMap<ServiceAccountKey, Promise<CryptoKey>>();
@@ -309,8 +303,8 @@ async function signAssertion(
   scopes: readonly string[],
   nowSeconds: number,
 ): Promise<string> {
-  const header = base64Url(encoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
-  const claims = base64Url(
+  const header = encodeBase64url(encoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const claims = encodeBase64url(
     encoder.encode(
       JSON.stringify({
         iss: account.clientEmail,
@@ -324,7 +318,7 @@ async function signAssertion(
   );
   const input = `${header}.${claims}`;
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", await signingKey(account), encoder.encode(input));
-  return `${input}.${base64Url(new Uint8Array(signature))}`;
+  return `${input}.${encodeBase64url(new Uint8Array(signature))}`;
 }
 
 // --- Token exchange --------------------------------------------------------------

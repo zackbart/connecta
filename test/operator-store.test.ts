@@ -1562,7 +1562,7 @@ describe("actions revalidate at dispatch", () => {
   });
 });
 
-describe("token mutations compare and swap on the slot revision (P3b, #837)", () => {
+describe("token mutations compare and swap on the slot revision (#837)", () => {
   const simon = {
     name: "simon-ada",
     state: "issued" as const,
@@ -1653,7 +1653,7 @@ describe("token mutations compare and swap on the slot revision (P3b, #837)", ()
   });
 });
 
-describe("review round 4: one generation fence per agent slot", () => {
+describe("one generation fence per agent slot", () => {
   // Every slot carries a revision since P3b (#837); the defaults match the frozen contract's triage.
   const triageNone = (revision = "triageNoneRevision0000") => ({ name: "triage", state: "none", revision });
   const triageIssued = (issuedAt = NOW, revision = "triageIssuedRevision00") => ({
@@ -1665,7 +1665,7 @@ describe("review round 4: one generation fence per agent slot", () => {
   const writes = (mock: ReturnType<typeof vi.fn>) =>
     mock.mock.calls.filter(([, init]) => ["POST", "DELETE"].includes((init as RequestInit | undefined)?.method ?? ""));
 
-  it("review: a late mutation success must not replace a newer list revision", async () => {
+  it("a late mutation success must not replace a newer list revision", async () => {
     const loaded = await loadStore({ id: "session", getToken: async () => "token" });
     const { store, fetchMock, window } = loaded;
     await bootMaintainer(loaded);
@@ -1696,7 +1696,7 @@ describe("review round 4: one generation fence per agent slot", () => {
     { token: "", agent: triageIssued() },
     { token: "cta_a", agent: { name: "triage", state: "issued" } },
     { token: "cta_a", agent: triageNone() },
-  ])("review: malformed 200 does not resolve a slot: %j", async (payload) => {
+  ])("malformed 200 does not resolve a slot: %j", async (payload) => {
     const loaded = await loadStore({ id: "session", getToken: async () => "token" });
     const { store, fetchMock } = loaded;
     await bootMaintainer(loaded);
@@ -1708,7 +1708,7 @@ describe("review round 4: one generation fence per agent slot", () => {
   });
 });
 
-describe("round 5 independent review probes", () => {
+describe("stale identities and superseded secrets stay bound to the request that made them", () => {
   const none = { name: "triage", state: "none", revision: "r0" };
   const issued = { name: "triage", state: "issued", issuedAt: NOW, revision: "r1" };
   const writes = (mock: ReturnType<typeof vi.fn>) =>

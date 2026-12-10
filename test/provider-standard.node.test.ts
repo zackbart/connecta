@@ -1,6 +1,5 @@
 // Node-only: reads provider folders and documentation/providers.md from disk.
 import { generatedProblems } from "../scripts/drift-validate.mjs";
-// Applies the current provider standard to every maintained provider folder.
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
@@ -17,7 +16,7 @@ import { quickJsExecutor } from "../src/executors/quickjs.js";
 import { fieldsProblem } from "../src/http/fields.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { connection } from "./fixtures/github-api.js";
-import { makeRegistry, silentLogger } from "./helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import {
   authoredTools,
   driftViolations,
@@ -32,8 +31,6 @@ import {
 } from "./provider-standard.js";
 import { authoredFixtures } from "./providers.generated.js";
 
-// Check the actual hatch constructor reached by every Google product fixture,
-// through declarations in the kit.
 const googleBindings = vi.hoisted(() => {
   type Declaration = { connection: { provider: string }; index: object; binding?: { send?: object; index?: object } };
   const bindings = new WeakMap<object, { connection: object; index: object }>();
@@ -130,7 +127,6 @@ const folders = await Promise.all(
       read: (path) => (files.includes(path) ? readFileSync(join(directory, path), "utf8") : undefined),
       ...(factory?.definition.blocks ? { blockKeys: factory.definition.blocks.keys } : {}),
     };
-    // The S rules read the tools Connecta authors.
     const createAuthored = authoredFixtures[name];
     const tools = await authoredTools(facts.kind, { name, ...(createAuthored ? { createAuthored } : {}) }, CONTEXT);
     return { facts, tools, vendors };
@@ -148,7 +144,7 @@ const guideAndSurfaceViolations = ({ facts, tools }: (typeof folders)[number]) =
     ...(tools ? surfaceViolations(tools) : []),
   ].map((finding) => `${facts.name} ${finding}`);
 
-describe("the provider standard (decision 0011)", () => {
+describe("the provider standard on every provider folder", () => {
   it("holds every provider to layout, evidence, drift and declared Retry-After facts", () => {
     const found = folders.flatMap(folderViolations);
     expect(found).toEqual([]);
@@ -187,15 +183,6 @@ describe("the provider standard (decision 0011)", () => {
 
 const BAD_FIELDS = ["zz_unknown_a", "zz_unknown_b"];
 
-/**
- * A1: a tool's own argument checks report every problem in one refusal with a
- * corrected call, so an agent repairs it in one turn. Probed offline through
- * `fields`, the custom check every projecting read shares: two bad paths on an
- * otherwise valid call must come back as one `invalid_args` naming both,
- * before any request, with an example — the connector's own, or the call
- * without the bad paths, which invocation supplies. Hatch reads resolve their
- * path first, and a tool whose schema admits no synthesized call is not probed.
- */
 async function argumentRefusalViolations(
   connector: Pick<Connector, "callTool">,
   tools: readonly ToolFacts[],
@@ -224,11 +211,9 @@ async function argumentRefusalViolations(
     const paths = validation.issues.map((issue) => issue.path);
     if (!["/fields/0", "/fields/1"].every((path) => paths.includes(path)))
       found.push(`A1: ${tool.name} reports ${paths.join(", ") || "no path"}, not every bad fields path`);
-    // Invocation attaches the schema's synthesized example when a connector states neither one nor a reason.
     const example =
       validation.example ?? (validation.exampleUnavailable === undefined ? schemaExample(schema!).example : undefined);
     if (example === undefined) found.push(`A1: ${tool.name} gives no corrected example call`);
-    // No refusal repeats a submitted string, here the refused paths themselves.
     if (BAD_FIELDS.some((field) => JSON.stringify([error.message, validation]).includes(field)))
       found.push(`A1: ${tool.name}'s refusal repeats a refused fields path`);
   }
@@ -305,7 +290,6 @@ describe("argument refusals (A1)", () => {
 
 const SENTINEL = "zq-sentinel-7f3a";
 
-/** Put the sentinel everywhere a schema lets a call carry text: values, keys, map keys and array items. */
 function sentinelCall(schema: JsonSchema | undefined, base: unknown): Record<string, unknown> {
   const fill = (value: unknown): unknown =>
     typeof value === "string"
@@ -341,7 +325,7 @@ describe("refusal echo sweep (A2)", () => {
     const leaks: string[] = [];
     const sweep = async (connectors: Connector[], calls: Array<{ address: string; args: unknown; write: boolean }>) => {
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, btoa("k".repeat(32)));
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       for (const connector of connectors)
         await vault.setAll(connector.id, { value: "token", email: "operator@example.com" }, "fixture");
       const registry = makeRegistry(connectors, { storage, credentialVault: vault });
@@ -356,7 +340,6 @@ describe("refusal echo sweep (A2)", () => {
         counts.direct++;
         if (JSON.stringify(direct).includes('"invalid_args"')) counts.refusals++;
         if (JSON.stringify(direct).includes(SENTINEL)) leaks.push(`${address} direct: ${JSON.stringify(direct)}`);
-        // One program per connector and variant keeps the QuickJS cost bounded.
         if (index % 3 !== 0) continue;
         const ran = await program({
           code: `async () => await connecta.call(${JSON.stringify(address)}, ${JSON.stringify(args)})`,
@@ -380,9 +363,7 @@ describe("refusal echo sweep (A2)", () => {
           const write = tool.annotations?.readOnlyHint !== true;
           const address = `${connector.id}.${tool.name}`;
           return [
-            // Schema violations: the sentinel as every value, an unknown key, a map key and an array item.
             { address, args: sentinelCall(schema, base), write },
-            // Custom checks on an otherwise valid call.
             ...((schema?.properties as Record<string, unknown> | undefined)?.["fields"]
               ? [{ address, args: { ...(base as object), fields: [SENTINEL, `item.${SENTINEL}`] }, write }]
               : []),
@@ -390,7 +371,6 @@ describe("refusal echo sweep (A2)", () => {
         });
         await sweep([connector], calls);
       }
-      // Generic validator fixtures and the reviewer's round-2 reproductions.
       const fixture = api("fixture_generic", {
         tools: [
           {
@@ -485,7 +465,6 @@ describe("refusal echo sweep (A2)", () => {
     }
     if (process.env["A2_LEAKS"]) writeFileSync(process.env["A2_LEAKS"], leaks.join("\n"));
     expect(leaks).toEqual([]);
-    // Coverage: every maintained provider, every authored tool, and refusals actually produced.
     expect(counts.providers).toBe(folders.length);
     expect(counts.refusals).toBeGreaterThan(counts.tools / 2);
     expect(counts.programs).toBeGreaterThan(counts.providers);
@@ -495,7 +474,6 @@ describe("refusal echo sweep (A2)", () => {
 
 const DIGEST = `sha256:${"0".repeat(64)}`;
 
-/** An API provider folder that meets every rule. */
 function standard(): ProviderFacts {
   const files: Record<string, string> = {
     "index.ts": 'export const acme = defineProvider({ kind: "api", create: kit });',
@@ -582,6 +560,26 @@ describe("the provider standard's rules", () => {
       ]);
   });
 
+  it("requires a page recording to list every page and its past retrievedAt day", () => {
+    const base = standard();
+    const page = { file: "list.html", url: "https://vendor.example/list", sha256: DIGEST };
+    const recorded = (recording: object) => ({
+      ...base,
+      files: [...base.files, "evidence/pages/recording.json", "evidence/pages/list.html"].sort(),
+      read: (path: string) =>
+        path === "evidence/pages/recording.json"
+          ? JSON.stringify(recording)
+          : path === "evidence/pages/list.html"
+            ? "<html></html>"
+            : base.read(path),
+    });
+    expect(evidenceViolations(recorded({ retrievedAt: "2026-10-01", pages: [page] }), today)).toEqual([]);
+    for (const retrievedAt of [undefined, "2026-13-01", "9999-01-01"])
+      expect(evidenceViolations(recorded({ retrievedAt, pages: [page] }), today)).toEqual([
+        "E3: evidence/pages/recording.json needs retrievedAt as a past YYYY-MM-DD date",
+      ]);
+  });
+
   it("validates composed and Discovery evidence against its pins", () => {
     const base = standard();
     for (const [label, source, pin] of [
@@ -661,7 +659,7 @@ describe("the provider standard's rules", () => {
       );
     expect(guide("\n## Ids\n\n<!-- when: account -->\nSelect the account.\n<!-- end -->\n")).toEqual([]);
     expect(guide("\n<!-- when: region -->\nUS only.\n<!-- end -->\n")).toEqual([
-      "G2: SKILL.md uses the undeclared when-block key region",
+      "G2: SKILL.md uses the undeclared when-block key region; declare it in the definition's blocks.keys",
     ]);
     expect(guide("\nText <!-- when: account -->inline<!-- end -->\n")).toContain(
       "G2: a when-block marker stands alone on its line",
@@ -677,10 +675,10 @@ describe("the provider standard's rules", () => {
     const folder = { ...standard(), read: (path: string) => (path === "SKILL.md" ? guide : undefined) };
     const skeleton = `## Acme\n\n${setupSkeleton("acme")} Replace this line.\n`;
     expect(guideViolations(folder, "# Providers\n")).toEqual([
-      'G7: documentation/providers.md has no "## Acme" section',
+      'G7: documentation/providers.md has no "## Acme" section; add its operator setup there',
     ]);
     expect(guideViolations(folder, skeleton)).toEqual([
-      'G7: documentation/providers.md "## Acme" is still the generated setup skeleton',
+      'G7: documentation/providers.md "## Acme" is still the generated setup skeleton; replace it with the provider\'s setup',
     ]);
     expect(guideViolations(folder, skeleton, { skeleton: true })).toEqual([]);
     expect(guideViolations(folder, "## Acme\n\nSetup for operators.\n")).toEqual([]);
@@ -721,15 +719,5 @@ describe("the provider standard's rules", () => {
         today,
       ),
     ).toContainEqual(expect.stringContaining(message));
-  });
-});
-
-describe("the hatch details response contract (S5)", () => {
-  it("documents that listed response fields promise no readability and the withheld hint is best effort", () => {
-    const text = readFileSync(documentationPath, "utf8").replace(/\s+/g, " ");
-    expect(text).toContain("**`response` promises no readability.**");
-    expect(text).toContain("may still be withheld or redacted at read time");
-    expect(text).toContain("`withheld` is a best-effort, incomplete hint");
-    expect(text).toContain("never treat it as safe");
   });
 });

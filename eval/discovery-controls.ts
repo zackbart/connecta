@@ -1,11 +1,3 @@
-/**
- * `pnpm run eval:selftest --discovery-only [--targets node,worker] [--arms six,native] [--tasks a,b]`
- *
- * No model. Every hard-discovery task's scripted reference passes on every arm
- * and target, with padding mixed in; a no-op, a fabricated answer, a duplicate
- * write and a plausible wrong route played against real fakes all fail; and a
- * program that reduces every read to meaningless fields still passes.
- */
 import assert from "node:assert/strict";
 import { playReference } from "./agent/reference.js";
 import { restoreGradeInputs, saveGradeInputs, type SavedGradeInputs } from "./agent/saved.js";
@@ -52,7 +44,6 @@ function gradeSaved(task: ActiveTask, saved: SavedGradeInputs, surface: Surface)
   return gradeTask(task, restored, surface, "outcome");
 }
 
-/** Nothing happened: fresh state, no calls and no programs, keeping only a final answer. */
 function untouched(saved: SavedGradeInputs, finalAnswer: string): SavedGradeInputs {
   const empty = structuredClone(saved);
   empty.world.calls = [];
@@ -63,7 +54,6 @@ function untouched(saved: SavedGradeInputs, finalAnswer: string): SavedGradeInpu
   return empty;
 }
 
-/** Every read goes through a program that reduces it to fields no grader could name. */
 function reduced(reference: ActiveTask["reference"]): ActiveTask["reference"] {
   return (ctx: ReferenceContext) =>
     reference({

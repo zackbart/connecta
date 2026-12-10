@@ -18,6 +18,7 @@ import {
   makeRegistry,
   required,
   silentLogger,
+  TEST_VAULT_KEY,
 } from "./helpers.js";
 
 beforeEach(() => {
@@ -26,21 +27,12 @@ beforeEach(() => {
 
 const BASE = "https://connecta.test";
 const URL_UNDER_TEST = "https://downstream.test/mcp";
-const CREDENTIAL_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
-/** One captured downstream request: who it claimed to be, and what it asked. */
 interface Captured {
   headers: Headers;
   body: string;
 }
 
-/**
- * Serve a real MCP downstream over a stubbed global fetch.
- *
- * The credential shape is only observable on the wire, so these tests use the
- * connector's own transport rather than the `_transportFactory` seam — the
- * seam bypasses exactly the header assembly under test.
- */
 function serveDownstream(): Captured[] {
   const captured: Captured[] = [];
   const downstream = httpDownstream(
@@ -68,11 +60,6 @@ function serveDownstream(): Captured[] {
   return captured;
 }
 
-/**
- * Authorization values from the requests that opened a session — the 2026
- * `server/discover` probe or the legacy `initialize` handshake. One entry per
- * connect, which is what makes a reconnect visible.
- */
 function sessionOpenAuthorizations(captured: Captured[]): (string | null)[] {
   return captured
     .filter(
@@ -81,7 +68,6 @@ function sessionOpenAuthorizations(captured: Captured[]): (string | null)[] {
     .map((entry) => entry.headers.get("authorization"));
 }
 
-/** A context whose vault answer can change between calls, like a rotation. */
 function credentialCtx(read: () => string | null): ConnectorContext {
   return {
     storage: memoryStorage(),
@@ -97,7 +83,6 @@ function credentialCtx(read: () => string | null): ConnectorContext {
   };
 }
 
-/** A context with no configured vault. */
 function vaultlessCtx(): ConnectorContext {
   return connectorContext();
 }
@@ -230,7 +215,6 @@ describe("remoteMcp() credential auth — rotation", () => {
     await connector.listTools(ctx);
     expect(sessionOpenAuthorizations(captured)).toEqual(["Bearer first-secret"]);
 
-    // An operator saved a replacement between two calls of one request scope.
     stored = "second-secret";
     await connector.listTools(ctx);
     await connector.closeScope?.(ctx);
@@ -310,7 +294,6 @@ describe("remoteMcp() credential auth — rotation", () => {
 describe("remoteMcp() credential auth — a value a header cannot carry", () => {
   const MALFORMED = "sk_live_TOPSECRET\nmore\r";
 
-  /** Every fragment of the stored value that must appear on no surface. */
   function assertNoLeak(text: string): void {
     expect(text).not.toContain("TOPSECRET");
     expect(text).not.toContain("sk_live_");
@@ -334,7 +317,6 @@ describe("remoteMcp() credential auth — a value a header cannot carry", () => 
     expect((err as Error).message).toContain("re-enter it in this connection in the operator UI");
     expect((err as Error).message).toContain("authorize_connector");
     assertNoLeak((err as Error).message);
-    // Nothing reached the downstream: the check runs before any transport.
     expect(captured).toHaveLength(0);
   });
 
@@ -370,14 +352,13 @@ describe("remoteMcp() credential auth — a value a header cannot carry", () => 
       auth: { type: "credential" },
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("down", MALFORMED, "user_1");
     const registry = makeRegistry([connector], {
       storage,
       credentialVault: vault,
     });
 
-    // 1. The call_tool result — the one that leaves the host for the model.
     const activity = activitySink();
     const result = await createMetaTools(registry, BASE, {
       activity: activity.activity,
@@ -388,16 +369,12 @@ describe("remoteMcp() credential auth — a value a header cannot carry", () => 
     expect(result.isError).toBe(true);
     assertNoLeak(JSON.stringify(result));
 
-    // 2. Connector status, which the operator page renders.
     assertNoLeak(JSON.stringify(await registry.statusFor("down", BASE)));
 
-    // 3. The connection's credential Test result.
     assertNoLeak(JSON.stringify(await connector.testCredential!(MALFORMED, registry.contextFor("down", BASE))));
 
-    // 4. The payload-free activity event.
     assertNoLeak(JSON.stringify(activity.events));
 
-    // 5. The thrown error itself, whatever catches it next.
     const err = await connector.callTool("echo", { text: "hi" }, registry.contextFor("down", BASE)).then(
       () => null,
       (error: unknown) => error,
@@ -436,7 +413,7 @@ describe("remoteMcp() credential auth — the Test action", () => {
         connector.testCredential = (value, ctx) => testCredential(value, { ...ctx });
       }
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("down", "stored-secret", "operator");
       const connecta = createTestConnecta({
         connectors: [connector],
@@ -468,7 +445,6 @@ describe("remoteMcp() credential auth — the Test action", () => {
         ]);
         expect(result, "cleanup must finish within the route's bounded window").toBeDefined();
         expect(result!.status).toBe(200);
-        // A downstream 500 is a failure connecta cannot narrow further.
         expect(await result!.json()).toEqual(ok ? { ok } : { ok, failure: "failed" });
         expect(closeScope).toHaveBeenCalledTimes(1);
         if (ok) expect(sessionOpenAuthorizations(captured)).toEqual(["Bearer stored-secret"]);
@@ -491,10 +467,6 @@ describe("remoteMcp() credential auth — cleartext destination", () => {
 });
 
 describe("remoteMcp() credential auth — through the deployment", () => {
-  // Each call builds a fresh context, so each gets its own request scope and
-  // its own connect — the digest path is not what reconnects here. What this
-  // asserts is that the registry hands the vault through, and that a value
-  // saved between two requests is the one the next request sends.
   it("hands the vault through, so each request sends what is saved now", async () => {
     const captured = serveDownstream();
     const connector = remoteMcp("down", {
@@ -502,7 +474,7 @@ describe("remoteMcp() credential auth — through the deployment", () => {
       auth: { type: "credential" },
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     const registry = makeRegistry([connector], {
       storage,
       credentialVault: vault,
@@ -534,7 +506,7 @@ describe("remoteMcp() credential auth — through the deployment", () => {
       },
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("down", "do-not-return-this-secret", "user_1");
     const mt = createMetaTools(makeRegistry([connector], { storage, credentialVault: vault }), BASE, {
       credentialHandoffUrl: new URL("/", BASE).toString(),
@@ -571,7 +543,6 @@ describe("remoteMcp() downstream OAuth — sealed at rest through the deployment
   const RESOURCE_METADATA = "https://downstream.test/.well-known/oauth-protected-resource/mcp";
   const SECRETS = ["e2e-access-token", "e2e-refresh-token", "e2e-client-secret"];
 
-  /** The downstream MCP behind a stub authorization server, over global fetch. */
   function serveOAuthDownstream(): { verifiers: string[] } {
     const verifiers: string[] = [];
     const downstream = httpDownstream((server) => {
@@ -661,7 +632,7 @@ describe("remoteMcp() downstream OAuth — sealed at rest through the deployment
     const connecta = createTestConnecta({
       connectors: [remoteMcp("svc", { url: URL_UNDER_TEST, auth: { type: "oauth" } })],
       storage,
-      vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       auth: operator,
       maintainers: ["user_1"],
       publicUrl: BASE,
@@ -681,10 +652,6 @@ describe("remoteMcp() downstream OAuth — sealed at rest through the deployment
           value: required((await storage.get(key)) ?? undefined),
         })),
       );
-    /**
-     * The sealed records present now: the grant's body and each pending
-     * consent's whole flow, every one of them ciphertext.
-     */
     const sealedKinds = async () => {
       const kinds: string[] = [];
       for (const { key, value } of await stored()) {
@@ -725,7 +692,6 @@ describe("remoteMcp() downstream OAuth — sealed at rest through the deployment
     );
     expect(callback.status).toBe(200);
     expect(verifiers).toHaveLength(1);
-    // The claimed consent keeps nothing but its epoch.
     expect(await sealedKinds()).toEqual(["grant"]);
 
     for (const { value } of await stored()) {
@@ -734,7 +700,6 @@ describe("remoteMcp() downstream OAuth — sealed at rest through the deployment
       }
     }
 
-    // The sealed grant is still the one the connector uses.
     const data = (await (
       await fetchTestUiDetails(
         connecta,
@@ -747,7 +712,6 @@ describe("remoteMcp() downstream OAuth — sealed at rest through the deployment
   });
 });
 
-/** The connector's operator detail row: its shown status and last verification. */
 async function detailRow(registry: Parameters<typeof buildUiData>[0], id: string, vault?: CredentialVault) {
   const data = await buildUiData(registry, BASE, { name: "test", version: "0" }, vault);
   return data.connectors.find((connector) => connector.id === id)!;
@@ -757,10 +721,6 @@ describe("remoteMcp() credential auth — test then save", () => {
   const STORED = "stored-secret-value";
   const CANDIDATE = "candidate-secret-value";
 
-  /**
-   * The real downstream answers the stored value; a candidate meets `mode`.
-   * `ok` serves the candidate too.
-   */
   type Gate = "ok" | "rejected" | "scope" | "unreachable" | "timeout";
   function serveGated(initial: Gate): { captured: Captured[]; recover: () => void } {
     let mode = initial;
@@ -784,7 +744,7 @@ describe("remoteMcp() credential auth — test then save", () => {
   async function deployment(versionNegotiation: "legacy" | "auto") {
     const connector = remoteMcp("down", { url: URL_UNDER_TEST, auth: { type: "credential" }, versionNegotiation });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("down", STORED, "operator");
     const logged: unknown[] = [];
     const logger = {
@@ -816,7 +776,6 @@ describe("remoteMcp() credential auth — test then save", () => {
           body: JSON.stringify(body),
         }),
       );
-    // Every stored byte and every log line, for secret scans.
     const everything = async () =>
       JSON.stringify([
         await Promise.all((await storage.list("")).map(async (key) => [key, await storage.get(key)])),
@@ -845,10 +804,8 @@ describe("remoteMcp() credential auth — test then save", () => {
     expect(text).not.toContain(CANDIDATE);
     await expect(vault.getAll("down")).resolves.toEqual({ value: STORED });
     expect(await everything()).not.toContain(CANDIDATE);
-    // Nothing was recorded about a value that was never stored.
     expect((await detailRow(connecta.registry, "down", vault)).verification).toBeUndefined();
 
-    // The vendor being down never blocks a replacement.
     gate.recover();
     const anyway = await put({ value: CANDIDATE, verify: "skip" });
     const saved = (await anyway.json()) as any;
@@ -870,14 +827,12 @@ describe("remoteMcp() credential auth — test then save", () => {
       const body = (await response.json()) as any;
       expect(body).toMatchObject({ saved: true, verification: { outcome: "ok" } });
       await expect(vault.getAll("down")).resolves.toEqual({ value: CANDIDATE });
-      // The test connected with the candidate, never the stored value.
       expect(sessionOpenAuthorizations(captured)).toEqual([`Bearer ${CANDIDATE}`]);
       expect(await detailRow(connecta.registry, "down", vault)).toMatchObject({
         status: "ok",
         verification: { outcome: "ok" },
       });
 
-      // A later plain save replaces the value, and with it the verification.
       await put({ value: "another-secret-value" });
       expect((await detailRow(connecta.registry, "down", vault)).verification).toMatchObject({ outcome: "unverified" });
     },
@@ -901,7 +856,6 @@ describe("remoteMcp() credential auth — test then save", () => {
     expect(bad).toEqual({ saved: false, failure: "rejected" });
     expect(good).toMatchObject({ saved: true, verification: { outcome: "ok" } });
     await expect(vault.getAll("down")).resolves.toEqual({ value: GOOD });
-    // The refused candidate never reached the session the passing one opened.
     expect(sessionOpenAuthorizations(captured)).toEqual([`Bearer ${GOOD}`]);
   });
 
@@ -915,7 +869,6 @@ describe("remoteMcp() credential auth — test then save", () => {
     await expect(test()).resolves.toEqual({ ok: true });
     expect((await detailRow(connecta.registry, "down", vault)).verification).toMatchObject({ outcome: "ok" });
 
-    // The stored value stops working: Test records the class it saw.
     await vault.set("down", CANDIDATE, "operator");
     expect((await detailRow(connecta.registry, "down", vault)).verification).toBeUndefined();
     await expect(test()).resolves.toEqual({ ok: false, failure: "rejected" });

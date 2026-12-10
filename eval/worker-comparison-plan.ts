@@ -1,4 +1,3 @@
-/** Fixed before model trials; never select tasks from observed scores. */
 import { COMPARISON_TASKS, ACTIVE_TASKS } from "./tasks/index.js";
 import { workerRefusal } from "./deploy/targets.js";
 import { NO_CODE_CAPABILITY_MISMATCHES } from "./tasks/surface.js";
@@ -30,10 +29,6 @@ export const WORKER_COMPARISON = [
     largeCatalog: true,
   })),
 ];
-/**
- * Applies the first sentence of eval/README.md's Worker decision rule to one paired batch. A partial roster
- * says so rather than reading as a decision, and every excluded task is named.
- */
 export function noCodeDecisionLines(
   native: AgentResultFile,
   noCode: AgentResultFile,
@@ -46,7 +41,6 @@ export function noCodeDecisionLines(
   const reductions = new Set(
     comparable.filter((row) => row.category === "reduction/join" || row.category === "paging").map((row) => row.id),
   );
-  // Tasks outside the preregistered roster stay in ordinary arm reporting, never in this score.
   const roster = new Set(comparable.map((row) => row.id));
   const included = (trial: TrialResult) => ran.has(trial.task) && roster.has(trial.task);
   const arm = (label: string, file: AgentResultFile, passed: (trial: TrialResult) => boolean) => {

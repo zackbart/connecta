@@ -2,7 +2,7 @@ import { Routes, routePhrases } from "../../agent-routes.js";
 import { pathWithholds } from "../_shared/rest/value-safety.js";
 import { asRecord } from "../_shared/json.js";
 // Overflow v3: reviewed vendor declarations, derived operation index and paging contracts.
-// Public input: staging OpenAPI 3.0; exact retrieval and known upstream drift are in evidence/review.md.
+// Public input: staging OpenAPI 3.0; its known errors are in evidence/review.md.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError } from "../../errors.js";
 import { Refusal, UnreadableBody, type HttpFailure, type VendorErrors } from "../../http/errors.js";

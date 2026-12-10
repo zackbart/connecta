@@ -6,6 +6,7 @@ import {
   toConnectorCallError,
   withClassifierFacts,
 } from "../../../http/errors.js";
+import { record } from "../../_shared/json.js";
 import { errors, rejectedToken } from "../api.js";
 import type { ConnectorContext } from "../../../types.js";
 import { appJwt, privateKeyDer } from "./key.js";
@@ -53,10 +54,6 @@ const MAX_NAMED = 3;
 function boundedSet<T>(map: Map<string, T>, key: string, value: T): void {
   if (!map.has(key) && map.size >= MAX_ENTRIES) map.delete(map.keys().next().value!);
   map.set(key, value);
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 const ACCESS: Readonly<Record<string, number>> = { read: 1, write: 2, admin: 3 };

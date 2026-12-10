@@ -16,7 +16,6 @@ export async function probeRemoteAttempt(
   const connector = remoteMcp("remote", { url: `${origin}/mcp`, versionNegotiation: options.versionNegotiation ?? "legacy", headers: { "x-probe": "fixture", ...options.headers } });
   const registry = makeRegistry([connector]);
   const ctx = registry.contextFor("remote", "https://connecta.example", undefined, { signal: options.signal ?? AbortSignal.timeout(10_000) });
-  // Ordinary writes exercise the direct edge too, including its abort verdict.
   if (operation !== "write") attachCallClassification(ctx, operation === "effective-write" ? "write" : "read");
   let result: unknown;
   let error: unknown;

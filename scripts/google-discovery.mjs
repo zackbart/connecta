@@ -1,4 +1,3 @@
-// Build-time only. Original bytes stay pinned separately from this conversion.
 export const GOOGLE_DISCOVERY_FORMAT = "google-discovery-v1";
 
 export function discoveryMethods(discovery) {
@@ -11,7 +10,6 @@ export function discoveryMethods(discovery) {
   return methods;
 }
 
-/** Comparison mode deliberately retains the historical #/schemas pointers. */
 export function discoveryRefs(value, prefix = "#/schemas/") {
   if (Array.isArray(value)) return value.map((child) => discoveryRefs(child, prefix));
   if (value === null || typeof value !== "object") return value;
@@ -39,8 +37,6 @@ const ROOTS = {
   calendar: "/calendar/v3",
 };
 const GLOBALS = new Set(["fields", "prettyPrint"]);
-// Reviewed action vocabulary supplements original ids/nouns, never negates
-// another operation. Product-specific summaries can refine these defaults.
 const ACTIONS = {
   get: "Get read retrieve",
   list: "List find search",
@@ -110,7 +106,6 @@ function schemaOf(raw, request = false, method, reference = (name) => `Input_${n
   return out;
 }
 
-/** Specialize only the affected reachable input graph, including recursive parents. */
 function methodInput(discovery, method, schemas) {
   const reachable = new Map();
   const scan = (value, refs, required) => {
@@ -138,7 +133,6 @@ function methodInput(discovery, method, schemas) {
   return reference(method.request.$ref);
 }
 
-/** Complete inventory, no execution verdicts. Products own literal admission tables. */
 export function normalizeDiscovery(discovery, { summaries = {} } = {}) {
   if (discovery?.kind !== "discovery#restDescription" || !ROOTS[discovery.name])
     throw new Error("Expected a supported Google Workspace Discovery document.");
@@ -154,9 +148,7 @@ export function normalizeDiscovery(discovery, { summaries = {} } = {}) {
   for (const method of discoveryMethods(discovery)) {
     const original = `/${discovery.servicePath ?? ""}${method.flatPath ?? method.path}`.replace(/\/{2,}/g, "/");
     const full = original.replace(/\{\+([^}]+)\}/g, "{$1}");
-    // Only the source-owned Gmail userId is fixed. Never strip caller prefixes.
     const fixed = discovery.name === "gmail" ? full.replace("/users/{userId}", "/users/me") : full;
-    // Out-of-mailbox settings remain searchable, with a non-callable source-relative path.
     const path = fixed.startsWith(`${root}/`) ? fixed.slice(root.length) : fixed;
     if (!path.startsWith("/")) throw new Error(`Invalid Discovery path: ${path}`);
     const verb = String(method.httpMethod).toLowerCase();
@@ -164,9 +156,6 @@ export function normalizeDiscovery(discovery, { summaries = {} } = {}) {
     const originalVariables = variables(method.path);
     const flatVariables = variables(method.flatPath ?? method.path);
     const pathVariables = variables(path);
-    // The flatPath text a reserved `{+name}` covers. A resource name such as
-    // Meet's `v2/{+name}` spans literal and variable segments
-    // (`v2/spaces/{spacesId}`); its pattern describes the whole name, never one segment.
     const covered = (name) => {
       if (!method.flatPath || !method.path.includes(`{+${name}}`)) return undefined;
       const order = [];

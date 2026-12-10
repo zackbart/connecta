@@ -5,7 +5,6 @@ import { activeLines, markdownLinks, unescapeTarget } from "./markdown-links.mjs
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ignoredDirectories = new Set([".claude", ".git", ".wrangler", "coverage", "dist", "node_modules"]);
-// Historical release notes preserve links to paths from older releases.
 const historicalLinkAllowlist = new Set(["CHANGELOG.md"]);
 
 function usage(message) {
@@ -49,8 +48,6 @@ function displayPath(root, path) {
   return shown.split(sep).join("/");
 }
 
-// Agent state under .claude/ (nested worktrees, settings) is not documentation;
-// its checked-in skills are.
 async function walkFiles(root, directory = root, only = undefined) {
   const entries = await readdir(directory, { withFileTypes: true });
   const paths = [];
@@ -115,11 +112,6 @@ function decodeTargetPart(value) {
   }
 }
 
-// A link into the repository on github.com is how packed Markdown points at a
-// path the tarball does not ship (#378), so it is a local target wearing a URL:
-// resolve it back to the checkout and hold it to the same existence check a
-// relative link gets. `raw.` and `/raw/` are the image forms — the README hero
-// is served from one — and resolve to the same file.
 function repositoryPathFor(url) {
   if (url.hostname === "github.com") {
     return url.pathname.match(/^\/zackbart\/connecta\/(?:blob|tree|raw)\/main\/(.+)$/)?.[1];
@@ -302,12 +294,63 @@ async function checkStructure(root, markdownCache, errors) {
       markdownCache.set(path, source);
     }
     const headings = headingsFor(source);
+    const lines = activeLines(source);
+    lines.forEach(({ number, text }, index) => {
+      const next = lines[index + 1];
+      const heading =
+        /^ {0,3}#{1,6}\s/.test(text) ||
+        (next?.number === number + 1 && text.trim() !== "" && /^ {0,3}(=+|-+)\s*$/.test(next.text));
+      if (heading && /contributor/i.test(text)) {
+        addError(
+          errors,
+          root,
+          path,
+          number,
+          `contributor heading "${text.trim()}" in a shipped guide; move contributor material to ARCHITECTURE.md or beside its tests`,
+        );
+      }
+    });
     const duplicate = headings.find((heading) =>
       headings.some((candidate) => candidate.line < heading.line && candidate.baseSlug === heading.baseSlug),
     );
     if (duplicate) {
       addError(errors, root, path, duplicate.line, `duplicate guide heading anchor "#${duplicate.baseSlug}"`);
     }
+  }
+}
+
+async function checkBudget(root, markdownPaths, errors) {
+  const budgetPath = resolve(root, "scripts/doc-budget.json");
+  let budget;
+  try {
+    budget = JSON.parse(await readFile(budgetPath, "utf8"));
+  } catch {
+    addError(errors, root, budgetPath, 1, "missing or unreadable doc budget");
+    return;
+  }
+  const { defaultCeiling, exempt, ceilings } = budget;
+  const shown = new Set(markdownPaths.map((path) => displayPath(root, path)));
+  for (const entry of [...exempt, ...Object.keys(ceilings)]) {
+    if (!shown.has(entry)) {
+      addError(errors, root, budgetPath, 1, `entry "${entry}" names no Markdown file; delete it`);
+    }
+  }
+  for (const path of markdownPaths) {
+    const file = displayPath(root, path);
+    if (exempt.includes(file)) continue;
+    const ceiling = ceilings[file] ?? defaultCeiling;
+    const { size } = await stat(path);
+    if (size <= ceiling) continue;
+    const which = file in ceilings ? "its" : "the default";
+    addError(
+      errors,
+      root,
+      path,
+      1,
+      `${size} B is over ${which} ${ceiling} B ceiling in scripts/doc-budget.json by ${size - ceiling} B. ` +
+        "Cut or move text: state a rule once and link to it; put declarations in types, JSDoc or check messages. " +
+        "Raise a ceiling only in a PR whose description says what operator or contributor need the new text serves.",
+    );
   }
 }
 
@@ -327,12 +370,13 @@ if (packed) {
   const markdownPaths = paths.filter((path) => extname(path).toLowerCase() === ".md");
   const markdownCache = new Map();
   await checkLinks(root, markdownPaths, markdownCache, errors);
+  await checkBudget(root, markdownPaths, errors);
   if (shouldCheckStructure) {
     await checkStructure(root, markdownCache, errors);
   }
   successMessage = `documentation check passed (${markdownPaths.length} Markdown files${
     shouldCheckStructure ? ", structure verified" : ""
-  })`;
+  }, within budget)`;
 }
 
 errors.sort(

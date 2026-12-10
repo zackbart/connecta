@@ -27,7 +27,7 @@ export interface OperatorConnectorOverlay {
   account?: string;
   problem?: UiProblem;
   tools: OperatorTool[];
-  /** Age of the last complete listing. Static or unobserved catalogs have no age. */
+  /** Age of the last complete listing; a persisted catalog keeps its original fetch time. Static or unobserved catalogs have no age. */
   catalogAgeMs: number | null;
   /** Latest visible call in the bounded activity window, or null when unknown. */
   lastCall: OperatorLastCall | null;
@@ -45,15 +45,11 @@ export interface OperatorConnectorOverlay {
   storedToolCount?: number;
 }
 
-/** Whole connector access, or exact tool grants. `requireReadOnly` is always false since guarded grants were removed. */
+/** Whole connector access, or exact tool grants. `requireReadOnly` is always false. */
 export interface OperatorGrant {
   connectorId: string;
   tools: "all" | Array<{ name: string; requireReadOnly: boolean }>;
 }
-
-// Contract v2, frozen by decisions/0006-pools-are-the-access-model.md and
-// served by `GET /ui/api/config` for both roles. Maintainer-only fields
-// are null or empty in the member view, never omitted.
 
 export type OperatorRole = "maintainer" | "member";
 
@@ -111,10 +107,15 @@ export interface OperatorMemberConnector {
   grantOwner?: string;
 }
 
+/**
+ * Actions the routes accept for this member. OAuth `connect` is
+ * `POST /ui/oauth/<id>?mode=continue`, `restart` is `POST ?mode=restart` and
+ * `disconnect` is `DELETE`; `reconnectKeepsGrant` is present only for
+ * account-checked `api()` OAuth, whose current connection keeps working until
+ * a new sign-in is accepted.
+ */
 export type OperatorMemberManage =
   | { kind: "none" }
-  // reconnectKeepsGrant is present only for account-checked api() OAuth.
-  // connect: POST /ui/oauth/<id>?mode=continue; restart: POST ?mode=restart; disconnect: DELETE
   | { kind: "oauth"; reconnectKeepsGrant?: true; actions: Array<"connect" | "restart" | "disconnect"> }
   | {
       /** /ui/credentials/<id>, the member's own partition. */
@@ -129,7 +130,11 @@ export type OperatorMemberManage =
 export interface OperatorAgent {
   name: string;
   pools: string[];
-  /** Supported credential kinds from this agent's deployment declaration. */
+  /**
+   * Supported credential kinds from this agent's deployment declaration. They grant
+   * nothing: `access_token` also needs the managed token module, `vercel_oidc` the
+   * agent's own workload binding.
+   */
   credentialTypes: Array<"access_token" | "vercel_oidc">;
   /**
    * The agent's token slot. Null when the managed token module is absent. `revision` is the same opaque value GET
@@ -142,7 +147,10 @@ export interface OperatorAgent {
     | { state: "none"; revision: string }
     | { state: "issued"; issuedAt: string; revision: string }
     | { state: "revoked"; revokedAt: string; revision: string };
-  /** Latest successful endpoint admission or visible historical activity; null when unknown or withheld. */
+  /**
+   * Latest successful admission to the agent's pool, sampled at most once a minute and
+   * not proof of a completed call, or visible historical activity; null when unknown or withheld.
+   */
   lastSeenAt: string | null;
 }
 
@@ -162,17 +170,22 @@ export interface OperatorAgent {
  */
 export type OperatorSharedSource = "vault" | "secret" | "missing" | "oauth" | "config" | "unauthenticated";
 
+/**
+ * Whose credential a connector uses on one endpoint. `shared.savedAt` is set only
+ * for "vault" and "secret"; an OAuth grant carries no saved time. `personal`
+ * counts the endpoint's people and those whose own partition holds a credential
+ * of the declared shape or reports `ok`. `workspace` maps humans to themselves
+ * and agents to the pool owner; its `agents` is null on plain /mcp, which admits
+ * no agents, and in an ownerless pool, whose agents do not see the connector.
+ * `workspaceFixed` acts as one subject for every caller.
+ */
 export type OperatorRunsAs =
-  // `savedAt` is set only for "vault", "secret" and "oauth".
   | { kind: "shared"; source: OperatorSharedSource; savedAt: string | null }
   | { kind: "personal"; connectedMembers: number; members: number }
-  // Mapping subject: humans act as themselves; agents act as the pool owner.
-  // `agents` is null on plain /mcp (`pool: null`), which admits no agents, and
-  // in an ownerless pool, whose agents do not see the connector.
   | { kind: "workspace"; humans: "self"; agents: string | null }
-  // Fixed subject: every caller acts as it.
   | { kind: "workspaceFixed"; subject: string };
 
+/** One per connector for plain /mcp and for each pool that serves it. */
 export interface OperatorConnectorPoolCell {
   connectorId: string;
   /** Null is plain /mcp. */
@@ -182,12 +195,16 @@ export interface OperatorConnectorPoolCell {
   runsAs: OperatorRunsAs;
 }
 
+/** Served for both roles; a field a role does not receive is null or empty, never omitted. */
 export interface OperatorUiContractV2 {
   schemaVersion: 2;
   role: OperatorRole;
   /** Maintainer only; null for members. */
   config: ConnectaConfigDescription | null;
-  /** Leaf provenance for Settings, as in v1. Maintainer only; null for members. */
+  /**
+   * Each config leaf's provenance: "config" when the option was present, whatever its
+   * value. Maintainer only; null for members.
+   */
   configSources: Record<string, "default" | "config"> | null;
   live: {
     /** Maintainer only; [] for members. */
@@ -199,18 +216,19 @@ export interface OperatorUiContractV2 {
   root: OperatorRootEndpoint | null;
   /** Maintainer: all; member: their pools, owner null, members []. */
   pools: OperatorPoolV2[];
-  /** Maintainer only; [] for members. */
+  /** Every agent declared in code, in deployment order. Maintainer only; [] for members. */
   agents: OperatorAgent[];
   /** Maintainer only; [] for members. */
   matrix: OperatorConnectorPoolCell[];
   /** Member only; [] for maintainers, who read live.connectors. */
   connectors: OperatorMemberConnector[];
   you: {
+    /** An interactive sign-in, which credential and token management require. */
     interactive: boolean;
     /** Opaque admitted identity partition; never an authorization credential. */
     viewerKey: string;
   };
 }
 
-/** The operator contract `GET /ui/api/config` serves; schema version 1 was removed. */
+/** The operator contract `GET /ui/api/config` serves. */
 export type OperatorUiContract = OperatorUiContractV2;

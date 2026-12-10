@@ -19,13 +19,8 @@ import { SECRETS, VAULT_KEY, secretBearingDeployment } from "./fixtures/describe
 import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { TEST_MACHINE_NAMESPACE, machineAuth } from "./helpers/machine-auth.js";
 
-// `connecta doctor` is a claim an operator reads and believes. It used to
-// print "QuickJS executed" against every deployment, including the Workers
-// shape whose sandbox is a Dynamic Worker (#368), so the executor line is
-// exercised end to end: real CLI, real HTTP, one deployment per sandbox.
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin", "connecta.mjs");
 const TOKEN = "doctor-cli-token";
-/** The principal `machineAuth(TOKEN)` admits; doctor opens plain /mcp, so it is a maintainer (#837). */
 const MACHINE: IdentityReference = { namespace: TEST_MACHINE_NAMESPACE, id: "machine" };
 const run = promisify(execFile);
 
@@ -306,7 +301,6 @@ describe("connecta doctor --config", () => {
             CF_ACCESS_CLIENT_SECRET: "",
           },
         });
-        // Doctor prints the maintainer contract's config: describeConfig() verbatim.
         expect(JSON.parse(stdout)).toEqual(app.describeConfig());
         expect(stderr).toBe("");
         for (const [position, secret] of Object.entries(SECRETS))
@@ -319,9 +313,6 @@ describe("connecta doctor --config", () => {
   );
 
   it("INV-4: prints the snapshot only for a maintainer and does not execute a diagnostic program", async () => {
-    // A maintainer reads every connector. A pool member gets their own view,
-    // which carries no config snapshot (#837), so doctor prints nothing; anyone
-    // else gets the private 404.
     let executed = 0;
     const OTHER = "doctor-cli-other-token";
     const NOBODY = "doctor-cli-nobody-token";
@@ -475,6 +466,11 @@ describe("connecta doctor --config", () => {
       }
       expect(dispatched).toBe(0);
       expect(executions).toBe(3);
+      await expect(
+        run(process.execPath, [CLI, "doctor", "--url", url, "--pool", "bots"], {
+          env: { ...env, CONNECTA_TOKEN: `cta_${"A".repeat(43)}` },
+        }),
+      ).rejects.toThrow("npm run adopt-token -- <token-id> <agent>");
       await expect(run(process.execPath, [CLI, "doctor", "--url", url], { env })).rejects.toThrow(
         "An agent token reaches only /agent/<pool>",
       );

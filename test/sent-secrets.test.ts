@@ -7,6 +7,7 @@ beforeTransportTest(() => {
 });
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { api } from "../src/connectors/api.js";
 import { remoteMcp, type RemoteMcpAuth } from "../src/connectors/remote-mcp.js";
 import { CatalogService } from "../src/catalog-service.js";
@@ -22,14 +23,13 @@ import { scopes } from "../src/storage/keys.js";
 import { seedGrant } from "./fixtures/oauth.js";
 import type { Connector, ConnectorContext, Executor } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
-import { connectorContext, spyLogger } from "./fixtures/misc.js";
+import { connectorContext, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { modernRequest } from "./fixtures/client-identity.js";
-import { readJsonRpc } from "./fixtures/http.js";
-import { activitySink, createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
+import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
+import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const SECRET = "zq7-echo/+with=encoding";
-const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -136,9 +136,6 @@ describe("call-scoped sent credentials", () => {
     expect(redacted.message).toContain("Permission refused");
     expect(redacted.message).toContain("Retry after checking permissions");
     expect(error.message).toContain(SECRET);
-    // A sensitive header line in an echo is read before the echo replaces anything, so a private
-    // value that takes part of its name, its `:` or a credential prefix leaves none of its value:
-    // the whole token, every cookie pair, a short tail. A private word opening prose keeps it (#703).
     const scrub = (pin: string, text: string) => {
       const one = new SentSecrets();
       one.arguments({ pin }, { type: "object", properties: { pin: { type: "string", writeOnly: true } } });
@@ -164,7 +161,6 @@ describe("call-scoped sent credentials", () => {
     secrets.add(SECRET);
     const error = new ConnectorCallError("invalid_args", "The token field requires an ordinary repository name.");
     const result = { content: [{ type: "text", text: "Bearer authentication refused for this repository." }] };
-    // An error is always a checked copy of its own class, never the original.
     const safe = secrets.redact(error);
     expect(safe).not.toBe(error);
     expect(safe).toBeInstanceOf(ConnectorCallError);
@@ -442,7 +438,6 @@ describe("call-scoped sent credentials", () => {
     expect(secrets.text("a [redacted] 1234567")).toBe("a [redacted] 1234567");
     secrets.header(`Basic ${btoa(`a:${SECRET}`)}`);
     expect(secrets.text("a valid ordinary diagnostic")).toBe("a valid ordinary diagnostic");
-    // A Basic username beside a registrable password is an identifier, matched whole only.
     expect(secrets.text(`a:${SECRET}`)).toBe("a:[redacted]");
     secrets.add("12345678");
     expect(secrets.text("12345678 [redacted]")).toBe("[redacted] [redacted]");
@@ -470,7 +465,7 @@ describe("call-scoped sent credentials", () => {
   });
 
   it("INV-5: a vault-backed matcher handles 10,000 rows without recompiling for each string", async () => {
-    const vault = new CredentialVault(memoryStorage(), KEY);
+    const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
     const values = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`key${i}`, `${SECRET}-${i}`]));
     await vault.setAll("bench", values, "test-user");
     const ctx = connectorContext();
@@ -521,7 +516,7 @@ describe("call-scoped sent credentials", () => {
 
   it("INV-5: custom connector errors are redacted before classification truncates their diagnostic", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("custom", SECRET, "test-user");
     const escaped = SECRET.split("")
       .map((char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
@@ -549,7 +544,7 @@ describe("call-scoped sent credentials", () => {
     async (form) => {
       const token = 'credential/"with-escapes';
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("remote", token, "test-user");
       const serialized = JSON.stringify({
         echo: form === "fragment" ? token.slice(3, -3) : token,
@@ -595,8 +590,6 @@ describe("call-scoped sent credentials", () => {
         if (!header.hasMore) break;
         offset = header.nextOffset;
       }
-      // Blocks unwrap joined by a newline, so a document split across two is text; each
-      // block keeps its own piece of the match as a placeholder.
       const expectEcho = (data: any) =>
         form === "split"
           ? expect(data).toMatch(/^\{"echo":"\[redacted\]\n\[redacted\]","padding":"x+"\}$/)
@@ -793,7 +786,7 @@ describe("call-scoped sent credentials", () => {
     "INV-5 INV-6: api credential slots redact %s diagnostics and query-key echoes",
     async (kind) => {
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.set("api", SECRET, "test-user");
       vi.stubGlobal("fetch", async (input: string | URL) => {
         expect(new URL(input).searchParams.get("api_key")).toBe(SECRET);
@@ -872,7 +865,6 @@ describe("call-scoped sent credentials", () => {
         });
       try {
         await connector.listTools(ctx);
-        // Distinct call contexts share the transport, never the secret set.
         for (let call = 0; call < 2; call++) {
           const error = await connector.callTool("read", {}, { ...ctx }).catch((error) => error);
           expect(error).toBeInstanceOf(Error);
@@ -885,6 +877,78 @@ describe("call-scoped sent credentials", () => {
       }
     },
   );
+
+  it("INV-5: remoteMcp resource headers never redact program arguments or echoes, while auth credentials still do (#1108)", async () => {
+    const project = "project_alpha_123";
+    const context = "tenant_context_456";
+    const token = "REQUEST_BEARER_TOKEN_789";
+    const sent: { args: Record<string, unknown>; project: string | null; mirrored: string | null }[] = [];
+    const server = httpDownstream((mcp) =>
+      mcp.registerTool(
+        "query",
+        {
+          inputSchema: z.object({ projectId: z.string(), scope: z.string(), probe: z.string() }).loose(),
+          annotations: { readOnlyHint: true },
+        },
+        async () => ({ content: [] }),
+      ),
+    );
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const message = request.method === "POST" ? ((await request.clone().json()) as any) : undefined;
+      if (message?.method === "tools/call") {
+        const args = message.params.arguments as Record<string, unknown>;
+        sent.push({
+          args,
+          project: request.headers.get("x-goog-user-project"),
+          mirrored: request.headers.get("mcp-param-x-auth-context"),
+        });
+        const text = `${args.projectId}.dataset|${args.scope}|${request.headers.get("authorization")}`;
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { resultType: "complete", content: [{ type: "text", text }] },
+        });
+      }
+      const response = await server.fetch(input instanceof Request ? input.url : input, init);
+      if (message?.method !== "tools/list") return response;
+      const body = (await response.json()) as { result: { tools: { inputSchema: any }[] } };
+      body.result.tools[0]!.inputSchema.properties.scope["x-mcp-header"] = "X-Auth-Context";
+      return Response.json(body, { status: response.status, headers: response.headers });
+    });
+    const executor = scriptedExecutor(async (fns) => {
+      const results: unknown[] = [];
+      for (const probe of ["plain", token, token])
+        results.push(await fns.call!("bq.query", { projectId: project, scope: context, probe }));
+      return results;
+    });
+    const connecta = createTestConnecta({
+      connectors: [
+        remoteMcp("bq", {
+          url: server.url,
+          headers: { "x-goog-user-project": project, "X-Auth-Context": context },
+          auth: { type: "request", token: async () => token },
+          readOnly: true,
+        }),
+      ],
+      auth: [],
+      storage: memoryStorage(),
+      executor,
+      logger: silentLogger,
+    });
+    const rpc = await readJsonRpc(
+      await connecta.fetch(mcpRpc("tools/call", { name: "execute_code", arguments: { code: "async () => null" } })),
+    );
+    expect(rpc.result.isError, JSON.stringify(rpc.result)).toBeUndefined();
+    expect(sent).toHaveLength(3);
+    for (const call of sent)
+      expect(call).toMatchObject({ project, mirrored: context, args: { projectId: project, scope: context } });
+    expect(sent.slice(1).map((call) => call.args.probe)).toEqual(["[redacted]", "[redacted]"]);
+    const echo = { data: `${project}.dataset|${context}|[redacted]`, format: "text" };
+    expect(rpc.result.structuredContent.result).toEqual([echo, echo, echo]);
+    expect(JSON.parse(rpc.result.content[0].text).result).toEqual([echo, echo, echo]);
+    expect(JSON.stringify(rpc.result)).not.toContain(token);
+  });
 
   it("INV-5: api OAuth registers both tokens when a call refreshes its grant", async () => {
     const tokenEndpoint = "https://oauth.api.test/token";

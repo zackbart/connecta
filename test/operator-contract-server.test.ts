@@ -1,11 +1,6 @@
 import type { UiConnector } from "../src/operator-ui/model.js";
 import { z } from "zod";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
-// Operator contract v2 as the server serves it (#837 P6b,
-// decisions/0006-pools-are-the-access-model.md). Every member assertion runs
-// against a real `GET /ui/api/config` body, checked by
-// `expectMemberViewWithholds` against a projection built from config,
-// membership and each member's own partition, never from the response.
 import { afterEach, describe, expect, it } from "vitest";
 import { accessTokens } from "../src/access-tokens.js";
 import { activityHistory, type ToolCallActivityEvent } from "../src/activity.js";
@@ -29,7 +24,7 @@ import { gmail } from "../src/providers/gmail/index.js";
 import { accessTokenKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, InboundAuth, KVStorage } from "../src/types.js";
-import { createTestConnecta, silentLogger } from "./helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth, TEST_MACHINE_NAMESPACE } from "./helpers/machine-auth.js";
 import {
   expectMemberViewWithholds,
@@ -39,7 +34,6 @@ import {
 
 const BASE = "https://connecta.test";
 const NAMESPACE = "https://directory.test";
-const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const PEOPLE = ["alice", "bob", "lin", "carol", "dave"] as const;
 const LABELS: Record<string, string> = { alice: "Alice Example", bob: "Bob Example" };
 
@@ -54,7 +48,6 @@ const SERVICE_ACCOUNT = {
   privateKey: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----`,
 };
 
-/** Interactive people behind a Clerk-style sign-in, with a directory for labels when `labels` is set. */
 function people(labels = true): InboundAuth {
   return {
     kind: "test-people",
@@ -74,7 +67,6 @@ function people(labels = true): InboundAuth {
 
 const READ = { annotations: { readOnlyHint: true } };
 
-/** A personal or shared OAuth connector whose grant lives in its partition's storage. */
 function oauthConnector(id: string, authScope: "shared" | "personal", granted = false): Connector {
   return {
     id,
@@ -92,7 +84,6 @@ function oauthConnector(id: string, authScope: "shared" | "personal", granted = 
   };
 }
 
-/** Provisioned out of band: it can drop its grant but never start one. */
 const calendar: Connector = {
   id: "calendar",
   authScope: "personal",
@@ -150,7 +141,6 @@ const principalKey = (id: string) => identityStorageKey({ namespace: NAMESPACE, 
 
 type Vault = ReturnType<typeof encryptedCredentialVault>;
 
-/** The same vault with its metadata read replaced, as a stalled or failing store would answer. */
 function withMetadata(vault: Vault, metadata: Vault["metadata"]): Vault {
   return new Proxy(vault, {
     get(target, key) {
@@ -161,10 +151,8 @@ function withMetadata(vault: Vault, metadata: Vault["metadata"]): Vault {
   });
 }
 
-/** A read that never settles. */
 const stalled = () => new Promise<never>(() => {});
 
-/** The team deployment: one pool of each kind of connector a member can see. */
 async function team(
   options: {
     activity?: ToolCallActivityEvent[];
@@ -173,7 +161,7 @@ async function team(
   } = {},
 ) {
   const storage: KVStorage = options.storage ?? memoryStorage();
-  const vault = encryptedCredentialVault(storage, KEY);
+  const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
   const app = deploy({
     ...(options.probeTimeoutMs ? { discovery: { probeTimeoutMs: options.probeTimeoutMs } } : {}),
     connectors: [wiki(), oauthConnector("mail", "personal"), notes(), calendar, api("hidden", { tools: [] })],
@@ -206,7 +194,6 @@ async function team(
     storage,
     vault,
   });
-  // Bob has saved his Notes credential in his own partition; Lin has not.
   await vault.setAll("notes", { workspace: "acme", token: "secret-notes-token" }, "bob", await principalKey("bob"));
   return { app, storage, vault, send: sender(app) };
 }
@@ -218,7 +205,6 @@ async function read(send: ReturnType<typeof sender>, user: string | null): Promi
   return (await response.json()) as OperatorUiContract;
 }
 
-/** Described pool `tools` entries as contract grants. */
 function poolGrants(entries: readonly string[]): OperatorGrant[] {
   const grants = new Map<string, OperatorGrant>();
   for (const entry of entries) {
@@ -235,7 +221,6 @@ function poolGrants(entries: readonly string[]): OperatorGrant[] {
   return [...grants.values()];
 }
 
-/** Every pool from the deployment's own description, with its members. */
 function describedPools(app: ReturnType<typeof createTestConnecta>): OperatorPoolV2[] {
   const member = (reference: DescribedMember): OperatorMember =>
     reference.kind === "agent" ? reference : { ...reference, label: null };
@@ -290,7 +275,7 @@ describe("operator contract v2 server", () => {
       storage,
       auth: people(),
       maintainers: ["alice"],
-      vault: encryptedCredentialVault(storage, KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       pools: { team: { tools: ["checked", "unchecked", "remote", "notes"], members: ["bob"] } },
     });
     const send = sender(app);
@@ -311,7 +296,6 @@ describe("operator contract v2 server", () => {
   });
 
   it("advertises kept-grant reconnect only to someone who may manage the connector (#1385)", async () => {
-    // Listed for Bob alone: maintainer Alice sees the row but may not reconnect it.
     const restricted = api("restricted", {
       authScope: "personal",
       members: ["bob"],
@@ -330,7 +314,7 @@ describe("operator contract v2 server", () => {
       storage,
       auth: people(),
       maintainers: ["alice"],
-      vault: encryptedCredentialVault(storage, KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       pools: { team: { tools: ["restricted"], members: ["bob"] } },
     });
     const send = sender(app);
@@ -342,7 +326,6 @@ describe("operator contract v2 server", () => {
       expect(seen.permissions).toEqual({ use: false, manageSharedAuth: false, connectPersonal: false });
       expect(seen).not.toHaveProperty("reconnectKeepsGrant");
     }
-    // Bob, who may, still learns that his reconnect keeps the grant.
     const member = await read(send, "bob");
     expect(member.connectors.find((c) => c.id === "restricted")!.manage).toHaveProperty("reconnectKeepsGrant", true);
   });
@@ -351,7 +334,6 @@ describe("operator contract v2 server", () => {
     const { app, send } = await team();
     const pools = describedPools(app);
     const connectors = app.describeConfig().connectors;
-    // Every served tool's registry verdict, from the deployment's declarations.
     type Tool = { address: string; classification: "read" | "write" };
     const tools: Record<"wiki" | "mail" | "notes" | "calendar", Tool[]> = {
       wiki: [
@@ -365,8 +347,6 @@ describe("operator contract v2 server", () => {
       notes: [{ address: "notes.query", classification: "read" }],
       calendar: [{ address: "calendar.list", classification: "read" }],
     };
-    // What each member's own partition can list: a connector that is not
-    // connected there lists nothing.
     const catalog = (connected: Array<keyof typeof tools>) => connected.flatMap((id) => tools[id]);
     const mail: MemberPartition = {
       connection: { state: "auth_required", problem: "oauth_required" },
@@ -386,7 +366,6 @@ describe("operator contract v2 server", () => {
         catalog: catalog(["wiki", "notes", "calendar"]),
         personal: {
           mail,
-          // Stored in Bob's partition, in the declared shape, with testCredentials.
           notes: { connection: { state: "ok" }, manage: notesManage(["save", "test", "clear"]) },
           calendar: calendarPartition,
         },
@@ -402,7 +381,6 @@ describe("operator contract v2 server", () => {
         catalog: catalog(["wiki", "calendar"]),
         personal: {
           mail,
-          // Nothing stored in Lin's partition: save alone.
           notes: {
             connection: { state: "credential_required", problem: "credential_required" },
             manage: notesManage(["save"]),
@@ -422,19 +400,16 @@ describe("operator contract v2 server", () => {
         personal: {},
       }),
     );
-    // The projection covers every kind the decision record names.
     expect(bob.connectors.map((c) => `${c.id}:${c.authScope}:${c.manage.kind}`)).toEqual([
       "wiki:shared:none",
       "mail:personal:oauth",
       "notes:personal:credential",
       "calendar:personal:oauth",
     ]);
-    // A member never reads another member, an owner, an agent, or a secret.
     const body = JSON.stringify([bob, lin, carol]);
     for (const absent of ["team@example.com", '"bot"', '"gone"', "alice", "secret-notes-token", "acme", "lastFour"])
       expect(body, absent).not.toContain(absent);
     expect(JSON.stringify(lin)).not.toContain('"bob"');
-    // Carol's pool serves "hidden"; Bob's and Lin's does not.
     expect(JSON.stringify([bob, lin])).not.toContain("hidden");
   });
 
@@ -468,7 +443,6 @@ describe("operator contract v2 server", () => {
         ],
         members: [
           { kind: "human", namespace: NAMESPACE, id: "bob", label: "Bob Example" },
-          // No directory entry: null, never the id.
           { kind: "human", namespace: NAMESPACE, id: "lin", label: null },
         ],
       },
@@ -523,10 +497,8 @@ describe("operator contract v2 server", () => {
       ["hidden", "ops", "all"],
       ["hidden", "ops-agents", "all"],
     ]);
-    // A machine maintainer's read is not interactive, so it carries no directory label.
     const machine = await read(send, "machine");
     expect(machine.root?.maintainers.map((m) => m.kind === "human" && m.label)).toEqual([null, null]);
-    // The same pool, read by a member: no owner and no members.
     expect((await read(send, "bob")).pools.find((pool) => pool.name === "team")).toMatchObject({
       owner: null,
       members: [],
@@ -535,7 +507,7 @@ describe("operator contract v2 server", () => {
 
   it("INV-4 INV-5 INV-6: matrix runsAs covers every variant, from real config", async () => {
     const storage = memoryStorage();
-    const vault = encryptedCredentialVault(storage, KEY);
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
     const open = Object.assign(remoteMcp("open_mcp", { url: "https://open.example/mcp" }), {
       status: async () => ({ state: "ok" as const }),
       listTools: async () => [],
@@ -580,14 +552,11 @@ describe("operator contract v2 server", () => {
     expect(cell("granted")).toEqual({ kind: "shared", source: "oauth", savedAt: null });
     expect(cell("open_mcp")).toEqual({ kind: "shared", source: "unauthenticated", savedAt: null });
     expect(cell("coded")).toEqual({ kind: "shared", source: "config", savedAt: null });
-    // Bob saved Notes; Lin did not; alice, the only maintainer, did not.
     expect(cell("notes", "owned")).toEqual({ kind: "personal", connectedMembers: 1, members: 2 });
     expect(cell("notes")).toEqual({ kind: "personal", connectedMembers: 0, members: 1 });
-    // A subject mapping: humans act as themselves, agents as the pool owner, none at plain /mcp.
     expect(cell("gmail")).toEqual({ kind: "workspace", humans: "self", agents: null });
     expect(cell("gmail", "owned")).toEqual({ kind: "workspace", humans: "self", agents: "owner@example.com" });
     expect(cell("gmail", "group")).toEqual({ kind: "workspace", humans: "self", agents: null });
-    // A fixed subject: every caller acts as it, in every column.
     expect(cell("drive")).toEqual({ kind: "workspaceFixed", subject: "shared@example.com" });
     expect(cell("drive", "group")).toEqual({ kind: "workspaceFixed", subject: "shared@example.com" });
     expect(view.matrix.find((c) => c.connectorId === "drive" && c.pool === "group")?.tools).toEqual(["search_files"]);
@@ -636,7 +605,7 @@ describe("operator contract v2 server", () => {
 
   it("INV-7: a stalled vault never hangs the maintainer matrix; its cells read conservatively", async () => {
     const storage = memoryStorage();
-    const vault = encryptedCredentialVault(storage, KEY);
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
     const app = deploy({
       connectors: [api("vaulted", { credential: { label: "API key" }, tools: [] }), notes()],
       auth: people(),
@@ -653,7 +622,6 @@ describe("operator contract v2 server", () => {
     expect(Date.now() - started).toBeLessThan(3_000);
     const cell = (id: string, pool: string | null = null) =>
       view.matrix.find((c) => c.connectorId === id && c.pool === pool)?.runsAs;
-    // Saved values the stalled vault cannot confirm are claimed by nobody.
     expect(cell("vaulted")).toEqual({ kind: "shared", source: "missing", savedAt: null });
     expect(cell("notes", "owned")).toEqual({ kind: "personal", connectedMembers: 0, members: 1 });
   });
@@ -683,7 +651,6 @@ describe("operator contract v2 server", () => {
       expect(response.status, mode).toBe(503);
       expect(response.headers.get("Cache-Control")).toBe("no-store");
       expect(await response.json()).toEqual({ error: "agent token slots could not be read" });
-      // A member's view reads no slot.
       expect((await send("bob", "/ui/api/config")).status).toBe(200);
     }
   });
@@ -694,7 +661,6 @@ describe("operator contract v2 server", () => {
     const manage = (id: string) => bob.connectors.find((c) => c.id === id)!.manage;
     const json = (body: unknown) => ({ method: "PUT", body: JSON.stringify(body) });
     const notesValues = { values: { workspace: "acme", token: "secret-notes-token-2" } };
-    // Lin's partition is empty: save is listed, test and clear are not.
     const lin = await read(send, "lin");
     expect(lin.connectors.find((c) => c.id === "notes")!.manage).toMatchObject({ actions: ["save"] });
     const clearEmpty = await send("lin", "/ui/credentials/notes", { method: "DELETE" });
@@ -707,7 +673,6 @@ describe("operator contract v2 server", () => {
     expect(testEmpty.status).toBe(409);
     expect(await testEmpty.json()).toMatchObject({ problem: "credential_required" });
     expect((await send("lin", "/ui/credentials/notes", json(notesValues))).status).toBe(200);
-    // Bob's partition holds a value: save, test and clear are all listed and all succeed.
     expect(manage("notes")).toMatchObject({ actions: ["save", "test", "clear"] });
     expect((await send("bob", "/ui/credentials/notes", json(notesValues))).status).toBe(200);
     const tested = await send("bob", "/ui/credentials/notes/test", { method: "POST" });
@@ -715,17 +680,14 @@ describe("operator contract v2 server", () => {
     expect(await tested.json()).toEqual({ ok: true });
     expect((await send("bob", "/ui/credentials/notes", { method: "DELETE" })).status).toBe(204);
     expect(await vault.metadata("notes", await principalKey("bob"))).toBeNull();
-    // Full OAuth: connect, restart and disconnect all succeed.
     expect(manage("mail")).toEqual({ kind: "oauth", actions: ["connect", "restart", "disconnect"] });
     expect((await send("bob", "/ui/oauth/mail?mode=continue", { method: "POST" })).status).toBe(200);
     expect((await send("bob", "/ui/oauth/mail?mode=restart", { method: "POST" })).status).toBe(200);
     expect((await send("bob", "/ui/oauth/mail", { method: "DELETE" })).status).toBe(204);
-    // Disconnect-only: disconnect succeeds, connect and restart are refused.
     expect(manage("calendar")).toEqual({ kind: "oauth", actions: ["disconnect"] });
     expect((await send("bob", "/ui/oauth/calendar?mode=continue", { method: "POST" })).status).toBe(404);
     expect((await send("bob", "/ui/oauth/calendar?mode=restart", { method: "POST" })).status).toBe(404);
     expect((await send("bob", "/ui/oauth/calendar", { method: "DELETE" })).status).toBe(204);
-    // None (shared): every write is refused.
     expect(manage("wiki")).toEqual({ kind: "none" });
     expect((await send("bob", "/ui/credentials/wiki", json({ value: "x" }))).status).toBe(404);
     expect((await send("bob", "/ui/oauth/wiki?mode=continue", { method: "POST" })).status).toBe(404);

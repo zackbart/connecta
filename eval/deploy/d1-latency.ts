@@ -1,9 +1,3 @@
-/**
- * Eval-only D1 round-trip latency for local workerd, where D1 is an in-process
- * SQLite file. Each round trip waits `ms` before it runs: a statement's
- * `all`/`run`/`first`/`raw`, an `exec`, or a whole `batch` (one round trip
- * carrying several statements, as on the edge).
- */
 const ROUND_TRIPS = new Set(["all", "run", "first", "raw"]);
 const INNER = Symbol("inner statement");
 

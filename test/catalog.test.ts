@@ -6,6 +6,7 @@ import {
   prepareLexicalCatalog,
   carryLexicalCatalog,
   rankTools,
+  schemaObjectKeys,
 } from "../src/catalog.js";
 import type { JsonSchema, ToolDef } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
@@ -14,9 +15,6 @@ import { calcConnector, makeRegistry } from "./helpers.js";
 
 describe("compactSchema const", () => {
   it("renders a discriminated union with its discriminator values", () => {
-    // The standard "one of these request bodies" shape. Without `const` every
-    // branch renders as `{ type: string, … }` and the field that selects the
-    // branch is erased, which is exactly the information the caller needs.
     const schema: JsonSchema = {
       oneOf: [
         {
@@ -43,10 +41,102 @@ describe("compactSchema const", () => {
     };
 
     const rendered = compactSchema(schema);
-    expect(rendered).toBe('{ type: "emoji", emoji: string } | ' + '{ type: "external", external: { url: string } }');
+    expect(rendered).toBe('{ type: "emoji", emoji: string } | { type: "external", external: { url: string } }');
     expect(rendered).toContain('"emoji"');
     expect(rendered).toContain('"external"');
   });
+});
+
+describe("schemaObjectKeys follows the rendered schema", () => {
+  function topLevel(text: string, separator: string): string[] {
+    const parts: string[] = [];
+    let depth = 0;
+    let quoted = false;
+    let start = 0;
+    for (let at = 0; at < text.length; at++) {
+      const char = text[at]!;
+      if (quoted) {
+        if (char === "\\") at++;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') quoted = true;
+      else if ("{[(<".includes(char)) depth++;
+      else if ("}])>".includes(char)) depth--;
+      else if (depth === 0 && text.startsWith(separator, at)) {
+        parts.push(text.slice(start, at));
+        start = at + separator.length;
+        at += separator.length - 1;
+      }
+    }
+    return [...parts, text.slice(start)];
+  }
+
+  function renderedKeys(text: string): { properties: string[]; required: string[] } | undefined {
+    const properties: string[] = [];
+    const required: string[] = [];
+    for (const part of topLevel(text, " & ")) {
+      if (!part.startsWith("{") || !part.endsWith("}") || topLevel(part, " | ").length > 1) return undefined;
+      const body = part.slice(1, -1).trim();
+      for (const entry of body ? topLevel(body, ", ") : []) {
+        const [, name, optional] = /^("(?:[^"\\]|\\.)*"|[^?:]+)(\??):/.exec(entry)!;
+        const key: string = name!.startsWith('"') ? JSON.parse(name!) : name!;
+        if (!properties.includes(key)) properties.push(key);
+        if (!optional && !required.includes(key)) required.push(key);
+      }
+    }
+    return { properties, required };
+  }
+
+  const object = (properties: Record<string, JsonSchema>, required?: string[]): JsonSchema => ({
+    type: "object",
+    properties,
+    ...(required ? { required } : {}),
+  });
+  const described: JsonSchema[] = [
+    object({ a: { type: "string" }, b: { type: "number" } }, ["b", "undeclared"]),
+    object({ "kebab-key": { type: "string" } }, ["kebab-key"]),
+    { properties: { a: {} } },
+    { $ref: "#/$defs/T", $defs: { T: object({ x: { type: "string" } }, ["x"]) } },
+    { $ref: "#/definitions/T", definitions: { T: object({ y: { type: "boolean" } }) } },
+    { $dynamicRef: "#T", $defs: { T: object({ y: { type: "boolean" } }) } },
+    { $ref: "#/$defs/T", properties: { sibling: {} }, $defs: { T: object({ x: {} }) } },
+    {
+      allOf: [{ $ref: "#/$defs/B" }, object({ c: { type: "string" }, a: { type: "number" } })],
+      $defs: { B: object({ a: { type: "string" } }, ["a"]) },
+    },
+    { ...object({ own: { type: "string" } }, ["own"]), allOf: [object({ a: {} })] },
+  ];
+  const undescribed: JsonSchema[] = [
+    { allOf: [object({ a: {} })], oneOf: [object({ b: {} }), { type: "string" }] },
+    { allOf: [object({ a: {} }), { type: "string" }] },
+    { allOf: [object({ a: {} }), { $ref: "#/$defs/R" }], $defs: { R: { $ref: "#/$defs/R" } } },
+    { oneOf: [object({ a: {} }), { type: "string" }] },
+    { anyOf: [object({ a: {} })] },
+    { ...object({ a: {} }), anyOf: [object({ b: {} })] },
+    { ...object({ a: {} }), enum: ["x"] },
+    { ...object({ a: {} }), const: "x" },
+    { ...object({ a: {} }), items: { type: "string" } },
+    { type: "array", items: object({ a: {} }) },
+    { enum: ["a", "b"] },
+    { $ref: "#/$defs/missing" },
+    { $ref: "#/$defs/R", $defs: { R: { $ref: "#/$defs/R" } } },
+    { allOf: [{ allOf: [{ allOf: [{ allOf: [{ allOf: [object({ deep: {} })] }] }] }] }] },
+    { type: "string" },
+    {},
+  ];
+
+  it.each(described.map((schema) => [JSON.stringify(schema), schema] as const))(
+    "lists the rendered keys of %s",
+    (_label, schema) => {
+      expect(schemaObjectKeys(schema)).toEqual(renderedKeys(compactSchema(schema)));
+    },
+  );
+
+  it.each(undescribed.map((schema) => [JSON.stringify(schema), schema] as const))(
+    "lists no keys for %s",
+    (_label, schema) => {
+      expect(schemaObjectKeys(schema)).toBeUndefined();
+    },
+  );
 });
 
 describe("compactSchema $ref handling", () => {
@@ -97,8 +187,6 @@ describe("bounded catalog rendering", () => {
       let leafReads = 0;
       const schema = branchingSchema(40, () => {
         leafReads += 1;
-        // A broken work guard must not make this synchronous test walk 40⁴
-        // branches before its assertion gets a chance to run.
         if (leafReads > 2_000) throw new Error("schema work guard exceeded");
       });
       const result = render(schema);
@@ -176,7 +264,6 @@ describe("catalog search argument validation", () => {
       code: "invalid_args",
       message: "connector must be at most 512 UTF-8 bytes.",
     });
-    // Exactly 512 bytes is still an ordinary (unknown) scope, not a refusal.
     const analysed = await service.search({ query: "add", connector: "x".repeat(512) });
     expect(analysed.total).toBe(0);
   });

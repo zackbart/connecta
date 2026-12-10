@@ -121,7 +121,7 @@ describe("stripe() over an API key", () => {
     });
   });
 
-  it("INV-5: returns a Checkout page whole only for a provably guest payment session, wherever it appears (review 807-2, 807-r2)", async () => {
+  it("INV-5: returns a Checkout page whole only for a provably guest payment session, wherever it appears", async () => {
     const connector = stripe("billing", SANDBOX);
     const page = "https://checkout.stripe.com/c/pay/cs_test_1#fidkdWxOYHwnPydjdXN0b21lcg";
     const origin = "https://checkout.stripe.com/[redacted]";

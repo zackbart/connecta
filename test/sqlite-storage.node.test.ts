@@ -45,8 +45,6 @@ function fixture(db: DatabaseSync): SqlFixture {
   };
 }
 
-// The shared contract runs once on this driver; the file cases below cover
-// what an in-memory database cannot: permissions, restarts, and processes.
 describe("sqliteStorage in memory", () => {
   sqlStorageContract(async () => fixture(track(openSqlite(":memory:"))));
   sqlAgentAdmissionContract(async () => fixture(track(openSqlite(":memory:"))));

@@ -1,7 +1,6 @@
 import { beforeEach as beforeTransportTest } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 
-// Stand in for the Node host while preserving this suite's fetch leaves.
 beforeTransportTest(() => {
   installOwnedTransport();
 });
@@ -26,12 +25,6 @@ import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext as ctx, deferred } from "./fixtures/misc.js";
 import { seedGrant, storedGrant } from "./fixtures/oauth.js";
 
-// The refresh coordinator (#707): one token request per owner partition and
-// epoch, an accepted rotation stored by compare-and-set before anyone is
-// released, and joined scopes handed the owner's tokens or verdict. Every
-// interleaving is held on a deferred promise, never on a timer. The dispatched
-// failure matrix lives with the remoteMcp() flows.
-
 const BASE = "https://connecta.test";
 const REDIRECT = `${BASE}/oauth/callback/svc`;
 const GRANT = oauthGrantKeys.grant;
@@ -52,20 +45,14 @@ const refreshInit = (token: string): RequestInit => ({
   body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: token }),
 });
 
-/** Let every pending continuation run: memory storage and the stubs answer in microtasks. */
 const drain = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-/** A grant for `issuer` holding `tokens`, in a fresh store. */
 async function grantStore(tokens: OAuthTokens = bearer("access-old", "refresh-old")): Promise<KVStorage> {
   const storage = memoryStorage();
   await seedGrant(storage, { issuer, tokens: tokens as NonNullable<Parameters<typeof seedGrant>[1]["tokens"]> });
   return storage;
 }
 
-/**
- * A flow as remoteMcp() runs one: bound to the live epoch, then the SDK's
- * issuer-aware token read that decides to refresh.
- */
 async function flow(
   storage: KVStorage,
   coordinator: OAuthRefreshCoordinator,
@@ -93,7 +80,6 @@ const refresh = (
   signal?: AbortSignal,
 ) => coordinator.coordinatedFetch(provider, fetch, signal)(TOKEN_URL, refreshInit(token));
 
-/** A token endpoint that records each refresh token it redeems. */
 function tokenServer(
   answer: (n: number, token: string) => Response | Promise<Response> = () =>
     Response.json(bearer("access-new", "refresh-new")),
@@ -109,7 +95,6 @@ function tokenServer(
   return { fetch, redeemed, entered: entered.promise };
 }
 
-/** `backing`, with the first grant compare-and-set whose next value `hold` matches held. */
 function holdingStore(backing: KVStorage, hold: (next: string | null) => boolean) {
   const entered = deferred<void>();
   const release = deferred<void>();
@@ -128,7 +113,6 @@ function holdingStore(backing: KVStorage, hold: (next: string | null) => boolean
   return { storage, entered: entered.promise, release: () => release.resolve() };
 }
 
-/** Authorization-server metadata and the protected resource's 401, for flows the SDK drives. */
 function discovery(input: string | URL): Response | undefined {
   const url = new URL(input);
   if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
@@ -153,7 +137,6 @@ const unauthorized = () =>
     headers: { "www-authenticate": `Bearer resource_metadata="${resourceMetadataUrl}"` },
   });
 
-/** A minimal MCP server answer for initialize and tools/list. */
 function mcpAnswer(init: RequestInit): Response {
   const message = JSON.parse(String(init.body)) as {
     id?: number | string;
@@ -200,14 +183,10 @@ describe("OAuthRefreshCoordinator", () => {
         (await Promise.all(refreshes)).map((response) => response.json() as Promise<OAuthTokens>),
       );
       for (const body of bodies) expect(body).toEqual(expected);
-      // Stored once, stamped with the issuer the refresh answered to.
       expect((await storedGrant(storage))?.body?.tokens).toEqual({ ...expected, issuer });
-      // Each SDK's own save of those tokens writes nothing more.
       const writes = vi.spyOn(storage, "compareAndSet");
       await Promise.all(flows.map((provider, i) => provider.saveTokens(bodies[i]!, ISSUER)));
       expect(writes).not.toHaveBeenCalled();
-      // A fresh flow can refresh again after the successful commit, including
-      // vendors that return the same refresh-token bytes for several hours.
       const coordinators = [new OAuthRefreshCoordinator(), new OAuthRefreshCoordinator()];
       const next = await Promise.all(coordinators.map((c) => flow(storage, c)));
       const following = next.map((provider, i) =>
@@ -267,7 +246,6 @@ describe("OAuthRefreshCoordinator", () => {
     const owner = await flow(storage, coordinator);
     const owned = (await (await refresh(coordinator, owner, server.fetch)).json()) as OAuthTokens;
     await owner.saveTokens(owned, ISSUER);
-    // The stale scope still asks with refresh-old, the token the owner spent.
     const handed = (await (await refresh(coordinator, stale, server.fetch)).json()) as OAuthTokens;
     expect(handed).toEqual(expected);
     await stale.saveTokens(handed, ISSUER);
@@ -310,7 +288,6 @@ describe("OAuthRefreshCoordinator", () => {
       const stale = await flow(storage, coordinator);
       const owner = await flow(storage, coordinator);
       const owned = (await (await refresh(coordinator, owner, server.fetch)).json()) as OAuthTokens;
-      // Stored before the owner's SDK did anything with the answer.
       expect((await storedGrant(storage))?.body?.tokens).toEqual({ ...bearer("access-new", "refresh-new"), issuer });
       if (ending === "invalidates its tokens") {
         await owner.invalidateCredentials("tokens");
@@ -319,13 +296,10 @@ describe("OAuthRefreshCoordinator", () => {
         await owner.redirectToAuthorization(new URL(`${issuer}/authorize?state=s`));
       }
       expect((await storedGrant(storage))?.body?.tokens).toMatchObject({ refresh_token: "refresh-new" });
-      // A scope that read refresh-old gets the rotation instead of spending it again.
       expect(await (await refresh(coordinator, stale, server.fetch)).json()).toEqual(
         bearer("access-new", "refresh-new"),
       );
       expect(server.redeemed).toEqual(["refresh-old"]);
-      // The next rotation is free to go, and the owner's late SDK save of the
-      // one already stored does not write over it.
       const next = await flow(storage, coordinator);
       await refresh(coordinator, next, server.fetch, "refresh-new");
       await owner.saveTokens(owned, ISSUER);
@@ -340,7 +314,6 @@ describe("OAuthRefreshCoordinator", () => {
       const backing = await grantStore();
       const coordinator = new OAuthRefreshCoordinator();
       const gate = deferred<void>();
-      // The answer arrives whatever the owner's signal says.
       const server = tokenServer(async () => {
         await gate.promise;
         return Response.json(bearer("access-new", "refresh-new"));
@@ -352,7 +325,6 @@ describe("OAuthRefreshCoordinator", () => {
       await server.entered;
       const reason = new Error("owner left");
       controller.abort(reason);
-      // The owner leaves at once; its redemption goes on without it.
       await expect(owning).rejects.toBe(reason);
       const resetter = new KvOAuthProvider("svc", backing, REDIRECT, coordinator);
       if (phase !== "the epoch is still live") await resetter.resetAuthorization(true);
@@ -389,7 +361,6 @@ describe("OAuthRefreshCoordinator", () => {
     "does not store a late rotation over %s",
     async (landed) => {
       const storage = await grantStore();
-      // Another writer may finish a consent while a leased refresh is in flight.
       const coordinator = new OAuthRefreshCoordinator();
       const gate = deferred<void>();
       const slow = tokenServer(async () => {
@@ -449,8 +420,6 @@ describe("OAuthRefreshCoordinator", () => {
       gate.resolve();
       if (discarding) {
         await held.entered;
-        // The owner leaving mid-discard frees nothing: a scope arriving now
-        // joins the refusal instead of redeeming refresh-old again.
         ownerScope.abort(new DOMException("Owner scope ended", "AbortError"));
         const late = await flow(backing, coordinator, { passive: true });
         outcomes.push(
@@ -467,7 +436,6 @@ describe("OAuthRefreshCoordinator", () => {
         expect(outcome).toEqual(new Error("OAuth refresh failed with HTTP 400."));
       }
       expect(server.redeemed).toEqual(["refresh-old"]);
-      // A joined passive scope inherits the dead verdict: auth_required.
       await expect(follower.invalidateCredentials("tokens")).rejects.toBeInstanceOf(UnauthorizedError);
       const tokens = (await storedGrant(backing))?.body?.tokens;
       if (discarding) expect(tokens).toBeUndefined();
@@ -499,7 +467,6 @@ describe("OAuthRefreshCoordinator", () => {
       const owner = await flow(storage, coordinator, { passive: true });
       await expect(refresh(coordinator, owner, oversized)).rejects.toBeInstanceOf(UnauthorizedError);
       expect(cancelled).toBe(true);
-      // Sixteen chunks fill the bound; the seventeenth passes it, and one more may be pulled ahead.
       expect(pulled).toBeLessThanOrEqual(shape === "declared" ? 1 : 18);
       await expect(owner.state()).rejects.toThrow("Authorization required");
       const server = tokenServer();
@@ -552,8 +519,6 @@ describe("OAuthRefreshCoordinator", () => {
     const connector = remoteMcp("svc", { url: mcpUrl, auth: { type: "oauth" }, versionNegotiation: "legacy" });
     try {
       for (wave = 0; wave < 2; wave++) {
-        // A cached catalog is served without connecting. Invalidate it so each
-        // wave's listing connects with the previous wave's token.
         await invalidateCatalogCache(storage, "svc");
         oldTokenRequests = 0;
         rejected = deferred<void>();
@@ -649,7 +614,6 @@ describe("OAuthRefreshCoordinator", () => {
           controller.abort(new Error("synthetic owner left before answer"));
           await first;
         }
-        // Make Alice the oldest of 1,024 entries, then force an eviction.
         for (let i = 0; i < 1_024; i++) root.personalRegistry(`filler:${i}`);
         expect(root.personalRegistry(owner)).toBe(active);
         if (phase === "late-answer") {
@@ -665,8 +629,6 @@ describe("OAuthRefreshCoordinator", () => {
         const second = view().statusFor("svc", BASE, statusScopes[1]);
         pending.push(second);
         if (phase !== "late-answer") await bothRefused.promise;
-        // Let the second caller reach the first's flight: its grant reads stop
-        // once it waits there.
         let reads = -1;
         while (reads !== grantReads) {
           reads = grantReads;
@@ -676,7 +638,6 @@ describe("OAuthRefreshCoordinator", () => {
         await Promise.all(pending);
         expect((await view().statusFor("svc", BASE, statusScopes[2])).state).toBe("ok");
         expect(redemptions).toBe(1);
-        // Once work drains, Alice can be evicted again. New owners still fit.
         for (let i = 0; i < 1_024; i++) root.personalRegistry(`idle:${i}`);
         expect(root.personalRegistry(owner)).not.toBe(active);
       } finally {
@@ -795,7 +756,6 @@ describe("waiting on another isolate's refresh", () => {
     const backing = await grantStore();
     const digest = await oauthStateDigest("refresh-old");
     const lease = oauthRefreshKeys.lease("v3:seeded", digest);
-    // Another isolate claimed this refresh token and has not answered yet.
     await backing.set(
       lease,
       JSON.stringify({
@@ -819,19 +779,13 @@ describe("waiting on another isolate's refresh", () => {
     await expect(provider.claimRefresh("v3:seeded", "refresh-old", AbortSignal.timeout(1_600))).rejects.toMatchObject({
       code: "unavailable",
     });
-    // The caller's deadline ends the wait, not the next poll.
     expect(Date.now() - started).toBeLessThan(1_900);
-    // Each poll reads the lease first, then the grant and the spent record with
-    // it: one statement on a store that batches.
     const polls = reads.filter(({ key }) => key === lease);
     expect(reads.map(({ key }) => key)).toEqual(
       polls.flatMap(() => [lease, GRANT, oauthRefreshSpentKeys.spent(digest)]),
     );
-    // 0, 50, 150, 350, 750 and 1550 ms: six polls, where 10 ms doubling to
-    // 250 ms made eleven in the same 1.6 s.
     expect(polls.length).toBeGreaterThanOrEqual(4);
     expect(polls.length).toBeLessThanOrEqual(6);
-    // A timer may fire late under load, never meaningfully early.
     polls.slice(1).forEach((poll, i) => expect(poll.at - polls[i]!.at).toBeGreaterThanOrEqual(50 * 2 ** i - 5));
   });
 });
@@ -844,7 +798,6 @@ describe("early renewal through the coordinator", () => {
     await seedGrant(storage, { issuer, tokens: near, expiresAt: Date.now() + 30_000 });
     return storage;
   }
-  /** An early renewal of `due`, as the SDK's refresh request reaches the coordinator. */
   const renew = (
     coordinator: OAuthRefreshCoordinator,
     provider: KvOAuthProvider,
@@ -868,8 +821,6 @@ describe("early renewal through the coordinator", () => {
     const answers = await Promise.all((await Promise.all(renewals)).map((r) => r.json() as Promise<OAuthTokens>));
     expect(answers).toEqual(Array.from({ length: 8 }, () => renewed));
     expect(server.redeemed).toEqual(["r0"]);
-    // A reader whose own token read follows the rotation still renews `a0`:
-    // the refresh basis alone would let it redeem r1 again.
     const coordinator = new OAuthRefreshCoordinator();
     const late = await flow(storage, coordinator, { passive: true });
     expect(await late.tokens(ISSUER)).toMatchObject(renewed);

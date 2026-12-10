@@ -4,9 +4,8 @@ import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { ConnectorCredentialConfig } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
-import { makeRegistry, required } from "./helpers.js";
+import { makeRegistry, required, TEST_VAULT_KEY } from "./helpers.js";
 
-const KEY = Buffer.alloc(32, 7).toString("base64");
 const OAUTH_BASE = "https://connecta.test";
 
 describe("storedCredentialShape", () => {
@@ -23,7 +22,6 @@ describe("storedCredentialShape", () => {
     declaration: ConnectorCredentialConfig;
     stored: Record<string, unknown> | null;
     state: "missing" | "valid" | "mismatch";
-    /** Expected leftovers, for a `valid` verdict. */
     undeclared?: string[];
   }> = [
     {
@@ -65,9 +63,6 @@ describe("storedCredentialShape", () => {
       state: "mismatch",
     },
     {
-      // The regression this rule was relaxed for: a redeploy that drops
-      // `email` leaves a stored set that still answers every `get("apiKey")`
-      // the connector makes, so it is not drift.
       name: "accepts a stored superset of the declared named fields",
       declaration: {
         label: "Service credential",
@@ -79,8 +74,8 @@ describe("storedCredentialShape", () => {
     },
   ];
 
-  for (const testCase of cases) {
-    it(testCase.name, () => {
+  for (const { name, ...testCase } of cases) {
+    it(name, () => {
       const result = storedCredentialShape(testCase.declaration, testCase.stored);
       expect(result.state).toBe(testCase.state);
       if (result.state === "mismatch") {
@@ -95,7 +90,7 @@ describe("storedCredentialShape", () => {
 
 describe("CredentialVault", () => {
   it("INV-5: keeps connector credential access limited to stored own fields", async () => {
-    const vault = new CredentialVault(memoryStorage(), KEY);
+    const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
     await vault.set("service", "synthetic-secret", "operator");
     const registry = makeRegistry([connectorWith({ id: "service", credential: { label: "API token" } })], {
       credentialVault: vault,
@@ -111,7 +106,7 @@ describe("CredentialVault", () => {
 
   it("INV-5: encrypts credentials in the existing KV storage and decrypts on demand", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
 
     const metadata = await vault.set("service", "secret-token-1234", "user_123");
 
@@ -131,7 +126,7 @@ describe("CredentialVault", () => {
   });
 
   it("INV-5: returns masked metadata without returning the credential", async () => {
-    const vault = new CredentialVault(memoryStorage(), KEY);
+    const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
     await vault.set("service", "abcdefghij9876", "user_123");
 
     const metadata = await vault.metadata("service");
@@ -141,7 +136,7 @@ describe("CredentialVault", () => {
 
   it("encrypts and retrieves named multi-field credentials", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
 
     const metadata = await vault.setAll(
       "cloudflare",
@@ -166,7 +161,7 @@ describe("CredentialVault", () => {
 
   it("INV-5: binds ciphertext to its connector id", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("one", "token-one", "user_123");
     const raw = await storage.get("conn:one:credential:v1");
     await storage.set("conn:two:credential:v1", raw!);
@@ -176,7 +171,7 @@ describe("CredentialVault", () => {
 
   it("cannot decrypt with a different key", async () => {
     const storage = memoryStorage();
-    await new CredentialVault(storage, KEY).set("service", "top-secret", "user_123");
+    await new CredentialVault(storage, TEST_VAULT_KEY).set("service", "top-secret", "user_123");
     const otherKey = Buffer.alloc(32, 9).toString("base64");
 
     await expect(new CredentialVault(storage, otherKey).get("service")).rejects.toThrow(
@@ -186,10 +181,7 @@ describe("CredentialVault", () => {
 
   it("rejects invalid keys, empty values, and oversized values", async () => {
     expect(() => new CredentialVault(memoryStorage(), "not-base64")).toThrow("base64-encoded 32-byte key");
-    const vault = new CredentialVault(memoryStorage(), KEY);
-    // .then(null, handler) attaches the rejection handler synchronously;
-    // expect(...).rejects attaches a microtask later, which workerd (the
-    // Workers test pool) reports as an unhandled rejection.
+    const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
     const empty = await vault.set("service", "  ", "user_123").then(
       () => null,
       (e: unknown) => e as Error,

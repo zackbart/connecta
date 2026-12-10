@@ -1,3 +1,4 @@
+import { asRecord } from "../_shared/json.js";
 import { Effect, Option, Schema } from "effect";
 import { api } from "../../connectors/api.js";
 import { deriveContext } from "../../derived-context.js";
@@ -25,8 +26,6 @@ import { READ_PERMISSIONS, RELEASE_PERMISSIONS, hatchRefusal } from "./lib/opera
 import { ScopePolicy, target, workflowPath, isPullHead, type GitHubScope, type Target } from "./lib/scope.js";
 
 const text = (description: string) => Schema.String.check(isMinChars(1)).annotate({ description });
-const row = (value: unknown): Record<string, any> =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, any>) : {};
 const repoPath = (t: Target) => `/repos/${encodeURIComponent(t.owner)}/${encodeURIComponent(t.repo)}`;
 const ownerRepo = { owner: text("Configured repository owner."), repo: text("Repository name under that owner.") };
 const optional = <F extends Schema.Struct.Fields>(fields: F) =>
@@ -88,7 +87,7 @@ function selectors(input: unknown, policy: ScopePolicy): GitHubScope[] {
   if (!Array.isArray(input) || input.length === 0 || input.length > 100)
     throw new ConnectorCallError("invalid_args", "Select between 1 and 100 configured scopes.");
   return input.map((item) => {
-    const value = row(item);
+    const value = asRecord(item);
     if ((value.org === undefined) === (value.repo === undefined))
       throw new ConnectorCallError("invalid_args", "Each selector names either org or repo.");
     if (value.org !== undefined) {
@@ -113,7 +112,7 @@ const BOOLEAN_TERMS = /\b(?:OR|NOT|AND)\b/i;
  */
 function selectorIssues(problems: ArgumentProblems, input: readonly unknown[] | undefined, policy: ScopePolicy) {
   input?.forEach((item, index) => {
-    const value = row(item),
+    const value = asRecord(item),
       at = `/scopes/${index}` as const;
     if ((value.org === undefined) === (value.repo === undefined))
       return problems.add(
@@ -144,8 +143,8 @@ function selectorIssues(problems: ArgumentProblems, input: readonly unknown[] | 
 const isString = (value: unknown): value is string => typeof value === "string";
 
 function pullRow(value: unknown): typeof PullRow.Type {
-  const pr = row(value);
-  const labels = Array.isArray(pr.labels) ? pr.labels.map((label) => row(label).name).filter(isString) : undefined;
+  const pr = asRecord(value);
+  const labels = Array.isArray(pr.labels) ? pr.labels.map((label) => asRecord(label).name).filter(isString) : undefined;
   return Object.fromEntries(
     Object.entries({
       number: pr.number,
@@ -153,9 +152,9 @@ function pullRow(value: unknown): typeof PullRow.Type {
       title: pr.title,
       state: pr.state,
       draft: pr.draft,
-      author: row(pr.user).login,
-      head: row(pr.head).ref,
-      base: row(pr.base).ref,
+      author: asRecord(pr.user).login,
+      head: asRecord(pr.head).ref,
+      base: asRecord(pr.base).ref,
       labels,
       created_at: pr.created_at,
       updated_at: pr.updated_at,
@@ -199,7 +198,7 @@ function searchPartitions(
 
 function resultTarget(item: Record<string, any>, kind: string): Target {
   if (kind === "repositories" || kind === "code") {
-    const name = kind === "code" ? row(item.repository).full_name : item.full_name;
+    const name = kind === "code" ? asRecord(item.repository).full_name : item.full_name;
     const parts = typeof name === "string" ? name.split("/") : [];
     return target(parts[0], parts.length === 2 ? parts[1] : undefined);
   }
@@ -415,14 +414,14 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
           token,
           { responseHeaders: ["link"], ...refusing(owner, { metadata: "read" }) },
         );
-        const body = row(answer.data);
+        const body = asRecord(answer.data);
         if (!Array.isArray(body.repositories))
           return yield* checked(() => {
             throw new ConnectorCallError("connector_call_failed", "GitHub returned an invalid repository list.");
           });
         const items = [];
         for (const entry of body.repositories) {
-          const repository = row(entry),
+          const repository = asRecord(entry),
             t = yield* checked(() => resultTarget(repository, "repositories"));
           if (t.owner !== owner)
             return yield* checked(() => {
@@ -517,7 +516,7 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
           return yield* checked(() => {
             throw new ConnectorCallError("connector_call_failed", "GitHub returned an invalid pull request list.");
           });
-        const repositoryIds = new Set(answer.data.map((entry) => row(row(row(entry).base).repo).id));
+        const repositoryIds = new Set(answer.data.map((entry) => asRecord(asRecord(asRecord(entry).base).repo).id));
         for (const repositoryId of repositoryIds) {
           if (!Number.isSafeInteger(repositoryId))
             return yield* checked(() => {
@@ -631,7 +630,7 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
           token,
           { responseHeaders: ["link"], ...refusing(partition.owner, permissions) },
         );
-        const body = row(answer.data);
+        const body = asRecord(answer.data);
         if (!Array.isArray(body.items))
           return yield* checked(() => {
             throw new ConnectorCallError("connector_call_failed", "GitHub returned an invalid search result.");
@@ -639,7 +638,7 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
         const items = [],
           seen = new Set<string>();
         for (const value of body.items) {
-          const item = row(value),
+          const item = asRecord(value),
             t = yield* checked(() => resultTarget(item, args.kind));
           yield* checked(() => policy.owner(t.owner));
           if (t.owner !== partition.owner)
@@ -652,7 +651,7 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
           yield* authCall(ctx, (view) =>
             auth.checkResult(
               t,
-              args.kind === "repositories" ? item.id : args.kind === "code" ? row(item.repository).id : undefined,
+              args.kind === "repositories" ? item.id : args.kind === "code" ? asRecord(item.repository).id : undefined,
               token,
               view,
             ),
@@ -710,19 +709,19 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
         yield* checked(() => policy.scope(t, true, true));
         const ctx = yield* contextOf,
           reader = yield* authCall(ctx, (view) => auth.repo(t, { pull_requests: "read" }, view));
-        const pr = row(
+        const pr = asRecord(
           (yield* send({ method: "GET", path: `${repoPath(t)}/pulls/${args.pull_number}` }, reader, {
             step: "pull",
             effect: "read",
             ...refusing(`${t.owner}/${t.repo}`, { pull_requests: "read" }),
           })).data,
         );
-        const head = row(pr.head),
-          base = row(pr.base);
+        const head = asRecord(pr.head),
+          base = asRecord(pr.base);
         if (
           head.sha !== args.sha ||
-          row(head.repo).full_name?.toLowerCase() !== `${t.owner}/${t.repo}` ||
-          row(base.repo).full_name?.toLowerCase() !== `${t.owner}/${t.repo}`
+          asRecord(head.repo).full_name?.toLowerCase() !== `${t.owner}/${t.repo}` ||
+          asRecord(base.repo).full_name?.toLowerCase() !== `${t.owner}/${t.repo}`
         )
           return yield* checked(() => {
             throw new ConnectorCallError(
@@ -732,7 +731,7 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
           });
         const mergeAccess: Permissions = { contents: "write", pull_requests: "write", workflows: "write" };
         const token = yield* authCall(ctx, (view) => auth.repo(t, mergeAccess, view));
-        return row(
+        return asRecord(
           (yield* send(
             {
               method: "PUT",
@@ -770,7 +769,7 @@ export function restConnector(id: string, auth: AppAuth, policy: ScopePolicy) {
         params.tag,
         ...["ref", "sha", "base", "branch", "head_sha"].map((name) => call.query[name]),
         ...(pullList ? [] : [call.query.head]),
-        ...["target_commitish", "tag_name"].map((name) => row(call.body)[name]),
+        ...["target_commitish", "tag_name"].map((name) => asRecord(call.body)[name]),
       ];
       for (const ref of refs) {
         if (typeof ref !== "string") continue;

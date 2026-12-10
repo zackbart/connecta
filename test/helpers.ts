@@ -12,27 +12,12 @@ import { CatalogService } from "../src/catalog-service.js";
 import { InvocationService } from "../src/invocation.js";
 import type { RegistryView } from "../src/registry.js";
 
-/** Minimal executor for server tests that do not exercise generated code. */
+export const TEST_VAULT_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+
 const stubExecutor: Executor = {
   execute: async () => ({ result: null }),
 };
 
-/**
- * Construct a valid deployment while allowing a test to override the executor.
- *
- * Deliberately not named `createConnecta`: shadowing the real export while
- * silently supplying an executor would hide the required-executor contract
- * from every suite that imports it. A suite that wants to observe that
- * refusal must call the real `createConnecta` from `../src/index.js`.
- */
-/**
- * Writable unless a test chooses `readOnly`; deployments must choose it
- * themselves. With inbound auth and no `maintainers`, every principal the
- * test's auth fixtures admit is a maintainer unless a pool lists it, so a
- * suite about something other than access reaches plain `/mcp` as before
- * (#837) and a pool's people reach their pool there. When pools list every
- * such principal, a principal no test signs in as is the maintainer.
- */
 export function createTestConnecta(
   config: Omit<ConnectaConfig, "executor" | "readOnly"> & { executor?: Executor; readOnly?: boolean },
 ) {
@@ -135,12 +120,6 @@ export async function seedCatalog(storage: KVStorage, id: string, toolName: stri
   );
 }
 
-/**
- * Return an expected test fixture value or fail with a useful message.
- *
- * This keeps indexed fixture access honest under `noUncheckedIndexedAccess`:
- * an unexpectedly missing item fails the test instead of being asserted away.
- */
 export function required<T>(value: T | undefined, label = "test fixture value"): T {
   if (value === undefined) {
     throw new Error(`Expected ${label} to be defined`);
@@ -148,11 +127,6 @@ export function required<T>(value: T | undefined, label = "test fixture value"):
   return value;
 }
 
-/**
- * A registry over `connectors`. `opts` carries the flat internal settings that
- * `ConnectaConfig` adapts into — including the `ConnectaConfig.calls` result
- * cap — so cap tests configure them exactly the way production does.
- */
 export function makeRegistry(
   connectors: Connector[],
   opts: {
@@ -160,7 +134,6 @@ export function makeRegistry(
     toolCacheTtlSeconds?: number;
     maxResultBytes?: number;
     results?: import("../src/registry.js").RegistryOptions["results"];
-    /** Share one store between a registry and a credential vault. */
     storage?: KVStorage;
     credentialVault?: CredentialVault;
     secretSources?: import("../src/registry.js").RegistryOptions["secretSources"];
@@ -176,7 +149,6 @@ export function makeRegistry(
   });
 }
 
-/** An in-code API-style connector (kind "api"). */
 export const calcConnector: Connector = {
   id: "calc",
   kind: "api",
@@ -204,7 +176,6 @@ export const calcConnector: Connector = {
   },
 };
 
-/** A remote-MCP-style connector (kind "mcp") returning a content array. */
 export const remoteConnector: Connector = {
   id: "remote",
   kind: "mcp",
@@ -225,7 +196,6 @@ export const remoteConnector: Connector = {
   },
 };
 
-/** Always throws — exercises broken-connector isolation. */
 export const brokenConnector: Connector = {
   id: "broken",
   description: "Broken",
@@ -237,7 +207,6 @@ export const brokenConnector: Connector = {
   },
 };
 
-/** Reports auth_required via its own status(); startAuth records force calls. */
 export const authConnector: Connector & { startAuthCalls: unknown[] } = {
   id: "needsauth",
   kind: "mcp",
@@ -265,7 +234,6 @@ export const authConnector: Connector & { startAuthCalls: unknown[] } = {
   },
 };
 
-/** Follow the same list-then-detail sequence as the browser for detailed assertions. */
 export async function fetchTestUiDetails(
   deployment: { fetch(request: Request, env?: unknown, ctx?: unknown): Promise<Response> },
   request: Request,

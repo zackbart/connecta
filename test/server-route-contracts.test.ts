@@ -6,13 +6,11 @@ import type { Connector } from "../src/types.js";
 import { mcpRpc } from "./fixtures/http.js";
 import { bindCallback, callbackAuth } from "./fixtures/oauth.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
-import { createTestConnecta, silentLogger } from "./helpers.js";
+import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth, TEST_MACHINE_NAMESPACE } from "./helpers/machine-auth.js";
 
 const BASE = "https://connecta.test";
 const TOKEN = "route-contract-token";
-const CREDENTIAL_KEY = btoa("0123456789abcdef0123456789abcdef");
-/** Required beside inbound auth; these tests' providers never admit this person. */
 const NOBODY = [{ namespace: "test", id: "maintainer" }];
 
 function testConnector(id: string): Connector {
@@ -226,7 +224,6 @@ describe("server route contracts", () => {
     }
     expect(authorize).not.toHaveBeenCalled();
     expect(await admitted()).toBe(0);
-    // The pool's member reaches it at plain /mcp.
     const pooled = await connecta.fetch(new Request(`${BASE}/mcp`, mcpRpc("tools/list", {}, { token: TOKEN })));
     expect(pooled.status).toBe(200);
     expect(await pooled.text()).toContain("search_tools");
@@ -295,7 +292,7 @@ describe("server route contracts", () => {
       storage: memoryStorage(),
       publicUrl: BASE,
       logger: silentLogger,
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
     const builtIns: Array<{
@@ -363,7 +360,7 @@ describe("server route contracts", () => {
       storage: memoryStorage(),
       publicUrl: BASE,
       logger: silentLogger,
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
     for (const path of ["/"]) {
@@ -391,7 +388,7 @@ describe("server route contracts", () => {
       storage: memoryStorage(),
       publicUrl: BASE,
       logger: silentLogger,
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
     for (const path of ["/ui/data"]) {
@@ -408,10 +405,6 @@ describe("server route contracts", () => {
     expect(mcp.headers.get("WWW-Authenticate")).toBe("Bearer");
     expect(await mcp.json()).toMatchObject({ error: { code: "host_auth_required", retryable: false } });
 
-    // Auth guards /mcp before the transport sees the request for EVERY
-    // method, not just POST — session semantics belong to the transport, but
-    // reaching it unauthenticated would be a routing bug the extraction could
-    // introduce silently.
     for (const method of ["GET", "DELETE"]) {
       const nonPost = await connecta.fetch(new Request(`${BASE}/mcp`, { method }));
       expect(nonPost.status, `${method} /mcp`).toBe(401);
@@ -488,7 +481,7 @@ describe("server route contracts", () => {
     }
   });
 
-  it("refuses ?toolkit= on /mcp with an explicit 404 after the retirement", async () => {
+  it("refuses ?toolkit= on /mcp with an explicit 404 after the retirement, logging the reason SDK transports discard", async () => {
     const warn = vi.fn();
     const connecta = createTestConnecta({
       connectors: [testConnector("alpha")],
@@ -496,12 +489,9 @@ describe("server route contracts", () => {
       storage: memoryStorage(),
       publicUrl: BASE,
       logger: { ...silentLogger, warn },
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
 
-    // Every ?toolkit= value — a formerly configured name, garbage, or empty —
-    // gets the same 404: an endpoint URL minted before the retirement (#178)
-    // must not silently widen into the full registry.
     for (const value of ["support", "no-such-toolkit", ""]) {
       const response = await mcpRpc(
         connecta,
@@ -520,13 +510,9 @@ describe("server route contracts", () => {
       };
       expect(body.error.message).toContain("#178");
     }
-    // The client-facing body is discarded by SDK transports, so the reason
-    // must also reach the operator log (#47).
     expect(warn).toHaveBeenCalledTimes(3);
     expect(warn.mock.calls[0]?.[0]).toContain("#178");
 
-    // Auth still runs first: an unauthenticated ?toolkit= request is a plain
-    // 401, revealing nothing about the retirement.
     const unauthenticated = await mcpRpc(
       connecta,
       "tools/call",
@@ -537,9 +523,6 @@ describe("server route contracts", () => {
     );
     expect(unauthenticated.status).toBe(401);
 
-    // The same credential without the param reaches the endpoint normally —
-    // and the call actually succeeds, which is the only way this contrasts
-    // with the 404 above rather than with some other refusal.
     const clean = await mcpRpc(
       connecta,
       "tools/call",
@@ -679,7 +662,6 @@ it("answers a browser's 404 with one themed page that names no path", async () =
   expect(page).toContain('<header class="masthead shell">');
   expect(page).toContain(`href="${BASE}/">Go to Connecta</a>`);
 
-  // Everyone else keeps the plain answer: fetch(), MCP clients, probes.
   for (const accept of [undefined, "*/*", "application/json"]) {
     const response = await connecta.fetch(new Request(`${BASE}/owned`, accept ? { headers: { Accept: accept } } : {}));
     expect(await response.text(), String(accept)).toBe("Not Found");

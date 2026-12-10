@@ -1,8 +1,3 @@
-// P1's trailing-terminator courtesy, shared by both executors: execute_code
-// strips it before either one sees the program. The executor arms of the
-// guest contract prove the stripped programs run; this pins what is and is
-// not stripped.
-
 import { describe, expect, it } from "vitest";
 import { normalizeProgramSource, withoutProgramTerminator } from "../src/program-source.js";
 

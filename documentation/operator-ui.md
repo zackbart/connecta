@@ -7,14 +7,12 @@ credential ownership, and grants use [Auth](./auth.md).
 
 ## Task routes
 
-| Task                                            | Read                                                                                                             |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Enable UI, vault, or history in a deployment    | [Setup](#setup), then the platform template                                                                      |
-| Find what a page shows or where a route goes    | [Pages](#pages)                                                                                                  |
-| Find a member's endpoint or set up their client | [Use the member page](#use-the-member-page)                                                                      |
-| Consume config, provenance, status, or activity | [Operator data contract](#operator-data-contract)                                                                |
-| Change a UI page or data route                  | [Source and tests](#source-and-tests), [browser verification](./operator-tests.md)                               |
-| Diagnose permission refusals                    | [Management permissions](./auth.md#management-permissions), [activity disclosure below](#operator-data-contract) |
+- Enable the UI, vault or history: [Setup](#setup), then the platform template.
+- Find what a page shows or where a route goes: [Pages](#pages).
+- Find a member's endpoint or set up their client: [Use the member page](#use-the-member-page).
+- Consume config, provenance, status or activity: [Operator data contract](#operator-data-contract).
+- Diagnose permission refusals: [management permissions](./auth.md#management-permissions),
+  [activity disclosure](#activity-disclosure).
 
 ## Setup
 
@@ -37,352 +35,213 @@ interactive credential or token management authority.
 
 The UI shows configuration and never edits it. Deployment code owns
 connectors, grants, pools, agents and classification. The UI changes only
-credentials, OAuth connections and agent tokens, through the existing routes.
-No select menu displays configuration. Copy is short labels; a failure names
-what to do next in one or two sentences and never quotes a route's or
-downstream's text.
+credentials, OAuth connections and agent tokens, through the routes below. A
+failure names what to do next and never quotes a route's or downstream's text.
 
-| Path               | Page                                                         | Who        |
-| ------------------ | ------------------------------------------------------------ | ---------- |
-| `/`                | Overview (a member gets the member page)                     | Maintainer |
-| `/endpoints`       | Endpoints; `#default` or `#pool:<name>` opens that row       | Maintainer |
-| `/connectors`      | Connectors list; `?view=matrix` for the matrix               | Maintainer |
-| `/connectors/<id>` | Connector detail; `#tools`, `#connection`, `#activity`       | Maintainer |
-| `/activity`        | Activity, when history is listable                           | Maintainer |
-| `/tokens`          | Tokens, when agents are declared or token management is open | Maintainer |
-| `/settings`        | Settings                                                     | Maintainer |
+| Path               | Page                                                         |
+| ------------------ | ------------------------------------------------------------ |
+| `/`                | Overview (a member gets the member page)                     |
+| `/endpoints`       | Endpoints; `#default` or `#pool:<name>` opens that row       |
+| `/connectors`      | Connectors list; `?view=matrix` for the matrix               |
+| `/connectors/<id>` | Connector detail; `#tools`, `#connection`, `#activity`       |
+| `/activity`        | Activity, when history is listable                           |
+| `/tokens`          | Tokens, when agents are declared or token management is open |
+| `/settings`        | Settings                                                     |
 
-`/access` redirects to `/endpoints`, `/tools` to `/connectors`, and `/config`
-to `/settings`, replacing the history entry. Connector hashes `#config`,
-`#auth` and `#diagnostics` redirect to `#connection` and keep query
-parameters such as signed handoffs. When a pool member opens a path that serves the operator UI shell, the shell renders [Your connections](#use-the-member-page). Use `/` as the direct member link.
-
-For a maintainer, moving to another page focuses its heading unless a newer
-interaction owns focus. Same-path view changes keep focus when possible.
-Closing Search or Appearance restores prior focus; if focus is lost, the UI
-falls back to the Search or Appearance button. A same-path palette pick that
-changes a connector tab falls back to the selected tab.
+Every page but `/` is maintainer-only. `/access` redirects to `/endpoints`,
+`/tools` to `/connectors` and `/config` to `/settings`; connector hashes
+`#config`, `#auth` and `#diagnostics` redirect to `#connection`, keeping
+signed handoff parameters. A pool member who opens any UI path gets
+[Your connections](#use-the-member-page); give members `/` as the link. The
+command palette (⌘K or Ctrl+K) searches visible pages, connectors and tools.
 
 ### Overview
 
-- **Status pill.** "N need attention" (red when a connector is failing),
-  "Checking" while a connector has no verdict yet and nothing needs attention,
-  "No attention needed" when results have settled with a neutral connector and nothing to address,
-  or "All healthy". No pill without connectors.
-- **Stat tiles.** Connectors (healthy of total, a bar with one segment per
-  connector in its health color), Endpoints (count, a bar split read-only and
-  read-write), and People · Agents (both counts, up to eight avatars and agent
-  marks; a tokenless agent's mark is hollow). A dot legend counts each segment
-  kind; the first two tiles link to their pages. The total is the configured
-  connector count from the first render. A connector without a verdict yet is
-  a neutral segment counted as "checking", never healthy, and the healthy count
-  is a placeholder until the first verdict lands. At 760px and below the tiles
-  sit two up, with People · Agents as one row across both.
-- **Needs attention.** One row per connector with an actionable warning or error verdict, in
-  configuration order, then one per agent in a pool with a missing or revoked
-  managed token and no Vercel OIDC credential. A
-  row names the problem ("crm needs authorization"), the endpoints it
-  affects ("Affects Default and team") or the agent URL it can't connect at,
-  and links to the existing fix: Connect, Replace key or Inspect on
-  the connector's Connection tab, or Issue token on Tokens. A row with a
-  problem code also has Copy fix prompt, except for caller-specific refusals. A problem keeps its row and
-  prompt when the connector's detail read failed, prefixed "Details didn't
-  load". Surviving connector rows retain their order as individual reads settle,
-  even when their severity changes. While any connector has no verdict yet, a
-  "Checking N connectors…" line follows the rows. "All clear" shows only when
-  there are no rows and every connector has a verdict.
-- **Who reaches what.** The [connection map](#connection-map).
+- **Status pill**: "N need attention" (red when a connector is failing),
+  "Checking" while a connector has no verdict and nothing needs attention, "No
+  attention needed" once results settled with a neutral connector, or "All
+  healthy". No pill without connectors.
+- **Stat tiles**: connectors (healthy of total), endpoints (read-only and
+  read-write) and people and agents (a tokenless agent's mark is hollow). A
+  connector without a verdict yet counts as "checking", never healthy.
+- **Needs attention**: one row per connector with an actionable warning or
+  error, then one per pool agent with a missing or revoked managed token and no
+  Vercel OIDC credential. A row names the problem, the endpoints or agent URL it
+  affects, and links to the fix: Connect, Replace key or Inspect on the
+  connector's Connection tab, or Issue token on Tokens. Rows with a problem code
+  offer Copy fix prompt, except caller-specific refusals. Rows stay in
+  configuration order as reads settle, and a problem whose detail read failed
+  keeps its row and prompt, prefixed "Details didn't load". "All clear" shows only
+  when every connector has a verdict and nothing needs attention.
+- **Who reaches what**: the [connection map](#connection-map).
 
 ### Connection map
 
-An SVG flow of callers (people in contract order, then declared agents) to
-endpoints (`/mcp`, then pools) to connectors in config order, with a last
-column of each connector's read and write tool counts. Every configured
-connector has its node from the first render; one without a verdict yet is
-neutral and reads "Checking". A connector whose catalog is unknown (failed,
-not yet read, or a stored row) draws a muted dash there instead of "0 tools";
-a stored row that carries a tool count shows that count over an empty bar.
-The Tools column count reads "–" until every connector has a verdict and a
-count. Grant links, endpoint rows and reach sentences come from configuration,
-so a connector still checking keeps its links and is never described as
-unreachable.
-
-- A grant link takes its connector's health color. Grants on a read-only
-  endpoint are dashed; an agent's link to its pool is dotted while it has no
-  issued token. Plain `/mcp` admits no agents. A read-only endpoint carries a
-  read-only chip.
-- Hovering or focusing a node dims everything off its paths and replaces the
-  legend with one sentence, such as "alice reaches 2 connectors through Default:
-  6 tools, 1 write." The sentence is also the node's accessible
-  name. Hover wins while both are set.
-- The map is one tab stop. Arrow keys move within a column and to the nearest
-  node in the next one; Home and End go to the first and last node.
-- Click or Enter opens the node's page: a connector's Tools tab (Connection
-  when it needs attention), an endpoint's row on Endpoints, a person's first
-  endpoint, or Tokens for an agent when that page is open. A node without a
-  page is a `group`.
-- The drawing never scales below 880px; a narrower card scrolls it sideways.
-  At 960px and below it becomes a list with one entry per endpoint: its mode,
-  its callers as chips that link like map nodes, and its connectors with
-  health. With no connectors it reads "Nothing to map yet".
+Callers (people, then declared agents) to endpoints (`/mcp`, then pools) to
+connectors, with each connector's read and write tool counts. Grants, endpoints
+and reach come from configuration, so a connector still checking keeps its
+links. An unknown catalog draws a dash, never "0 tools" (a stored row's tool
+count shows over an empty bar); counts read "–" until every connector has one. Grants on a read-only endpoint are dashed; an agent's
+link is dotted while it has no issued token; plain `/mcp` admits no agents.
+Focusing a node states its reach, such as "alice reaches 2 connectors through
+Default: 6 tools, 1 write.", and opening it goes to its connector, endpoint row,
+person's first endpoint or Tokens. Narrow screens get a list per endpoint.
 
 ### Endpoints
 
-Pool endpoint rows show the effective surface (`meta` or `native`) and whether
-code is on. These are read-only facts from deployment configuration; change
-`surface` and `executeCode` in deployment code.
+One row each for `/mcp` and every pool: path, read-only pill, copyable URL,
+who can use it, connectors, tool count over a read and write bar, and a Setup
+button whose drawer holds a Claude Code, Codex or JSON client snippet. No
+snippet carries a token. Rows also show each pool's effective `surface`
+(`meta` or `native`) and whether code is on; change those in deployment code.
 
-Plain `/mcp` is routed by sign-in: the `/mcp` row and matrix column show the
-deployment-wide operator view of the default endpoint, and a people pool's row shows what its
-people receive at plain `/mcp`. An individual maintainer's MCP catalog can be narrower under connector visibility rules. A note above the rows describes the routing. A connector with
-[`members`](./auth.md#connector-members) still appears in every row that
-serves it; a personal cell counts only the people those members admit, and
-`permissions.use` is `false` for a maintainer they omit.
-
-One row each for `/mcp` and every pool: the path, a read-only pill on a
-read-only endpoint, a copyable URL, who can use it, its connectors as colored
-monograms (four, then "+N"), its tool count over a read and write bar, and a
-Setup button.
-
+- Plain `/mcp` is routed by sign-in: its row shows the deployment-wide
+  maintainer view, and a people pool's row shows what its members receive at
+  plain `/mcp`. An individual maintainer's catalog can be narrower. A
+  connector with [`members`](./auth.md#connector-members) appears in every row
+  that serves it; a personal cell counts only the people its members admit.
 - Who can use it is `root.maintainers` on `/mcp` and the pool's `members`
-  elsewhere, as an avatar stack named on hover and to screen readers (label,
-  raw id when the label is null, or agent name). Four show, then a "+N"
-  button. A pool lists only people or only agents. A people pool's row
-  shows the `/mcp` URL its members use; an agent pool's row shows its
-  `/agent/<pool>` URL.
-- Expanding a row lists everyone by name, then each connector with what it
-  runs as and its tools, write tools amber with a pencil, or "Checking…"
-  while its details or live tools have not loaded. Runs-as comes from
-  the endpoint's matrix cell: "Shared · saved <date>", "Shared · connected
+  elsewhere. A people pool's row shows the `/mcp` URL its members use; an agent
+  pool's row shows `/agent/<pool>`.
+- Expanding a row lists everyone, then each connector with its tools (writes
+  amber, refused writes omitted) and what it runs as: "Shared · saved <date>", "Shared · connected
   <date>", "Shared · not configured", "Shared · set in deployment", "Shared ·
   no credential needed", "Personal · N of M connected", "Workspace · people:
   self · agents: <owner>" (or "none"), or "Everyone acts as <subject>".
-- A connector that needs attention gets a status dot on its monogram and
-  beside its name, linking to its Connection tab.
-- Setup opens a drawer with the URL and a Claude Code, Codex or JSON snippet
-  with a copy button. No snippet carries a token.
-
-Counts intersect live tools with the pool's declared tools (the `/mcp` matrix
-cells for the root), guarded grants' live verdicts, and read-only mode. While
-any of an endpoint's connectors has no live tools yet (details pending, a
-stored row awaiting its live read, or a parked stored timeout), the row's
-count reads "–" and the map's sentences say its tools are not known yet,
-never zero.
+- Counts intersect live tools with the pool's declared tools, live grant
+  verdicts and read-only mode. While a connector's live tools are unknown the
+  count reads "–", never zero.
 
 ### Connectors
 
-One card per connector: title and id, one status pill, a Shared or Per person
-badge, a Read-only badge when connector `readOnly` is enabled, its tool count over a read and write bar, and when it was last called.
-All cards form one list in configuration order from the first render. A card
-whose connector has no verdict yet is a placeholder of the same height: its
-title, id and description, with the pill, badges, tool bar and last call as
-placeholders that pulse unless reduced motion is requested. Before the
-contract answers, the page shows placeholder cards and filters.
-All, Needs attention and Healthy filter the cards, with counts, beside a
-search field. A connector without a verdict counts in All only. A connector that is not fine adds one action (Connect, Replace
-key or Inspect) that opens its Connection tab.
+One card per connector in configuration order: title and id, status, Shared or
+Per person, Read-only when connector `readOnly` is set, tool count, and last
+call. All, Needs attention and Healthy filter the cards; a connector without a
+verdict counts in All only. A connector that is not fine adds Connect, Replace key or Inspect, opening its Connection tab.
 
 Every view shares one verdict per connector: the server's problem code first
 (a failed catalog reads "Catalog failed", never "Connected"), then a failed
-detail read ("Couldn't load", with no fix prompt), then a non-ok status.
-Catalog drift is informational: it stays in the connector's Connection panel
-with its fix prompt and in Activity, and never affects health or attention.
+detail read ("Couldn't load", with no fix prompt), then a non-ok status. While a
+connector's detail read is in flight it keeps the verdict last shown on every
+view; each connector changes only when its own read settles, and a new
+signed-in identity starts fresh. Catalog drift is
+informational: it stays on the Connection tab with its fix prompt and in
+Activity, and never affects health.
 
-Health does not bounce while details load. A connector whose detail read is
-in flight (its `/ui/data` row is `loading`, during sign-in, Retry or a
-connector's Refresh) keeps the verdict the page last showed for it on every
-view (cards, filter counts, the Overview headline, bar, attention list and map,
-Endpoints and the connector page) until that read settles, never "Loading
-details" or an in-between verdict. A connector with no earlier verdict shows
-its contract status, or "Checking" while the contract has no row for it. Each connector changes only when its own read settles,
-so one slow read never holds back the others and no row moves for an
-in-between verdict. A new signed-in identity starts fresh. Cards reserve the action footer
-even when no action is needed and the tool bar row even when the catalog is
-empty. Each card header keeps its title, status and id/scope badges on single
-lines; long text truncates with ellipsis and retains its full value on hover
-and for screen readers. The connector detail header and Overview attention
-text follow the same rule, and truncated links remain keyboard focusable.
-Wider status labels never change the card height.
-
-The top bar uses an icon-only Search button (⌘K or Ctrl+K opens the palette).
-Deployment names stay on one line with ellipsis and their full name on hover;
-a name matching the product label is omitted. Tabs scroll horizontally when
-needed, moving to a second row on narrow screens.
-
-A List / Matrix toggle (`?view=matrix`) switches to a table of connectors by
-endpoint, `/mcp` first. A row header is the connector's monogram and name, plus
-a status dot linking to Connection when it needs fixing. Each cell is a pie of
-how much of the live catalog it grants, with "all", a count, or a dash for
-none; read-only columns are hatched. Only granted names still in the live
-catalog count. An unknown catalog shows a dashed empty ring and "?". A
-connector whose details are pending keeps its row in config order, marked
-"Checking…" in place of its status dot, with unknown cells. A cell
-with grants is a button named like "GitHub on support: 1 of 2 live
-tools, read-only"; it opens a popover of that cell's tools, each with a read
-or write pill (a write struck through where the endpoint refuses it, as Endpoints omits it), and its
-runs-as. Escape or Tab returns focus to the cell. CSS anchor positioning
-places the popover below the cell, or above when there is more room, and the
-page sets no inline styles. Without anchor support the same list opens as a
-row under the connector.
+List / Matrix (`?view=matrix`) switches to connectors by endpoint, `/mcp`
+first. Each cell shows how much of the live catalog that endpoint grants (only
+granted names still in the live catalog count)
+("all", a count, a dash for none, "?" for an unknown catalog; read-only columns
+hatched) and opens a list of the cell's tools with read or write pills, a write
+struck through where the endpoint refuses it, and its runs-as.
 
 ### Connector detail
 
-The title, status pill, id, auth badge and read and write bar, then three
-tabs:
+The title, status, id, auth badge and read and write bar, then three tabs:
 
-- **Tools.** Each tool by its mono address with a Read or Write badge and
-  annotation badges (Destructive, Open world), filtered by search and All,
-  Read and Write. A tool opens its schema in a side drawer.
-- **Connection.** An Authentication card (mode, OAuth client mechanism, the
-  connected **Account** when the connector checks accounts, who manages it, the
-  last verification, OAuth actions, and the credential card
-  with masked last four, field states, and Replace, Test and Remove); a
-  Diagnostics card of tiles
-  (catalog age and last call) with a fix prompt beside each
-  problem; and a Configuration card. Its badges name the kind (Remote MCP,
-  HTTP API or Custom), provider, auth scope, endpoint host and usage guide.
-  The auth row names the mode and draws each auth fact as a mono badge
-  (credential fields, header and scheme, static header names, OAuth scope, API
-  origins as `→ api.crm.example`, OAuth endpoints, client metadata host,
-  token auth method, Client secret, PKCE, extra parameter and header names).
-  Tiles follow for the result cap, call admission rules and transport. Any
-  other key becomes a tile labelled from its name.
-- **Activity.** The [Activity](#activity) page for that connector, without
-  connector chips or monograms.
+- **Tools.** Each tool by address with Read or Write and annotation badges
+  (Destructive, Open world); a tool opens its schema.
+- **Connection.** Authentication (mode, OAuth client mechanism, the connected
+  **Account** when the connector checks accounts, who manages it, last
+  verification, OAuth actions, and the credential card with masked last four,
+  field states, and Replace, Test and Remove); Diagnostics (catalog age, last
+  call, a fix prompt beside each problem); and Configuration (kind, provider,
+  auth scope, endpoint host, usage guide, auth facts as names never values,
+  result cap, call admission and transport, and any other key as a tile named
+  after it).
+- **Activity.** The [Activity](#activity) page for that connector.
 
 #### Read catalog changes
 
-Catalog refresh activity reports added, removed, and changed tool counts within
-its identity partition. The UI no longer compares tools with a release-reviewed
-manifest or shows schema-pin coverage. Check live annotations and deployment
-classification in the catalog when reviewing exposure.
+Catalog refresh activity reports added, removed and changed tool counts within
+its identity partition. Check live annotations and deployment classification in
+the catalog when reviewing exposure.
 
 ### Settings
 
-The configuration snapshot as tiles, tagged "Defined in code", with no
-editing controls. An empty section is not drawn.
+The configuration snapshot as tiles, "Defined in code", with no editing; an
+empty section is not drawn:
 
-- **Deployment.** Fact chips: name and version (`Production · v1`), Writes
-  allowed or Read-only, connecta version, public URL, allowed origins,
-  sandbox, storage, activity store, deployment ID, website, icon count and
-  `deploymentInfo` keys. Default memory storage reads "Memory · default" as a
+- **Deployment**: name and version, Writes allowed or Read-only, connecta
+  version, public URL, origins, sandbox, storage, activity store, deployment
+  ID, website and `deploymentInfo` keys. "Memory · default" storage is a
   warning: on Node a restart loses it.
-- **Sign-in.** One tile per inbound auth provider in the order they are tried,
-  with its mark and whether it admits people or machines; the agent-token
-  tile counts agents ("3 agents"). Then a Maintainers tile with the `/mcp`
-  maintainers, or "None". With no providers an Open tile comes first.
-- **Features.** Vault ("Seals OAuth" when it does), activity, agent tokens
-  and any other module, on or off.
-- **Limits.** Each limit as a value over a short label: durations in their
-  largest whole unit, sizes in decimal KB or MB with exact bytes as a
-  tooltip, counts with separators, "No limit", and On or Off. A null tool
-  timeout shows the host-call timeout it falls back to. Headline limits and
-  any limit set in code draw large. The rest sit behind one disclosure
-  ("17 defaults") with Discovery, Results, Programs and Requests groups. A
-  value set in code (by `configSources`) has an accent dot; a default reads
-  muted. Activity retention counts as set only when the activity store
-  reports `optionSources.retentionDays` as `"config"`, as the shipped D1 and
-  SQLite stores do.
-- **Overrides.** Each classification override as tool address and verdict.
-- **Other.** Any snapshot key Settings does not map, as a tile labelled from
-  its name, set only when its value carries `source: "config"`.
+- **Sign-in**: each inbound auth provider in the order they are tried (an Open
+  tile first when there are none), then the `/mcp` maintainers.
+- **Features**: vault, activity, agent tokens and other modules, on or off.
+- **Limits**: headline limits and limits set in code (marked by an accent dot)
+  drawn large, the rest behind one defaults disclosure. A
+  null tool timeout shows the host-call timeout it falls back to. Activity
+  retention counts as set only when the store reports
+  `optionSources.retentionDays` as `"config"`, as the D1 and SQLite stores do.
+- **Overrides**: each classification override as tool address and verdict.
+- **Other**: every unmapped snapshot key, labelled from its name and marked
+  set where its value carries `source: "config"`.
 
 ### Tokens
 
-One row per agent declared in code, including OIDC-only agents when the token
-module is absent: agent mark and name, supported credentials (Agent token,
-Vercel OIDC, or both), pools as chips, a token state pill (Not configured, No
-token, Issued or Revoked), the issue or revoke date, and last seen ("never"
-when unknown). Not configured means the managed token module is absent and
-has no token controls; No token means that module has an unissued slot.
-An OIDC binding works independently of the token's state. The heading note
-reads "Declared in code"; nothing creates or renames an agent. Narrow screens
-stack each row into a card.
+One row per agent declared in code, including OIDC-only agents: supported
+credentials (Agent token, Vercel OIDC, or both), pools, token state (Not
+configured, No token, Issued or Revoked), its date, and last seen. Not
+configured means the managed token module is absent, with no token controls; an
+OIDC binding works
+whatever the token state. Nothing here creates or renames an agent.
 
-- Issue appears for a slot with no token or a revoked one; Rotate and a quiet
-  red Revoke for an issued one. Rotate and Revoke ask first in a row under the
-  agent, with focus on Cancel.
+- Issue appears for an empty or revoked slot; Rotate and Revoke for an issued
+  one, each confirmed first.
 - Every mutation sends `{ "expect": "<revision>" }` with the slot revision the
-  operator saw. A new secret opens once in a dialog with a copy button and
-  "You won't see this token again."; closing it drops the secret, and
-  recovery never closes it.
-- A 409 `slot_changed` reads "Changed since you looked. Refresh." A 503
-  `outcome_unknown` or 499 `aborted` is a failure notice and is never
-  retried.
-- A sent mutation leaves its slot unresolved until its successful response is
-  validated. Any other outcome, a contract whose `agents[].token` disagrees
-  with the list (revision included) or drops the agent, or a failed read
-  leaves it unresolved until a later slot-list read succeeds. Until then its
-  controls are off with "Refresh to continue", and each action is checked
-  again just before it is sent.
-- Under the recovery banner Tokens has no Refresh or list Retry of its own,
-  and an open rotate or revoke question closes.
+  operator saw. A new secret is shown once with a copy button and "You won't
+  see this token again."; closing the dialog drops it.
+- 409 `slot_changed` reads "Changed since you looked. Refresh." A 503
+  `outcome_unknown` or 499 `aborted` is a failure notice and is never retried.
+- A sent mutation leaves its slot unresolved, controls off with "Refresh to
+  continue", until a validated success. Any other outcome, a failed read, or a
+  contract whose `agents[].token` disagrees with the list or drops the agent
+  leaves it unresolved until a later slot-list read succeeds. Each action is
+  checked again just before it is sent.
+- Recovery never closes a shown secret, closes an open rotate or revoke
+  question, and offers no Refresh or Retry of its own under the recovery
+  banner.
 
 ### Activity
 
-Counts for the loaded history (calls, failed, tools, catalog changes, and opt-in operations), also
-in its accessible summary, and a strip of calls over time with failures in
-red when the calls span more than a minute.
+Counts for the loaded history (calls, failed, tools, catalog changes, opt-in
+operations) and a strip of calls over time.
 
-- **Filters.** One bar: search, All / Failed / Succeeded (`?outcome=failed`
-  keeps errors and timeouts, `?outcome=succeeded` successes and approvals),
-  and connector and source chips (`?connector=`, `?source=`). Each group
-  appears when there are multiple choices or an active filter. A connector's
-  Activity tab omits connector chips. Source chips use recognized sources and
-  retain any selected value. Pressing a pressed chip clears it. Another
-  `?outcome=` value matches exactly and shows as a clearable Exact outcome chip.
-  Changing filters updates the URL; Back and Forward restore them. Composed
-  text affects search when composition ends unless superseded by navigation.
-- **Rows.** Grouped by recorded request id on a shared rail. Each shows a
-  status dot, time, caller (a person by label or id with initials, an agent
-  by name with its mark, anything else by kind), connector monogram and tool
-  address, a write tag, the failure reason, and duration and size. Opening a
-  row lists what was recorded: result, how it ran, classification, exact
-  duration and size, caller, stable caller id, request id, client, and
-  connecta version. Unrecorded fields are left out. Catalog changes are rows
-  with added, removed and changed counts. Opt-in operation rows use fixed names
-  (Search, Describe, Result page, Skill read, Program, Authorize) and an
-  Operation detail with a program's host-call and write counts;
-  they do not count as calls, failed calls, friction, tools or last calls.
-- **Empty.** "No calls yet" with Refresh, or "No matches" with Clear filters.
+- **Filters**: search, All / Failed / Succeeded (`?outcome=failed` keeps errors
+  and timeouts, `?outcome=succeeded` successes and approvals; another value
+  matches exactly), and connector and source chips (`?connector=`,
+  `?source=`), all in the URL, so Back and Forward restore them.
+- **Rows**: grouped by recorded request id. Each shows status, time, caller,
+  connector and tool address, a write tag, the failure reason, duration and
+  size; opening one lists every recorded field. Catalog changes show added,
+  removed and changed counts. Operation rows (Search, Describe, Result page,
+  Skill read, Program, Authorize) never count as calls, failures, friction,
+  tools or last calls.
 
 ### Navigation, gates and recovery
 
-The top bar is one row: the mark, branding and deployment name, the section
-links (Overview, Endpoints, Connectors, Activity, Tokens, Settings), then
-icon-only Search (the command palette, also ⌘K or Ctrl+K), Appearance, and Account
-(the signed-in account with Sign out or Change token). The mark is connecta's
-drawn "C" only when no product name, owner or favicon is configured; with
-`branding.favicon.svg` it is that SVG; otherwise there is none. The sign-in
-gate shows the same mark above "Sign in". Below 820px the section links move
-to a second row that scrolls sideways and keeps the current section in view,
-with Search remaining an icon. A member's top bar has only branding and
-Account. The command palette searches visible pages, connectors and tools,
-opening connector results on Tools.
+The top bar holds branding, the section links, Search, Appearance and Account
+(Sign out or Change token). The mark is `branding.favicon.svg` when set,
+connecta's "C" only when no product name, owner or favicon is configured.
+A member's top bar has only branding and Account.
 
 `GET /ui/api/config` is the browser's one gate: a 401 shows sign-in, the
-private 404 shows "No access" with who to ask and Sign out or Change token,
-and a 200 renders by `role`. `/ui/data`, connector details, activity and
-tokens are requested only after the contract says `maintainer`, and each read
-checks the role again when it is sent. Until a role is confirmed the page
-shows its loading or error state and no navigation. While the session is
-checked and one is plausibly established already (Cloudflare Access, a Clerk
-session once Clerk has loaded, or a stored bearer token), the requested page
-shows its heading and a placeholder of its layout, marked busy, instead of the
-sign-in card; the gate shows "Sign in" only when no session is apparent, and
-on a refusal, a denial or a failure. Activity and Tokens keep
-their own permission gates.
-
-The browser keeps the last confirmed role through a failed refresh: a
-maintainer's page stays mounted, inert and dimmed, under one shell banner
-("Couldn't load configuration" with Retry), and sends nothing maintainer-only
-until a contract confirms the role again. Recovery closes the page's dialogs,
-drawers, popovers and the command palette, and moves focus to Retry.
-Credential and OAuth writes also wait for a contract that agrees with the
-confirmed role: a maintainer's for a connector it shows, a member's for a
-personal connector whose `manage` lists that action. Otherwise the write is
-not sent and its row says so. An answer with a different role clears
-everything read under the old one.
+private 404 shows "No access" with who to ask, and a 200 renders by `role`.
+Maintainer reads are sent only after the contract says `maintainer`, and each
+checks the role again when sent; until a role is confirmed the page shows no
+navigation, only its loading or error state (a busy placeholder of the page
+while an existing session is plausible). Activity and Tokens keep their own permission
+gates. After a failed refresh a maintainer's page stays visible but inert
+under "Couldn't load configuration" with Retry, and sends nothing
+maintainer-only until the role is confirmed again; recovery closes dialogs,
+drawers, popovers and the palette. A passive admission
+deadline keeps the last snapshot with a stale notice but disables privileged
+reads, connection writes and token actions until admission is valid again; a
+single connector's result cannot restore it. A 401 or 403 refusal, an identity
+change or sign-out clears the snapshot at once. A credential or OAuth write
+is sent only while the contract on screen allows it; otherwise its row says
+so. An answer with a different role clears everything read under the old one.
 
 ## Use the member page
 
@@ -400,27 +259,23 @@ an **Account** button with Sign out or Change token. It lists:
   Bob.
 - **Your accounts**: the personal connectors in their pool, each with a
   monogram, tool count, the connected account's address when the connector
-  checks accounts, one status badge in an aligned column, and only the
-  controls its `manage.actions` lists. A saved credential that no longer fits
-  or does not work adds a short note beside the tool count. An OAuth connector
-  offers Connect, Reconnect or Disconnect. Disconnect and Reconnect on a healthy
-  OAuth connection ask for confirmation. Reconnect on a failed connection can
-  open the authorization flow directly. Connectors sharing an OAuth grant appear
-  under its owner, where the member manages the connection, with a combined tool
-  count and an optional “Covers …” note. A credential connector offers **Add
-  credential** when only `save` is listed, and Replace and Clear once a value is
-  stored; Test appears when `manage.actions` includes `test`. Clear asks first.
+  checks accounts, one status badge, and only the controls its
+  `manage.actions` lists. A saved credential that no longer fits or does not
+  work adds a short note. An OAuth connector offers Connect, Reconnect or
+  Disconnect; Disconnect and Reconnect on a healthy connection ask first.
+  Connectors sharing an OAuth grant appear under its owner, where the member
+  manages the connection. A credential connector offers **Add credential**
+  when only `save` is listed, and Replace and Clear once a value is stored;
+  Test appears when `manage.actions` includes `test`. Clear asks first.
 - **Shared with you**: shared connectors by name and tool count, without status.
 
-When a pool member opens a path that serves the operator UI shell, the shell renders Your connections; it does not expose maintainer
-connector-detail, activity, token, or settings pages, and it never sends a
-maintainer request. After an action, and when the tab regains focus while an
-authorization it started is still outstanding (up to ten minutes), it re-reads
-`GET /ui/api/config`. Each action is checked against the current `manage`
-again immediately before it is sent, and a refresh that drops an action closes
-its open confirmation or form. If a refresh fails or misses its deadline, the
-page shows its own error with Retry and moves focus to its heading; members
-never see the maintainer recovery banner.
+The page never exposes maintainer pages or sends a maintainer request. It
+re-reads `GET /ui/api/config` after an action and when the tab regains focus
+while an authorization it started is outstanding (up to ten minutes). Each
+action is checked against the current `manage` again just before it is sent,
+and a refresh that drops an action closes its open confirmation or form. A
+failed or timed-out refresh removes actionable state and shows the page's own
+error with Retry; members never see the maintainer recovery banner.
 
 The page reads `GET /ui/api/config`: 200 with `role: "member"` confirms
 membership; 401 means sign in; a private 404 means the signed-in person has
@@ -429,376 +284,194 @@ and cannot sign in to this page. Use the agent's `/agent/<pool>` endpoint
 for machine access instead.
 
 Personal OAuth can also start from the person's plain `/mcp` connection with
-`authorize_connector`, finishing its signed browser link. Trusted clients that manage personal credentials use only the actions listed
-in the connector's `manage` field; the API contract below describes their
-routes and preconditions. Shared credentials always require a maintainer.
+`authorize_connector`, finishing its signed browser link. Trusted clients that
+manage personal credentials use only the actions listed in the connector's
+`manage` field; the contract below gives their routes and preconditions.
+Shared credentials always require a maintainer.
 
 ## Operator data contract
 
 `GET /ui/api/config`, owned by `operatorUi()`, returns `OperatorUiContract`
-(`OperatorUiContractV2`) from `@zackbart/connecta/ui`, `schemaVersion: 2`.
-Its declarations ship in `dist/operator-ui/contract.d.ts` in the installed package. Schema
-version 1, `hasGrant`, `you.grants`, and `you.permissions` were removed;
-v2 keeps `you.interactive` to describe whether the session is interactive.
-`you.viewerKey` is a server-derived opaque partition for the admitted viewer,
-stable across requests and isolates sharing deployment storage. It contains no
-raw identity or email and grants no access. The first operator read initializes
-one random signing key in deployment storage; viewer identities and observations
-are not stored there. The config response is the page's
-only gate: a signed-out caller gets the auth provider's 401 challenge, and a
-`cta_` agent token the machine-only 401 Bearer challenge every human route
-gives it; a maintainer, or a person listed in a pool's `members`, gets 200
-with `role` `"maintainer"` or `"member"`; anyone else gets the private JSON 404
-`{ "error": "not found" }`. An open deployment's anonymous caller gets
-`role: "maintainer"` but has no principal: activity is `"forbidden"`, the
-activity and access-token routes answer 404, owners are `null`, and a connector whose `members` omit it is absent, as from its plain `/mcp`. Every response is private, `no-store` JSON, and only GET is
-allowed. One shape serves both roles; a field a role does not receive is
-`null` or empty, never omitted.
+(`schemaVersion: 2`) from `@zackbart/connecta/ui`. Its fields and their
+meaning are the declarations in `dist/operator-ui/contract.d.ts`; this section
+states the rules the types cannot carry.
 
-The browser uses `GET /ui/api/config?live=cached` for admission. For maintainers,
-this mode performs no downstream status or catalog probes. `live.connectors`
-is `[]`; no principal-specific status or catalog is read from a shared observation
-store. Absence means unobserved, never healthy or failed. The URL and schema
-version remain unchanged. Members receive
-their existing projection in either mode. Cached metadata reads have a 500 ms
-budget each and the entire metadata build has a five-second budget, below the
-browser's 15-second admission deadline. Essential token-slot failure still returns 503. Optional reads degrade conservatively. No downstream session spans requests.
+### Admission and viewer
 
-Cached matrix counts use credential vault metadata or a built-in OAuth stored-auth
-observation in each owner's partition. This boolean observation opens sealed grants
-and checks token presence, disconnect state and issuer binding, without refreshing,
-authorizing, migrating or writing auth. Unreadable grants and custom connectors
-without this capability contribute an unconfirmed count of zero. For example,
-`notes_alice` reporting zero connected people does not prove that nobody connected.
+The config response is the only gate:
 
-The maintainer view carries:
+- a signed-out caller gets the auth provider's 401 challenge;
+- a `cta_` agent token gets the machine-only 401 Bearer challenge every human
+  route gives it;
+- a maintainer, or a person in a pool's `members`, gets 200 with `role`
+  `"maintainer"` or `"member"`;
+- anyone else gets the private JSON 404 `{ "error": "not found" }`.
 
-- `config`, the construction-time `describeConfig()` snapshot, including
-  `maintainers`, each pool's `members` and `path` (`/mcp` for a people pool,
-  `/agent/<name>` for an agent pool), and `configSources`, which labels
-  each serialized leaf as `default` or `config` from option presence rather
-  than equality with the default. Factory descriptions carry relative
-  `optionSources` paths so resolved module and transport defaults retain their
-  provenance. Paths use connector ids and pool names and are filtered after
-  disclosure; hidden values leave no provenance keys. Neither contains source
-  code or credential material.
-- `root`: plain `/mcp`, its `readOnly`, and its `maintainers`, people only.
-- `pools`: every declared pool with `humanPath` (`/mcp` for a people pool,
-  `null` for an agent pool), `agentPath` (`/agent/<name>` for an agent pool,
-  `null` for a people pool), `readOnly`, effective `surface` (`meta` or `native`),
-  `executeCode` (whether code is enabled), `owner` (the Workspace address its agents act
-  as), its declared `tools` (never intersected, with its `writes` merged in; no
-  `requireReadOnly` is ever true), `writes` (a read-only pool's exact write
-  grants as `connector.tool` addresses, `[]` when none), `unlisted` (connector
-  ids kept off the model's roster, `[]` when none), and its `members`, agents as `{ kind: "agent", name }`. Every listed
-  person carries a `label` from the same directory lookup activity actor
-  labels use, on an interactive read only, and `null` without a directory
-  (Cloudflare Access) or an entry. An open deployment's anonymous maintainer
-  reads every `owner` as `null`.
-- `agents`: every agent declared in code, in deployment order, with its pools
-  and `credentialTypes` (`access_token`, `vercel_oidc`, or both). These are
-  immutable deployment descriptions: the token kind requires the managed
-  access-token module, and OIDC requires that agent's own workload binding.
-  They grant nothing. `token` is `null` when the token module is absent;
-  otherwise its slot (`state`, `issuedAt`, `revokedAt`, `revision`) is exactly
-  what `GET /ui/access-tokens` lists, including an unissued `state: "none"`.
-  A failed or incomplete slot read answers 503 rather than drop agents.
-  `lastSeenAt` is the newest sampled successful agent-endpoint admission or
-  visible historical activity timestamp, or `null` when unknown or withheld.
-  Admission means credential verification and membership in that declared pool
-  succeeded; it does not promise a completed call. Invalid credentials,
-  refused/undeclared pools and human routes record nothing. The observation
-  stores only the declared name and timestamp, independently of activity.
-  Admission observations sample at most once per minute: a valid stored time
-  less than 60 seconds behind the candidate skips the write, and an older
-  candidate never moves the time backwards. This is minute-level admission
-  evidence, not an exact timestamp for every request. Each observation uses at
-  most two atomic storage attempts under the smaller of the configured probe
-  deadline and 500 ms, within the request lifetime. Failure, timeout or
-  contention can lose a sample; a later eligible admission can try again.
-  Observation never refuses admission or retries MCP or tool work.
-- `matrix`: a cell per connector for plain `/mcp` (`pool: null`) and for each
-  pool that serves it, with that endpoint's tool names or `"all"` and
-  `runsAs`. A Workspace connector with a subject mapping is
-  `{ kind: "workspace", humans: "self", agents }`, `agents` being the pool's
-  owner, or `null` on plain `/mcp` and in an ownerless pool, where agents do
-  not see the connector at all; a fixed subject is
-  `{ kind: "workspaceFixed", subject }`. A personal connector counts the
-  endpoint's people (the maintainers on plain `/mcp`) and how many have
-  connected in their own partition: a stored credential of the declared shape,
-  or an `ok` status. A shared connector names its `source`: `vault` (a saved
-  slot, with `savedAt`), `missing` (a slot with nothing saved, or shared OAuth
-  reporting it needs authorizing), `oauth` (a shared grant; grants carry no
-  saved time, so `savedAt` is `null`), `unauthenticated` (a remote MCP server
-  that declares no auth), or `config` (everything else, held by deployment
-  code).
-- `live.connectors`: status and problem codes, complete registry tools with
-  their final read/write classification, catalog age in milliseconds, and
-  last-call time/outcome. Catalog descriptions and schemas are allowed;
-  grammar-failing names and addresses become `<withheld>`.
-  `auth.registrationPath` reports the selected downstream OAuth client
-  mechanism when known. `account` is the downstream account the maintainer's
-  view of the grant is bound to, present only when the status is `ok` and the
-  connector [checks accounts](./auth.md#allowed-accounts-on-api-oauth). Static and unobserved catalogs have a null age;
-  persisted catalogs retain their original fetch time.
-- `live.activity`: available, unconfigured, forbidden, or unavailable history.
-  Historical last-call and last-seen lookups need the activity permission and read gate,
-  filter connector/tool grants, restrict personal connectors to the caller's
-  activity identity, and copy a validated timestamp and outcome only. A last
-  call reads up to 1,000 of that connector's newest rows, asking the store with
-  `connectorId`; a last-seen time reads up to 1,000 newest rows of all history
-  and stops once every agent is seen. A store that ignores `connectorId` gets
-  one unfiltered 1,000-row read for last calls instead. Last calls and last-seen
-  times are bounded separately, so one timing out leaves the other's values and
-  reports `unavailable`. Admission last-seen reads require a maintainer and honor
-  the configured activity read gate, including when history is unavailable;
-  they work with no activity module. A null means unknown or withheld.
-- `connectors: []`.
+Every response is private, `no-store` JSON, and only GET is allowed. One shape
+serves both roles; a field a role does not receive is `null` or empty, never
+omitted. An open deployment's anonymous caller gets `role: "maintainer"`
+without a principal: `live.activity` is `"forbidden"`, the activity and
+access-token routes answer 404, every `owner` is `null`, and a connector whose
+`members` omit it is absent, as from its plain `/mcp`.
 
-The member view is exactly that member's projection: `config`,
-`configSources` and `root` are `null`, `live.connectors`, `agents` and
-`matrix` are empty, and `live.activity` is `"forbidden"`. `pools` lists only
-their one pool, with `humanPath: "/mcp"`, `agentPath: null`, `owner: null`,
-`unlisted: []` and `members: []`, and the member's catalog reads carry that
-pool as plain `/mcp` does. `connectors` lists each connector in that pool with
-its title, the member's pool that serves it, its auth scope, the tools that pool grants with their classification,
-`connection` (their own partition's state and problem code for a personal
-connector, `null` for a shared one, plus `account` when the state is `ok` and
-the connector [checks accounts](./auth.md#allowed-accounts-on-api-oauth): the
-address their grant is bound to) and `manage`. `manage` is derived on the
-server. A dependent sharing a personal OAuth grant has optional `grantOwner` naming
-the owner connector ID and `manage: { kind: "none" }`. When the pool grants only
-a dependent, the admitted owner also appears with no pool tools. A shared connector is always `{ kind: "none" }`. For a personal one,
-an interactive member with a stable principal can manage their own partition
-on a connector that admits them and manages its own auth when their pool serves
-that connector. A personal OAuth grant owner can also offer actions when the pool
-serves an admitted dependent using its grant. A credential slot offers `save` when a vault is
-configured, `clear` when a value is stored in the member's partition, and
-`test` when one is stored in the declared shape and the connector has the
-matching test hook; an unreadable partition offers `save` alone, so the page
-reads stored-ness from `actions`. OAuth `manage` includes optional `reconnectKeepsGrant: true` only for
-account-checked `api()` OAuth connectors. The maintainer `GET /ui/data`
-connector row carries the same optional field (also on its detail response),
-only when the maintainer may manage that connector.
-For these connectors, Reconnect says the current connection keeps working
-until the new sign-in is accepted. Other OAuth connectors omit the field and
-warn that the connection stops working until sign-in finishes.
-OAuth offers `connect` and `restart` when
-the connector has `startAuth`, `finishAuth` and `verifyState` and the
-deployment can sign the connect hand-off, and `disconnect` when it has
-`disconnectAuth`. No actions is `{ kind: "none" }`. The view carries no shared
-credential status, catalog ages, last calls, other members, agents, owners or
-activity. Status prose, error text, credential values or suffixes, arguments,
-results, and code are excluded from both views. Probes run with bounded
-concurrency and the configured probe deadline, and release their scopes. Every
-vault, token-slot and activity read the view makes runs under that same
-deadline and the request's signal, so a stalled store never hangs the page: it
-degrades fail-closed, to `save` alone for a member's credential, `missing` or
-an unconnected person in a matrix cell, unavailable activity, and a 503 for
-the token slots.
+`you.viewerKey` is an opaque partition for the admitted viewer, stable across
+requests and isolates sharing deployment storage. It holds no identity or
+email and grants nothing; the first operator read creates one random signing
+key in deployment storage, and no viewer identity is stored. Every detail
+response carries the key of the viewer admitted to that request. A client
+applies a detail only when its key matches the one it was admitted with; on a
+different key it cancels pending reads, discards everything retained and
+re-admits. Until a response tagged with the new key arrives, a client cannot
+know the viewer changed (a Cloudflare Access switch, for example); the server
+authorizes every request as the viewer it admits.
 
-`/ui/data`, `/ui/connectors/:id`, activity reads and access-token routes
-require a maintainer and give anyone else the same private 404. The connector
-auth routes, `/ui/oauth/<id>` and `/ui/credentials/<id>`, also admit a pool
-member for a personal connector in their pool, or an admitted personal grant owner
-when the pool grants a connector using that grant, in their own partition. `/ui/oauth/<id>` gates each verb on its own hooks: a connect needs
-`startAuth`, `finishAuth` and `verifyState`, a disconnect only
-`disconnectAuth`. `/ui/credentials/<id>` refuses to clear an empty partition,
-the caller's own for a personal connector or the shared slot, with 409
-`{ "error": "no credential is stored to clear", "problem": "credential_required" }`,
-as its test route refuses to test one; a value that cannot be read can still be
-cleared. The routes thus accept what `manage` lists, with one recovery
-exception: clearing a stored value that cannot be read is accepted although
-`manage` lists only `save` in that state. Public HTML shells and static assets carry no catalog data.
-Access-token management also requires an interactive session.
+`GET /ui/api/config?connector=<id>` narrows the contract to one connector
+before any probe; pools keep their declared tools, an id outside the caller's
+view is a no-store 404, and the selector never widens access.
 
-Principal-forwarding `remoteMcp()` connectors check status and catalog as the
-operator admitted on that request, under their configured `accept` policy.
-The resolver and configured transport reach the real downstream; success is
-`ok`, and a failure keeps its actual status classification. Another principal
-never reuses that operator's client, even if their tokens match. Their catalog
-age and freshness observations are not retained in the shared status store;
-`catalogAgeMs` is `null` and `catalogAccess` is absent for these connectors.
-The actual catalog cache remains identity-bound. Caller-forwarding
-connectors (`auth: { type: "caller" }`) behave the same way and forward the
-operator's own inbound credential; the Configuration card shows a "Caller's
-sign-in" badge with the forwarded header and kind, never a value. Other request
-auth, credential, OAuth and headers auth keep their existing status behavior.
+### Live and cached reads
 
-When no admitted caller is available, these connectors return `per_caller`:
-"Authenticates as each caller; verified on use." The page shows a neutral
-"Per caller" badge, no attention item and no fix prompt. This is an additive
-member of the public `ConnectorStatus["state"]` union, including live overlays
-and member connections; exhaustive consumers must handle it. It reports no
-connection verification and does not run a resolver or downstream request.
-An admitted caller's auth refusal uses `problem: "caller_refused"`, with fixed
-caller-specific copy and no secret-repair prompt. Principal-forwarding
-connectors never receive the deployment-secret diagnosis. For example, `notes`
-with `accept: "human"` is checked as `alice` when she opens the page; a background
-check reports `per_caller`. `connecta doctor --config` continues to print only
-the config snapshot, and never treats a `per_caller` overlay as an error.
+For a maintainer, `?live=cached`, which the browser uses for admission, runs no
+downstream status or catalog probe and reads no principal-specific status or
+catalog from a shared observation store: `live.connectors` is `[]`, and absence
+means unobserved, never healthy or failed. Cached metadata reads have 500 ms each and five
+seconds in all; a token-slot read failure still answers 503, and other optional
+reads degrade conservatively. Members get their usual projection, personal
+status probes included, in either mode.
+Cached matrix counts use vault metadata or a stored OAuth grant observation in
+each owner's partition (token presence, disconnect state and issuer binding),
+without refreshing, authorizing, migrating or writing auth; an unreadable grant
+or a custom connector without that capability counts as unconfirmed zero, so
+zero connected people does not prove nobody connected.
 
-`GET /ui/connectors/:id` returns the existing auth controls plus an optional typed
-`overlay`, all from the same status/catalog observation. The overlay contains
-complete classified tools with input/output schemas, registration path, catalog
-age, and activity-derived last-call facts under the reader's disclosure policy.
-A failed or timed-out connector releases its own scope; siblings finish independently.
-The status and catalog observation has its own deadline: 8 seconds, or
-`discovery.probeTimeoutMs` when that is shorter, in which case the whole row
-uses that one deadline. The 8-second value is fixed, not configured; agent
-discovery keeps the full `discovery.probeTimeoutMs`. When the inner 8-second observation ends first, the downstream read is aborted
-and the detail can still include an eligible credential card if the whole row
-finishes before its deadline. When the whole-row deadline expires, the fallback
-carries the `connector_timeout` problem and permissions, but omits the credential
-card. A configured probe timeout of 8 seconds or less uses only the whole-row deadline. Any other failure keeps `connector_unavailable`. The
-connector renders as **Not responding**, with fixed copy, a fix prompt and
-Refresh.
-**Stored status.** A live `GET /ui/connectors/:id` attempts to record one status
-observation for that connector and viewer partition before answering once it has
-resolved the storage slot. Storage failures leave the response usable without a
-fresh stored observation. The observation contains its
-state, problem code, tool count and observation time. Authored static catalogs
-such as `api()` connectors are recorded too, since their status still checks
-auth. The record lives in the `connector-health:v1:` family under the same
-owner partition as the catalog cache (principal, subject, caller identity and
-pool, endpoint, described configuration and package version), so a personal
-connector's observation is one person's. It also carries the catalog
-generation read before the probe, through the request's read memo that the
-catalog listing reuses. It holds no tools, schemas, status prose or
-credential facts. It expires 120 seconds after it was observed, and lapses at
-once when a credential change, OAuth connect or disconnect, or invalidation
-rotates the generation. A read that ends at the row's own deadline, including
-a configured `discovery.probeTimeoutMs` shorter than 8 seconds, attempts to record
-`connector_timeout` before it answers if it has obtained the observation slot
-and the caller is still waiting. An observation is written only while
-the caller is still waiting: a request its caller has already left starts no
-write. A write that has started is never raced against a deadline or
-detached, because a storage write cannot be withdrawn once sent. The request,
-whether it times out or its caller leaves meanwhile, settles only after that
-write does, bounded by the storage layer like every other awaited write, so
-nothing commits after the request ends.
+Live probes run with bounded concurrency under the configured probe deadline
+and release their scopes; the vault, token-slot and activity reads the view
+makes share that deadline and the request's signal, so a stalled
+store degrades fail-closed instead of hanging: to `save` alone for a member's
+credential, `missing` or an unconnected person in a matrix cell, unavailable
+activity, and 503 for token slots.
 
-`GET /ui/connectors/:id?observation=stored` answers from a current observation
-without probing the downstream. The row and overlay carry `observedAgeMs`, the
-stored `status`, `problem` and `toolCount`, and `tools: []`; the tools stay in
-the catalog cache. The credential card, drift, permissions and any
-authorization link are computed fresh on every request. Without a current
-observation the route does the live read and attempts to record it, with no
-`observedAgeMs`. Nothing is refreshed after the response: no deferred work and
-no `ctx.waitUntil`.
+### Maintainer view
 
-After admission, the browser queues one stored-first detail request per connector.
-A stored miss performs the live observation in that request; a stored hit
-normally queues a separate live read. A stored `connector_timeout` waits for
-Refresh. The shared queue admits at most 12 detail requests and chooses a waiting
-stored request before a waiting live request. Stored rows show their observation
-time and tool count while checking, without presenting an unknown count as zero.
-Refresh, a single connector's read, recovery retries and OAuth polls always
-read live.
+- `config` is the construction-time `describeConfig()` snapshot.
+  `configSources` labels each leaf `default` or `config` by whether the option
+  was present, not by equality with the default; factory descriptions carry
+  relative `optionSources`. Provenance is filtered after disclosure, so hidden
+  values leave no keys, and neither carries source code or credentials.
+- `pools[].members[].label` comes from the activity actor-label directory, on
+  interactive reads only, and is `null` without a directory (Cloudflare
+  Access) or an entry.
+- `agents[].token` is exactly what `GET /ui/access-tokens` lists. A failed or
+  incomplete slot read answers 503 rather than drop agents.
+- `agents[].lastSeenAt` admission samples need a verified credential and
+  membership in the declared pool; refused credentials and pools and human
+  routes record nothing. A sample stores only the agent name and time, never
+  moves backward, and uses at most two atomic storage attempts within 500 ms or
+  the probe deadline if shorter, inside the request. A lost sample is retried
+  only by a later admission; recording never refuses admission or retries MCP
+  or tool work, and works without an activity module. Reading it needs a
+  maintainer and the activity read gate, even when history is unavailable.
+- `live.connectors` tool names and addresses that fail the grammar read
+  `<withheld>`.
+- Last-call and last-seen lookups need the activity permission and read gate,
+  filter by grants, restrict personal connectors to the reader, and copy only a
+  timestamp and outcome. A last call reads up to 1,000 of the connector's
+  newest rows by `connectorId` (one shared unfiltered 1,000-row read when the
+  store ignores it); last-seen reads up to 1,000 newest rows and stops once
+  every agent is seen. Each times out independently, keeping the other's values
+  and reporting `unavailable`.
 
-The summary and each detail carry `viewerKey` for the principal admitted to that
-request. The browser publishes the detail and overlay atomically only when that
-key matches admission. A changed viewer key, including an Access switch between
-two maintainers, cancels pending reads and clears retained observations before
-readmission. Coalescing and publication are partitioned by viewer and connector.
-The browser learns of an Access switch only from a response tagged with the new
-viewer. Until then the page is still the previous viewer's: a read that began
-before the switch may still land in it, just as its earlier rows remain on
-screen. The first answer for the new viewer triggers readmission, which clears
-everything retained.
-Config observations never overwrite a completed detail row. The summary
-`/ui/data` performs no downstream probes; detail reads follow the queue rule above.
+### Member view
 
-`GET /ui/api/config?connector=<id>` narrows the same contract to one connector
-before status and catalog probes. For a maintainer, config, provenance, live
-rows and matrix cells contain only that connector's facts; for a member,
-`connectors` does. Pools keep their declared tools. An id outside the
-caller's view receives a no-store 404. The selector never widens access.
+A member receives only their projection: `pools` holds their one pool as plain
+`/mcp`, and `connectors` lists its connectors with the tools that pool grants.
+A dependent sharing a personal OAuth grant names it in `grantOwner`, and when
+the pool grants only the dependent, the owner appears with no pool tools.
 
-`connecta doctor --config` fetches this authenticated contract and prints only
-a maintainer's `config` as indented JSON; a member's view has none, and doctor
-says the snapshot is for maintainers. It requires the UI module and the
-existing doctor authentication environment variables; it runs no diagnostic
-program, follows no redirects, and prints no raw HTTP failure body.
+`manage` is derived on the server. A personal connector offers actions only to
+an interactive member with a stable principal whose pool serves it, when it
+admits them and manages its own auth (or the pool serves an admitted dependent
+using its grant). A credential slot offers `save` when a vault is configured,
+`clear` when a value is stored in the member's partition, and `test` when one
+is stored in the declared shape and the connector has a test hook; an
+unreadable partition offers `save` alone, so read stored-ness from `actions`.
+OAuth offers `connect` and `restart` when the connector has `startAuth`,
+`finishAuth` and `verifyState` and the deployment can sign the hand-off, and
+`disconnect` when it has `disconnectAuth`. With `reconnectKeepsGrant: true`
+(also on a maintainer's `/ui/data` row and detail when they may manage it),
+Reconnect keeps the current connection working until the new sign-in is
+accepted; otherwise warn that it stops working until sign-in finishes.
 
-The optional UI serves hashed fonts, CSS, JavaScript and dependency notices
-under `/ui/assets/*` with immutable cache headers on Node and Workers. HTML is
-uncached. A scheme initializer applies the pinned branding scheme or the saved
-`connecta:scheme` preference before the first frame. Appearance is read-only
-when a scheme is pinned. Local and session storage failures are tolerated;
-a bearer token is not remembered when storage fails. The UI stays behind
-`./ui`, outside the root import graph. One part of the browser
-app sends every authenticated read and write. It attaches the current
-session's bearer or Clerk token itself (under Cloudflare Access the browser
-sends the Access cookie instead), refuses maintainer-only reads and connection
-writes the contract on screen does not allow, and drops a response once the
-browser has seen the identity change. It checks again at the moment it sends,
-so a write approved under one observed identity is never sent after the
-browser has observed another. It cannot act on a change it has not seen: an
-Access viewer switch becomes visible only through a response tagged with the
-new viewer, as described above, and the server authorizes every request as
-the viewer it admits. A connection write the operator started keeps running
-when they navigate to another page. The UI keeps no query cache and never
-replays a write. A bearer token or credential being entered stays in its
-native input field until it is submitted, then only the request layer holds
-it. An issued agent token is written once into its dialog for the operator to
-copy and is otherwise held only by the request layer. None of these values
-enters the UI's page state or messages. The `OperatorPage` union is exported from `@zackbart/connecta/ui`. An Access-only shell selects
-Access even when the HTML request has no trusted context; only authenticated
-API responses establish the session. A gated Access session offers Retry.
-Focus, visibility and timer-driven admission recovery share a schedule with at
-least two seconds between passive attempts. Admission reads the cached contract
-first, then `/ui/data` for maintainers. Token acquisition, fetches and response
-bodies share a 15-second deadline. Once admission succeeds, connector details
-have independent deadlines and cannot withdraw deployment-wide admission.
+Neither view carries status prose, error text, credential values or suffixes,
+arguments, results or code. The member view also carries no shared credential
+status, catalog ages, last calls, other members, agents, owners or activity.
 
-A passive admission deadline retains the last maintainer snapshot with a stale
-notice. Admission validity is separate from snapshot presence: privileged reads,
-connection writes and token actions require valid admission. A scoped connector
-result cannot restore it. Queued reads withheld locally after admission expires
-are discarded without clearing the snapshot or showing sign-in. A late full
-admission may publish behind its original identity and revision fences. HTTP
-401/403 refusal, identity change and sign-out clear immediately;
-member failures still remove their actionable projection. Retry aborts the old
-admission cycle; navigation and identity transitions cancel its reads. The
-connector reads that follow a successful admission belong to the identity, not
-the cycle: navigation and Retry leave them running, a newer cycle reuses them,
-and only an identity change cancels them. Passive
-attempts coalesce even after the deadline. Automatic admission retries remain
-bounded at 2, 2, 4 and 8 seconds; a later focus return can try again after backoff.
+### Routes
 
-Connector Refresh, focus recovery and mutation follow-ups read only affected
-connectors. Focus probes unhealthy rows, never healthy siblings. All detail reads in one tab share the [stored-first queue](#operator-data-contract)
-and coalesce per connector. The fixed limit keeps one tab's burst below the
-sixteen concurrent authentications an isolate admits before queueing.
-Detail reads do not consume `admission.requests` permits, which govern `/mcp`
-only. They still share isolate CPU and memory, D1, and downstream account quotas
-with agent traffic; each tab adds up to twelve concurrent downstream reads, and
-several connectors on one vendor account share that vendor's rate limit. Over HTTP/1.1 the browser itself allows about six
-connections per origin.
-Failures retry only their
-connector with the same bounded backoff; recovery never replays a mutation.
-A `connector_timeout` row is parked instead. It spends its automatic retry
-budget, and focus and visibility returns skip it. Only Refresh, a full refresh
-or a mutation follow-up reads it again, so an outage holds a detail slot once
-per explicit request, never repeatedly. An OAuth start's consent-return poll is
-the exception: a timeout during its 30-second window keeps polling, and success
-still stops it.
-Mutations cancel affected reads and advance their publication fence both at
-dispatch and on settlement, including failure. Follow-ups require an observation
-started after settlement, so a Refresh or retry started during the write cannot
-supply its result. Newer publications also fence older results per connector,
-while identity and full refresh revisions fence the complete view. An explicit
-OAuth start polls only that connector every two seconds for up to 30 seconds.
-Concurrent authorizations retain independent cancellation and publication. Success,
-failed reads, disconnect, navigation, unmount and identity reset stop the matching
-poll; a `connector_timeout` result does not. Recovery never starts authorization. A scoped result cannot confirm identity,
-role, token slots or any other deployment-wide admission fact.
+`/ui/data`, `/ui/connectors/:id`, activity reads and access-token routes need
+a maintainer and give anyone else the same private 404; access-token
+management also needs an interactive session. The connector auth routes,
+`/ui/oauth/<id>` and `/ui/credentials/<id>`, also admit a pool member, in their
+own partition, for a personal connector in their pool or an admitted personal
+grant owner whose grant a pooled connector uses. `/ui/oauth/<id>` gates each
+verb on its hooks: connect needs `startAuth`, `finishAuth` and `verifyState`,
+disconnect only `disconnectAuth`. Clearing or testing an empty partition is
+409 with `problem: "credential_required"`; clear's body is
+`{ "error": "no credential is stored to clear", "problem": "credential_required" }`.
+A stored value that cannot be read can still be cleared, the one action
+accepted beyond what `manage` lists. Public HTML shells and static assets carry
+no catalog data. Empty credential declarations report `credential_required`
+before any status or catalog probe.
 
-`GET /ui/data` supplies provisional rows and permissions. An OAuth connector
-that [checks accounts](./auth.md#allowed-accounts-on-api-oauth) includes the
-bound address in `account` on its successful live detail row and overlay when
-observed. The browser populates its row from the detail response.
+`GET /ui/data` supplies provisional rows and permissions, and performs no
+downstream probes. `GET /ui/connectors/:id` adds an optional `overlay` of
+complete classified tools, registration path, catalog age and last call under
+the reader's disclosure. A failed or timed-out connector releases its own scope
+while siblings finish. Its status and catalog read has 8 seconds, after which
+the downstream read is aborted, inside the whole row's deadline; a
+`discovery.probeTimeoutMs` of 8 seconds or less is the only deadline (agent
+discovery keeps the full probe deadline). When only the 8-second downstream read times out, the row can still
+carry an eligible credential card so the operator can fix the slot; when the
+whole row's deadline expires it carries `connector_timeout` and permissions but
+no credential card, and shows **Not responding** with a fix prompt and Refresh.
+A failed listing can report `catalog_failed`; other failures are
+`connector_unavailable` (**Unavailable**).
+
+A live detail read records a status observation (state, problem code, tool
+count and time, nothing else) for that connector and viewer partition, so a
+personal connector's observation is one person's. Recording is best effort: a
+storage failure leaves the response usable. It starts only while the caller is
+still waiting, and a write that has started is awaited before the request
+settles, so nothing commits after the request ends. A row whose own deadline
+ends it records `connector_timeout` the same way. It expires after 120 seconds
+and lapses at once on a credential change, OAuth connect or disconnect, or
+catalog invalidation. `?observation=stored` answers from a current observation
+without probing, with `observedAgeMs`, the stored `status`, `problem` and
+`toolCount`, and `tools: []` (the tools stay in the catalog cache); credential
+card, drift,
+permissions and authorization links are always computed fresh. Without a
+current observation it reads live and records, with no `observedAgeMs`.
+Nothing is refreshed after the response.
+
+The browser reads each connector stored-first, then live, through one queue of
+at most 12 detail requests per tab, below the sixteen concurrent
+authentications an isolate admits before queueing; Refresh, single-connector
+reads, retries and OAuth polls read live. Detail and overlay publish together,
+coalesced per viewer and connector, and a config read never overwrites a
+completed detail. Detail reads do not use
+`admission.requests` permits, which govern `/mcp`, but share isolate CPU and
+memory, D1 and downstream quotas with agent traffic: each tab adds up to twelve
+concurrent downstream reads, and connectors on one vendor account share its
+rate limit. Focus recovery reads only unhealthy connectors, and a failed detail
+read retries only its connector, with bounded backoff (2, 2, 4 and 8 seconds,
+passive attempts at least two seconds apart). A `connector_timeout` row is read again only on Refresh, a full
+refresh or a mutation follow-up, except that an explicit OAuth start polls its
+connector every two seconds for up to 30 seconds through `connector_timeout`
+and stops once connected. Recovery never replays a mutation or starts
+authorization. A mutation cancels its connector's pending reads and fences
+older results at dispatch and settlement, failure included, so its follow-up
+needs a read started after it settled. A single connector's result cannot
+confirm identity, role, token slots or admission.
 
 A credential connector's detail row can carry `verification: { outcome,
 observedAt }` when the route reads a record for the current credential revision.
@@ -814,128 +487,139 @@ A shared credential's detail row carries `credential.secretSources:
 [secret sources](./auth.md#read-a-credential-from-a-secret-source) and its
 vault stores bindings; personal credentials and the member page never get it.
 With it, each field of the maintainer's form has a **Value**/**Reference**
-switch, a button group named "How to supply <field>". **Reference** replaces
-the field's input with a source select, labelled "<field> source" and listing
-sources by title, and a text input, labelled "<field> reference", whose
-placeholder is the selected source's `<scheme>:`. A bound field opens on
-**Reference** with its source and reference filled in. A field bound to a
-source the deployment no longer offers opens on **Reference** with no source
-chosen, the select showing "<source id> (not configured)", and an empty
-reference; the page refuses to save ("Choose a source for every reference
-before saving.") until a source is chosen or the field switches to **Value**,
-so a binding is never moved to another source unasked. Fields switch
-independently, so a save may mix values and bindings; an empty reference is
-refused in the page before anything is sent. The route's binding refusals
-(`problem: "secret_source_unknown"`, `"secret_reference_invalid"`,
-`"secret_reference_not_allowed"`, `"secret_references_unsupported"`) show the
-page's own sentence, and a source that produced no value shows its
-`failure: "source"` message, offering **Save without testing** only when it is
-`retryable`. The form is read-only while a test or save is in flight. The
-offer saves the exact candidate its failed test ran on, never the form's
-current contents. Only a retryable failure of that candidate grants it; every
-other save or test answer, a standalone **Test** included, clears it. Any
-edit to the form (a typed value or reference, a source, a mode switch)
-withdraws it, and so does a form that no longer matches the tested candidate
-when the answer lands or when **Save without testing** is clicked, such as a
-value an autofill changed without an input event. A withdrawn offer says "Not
-saved. The form changed after its test, so it can't be saved unverified. Test
-and save it again." and sends nothing.
+switch. **Reference** shows a source select, listing sources by title, and a
+reference input whose placeholder is the source's `<scheme>:`. A bound field
+opens on **Reference** filled in. A field bound to a source the deployment no
+longer offers opens with no source chosen ("<source id> (not configured)") and
+an empty reference, and the page refuses to save until a source is chosen or
+the field switches to **Value**, so a binding never moves to another source
+unasked. Fields switch independently, so a save may mix values and bindings.
+The route's binding refusals (`problem: "secret_source_unknown"`,
+`"secret_reference_invalid"`, `"secret_reference_not_allowed"`,
+`"secret_references_unsupported"`) show the page's own sentence, and a source
+that produced no value shows its `failure: "source"` message. The form is
+read-only while a test or save is in flight. **Save without testing** appears
+only after a `retryable` failure of Test and save, and saves the exact
+candidate that test ran on. Every other answer, a standalone **Test**
+included, clears it, and so does any edit or a form that no longer matches the
+tested candidate when the answer lands or the button is clicked; a withdrawn
+offer sends nothing.
 
 Unreadable credential metadata uses `configured: null`, including named fields,
 and renders as unavailable with a retry prompt. It does not claim that the slot
-is empty. Overview, Endpoints, Connectors, connector
-detail, Settings, and the member page consume the typed contract. The direct
-Activity shell requires a listable history store. The maintainer contract must allow Activity (history is either `available` or
-`unavailable`). Navigation normally uses the summary capability, falling back
-to a cached hint when no summary is available. If the store fails to answer, Activity can show a
-load error and Retry. Data routes still enforce the optional read gate. Connector detail
-reads auth permissions from its `/ui/data` connector. Activity retains
-its authenticated data routes. Connector detail tabs live
-in the URL hash; Activity filters live in the query string and apply to loaded
-history. Both `/ui/activity` and `/ui/api/activity` require a maintainer
-principal, interactive or not, and pass the optional activity `readGate`.
-Interactive and machine maintainer reads share the same history disclosure rules.
-Connector/tool grants and grants for the recorded pool filter each event. Shared
-connector history can include other principals' events, with recorded request
-IDs, validated client name/version and package version, and actor kind, ID and
-namespace. Interactive reads may also add directory actor labels; machine reads
-never add them. Personal connector history is owner-only: the event must have a
-checked `principal` actor basis and actor ID/namespace matching the reader's
-admitted principal. Rows without a provable personal owner are withheld. Activity
-carries no arguments, results, code or raw downstream errors. The last-call
-overlay uses the same event filter but returns only timestamp and outcome.
-Calls group only by recorded request ids, with missing ids shown as
-separate calls. Classification and result size are shown only when recorded. The verdict is
-captured after registry resolution, and result size counts UTF-8 bytes of the
-downstream value before paging or truncation. Nullable SQL columns preserve old
-rows. Catalog changes use the same paging envelope with `kind: "catalog_drift"`,
-`source: "catalog_refresh"` and a checked `catalog_changed` fact containing only
-added, removed and changed tool counts. The first complete catalog is a baseline;
-one refresh-publication hook emits each later change. It includes the request's
-id and typed actor when available, otherwise a fresh id and system actor. No
-names, descriptions or schemas enter the event. Private catalog changes require
-a matching principal owner even when the connector uses shared auth. Empty credential declarations
-report `credential_required` before running a connector status or catalog probe.
+is empty.
+
+### Caller-bound connectors
+
+Principal-forwarding `remoteMcp()` connectors, and caller-forwarding ones
+(`auth: { type: "caller" }`, which forward the operator's own inbound
+credential), check status and catalog as the operator admitted on that request,
+under their `accept` policy, against the real downstream. Another principal
+never reuses that client. Their catalog age is `null` and observations are not
+shared (no `catalogAccess`). With no admitted caller they report `per_caller`
+("Authenticates as each caller; verified on use."): a neutral badge, no
+attention item, no fix prompt and no downstream request. Exhaustive consumers of
+`ConnectorStatus["state"]` must handle it. An admitted caller's auth refusal is
+`problem: "caller_refused"`, with no secret-repair prompt. The Configuration
+card shows a "Caller's sign-in" badge naming the forwarded header, never a
+value. `connecta doctor --config` never treats `per_caller` as an error.
+
+### Activity disclosure
+
+`/ui/activity` and `/ui/api/activity` need a maintainer principal, interactive
+or not, and pass the optional activity `readGate`. The direct Activity page
+needs a listable store, and navigation shows Activity only when history is
+`available` or `unavailable`. Interactive and machine reads share these rules:
+
+- Connector and tool grants, and grants for the recorded pool, filter each
+  event.
+- Shared connector history can include other principals' events, with request
+  ids, validated client name and version, package version, and actor kind, id
+  and namespace. Only interactive reads add directory actor labels.
+- Personal connector history is owner-only: the event needs a checked
+  `principal` actor whose id and namespace match the reader's admitted
+  principal. Rows without a provable owner are withheld. Private catalog
+  changes need a matching owner even on shared auth.
+- Activity carries no arguments, results, code or raw downstream errors. The
+  last-call overlay applies the same filter and returns only time and outcome.
+
+Calls group by recorded request id; a missing id is its own call.
+Classification (the verdict after registry resolution) and result size (UTF-8
+bytes of the downstream value before paging or truncation) appear only when
+recorded. Catalog changes use the same paging envelope with
+`kind: "catalog_drift"`, `source: "catalog_refresh"` and a `catalog_changed`
+fact holding only added, removed and changed counts; the first complete catalog
+is a baseline, and each later change is one event with the request's id and
+typed actor when available, otherwise a fresh id and a system actor. No tool
+names, descriptions or schemas enter it.
+
+### Browser and doctor
+
+The UI serves hashed assets under `/ui/assets/*` with immutable caching; HTML
+is uncached. A pinned branding scheme, or the saved preference, applies before
+the first frame, and Appearance is read-only when a scheme is pinned. A bearer
+token is not remembered when browser storage fails. One
+request layer sends every authenticated read and write: it attaches the
+session's bearer or Clerk token (Cloudflare Access sends its cookie), refuses
+requests the contract on screen does not allow, drops responses once it has
+seen the identity change, and checks again at send time, so a write approved
+under one identity is never sent under another it has observed. Typed secrets
+and issued tokens are held only by their input or dialog and that layer, never
+in page state or messages. A connection write keeps running when the operator
+navigates away. The UI keeps no query cache and never replays a write. An
+Access-only shell selects Access without trusted HTML context; only
+authenticated API responses establish the session. Token acquisition, fetches
+and response bodies share a 15-second admission deadline, and connector detail
+reads, which have their own deadlines, cannot withdraw admission. The
+`OperatorPage` union is exported from `@zackbart/connecta/ui`.
+
+`connecta doctor --config` fetches this contract and prints a maintainer's
+`config` as indented JSON; a member's view has none. It needs the UI module and
+the doctor authentication variables, runs no diagnostic program, follows no
+redirects and prints no raw HTTP failure body.
 
 ### Opt in to operation history
 
 Set `operations: true` on the existing activity module, for example
-`activity: activityHistory({ store, operations: true })`, where `store` is the
-configured platform activity store. The default is off: existing deployments
-emit no operation rows, except one `program` row for each run a budget stopped
-(see below). Each admitted search, describe, result page, skill read,
+`activity: activityHistory({ store, operations: true })`. Off by default, when
+the only operation rows are one `program` row per budget-stopped run (below).
+On, each admitted search, describe, result page, skill read,
 `authorize_connector` call and whole program adds one event through the
-existing detached sink. Workers
-attach its promise to `waitUntil`; Node does not await it in the response path.
-This adds storage writes and retention cleanup work for every operation.
+detached sink (attached to `waitUntil` on Workers, not awaited in the response
+path on Node), which costs a storage write and retention cleanup per operation.
+Existing D1 and SQLite tables need no new columns.
 
-Rows use `kind: "operation"` and a fixed operation name (`search`,
-`describe`, `result`, `skill`, `program`, `authorize`). `source` is
-`execute_read_code` for a read program and the operations inside it, and
-`execute_code` otherwise. They contain duration, outcome, a checked error code,
-returned page byte count when already measured, and for a program its host-call
-counts (`attempted`, `admitted`, `succeeded`, `failed`) and write counts
-(`succeeded`, `failed`, `unknown`). No query, tool address supplied by a
-caller, connector named by an `authorize_connector` argument, authorization
-link, skill name, result ID, code, arguments, result contents or raw error text
-enters the row.
+Rows use `kind: "operation"` and a fixed name (`search`, `describe`, `result`,
+`skill`, `program`, `authorize`), with `source` `execute_read_code` for a read
+program and its operations and `execute_code` otherwise. They hold duration,
+outcome, a checked error code, measured page bytes, and for a program its
+host-call counts (`attempted`, `admitted`, `succeeded`, `failed`) and write
+counts (`succeeded`, `failed`, `unknown`). No query, caller-supplied address,
+connector named in an argument, authorization link, skill name, result id,
+code, arguments, results or raw error text enters a row.
 
-A program that a host-call, notice or emission-attempt budget ended always adds
-its one `program` row with `errorCode: "budget_exceeded"`, even with
-`operations` off. The row keeps that code even when the tool result reports
-`write_outcome_unknown` for a write the run sent; `writes.unknown` counts those
-writes. Its `hostCalls.attempted` exceeds `admitted` when the host-call budget
-stopped it. Write-budget refusals are per-call refusals, not
-terminal stops, and stay ordinary call rows. Custom history readers must exclude
-operation rows from call/friction counts. The public kind union adds
-`"operation"`; exhaustive consumers may need a new case even when their
-runtime configuration leaves recording off.
+A run a host-call, notice or emission-attempt budget ended always adds its one
+`program` row with `errorCode: "budget_exceeded"`, even with `operations` off
+and even when the result reports `write_outcome_unknown` (`writes.unknown`
+counts those writes); a host-call stop records `hostCalls.attempted` above
+`admitted`. Write-budget refusals are ordinary call rows. Custom
+history readers must exclude operation rows from call and friction counts, and
+exhaustive consumers of the activity kind union need an `"operation"` case.
 
-Operation disclosure is deliberately conservative:
+Operation disclosure:
 
-- The existing maintainer permission and optional `readGate` still apply.
-- Scope means every connector visible to the admitted endpoint, rather than
-  just the connectors named by a particular argument. A single-connector scope
-  uses that connector ID; other scopes use a reserved operation ID internally.
-- Every connector in that scope must still be visible through a whole-connector
-  grant to both the reader and the recorded pool. Address-only grants do not
-  disclose operations. Removed pools/connectors or invalid scope metadata
-  withhold the entire row.
-- All human operations are owner-only. Scopes containing personal auth,
-  caller-bound auth or a dynamically discovered catalog are also owner-only,
-  since static configuration cannot prove the catalog public. Owner-only rows
-  require the recorded principal basis and an exact match to the reader's
-  admitted principal ID and namespace. An agent without a provable admitted
-  human owner has those rows withheld.
-- Shared machine operations over statically declared catalogs are visible to
-  maintainers only when the complete scope passes those checks. This policy
-  can withhold single-connector work performed on a mixed endpoint.
-
-Existing D1 and SQLite activity tables need no new columns. The existing
-kind-tagged metadata text slot stores the checked operation scope and counts;
-legacy tool and catalog-change rows keep their format. The timeline shows
-operations separately and excludes them from call totals, friction, tool
-counts, call strips and last-call overlays.
+- The maintainer permission and optional `readGate` apply.
+- A row's scope is every connector visible to the admitted endpoint. Every
+  connector in it must be visible to both the reader and the recorded pool
+  through a whole-connector grant; address-only grants disclose nothing, and a
+  removed pool or connector or invalid scope withholds the row.
+- Human operations are owner-only, as are scopes with personal auth,
+  caller-bound auth or a dynamically discovered catalog. Owner-only rows need
+  a checked recorded principal basis matching the reader's admitted principal id and
+  namespace; an agent without a provable human owner has them withheld.
+- Shared machine operations over static catalogs are visible to maintainers
+  only when the whole scope passes, which can withhold single-connector work on
+  a mixed endpoint.
 
 ### Activity actor labels
 
@@ -943,77 +627,3 @@ Activity label resolvers receive an optional `AbortSignal`. Pass it to user-dire
 fetches and stop work when it aborts: the reader has left or the label lookup
 budget has expired. Clerk label lookups follow the same lifetime and discard
 late answers after cancellation.
-
-## Contributor reference
-
-### Source and tests
-
-Navigation and Activity input event ordering is covered by `test/browser/operator-shell.spec.ts` and `test/browser/operator-pages.spec.ts`. Build and bundle details are in [Operator UI browser app](./architecture.md#operator-ui-browser-app-contributor).
-
-The browser reads only v2 and checks `role` before reading a
-maintainer-only field. `src/operator-ui/app/services/` holds the Effect
-services (`platform.ts` for configuration, storage, Clerk, the window and the
-transport; `api.ts` for `OperatorApi` and its admission checks; `store.ts` for
-the state cell; `operator.ts` for the controller; `health.ts` for steady
-connector health; `layer.ts` composes them), `src/operator-ui/app/shell/` the
-navigation, content root, routes, page-write queue and Commands, and
-`src/operator-ui/app/pages/` and `app/components/` the pages and their shared
-parts. [Operator UI browser app](./architecture.md#operator-ui-browser-app-contributor)
-maps how they fit together, the no-secrets rule and the `@effect/ui` snapshot
-pin. `test/operator-store.test.ts` drives the controller service built from
-its Layer, and `test/operator-shell.test.ts` runs the shell, content root and
-pages as Effect UI Story and Scene tests.
-
-The request layer is `OperatorApi`; `OperatorController` keeps the
-identity-fenced state with identity and read-cycle AbortControllers and
-revision fences. Its `Transport` dispatch callback runs the session, admission
-and validity checks in the call that invokes `fetch`. Connection writes travel
-from a page to the content root as `PageWrite`s and run as the content root's
-Commands; token actions are forked detached by the Tokens page's Commands. No
-secret enters an Effect UI Model, message, Command argument or props: the
-bearer field is an uncontrolled input a mount submits straight to the
-controller, a credential candidate (values and references alike) travels as
-a one-shot `CandidateHandle`,
-and an issued agent token is shown and copied through an `IssuedTokenHandle`.
-[Operator UI browser app](./architecture.md#operator-ui-browser-app-contributor)
-gives each request's lifetime.
-
-`test/fixtures/operator-contract-v2.ts` holds
-maintainer and member fixtures, and `test/helpers/operator-member-view.ts`
-checks a member response's exact shape and compares its values with a
-projection built from config, membership, the member's own partition status,
-and each personal connector's exact `manage`;
-`test/operator-contract-server.test.ts` runs it against real responses.
-
-The Overview's map and attention rows are pure functions of the contract in
-[connection-map.ts](https://github.com/zackbart/connecta/blob/main/src/operator-ui/connection-map.ts)
-and [overview.ts](https://github.com/zackbart/connecta/blob/main/src/operator-ui/overview.ts),
-exercised in Chromium by `test/browser/operator-overview.spec.ts`; `src/operator-ui/styles/overview.css` holds
-the page's styles.
-
-`src/operator-ui/config-summary.ts` maps the snapshot and its provenance to
-those tiles: one table of limit labels, the formatters, and the walk that turns
-an unmapped key into an Other tile. `app/components/config-tiles.ts` draws them, on
-Settings and on a connector's Configuration card.
-`test/browser/operator-flows.spec.ts` checks Settings provenance through the
-production UI and real routes.
-
-The contract type is [contract.ts](https://github.com/zackbart/connecta/blob/main/src/operator-ui/contract.ts).
-[UI routes](https://github.com/zackbart/connecta/blob/main/src/routes/ui.ts) and
-[UI implementation](https://github.com/zackbart/connecta/blob/main/src/ui.ts)
-serve the authenticated shell and data. The browser lives in
-[src/operator-ui](https://github.com/zackbart/connecta/tree/main/src/operator-ui).
-[UI tests](https://github.com/zackbart/connecta/blob/main/test/ui.test.ts),
-[credential-route tests](https://github.com/zackbart/connecta/blob/main/test/ui-credentials.test.ts),
-[config snapshot tests](https://github.com/zackbart/connecta/blob/main/test/describe-config.test.ts),
-and [browser flows](https://github.com/zackbart/connecta/blob/main/test/browser/operator-ui.spec.ts)
-defend filtering and behavior. Use [Operator UI tests](./operator-tests.md)
-for the browser state matrix and Linux snapshot procedure.
-
-The browser flows also hold configuration and connector reads open across a
-bearer identity switch, observe cancellation of the old HTTP response, and
-require only the replacement viewer's data after navigation. A held OAuth poll
-must abort on navigation without sending its start again; the Access recovery
-flow checks explicit Retry and browser-history navigation without a document
-reload. The packed deployment journey compiles every `OperatorPage` through
-the public `@zackbart/connecta/ui` alias after declaration pruning.

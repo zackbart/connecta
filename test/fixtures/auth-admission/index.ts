@@ -3,8 +3,6 @@ import { accessTokens } from "../../../src/access-tokens.js";
 import { memoryStorage } from "../../../src/storage/memory.js";
 import { createConnecta, customExecutor } from "../../../src/index.js";
 
-// Native separate requests share only Connecta's plain admission counter.
-// Every adapter fetch, controller, response, and body belongs to its caller.
 const app = createConnecta({
   readOnly: true, logger: "silent", connectors: [],
   maintainers: [{ namespace: "fixture", id: "alice" }],
@@ -33,8 +31,6 @@ export default {
     try {
       const kind = request.headers.get("X-Binding-Kind");
       if (kind) {
-        // A binding-contract fixture: fetch deliberately receives no signal,
-        // as with native Access/D1 operations with no cancellation argument.
         const lookup = async () => {
           const response = await fetch(request.headers.get("X-Auth-Upstream")!);
           await response.text();
@@ -77,7 +73,6 @@ export default {
       }
       return await app.fetch(request, undefined, ctx);
     } catch {
-      // A disconnected service-binding caller has no response to receive.
       return new Response(null, { status: 499 });
     }
   },

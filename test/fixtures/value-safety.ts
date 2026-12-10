@@ -1,36 +1,3 @@
-// The shared value-safety harness (decision 0005, "Value safety"). Every REST
-// vendor runs it from its own `provider.safety.node.test.ts` over its reviewed
-// table, its pinned index, and the candidates `providers:spec` derived from
-// the pinned spec. `reviewProblems` is pure, so `test/value-safety-harness`
-// can prove that a wrong table fails it. It fails on:
-//
-// - candidates derived from another pin, detector format, or detector option;
-// - a flagged operation without a verdict;
-// - a verdict or embedded-URL rule for an operation the pinned index does not carry;
-// - a verdict without a reason, a redact verdict without paths, or a path
-//   outside the path language;
-// - a reviewed path the pinned response schema does not have (`providers:spec`
-//   stamps the paths that resolve; the table's `absent` field acknowledges
-//   shared paths an operation's
-//   schema lacks), or a stale stamp;
-// - a flagged response field no `redact` path, `keep`, vendor-wide field
-//   review, or scope map accounts for;
-// - a flagged field, built in the shape the pinned schema gives it, that
-//   survives redaction when its review says it goes;
-// - a `keep` (by path or by field name) that exempts anything below it, or a
-//   vendor-wide keep of a credential name;
-// - a resource rule path that leaves its value at the top level, in a list,
-//   in an expansion, or in an event's `data.object` and partial copies;
-// - a `refuse` verdict that reaches transport through the generic tools;
-// - a reviewed operation whose failure echoes the vendor's error text;
-// - a credential name that a private value sharing part of it hides from value
-//   safety, a private value echoed as a key, or a decision input a private
-//   value alters (a type discriminator, a record's label or type, an
-//   environment entry, a destination's scheme, a link's parameter name, a
-//   Content-Type, a streamed row's key, a credential's public prefix) that
-//   fails open, called directly or from a program on a writable or read-only
-//   endpoint;
-// - a moved verdict count (a reviewed change updates it with the table).
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { api } from "../../src/connectors/api.js";
 import { CredentialVault } from "../../src/credentials.js";
@@ -51,7 +18,7 @@ import {
 import { requestSentSecrets } from "../../src/sent-secrets.js";
 import { memoryStorage } from "../../src/storage/memory.js";
 import type { Connector, ConnectorContext, Executor } from "../../src/types.js";
-import { makeRegistry, silentLogger } from "../helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "../helpers.js";
 
 const script = (await import(new URL("../../scripts/value-safety.mjs", import.meta.url).href)) as {
   VALUE_SAFETY_FORMAT: number;
@@ -67,16 +34,13 @@ export interface Candidates {
   digest: string;
   options?: unknown;
   candidates: Record<string, { fields: string[]; named: boolean }>;
-  /** The table paths `providers:spec` found in the pinned response schemas. */
   reviewed?: {
     operations: Record<string, string[]>;
     resources: Record<string, string[]>;
-    /** Per resource with a guest condition, the fields the pinned schema says can bind it. */
     bindings?: Record<string, string[]>;
   };
 }
 
-/** Table paths an operation's (or resource's) pinned schema lacks: the table's `absent` field. */
 export interface Absent {
   operations?: Record<string, string[]>;
   resources?: Record<string, string[]>;
@@ -85,44 +49,27 @@ export interface Absent {
 export interface ValueSafetyReview {
   readonly table: ValueSafetyTable;
   readonly index: OperationIndex;
-  /** The provider's `evidence/openapi.json`. */
   readonly source: { digest: string; options?: { valueSafety?: unknown } };
-  /** The provider's `evidence/value-safety.json`. */
   readonly candidates: Candidates;
-  /** Optional fault-probe override; defaults to the table's own `absent` field. */
   readonly absent?: Absent;
-  /**
-   * A flagged spec field as the path into the data a tool returns ("" for
-   * the whole data), or undefined for a field the tools never return (an
-   * envelope's paging metadata). Defaults to the field itself.
-   */
   dataPath?(field: string): string | undefined;
 }
 
 export interface ValueSafetyHarness extends ValueSafetyReview {
-  /** JSON-only vendors exercise chunked JSON instead of an unsupported NDJSON response. */
   readonly streamFormat?: "json";
-  /** Establish a fake-only OAuth grant in each fresh program registry, before the observed call. */
   prepare?(connector: Connector, ctx: ConnectorContext): Promise<void>;
-  /** `{ refuse, redact, safe }`: a moved count is a reviewed change. */
   readonly counts: { refuse: number; redact: number; safe: number };
-  /** A connector over this table, for the refusal sweep. */
   connector(): Connector;
-  /** A context whose credential is set. */
   ctx(): ConnectorContext;
-  /** A concrete path for a template; defaults to every `{param}` as `x`. */
   fill?(template: string): string;
-  /** A reviewed operation answering a failure that echoes a marker; its vendor text must be withheld. */
   readonly echo: {
     readonly tool: string;
     readonly args: Record<string, unknown>;
-    /** A separately reviewed streaming route when the JSON echo operation forbids text. */
     readonly stream?: { readonly tool: string; readonly args: Record<string, unknown> };
     respond(marker: string): Response;
   };
 }
 
-/** Names that are a credential wherever they appear; no vendor-wide review may keep one. */
 const CORE_CREDENTIALS: ReadonlySet<string> = new Set([
   "token",
   "tokens",
@@ -148,7 +95,6 @@ const CORE_CREDENTIALS: ReadonlySet<string> = new Set([
   "signature",
 ]);
 
-/** A path's named segments as the coverage check compares them: list markers dropped, maps as `*`. */
 function segments(path: string): string[] {
   return path
     .replace(/^(?:url|origin):/, "")
@@ -159,7 +105,6 @@ function segments(path: string): string[] {
     .filter(Boolean);
 }
 
-/** Whether a reviewed path covers a field: the field, anything inside it, or a reviewed part of it. */
 function covers(cover: string, field: string): boolean {
   const parts = segments(cover);
   const at = segments(field);
@@ -167,18 +112,12 @@ function covers(cover: string, field: string): boolean {
   return parts.slice(0, length).every((part, index) => part === "*" || at[index] === "*" || part === at[index]);
 }
 
-/** Whether a reviewed path names exactly this field. */
 function names(cover: string, field: string): boolean {
   const parts = segments(cover);
   const at = segments(field);
   return parts.length === at.length && covers(cover, field);
 }
 
-/**
- * Whether a reviewed path reaches a field as the engine applies it: each of
- * its segments names the field's segment or is a wildcard. A map in the field
- * (`{}`) is reached only by a wildcard.
- */
 function reaches(cover: string, field: string): boolean {
   const parts = segments(cover);
   const at = segments(field);
@@ -186,7 +125,6 @@ function reaches(cover: string, field: string): boolean {
   return parts.slice(0, length).every((part, index) => part === "*" || part === at[index]);
 }
 
-/** A path's tokens after its first `count` named segments: the part of a deeper reviewed path below a field. */
 function beyond(path: string, count: number): string[] {
   const all = tokens(path);
   let named = 0;
@@ -195,11 +133,9 @@ function beyond(path: string, count: number): string[] {
     if (!all[at]!.startsWith("[") && all[at] !== "@keys") named += 1;
     at += 1;
   }
-  // Markers right after the last shared name belong to the deeper part (`services` → `[]`, `routes`).
   return all.slice(at);
 }
 
-/** Every path segment with its list and map markers: `a[].b{}` → `a`, `[]`, `b`, `{}`. */
 function tokens(path: string): string[] {
   return path
     .replace(/^(?:url|origin):/, "")
@@ -208,7 +144,6 @@ function tokens(path: string): string[] {
     .flatMap((part) => part.match(/\[\??[a-z]*\]|\{\}|@keys|[^[\]{}@]+/g) ?? []);
 }
 
-/** A body that holds `leaf` at a path, lists and maps where the path says. */
 function nest(path: string, leaf: unknown): unknown {
   let value = leaf;
   for (const part of [...tokens(path)].reverse()) {
@@ -219,7 +154,6 @@ function nest(path: string, leaf: unknown): unknown {
   return value;
 }
 
-/** The field a filtered list item carries so its filter (`[?env]`, `[?header]`, `[?credential]`) selects it. */
 const FILTERS: Readonly<Record<string, Record<string, string>>> = {
   "[?env]": { type: "env" },
   "[?header]": { type: "header" },
@@ -231,7 +165,6 @@ function filtered(item: unknown, marker: string): unknown {
   return fields && typeof item === "object" && item !== null && !Array.isArray(item) ? { ...item, ...fields } : item;
 }
 
-/** Give a probe built in a field's shape the list-item fields a reviewed path's filters select on. */
 function decorate(body: unknown, cover: string): unknown {
   let nodes: unknown[] = [body];
   for (const token of tokens(cover)) {
@@ -254,7 +187,6 @@ function decorate(body: unknown, cover: string): unknown {
   return body;
 }
 
-/** A value a reviewed path must remove: a URL whose userinfo and credential parameter carry it, or a plain string. */
 function leafFor(path: string, marker: string): string {
   return /^(?:url|origin):|#url$/.test(path) ? `https://user:${marker}@example.com/?token=${marker}` : marker;
 }
@@ -277,10 +209,6 @@ export interface ReviewProblems {
   resourceLeaks: string[];
 }
 
-/**
- * Every static check a reviewed table must pass, as lists of problems: empty
- * lists pass. Pure, so a mutated table can be shown to fail it.
- */
 export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
   const { table, index, candidates } = review;
   const acknowledged = review.absent ?? table.absent;
@@ -302,7 +230,6 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
     resourceLeaks: [],
   };
 
-  // Candidates come from the pinned document, the current detector, and the source record's options.
   if (candidates.digest !== review.source.digest) problems.stale.push("candidates digest is not the pinned digest");
   if (candidates.format !== script.VALUE_SAFETY_FORMAT) problems.stale.push("candidates format is not the detector's");
   const options = review.source.options?.valueSafety;
@@ -345,7 +272,6 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
     if (rule.guest && !(rule.withheld ?? []).length) problems.invalid.push(`resource ${type}: a guest condition withholds nothing`);
   }
 
-  // Every reviewed path names something the pinned response schema can return.
   const stamped = candidates.reviewed;
   const check = (label: string, paths: readonly string[], resolved: readonly string[], absent: readonly string[]) => {
     for (const reviewed of new Set(paths)) {
@@ -374,7 +300,6 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
       : [];
     const paths = [...(rule.paths ?? []), ...(rule.withheld ?? []), ...(rule.verbatim ?? []), ...guest];
     check(`resource ${type}`, paths, stamped?.resources[type] ?? [], acknowledged?.resources?.[type] ?? []);
-    // Deny by default needs every binding field the schema has: a new one fails until it is reviewed.
     if (rule.guest) {
       const declared = [...Object.keys(rule.guest.bindings), ...Object.keys(rule.guest.unbound)].sort();
       const schema = [...(stamped?.bindings?.[type] ?? [])].sort();
@@ -387,7 +312,6 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
     }
   }
 
-  // Every flagged field is accounted for, and the ones a review removes are removed in their schema shape.
   const marker = "SCHEMA-SHAPED-SECRET";
   for (const [key, { fields: flagged }] of Object.entries(candidates.candidates)) {
     const verdict = table.operations[key];
@@ -407,7 +331,6 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
         problems.uncovered.push(`${key}: ${path}`);
         continue;
       }
-      // Reviewed metadata stays: a keep naming the field, a kept field name, or a scope map.
       const kept =
         scoped ||
         keeps.some((cover) => names(cover, path)) ||
@@ -416,13 +339,11 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
       const probes: string[] = [];
       for (const cover of redacts) {
         if (!reaches(cover, path) || /@keys/.test(cover)) continue;
-        // A reviewed path deeper than the field names the part of it that goes, lists and maps included.
         const shaped = nest([path, ...beyond(cover, named.length)].join("."), leafFor(cover, marker));
         probes.push(JSON.stringify(decorate(shaped, cover)));
       }
       const fieldReviewed = named.some((segment) => fields[segment]?.verdict === "redact");
       if (fieldReviewed) probes.push(JSON.stringify(nest(path, marker)));
-      // Covered only by redact paths, none of which reaches the field as the engine applies it.
       if (probes.length === 0 && reviewedName === undefined && !keeps.some((cover) => covers(cover, path))) {
         problems.shapeLeaks.push(`${key}: ${path} is covered by no redact path that reaches it`);
       }
@@ -433,8 +354,6 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
     }
   }
 
-  // Keeps exempt only the reviewed field. One level down, so a reviewed
-  // `@keys` redaction of the same map still leaves the secret to find.
   const keepMarker = "KEEP-SUBTREE-SECRET";
   const below = { entry: { access_token: keepMarker, nested: { private_key: keepMarker, api_key: keepMarker } } };
   for (const [key, verdict] of operations) {
@@ -453,13 +372,11 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
     }
   }
 
-  // Every redact path and redacted field name removes its value.
   const pathMarker = "REDACT-PATH-SECRET";
   for (const [key, verdict] of operations) {
     if (verdict.verdict !== "redact") continue;
     const [method, path] = key.split(" ") as [string, string];
     for (const reviewed of verdict.paths) {
-      // Map keys (`@keys`) need their own shape; their providers test them.
       if (/@keys/.test(reviewed)) continue;
       const out = safety.redact(nest(reviewed, leafFor(reviewed, pathMarker)), method, path);
       if (JSON.stringify(out).includes(pathMarker)) problems.pathLeaks.push(`${key}: ${reviewed}`);
@@ -472,11 +389,9 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
     }
   }
 
-  // Resource rules hold wherever the object sits, and in partial copies beside it.
   if (resources) {
     const resourceMarker = "RESOURCE-RULE-SECRET";
     for (const [type, rule] of Object.entries(resources.rules)) {
-      // Objects the guest condition must deny: one per binding field holding a non-guest value, and one per unmet requirement.
       const guest = rule.guest;
       const allowed = (values: readonly string[]) => values[0] ?? null;
       const guestFields: Record<string, unknown> = Object.fromEntries(
@@ -523,7 +438,6 @@ export function reviewProblems(review: ValueSafetyReview): ReviewProblems {
           }
         }
       }
-      // A reviewed verbatim URL comes back whole for a guest object, and only for one.
       for (const field of rule.verbatim ?? []) {
         const url = "https://pay.example.com/c/pay/cs_1#opaque-token-state";
         const plain = safety.redact({ ...guestFields, [resources.key]: type, [field]: url }, "GET", "/") as Record<
@@ -584,20 +498,14 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
     it("INV-5: a reviewed path removes a client secret by name on any operation, beside private values sharing part of its name or echoed as keys, and every decision input a private value alters fails closed, directly and from programs on writable and read-only endpoints", async () => {
       const safety = valueSafety(table, () => harness.index);
       expect(safety.redact({ client_secret: "S" }, "GET", "/")).toEqual({ client_secret: REDACTED });
-      // Sent-secret redaction runs before value safety; renaming `client_secret` there would hide it (#703).
       const held = "pi_1_secret_VENDOR_HELD_0001";
       const [short, long] = ["ecre", "my-client_se-key"];
-      // Each alters one value a rule decides on, or takes a credential's public prefix; none alters
-      // another's (#703).
-      // Hex signatures and a token whose public prefix a private value takes: what stays visible must
-      // not rebuild them, however short or encoded.
       const [hex, tailHex, entityHex] = [
         "2a4d6bf783019ec5a87b2c04ef6d319c7b4e05f2a619e8bd3c07e9a5f8ae5c9d",
         "9f1c3e5a7b2d4f6081a3c5e7f9b1d3f5a7c9e1b3d5f7091a2b3c4d5e6f708192",
         "c4e1a7d3f9b5208e6a1c7d3f9b5e2a8c4f0d6b2e8a4c1f7d3b9e5a2c8f4d0b6e",
       ];
       const token = "sk_live_A7vJp9nR-2tW6qK8c-M4zX1sF5-hL3dB0uY";
-      // Base64 values whose known prefix a private value takes, leaving only `+/` or `-_` data.
       const [plus, url] = ["QUJD".repeat(20), "QkNE".repeat(20)];
       const encode = (text: string, form: (code: number) => string) => Array.from(text, (c) => form(c.charCodeAt(0))).join("");
       const altering = [
@@ -620,7 +528,6 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
             `X-Goog-Signature=${tailHex.slice(0, -7)}`,
             `X-Amz-Security-Token=${plus}`,
             `X-Goog-Security-Token=${url}`,
-            // Private values ending inside a reference or an encoded separator.
             "X-Amz-Signature=&",
             "X-Amz-Security-Token&",
           ]
@@ -670,11 +577,9 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
       const body = {
         ...references,
         client_secret: held,
-        // A credential-named key a deployment chose itself (`crm_secret`) is found by name too.
         settings: { crm_secret: `${held}2` },
         [short]: "echoed",
         [long]: "echoed",
-        // A label, a secret type, and a header rule's type (`ecre` alters `secret_text`).
         records: [
           { name: "STRIPE_API_TOKEN", text: "VENDOR_HELD_LABEL" },
           { type: "secret_text", name: "x", text: "VENDOR_HELD_TYPE" },
@@ -682,12 +587,9 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
         ],
         env: ["API_KEY=VENDOR_HELD_ENV"],
         destination: "https://hooks.example/services/VENDOR_HELD_DEST",
-        // Header lines whose name, `:` and credential prefix a private value took: the whole value
-        // goes, every cookie pair after an altered name, and a short tail.
         echo: "Authorization: Bearer sk_live_VENDOR_HELD_BEARER\nRetry after checking permissions.",
         trace: "Cookie: public=tracking123456; session=VENDOR_HELD_COOKIE\nRetry after checking permissions.",
         dump: `Authorization: Bearer ${token}\nRetry after checking permissions.`,
-        // The Content-Type itself (`on/js`) would hand this body over as bytes or one string.
         ...(table.resources
           ? {
               data: [
@@ -721,7 +623,6 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
             }
           : {}),
       };
-      // A streamed row's keys are text the kit redacted whole, then parsed, route header pairs included.
       const stream =
         '{"client_secret":"VENDOR_HELD_STREAM","note":"streamed"}\n' +
         '{"src":"/","headers":[{"key":"X-Custom","value":"VENDOR_HELD_ROUTE"}]}\n' +
@@ -761,14 +662,12 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
           expect(text).toContain("streamed");
         }
         if (table.embeddedUrls) expect(text).toContain(ordinary);
-        // What an agent can decode: percent escapes and numeric character references.
         const shown = text
           .replace(/%([0-9a-f]{2})/gi, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16)))
           .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16)))
           .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
           .replace(/#x([0-9a-f]+);/gi, (_, code: string) => String.fromCharCode(Number.parseInt(code, 16)))
           .replace(/#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)));
-        // Collect every call path's observation even when one detects an exposure.
         expect.soft(shown.match(/VENDOR_HELD\w*/g) ?? [], `${path}: ${text}`).toEqual([]);
         for (const held of [hex, entityHex, tailHex.slice(-7), token.slice(-7), "+/+/+/+/", "-_-_-_-_"])
           expect(shown, text).not.toContain(held);
@@ -791,7 +690,7 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
         for (const readOnly of [false, true]) {
           const connector = harness.connector();
           const storage = memoryStorage();
-          const credentialVault = new CredentialVault(storage, btoa("k".repeat(32)));
+          const credentialVault = new CredentialVault(storage, TEST_VAULT_KEY);
           await credentialVault.set(connector.id, credential, "operator");
           const writer = api("pins", {
             tools: [
@@ -827,8 +726,6 @@ export function describeValueSafety(name: string, harness: ValueSafetyHarness): 
         }
       };
       try {
-        // The same references must be withheld without private values, beside an unrelated one,
-        // and when sent values overlap signing names and prefixes. All three call paths run each.
         for (const submitted of table.embeddedUrls ? [all, [], ["unrelated-private"]] : [all]) await exercise(submitted);
       } finally {
         globalThis.fetch = realFetch;

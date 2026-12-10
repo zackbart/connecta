@@ -1,7 +1,3 @@
-// The request-scoped catalog cache and the discovery probes above it
-// (P1-S11). Ranking, rendering, and the wire shapes are guarded by
-// catalog.test.ts, meta-tools-search.test.ts, and execute.test.ts; this suite
-// guards ownership of catalog snapshots across consumers.
 import { describe, expect, it, vi } from "vitest";
 import * as lexicalCatalog from "../src/catalog.js";
 import { CatalogService } from "../src/catalog-service.js";
@@ -18,7 +14,7 @@ import { bindDiscoveryEndpoint } from "../src/discovery-health.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { sha256Hex } from "../src/bytes.js";
 import { connectorWith } from "./fixtures/connectors.js";
-import { makeRegistry } from "./helpers.js";
+import { makeRegistry, TEST_VAULT_KEY } from "./helpers.js";
 import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { sentSecretsForRequest } from "../src/sent-secrets.js";
@@ -30,7 +26,7 @@ const BASE = "https://connecta.test";
 describe("request-scoped catalog cache", () => {
   it("performs zero additional storage get/list calls on unchanged repeat searches", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     const connectors = ["records", "notes"].map((id) =>
       connectorWith({
         id,
@@ -136,7 +132,7 @@ describe("request-scoped catalog cache", () => {
 
   it.each(["invalidate", "set", "clear"])("revalidates credentials mid-request (%s)", async (operation) => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("records", "old-credential", "alice");
     const registry = makeRegistry(
       [
@@ -160,7 +156,6 @@ describe("request-scoped catalog cache", () => {
       ]);
       if (operation === "clear") await vault.delete("records");
       else await vault.set("records", "new-credential", "alice");
-      // The credential administration route invalidates after updating the vault.
       if (operation === "invalidate") await registry.invalidateStored("records");
       expect((await service.search({ query: "record" })).entries.map((entry) => entry.tool.name)).toEqual([
         "new_record",
@@ -197,7 +192,6 @@ describe("request-scoped catalog cache", () => {
         "old_record",
       ]);
       await storage.set(key, "new-grant");
-      // OAuth connect/disconnect/restart routes invalidate after changing grants.
       await registry.invalidateStored("records");
       expect((await service.search({ query: "record" })).entries.map((entry) => entry.tool.name)).toEqual([
         "new_record",
@@ -231,7 +225,6 @@ describe("request-scoped catalog cache", () => {
       inputSchema: { type: "object", properties: { id: { type: "string" } } },
     };
     const registry = makeRegistry([connectorWith({ id: "owned", tools: [original] })]);
-    // Simulate a registry view that returns the same mutable listing.
     const view = Object.assign(Object.create(registry) as typeof registry, {
       getTools: async () => [original],
     });
@@ -265,7 +258,7 @@ describe("request-scoped catalog cache", () => {
   });
   it("keeps private lexical visibility and cache partitions separate across fresh principal requests", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.set("private", "alice-token", "test", "alice");
     await vault.set("private", "bob-token", "test", "bob");
     const registry = makeRegistry(
@@ -398,7 +391,6 @@ describe("request-scoped catalog cache", () => {
 });
 
 describe("discovery health across requests", () => {
-  // A connector whose listing never answers until `healthy` is set; it ends only on its signal.
   function hangingConnector(id: string, state: { healthy: boolean; listings: number; answerMs?: number }) {
     return connectorWith({
       id,
@@ -438,7 +430,6 @@ describe("discovery health across requests", () => {
     const registry = makeRegistry([hangingConnector("hung", state), healthy], { storage });
     const runs = [];
     for (let i = 0; i < 3; i++) runs.push(await searchOnce(registry, { query: "read" }));
-    // The first search waits out the probe deadline; the next two do not.
     expect(runs[0]!.ms).toBeGreaterThanOrEqual(290);
     expect(runs[1]!.ms).toBeLessThan(200);
     expect(runs[2]!.ms).toBeLessThan(200);
@@ -454,7 +445,6 @@ describe("discovery health across requests", () => {
     expect(skipped.retryable).toBe(true);
     expect(skipped.retryAfterMs).toBeGreaterThan(50_000);
     expect(skipped.retryAfterMs).toBeLessThanOrEqual(60_000);
-    // Typed facts only: no tools, text or credentials in the stored record.
     const keys = await storage.list("connector-health:v1:hung:");
     expect(keys).toHaveLength(1);
     expect(Object.keys(JSON.parse((await storage.get(keys[0]!))!)).sort()).toEqual([
@@ -542,8 +532,6 @@ describe("discovery health across requests", () => {
       states.map((state, index) => hangingConnector(`hung${index}`, state)),
       { storage },
     );
-    // One at a time: the first spends its deadline, the second gets what
-    // remains of the budget less the settlement slice, and the third never starts.
     const { page, ms } = await searchOnce(
       registry,
       { query: "read" },
@@ -600,13 +588,11 @@ describe("discovery health across requests", () => {
     const other = await searchOnce(view("bob"), { query: "read" }, { probeTimeoutMs: 50 });
     expect(other.page.entries).toEqual([]);
     expect(other.page.catalogErrors[0]?.stale).toBeUndefined();
-    // An unauthenticated caller retains nothing, so it finds nothing.
     const anonymous = await searchOnce(root, { query: "read" }, { probeTimeoutMs: 50 });
     expect(anonymous.page.entries).toEqual([]);
   });
 
   it("INV-5: a custom catalog read back is walked against the credentials its request holds when it is listed", async () => {
-    // Each half is shorter than a fragment, so only a walk that reads title and description as neighbours finds it.
     const later = "Lz9QwR4tXk2MvB";
     const halves = [later.slice(0, 7), later.slice(7)];
     const leaks = (value: unknown) => halves.filter((half) => JSON.stringify(value).includes(half));
@@ -642,7 +628,6 @@ describe("discovery health across requests", () => {
     state.healthy = false;
     const requestScope = {};
     try {
-      // Another connector's credential, so walks before the next one enters are made and marked.
       sentSecretsForRequest(requestScope).add("pB7-w3Lz/8Rn+=");
       const peek = () => view.peekCatalog("custom", BASE, requestScope);
       expect(leaks((await peek())?.tools())).toEqual(halves);
@@ -731,7 +716,6 @@ describe("discovery health across requests", () => {
     await storage.set(key!, JSON.stringify({ ...record, retryAt: Date.now() - 1 }), {
       expiresAtMs: Date.now() + 60_000,
     });
-    // The recovered connector answers slowly, so every search reads the record while one probes.
     state.healthy = true;
     state.answerMs = 100;
     const pages = await Promise.all(Array.from({ length: 8 }, () => searchOnce(registry, { query: "read" })));
@@ -753,7 +737,6 @@ describe("discovery health across requests", () => {
       },
     });
     const registry = makeRegistry([hangingConnector("hung", state), failing, healthy], { storage });
-    // The hung probe takes over a second; the 503 answers at once beside it.
     await searchOnce(registry, { query: "read" }, { probeTimeoutMs: 1_100 });
     const second = await searchOnce(registry, { query: "read" }, { probeTimeoutMs: 1_100 });
     expect(flaky).toBe(2);
@@ -767,8 +750,6 @@ describe("discovery health across requests", () => {
   it("claims a lapsed record as its probe is dispatched, with a lease that outlasts the probe", async () => {
     const storage = memoryStorage();
     const state = { healthy: false, listings: 0 };
-    // Six steady catalogs ahead of it, one at a time, delay the hung one's
-    // dispatch past a claim taken when health was read.
     const steady = Array.from({ length: 6 }, (_, index) =>
       connectorWith({
         id: `steady${index}`,
@@ -787,9 +768,6 @@ describe("discovery health across requests", () => {
     await storage.set(key!, JSON.stringify({ ...record, retryAt: Date.now() - 1 }), {
       expiresAtMs: Date.now() + 60_000,
     });
-    // A reaches the hung connector after about 1.5 s and probes it for 0.4 s.
-    // B reads health while that probe runs, past when a read-time claim
-    // (the probe deadline plus a second) would have lapsed.
     const first = searchOnce(registry, { query: "read" }, options);
     await new Promise((resolve) => setTimeout(resolve, 1_650));
     const second = await searchOnce(registry, { query: "read" }, options);
@@ -799,8 +777,6 @@ describe("discovery health across requests", () => {
   }, 15_000);
 
   it("INV-5 INV-6: keys health by the described configuration through the deployment key, path tokens included", async () => {
-    // describe() keeps an endpoint's path; a token there reaches the record key
-    // only through the deployment's keyed digest.
     const token = "pt5Rc8Wy2Gn7Ks";
     const described = (state: { healthy: boolean; listings: number }) => ({
       ...hangingConnector("hung", state),
@@ -822,7 +798,6 @@ describe("discovery health across requests", () => {
     };
     const [first] = await recordAt(7);
     const keys = await recordAt(9);
-    // The rotated deployment key addresses a different record for the same configuration.
     expect(keys).toHaveLength(2);
     expect(keys.filter((key) => key !== first)).toHaveLength(1);
     const needles = [token, `/mcp/${token}`, await sha256Hex(token), await sha256Hex(`/mcp/${token}`)];
@@ -830,8 +805,6 @@ describe("discovery health across requests", () => {
   });
 
   it("INV-5: keys health by the described configuration, which leaves out configured header values", async () => {
-    // Two deployments of one connector differing only in a configured secret,
-    // which describe() leaves out: one key, and nothing derived from either.
     const remote = (token: string) =>
       remoteMcp("crm", {
         url: "https://crm.example/mcp",
@@ -844,8 +817,6 @@ describe("discovery health across requests", () => {
     const storage = memoryStorage();
     const state = { healthy: false, listings: 0 };
     await searchOnce(makeRegistry([hangingConnector("hung", state), healthy], { storage }), { query: "read" });
-    // A rotation in deployment code reaches the same key: the earlier record
-    // still skips until its retry time, at most one TTL.
     const redeployed = await searchOnce(makeRegistry([hangingConnector("hung", state), healthy], { storage }), {
       query: "read",
     });
@@ -858,7 +829,6 @@ describe("discovery health across requests", () => {
     const storage = memoryStorage();
     const state = { healthy: false, listings: 0 };
     const registry = makeRegistry([hangingConnector("hung", state), healthy], { storage });
-    // The same caller and pool, admitted at plain /mcp and at /mcp/notes.
     const at = (endpoint: string) => {
       const requestScope = {};
       bindDiscoveryEndpoint(requestScope, endpoint);
@@ -873,7 +843,6 @@ describe("discovery health across requests", () => {
   });
 
   it("INV-7: starts no health storage after the discovery budget and finishes every operation it started", async () => {
-    // The native D1 adapter over a binding whose every round trip takes 400 ms.
     const module = "node:sqlite";
     const { DatabaseSync } = (await import(/* @vite-ignore */ module)) as typeof import("node:sqlite");
     const db = new DatabaseSync(":memory:");
@@ -931,8 +900,6 @@ describe("discovery health across requests", () => {
       const state = { healthy: false, listings: 0 };
       const registry = makeRegistry([hangingConnector("hung", state), healthy], { storage });
       ops.length = 0;
-      // The health read and the probe fit the budget; recording the timeout
-      // starts inside it and finishes past it.
       const started = Date.now();
       const { page } = await searchOnce(registry, { query: "read" }, { probeTimeoutMs: 200, discoveryBudgetMs: 800 });
       const returned = Date.now();
@@ -944,12 +911,10 @@ describe("discovery health across requests", () => {
         expect(op.settledAt!).toBeLessThanOrEqual(returned);
       }
       expect(Math.max(...ops.map((op) => op.settledAt!))).toBeGreaterThan(started + 800);
-      // Committed before the search returned, and nothing runs afterwards.
       expect(await storage.list("connector-health:v1:hung:")).toHaveLength(1);
       const after = ops.length;
       await new Promise((resolve) => setTimeout(resolve, 500));
       expect(ops.length).toBe(after);
-      // A budget already spent on a slow read starts nothing more.
       ops.length = 0;
       const slow = await searchOnce(registry, { query: "read" }, { discoveryBudgetMs: 50 });
       expect(ops).toHaveLength(1);
@@ -979,8 +944,6 @@ describe("discovery health across requests", () => {
     await backing.set(key!, JSON.stringify({ ...record, retryAt: Date.now() - 1 }), {
       expiresAtMs: Date.now() + 60_000,
     });
-    // A's claim write takes 2 s; its probe runs after. B arrives past where a
-    // lease sized before the write would have lapsed, while A still probes.
     casDelayMs = 2_000;
     const first = searchOnce(registry, { query: "read" }, options);
     await new Promise((resolve) => setTimeout(resolve, 2_400));

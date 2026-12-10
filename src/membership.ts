@@ -1,4 +1,4 @@
-// Who may open which endpoint (#837, decisions/0006): `maintainers` open plain
+// Who may open which endpoint (#837): `maintainers` open plain
 // `/mcp` for the whole catalog, each person listed in a pool opens plain
 // `/mcp` for that pool, and each agent opens `/agent/<pool>`. References are
 // resolved once at construction; a request is matched against them and never

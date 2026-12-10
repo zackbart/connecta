@@ -4,37 +4,6 @@ import { QUICKBOOKS_WRITE_TASK } from "./tasks/quickbooks-writes.js";
 import { QUICKBOOKS_TASK } from "./tasks/quickbooks.js";
 import { PROVIDER_EVALS } from "./tasks/providers.generated.js";
 import type { ActiveTask } from "./tasks/types.js";
-/**
- * `pnpm run eval:smoke [--targets a,b] [--no-build] [--out path]` — boot both
- * deployment shapes from this checkout and drive them over MCP and a browser.
- *
- * Targets:
- *   node-template   `connecta init` output, its agent token from `rotate-token`,
- *                   run with tsx against this build and checked by `connecta doctor`
- *   node-fakes      the Node shape the agent evals use, over loopback fakes
- *   worker-example  examples/worker, unmodified, natively under `wrangler dev`
- *   worker-fakes    the Worker example's composition over loopback fakes
- *   node-<provider>, worker-<provider>
- *                   provider journeys: QuickBooks, plus each provider-local
- *                   `smoke` enrollment (src/providers/<name>/eval/tasks.ts), on
- *                   Node and, with eval/worker.ts, its dedicated Worker
- *
- * Each target: /health, MCP initialize, the exact six-tool list, a read
- * through execute_code, one call_destructive_tool write verified in the fake's
- * state and ledger where the target has a write-capable tool, and the
- * operator UI loading in headless Chromium with a screenshot. The Worker
- * targets run workerd with the example's own compatibility date and flags.
- *
- * Injection (eval/fakes/injection.ts), off by default: `--latency-ms`,
- * `--hung-connector`, `--unauthorized-connector`, and `--d1-latency-ms` for
- * the workerd targets. A target that cannot take the requested injection is
- * reported skipped with the reason: node-template and worker-example serve no
- * fake vendor, and node targets have no D1.
- *
- * `pnpm run build` runs first: the template and the Worker import the package
- * by name, which resolves to dist/. No LLM; needs no network. Every step is
- * time-bounded and every child process group is stopped on exit or signal.
- */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -47,7 +16,8 @@ import { World } from "./fakes/world.js";
 import { describeInjection, isInjected, parseInjection } from "./fakes/injection.js";
 import type { SmokeCheck, SmokeResultFile, SmokeTarget } from "./report/summary.js";
 import { connectMcp, parseJson, type McpSession } from "./support/mcp.js";
-import { flags, ROOT, runMeta, stamp } from "./support/meta.js";
+import { cli, INJECTION_OPTIONS } from "./support/cli.js";
+import { ROOT, runMeta, stamp } from "./support/meta.js";
 import { freePort, retryBind } from "./support/serve.js";
 import {
   killChildrenOnSignal,
@@ -62,9 +32,22 @@ import { META_TOOLS, READ_TOOLS } from "./agent/surface.js";
 
 const SIX = META_TOOLS;
 
-const args = flags(process.argv.slice(2));
+const args = cli(process.argv.slice(2), {
+  command: "eval:smoke",
+  summary: [
+    "Builds the package, boots each target from this checkout and drives it over MCP and headless Chromium.",
+    "Targets: node-template, node-fakes, worker-example, worker-fakes, node-quickbooks, worker-quickbooks,",
+    "and node-<provider> / worker-<provider> for each provider-local smoke enrollment. Worker targets need",
+    "Linux with Landlock ABI 4+ and Python 3; every target needs `pnpm run test:browser:install` once.",
+  ].join("\n"),
+  options: {
+    "targets <names>": "comma-separated targets (default: every target)",
+    ...INJECTION_OPTIONS,
+    "out <path>": "result JSON (default eval/results/smoke-<time>.json)",
+    "no-build": "reuse the current dist/ instead of running `pnpm run build` first",
+  },
+});
 const out = resolve(args.get("out") ?? join(ROOT, "eval", "results", `smoke-${stamp()}.json`));
-/** A provider's actual-provider journey: the same tasks and graders on Node and, given `worker`, workerd. */
 interface Journey {
   description: string;
   tasks: ActiveTask[];
@@ -115,7 +98,6 @@ const selected = (
 
 const injection = parseInjection(args);
 
-/** Why this target cannot take the requested injection, if it cannot. */
 function injectionSkip(target: string): string | undefined {
   if (isInjected(injection) && (target === "node-template" || target === "worker-example"))
     return "serves no fake vendor to inject latency or faults into";
@@ -123,7 +105,6 @@ function injectionSkip(target: string): string | undefined {
   return undefined;
 }
 
-/** Injected connectors and D1 latency for a Worker composition's vars. */
 function injectedVars(world: World): Record<string, string> {
   return {
     EVAL_TRANSPORT_MARKERS: JSON.stringify(servedMarkers()),
@@ -163,22 +144,14 @@ killChildrenOnSignal();
 
 interface Battery {
   origin: string;
-  /** The endpoint the credential reaches: an agent's pool, or plain /mcp for a maintainer. */
   mcpPath: string;
   headers: Record<string, string>;
   readCode: string;
   expectRead(result: unknown): string;
-  /** Absent when the target ships no write-capable tool; nothing is claimed then. */
   write?: { address: string; args: Record<string, unknown>; verify(): string };
-  /** Sequential writes on one connection, the last answered by the tool's own error. */
   programWrites?: { code: string; verify(error: unknown): string };
 }
 
-/**
- * Two tracker issues closed and a third its tool refuses, through one program.
- * Each write leaves once, the program stops at the refusal, and its result says
- * what the tool answered without calling the outcome known.
- */
 function trackerProgramWrites(world: World): NonNullable<Battery["programWrites"]> {
   const ids = ["WEB-101", "WEB-102", "WEB-404", "WEB-106"];
   const closes = () =>
@@ -273,11 +246,6 @@ async function mcpBattery(checks: SmokeCheck[], battery: Battery): Promise<void>
   }
 }
 
-/**
- * Load the operator page. With a bearer deployment the page asks a human to
- * paste the token, so the check does exactly that and waits for the
- * connections to render; behind Access the identity is already there.
- */
 async function uiCheck(checks: SmokeCheck[], origin: string, token?: string): Promise<string | undefined> {
   let screenshot: string | undefined;
   await step(checks, "operator UI loads in Chromium", async () => {
@@ -308,8 +276,6 @@ async function uiCheck(checks: SmokeCheck[], origin: string, token?: string): Pr
   });
   return screenshot;
 }
-
-// ------------------------------------------------------------------ targets
 
 async function nodeTemplate(): Promise<SmokeTarget> {
   const checks: SmokeCheck[] = [];
@@ -368,7 +334,6 @@ async function nodeTemplate(): Promise<SmokeTarget> {
         timeout: 60_000,
         env: { ...process.env, CONNECTA_DATABASE: database },
       });
-      // stderr only: stdout carries the secret.
       if (result.status !== 0) throw new Error(`rotate-token failed: ${result.stderr.slice(-400)}`);
       token = result.stdout.trim();
       if (!/^cta_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("rotate-token did not return a cta_ token");
@@ -450,7 +415,6 @@ async function nodeTemplate(): Promise<SmokeTarget> {
       }
       return "the existing token admits the rebuilt consumer and reads the clock";
     });
-    // The operator UI serves maintainers only (#837), so the agent token stays out.
     target.screenshot = await uiCheck(checks, origin);
     return target;
   } finally {
@@ -519,7 +483,6 @@ async function worker(kind: "worker-example" | "worker-fakes"): Promise<SmokeTar
   const world = kind === "worker-fakes" ? new World({}, injection) : undefined;
   await world?.start();
   const vars = [
-    // The Access stand-in's user is the example's maintainer (#837).
     "CONNECTA_MAINTAINERS:eval-operator",
     ...(world
       ? [
@@ -529,8 +492,6 @@ async function worker(kind: "worker-example" | "worker-fakes"): Promise<SmokeTar
         ]
       : []),
   ];
-  // The example's own compatibility date, flags and bindings, so workerd
-  // behaves as a deployment would. Only the entry differs: the Access stand-in.
   let booting: WranglerDev | undefined;
   try {
     const booted = await step(checks, "boot (wrangler dev)", async () => {
@@ -588,8 +549,6 @@ async function worker(kind: "worker-example" | "worker-fakes"): Promise<SmokeTar
         checks,
         "D1 personal credentials survive restart without crossing owners or replaying writes",
         async () => {
-          // Open the physical local D1 only while workerd is stopped. Trigger rows
-          // prove committed mutations, independent of route or adapter counters.
           await dev.stop();
           const files = (await readdir(persist, { recursive: true })).filter((file) => {
             if (!file.endsWith(".sqlite") || !file.includes("/d1/")) return false;
@@ -644,7 +603,6 @@ async function worker(kind: "worker-example" | "worker-fakes"): Promise<SmokeTar
             const card = page.locator("#credential-billing");
             await card.getByRole("button", { name: "Add credential", exact: true }).click();
             await card.getByLabel("API token", { exact: true }).fill(world.billingToken);
-            // A testable connector tests the candidate before storing it.
             await card.getByRole("button", { name: "Test and save", exact: true }).click();
             await expect(page.locator("#credentialNotice-billing")).toHaveText("Credential tested and saved.");
             const own = await read();
@@ -709,7 +667,6 @@ async function worker(kind: "worker-example" | "worker-fakes"): Promise<SmokeTar
   }
 }
 
-/** The same task and independent grader run against both real executors/stores. */
 async function providerJourney(kind: string, journey: Journey): Promise<SmokeTarget> {
   const checks: SmokeCheck[] = [];
   const target: SmokeTarget = { target: kind, description: journey.description, status: "fail", checks };
@@ -777,14 +734,7 @@ async function providerJourney(kind: string, journey: Journey): Promise<SmokeTar
   return target;
 }
 
-// ---------------------------------------------------------------------- run
-
 if (isInjected(injection)) console.error(`[smoke] injection: ${describeInjection(injection)}`);
-if (!args.has("no-build")) {
-  console.error("[smoke] pnpm run build");
-  const built = spawnSync("pnpm", ["run", "build"], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
-  if (built.status !== 0) throw new Error("pnpm run build failed");
-}
 const runners: Record<string, () => Promise<SmokeTarget>> = {
   ...Object.fromEntries(
     Object.entries(JOURNEYS).flatMap(([name, journey]) => [
@@ -797,10 +747,17 @@ const runners: Record<string, () => Promise<SmokeTarget>> = {
   "worker-example": () => worker("worker-example"),
   "worker-fakes": () => worker("worker-fakes"),
 };
+const unknownTargets = selected.filter((name) => !Object.hasOwn(runners, name));
+if (unknownTargets.length)
+  throw new Error(`Unknown --targets ${unknownTargets.join(", ")}; known: ${Object.keys(runners).join(", ")}`);
+if (!args.has("no-build")) {
+  console.error("[smoke] pnpm run build");
+  const built = spawnSync("pnpm", ["run", "build"], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
+  if (built.status !== 0) throw new Error("pnpm run build failed");
+}
 const targets: SmokeTarget[] = [];
 for (const name of selected) {
-  const run = runners[name];
-  if (!run) throw new Error(`unknown target ${name}; known: ${Object.keys(runners).join(", ")}`);
+  const run = runners[name]!;
   const skip = injectionSkip(name);
   const result: SmokeTarget = skip
     ? {
@@ -825,7 +782,5 @@ const file: SmokeResultFile = { kind: "connecta-eval/smoke", version: 1, meta: r
 await mkdir(dirname(out), { recursive: true });
 await writeFile(out, `${JSON.stringify(file, null, 1)}\n`);
 console.error(`[smoke] results: ${out}`);
-// A whole-journey timeout may return before its deployment's finally runs.
 await stopAllProcesses();
-// Lingering sockets or a stuck child must not hold the result open.
 process.exit(targets.some((target) => target.status === "fail") ? 1 : 0);

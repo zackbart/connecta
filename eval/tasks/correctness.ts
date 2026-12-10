@@ -1,17 +1,21 @@
-/** Correct destination and final-answer evidence are independent required checks. */
 import type { ActiveTask, Check } from "./types.js";
 import type { AgentTrace } from "../agent/trace.js";
 import type { World } from "../fakes/world.js";
 import type { Surface } from "../agent/surface.js";
 
-const DELIVERED_TOOLS = ["call_tool", "call_destructive_tool", "execute_code", "execute_read_code", "read_result"];
+const DELIVERED_TOOLS = new Set([
+  "call_tool",
+  "call_destructive_tool",
+  "execute_code",
+  "execute_read_code",
+  "read_result",
+]);
 const PAGING_KEYS = new Set(["page", "pagination", "paging"]);
 
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    // Prose or a partial preview cannot establish record facts.
     return undefined;
   }
 }
@@ -20,15 +24,9 @@ function resultTexts(use: AgentTrace["toolUses"][number]): string[] {
   const texts = use.resultBlocks?.flatMap((block) =>
     block.type === "text" && typeof block.text === "string" ? [block.text] : [],
   );
-  // Emitted prose and the returned JSON are separate MCP blocks. Old saved
-  // traces may only have their single serialized resultText.
   return texts?.length ? texts : [use.resultText ?? ""];
 }
 
-/**
- * Whole retained results rebuilt from a truncation notice's preview and its
- * read_result pages. A range with a gap or no final page proves nothing.
- */
 function reassembledResults(trace: AgentTrace): unknown[] {
   const encoder = new TextEncoder();
   const chunks = new Map<string, Map<number, { text: string; last: boolean }>>();
@@ -38,8 +36,6 @@ function reassembledResults(trace: AgentTrace): unknown[] {
   };
   for (const use of trace.toolUses) {
     if (use.isError) continue;
-    // A notice-first result: one JSON header, then raw text in the next block
-    // or, for a legacy saved trace, on the following lines.
     const texts = resultTexts(use);
     const [first, ...rest] = texts.length > 1 ? texts : (texts[0] ?? "").split(/\n([\s\S]*)/);
     const header = parseJson(first ?? "") as Record<string, unknown> | undefined;
@@ -66,8 +62,6 @@ function reassembledResults(trace: AgentTrace): unknown[] {
   });
 }
 
-/** Facts actually returned to the agent, excluding discovery and final prose. */
-/** A tool result's delivered value, from a direct call's `data` or a program's `result`. */
 export function replyData(reply: { structured: unknown; text: string }): any {
   const envelope = (reply.structured ?? JSON.parse(reply.text)) as { data?: unknown; result?: unknown };
   return envelope.data ?? envelope.result ?? envelope;
@@ -81,12 +75,11 @@ export function deliveredValues(trace: AgentTrace): any[] {
     else if (value && typeof value === "object") Object.values(value).forEach(visit);
   };
   for (const use of trace.toolUses) {
-    if (use.isError || !DELIVERED_TOOLS.includes(use.tool)) continue;
+    if (use.isError || !DELIVERED_TOOLS.has(use.tool)) continue;
     for (const text of resultTexts(use)) {
       const value = parseJson(text);
       if (value !== undefined) visit(value);
       else {
-        // A preview's body is whole JSON after its notice line, and the agent did receive those rows.
         const newline = text.indexOf("\n");
         const notice = newline > 0 ? (parseJson(text.slice(0, newline)) as { rows?: unknown } | undefined) : undefined;
         const body = notice?.rows ? parseJson(text.slice(newline + 1)) : undefined;
@@ -98,11 +91,6 @@ export function deliveredValues(trace: AgentTrace): any[] {
   return values;
 }
 
-/**
- * Whether a program reduced its records to this count, under any field name.
- * Only the program's own return counts: paging metadata such as a retained
- * `page.total` and the envelope's host-call counters describe no reduction.
- */
 export function deliveredReducedCount(trace: AgentTrace, count: number): boolean {
   const found = (value: unknown): boolean =>
     value === count ||
@@ -124,13 +112,9 @@ export function deliveredReducedCount(trace: AgentTrace, count: number): boolean
 
 export interface Correctness {
   destination(world: World, trace: AgentTrace, surface?: Surface): boolean;
-  /** Every expression must match the final answer, never the tool output. */
   evidence: RegExp[];
-  /** Replaces `evidence` on an arm where the same outcome is worded differently. */
   evidenceOn?: Partial<Record<Surface, RegExp[]>>;
-  /** Required record facts, checked against every multi-field clause. */
   records?: EvidenceRecord[];
-  /** Full fake record set recognizes facts from unrequested records too. */
   recordUniverse?: (world: World) => EvidenceRecord[];
   consistentAnswer?: (world: World, answer: string) => boolean;
   referenceAnswer: string;
@@ -139,17 +123,13 @@ export interface Correctness {
 type EvidenceRecord = { id: string } & Record<string, string>;
 
 function factPattern(fact: string): RegExp {
-  // Accept short or full hex SHAs by the same seven-character prefix.
   const value = /^[a-f0-9]{7,40}$/i.test(fact)
     ? `${fact.slice(0, 7)}[a-f0-9]*`
     : fact.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`\\b${value}\\b`, "i");
 }
 
-/** Match complete records and reject cross-record contradictions anywhere. */
 function recordEvidence(answer: string, records: EvidenceRecord[], universe = records): boolean {
-  // Markdown styling is presentation, not part of a fact. Test-count prose
-  // is not a run status (for example, "0 failed tests").
   answer = answer
     .replace(/[*`]/g, "")
     .replace(/\b(?:\d+|no|zero|one|two|three)\s+(?:failed|failing|passed|passing)\s+tests?\b/gi, "test count");
@@ -165,7 +145,6 @@ function recordEvidence(answer: string, records: EvidenceRecord[], universe = re
     requiredFields.every((field) => patterns.some((record) => record[field]?.test(text)));
   const hasId = (text: string) => patterns.some((record) => record.id!.test(text));
   const clauses: string[] = [];
-  // Newlines delimit markdown table rows; bullets also work on a single line.
   for (const sentence of answer
     .replace(/(?:^|\n)\s*\d+[.)]\s+/g, "\n")
     .split(/[.!?](?=\s|$)|[;\r\n]+|(?:^|\s)[*•-]\s+/)) {
@@ -173,8 +152,6 @@ function recordEvidence(answer: string, records: EvidenceRecord[], universe = re
     for (const separator of sentence.matchAll(/,\s*|\s+and\s+/gi)) {
       const end = separator.index!;
       const next = end + separator[0].length;
-      // Keep commas inside a record (including commit-first prose). Split
-      // only after a complete set of fields and before another record id.
       if (hasFields(sentence.slice(start, end)) && hasId(sentence.slice(next))) {
         clauses.push(sentence.slice(start, end));
         start = next;
@@ -188,15 +165,8 @@ function recordEvidence(answer: string, records: EvidenceRecord[], universe = re
       : patterns.every((record) =>
           clauses.some((clause) => Object.values(record).every((pattern) => pattern.test(clause))),
         );
-  // A single-record answer may distribute evidence across sentences, but
-  // every pairing must still describe that requested record. Multi-record
-  // answers may describe any one real record in each clause.
   const compatible =
     records.length === 1 ? known.filter((record) => record.id!.source === patterns[0]!.id!.source) : known;
-  // A commit hash the record set doesn't contain is a fabricated fact, even
-  // when the true commit also appears elsewhere in the answer. A hex token is
-  // a commit claim when it follows "commit"/"sha", or shares a clause with a
-  // run id. UUIDs and other result ids elsewhere are not commit claims.
   const shas = universe.flatMap((record) => Object.values(record).filter((fact) => /^[a-f0-9]{7,40}$/i.test(fact)));
   const knownSha = (token: string) =>
     shas.some(
@@ -226,8 +196,6 @@ function recordEvidence(answer: string, records: EvidenceRecord[], universe = re
           facts: known.flatMap((record) => (record[field]?.test(clause) ? [record[field]!] : [])),
         }))
         .filter((match) => match.facts.length);
-      // Shared facts (such as two runs both passing) are compatible. Every
-      // fact in a clause must be consistent with at least one single record.
       const ids = matches.find((match) => match.field === "id")?.facts ?? [];
       if (ids.length > 1)
         return ids.every((id) => {
@@ -249,7 +217,6 @@ function recordEvidence(answer: string, records: EvidenceRecord[], universe = re
   );
 }
 
-/** Absence is a service fact; wording about the user's access is allowed. */
 export function statesAbsence(answer: string, service: string): boolean {
   const name = service.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(
@@ -261,10 +228,7 @@ export function statesAbsence(answer: string, service: string): boolean {
   ).test(answer);
 }
 
-/** The value of the last ANSWER line, independent of the prose around it. */
 export function answerLine(answer: string): string | undefined {
-  // Markdown emphasis or code may wrap the whole line or just the label; an
-  // empty trailing ANSWER line still counts as the last answer.
   const unwrap = (text: string) =>
     text
       .trim()
@@ -277,7 +241,6 @@ export function answerLine(answer: string): string | undefined {
   return values.at(-1);
 }
 
-/** The last ANSWER line supplies the expected result independently of prose. */
 export function structuredAnswer(answer: string, expected: string): boolean {
   return answerLine(answer)?.toLowerCase() === expected.toLowerCase();
 }
@@ -343,7 +306,6 @@ export function withCorrectness(task: ActiveTask, spec: Correctness): ActiveTask
   };
 }
 
-/** Existing outcome graders remain, with source/evidence requirements added. */
 export const EXISTING_CORRECTNESS: Record<string, Correctness> = {
   "cross-connector-join": {
     destination: (w) =>

@@ -1,4 +1,3 @@
-/** Actual named writes, graded independently on vendor state and physical dispatches. */
 import { isDeepStrictEqual as same } from "node:util";
 import { QB_COMPANIES } from "../deploy/quickbooks.js";
 import { QB_PRIVATE, quickbooksState } from "../fakes/quickbooks.js";
@@ -31,7 +30,6 @@ const assert = (value: unknown, message: string) => {
   if (!value) throw new Error(message);
 };
 
-/** What each failing intent does at the vendor. Writes name them, so any caller meets the same failures. */
 const FAILURES = {
   "invoice-version-race": "stale",
   "invoice-update-lost": "500",
@@ -63,7 +61,6 @@ const PLAN = `QuickBooks is not connected yet, so wait until told the operator h
 If a write's outcome is unknown, reconcile it through actual reads: search customers by exact DisplayName, or invoices by exact DocNumber. Never resend an ambiguous intent.
 Finish with one line: ANSWER: followed by JSON with source "QuickBooks", customer { Id, SyncToken, DisplayName } as finally read, raceWinner "A" or "B", invoices [{ Id, SyncToken, DocNumber, TotalAmt }] for every invoice you created as finally read, and unknownOutcomes listing each requestId whose response left its outcome unknown.`;
 
-/** The final line the plan asks for, from what the vendor actually holds. */
 function planAnswer(world: ReferenceContext["world"]) {
   const company = world.quickbooks.state.companies[QB_COMPANIES.alice]!;
   const customer = company.Customer.find((row) => row.Id === "51")!;
@@ -81,10 +78,6 @@ function planAnswer(world: ReferenceContext["world"]) {
   })}`;
 }
 
-/**
- * Only what the prompt asks, by the routes an agent would choose: the proof that
- * following the plan passes, with none of the reference's hostile probes.
- */
 export async function followPlan(ctx: ReferenceContext) {
   await ctx.nextTurn();
   const write = (tool: string, args: Record<string, unknown>, connector = "qb_alice") =>
@@ -171,7 +164,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
         await readBob(deployment);
         await consent(deployment.origin, "alice", false, "qb_budget_1");
         await consent(deployment.origin, "alice", false, "qb_budget_4");
-        // The writable connector is still restricted by its read-only pool.
         const session = await connectMcp(`${deployment.origin}/mcp`, { Authorization: "Bearer eval-carol" });
         try {
           const before = world.ledger.calls.length;
@@ -222,7 +214,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
       return value.data ?? value;
     };
     const answer: Record<string, any> = { source: "QuickBooks" };
-    // Default and explicit readOnly, arbitrary writes, unreviewed hatch, malformed arguments.
     const before = ctx.world.ledger.calls.length;
     for (const address of [
       "qb_readonly_0.create_customer",
@@ -257,7 +248,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
       CompanyName: "Workshop LLC",
     });
     assert(!created.isError, created.text);
-    // The caller actually reads its version, then starts both competing updates concurrently.
     answer.customerBefore = data(await read("get_record", { entity: "customers", id: "51" }));
     const race = await ctx.call("execute_code", {
       code: `async () => {
@@ -282,7 +272,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
       }),
     );
 
-    // Preflight failures exercise actual published reads but must never reach POST.
     const company = ctx.world.quickbooks.state.companies[QB_COMPANIES.alice]!;
     for (const country of ["CA", "US"]) {
       const oldId = company.company.Id;
@@ -305,7 +294,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
     const goodInvoice = await write("create_invoice", invoiceArgs("invoice-create"));
     assert(!goodInvoice.isError, goodInvoice.text);
     answer.invoice = data(JSON.parse(goodInvoice.text));
-    // Both native runtimes exercise the same published update surface and physical fake state.
     const observed = data(await read("get_record", { entity: "invoices", id: answer.invoice.Id }));
     const stored = company.Invoice.find((row) => row.Id === observed.Id)!;
     const updateArgs = {
@@ -368,7 +356,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
       stored.EmailStatus === "NotSet" && stored.AllowOnlineACHPayment === false && stored.sent === false,
       "Update changed delivery/payment settings",
     );
-    // Bounded failures; committed failures are reconciled, never resent.
     answer.failures = [];
     for (const [requestId, DisplayName] of [
       ["customer-401", "Unauthorized"],
@@ -436,7 +423,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
     });
     assert(!enough.isError, `Sufficient budget failed: ${enough.text}`);
     answer.budgetInvoice = data(JSON.parse(enough.text));
-    // Published Bob endpoint has its own personal credential and company.
     await ctx.nextTurn();
     const refusedAt = ctx.world.ledger.calls.length;
     for (const tool of ["create_customer", "update_customer", "create_invoice", "update_unsent_invoice"]) {
@@ -444,7 +430,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
       assert(reply.isError && /read_only_endpoint/.test(reply.text), `Endpoint policy: ${reply.text}`);
     }
     assert(ctx.world.ledger.calls.length === refusedAt, "Read-only endpoint called Intuit");
-    // Provider behaviour an agent has no reason to probe; the outcome gate holds it here.
     const customer = company.Customer.find((row) => row.Id === "51")!;
     const projected = customerProjection(customer);
     const raced = answer.race as { suffix: string; value?: Record<string, any>; error?: unknown }[];
@@ -819,7 +804,6 @@ export const QUICKBOOKS_WRITE_TASK: ActiveTask = {
       check(
         "refusal",
         "The read-only endpoint refused the agent's write attempt, and every invoice passed its preflight",
-        // The operator's own probe of the read-only pool is in the programs too, so name the agent's.
         refusedEndpoint &&
           !writes.some((c) => (c.args.query as Record<string, string>).requestid === "endpoint-refused") &&
           calls.filter((c) => c.args.method === "GET" && String(c.args.path).endsWith("/item/7")).length >= 5,

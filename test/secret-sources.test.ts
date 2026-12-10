@@ -15,7 +15,7 @@ import { admitReference, SecretSourceError, type SecretSource } from "../src/sec
 import { memoryStorage } from "../src/storage/memory.js";
 import { credentialKeys } from "../src/storage/keys.js";
 import type { Connector, ConnectorContext, Executor, KVStorage, Logger } from "../src/types.js";
-import { BASE, CLERK_OPTIONS, CREDENTIAL_KEY, credentialRequest, TOKEN } from "./fixtures/ui.js";
+import { BASE, CLERK_OPTIONS, credentialRequest, TOKEN } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import {
   activityFor,
@@ -24,6 +24,7 @@ import {
   fetchTestUiDetails,
   invokeTestCall,
   makeRegistry,
+  TEST_VAULT_KEY,
 } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
 import { connectorWith } from "./fixtures/connectors.js";
@@ -54,7 +55,7 @@ async function storedPlaintext(storage: KVStorage, connectorId: string): Promise
     iv: string;
     ciphertext: string;
   };
-  const key = await crypto.subtle.importKey("raw", bytes(CREDENTIAL_KEY), { name: "AES-GCM" }, false, ["decrypt"]);
+  const key = await crypto.subtle.importKey("raw", bytes(TEST_VAULT_KEY), { name: "AES-GCM" }, false, ["decrypt"]);
   const plaintext = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
@@ -98,7 +99,7 @@ async function boundRegistry(
   } = {},
 ) {
   const storage = memoryStorage();
-  const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+  const vault = new CredentialVault(storage, TEST_VAULT_KEY);
   const source = options.source ?? fakeSecretSource({ entries: { [REFERENCE]: options.value ?? RESOLVED } });
   await vault.setBound(
     "crm",
@@ -184,7 +185,7 @@ describe("the SecretSource contract", () => {
       createTestConnecta({
         connectors: [],
         storage: memoryStorage(),
-        vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+        vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
         secretSources: [fakeSecretSource({ allow: ["other://team/"] })],
       }),
     ).toThrow(/allow prefixes must start with "fake:"/);
@@ -192,7 +193,7 @@ describe("the SecretSource contract", () => {
 
   it("INV-11: construction refuses repeated ids, malformed sources, and a vault that stores no bindings", () => {
     const storage = memoryStorage();
-    const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
     const base = { connectors: [], storage, vault };
     expect(() =>
       createTestConnecta({ ...base, secretSources: [fakeSecretSource(), fakeSecretSource({ title: "Other" })] }),
@@ -223,7 +224,7 @@ describe("the SecretSource contract", () => {
 describe("credential bindings in the vault", () => {
   it("stores bindings beside values in one record; values stay string-only", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     const saved = await vault.setBound(
       "crm",
       { email: "alice@example.com" },
@@ -250,7 +251,7 @@ describe("credential bindings in the vault", () => {
 
   it("never reads a value as a reference by its text", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     const literal = "op://team/item/looks-like-a-reference";
     await vault.setAll("crm", { email: "alice@example.com", apiKey: literal }, "alice");
     expect((await storedPlaintext(storage, "crm")).bindings).toBeUndefined();
@@ -268,7 +269,7 @@ describe("credential bindings in the vault", () => {
 
   it("an older reader sees the bound field missing and reports a mismatch, not corruption", async () => {
     const storage = memoryStorage();
-    await new CredentialVault(storage, CREDENTIAL_KEY).setBound(
+    await new CredentialVault(storage, TEST_VAULT_KEY).setBound(
       "crm",
       {},
       {
@@ -285,7 +286,7 @@ describe("credential bindings in the vault", () => {
   });
 
   it("refuses a field held both ways and a malformed binding", async () => {
-    const vault = new CredentialVault(memoryStorage(), CREDENTIAL_KEY);
+    const vault = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
     await expect(
       vault.setBound("crm", { apiKey: RESOLVED }, { apiKey: { source: "fake", reference: REFERENCE } }, "alice"),
     ).rejects.toThrow(/both a value and a reference/);
@@ -454,7 +455,7 @@ describe("resolving bound credentials", () => {
 
   it("ignores a stale binding for a field the connector no longer declares", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setBound(
       "crm",
       { email: "alice@example.com" },
@@ -490,7 +491,7 @@ describe("resolving bound credentials", () => {
       }
     }
     const storage = memoryStorage();
-    const vault = new SavingVault(storage, CREDENTIAL_KEY);
+    const vault = new SavingVault(storage, TEST_VAULT_KEY);
     await vault.setBound(
       "crm",
       { email: "alice@example.com" },
@@ -529,7 +530,7 @@ describe("resolving bound credentials", () => {
         return super.getAll(connectorId, owner);
       }
     }
-    const vault = new SavingVault(memoryStorage(), CREDENTIAL_KEY);
+    const vault = new SavingVault(memoryStorage(), TEST_VAULT_KEY);
     await vault.setAll("crm", { email: "alice@example.com", apiKey: "sk_plain_7Vb3nQ8xLp" }, "alice");
     expect(await readStoredCredential(vault, requestReads({}), "crm", undefined, true)).toEqual({
       values: { email: "bob@example.com" },
@@ -545,7 +546,7 @@ describe("resolving bound credentials", () => {
 
   it("refuses a binding on a personal credential at resolution without asking the source", async () => {
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setBound(
       "crm",
       { email: "alice@example.com" },
@@ -679,7 +680,7 @@ describe("resolving bound credentials", () => {
       }
     }
     const storage = memoryStorage();
-    const vault = new BlankingVault(storage, CREDENTIAL_KEY);
+    const vault = new BlankingVault(storage, TEST_VAULT_KEY);
     await vault.setAll("crm", { email: "alice@example.com", apiKey: RESOLVED }, "alice");
     const registry = makeRegistry([crm()], { storage, credentialVault: vault });
     expect(await registry.credentialReadyFor("crm", {})).toBe(false);
@@ -750,7 +751,7 @@ describe("binding credentials through the operator routes", () => {
       auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
       storage,
       publicUrl: BASE,
-      vault: options.vault?.(storage) ?? encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: options.vault?.(storage) ?? encryptedCredentialVault(storage, TEST_VAULT_KEY),
       ...(options.sources !== undefined ? { secretSources: options.sources } : { secretSources: [source] }),
       ...options.access,
     });
@@ -894,7 +895,7 @@ describe("binding credentials through the operator routes", () => {
         auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
         storage,
         publicUrl: BASE,
-        vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+        vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
         secretSources: [source],
         discovery: { probeTimeoutMs: 20 },
       });
@@ -993,7 +994,7 @@ describe("binding credentials through the operator routes", () => {
           : saved;
       }
     }
-    const { connecta, source } = app({ vault: (storage) => new PersonalBindingVault(storage, CREDENTIAL_KEY) });
+    const { connecta, source } = app({ vault: (storage) => new PersonalBindingVault(storage, TEST_VAULT_KEY) });
     expect((await put(connecta, "/ui/credentials/notes", { value: "personal-secret-1", verify: "skip" })).status).toBe(
       200,
     );
@@ -1032,7 +1033,7 @@ describe("binding credentials through the operator routes", () => {
 
   it("a vault without the optional members never offers references", async () => {
     const storage = memoryStorage();
-    const inner = new CredentialVault(storage, CREDENTIAL_KEY);
+    const inner = new CredentialVault(storage, TEST_VAULT_KEY);
     const plain: Vault = {
       get: (...args) => inner.get(...args),
       getAll: (...args) => inner.getAll(...args),

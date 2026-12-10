@@ -1,3 +1,4 @@
+import { TEST_VAULT_KEY } from "./helpers.js";
 import { beforeEach as beforeTransportTest } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 
@@ -22,11 +23,9 @@ import { oauthFlowKeys, oauthGrantKeys, scopes } from "../src/storage/keys.js";
 import { consentKey, seedGrant } from "./fixtures/oauth.js";
 import { CredentialVault } from "../src/credentials.js";
 import { vaultOAuthSealer } from "../src/oauth-sealing.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 
 const BASE = "https://connecta.test";
-/** A pending consent's URL is stored only sealed, so reuse needs a sealing vault. */
 const sealedProvider = (storage: KVStorage) =>
   new KvOAuthProvider(
     "remote",
@@ -34,7 +33,7 @@ const sealedProvider = (storage: KVStorage) =>
     `${BASE}/oauth/callback/remote`,
     undefined,
     undefined,
-    vaultOAuthSealer(new CredentialVault(memoryStorage(), CREDENTIAL_KEY), "remote", undefined, console),
+    vaultOAuthSealer(new CredentialVault(memoryStorage(), TEST_VAULT_KEY), "remote", undefined, console),
   );
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -288,7 +287,6 @@ it("INV-5: rejects saved metadata and consent URLs in fresh request scopes", asy
     provider.redirectToAuthorization(new URL(`${ISSUER}/authorize?state=one&echo=${TOKEN}`)),
   ).rejects.toMatchObject({ code: "connector_call_failed" });
   expect(await storage.list(oauthFlowKeys.prefix)).toEqual([]);
-  // Simulate a saved consent from before the guard, with the grant still live.
   const flow = await consentKey("saved");
   await storage.set(
     flow,

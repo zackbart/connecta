@@ -1,4 +1,3 @@
-/** Small stateful Intuit stand-in: the structured query grammar search_records builds, no vendor network. */
 import { serveFetch, type Served } from "../support/serve.js";
 import type { Ledger } from "./service.js";
 import { randomBytes } from "node:crypto";
@@ -41,7 +40,6 @@ const report = {
     ],
   },
 };
-/** What each record family can filter on, as Intuit answers an unknown column with a 400. */
 const SEARCHABLE: Record<string, string[]> = (() => {
   const updated = ["Id", "MetaData.LastUpdatedTime"];
   const master = (name: string) => [...updated, "Active", name];
@@ -59,7 +57,6 @@ const SEARCHABLE: Record<string, string[]> = (() => {
 const MASTER = new Set(["Customer", "Vendor", "Account", "Item"]);
 const RANGE = new Set(["MetaData.LastUpdatedTime", "TxnDate", "DueDate", "Balance"]);
 
-/** One `Field op literal` clause, or undefined for anything search_records would not build. */
 function parseClause(source: string, entity: string) {
   const match = /^([A-Za-z.]+) (=|>=|<=|>|<) (?:'((?:[^'\\]|\\.)*)'|(true|false)|(-?\d+(?:\.\d+)?))(?: AND |$)/.exec(
     source,
@@ -87,11 +84,6 @@ function fieldValue(row: Row, field: string): unknown {
   return row[field];
 }
 
-/**
- * Accept every query the provider's search can build, against the live rows, and
- * refuse the rest: raw columns, joins, OR, malformed quoting and missing paging.
- * A wrong filter value therefore finds no record, as it would at Intuit.
- */
 export function runSearch(company: Row, query: string): Row | undefined {
   const match = /^SELECT \* FROM ([A-Za-z]+)(?: WHERE (.+))? STARTPOSITION ([1-9]\d*) MAXRESULTS ([1-9]\d*)$/.exec(
     query,
@@ -120,11 +112,10 @@ export function runSearch(company: Row, query: string): Row | undefined {
           ? left < right
           : left <= right;
   };
-  // Intuit hides inactive master records unless a query asks about Active.
-  const hidden = MASTER.has(entity) && !clauses.some((clause) => clause.field === "Active");
+  const intuitHidesInactive = MASTER.has(entity) && !clauses.some((clause) => clause.field === "Active");
   const rows = ((company[entity] as Row[] | undefined) ?? []).filter(
     (row) =>
-      !(hidden && row.Active === false) &&
+      !(intuitHidesInactive && row.Active === false) &&
       clauses.every((clause) => compare(fieldValue(row, clause.field), clause.operator, clause.value)),
   );
   const start = Number(match[3]) - 1;
@@ -133,7 +124,6 @@ export function runSearch(company: Row, query: string): Row | undefined {
 }
 
 export const quickbooksState = () => ({
-  /** Per-world OAuth client and token suffix: concurrent worlds never share a credential. */
   clientId: `${QB_CLIENT}-${randomBytes(6).toString("hex")}`,
   tag: randomBytes(6).toString("hex"),
   companies: Object.fromEntries(
@@ -142,8 +132,6 @@ export const quickbooksState = () => ({
       {
         owner,
         company: { Id: realm, Country: "US", CompanyName: `${owner} books`, EmployerId: QB_PRIVATE },
-        // Vendor fixture settings, not provider-computed totals. Stored contact + company autosend opt-in
-        // deliberately make omission of the request-level no-send controls observable.
         autoSend: true,
         taxBasisPoints: 825,
         Item: [
@@ -189,7 +177,6 @@ export class FakeQuickBooks {
   readonly state = quickbooksState();
   private server?: Served;
   private release: (() => void) | undefined;
-  /** Every token this world issued, so spent and revoked ones still reach its 401s. */
   private readonly issued = new Set<string>();
   constructor(private readonly ledger: Ledger) {}
   get url() {
@@ -248,9 +235,7 @@ export class FakeQuickBooks {
       let json: Row = {};
       try {
         json = JSON.parse(rawBody);
-      } catch {
-        /* A form request must fail. */
-      }
+      } catch {}
       const grant = this.state.grants.find((g) => g.refresh === json?.token);
       if (
         auth !== `Basic ${btoa(`${this.clientId}:${QB_SECRET}`)}` ||
@@ -291,7 +276,6 @@ export class FakeQuickBooks {
           realm = grant.realm;
           grant.generation++;
           grant.access = this.token("access", realm, grant.generation);
-          // Intuit may return identical refresh bytes for two hourly renewals.
           if (realm !== QB_COMPANIES.alice || grant.generation > 2)
             grant.refresh = this.token("refresh", realm, grant.generation);
           grant.expired = false;
@@ -354,7 +338,6 @@ export class FakeQuickBooks {
           }
         } else if (payload.Id) {
           const current = company.Invoice.find((row: Row) => row.Id === payload!.Id);
-          // A competing actor commits after preflight and before this POST.
           if (current && failure === "stale") current.SyncToken = String(Number(current.SyncToken) + 1);
           if (!current || current.SyncToken !== payload.SyncToken) {
             status = 400;
@@ -379,7 +362,6 @@ export class FakeQuickBooks {
             ...invoice(String(61 + company.Invoice.length - 3), customer!.Id, (subtotal + tax) / 100),
             ...payload,
             SyncToken: "0",
-            // Vendor may reorder services and append a computed subtotal; intent comparison is not positional.
             Line: [...payload.Line]
               .reverse()
               .concat([{ Amount: subtotal / 100, DetailType: "SubTotalLineDetail", SubTotalLineDetail: {} }]),
@@ -400,7 +382,6 @@ export class FakeQuickBooks {
           result = { Fault: { Error: [{ code: "private", Message: QB_PRIVATE, Detail: auth }] } };
         }
         if (failure === "malformed") result = { private: QB_PRIVATE, credential: auth };
-        // Corrupt only the POST reply. The actual committed invoice remains readable.
         if (failure === "contradictory")
           result = {
             Invoice: {
@@ -425,8 +406,6 @@ export class FakeQuickBooks {
       } else if (path === "/reports/ProfitAndLoss") result = company.report;
       else status = 404;
     }
-    // Echo the credential into an otherwise public field: the output boundary
-    // must redact sent secrets before named, hatch or fields projections.
     if (result && typeof result === "object") {
       const root = result as Row;
       const withEcho = (row: Row) => ({ ...row, Name: auth?.slice(7) });

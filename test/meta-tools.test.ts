@@ -11,9 +11,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { BASE, connectorIds, registry, type SearchResult, textOf } from "./fixtures/meta-tools.js";
-import { activitySink, authConnector, calcConnector, makeRegistry, required } from "./helpers.js";
-
-const CREDENTIAL_KEY = Buffer.alloc(32, 11).toString("base64");
+import { activitySink, authConnector, calcConnector, makeRegistry, required, TEST_VAULT_KEY } from "./helpers.js";
 
 describe("skills", () => {
   const NOTES_GUIDE = `# Notes usage
@@ -39,11 +37,6 @@ Prefer \`notes.search\` over listing databases.
     });
   }
 
-  /**
-   * A guided read-only tool whose compact discovery schema is too wide to
-   * render whole — `schema_truncated` is the one required-review reason an
-   * exact schema resolves, so it needs a connector both halves can share.
-   */
   function wideGuided(): Connector {
     return api("wide", {
       usageGuide: {
@@ -140,7 +133,6 @@ Prefer \`notes.search\` over listing databases.
     expect(endpointInstructions(undefined, undefined, true, ["crm"])).toMatch(
       /^Gateway to services: crm\. One known read: call_tool\. Other work: /,
     );
-    // Tool names already show them on a native pool.
     for (const executeCode of [false, true]) {
       expect(endpointInstructions(undefined, { executeCode }, false, ["crm"])).not.toContain("crm");
     }
@@ -171,7 +163,6 @@ Prefer \`notes.search\` over listing databases.
     const fetched = await mt.skills({ name: "connector:notes" });
     expect(fetched.isError).toBeFalsy();
     expect(textFrom(fetched)).toBe(NOTES_GUIDE);
-    // Plain-text guidance travels once; the listing and errors stay structured.
     expect(fetched.structuredContent).toBeUndefined();
     expect((await mt.skills({})).structuredContent).toHaveProperty("skills");
     expect((await mt.skills({ name: "connector:missing" })).structuredContent).toHaveProperty("error");
@@ -186,7 +177,6 @@ Prefer \`notes.search\` over listing databases.
     expect(fetched).toContain("No write route exists on this endpoint.");
     expect(fetched).toContain(NOTES_GUIDE);
     expect(fetched).not.toContain("call_destructive_tool");
-    // A read-only connection on a read-only endpoint gets one notice, not two.
     const both = createMetaTools(makeRegistry([{ ...guided("notes", NOTES_GUIDE), readOnly: true }]), BASE, {
       readOnly: true,
     });
@@ -194,7 +184,6 @@ Prefer \`notes.search\` over listing databases.
     expect(once.match(/can't perform writes/g)).toHaveLength(1);
     expect(once).toContain("This endpoint can't perform writes; guide steps that change data will be refused.");
     expect(once.endsWith(NOTES_GUIDE)).toBe(true);
-    // On a writable endpoint the connection's own restriction still shows.
     const connection = createMetaTools(makeRegistry([{ ...guided("notes", NOTES_GUIDE), readOnly: true }]), BASE);
     expect(textFrom(await connection.skills({ name: "connector:notes" }))).toContain(
       "No write route exists for this connection.",
@@ -294,9 +283,6 @@ Prefer \`notes.search\` over listing databases.
   });
 
   it("clears schema_truncated once describe returns the exact schema", async () => {
-    // The reason exists because the agent could not read the whole shape.
-    // describe renders it whole, so the reason is spent — and the tool
-    // descriptions promise exactly this one waiver and no other.
     const described = await new CatalogService(makeRegistry([wideGuided()]), BASE).describe({
       addresses: ["wide.read"],
     });
@@ -336,7 +322,7 @@ describe("stored credential drift", () => {
       call: async (_name, _args, ctx) => ctx.credential!.getAll(),
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll("drift", { apiKey: "old-key" }, "user_1");
     const registry = makeRegistry([connector], {
       storage,
@@ -344,7 +330,6 @@ describe("stored credential drift", () => {
     });
     const mt = createMetaTools(registry, BASE);
 
-    // The drift is observed without touching the connector: no test hook runs.
     expect(await registry.credentialDriftFor("drift")).toBe(STORED_CREDENTIAL_SHAPE_MISMATCH_ERROR);
     expect(tests).toBe(0);
 
@@ -371,12 +356,6 @@ interface ObservedConnector {
   consecutiveFailures: number;
 }
 
-/**
- * The health a connector's real calls left behind. Read straight off the
- * registry: the log has no meta-tool reader since #273 removed list_connectors,
- * but it is still what `InvocationService` writes on every attempt, and the
- * derived state below is the one every consumer of it has to compute.
- */
 function observe(events: ToolCallActivityEvent[], id: string): ObservedConnector {
   const observed = events.filter((event) => event.connectorId === id);
   const last = observed.at(-1);
@@ -474,7 +453,7 @@ describe("authorize_connector", () => {
       ],
     });
     const storage = memoryStorage();
-    const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
     await vault.setAll(
       "static",
       {
@@ -525,7 +504,6 @@ describe("authorize_connector", () => {
     const missing = await createMetaTools(reg, BASE).authorizeConnector({ connector: "static" });
     expect(textOf(missing)).toMatchObject({ recovery: "operator_config", operatorUrl: `${BASE}/` });
     expect(textOf(missing)).not.toHaveProperty("message");
-    // Configured credentials do not need a UI or any downstream probe.
     await vault.setAll("static", { email: "alice@example.com", apiKey: "evk_91c2e0b84d7a6f35" }, "user_1");
     expect(textOf(await buildMetaTools(reg, BASE).authorizeConnector({ connector: "static" }))).toMatchObject({
       recovery: "ready",
@@ -534,7 +512,6 @@ describe("authorize_connector", () => {
 });
 
 describe("probe timeout", () => {
-  /** A connector whose downstream tool listing never resolves. */
   const hangingConnector: Connector = connectorWith({
     id: "hang",
     kind: "mcp",
@@ -546,9 +523,6 @@ describe("probe timeout", () => {
   });
 
   it("search_tools degrades a hung connector to unavailable within the timeout", async () => {
-    // The fake clock controls deadlines, but not the WebCrypto fingerprint
-    // after listTools. Wait for the healthy catalog's complete registry read
-    // before advancing time, including on a loaded runner.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     onTestFinished(() => {
       vi.useRealTimers();
@@ -573,9 +547,6 @@ describe("probe timeout", () => {
       settled = true;
     });
     await healthyCatalogReady;
-    // Returns rather than hanging, at the probe deadline and not before: the
-    // healthy connector still resolves, the hung one is simply absent (its
-    // rejected catalog is dropped).
     await vi.advanceTimersByTimeAsync(49);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
@@ -639,9 +610,6 @@ describe("probe timeout", () => {
     const catalogError = required(required(scoped.queryAnalysis).catalogError);
     expect(catalogError.message).toBe('Connector "billing" catalog lookup failed (unavailable).');
     expect(Buffer.byteLength(catalogError.message)).toBeLessThanOrEqual(515);
-    // Pinned, not spread: the call-path classifier may grow connector,
-    // operation, recovery, or nextAction fields, and none of them belong on a
-    // discovery read.
     expect(Object.keys(catalogError).sort()).toEqual(["code", "message", "retryAfterMs", "retryable"]);
 
     const unscoped = textOf(await mt.searchTools({ query: "add impossible" })) as SearchResult;
@@ -651,7 +619,6 @@ describe("probe timeout", () => {
 });
 
 describe("empty-query browse of an unavailable catalog", () => {
-  /** A connector with a guide whose catalog never resolves. */
   const unavailable = (): Connector =>
     connectorWith({
       id: "billing",
@@ -669,7 +636,6 @@ describe("empty-query browse of an unavailable catalog", () => {
       call: async () => null,
     });
 
-  /** A connector that answers, correctly, with nothing. */
   const barren: Connector = connectorWith({
     id: "barren",
     kind: "api",
@@ -681,7 +647,6 @@ describe("empty-query browse of an unavailable catalog", () => {
     const mt = createMetaTools(makeRegistry([unavailable(), barren]), BASE);
     const empty = textOf(await mt.searchTools({ connector: "barren", query: "" })) as SearchResult;
     const broken = textOf(await mt.searchTools({ connector: "billing", query: "" })) as SearchResult;
-    // Both return no entries, and that is where the resemblance ends.
     expect(empty.tools).toEqual([]);
     expect(broken.tools).toEqual([]);
     expect(empty.queryAnalysis).toBeUndefined();
@@ -691,7 +656,6 @@ describe("empty-query browse of an unavailable catalog", () => {
 });
 
 describe("empty-query browse of an unconfigured connector", () => {
-  /** A configured connector that answers, correctly, with nothing. */
   const barren: Connector = connectorWith({
     id: "barren",
     kind: "api",

@@ -1,5 +1,3 @@
-// The single-call pipeline's deadline, admission permit, and timing, observed
-// through InvocationService directly so the numbers are the engine's own.
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordToolActivity } from "../src/activity.js";
@@ -41,7 +39,6 @@ function invoke(registry: Registry, timeoutMs: number) {
   );
 }
 
-/** Resolves once the call has asked for admission, however that answers. */
 function admissionStarted(
   registry: Registry,
   admit: (...args: Parameters<Registry["admitCall"]>) => Promise<CallAdmissionPermit>,
@@ -105,18 +102,14 @@ describe("one deadline over resolve, admission, and dispatch", () => {
       dispatched: false,
       error: { code: "timeout", retryable: true, details: { stage: "dispatch gate" } },
     });
-    // The gate's own words stand: the host's deadline phrasing would call this a timeout it was not.
     expect(refused).toMatchObject({ error: { message: "limited.read was not sent." } });
     expect(refusal).toHaveBeenCalledWith("limited.read");
     expect(call).not.toHaveBeenCalled();
-    // Nothing reached the connector, so nothing timed out downstream: a cancelled
-    // event of no attempts, its reason kept as the code, and no failure line.
     expect(refused.attempts).toBe(0);
     expect(events.map(({ outcome, attempts, errorCode }) => ({ outcome, attempts, errorCode }))).toEqual([
       { outcome: "cancelled", attempts: 0, errorCode: "timeout" },
     ]);
     expect(JSON.stringify(logged)).not.toContain("call failed");
-    // maxConcurrency 1: a permit the refusal kept would hang this.
     await expect(service.invoke("limited.read", {}, { source: "call_tool", timeoutMs: 1_000 })).resolves.toMatchObject({
       ok: true,
       dispatched: true,
@@ -165,7 +158,6 @@ describe("one deadline over resolve, admission, and dispatch", () => {
 
     expect(outcome).toMatchObject({ ok: false, error: { code: "timeout" } });
     expect(outcome.timing.connectorMs).toBe(100);
-    // The permit went back before the outcome did.
     expect(registry.callAdmissionSnapshot().limited).toMatchObject({
       active: 0,
       queued: 0,
@@ -256,7 +248,6 @@ describe("one deadline over resolve, admission, and dispatch", () => {
     const registry = limited(call);
     const release = vi.fn();
     let grant!: () => void;
-    // An admission that ignores the call's signal and grants late.
     const entered = admissionStarted(
       registry,
       () =>
@@ -334,15 +325,10 @@ describe("what a write's outcome can know", () => {
       error: { code: "cancelled" },
     });
     expect(gate).toHaveBeenCalledTimes(1);
-    // The validation failure is an attempt; the unrecorded refusal is not.
     expect(events.map((event) => [event.outcome, event.attempts])).toEqual([["error", 1]]);
   });
 });
 
-// The invocation's gate runs before the connector, but a connector may still
-// connect, renew or authenticate before its physical send. That send checks the
-// dispatch deadline again, and only a ledger that proves nothing left makes the
-// refusal the gate's.
 describe("the physical send checks the dispatch deadline again", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -369,7 +355,6 @@ describe("the physical send checks the dispatch deadline again", () => {
     return { service, events };
   }
 
-  /** From now on the clock reads `ms` later: work the timers never see. */
   function jumpClock(ms: number) {
     const now = Date.now.bind(Date);
     vi.spyOn(Date, "now").mockImplementation(() => now() + ms);
@@ -399,7 +384,6 @@ describe("the physical send checks the dispatch deadline again", () => {
       vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
         const rpc = typeof init?.body === "string" ? (JSON.parse(init.body) as { method?: string }) : {};
         if (rpc.method) methods.push(rpc.method);
-        // The reconnect takes longer than the call has left.
         if (slow && rpc.method === "initialize") jumpClock(5_000);
         return downstream.fetch(String(input), init);
       });
@@ -421,7 +405,6 @@ describe("the physical send checks the dispatch deadline again", () => {
         },
       );
 
-      // It connected, but its tools/call never left: zero physical sends.
       expect(methods).toContain("initialize");
       expect(methods).not.toContain("tools/call");
       expect(outcome).toMatchObject({
@@ -443,7 +426,6 @@ describe("the physical send checks the dispatch deadline again", () => {
     const send = guardedFetch({
       provider: "Tickets",
       baseUrl: "https://tickets.test",
-      // A token refresh before the send outlasts the call's time.
       authenticate: () => {
         jumpClock(5_000);
         return { Authorization: "Bearer fresh" };
@@ -488,7 +470,6 @@ describe("the physical send checks the dispatch deadline again", () => {
 
   it("INV-9: control: a wrapper that owns no ledger keeps its write's unknown outcome", async () => {
     const { sent, boundary } = slowCredential();
-    // A custom connector could have sent around the ledger before it rethrew.
     const wrapper: Connector = {
       id: "tickets",
       kind: "api",

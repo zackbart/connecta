@@ -3,8 +3,6 @@ import type { DynamicWorkerExecutor } from "@cloudflare/codemode";
 import type { Executor } from "../src/types.js";
 import { createConnecta } from "../src/index.js";
 
-// The provider/result seam remains structurally compatible. This does not
-// grant construction-time acceptance: upstream has no lifecycle brand.
 const _check: Executor = null as unknown as DynamicWorkerExecutor;
 void _check;
 

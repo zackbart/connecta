@@ -13,7 +13,6 @@ import { scriptedExecutor } from "./fixtures/misc.js";
 import { createTestConnecta, silentLogger } from "./helpers.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
 
-// Clerk never admits here; these tests only prove it is never asked.
 vi.mock("../src/auth/clerk-transport.js", () => ({
   createByteReadingClerkClient: () => ({
     authenticateRequest: async () => ({ toAuth: () => ({ isAuthenticated: false }) }),
@@ -26,7 +25,6 @@ const CLERK_PK = `pk_test_${btoa("clerk.example.com$")}`;
 
 type Deployment = { fetch(request: Request, env?: unknown, ctx?: unknown): Promise<Response>; close(): Promise<void> };
 
-/** A person provider: `Bearer alice|bob`, or an ambient `session=<user>` cookie. */
 function people(): InboundAuth & { authorize: ReturnType<typeof vi.fn> } {
   return {
     kind: "test-users",
@@ -71,7 +69,6 @@ function connectors(onDelete: () => void = () => {}): Connector[] {
   ];
 }
 
-/** Memory storage that counts reads of agent token state. */
 function countingStorage(): KVStorage & { tokenReads: () => number } {
   const storage = memoryStorage();
   const get = storage.get.bind(storage);
@@ -106,29 +103,19 @@ function deployment(options: Partial<Parameters<typeof createTestConnecta>[0]> =
   });
 }
 
-function post(path: string, token: string | undefined, body: unknown, headers: Record<string, string> = {}): Request {
-  return new Request(`${BASE}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...headers,
-    },
-    body: JSON.stringify(body),
-  });
-}
+const post = (
+  path: string,
+  token: string | undefined,
+  method: string,
+  params: unknown,
+  headers?: Record<string, string>,
+) => mcpRpc(method, params, { path, id: 1, ...(token ? { token } : {}), ...(headers ? { headers } : {}) });
 
-const LIST = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
 const listTools = (c: Deployment, path: string, token?: string, headers?: Record<string, string>, ctx?: unknown) =>
-  c.fetch(post(path, token, LIST, headers), undefined, ctx);
+  c.fetch(post(path, token, "tools/list", {}, headers), undefined, ctx);
 
 const rpc = async (c: Deployment, path: string, token: string, name: string, args: unknown) =>
-  (await readJsonRpc(
-    await c.fetch(
-      post(path, token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-    ),
-  )) as any;
+  (await readJsonRpc(await c.fetch(post(path, token, "tools/call", { name, arguments: args })))) as any;
 
 const searchText = async (c: Deployment, path: string, token: string) =>
   JSON.stringify(await rpc(c, path, token, "search_tools", { query: "team data", limit: 50 }));
@@ -137,9 +124,6 @@ async function wire(response: Response) {
   return { status: response.status, headers: [...response.headers].sort(), body: await response.text() };
 }
 
-// P0 normalization table (documentation/architecture.md). "bypassed" rows
-// reached the Worker behind the `/agent/*` Bypass application; "protected"
-// rows got Access's refusal and never reached it.
 const BYPASSED_REFUSED = [
   "/agent/",
   "/agent/x/",
@@ -164,7 +148,6 @@ describe("agent endpoint paths", () => {
       for (const token of [bot, undefined, "alice"]) {
         expect(await wire(await listTools(c, path, token)), `${path} ${token}`).toEqual(reference);
       }
-      // Every method, preflight included, is the same refusal.
       for (const method of ["GET", "DELETE", "OPTIONS"]) {
         const response = await c.fetch(new Request(`${BASE}${path}`, { method }));
         expect(response.status, `${method} ${path}`).toBe(404);
@@ -203,8 +186,6 @@ describe("agent endpoint admission", () => {
     const [notes, wiki, docs] = connectors();
     const c = deployment({
       storage,
-      // Listed in the same agent pool: people-only members hide "wiki"; an
-      // explicit agent reference keeps "docs" for that agent alone.
       connectors: [notes!, { ...wiki!, members: ["bob"] }, { ...docs!, members: ["bob", "agent:bot"] }],
       pools: {
         team: { tools: ["wiki", "docs", "notes.search"], members: ["agent:bot", "agent:other"] },
@@ -231,15 +212,9 @@ describe("agent endpoint admission", () => {
     expect(
       (await rpc(c, "/agent/team", bot, "call_tool", { address: "docs.read", args: {} })).result.isError,
     ).toBeFalsy();
-    // The listed person still reaches "wiki" through their own pool.
     const person = await readJsonRpc(
       await c.fetch(
-        post("/mcp", "bob", {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "call_tool", arguments: { address: "wiki.read", args: {} } },
-        }),
+        post("/mcp", "bob", "tools/call", { name: "call_tool", arguments: { address: "wiki.read", args: {} } }),
       ),
     );
     expect((person as any).result.isError).toBeFalsy();
@@ -256,11 +231,9 @@ describe("agent endpoint admission", () => {
     expect(reference.status).toBe(404);
     expect(await wire(await listTools(c, "/agent/team", other))).toEqual(reference);
     expect(await wire(await listTools(c, "/agent/humans", bot))).toEqual(reference);
-    // The pre-auth refusal of a malformed spelling is the same response.
     expect(await wire(await listTools(c, "/agent/team/", bot))).toEqual(reference);
     const reasons = warn.mock.calls.flat().flatMap((entry) => (entry?.reason ? [entry.reason] : []));
     expect(reasons).toEqual(expect.arrayContaining(["pool_not_declared", "not_pool_member"]));
-    // Unauthenticated callers cannot tell a declared pool from an undeclared one.
     const declared = await wire(await listTools(c, "/agent/team"));
     expect(declared.status).toBe(401);
     expect(await wire(await listTools(c, "/agent/missing"))).toEqual(declared);
@@ -282,13 +255,11 @@ describe("agent endpoint admission", () => {
       expect(response.headers.get("WWW-Authenticate")).toBe("Bearer");
       expect(response.headers.get("Connecta-Error-Code")).toBe("host_auth_required");
     }
-    // Agent endpoints publish no protected-resource metadata, declared or not.
     const metadata = await wire(await c.fetch(new Request(`${BASE}/.well-known/oauth-protected-resource/agent/team`)));
     expect(metadata.status).toBe(404);
     expect(
       await wire(await c.fetch(new Request(`${BASE}/.well-known/oauth-protected-resource/agent/missing`))),
     ).toEqual(metadata);
-    // People keep Clerk's discovery at /mcp.
     const human = await c.fetch(new Request(`${BASE}/.well-known/oauth-protected-resource/mcp`));
     expect(await human.json()).toMatchObject({ resource: `${BASE}/mcp` });
     await c.close();
@@ -323,10 +294,8 @@ describe("agent endpoint admission", () => {
     expect(authorize).not.toHaveBeenCalled();
     expect(recognize).not.toHaveBeenCalled();
     expect(metadata).not.toHaveBeenCalled();
-    // A member agent's cookie or Clerk parameter changes nothing about its admission.
     expect((await listTools(c, "/agent/team?__clerk_db_jwt=dvb_x", bot, { Cookie: "__session=x" })).status).toBe(200);
     expect(authorize).not.toHaveBeenCalled();
-    // The same Clerk token at /mcp is Clerk's to judge.
     expect((await listTools(c, "/mcp", "eyJhbGciOiJSUzI1NiJ9.e30.sig")).status).toBe(401);
     expect(authorize).toHaveBeenCalled();
     await c.close();
@@ -346,7 +315,6 @@ describe("agent endpoint admission", () => {
       },
     });
     const bot = await issueAgentToken(storage, "bot");
-    // The same context admits the person at /mcp.
     expect((await listTools(c, "/mcp", undefined, {}, ctx)).status).toBe(200);
     getIdentity.mockClear();
     for (const headers of [
@@ -831,7 +799,6 @@ describe("human endpoints refuse agent tokens", () => {
     ).toBeGreaterThanOrEqual(400);
     expect(storage.tokenReads()).toBe(before);
     expect(human.authorize).not.toHaveBeenCalled();
-    // The same token is admitted where agents belong.
     expect((await listTools(c, "/agent/team", bot)).status).toBe(200);
     await c.close();
   });
@@ -839,12 +806,7 @@ describe("human endpoints refuse agent tokens", () => {
 
 async function searchTextWithContext(c: Deployment, path: string, token: string, ctx: unknown): Promise<string> {
   const response = await c.fetch(
-    post(path, token, {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "search_tools", arguments: { query: "team data", limit: 50 } },
-    }),
+    post(path, token, "tools/call", { name: "search_tools", arguments: { query: "team data", limit: 50 } }),
     undefined,
     ctx,
   );

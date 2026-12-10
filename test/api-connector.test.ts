@@ -68,14 +68,6 @@ describe("api() connector", () => {
   });
 
   it("an async handler that throws immediately never goes briefly unhandled", async () => {
-    // callTool awaits the handler rather than returning its promise. Returning
-    // it leaves the rejection handler-less for the thenable-adoption
-    // microtask, which workerd and vitest both report as an unhandled
-    // rejection even though the caller catches it.
-    //
-    // .then(null, handler) attaches synchronously; expect(...).rejects
-    // attaches a microtask later, which is the very gap under test — the same
-    // guard test/credentials.test.ts uses for the same reason.
     const c = makeApi();
     const thrown = await c.callTool("async_boom", {}, ctx()).then(
       () => null,
@@ -95,9 +87,6 @@ describe("api() argument validation", () => {
           name: "broken_schema",
           description: "Carries an unresolvable $ref",
           annotations: { readOnlyHint: true },
-          // Unresolvable $ref — @cfworker/json-schema resolves lazily, so this
-          // compiles at construction and only blows up on the first
-          // validate(). It fails the call rather than reaching the handler.
           inputSchema: {
             type: "object",
             properties: { x: { $ref: "#/definitions/missing" } },
@@ -116,7 +105,6 @@ describe("api() argument validation", () => {
     expect(typed.retryable).toBe(false);
     expect(typed.message).toContain("refy.broken_schema");
     expect(warn).toHaveBeenCalledTimes(1);
-    // Named by its catalog entry, never the caller's address (INV-6).
     expect(required(warn.mock.calls[0])[1]).toMatchObject({ connector: "refy", tool: "broken_schema" });
   });
 });
@@ -138,9 +126,6 @@ describe("api() transport diagnostics", () => {
       const read = await connector.callTool("read", {}, ctx()).catch((error: unknown) => error);
       expect(classifyCallError(read)).toMatchObject({ code: "unavailable", retryable: true });
       const write = await connector.callTool("write", {}, ctx()).catch((error: unknown) => error);
-      // A handler may have sent its write before any fetch failed, so even a
-      // refused connection proves nothing; a deadline stays a timeout, which
-      // the invocation layer reports as write_outcome_unknown.
       expect(classifyCallError(write)).toMatchObject(
         code === "AbortError"
           ? { code: "unavailable", details: { code: "timeout" } }

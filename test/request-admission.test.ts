@@ -12,7 +12,6 @@ import { CONFIG_DEFAULTS } from "../src/config-defaults.js";
 import { customExecutor } from "../src/executor-contract.js";
 
 const BASE = "https://connecta.test";
-/** The maintainer every auth fixture here admits, so plain /mcp serves it (#837). */
 const PRINCIPAL = { namespace: "connecta:test", id: "operator" };
 
 function blockingAuth() {
@@ -35,12 +34,6 @@ function blockingAuth() {
   return { auth, release, calls: () => calls };
 }
 
-/**
- * Run whatever is due now, without moving the fake clock. Every test here runs
- * on a fake clock, so a deadline or queue timeout fires only when a test
- * advances time on purpose — never because a loaded host was slow to reach
- * the connector before a real 100ms timer ran out.
- */
 async function settle(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);
 }
@@ -55,7 +48,6 @@ async function waitFor(predicate: () => boolean | Promise<boolean>): Promise<voi
 
 describe("request admission", () => {
   beforeEach(() => {
-    // Only deadlines are faked; native WebCrypto still completes in real time.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   });
   afterEach(() => {
@@ -244,15 +236,10 @@ describe("request admission", () => {
   describe("a 65-second downstream behind a 60-second client", () => {
     const CLIENT_LIMIT_MS = 60_000;
     const DOWNSTREAM_MS = 65_000;
-    /** What the client's own timer produces: the agent sees this, and nothing the run knew. */
     const TRANSPORT_TIMEOUT = "The operation timed out.";
     const PROGRAM = { code: "async () => null" };
     type Fns = Parameters<Parameters<typeof scriptedExecutor>[0]>[0];
 
-    /**
-     * A deployment on the shipped ceiling whose executor publishes the Dynamic
-     * Worker's default deadline. Its timer may be wedged, so nothing here honors it.
-     */
     function world(
       program: (fns: Fns) => Promise<unknown> = async () => null,
       config: { watchdogMs?: number; deadlineMs?: number } = {},
@@ -280,7 +267,6 @@ describe("request admission", () => {
       return { calls, deployment };
     }
 
-    /** One request under the client's limit: its JSON-RPC body, or the client's timeout. */
     async function underClientLimit(
       deployment: ReturnType<typeof createTestConnecta>,
       name: string,
@@ -334,7 +320,6 @@ describe("request admission", () => {
     });
 
     it("a queue configured to outwait the client still refuses in time", NODE, async () => {
-      // A pool that never grants a slot, as one with a long queue deadline might not.
       let waiter: AbortSignal | undefined;
       const deployment = createTestConnecta({
         connectors: [calcConnector],
@@ -353,7 +338,6 @@ describe("request admission", () => {
       const content = typed(await underClientLimit(deployment, "execute_code", PROGRAM));
       expect(content.error).toMatchObject({ code: "executor_overloaded", retryable: true });
       expect(content.error.message).toContain("Executor admission timed out");
-      // INV-7: the queue's wait ends with the request.
       expect(waiter?.aborted).toBe(true);
     });
 
@@ -387,7 +371,6 @@ describe("request admission", () => {
       },
     );
 
-    // The control: under the old defaults this harness reports the agents' symptom.
     it.each([
       {
         route: "execute_code",
@@ -462,12 +445,8 @@ describe("request admission", () => {
         { id: 1 },
       ),
     );
-    // Catalog fingerprinting awaits native WebCrypto. An arbitrary number of
-    // fake-clock turns cannot guarantee it finishes before the call begins.
     await callStarted;
     expect(started).toBe(1);
-    // Time moves only here: a tick short of the 100ms lifetime the call is
-    // still running, and at 100ms it is aborted.
     await vi.advanceTimersByTimeAsync(99);
     expect(aborted).toBe(0);
     await vi.advanceTimersByTimeAsync(1);
@@ -590,8 +569,6 @@ describe("request admission", () => {
     const overloaded = await connecta.fetch(mcpRpc("tools/list", {}, { id: 1 }));
     expect(overloaded.status).toBe(503);
     expect(overloaded.headers.get("Retry-After")).toBe("1");
-    // An originless request gets no allow-origin header: the reflected origin
-    // policy only answers browsers that sent one.
     expect(overloaded.headers.get("Access-Control-Allow-Origin")).toBeNull();
     expect(await overloaded.json()).toEqual({
       jsonrpc: "2.0",
@@ -682,8 +659,6 @@ describe("request admission", () => {
     };
     try {
       await waitFor(() => authCalls === 1);
-      // Give the held slot a later deadline than the listen candidate, so its
-      // release can expose an abandoned fallback waiter after the 504.
       await vi.advanceTimersByTimeAsync(50);
       held = await connecta.fetch(mcpRpc("tools/list", {}, { id: 2 }));
       expect(held.status).toBe(401);

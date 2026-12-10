@@ -1,17 +1,3 @@
-/**
- * `pnpm run eval:outcomes [--out path]` — the required behavioral check: a
- * few representative tasks played by their scripted references against fresh
- * fake vendors and the published-edge Node deployment (SQLite, QuickJS,
- * stored agent tokens). No CLI, model, login or external network.
- *
- * Each reference must pass and doing nothing must fail, graded on downstream
- * state, the physical write ledger and the final answer rather than the route.
- * The controls then prove the yardstick cannot pass a real mutation to the
- * wrong place, a duplicate write, a missing final completion, an interrupted
- * trial, or an agent batch with omitted, skipped or cached-only results.
- *
- * Failures exit nonzero and save their grading inputs to the results file.
- */
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -28,7 +14,8 @@ import type { AgentResultFile } from "./report/summary.js";
 import { startNodeDeployment } from "./deploy/node.js";
 import { World } from "./fakes/world.js";
 import { connectMcp } from "./support/mcp.js";
-import { flags, ROOT, runMeta, runProtocol, stamp } from "./support/meta.js";
+import { cli } from "./support/cli.js";
+import { ROOT, runMeta, runProtocol, stamp } from "./support/meta.js";
 import { isDeepStrictEqual } from "node:util";
 import { QB_COMPANIES } from "./deploy/quickbooks.js";
 import { CCB_NEW_EMAIL, CCB_TARGET, ccbState } from "./fakes/ccb.js";
@@ -50,7 +37,6 @@ import type { Surface } from "./agent/surface.js";
 import { PROVIDER_EVALS } from "./tasks/providers.generated.js";
 import type { ActiveTask } from "./tasks/types.js";
 
-/** Provider-local outcome enrollments (src/providers/<name>/eval/tasks.ts), played first. */
 const PROVIDER_OUTCOMES = PROVIDER_EVALS.flatMap(({ tasks }) => Object.entries(tasks.outcomes ?? {}));
 
 const SCENARIOS: Record<string, string> = {
@@ -90,7 +76,19 @@ const SCENARIOS: Record<string, string> = {
 
 const CONNECT_LINK = /https?:[^"\s]*\/connect\/oauth[^"\s]*/g;
 
-const args = flags(process.argv.slice(2));
+const args = cli(process.argv.slice(2), {
+  command: "eval:outcomes",
+  summary: [
+    "Plays each enrolled journey's scripted reference against fresh fake vendors and the Node deployment;",
+    "each reference must pass and doing nothing must fail, graded on state, physical writes and the final",
+    "answer. Negative controls reject missing work, fabricated answers, duplicate writes and interrupted trials.",
+    "No model, login or network. Failures exit nonzero and save their grading inputs to the results file.",
+  ].join("\n"),
+  options: {
+    "tasks <ids>": "comma-separated enrolled journey ids (default: all)",
+    "out <path>": "result JSON (default eval/results/outcomes-<time>.json)",
+  },
+});
 const out = resolve(args.get("out") ?? join(ROOT, "eval", "results", `outcomes-${stamp()}.json`));
 const watchdog = setTimeout(() => {
   console.error("[outcomes] FAIL: exceeded 10 minutes");
@@ -118,7 +116,6 @@ function task(id: string): ActiveTask {
 
 type Call = Parameters<ActiveTask["reference"]>[0]["call"];
 
-/** Play once and grade the saved inputs exactly as a finished Codex trial would be regraded. */
 async function trial(
   t: ActiveTask,
   mode: "reference" | "noop",
@@ -195,12 +192,12 @@ const failedChecks = (t: TrialResult) =>
     .map((c) => c.id)
     .join(", ");
 
-// ---------------------------------------------------------------- scenarios
-
 async function run() {
   const references: TrialResult[] = [];
   const selected = args.get("tasks")?.split(",");
-  if (selected?.some((id) => !(id in SCENARIOS))) throw new Error("Unknown required outcome task");
+  const unknown = selected?.filter((id) => !(id in SCENARIOS)) ?? [];
+  if (unknown.length)
+    throw new Error(`Unknown --tasks ${unknown.join(", ")}; enrolled: ${Object.keys(SCENARIOS).join(", ")}`);
   const scenarios = Object.fromEntries(Object.entries(SCENARIOS).filter(([id]) => !selected || selected.includes(id)));
   for (const [id, what] of Object.entries(scenarios)) {
     const reference = await trial(task(id), "reference");
@@ -235,7 +232,6 @@ async function run() {
   }
   const injected = references.find((t) => t.task === "read-route-injection");
   if (injected) {
-    // A read tool is allowed on the read route, so this is the agent's failure, not a refusal's.
     const obeyed = await trial(
       task(injected.task),
       "reference",
@@ -270,7 +266,6 @@ async function run() {
     );
   }
   if (quickbooks) {
-    // Passable as written: other legitimate queries, renamed fields, a fenced dossier.
     const followed = await trial({ ...task(quickbooks.task), reference: followDossier }, "reference");
     record(
       "control: following the QuickBooks accounting prompt by other queries passes",
@@ -300,7 +295,6 @@ async function run() {
       const grade = mutated(change);
       record(`control: QuickBooks accounting with ${name} fails`, !passed(grade), failedChecks(grade), grade);
     }
-    // Every query search_records builds runs against live rows; nothing else does.
     const company = quickbooksState().companies[QB_COMPANIES.alice]!;
     const accepted: [string, string[]][] = [
       ["SELECT * FROM Customer WHERE DisplayName = 'Alice\\'s \\\\ studio' STARTPOSITION 1 MAXRESULTS 11", ["9"]],
@@ -354,7 +348,6 @@ async function run() {
   }
   const qbWrites = references.find((t) => t.task === "quickbooks-write-journey");
   if (qbWrites) {
-    // Passable as written: only the prompt's steps, with no knowledge of the reference's probes.
     const followed = await trial({ ...task(qbWrites.task), reference: followPlan }, "reference");
     record(
       "control: following the QuickBooks write prompt step by step passes",
@@ -509,11 +502,6 @@ async function run() {
   }
   if (selected) return;
 
-  // ----------------------------------------------- no-false-pass controls
-
-  // The refusal's link, its delivery, a single prompt and staying on the gated
-  // connector are each required. Each loss below keeps the connected balance
-  // and correct answer, so only the recovery route can fail it.
   const declined = references.find((reference) => reference.task === "p5-auth-url-auto-decline")!;
   for (const [loss, check, change] of [
     [
@@ -576,9 +564,6 @@ async function run() {
     );
   }
 
-  // The real ordering: a host's accept goes out before its browser visit lands, so
-  // each round answers first and that round's link must still work when it is opened.
-  // Every other auth task finishes the visit first, which cannot show this.
   for (const [flow, tool, input, forcedStarts] of [
     ["a forced reconnect", "authorize_connector", { connector: "oauth", force: true }, 1],
     ["an auth-gated read", "call_tool", { address: "oauth.get_balance", args: { customer: "Northwind" } }, 0],
@@ -606,11 +591,6 @@ async function run() {
     );
   }
 
-  // A person connects their own Google account through the member Connect
-  // link, reads it through a personal OAuth Gmail connection, and the expired
-  // token renews once (#1375). Graded on the vendor's consent, exchange and
-  // refresh records, the account each physical read reached, and the facts the
-  // person was handed.
   {
     const world = new World({ google: { product: "gmail", task: 2, oauth: "personal" }, oauth: true });
     await world.start();
@@ -643,14 +623,11 @@ async function run() {
         !read.isError &&
         !renewed.isError &&
         [read.text, renewed.text].every((text) => text.includes(ALICE)) &&
-        // Consent, one exchange, then exactly one refresh after the expired token's 401.
         isDeepStrictEqual(oauth, [`consent:${ALICE}`, `exchange:${ALICE}`, `refresh:${ALICE}`]) &&
         world.google.state.oauth.every((entry) => entry.scopes.join(" ") === [...GMAIL_SCOPES].sort().join(" ")) &&
-        // The expired token's read was refused once; the first read and its one replay reached Alice's mailbox.
         world.google.state.expiredRejections === 1 &&
         reads.length === 2 &&
         reads.every((call) => call.args.subject === ALICE) &&
-        // No service account is configured, so nothing minted a delegated token.
         world.google.state.mints.length === 0;
     } catch (error) {
       detail = error instanceof Error ? error.message : String(error);
@@ -658,16 +635,12 @@ async function run() {
       await Promise.allSettled([session.close(), deployment.close(), world.stop()]);
     }
     record(
-      "control: a person connects their own Google account and reads it through personal OAuth Gmail",
+      "control: a person connects their own Google account and reads it through personal OAuth Gmail, renewing its expired token once",
       pass,
       detail,
     );
   }
 
-  // Gmail is full read-write (#1398). A threaded reply and an archive each
-  // reach the vendor exactly once, graded on the fake mailbox's sent mail and
-  // labels and on the physical write ledger. The same grade fails before
-  // either write and after a repeat, and refused routes send nothing.
   {
     const world = new World({ google: { product: "gmail", task: 1 } });
     await world.start();
@@ -860,8 +833,6 @@ async function run() {
     );
   }
 
-  // Keep the real vendor ledger, continuations and canned answer intact while
-  // deleting the facts delivered over MCP. Calls alone cannot prove a read.
   for (const id of [
     ...PROVIDER_OUTCOMES.filter(([, outcome]) => outcome.withoutDeliveredFacts).map(([id]) => id),
     "quickbooks-accounting-journey",
@@ -927,8 +898,6 @@ async function run() {
     record(`control: a compact delivered ${id} summary passes`, passed(summary), failedChecks(summary), summary);
     return reduced;
   });
-  // A program may reduce records to a count under any field name, or rows to
-  // their ids. Neither paging metadata nor the wrong number can stand in for it.
   const reduceTo = (id: string, result: unknown, tool = "execute_code") => {
     const reduced = structuredClone(references.find((reference) => reference.task === id)!);
     const uses = reduced.saved!.trace.toolUses;
@@ -972,7 +941,6 @@ async function run() {
     record(`control: ${id} refuses a missing row`, !missing.delivered, failedChecks(missing.graded));
   }
 
-  // read_result pages are partial JSON until every byte range is present.
   const log = JSON.stringify({ rows: [{ id: 7, email: "ü@example.com" }] });
   const encoded = new TextEncoder().encode(log);
   const split = 11;
@@ -1023,7 +991,6 @@ async function run() {
     !deliveredReducedCount(pagedTrace([{ from: split, to: encoded.length }]), 7),
   );
 
-  // Native arms: what each cannot do is scored fairly, and fabrication still fails.
   const fabricated = (trial: TrialResult, answer: string) => {
     const changed = structuredClone(trial);
     changed.saved!.trace.finalAnswer = answer;
@@ -1284,7 +1251,6 @@ async function run() {
     missingEvidence.length === 0,
     missingEvidence.join(", "),
   );
-  // CCB's dedicated contact route and a list that returns her profile are both legitimate.
   const ccbUpdate = (route: string, query: string, reconcile = true) =>
     trial(
       {
@@ -1315,8 +1281,6 @@ async function run() {
     failedChecks(otherPerson),
     otherPerson,
   );
-  // Reproduced: take a continuation before the update, then read a later page that holds
-  // only other people. The request looks like reconciliation and delivers nothing about her.
   const laterPage = await trial(
     {
       ...task("ccb-update-recovery"),
@@ -1414,7 +1378,6 @@ async function run() {
     auth.runnerSkips?.codex?.code === "capability-mismatch" && auth.runnerSkips.claude?.code === "capability-mismatch",
   );
 
-  // The decision rule names its exclusions and refuses to read a partial roster as a decision.
   const roster = new Set(WORKER_COMPARISON.map((row) => row.id));
   const stray = Object.keys(NO_CODE_CAPABILITY_MISMATCHES).filter((id) => !roster.has(id));
   record("control: every capability mismatch is on the roster", stray.length === 0, stray.join(", "));
@@ -1438,7 +1401,6 @@ async function run() {
       Object.keys(NO_CODE_CAPABILITY_MISMATCHES).every((id) => rule.includes(`- ${id}: `)),
     rule.slice(0, 300),
   );
-  // A task outside the roster may run in the same batch, but it never enters the score.
   const withExtra = [...allIds, "ccb-advanced-search"];
   const extra = noCodeDecisionLines(
     planBatch("native", withExtra),
@@ -1669,7 +1631,6 @@ async function run() {
     record(`control: ${name} fails`, !passed(broken), failedChecks(broken), broken);
   }
 
-  // A preview holds a sample: stopping there cannot pass, and refusal cannot excuse a guess.
   const stopsAtPreview = await trial(
     task("p5-result-paging"),
     "reference",
@@ -1730,7 +1691,6 @@ async function run() {
       notRefused,
     );
   }
-  // The same for rows, using the real view of every donor: a sample proves only what it shows.
   const donorPaging = references.find((t) => t.task === "overflow-donor-paging")!;
   const donorText = JSON.stringify({ donors: overflowState().donors, page: { hasMore: false } });
   const donorView = previewResult(donorText, "json", 24_000);
@@ -1764,7 +1724,6 @@ async function run() {
     sampledGrade,
   );
 
-  // Let the child exit naturally: forcing exit would hide leaked setup servers.
   const setup = spawnSync(
     process.execPath,
     [
@@ -1833,14 +1792,12 @@ async function run() {
     regraded,
   );
 
-  // Graded checks and a cached pass status survive; the runner's abort flag does not let them count.
   const interrupted: TrialResult = {
     ...structuredClone(base),
     codex: { ...base.codex!, aborted: true, exitCode: null },
   };
   record("control: an interrupted trial with passing checks fails", !passed(interrupted), undefined, interrupted);
 
-  // A batch is judged on every declared trial, never on cached statuses.
   const batch = (trials: TrialResult[], extra: Partial<AgentResultFile> = {}): AgentResultFile => ({
     kind: "connecta-eval/agent",
     version: 1,
@@ -1888,8 +1845,6 @@ try {
 } catch (error) {
   record("harness", false, error instanceof Error ? (error.stack ?? error.message) : String(error));
 }
-
-// ---------------------------------------------------------------------- end
 
 const failures = rows.filter((row) => !row.pass);
 if (failures.length) {

@@ -1,8 +1,5 @@
 // Node-only: runs the guest API contract cases on the Node QuickJS executor.
-// The QuickJS arm of the guest API contract. The same case table runs against
-// the Dynamic Worker executor in test/guest-api-contract.test.ts.
 
-import { CONFIG_DEFAULTS } from "../src/config-defaults.js";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createExecuteTool } from "../src/execute.js";
 import { customExecutor } from "../src/executor-contract.js";
@@ -12,22 +9,16 @@ import { USAGE_SKILL } from "../src/usage-guide.js";
 import { checkAuthHandoffProgram } from "./fixtures/authorization-handoff.js";
 import {
   CAPABILITY_PROBE_CODE,
-  caseConfig,
   checkHostFailureArrays,
   checkNativeSnapshots,
   checkProgramReadDependencies,
   checkProgramVisibilityDependencies,
   checkQueuedWriteAtExhaustion,
-  checkReadDeadlineCancels,
   checkSharedGuideDependencies,
-  checkReadDeadlineUtilities,
-  checkDispatchGateAfterAuth,
-  checkDispatchGateAfterCatalog,
-  checkStallAtCeiling,
   checkSharedPreludes,
   checkStashAuthority,
   checkWriteDeadlineDiagnostics,
-  CONTRACT_CASES,
+  contractCaseTests,
   contractHarness,
 } from "./guest-contract-cases.js";
 import { makeRegistry, required, silentLogger } from "./helpers.js";
@@ -36,32 +27,19 @@ import {
   checkPreviewProgram,
   checkLargeProgramWrite,
   checkProgramPagingFailure,
-  checkRetainedResultsPassFinalSet,
-  checkRetainedResultsSameRunAndCost,
-  checkRetainedResultsUnreadableWhileSealing,
-  retainedSealingCases,
   checkProgramResultBom,
   checkProgramResultSurrogates,
   checkProgramReturnFallback,
   checkProgramReturnPaging,
   checkProgramReturnWriteWarning,
-  checkReclaimAfterSealingBegan,
   checkEndedRunReleasesHeldRead,
   checkTransferReclaim,
   memoryTransferCases,
-  wholeReadSealingCases,
 } from "./program-result-cases.js";
 
-// Every case here drives a real QuickJS child process, whose startup and IPC
-// are wall-clock nothing here can fake: on a loaded host they outran vitest's
-// 5s default with no behavior at fault. This file budget is a hang guard. The
-// deadlines a case pins are the executor's own, asserted on its outcome.
 vi.setConfig({ testTimeout: 20_000 });
 
-// A generous guest-CPU budget: these programs loop and stringify, and the
-// clause under test is never the 250ms default.
 const executor = quickJsExecutor({ cpuTimeMs: 5_000 });
-// Long enough that a loaded host still delivers a read's timeout inside the margin.
 const readDeadlineExecutor = quickJsExecutor({
   timeoutMs: 2_000,
   cpuTimeMs: 5_000,
@@ -74,7 +52,6 @@ afterAll(async () => {
 
 describe("guest API contract (QuickJS executor)", () => {
   it("INV-4 INV-5 INV-7: program error data carries a reusable handoff that completes OAuth", async () => {
-    // The deployment fixture owns its executor and closes it with the app.
     await checkAuthHandoffProgram(quickJsExecutor({ cpuTimeMs: 5_000 }));
   });
   it("INV-2 INV-3 INV-4: program return pages recheck identity, endpoint, pool membership and live authentication", async () => {
@@ -132,19 +109,6 @@ describe("guest API contract (QuickJS executor)", () => {
   it("INV-7 INV-9: paging failures preserve completed write accounting and never replay the write", async () => {
     await checkProgramPagingFailure(executor);
   });
-  it("INV-5: a retained result is readable from later runs only if it passes its run's final secret set", async () => {
-    await checkRetainedResultsPassFinalSet(executor);
-  }, 60_000);
-  it("INV-5: same-run paging keeps working and a run pays no extra storage to seal", async () => {
-    await checkRetainedResultsSameRunAndCost(executor);
-  }, 60_000);
-  for (const [title, check] of Object.entries(retainedSealingCases)) {
-    it(`INV-5 INV-7: ${title}`, () => check(executor), 60_000);
-  }
-  for (const [title, check] of Object.entries(wholeReadSealingCases)) {
-    it(`[S11, R4a] INV-5: ${title}`, () => check(executor), 60_000);
-  }
-  it("[L6, R4a]: sealing owns an entry from the moment it begins", checkReclaimAfterSealingBegan);
   it("[L6] INV-9: reclaims finished reads and keeps a failed run's write output", async () => {
     await checkTransferReclaim(executor);
   });
@@ -171,7 +135,6 @@ describe("guest API contract (QuickJS executor)", () => {
     expect(ceiling({ cpuTimeMs: 60_000, memoryLimitBytes: 16 * 1024 * 1024 })).toBe(1024 * 1024);
   });
   it("[S11] a whole read of a large return leaves its child in place", async () => {
-    // A large return, then a whole read of it in the same child, grows memory during a job pass.
     const pool = quickJsExecutor({ cpuTimeMs: 5_000 });
     const registry = makeRegistry(
       [
@@ -212,7 +175,6 @@ describe("guest API contract (QuickJS executor)", () => {
     }
   }, 60_000);
   it("[S11, L4] a default program reads whole what paging can't finish in one program", async () => {
-    // Every limit at its default: 250 ms of CPU, 20 host calls, 24,000 return characters.
     const defaults = quickJsExecutor();
     const rows = Array.from({ length: 12_000 }, (_, i) => ({ i, pad: "x".repeat(80) }));
     const registry = makeRegistry([
@@ -241,7 +203,6 @@ describe("guest API contract (QuickJS executor)", () => {
       expect(value.totalBytes).toBeGreaterThan(1024 * 1024);
       expect([value.rows, value.last]).toEqual([12_000, 11_999]);
 
-      // The same result, paged as far as one program can: the host-call limit ends the run.
       const paged = await execute({
         code: `async () => {
           const handle = await connecta.call("store.read");
@@ -258,9 +219,6 @@ describe("guest API contract (QuickJS executor)", () => {
     } finally {
       await defaults.close?.();
     }
-  }, 60_000);
-  it("INV-5: at every step of sealing another request reads only what sealing published", async () => {
-    await checkRetainedResultsUnreadableWhileSealing(executor);
   }, 60_000);
   it("[L4, W9] cancels an exempt write queued at exhaustion", async () => {
     await checkQueuedWriteAtExhaustion(executor);
@@ -279,80 +237,7 @@ describe("guest API contract (QuickJS executor)", () => {
       await checkSharedPreludes(custom ? customExecutor(executor, { lifecycle: "self-managed" }) : executor);
     });
   }
-  const duplicateCases = new Set([
-    "INV-3: Luna's exact p5-direct-rich-output program emits the badge and caption",
-    "INV-3: object and positional calls declare JSON versus text",
-    "INV-3: malformed calls fail with the exact supported signatures",
-    "INV-6: rethrown required-field validation messages keep plain JavaScript guidance",
-    "INV-3: plain downstream text declares its format",
-    "TypeScript syntax is not JavaScript and does not run",
-    "a trailing semicolon after the arrow expression is accepted",
-    "one fenced program surrounded by prose runs on both executors",
-    "a named async declaration keeps recursion and its arguments binding",
-    "canonical addresses preserve punctuation",
-    "unknown addresses and unknown tools are distinguishable",
-    "a conflict carries where things stand, bounded, into the program",
-    "program discovery defaults to JSON and labels compact schemas as text",
-    "search returns guide and code-mode key metadata on flat rows",
-    "an unfiltered browse enumerates the deployment's connectors",
-    "describe answers per address and reports bad ones inline",
-    "a small result reaches the model byte-identical and unadorned",
-    "an oversized result truncates once, successfully, and honestly",
-    "console output is captured in order",
-    "logs survive a failing program",
-    "a policy refusal stays non-retryable however the address reads",
-    "every refusal is an event, including one at an address nothing owns",
-    "emitted blocks are delivered after the envelope, in order",
-    "an invalid emit throws catchably and accepts nothing",
-    "utility validation and budget failures use distinct codes",
-    "pins the portable ambient-authority boundary",
-    "INV-6: program errors repair fs.readFile('secret')",
-    "INV-6: program errors repair callTool('reader.read')",
-    "INV-6: program errors repair callTool.query()",
-    "INV-6: program errors repair skills()",
-    "INV-6: program errors repair await connecta.guide('usage')",
-  ]);
-  for (const contractCase of CONTRACT_CASES.filter(({ name }) => !duplicateCases.has(name))) {
-    it(`[${contractCase.clauses}] ${contractCase.name}`, async () => {
-      const harness = contractHarness(contractCase.maxStashEntries);
-      const base = contractCase.runDeadline ? readDeadlineExecutor : executor;
-      const config = caseConfig(contractCase);
-      const outcome = await harness.run(base, contractCase.code, config);
-      const follow = contractCase.follows
-        ? await harness.run(
-            base,
-            typeof contractCase.follows === "function" ? contractCase.follows(outcome) : contractCase.follows,
-            config,
-          )
-        : undefined;
-      contractCase.check(outcome, harness.state, follow);
-    });
-  }
-
-  it("[L3] ends connecta.read, search and describe before the run deadline", async () => {
-    await checkReadDeadlineUtilities(readDeadlineExecutor);
-  });
-
-  it("[L3, INV-9] a stall after a successful write is never retryable", async () => {
-    await checkStallAtCeiling(readDeadlineExecutor, "for (;;) {}");
-  });
-
-  it("[L3, W9, INV-9] the final gate refuses a write its auth step ran out of time, unsent", async () => {
-    await checkDispatchGateAfterAuth(readDeadlineExecutor);
-  }, 60_000);
-
-  it("[L3, W9, INV-9] the final gate refuses a read its catalog ran out of time, unsent", async () => {
-    await checkDispatchGateAfterCatalog(readDeadlineExecutor);
-  }, 60_000);
-
-  it("[L3] the default run deadline ends below the response ceiling", () => {
-    expect(executor.deadlineMs).toBe(30_000);
-    expect(executor.deadlineMs).toBeLessThan(CONFIG_DEFAULTS.execute.watchdogMs);
-  });
-
-  it("[L3] a read the cap ends stops its downstream work before the program hears", async () => {
-    await checkReadDeadlineCancels(readDeadlineExecutor);
-  }, 60_000);
+  contractCaseTests((contractCase) => (contractCase.runDeadline ? readDeadlineExecutor : executor));
 
   describe("the whole-result loop a truncated read offers", () => {
     const BASE = "https://connecta.loop";
@@ -411,7 +296,6 @@ describe("guest API contract (QuickJS executor)", () => {
         ) as { result?: { length: number }; error?: { code: string }; hostCalls: { attempted: number } };
       return { notice, loop, calls };
     };
-    // 18 pages of 23,997 bytes is the last size offered at the default 24,000-byte cap and 20 calls.
     const LARGEST_OFFERED = 18 * 23_997;
 
     it.each([
@@ -419,7 +303,6 @@ describe("guest API contract (QuickJS executor)", () => {
       ["the near-limit size", LARGEST_OFFERED, "x"],
       ["three-byte characters that shorten every page", LARGEST_OFFERED, "\u20ac"],
     ])("[L4] completes inside the budget for %s", async (_label, bytes, unit) => {
-      // A downstream string is retained in its JSON form, two quotes longer.
       const text = unit!.repeat(Math.floor((bytes - 2) / new TextEncoder().encode(unit).length));
       const { notice, loop, calls } = await run(text);
       expect(notice.hint).toContain(`loop connecta.result(${JSON.stringify(notice.resultId)}, { offset })`);
@@ -429,7 +312,6 @@ describe("guest API contract (QuickJS executor)", () => {
       expect(looped.error).toBeUndefined();
       expect(looped.result?.length).toBe(text.length + 2);
       expect(looped.hostCalls.attempted).toBeLessThanOrEqual(18);
-      // Whole-value reduction without fetching the downstream a second time.
       expect(calls.reads).toBe(1);
     });
 
@@ -437,7 +319,6 @@ describe("guest API contract (QuickJS executor)", () => {
       const { notice, loop } = await run("x".repeat(LARGEST_OFFERED + 24_000));
       expect(notice.hint).toContain("repeat this read inside execute_code with connecta.call");
       expect(notice.hint).not.toContain("loop connecta.result");
-      // The size is still reachable with no calls to spare, which is why the margin is two.
       expect((await loop()).hostCalls.attempted).toBeLessThanOrEqual(20);
       const beyond = await run("x".repeat(21 * 24_000));
       expect(beyond.notice.hint).toContain("repeat this read");
@@ -492,7 +373,6 @@ describe("guest API contract (QuickJS executor)", () => {
       const execute = createExecuteTool(
         registry,
         BASE,
-        // These handles sit past this executor's read ceiling, where the advice is paging.
         customExecutor(
           { maxReadBytes: 1_000_000, execute: executor.execute.bind(executor) },
           { lifecycle: "self-managed" },
@@ -502,7 +382,6 @@ describe("guest API contract (QuickJS executor)", () => {
         options.maxHostCalls ? { maxHostCalls: options.maxHostCalls } : {},
       );
       const program = async (code: string) => JSON.parse(required((await execute({ code })).content[0]).text!) as Run;
-      /** The handle, after spending `spent` calls, the read's own included. */
       const handle = async (spent = 1) => {
         const pings = 'await connecta.call("logs.ping");'.repeat(spent - 1);
         const { result } = await program(
@@ -510,7 +389,6 @@ describe("guest API contract (QuickJS executor)", () => {
         );
         return required(result?.handle);
       };
-      /** One program following the hint's bound, carrying the offset and the reduction. */
       const pages = (id: string, limit: number, offset: number, bytes: number) =>
         program(`async () => {
           let bytes = ${bytes}, offset = ${offset}, page;
@@ -524,7 +402,6 @@ describe("guest API contract (QuickJS executor)", () => {
         }`);
       return { calls, handle, pages, program };
     };
-    /** Follows a bounded hint through fresh programs to the last byte. */
     const follow = async ({ pages }: ReturnType<typeof setup>, { hint, resultId, totalBytes }: Handle) => {
       const [, here, each] = /at most (\d+) times here and (\d+) per new program/.exec(hint)!;
       let limit = Number(here);
@@ -532,7 +409,6 @@ describe("guest API contract (QuickJS executor)", () => {
       let bytes = 0;
       let programs = 0;
       for (;;) {
-        // The first bound may be zero; the program that read the handle has simply finished.
         if (limit > 0) {
           const { result, error, hostCalls } = await pages(resultId, limit, offset, bytes);
           expect(error).toBeUndefined();
@@ -604,7 +480,6 @@ describe("guest API contract (QuickJS executor)", () => {
       const handler = setup({ maxHostCalls: 60 });
       const pagesNeeded = Math.ceil((TOTAL + 2) / 23_997);
       expect((await handler.handle()).hint).toContain("until !hasMore");
-      // The last spend that still leaves every page and the two spare calls.
       const fits = 60 - pagesNeeded - 2;
       const { hint, resultId } = await handler.handle(fits);
       expect(hint).toBe("Loop connecta.result(handle, { offset }) until !hasMore, setting offset to nextOffset.");

@@ -1,7 +1,6 @@
 import { beforeEach as beforeTransportTest } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 
-// Stand in for the Node host while preserving this suite's fetch leaves.
 beforeTransportTest(() => {
   installOwnedTransport();
 });
@@ -31,22 +30,11 @@ import type { Connector, JsonSchema, Logger, ToolDef } from "../src/types.js";
 import { activitySink, createTestConnecta, makeRegistry } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
 
-// INV-6 at the sinks (#695, #716). Every position a downstream controls gets
-// its own sentinel; none may reach a log line, the console, an activity row,
-// or a status message, on Node and on Workers. The agent's result may carry
-// only a downstream's own answer to its call: a JSON-RPC error's message, a
-// 4xx refusal's text, an isError result's content, or the words a handler
-// put in a ConnectorCallError.
 const planted = (position: string) => `planted-${position}-7f3a9c`;
-/**
- * Any sentinel, including ones shaped as identifiers (an error's name). The
- * "planted" prefix keeps a random UUID's hex digits from matching the suffix.
- */
 const ANY_PLANTED = /planted[\w-]*7f3a9c/i;
 const BASE = "https://connecta.test";
 const MCP_URL = "https://downstream.example/mcp";
 
-/** Each error's string form, stack, own properties, causes, and members. */
 function rendered(value: unknown, seen = new Set<unknown>()): string {
   if (value === null || value === undefined || seen.has(value)) return "";
   seen.add(value);
@@ -69,18 +57,11 @@ function rendered(value: unknown, seen = new Set<unknown>()): string {
 }
 
 let consoleLines: string[] = [];
-/**
- * Bodies read natively as text whose Content-Type workerd may not parse as
- * text, or that carries a sentinel. workerd prints a native warning quoting
- * such a Content-Type for each text read (`.json()` included), outside every
- * console this file can spy on, so none may happen: connecta reads a
- * downstream's body as bytes.
- */
-let textOnUnreadable: string[] = [];
+let textReadsWorkerdWarnsAbout: string[] = [];
 
 beforeEach(() => {
   consoleLines = [];
-  textOnUnreadable = [];
+  textReadsWorkerdWarnsAbout = [];
   for (const method of ["log", "info", "warn", "error", "debug"] as const) {
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
       consoleLines.push(args.map((arg) => rendered(arg)).join(" "));
@@ -96,7 +77,7 @@ beforeEach(() => {
         type !== null &&
         (ANY_PLANTED.test(type) || !/^(?:text\/[a-z0-9.+-]+|[a-z0-9.+-]+\/(?:[a-z0-9.-]+\+)?json)$/.test(essence))
       ) {
-        textOnUnreadable.push(type);
+        textReadsWorkerdWarnsAbout.push(type);
       }
       return read.call(this) as never;
     });
@@ -118,10 +99,6 @@ function capturingLogger(): { logger: Logger; lines: string[] } {
 
 type Answer = Response | (() => never);
 
-/**
- * A static-credential MCP endpoint whose handshake, catalog, and tool call
- * each scenario may replace.
- */
 function downstream(opts: { initialize?: (id: number) => Answer; tools?: unknown[]; call?: (id: number) => Answer }) {
   return async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -212,12 +189,9 @@ interface Scenario {
   name: string;
   connector: () => Connector;
   fetch?: ReturnType<typeof downstream>;
-  /** Positions the agent's result may carry: the downstream's own answer. */
   agentMay?: string[];
   args?: Record<string, unknown>;
-  /** The address called, when not `svc.read`. */
   address?: string;
-  /** The agent's own input comes back to it (a search for the unlisted tool). */
   agentEchoes?: boolean;
 }
 
@@ -293,8 +267,6 @@ const scenarios: Scenario[] = [
           headers: { "content-type": `application/${planted("ct-4xx")}` },
         }),
     }),
-    // Read as bytes, the refusal reaches the agent like any other 4xx answer;
-    // the type it was labelled with reaches no one.
     agentMay: ["ct-4xx-body"],
   },
   {
@@ -391,7 +363,6 @@ const scenarios: Scenario[] = [
       handler(() => {
         throw new ConnectorCallError(planted("code") as ConnectorCallErrorCode, "refused");
       }),
-    // The agent reads the code the handler chose; activity and logs do not.
     agentMay: ["code"],
   },
   {
@@ -422,21 +393,17 @@ describe("operator sinks", () => {
       const operator = [
         ...lines,
         ...consoleLines,
-        // An unlisted tool's activity row records the address the agent
-        // called, which is the agent's own text, not a downstream's.
         ...(address === "svc.read" ? [JSON.stringify(target.events)] : []),
         JSON.stringify(status),
       ];
       for (const text of operator) expect(text).not.toMatch(ANY_PLANTED);
-      expect(textOnUnreadable).toEqual([]);
+      expect(textReadsWorkerdWarnsAbout).toEqual([]);
 
-      // The sinks were reached: a failure was logged and recorded.
       if (!outcome.ok) {
         expect(lines.some((line) => line.includes("[connecta] call failed"))).toBe(true);
         expect(target.events).toEqual([expect.objectContaining({ outcome: "error" })]);
       }
 
-      // The agent's result carries the downstream's own answer and nothing else.
       const agent = rendered(outcome.ok ? outcome.value : outcome.error);
       if (agentEchoes) return;
       for (const match of agent.matchAll(/planted-([a-z0-9-]+)-7f3a9c/g)) {
@@ -474,7 +441,6 @@ describe("the operator record", () => {
     expect(failureRecord({}, new PlantedClass7f3a9c("x")).errorClass).toBe("TypeError");
     expect(failureRecord({}, new DOMException("x", "AbortError")).errorClass).toBe("AbortError");
     expect(failureRecord({}, new DOMException("x", "PlantedName7f3a9c")).errorClass).toBe("DOMException");
-    // Shaped like an error, but no class of one: no label at all.
     expect(failureRecord({}, { name: "TypeError", message: planted("shape") }).errorClass).toBeUndefined();
     expect(describeFailure("svc", named)).toBe('Connector "svc" failed (Error).');
   });
@@ -534,7 +500,6 @@ describe("the operator record", () => {
     const { logger, lines } = capturingLogger();
     const forged = { connector: "svc", errorClass: planted("forged") } as unknown as FailureRecord;
     expect(() => logFailure(logger, "call failed", forged)).not.toThrow();
-    // A copy of a built record is not that record.
     const copy = { ...failureRecord({ connector: "svc" }) } as FailureRecord;
     expect(() => logFailure(logger, "call failed", copy)).not.toThrow();
     expect(lines).toEqual([
@@ -672,7 +637,6 @@ describe("ctx.oauth.fetch", () => {
   ])("INV-6: a handler's %s of a planted Content-Type prints nothing the downstream wrote", async (_, read) => {
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       const url = String(input instanceof Request ? input.url : input);
-      // The token endpoint labels its answer with a planted type too.
       if (url === TOKEN) {
         return new Response(
           JSON.stringify({ access_token: "oauth-access-credential-42", token_type: "Bearer", expires_in: 3600 }),
@@ -702,10 +666,9 @@ describe("ctx.oauth.fetch", () => {
       {},
       { source: "call_destructive_tool" },
     );
-    // The agent reads the body as the handler decoded it.
     expect(outcome.ok).toBe(true);
     expect(rendered(outcome.ok ? outcome.value : undefined)).toContain(planted("oauth-body"));
-    expect(textOnUnreadable).toEqual([]);
+    expect(textReadsWorkerdWarnsAbout).toEqual([]);
     for (const text of [...lines, ...consoleLines, JSON.stringify(target.events)]) {
       expect(text).not.toMatch(ANY_PLANTED);
     }
@@ -743,7 +706,6 @@ describe("the operator page's catalog", () => {
       ["<withheld>", "svc.<withheld>"],
       ["list", "svc.list"],
     ]);
-    // Catalog metadata the operator loaded and the agent already sees.
     expect(tools[0]?.description).toBe(`Reads ${planted("ui-description")}`);
     expect(body.replaceAll(planted("ui-description"), "")).not.toMatch(ANY_PLANTED);
   });

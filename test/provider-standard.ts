@@ -1,7 +1,3 @@
-// The provider standard of decision 0011 (decisions/0011-provider-standard.md).
-// L layout, E evidence, D drift.json, G guide and S surface checks are plain
-// functions shared by the folder suite, conventions and providers:generate.
-// The generator refuses D and G violations before writing any output.
 import {
   driftRecordProblems,
   generatedProblems,
@@ -11,7 +7,6 @@ import {
 } from "../scripts/drift-validate.mjs";
 import type { Connector, ConnectorContext } from "../src/types.js";
 
-/** Independent of optional H-convention metadata; omission must never skip the S checks. */
 export async function authoredTools(
   _kind: string,
   fixture: { readonly name: string; readonly createAuthored?: () => Pick<Connector, "listTools"> } | undefined,
@@ -25,22 +20,15 @@ export async function authoredTools(
   return tools;
 }
 
-/** What the rules read about one provider folder. */
 export interface ProviderFacts {
   readonly name: string;
-  /** `definition.kind` from the provider's factory. */
   readonly kind: string;
-  /** Display name: `definition.readme ?? definition.title`. */
   readonly display: string;
-  /** Every file in the folder, relative to it and "/"-separated. */
   readonly files: readonly string[];
-  /** A file's text, or undefined when the folder has no such file. */
   readonly read: (path: string) => string | undefined;
-  /** `definition.blocks.keys`: the guide's declared when-block keys, if any. */
   readonly blockKeys?: readonly string[];
 }
 
-/** The parts of a served tool the S rules read. */
 export interface ToolFacts {
   readonly name: string;
   readonly inputSchema?: unknown;
@@ -61,9 +49,7 @@ const ROOT_FILES = new Set([
 ]);
 const TEST_FILE = /^provider(?:\.[a-z][a-z0-9-]*)?(?:\.node)?\.test\.ts$/;
 const EVIDENCE_FILES = new Set(["openapi.json", "openapi.document.json", "value-safety.json", "review.md"]);
-/** Provider-local eval wiring, never shipped (eval/support/provider-eval.ts). */
 const EVAL_FILES = new Set(["fake.ts", "tasks.ts", "deploy.ts", "worker.ts"]);
-/** Evidence whose bytes `providers:generate` hashes into drift.json. */
 const KIND_FILES: Readonly<Record<string, { required: string[]; forbidden: string[] }>> = {
   api: { required: ["api.ts", "tools.ts"], forbidden: ["hosted.ts"] },
 };
@@ -92,7 +78,6 @@ function day(value: unknown, today: string): boolean {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(value) && value <= today;
 }
 
-/** Every key at any depth, for the renamed-key checks. */
 function keysDeep(value: unknown, into: Set<string> = new Set()): Set<string> {
   if (Array.isArray(value)) for (const item of value) keysDeep(item, into);
   else if (record(value)) {
@@ -104,45 +89,52 @@ function keysDeep(value: unknown, into: Set<string> = new Set()): Set<string> {
   return into;
 }
 
-/** L: one fixed folder layout per kind. */
 export function layoutViolations(provider: ProviderFacts): string[] {
   const found: string[] = [];
   const has = (path: string) => provider.files.includes(path);
   for (const file of provider.files) {
     const [top, ...rest] = file.split("/");
     if (rest.length === 0) {
-      if (!ROOT_FILES.has(file) && !TEST_FILE.test(file)) found.push(`L1: ${file} is not a standard root file`);
+      if (!ROOT_FILES.has(file) && !TEST_FILE.test(file))
+        found.push(`L1: ${file} is not a standard root file; move it under lib/ or evidence/`);
     } else if (top === "lib") {
-      if (!file.endsWith(".ts")) found.push(`L1: ${file}: lib/ holds TypeScript modules only`);
+      if (!file.endsWith(".ts"))
+        found.push(`L1: ${file}: lib/ holds TypeScript modules only; move it to evidence/ or delete it`);
     } else if (top === "eval") {
       if (rest.length !== 1 || !EVAL_FILES.has(rest[0]!))
         found.push(`L1: ${file}: eval/ holds only fake.ts, tasks.ts, deploy.ts and worker.ts`);
     } else if (top !== "evidence") {
-      found.push(`L1: ${top}/ is not evidence/, lib/ or eval/`);
+      found.push(`L1: ${top}/ is not a provider folder; move its files under evidence/, lib/ or eval/`);
     }
   }
   const evals = ["fake.ts", "tasks.ts", "deploy.ts"].filter((file) => has(`eval/${file}`));
   if (provider.files.some((file) => file.startsWith("eval/")) && evals.length !== 3)
     found.push("L1: eval/ needs fake.ts, tasks.ts and deploy.ts together");
   const kind = KIND_FILES[provider.kind];
-  if (!kind) found.push(`L2: kind "${provider.kind}" is not "api"`);
-  for (const file of kind?.required ?? []) if (!has(file)) found.push(`L2: kind "${provider.kind}" needs ${file}`);
-  for (const file of kind?.forbidden ?? []) if (has(file)) found.push(`L2: kind "${provider.kind}" has no ${file}`);
+  if (!kind) found.push(`L2: kind "${provider.kind}" is not "api"; maintained providers are api() implementations`);
+  for (const file of kind?.required ?? []) if (!has(file)) found.push(`L2: an api provider needs ${file}`);
+  for (const file of kind?.forbidden ?? []) if (has(file)) found.push(`L2: an api provider has no ${file}; delete it`);
   const index = provider.read("index.ts") ?? "";
-  if (/\basProviderFactory\s*\(/.test(index)) found.push("L3: index.ts uses asProviderFactory, not defineProvider");
-  if (/\binputSchema\b/.test(index)) found.push("L3: index.ts defines tools; they belong in tools.ts");
+  if (/\basProviderFactory\s*\(/.test(index))
+    found.push("L3: index.ts uses asProviderFactory; build the factory with defineProvider or defineApiProvider");
+  if (/\binputSchema\b/.test(index)) found.push("L3: index.ts defines tools; move them to tools.ts");
   for (const file of ["index.ts", "SKILL.md", "drift.json", "fixtures.ts", "skill.generated.ts"]) {
-    if (!has(file)) found.push(`L4: missing ${file}`);
+    if (!has(file))
+      found.push(
+        `L4: missing ${file}; every provider has index.ts, SKILL.md, drift.json, fixtures.ts and skill.generated.ts`,
+      );
   }
-  if (!has("provider.test.ts") && !has("provider.node.test.ts")) found.push("L4: missing provider.test.ts");
+  if (!has("provider.test.ts") && !has("provider.node.test.ts"))
+    found.push("L4: missing provider.test.ts, or provider.node.test.ts when the suite needs Node");
   if (has("openapi.generated.ts") !== has("evidence/openapi.json")) {
-    found.push("L4: openapi.generated.ts exists exactly when evidence/openapi.json does");
+    found.push(
+      "L4: openapi.generated.ts exists exactly when evidence/openapi.json does; run pnpm run providers:spec or delete it",
+    );
   }
   return found;
 }
 
-/** E: fixed evidence names and formats. */
-export function evidenceViolations(provider: ProviderFacts, _today: string): string[] {
+export function evidenceViolations(provider: ProviderFacts, today: string): string[] {
   const found: string[] = [];
   const has = (path: string) => provider.files.includes(path);
   const drift = parse(provider.read("drift.json"));
@@ -199,7 +191,9 @@ export function evidenceViolations(provider: ProviderFacts, _today: string): str
     if (!file.startsWith("evidence/")) continue;
     const name = file.slice("evidence/".length);
     if (!EVIDENCE_FILES.has(name) && !pins.has(name) && !name.startsWith("pages/"))
-      found.push(`E1: ${file} is not a standard evidence name`);
+      found.push(
+        `E1: ${file} is not a standard evidence name; evidence/ holds ${[...EVIDENCE_FILES].join(", ")}, pages/ and pinned supplemental documents`,
+      );
   }
   if (has("evidence/openapi.json")) {
     const pin = parse(provider.read("evidence/openapi.json"));
@@ -253,21 +247,15 @@ export function evidenceViolations(provider: ProviderFacts, _today: string): str
     ) {
       found.push("E3: evidence/pages/recording.json must list every recorded page with its url and sha256");
     }
+    if (!record(recording) || !day(recording["retrievedAt"], today))
+      found.push("E3: evidence/pages/recording.json needs retrievedAt as a past YYYY-MM-DD date");
   }
   if (has("evidence/review.md") && !provider.read("evidence/review.md")?.trim()) {
-    found.push("E3: evidence/review.md is empty");
+    found.push("E3: evidence/review.md is empty; write the review or delete the file");
   }
   return found;
 }
 
-/**
- * D: drift.json v2. Humans write sources, reasons, and dates; tools write
- * lists and digests. A record that meets these rules must also be one
- * `providers:check` can read, by the validator it uses (drift-validate.mjs).
- * `recording` admits an endpoint row awaiting the contract `--record` writes:
- * `providers:generate` passes it, so a new operation's row can be generated
- * and then recorded, while this suite requires every contract.
- */
 export function driftViolations(
   provider: ProviderFacts,
   today: string,
@@ -276,24 +264,28 @@ export function driftViolations(
   const found: string[] = [];
   const drift = parse(provider.read("drift.json"));
   if (!record(drift) || drift["version"] !== 2 || drift["provider"] !== provider.name) {
-    return ["D1: drift.json needs version 2 and this provider's name"];
+    return [`D1: drift.json needs version 2 and provider "${provider.name}"`];
   }
   const generated = drift["generated"];
   found.push(...generatedProblems(drift, { kind: provider.kind, files: provider.files }));
   const checks = drift["checks"];
-  if (!Array.isArray(checks)) return [...found, "D3: drift.json needs a checks array"];
+  if (!Array.isArray(checks))
+    return [
+      ...found,
+      "D3: drift.json needs a nonempty checks array; with nothing to automate, add a manual check with an https source, a reason and lastVerified",
+    ];
   const operations = new Set(
     record(generated) && Array.isArray(generated["operations"]) ? generated["operations"] : [],
   );
   for (const [index, check] of checks.entries()) {
     const at = `checks[${index}]`;
     if (!record(check) || !CHECK_TYPES.has(String(check["type"]))) {
-      found.push(`D3: ${at} has an unknown type`);
+      found.push(`D3: ${at} has an unknown type; use ${[...CHECK_TYPES].join(", ")}`);
       continue;
     }
     const keys = keysDeep(check);
     if (keys.has("rationale") || keys.has("reviewedAt")) {
-      found.push(`D3: ${at} uses rationale or reviewedAt; v2 names them reason and lastVerified`);
+      found.push(`D3: ${at} uses rationale or reviewedAt; rename them reason and lastVerified`);
     }
     if (check["type"] === "manual") {
       if (typeof check["source"] !== "string" || !check["source"].startsWith("https://")) {
@@ -306,7 +298,7 @@ export function driftViolations(
         found.push(`D3: ${at} manual check needs lastVerified as a past YYYY-MM-DD date`);
       }
     }
-    if (keys.has("reviewed")) found.push(`D4: ${at} hand-keeps a reviewed list; hosted reviews were removed`);
+    if (keys.has("reviewed")) found.push(`D4: ${at} hand-keeps a reviewed list; delete it`);
     if (check["type"] === "endpoints" || check["type"] === "versioned-endpoints") {
       const entries = Array.isArray(check["endpoints"]) ? check["endpoints"] : [];
       if (
@@ -315,7 +307,9 @@ export function driftViolations(
             !record(entry) || "method" in entry || "path" in entry || !operations.has(String(entry["operation"])),
         )
       ) {
-        found.push(`D4: ${at} entries are keyed by an operation in generated.operations, never a hand-listed path`);
+        found.push(
+          `D4: ${at} entries are keyed by an operation in generated.operations, never a hand-listed method and path; replace method and path with an operation from generated.operations, then run pnpm run providers:check --record --provider ${provider.name}`,
+        );
       }
     }
   }
@@ -327,10 +321,6 @@ export function driftViolations(
 
 const META_TOOL_NAME = /\b(?:search_tools|call_tool|call_destructive_tool|execute_code|authorize_connector)\b/;
 
-/**
- * S7: provider code names a route through `src/agent-routes.ts` (`routePhrases`,
- * `Routes` or `routeDescription`), so the text matches the surface serving it. Comments, guides, eval wiring and generated files may name tools.
- */
 export function routeNameViolations(provider: ProviderFacts): string[] {
   const found: string[] = [];
   for (const file of provider.files) {
@@ -343,14 +333,8 @@ export function routeNameViolations(provider: ProviderFacts): string[] {
   return found;
 }
 
-/** G: SKILL.md carries agent-facing domain guidance only, rendered by the one guide renderer. */
-/** Marks the setup skeleton `providers:generate` inserts for a provider with no providers.md section. */
 export const setupSkeleton = (name: string) => `<!-- provider-setup-skeleton: ${name} -->`;
 
-/**
- * `skeleton` admits the generated setup skeleton, so `providers:generate` can
- * write it; the standard suite then requires the section to be written.
- */
 export function guideViolations(
   provider: ProviderFacts,
   documentation: string,
@@ -365,10 +349,11 @@ export function guideViolations(
     JSON.stringify(Object.keys(metadata).sort()) !== JSON.stringify(["instructionsHeading", "name"]) ||
     metadata["name"] !== provider.name
   ) {
-    found.push("G1: SKILL.md frontmatter declares exactly name and instructionsHeading");
+    found.push(`G1: SKILL.md frontmatter declares exactly name: ${provider.name} and instructionsHeading`);
   }
   const body = frontmatter ? source.slice(frontmatter[0].length) : source;
-  if (/<!--\s*(?:end)?fragment\b/.test(body)) found.push("G2: SKILL.md uses retired fragment markers");
+  if (/<!--\s*(?:end)?fragment\b/.test(body))
+    found.push("G2: SKILL.md uses retired fragment markers; use <!-- when: <key> --> and <!-- end --> blocks");
   let open = false;
   const keys = new Set<string>();
   for (const line of body.split("\n")) {
@@ -384,26 +369,34 @@ export function guideViolations(
     open = marker[1] !== undefined;
     if (marker[1] !== undefined) keys.add(marker[1]);
   }
-  if (open) found.push("G2: SKILL.md leaves a when-block open");
+  if (open) found.push("G2: SKILL.md leaves a when-block open; close it with <!-- end -->");
   for (const key of keys) {
-    if (!provider.blockKeys?.includes(key)) found.push(`G2: SKILL.md uses the undeclared when-block key ${key}`);
+    if (!provider.blockKeys?.includes(key))
+      found.push(`G2: SKILL.md uses the undeclared when-block key ${key}; declare it in the definition's blocks.keys`);
   }
   if (/^# /m.test(body)) found.push("G3: SKILL.md headings start at ##; the renderer writes the title");
-  if (/^## Conventions\s*$/m.test(body)) found.push("G3: the Conventions section is generated, not written");
+  if (/^## Conventions\s*$/m.test(body))
+    found.push("G3: the Conventions section is generated; delete the written ## Conventions");
   if (/@zackbart\/connecta|^#+ .*\b(?:setup|set up|install|configure|configuration)\b/im.test(body)) {
-    found.push("G4: SKILL.md carries operator setup; it belongs in documentation/providers.md");
+    found.push(
+      "G4: SKILL.md carries operator setup (@zackbart/connecta or a setup, install or configuration heading); move it to documentation/providers.md",
+    );
   }
   if (/\bINV-\d+|\b(?:src|test|scripts)\/[\w./-]+|value[- ]safety/i.test(body)) {
-    found.push("G5: SKILL.md carries contributor internals");
+    found.push(
+      "G5: SKILL.md carries contributor internals (INV ids, repository paths or value-safety mechanics); delete them from the guide, and keep value-safety rules in safety.ts with their probes in provider.safety.node.test.ts",
+    );
   }
   if (/\bskill\.(?:fragments|instructionsHeading)\b/.test(provider.read("index.ts") ?? "")) {
     found.push("G6: index.ts renders its own guide; render through ProviderContext.usageGuide");
   }
   if (!documentation.split(/\r?\n/).includes(`## ${provider.display}`)) {
-    found.push(`G7: documentation/providers.md has no "## ${provider.display}" section`);
+    found.push(`G7: documentation/providers.md has no "## ${provider.display}" section; add its operator setup there`);
   }
   if (!skeleton && documentation.includes(setupSkeleton(provider.name))) {
-    found.push(`G7: documentation/providers.md "## ${provider.display}" is still the generated setup skeleton`);
+    found.push(
+      `G7: documentation/providers.md "## ${provider.display}" is still the generated setup skeleton; replace it with the provider's setup`,
+    );
   }
   return found;
 }
@@ -419,7 +412,6 @@ const RETIRED_PAGING = new Set([
   "maxRows",
 ]);
 const PRIVACY_ARGUMENTS = new Set(["raw", "includeSensitive", "sensitiveFields", "unredacted"]);
-/** Size-truncation reports that `truncated` replaces; safety and completeness facts keep their names. */
 const RETIRED_TRUNCATION = new Set([
   "attachmentsOmitted",
   "bodyTruncated",
@@ -455,7 +447,6 @@ function required(schema: unknown, ...names: string[]): boolean {
   return Array.isArray(fields) && names.every((name) => fields.includes(name));
 }
 
-/** Whether every segment of a dot path is a declared property, arrays and unions included. */
 function declares(schema: unknown, path: string): boolean {
   const at = (node: unknown, name: string): unknown[] => {
     if (!record(node)) return [];
@@ -474,12 +465,6 @@ function declares(schema: unknown, path: string): boolean {
 const FIELDS_ANCHOR =
   /Paths start at (the result|each item in items|the response body in data)\b[^.]*, e\.g\. (\[[^\]]*\])\./;
 
-/**
- * S5: a `fields` description names where its paths start and one example
- * path valid there. A named read anchors at its result, a list at each item
- * of `items`, and a hatch call at the vendor body in `data`; the hatch derives
- * its example from a root its own operations declare.
- */
 function fieldsAnchorViolations(tool: ToolFacts, hatchCall: boolean): string[] {
   const fields = properties(tool.inputSchema)["fields"];
   if (!record(fields)) return [];
@@ -504,7 +489,6 @@ function fieldsAnchorViolations(tool: ToolFacts, hatchCall: boolean): string[] {
   return [];
 }
 
-/** S: one agent-facing shape across api() surfaces. */
 export function surfaceViolations(tools: readonly ToolFacts[]): string[] {
   const found: string[] = [];
   const prefixes = new Set<string>();
@@ -550,11 +534,8 @@ export function surfaceViolations(tools: readonly ToolFacts[]): string[] {
       found.push(`S2: ${tool.name} cursor is a string`);
     }
     const rows = !isHatch && /^(?:list|search)_/.test(tool.name);
-    // read({ fields: true }) can omit nested page members. Lists project
-    // items only, and hatch envelopes retain their required paging metadata.
     const sparseRead = !isHatch && !rows && tool.annotations?.readOnlyHint === true && stringArray(input["fields"]);
     const hasMore = properties(output["page"])["hasMore"];
-    // A capped, non-pageable vendor list can declare only a terminal page.
     const fixedLast =
       record(hasMore) &&
       (hasMore["const"] === false ||

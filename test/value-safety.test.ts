@@ -1,6 +1,3 @@
-// The shared value-safety engine (decision 0005, "Value safety"): one path
-// language, one heuristic that is the union of the two former vendor engines,
-// and one error policy, for every REST vendor.
 import { describe, expect, it } from "vitest";
 import { SentSecrets } from "../src/sent-secrets.js";
 import { OperationIndex, type OpenApiData } from "../src/providers/_shared/rest/operation-index.js";
@@ -112,17 +109,14 @@ describe("value-safety engine", () => {
     });
     const out = safety.redact(
       {
-        // Containment (a credential word in a non-metadata name): the value goes whole.
         apiKeyHash: { a: "1", b: 2 },
         refresh_token_options: { lifetime: "1h" },
-        // A credential suffix alone (`…tokens`): strings go, the shape and numbers stay.
         input_tokens: 12,
         tokenId: "tok_1",
         usedAppToken: true,
         kept_token: "public-beacon",
         next_page_token: "cursor-1",
         signature: "SHA256WithRSA",
-        // Labelled and typed secrets, environment containers, and destination headers.
         vars: [
           { key: "API_SECRET", value: "s1" },
           { name: "Authorization", text: "Bearer x" },
@@ -195,7 +189,6 @@ describe("value-safety engine", () => {
       "/v1/events/evt_1",
     );
     expect(JSON.stringify(event)).not.toMatch(/BEARER|OLD/);
-    // A guest session keeps its page whole (a fragment the URL rule would otherwise strip); a bound one does not.
     expect(safety.redact({ object: "session", url: checkout, client_secret: "S" }, "GET", "/")).toEqual({
       object: "session",
       url: checkout,
@@ -206,7 +199,6 @@ describe("value-safety engine", () => {
       customer: "cus_1",
       url: `https://checkout.example.com/${REDACTED}`,
     });
-    // Anywhere else, the same URL is sanitized.
     expect(safety.redact({ url: checkout }, "GET", "/")).toEqual({ url: "https://checkout.example.com/c/pay/cs_1" });
   });
 
@@ -233,10 +225,6 @@ describe("value-safety engine", () => {
     const hint = safety.withholds("GET", "/v1/things");
     const split = (path: string) => path.split(".");
     const known = ["hook_uuid", "data[].hook_uuid", "card_number", "x.card_number", "items[].private_token"];
-    // Rules that can leave some value unchanged are not hints: a URL's parameters or a bare
-    // origin, a map's keys, a typed record, a resource type, a suffix rule that scrubs only
-    // strings (`input_tokens`). Nor are reviewed paths placed elsewhere, a `[]` path where no
-    // list is declared, a container above a withheld path, or a reviewed keep.
     const unknown = [
       "id",
       "result[].hook_uuid",
@@ -253,7 +241,6 @@ describe("value-safety engine", () => {
     ];
     expect(known.filter((path) => !hint(split(path)))).toEqual([]);
     expect(unknown.filter((path) => hint(split(path)))).toEqual([]);
-    // Each hinted path is withheld from a body carrying it, whatever non-null shape its value has.
     for (const value of ["h-1", "https://hooks.example", 7, true, { nested: "v" }, ["v"]]) {
       const body = {
         hook_uuid: value,
@@ -271,7 +258,6 @@ describe("value-safety engine", () => {
         out.items[0].private_token,
       ]).toEqual(Array(5).fill(REDACTED));
     }
-    // The excluded shapes really pass some value through: a bare origin and a number under a suffix name.
     const passed = safety.redact(
       { callback: "https://hooks.example", usage: { input_tokens: 7 } },
       "GET",
@@ -292,7 +278,6 @@ describe("value-safety engine", () => {
     const op = (method: string, path: string) => index.operation(method, path)!;
     expect(safety.withholdsErrors(op("GET", "/v1/things"))).toBe(true);
     expect(safety.withholdsErrors(op("POST", "/v1/things"))).toBe(false);
-    // Unreviewed: withheld only when the request accepts a credential-named field (headers here).
     expect(safety.withholdsErrors(op("POST", "/v1/hooks"))).toBe(true);
     expect(safety.withholdsErrors(op("POST", "/v1/keys"))).toBe(false);
   });
@@ -336,7 +321,6 @@ describe("pre-signed links in free text", () => {
     }
   });
 
-  // Review round 3, finding 3: the exact placeholder, decoded, and never the word.
   it.each([
     "https://file.notes.example/f/f/a.png?%5B%72%65%64%61%63%74%65%64%5D",
     "https://file.notes.example/f/f/a.png?&amp;#91;redacted&amp;#93;",
@@ -490,7 +474,6 @@ describe("global embedded REST URL policy (#812)", () => {
     ["many signed queries", "[f](https://example.com/a?sig=PRIVATE)".repeat(40_000)],
     ["one long parameter name", `see https://example.com/a?${"a".repeat(2_000_000)}=value`],
     [
-      // Placeholder runs a repeated private value leaves: each run is read once (#703).
       "many parameter delimiters and placeholder runs",
       `see https://example.com/a?${"?&a&".repeat(400_000)} ${"[redacted]abc-".repeat(100_000)}=PRIVATE ${"[redacted]!!!=".repeat(100_000)}=PRIVATE`,
     ],
@@ -558,8 +541,6 @@ describe("reviewed text policy and global admission (#846)", () => {
     ])
       expect(withholdEmbeddedUrls(text)).not.toContain("PRIVATE");
     const safety = engine({ operations: {}, embeddedUrls: { operations: { "GET /v1/things": ["message"] } } });
-    // References are value data even when they spell punctuation. Keep the original spelling of
-    // ordinary text and of the genuine query parameter after the signing value (#703).
     for (const [value, remainder] of [
       ["&#50;&#97;PRIVATE", true],
       ["&#x32;&#X61;PRIVATE", true],
@@ -620,11 +601,9 @@ describe("reviewed text policy and global admission (#846)", () => {
       expect(out.description, pin).not.toContain("PRIVATE");
       expect(out.description, pin).toContain("&name=alice now");
     }
-    // Every cut is inside an encoded value or separator, before the private value is replaced.
     for (const prefix of ["&", "&a", "&am", "&amp", "&amp;", "&amp#", "&amp;#", "&#", "&#x"]) {
       const hex = prefix === "&#x";
       const value = `${hex ? "&#x50;" : prefix.startsWith("&a") ? "&amp;#80;" : "&#80;"}RIVATE`;
-      // The semicolon-less amp spelling is valid only immediately before `#`.
       const encoded = prefix === "&amp#" ? value.replace("amp;", "amp") : value;
       const secrets = new SentSecrets();
       secrets.arguments({ pin: `X-Amz-Signature=${prefix}` }, schema);

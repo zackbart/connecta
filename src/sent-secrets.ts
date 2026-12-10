@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import { authCall, authMethod } from "./auth/native.js";
 import { Effect } from "effect";
 // Credentials and submitted private argument values used by one upstream request. Memory
@@ -10,6 +11,7 @@ import { visitPrivateCallArguments } from "./argument-redaction.js";
 import { keptErrorName, redactedCopyOf } from "./redaction-identity.js";
 import { REDACTED } from "./redaction-marker.js";
 import type { ConnectorContext, JsonSchema, Logger } from "./types.js";
+import { bestEffort, orAbsent } from "./failure.js";
 
 const encoder = new TextEncoder();
 
@@ -218,11 +220,7 @@ function binaryField(field: (name: string) => unknown, key: string): boolean {
 }
 
 function parse(text: string): { json: unknown } | undefined {
-  try {
-    return { json: JSON.parse(text) };
-  } catch {
-    return undefined; // Prose rather than serialized JSON.
-  }
+  return orAbsent(() => ({ json: JSON.parse(text) as unknown }));
 }
 
 /** A data property found on `item` or its prototypes, or undefined. An accessor on the way is
@@ -1231,11 +1229,7 @@ export class SentSecrets {
   private register(value: string, kind: number, frame = 0): void {
     const encodings = (text: string) => {
       const forms = [text, new URLSearchParams({ value: text }).toString().slice(6)];
-      try {
-        forms.push(encodeURIComponent(text), encodeURI(text));
-      } catch {
-        // A lone surrogate has no URI form; its other forms remain.
-      }
+      bestEffort(() => forms.push(encodeURIComponent(text), encodeURI(text)));
       return forms;
     };
     const forms = encodings(value);
@@ -1479,7 +1473,9 @@ export class SentSecrets {
   }
 
   /** Text pieces a provider reads as one lane, such as rich-text runs with metadata between
-   * them: checked joined, each match replaced in every piece it touches. */
+   * them: checked joined, each match replaced in every piece it touches. Write each returned
+   * piece back before copying the lane. A lane the read stopped inside takes
+   * `redactBoundedRead` on the joined original pieces instead. */
   parts(parts: string[]): string[] {
     if (this.idle()) return parts;
     return this.checked(
@@ -2697,7 +2693,7 @@ function withRequestIds(
 ): unknown {
   if (!requestIds?.size) return projected;
   const restore = (message: unknown, copy: unknown) => {
-    if (!isObject(message) || !isObject(copy)) return;
+    if (!isRecord(message) || !isRecord(copy)) return;
     const { jsonrpc, id } = message as { jsonrpc?: unknown; id?: unknown };
     if (jsonrpc !== "2.0" || (typeof id !== "string" && typeof id !== "number") || !requestIds.has(id)) return;
     if (Object.hasOwn(message, "result") === Object.hasOwn(message, "error")) return;
@@ -2707,9 +2703,6 @@ function withRequestIds(
   else if (Array.isArray(projected)) sent.forEach((message, index) => restore(message, projected[index]));
   return projected;
 }
-
-const isObject = (value: unknown): value is object =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 
 export function sentSecretsFor(ctx: ConnectorContext): SentSecrets {
   return viewSecrets(ctx);
@@ -2789,7 +2782,10 @@ export function registerCredentialValues(
 }
 
 /** A connector's result or error as it enters: every connector's credentials and the
- * request's private arguments, under payload rules. */
+ * request's private arguments, under payload rules. Apply it before cutting, trimming,
+ * collapsing whitespace, normalizing or extracting from downstream text, and to a joined
+ * value before deriving titles, previews or other copies; when redaction changed the source
+ * of an extraction, return the redacted value instead of extracting from it. */
 export function redactSentSecrets<T>(ctx: ConnectorContext, value: T): T {
   return requestSentSecrets(ctx).redact(value);
 }
@@ -2806,7 +2802,9 @@ export function requestSentSecrets(ctx: ConnectorContext): SentSecrets {
  * since no later pass reads through an encoding the output does not declare: the content is
  * checked first with the request's set, and content holding a match encodes the placeholder.
  * A cursor passes `claims`: connecta's own counts and fingerprints beside downstream values it
- * already redacted (`redactSentSecrets`), checked under the boundary's rules. */
+ * already redacted (`redactSentSecrets`), checked under the boundary's rules. A cursor whose
+ * offsets count text units binds to the redacted text's units. Return bytes as
+ * `{ format: "base64", content }` or an MCP blob, never as base64 inside another field. */
 export function encodeForAgent(
   ctx: ConnectorContext,
   content: Uint8Array | string,
@@ -2816,7 +2814,8 @@ export function encodeForAgent(
 }
 
 /** Downstream text read only up to a bound, as a field an agent reads: whole forms are
- * replaced, and so is a tail that begins one the read stopped inside. */
+ * replaced, and so is a tail that begins one the read stopped inside. Pass the original
+ * text, never a cut or redacted copy, including text a vendor stopped listing. */
 export function redactBoundedRead(ctx: ConnectorContext, text: string): string {
   return requestSentSecrets(ctx).redactOpenTail(text);
 }

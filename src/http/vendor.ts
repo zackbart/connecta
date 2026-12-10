@@ -80,7 +80,7 @@ export function form<S extends Schema.Top>(schema: S): S["Rebuild"] {
 /** The vendor's one-line operation summary, for the manifest and a hatch index: `get(…).annotate(Summary, "…")`. */
 export const Summary = OpenApi.Summary;
 
-export type Operation = HttpApiEndpoint.ConstraintRequest;
+export type Operation = HttpApiEndpoint.ConstraintRequest & { readonly method: string; readonly path: string };
 
 type Part<Key extends string, S> = [S] extends [never]
   ? {}
@@ -583,11 +583,9 @@ export function connect<R>(
     errors: options.errors,
     safety: options.safety,
     send: (operation, request, sendOptions) => {
-      // Every endpoint carries both; the constraint type erases them.
-      const declared = operation as unknown as { readonly method: string; readonly path: string };
       const ref: OperationRef = {
-        method: declared.method,
-        template: declared.path,
+        method: operation.method,
+        template: operation.path,
         ...(sendOptions?.flags ? { flags: sendOptions.flags } : {}),
         ...(sendOptions?.context ? { context: sendOptions.context } : {}),
       };
@@ -724,7 +722,7 @@ const METHODS = ["get", "head", "post", "put", "patch", "delete"] as const;
 
 /**
  * Every operation of `manifest(vendor)` as `"METHOD /path"`, sorted: the
- * `operations` of decision 0011's `ProviderKitFacts`, which
+ * `operations` of `ProviderKitFacts`, which
  * `providers:generate` writes into `drift.json`'s `generated.operations`.
  */
 export function operations(vendor: Vendor): string[] {

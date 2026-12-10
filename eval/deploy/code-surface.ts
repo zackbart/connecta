@@ -1,9 +1,3 @@
-/**
- * Eval-only A/B adapter. No public option or configuration can enable it.
- * Connecta builds its route text in program form for a configuration marked
- * with renderRoutesAsPrograms; this adapter only narrows the tool list,
- * replaces the instructions and usage guide, and adapts recovery actions.
- */
 import type { Connecta, ConnectaConfig } from "@zackbart/connecta";
 import { renderRoutesAsPrograms } from "../../src/agent-routes.js";
 import { CODE_TOOLS, FIVE_TOOLS, type Surface } from "../agent/surface.js";
@@ -36,21 +30,17 @@ async () => {
 }
 `;
 
-/** Mark a deployment's configuration so Connecta renders its route text in program form. */
 export function codeConfig<T extends ConnectaConfig>(config: T, surface: Surface): T {
   if (surface === "code" || surface === "five") renderRoutesAsPrograms(config, surface === "five");
   return config;
 }
 
-/** Recovery actions a program can follow. Also used before the QuickJS bridge, for caught errors. */
 export function codeValue(value: unknown, surface: Surface = "code"): unknown {
   if (typeof value === "string") {
     if (/^\s*[[{]/.test(value)) {
       try {
         return JSON.stringify(codeValue(JSON.parse(value), surface));
-      } catch {
-        /* Plain text, not a JSON envelope. */
-      }
+      } catch {}
     }
     return value;
   }
@@ -77,8 +67,6 @@ export function codeValue(value: unknown, surface: Surface = "code"): unknown {
 
 export function codeError(error: unknown, surface: Surface = "code"): unknown {
   if (!(error instanceof Error)) return codeValue(error, surface);
-  // Keep InvocationFailure's prototype: QuickJS transports typed details only
-  // for that instance. This changes eval-owned request errors, never core code.
   const fields = error as unknown as Record<string, unknown>;
   const details = codeValue(fields.details ?? { code: fields.code, message: error.message }, surface);
   Object.assign(error, codeValue({ ...fields }, surface), details, { details });
@@ -103,7 +91,6 @@ const READ_ARM_MAINTAINER = "eval-maintainer";
 const READ_ARM_POOL_SUFFIX = "-person";
 const readArmPerson = (pool: string): string => `eval-person-${pool}`;
 
-/** The read arm's people, one per pool. Hosts hold a machine token; only this adapter's rewrite signs in as one. */
 const readArmAuth = {
   kind: "clerk" as const,
   interactiveOperator: true,
@@ -119,7 +106,6 @@ const readArmAuth = {
   },
 };
 
-/** A sibling of each pool for its own arm person, so the agent's own pool still checks the host's token. */
 export function readArmConfig<T extends ConnectaConfig>(config: T): T {
   const pools = {
     ...config.pools,
@@ -133,11 +119,6 @@ export function readArmConfig<T extends ConnectaConfig>(config: T): T {
   return { ...config, auth: readArmAuth, maintainers: [READ_ARM_MAINTAINER], pools } as T;
 }
 
-/**
- * The arm serves its host through the human endpoint with the real tool list,
- * instructions and enforcement. The host's machine token is first checked
- * against its real agent endpoint.
- */
 function withReadArm(connecta: Connecta): Connecta {
   return {
     ...connecta,
@@ -168,7 +149,6 @@ function withReadArm(connecta: Connecta): Connecta {
   };
 }
 
-/** Preserve authentication, transport and execution; change only eval replies. */
 function withCodeSurface(connecta: Connecta, surface: Surface): Connecta {
   return {
     ...connecta,
@@ -180,8 +160,6 @@ function withCodeSurface(connecta: Connecta, surface: Surface): Connecta {
         .clone()
         .json()
         .catch(() => undefined)) as Record<string, any> | undefined;
-      // This eval surface accepts one MCP message at a time. A batch could
-      // bypass both request refusal and per-message inventory/instruction edits.
       if (Array.isArray(body))
         return Response.json(
           {
@@ -201,8 +179,6 @@ function withCodeSurface(connecta: Connecta, surface: Surface): Connecta {
           body.params?.name,
         )
       ) {
-        // Let the real MCP boundary authenticate and refuse an unknown tool.
-        // Never dispatch a hidden call and then discard its response.
         body.params.name = "eval_unavailable_tool";
         const headers = new Headers(request.headers);
         headers.delete("content-length");
@@ -213,7 +189,6 @@ function withCodeSurface(connecta: Connecta, surface: Surface): Connecta {
       if (!response.ok) return response;
       const type = response.headers.get("content-type") ?? "";
       if (!type.includes("application/json") && !type.includes("text/event-stream")) return response;
-      // Hash the exact served resource bytes. Never retain the original manifest.
       const usage = surface === "five" ? undefined : CODE_USAGE;
       const files = new Map<string, Promise<{ digest: string; size: number }>>();
       const fileMetadata = (uri: string) => {
@@ -293,8 +268,6 @@ function withCodeSurface(connecta: Connecta, surface: Surface): Connecta {
             (surface === "five" ? FIVE_TOOLS : CODE_TOOLS).some((name) => name === t.name),
           );
         }
-        // Resolve the skill identity from the request, before rewriting either
-        // host representation. Resource aliases and guest skills use this guide too.
         if (
           usage &&
           body?.method === "tools/call" &&

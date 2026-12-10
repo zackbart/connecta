@@ -177,12 +177,15 @@ export function unauthorizedAnswer(request: ProviderRequest): ConnectorCallError
  * carried: that 401 no longer needs the operator's recovery (Q8). It names
  * the one request it answered and never marks another. A renewal that hands
  * back the credential the request already sent (an earlier recovery reused)
- * renewed nothing.
+ * renewed nothing. After a guarded mapper throws the authorization refusal,
+ * pass `refusalRequest(error)`. It only records the renewal: `settleWrite`
+ * alone decides a write's 401.
  */
 export function renewedAfterUnauthorized(request: ProviderRequest | undefined, sent: string, fresh: string): void {
   if (request?.status === 401 && fresh !== sent && !request.renewed) recordRequestField(request, "renewed", true);
 }
 
+/** The physical request a provider failure answered or prevented, when the failure names one. */
 export function refusalRequest(error: unknown): ProviderRequest | undefined {
   return error !== null && typeof error === "object" ? refusals.get(error) : undefined;
 }

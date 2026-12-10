@@ -1,13 +1,3 @@
-/**
- * A stateful fake of Tithe.ly's giving API v1, served on loopback and reached
- * through the provider's `baseUrl` test-double override. Envelopes, paging and
- * refusals follow Tithe.ly's reference: lists answer `{status, type, data}`,
- * single records `{status, <kind>_id, type, object}`, writes are form-encoded,
- * paging is `starting_after`/`ending_before` by id with `limit` (default 10,
- * at most 100) and no `has_more`, and most refusals are HTTP 200
- * `{status: "fail", reason}`. Every record is deterministic, so graders can
- * compute their expected answers from a fresh seed.
- */
 import { serveFetch, type Served } from "../support/serve.js";
 import type { CallRecord, Ledger } from "./service.js";
 
@@ -28,7 +18,6 @@ export const OCT_START = Date.UTC(2026, 9, 1) / 1000;
 export const NOV_START = Date.UTC(2026, 10, 1) / 1000;
 export const DOMAIN = "gracechurch.example";
 
-/** Base-62 ids like Tithe.ly's, from a fixed linear congruential sequence. */
 function idFactory(seed: number) {
   const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
   let state = seed;
@@ -115,7 +104,6 @@ export function tithelyState() {
     accounts.push(row);
     return row;
   };
-  // Seven monthly recurring donors, then Jane and Bob, then the congregation.
   const monthly = [
     ["Grace", "Holloway"],
     ["Peter", "Lindqvist"],
@@ -223,7 +211,6 @@ export function tithelyState() {
       amount: 2000 + (k % 5) * 1000,
       fund: k % 2 ? "Outreach" : "General Fund",
     });
-  // September's edges, which a careless date filter would include.
   charge({
     at: SEPT_START - 1800,
     accountId: congregation[3]!.account_id,
@@ -238,7 +225,6 @@ export function tithelyState() {
     amount: 88800,
     fund: "General Fund",
   });
-  // Recurring gifts, and the October charges the monthly ones produced.
   const recurring: Row[] = [];
   const gift = (
     accountId: string,
@@ -277,8 +263,6 @@ export function tithelyState() {
     gift(congregation[40 + i]!.account_id, GRACE, term, 1500 + i * 500, FUNDS[i]!, Date.UTC(2025, 8 + i, 1) / 1000);
   gift(congregation[60]!.account_id, HOPE, "monthly", 3000, "General Fund", Date.UTC(2025, 3, 1) / 1000);
   gift(congregation[61]!.account_id, HOPE, "weekly", 1000, "Outreach", Date.UTC(2025, 4, 1) / 1000);
-  // One-time October gifts from four of the seven monthly donors; donor 1 gave
-  // in September and donor 4 gave to Hope Chapel, so neither counts.
   for (const i of [0, 2, 3, 5])
     charge({
       at: OCT_START + 86400 * (9 + i) + 4000,
@@ -301,7 +285,6 @@ export function tithelyState() {
     amount: 3500,
     fund: "Outreach",
   });
-  // Jane's duplicate: two identical $50 gifts minutes apart, plus decoys.
   const oct12 = Date.UTC(2026, 9, 12) / 1000;
   charge(
     {
@@ -351,7 +334,6 @@ export function tithelyState() {
 }
 export type TithelyState = ReturnType<typeof tithelyState>;
 
-/** The faults a task can inject. `cancel-500` commits the cancellation, then answers HTTP 500. */
 export type TithelyFault = "cancel-500";
 
 export class FakeTithely {

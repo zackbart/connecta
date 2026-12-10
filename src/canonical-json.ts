@@ -1,7 +1,9 @@
+import { isRecord } from "./json-record.js";
+
 /** Canonical JSON for internal claims: sorted object keys, preserved array order and JSON values. */
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) =>
-    item !== null && typeof item === "object" && !Array.isArray(item)
+    isRecord(item)
       ? Object.fromEntries(
           Object.keys(item)
             .sort()

@@ -148,6 +148,10 @@ it("INV-9: preserves factual in-band failures and JSON success contracts", async
       expect(error).toMatchObject({ code: "connector_call_failed", retryable: false, writeOutcome: "unknown" });
     expect(calls).toHaveLength(count + 1);
   }
+  queue({ body: [] });
+  expect((await failure(call(connection(), "get_person", { personId: "999" }))).code).toBe("not_found");
+  queue({ status: 404, text: "Not Found" });
+  expect((await failure(call(connection(), "breeze_api_read", { path: "/people/999" }))).code).toBe("not_found");
   queue({ body: false });
   expect(await call(connection(), "breeze_api_read", { path: "/events/locations" })).toEqual({
     status: 200,

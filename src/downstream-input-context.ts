@@ -1,5 +1,6 @@
 import { ConnectorCallError, type echoedCallArgs } from "./errors.js";
 import { percentDecoded } from "./credential-url.js";
+import { bestEffort } from "./failure.js";
 
 /** Host-only MRTR material. This module must stay safe in executor bundles. */
 export interface DownstreamInputResult {
@@ -74,12 +75,10 @@ export function assertNoPrivateStateEchoes(value: unknown, states: string[]): vo
       if (state)
         for (const framed of [state, `Bearer ${state}`, `token ${state}`]) {
           forms.add(percent(framed));
-          try {
+          bestEffort(() => {
             forms.add(percent(encodeURIComponent(framed)));
             forms.add(percent(encodeURI(framed)));
-          } catch {
-            /* Lone surrogates still match literal and JSON-escaped views. */
-          }
+          });
           forms.add(percent(new URLSearchParams({ value: framed }).toString().slice(6)));
           let binary = "";
           for (const byte of new TextEncoder().encode(framed)) binary += String.fromCharCode(byte);

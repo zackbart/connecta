@@ -16,7 +16,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The hostname the WHATWG parser settles on — the only form the check sees. */
 const hostOf = (href: string) => new URL(href).hostname;
 
 describe("classifyHost", () => {
@@ -43,7 +42,6 @@ describe("classifyHost", () => {
     "http://[fc00::1]/",
     "http://[fe80::1]/",
     "http://[::ffff:a9fe:a9fe]/",
-    // IPv4 special-purpose and reserved space.
     "http://192.0.0.1/",
     "http://192.0.2.1/",
     "http://192.88.99.1/",
@@ -55,7 +53,6 @@ describe("classifyHost", () => {
     "http://239.255.255.255/",
     "http://240.0.0.1/",
     "http://255.255.255.255/",
-    // IPv4 carried in IPv6, whichever form spells it.
     "http://[::7f00:1]/",
     "http://[::127.0.0.1]/",
     "http://[::a9fe:a9fe]/",
@@ -68,7 +65,6 @@ describe("classifyHost", () => {
     "http://[2002:a9fe:a9fe::1]/",
     "http://[2002:0a00:0001:ffff::1]/",
     "http://[::ffff:c612:1]/",
-    // IPv6 outside global unicast or inside its special-purpose ranges.
     "http://[fec0::1]/",
     "http://[ff02::1]/",
     "http://[100::1]/",
@@ -89,7 +85,6 @@ describe("classifyHost", () => {
     "https://172.32.0.1/",
     "https://100.128.0.1/",
     "https://[::ffff:8.8.8.8]/",
-    // Just outside each special-purpose IPv4 range.
     "https://192.0.1.1/",
     "https://192.0.3.1/",
     "https://192.88.98.1/",
@@ -98,7 +93,6 @@ describe("classifyHost", () => {
     "https://198.51.99.1/",
     "https://203.0.112.1/",
     "https://223.255.255.255/",
-    // Ordinary global IPv6, and transitional forms carrying a public address.
     "https://[2606:4700:4700::1111]/",
     "https://[2001:200::1]/",
     "https://[2001:4860:4860::8888]/",
@@ -128,7 +122,6 @@ describe("learnedUrlRefusal", () => {
     expect(refusal(loopbackConfig, "http://127.0.0.1:8787/token")).toBeUndefined();
     const lan = new URL("http://10.0.0.5:3000/mcp");
     expect(refusal(lan, "http://10.0.0.5:3000/register")).toBeUndefined();
-    // Origin, not host: another port on a private host is still learned.
     expect(refusal(lan, "http://10.0.0.5:9000/register")).toMatch(/10\.0\.0\.5/);
   });
 
@@ -203,10 +196,6 @@ describe("learnedUrlRefusal", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The guard installed on the OAuth transport: a downstream's own metadata must
-// not steer a single request at a private address.
-// ---------------------------------------------------------------------------
 describe("remoteMcp() OAuth URLs the downstream advertises", () => {
   beforeEach(() => {
     installOwnedTransport();
@@ -216,17 +205,10 @@ describe("remoteMcp() OAuth URLs the downstream advertises", () => {
 
   interface Downstream {
     mcpUrl: string;
-    /** Every URL a request was issued for, in order. */
     requests: URL[];
     fetchStub: FetchLike;
   }
 
-  /**
-   * A downstream that answers the MCP endpoint with a 401 pointing at its own
-   * protected-resource metadata, and an authorization server whose endpoints
-   * each case chooses. Any other URL — the private target, say — is recorded
-   * and answered with a 404 so discovery keeps probing if it is ever reached.
-   */
   function downstream(opts: {
     mcpUrl: string;
     authorizationServer: string;
@@ -328,7 +310,6 @@ describe("remoteMcp() OAuth URLs the downstream advertises", () => {
     expect(started.message).toMatch(/refused an OAuth URL/);
     expect(started.message).toContain(host);
     expect(reached(server, host)).toBe(0);
-    // Discovery itself ran: the refusal is the guard, not a dead fixture.
     expect(server.requests.some((url) => url.pathname.startsWith("/.well-known/oauth-protected-resource"))).toBe(true);
   });
 
@@ -361,7 +342,6 @@ describe("remoteMcp() OAuth URLs the downstream advertises", () => {
     vi.stubGlobal("fetch", server.fetchStub);
     const c = connector(server.mcpUrl);
     const storage = memoryStorage();
-    // Consent starts normally: nothing has asked for the token endpoint yet.
     const started = await c.startAuth!(scope(storage));
     expect(started.state).toBe("auth_required");
     const state = new URL(required(started.authorizationUrl)).searchParams.get("state");
@@ -417,12 +397,8 @@ describe("remoteMcp() OAuth URLs the downstream advertises", () => {
       (err: unknown) => err,
     );
     expect(error).toBeInstanceOf(Error);
-    // The SDK folds a refresh that never got an answer into re-consent; what
-    // matters is that it is not reported as a retryable outage.
     expect(classifyCallError(error)).toMatchObject({ retryable: false });
     expect(reached(server, "[fd00::53]")).toBe(0);
-    // The fingerprint passed the dispatch gate before the local URL guard
-    // refused it. That gate never reopens, even without an HTTP exchange.
     expect(await new KvOAuthProvider("svc", storage, REDIRECT).tokens()).toBeUndefined();
     expect(await storage.get(oauthRefreshSpentKeys.spent(await oauthStateDigest("refresh-old")))).not.toBeNull();
   });

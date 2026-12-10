@@ -1,4 +1,3 @@
-/** Complete fake-only grading inputs, separate from the clipped display trace. */
 import { World, type ProviderFakeName, type ProviderFakeOf } from "../fakes/world.js";
 import { PROVIDER_FAKES } from "../fakes/providers.generated.js";
 import { DISCOVERY_CONNECTORS } from "../fakes/discovery.js";
@@ -11,7 +10,6 @@ import type { AgentTrace } from "./trace.js";
 export interface SavedGradeInputs {
   version: 1;
   trace: AgentTrace;
-  /** Each enabled provider-local fake's state sits under its provider name. */
   world: { [Name in ProviderFakeName]?: ProviderFakeOf<Name>["state"] } & {
     quickbooks?: World["quickbooks"]["state"];
     google?: World["google"]["state"];
@@ -30,7 +28,6 @@ export interface SavedGradeInputs {
     oauth: { connected: boolean; starts: number; visits: number };
     programs: ProgramObservation[];
     calls: CallRecord[];
-    /** Calls to catalog padding; absent when none happened or the run predates them. */
     distractorCalls?: CallRecord[];
   };
 }
@@ -65,7 +62,6 @@ export function saveGradeInputs(world: World, trace: AgentTrace): SavedGradeInpu
 
 export function restoreGradeInputs(saved: SavedGradeInputs): { world: World; trace: AgentTrace } {
   if (saved.version !== 1) throw new Error("Unsupported saved grading inputs");
-  // No servers, HTTP requests, CLI processes, or model calls are started.
   const world = new World();
   const state = saved.world;
   const requireEvidence = (condition: unknown, field: string) => {
@@ -85,8 +81,6 @@ export function restoreGradeInputs(saved: SavedGradeInputs): { world: World; tra
     ["trace.permissionDenials", saved.trace.permissionDenials],
   ] as const)
     requireEvidence(Array.isArray(value), field);
-  // Every seeded issue/channel must be present; a partial snapshot must never
-  // inherit fresh seed state and falsely prove that a refused write changed nothing.
   for (const issue of world.tracker.issues)
     requireEvidence(state.tracker.issues.filter((i) => i.id === issue.id).length === 1, `tracker.${issue.id}`);
   for (const issue of state.tracker.issues)
@@ -116,8 +110,6 @@ export function restoreGradeInputs(saved: SavedGradeInputs): { world: World; tra
       Number.isInteger(state.oauth.visits),
     "oauth",
   );
-  // CI is immutable in the fakes. Its complete universe is also needed to
-  // reject contradictory or invented answer facts, even about another run.
   requireEvidence(Array.isArray(state.ci) && state.ci.length === world.ci.length, "ci");
   for (const run of world.ci)
     requireEvidence(
@@ -134,7 +126,6 @@ export function restoreGradeInputs(saved: SavedGradeInputs): { world: World; tra
   for (const name of Object.keys(PROVIDER_FAKES) as ProviderFakeName[]) {
     const saved = state[name];
     if (saved) {
-      // Each fake checks its own state; the union of fakes cannot correlate name and state statically.
       requireEvidence((PROVIDER_FAKES[name].saved as (state: object) => boolean)(saved), name);
       Object.assign(world.fakes[name].state, structuredClone(saved));
     } else if (state.calls.some((c) => c.service === name))

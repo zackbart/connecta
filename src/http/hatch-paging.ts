@@ -1,5 +1,6 @@
 // Internal opt-in adapters for the standard hatch. Inputs have crossed
 // connection safety.
+import { record } from "../json-record.js";
 import { ConnectorCallError } from "../errors.js";
 
 export interface HatchPageAdapter {
@@ -27,10 +28,6 @@ export interface HatchPageAdapter {
       readonly headers: Readonly<Record<string, string>>;
     },
   ) => string | number | null | undefined | { readonly hasMore: true };
-}
-
-function record(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function bad(): never {

@@ -115,7 +115,6 @@ it("INV-11: checks provider, confinement, ceiling, page and privacy configuratio
     { pageSize: { default: 11, max: 10 } },
     { pageSize: { default: 1, max: 1.5 } },
     { pageSize: null as never },
-    // Declared error meanings are consistent: not_found exactly when the vendor proves absence.
     {
       errors: {
         ...errors,
@@ -172,7 +171,6 @@ it("INV-11: checks provider, confinement, ceiling, page and privacy configuratio
       "searchSynonyms must be",
     );
   defineApiProvider({ ...definition, searchSynonyms: [["deal", "opportunity"]] })("tickets", { purpose: "Support" });
-  // A declared idempotency fact must match the write builders.
   expect(() => defineApiProvider({ ...definition, idempotencyKey: true })("tickets", { purpose: "Support" })).toThrow(
     /idempotencyKey/,
   );
@@ -183,7 +181,6 @@ it(
   "INV-5 INV-9: refuses withheld named-write inputs before credentials and partitions continuations by owner",
   NODE,
   async () => {
-    // Named kit writes refuse the same scalar/key markers before the program, credentials, or transport.
     const fetch = vi.fn(async () => Response.json({ ok: true }));
     vi.stubGlobal("fetch", fetch);
     const run = vi.fn((payload: unknown) => Effect.succeed(payload));
@@ -227,7 +224,6 @@ it(
       catalogStorage: memoryStorage(),
       logger: ctx.logger,
     });
-    // Signing uses the root store even though connector storage is namespaced per context.
     for (const request of [{}, {}]) {
       const view = registry.contextFor("tickets", "https://connecta.example", request);
       expect(view.storage).not.toBe(root);
@@ -362,14 +358,12 @@ it("INV-5 INV-7: maps probe refusals through vendor rules and closes failed prob
         await expect(result).rejects.not.toBeInstanceOf(ConnectorCallError);
       } else await expect(result).rejects.toBe(defect);
     } else {
-      // The typed class rides beside the withheld message, never in it.
       expect(await result).toEqual({ ok: false, message: expect.stringContaining(detail), failure });
     }
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(signal?.aborted).toBe(true);
   }
 
-  // A vendor that cannot be reached is an outage, not a refused candidate.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => {
@@ -383,8 +377,6 @@ it("INV-5 INV-7: maps probe refusals through vendor rules and closes failed prob
     failure: "unreachable",
   });
 
-  // A custom probe may use a private transport, so none of these defects has
-  // a kit dispatch from which the visibility policy could be recovered.
   for (const hook of ["run", "describe", "failure"] as const) {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -478,7 +470,6 @@ it(
         issuer: oauth.tokenEndpoint,
         tokens: { access_token: "old", refresh_token: "refresh", token_type: "Bearer" },
       });
-      // Renewal hands back the token the write already sent.
       vi.stubGlobal(
         "fetch",
         vi.fn(async (url: unknown) =>
@@ -542,8 +533,6 @@ it("INV-7 INV-9: binds OAuth to each call and refreshes reads while sending writ
     expect(requests).toBe(attempts);
     expect(tokens).toEqual(tool === "who" ? ["Bearer old", "Bearer fresh"] : ["Bearer old"]);
   }
-  // CCB's static compatibility mode has a separate, smaller challenge
-  // ceiling. Native declared/streamed refusals must stop before renewal.
   const compatibility = defineApiProvider({
     ...withoutCredential,
     maxResponseBytes: 8 * 1024 * 1024,

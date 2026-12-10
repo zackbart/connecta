@@ -8,14 +8,19 @@ import { createTestConnecta } from "../helpers.js";
 
 const TEST_BASE = "https://connecta.test";
 const TEST_TOKEN = "test-token-123";
+const MODERN_PROTOCOL = "2026-07-28";
 
 let rpcId = 0;
 
 type RpcOptions = {
   baseUrl?: string;
   id?: number | string;
-  /** A named pool's agent endpoint: the request goes to `/agent/<pool>`. */
   agentPool?: string;
+  path?: string;
+  headers?: Record<string, string>;
+  modern?: boolean;
+  capabilities?: object;
+  clientInfo?: { name: string; version: string };
   query?: string;
   runtimeContext?: { waitUntil(promise: Promise<unknown>): void };
   signal?: AbortSignal;
@@ -64,8 +69,17 @@ export function mcpRpc(
     Accept: "application/json, text/event-stream",
   };
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
+  if (options.modern) {
+    const named = params as { name?: unknown; uri?: unknown } | undefined;
+    const name = method === "resources/read" ? named?.uri : named?.name;
+    headers["MCP-Protocol-Version"] = MODERN_PROTOCOL;
+    headers["Mcp-Method"] = method;
+    if (typeof name === "string") headers["Mcp-Name"] = name;
+  }
+  Object.assign(headers, options.headers);
+  const path = options.path ?? (options.agentPool ? `/agent/${options.agentPool}` : "/mcp");
   const request = new Request(
-    `${options.baseUrl ?? TEST_BASE}${options.agentPool ? `/agent/${options.agentPool}` : "/mcp"}${options.query ?? ""}`,
+    `${options.baseUrl ?? TEST_BASE}${path}${options.query ?? ""}`,
     {
       method: "POST",
       headers,
@@ -73,7 +87,16 @@ export function mcpRpc(
         jsonrpc: "2.0",
         id: options.id ?? ++rpcId,
         method,
-        params,
+        params: options.modern
+          ? {
+              ...(params as object),
+              _meta: {
+                "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL,
+                "io.modelcontextprotocol/clientCapabilities": options.capabilities ?? {},
+                ...(options.clientInfo ? { "io.modelcontextprotocol/clientInfo": options.clientInfo } : {}),
+              },
+            }
+          : params,
       }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     },
@@ -83,11 +106,6 @@ export function mcpRpc(
     : request;
 }
 
-/**
- * A response whose headers arrive now and whose body never closes after
- * `chunk`. `waiting` resolves once a read waits on the body; `cancelled`
- * records each cancellation of it.
- */
 export function stalledResponse(status: number, chunk: string) {
   const cancelled = vi.fn();
   let reading!: () => void;

@@ -124,10 +124,8 @@ describe("eval efficiency aggregates", () => {
       trial({ task: "a", repeat: 2 }),
       trial({ task: "b", repeat: 1 }),
       trial({ task: "b", repeat: 2, status: "fail" }),
-      // One infrastructure error leaves a single graded trial: no estimate.
       trial({ task: "c", repeat: 1 }),
       trial({ task: "c", repeat: 2, status: "error" }),
-      // Every trial N/A: excluded entirely.
       trial({ task: "d", repeat: 1, status: "skipped" }),
       trial({ task: "d", repeat: 2, status: "skipped" }),
     ];
@@ -300,7 +298,6 @@ it("counts errors up to the first downstream success and reports distractor call
   const discovery = { code: "search", calls: [{ name: "connecta.search", outcome: "ok" }] };
   const reached = { code: "reach", calls: [{ name: "connecta.call", outcome: "ok" }] };
   const code = (source: string, isError: boolean) => use("execute_code", isError, { input: { code: source } });
-  // Discovery and guides succeed without stopping the count.
   expect(
     errorsBeforeFirstDownstreamSuccess(
       [
@@ -314,14 +311,12 @@ it("counts errors up to the first downstream success and reports distractor call
       [],
     ),
   ).toBe(2);
-  // A program counts only once it reaches a downstream tool, even if it later failed.
   expect(
     errorsBeforeFirstDownstreamSuccess(
       [code("search", false), code("broken", true), code("reach", true), code("broken", true)],
       [discovery, reached],
     ),
   ).toBe(1);
-  // Native calls carry the listed address; local tools do not.
   const native = { native: { address: "ci.get_run", readOnly: true } };
   expect(
     errorsBeforeFirstDownstreamSuccess(
@@ -335,7 +330,6 @@ it("counts errors up to the first downstream success and reports distractor call
     ),
   ).toBe(1);
   expect(errorsBeforeFirstDownstreamSuccess([use("skills", false), use("call_tool", true)], [])).toBe(1);
-  // A retry of identical code: the later success must not credit the earlier failure.
   expect(
     errorsBeforeFirstDownstreamSuccess(
       [code("async () => 1", true), code("async () => 1", false)],
