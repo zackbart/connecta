@@ -214,7 +214,11 @@ Maintainer reads are sent only after the contract says `maintainer`, and each
 checks the role again when sent. Activity and Tokens keep their own permission
 gates. After a failed refresh a maintainer's page stays visible but inert
 under "Couldn't load configuration" with Retry, and sends nothing
-maintainer-only until the role is confirmed again. A credential or OAuth write
+maintainer-only until the role is confirmed again. A passive admission
+deadline keeps the last snapshot with a stale notice but disables privileged
+reads, connection writes and token actions until admission is valid again; a
+single connector's result cannot restore it. A 401 or 403 refusal, an identity
+change or sign-out clears the snapshot at once. A credential or OAuth write
 is sent only while the contract on screen allows it; otherwise its row says
 so. An answer with a different role clears everything read under the old one.
 
@@ -299,16 +303,17 @@ know the viewer changed (a Cloudflare Access switch, for example); the server
 authorizes every request as the viewer it admits.
 
 `GET /ui/api/config?connector=<id>` narrows the contract to one connector
-before any probe; an id outside the caller's view is a no-store 404, and the
-selector never widens access.
+before any probe; pools keep their declared tools, an id outside the caller's
+view is a no-store 404, and the selector never widens access.
 
 ### Live and cached reads
 
-`?live=cached`, which the browser uses for admission, runs no downstream status
-or catalog probe: `live.connectors` is `[]`, and absence means unobserved,
+For a maintainer, `?live=cached`, which the browser uses for admission, runs no
+downstream status or catalog probe: `live.connectors` is `[]`, and absence means unobserved,
 never healthy or failed. Cached metadata reads have 500 ms each and five
 seconds in all; a token-slot read failure still answers 503, and other optional
-reads degrade conservatively. Members get the same projection in either mode.
+reads degrade conservatively. Members get their usual projection, personal
+status probes included, in either mode.
 Cached matrix counts use vault metadata or a stored OAuth grant observation in
 each owner's partition, without refreshing or writing auth; an unreadable grant
 or a custom connector without that capability counts as unconfirmed zero, so
@@ -378,7 +383,8 @@ management also needs an interactive session. The connector auth routes,
 own partition, for a personal connector in their pool or an admitted personal
 grant owner whose grant a pooled connector uses. `/ui/oauth/<id>` gates each
 verb on its hooks: connect needs `startAuth`, `finishAuth` and `verifyState`,
-disconnect only `disconnectAuth`. Clearing or testing an empty partition is 409
+disconnect only `disconnectAuth`. Clearing or testing an empty partition is
+409 with `problem: "credential_required"`; clear's body is
 `{ "error": "no credential is stored to clear", "problem": "credential_required" }`.
 A stored value that cannot be read can still be cleared, the one action
 accepted beyond what `manage` lists. Public HTML shells and static assets carry
@@ -390,13 +396,18 @@ downstream probes. `GET /ui/connectors/:id` adds an optional `overlay` of
 complete classified tools, registration path, catalog age and last call under
 the reader's disclosure. Its status and catalog read has 8 seconds, or
 `discovery.probeTimeoutMs` when shorter (agent discovery keeps the full probe
-deadline). A row that times out carries `connector_timeout` and permissions but
-no credential card; any other failure is `connector_unavailable`. The connector
+deadline). When only the 8-second downstream read times out, the row can still
+carry an eligible credential card so the operator can fix the slot; when the
+whole row's deadline expires it carries `connector_timeout` and permissions but
+no credential card. Any other failure is `connector_unavailable`. The connector
 then shows **Not responding** with a fix prompt and Refresh.
 
 A live detail read records a status observation (state, problem code, tool
 count and time, nothing else) for that connector and viewer partition, so a
-personal connector's observation is one person's. It expires after 120 seconds
+personal connector's observation is one person's. Recording is best effort: a
+storage failure leaves the response usable. It starts only while the caller is
+still waiting, and a write that has started is awaited before the request
+settles, so nothing commits after the request ends. It expires after 120 seconds
 and lapses at once on a credential change, OAuth connect or disconnect, or
 catalog invalidation. `?observation=stored` answers from a current observation
 without probing, with `observedAgeMs` and `tools: []`; credential card, drift,
@@ -409,7 +420,9 @@ at most 12 detail requests per tab. Detail reads do not use
 memory, D1 and downstream quotas with agent traffic: each tab adds up to twelve
 concurrent downstream reads, and connectors on one vendor account share its
 rate limit. A `connector_timeout` row is read again only on Refresh, a full
-refresh or a mutation follow-up. Recovery never replays a mutation or starts
+refresh or a mutation follow-up, except that an explicit OAuth start polls its
+connector every two seconds for up to 30 seconds through `connector_timeout`
+and stops once connected. Recovery never replays a mutation or starts
 authorization.
 
 A credential connector's detail row can carry `verification: { outcome,

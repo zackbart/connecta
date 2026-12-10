@@ -291,8 +291,9 @@ ceiling; `page` is zero-based and exclusive with `offset`; keep `maxBytes`
 fixed while incrementing pages. Reassemble inside the program and return a
 reduction. A stash binds the admitted subject, principal, endpoint/pool,
 request origin, connector and tool; each page rechecks that binding and current
-authentication, grants and pool membership, and output a served write produced
-needs current write access to its address (`R4`). A mismatch, revoked access,
+authentication, grants and pool membership, and output whose retained or
+current served classification is a write needs current write access to its
+address, exact grants included (`R4`). A mismatch, revoked access,
 or unknown or expired id is `not_found`; a storage failure is `unavailable`.
 
 `connecta.skill(name)` resolves the same URI, compatibility name or bare
@@ -323,7 +324,8 @@ all-optional, are labeled `outputSchemaSource: "observed"`, merge in a
 process-local 256-entry cache that expires entries after 24 hours or when the
 tool definition changes, and always lose to a provider declaration. Inference
 stops at depth 6, 128 nodes, 48 properties per object, 32 array items and
-128-byte names, and discards `__proto__`, `constructor` and `prototype`. A
+128-byte names, and discards `__proto__`, `constructor` and `prototype`; a
+tool definition over 64 KiB or an observed schema over 16 KiB is ignored. A
 failed call learns nothing, an observation failure never fails a call, and
 nothing is persisted or sampled in the background.
 
@@ -549,8 +551,8 @@ served-write results. A result id is a handle, never a grant.
 **R4a.** Every result a run stashes (oversized calls, transferred reads, an
 oversized return) is unreadable from other requests until the run ends and its
 bytes pass the run's final secret set, including credentials and private
-arguments registered after they were stored, in raw, escaped, URL-encoded and
-base64 forms. Executors take no part. Paging inside the run works throughout.
+arguments registered after they were stored, in raw, JSON-escaped,
+URL-encoded and base64 forms and split across text blocks. Executors take no part. Paging inside the run works throughout.
 Stored bytes are never rewritten, so `totalBytes` and offsets issued in the run
 stay valid.
 
@@ -605,7 +607,9 @@ binding for 15 minutes and sealed as `R4a` says. A `note` says to read each
 with `connecta.result(resultId, { all: true })` in a new program instead of
 repeating it, or, if that fails `result_too_large`, to page from offset 0,
 checking `connecta.budget()` and returning the partial reduction and
-`nextOffset` before the budget runs out. At most 20 reads are kept; an entry
+`nextOffset` before the budget runs out, then resuming with the same id and
+offset in a new program. An id appears in `calls` only once its entry is
+stored, and the note only when one did. At most 20 reads are kept; an entry
 not stored within its deadline (1 s, or a quarter of the time left to answer)
 gets no id, so slow storage costs the retention, never the response. A write
 never gets a `resultId`; a successful run or a `budget_exceeded` run returns
@@ -622,7 +626,7 @@ and `_meta`; `connecta.emit(block)` forwards one entry of its `content`. The
 host emits its own snapshot taken before paging, so guest edits and later
 connector mutations change nothing. Only results within the 1 MiB inline cap
 keep blocks; presentation traversal stops at 64 levels, 32,768 values or the
-emission byte budget, and cycles, non-JSON values or those limits give an
+larger of the default and configured emission byte budgets, and cycles, non-JSON values or those limits give an
 unavailable-paging notice (no id, `totalBytes: 0`) while `data` stays usable.
 Data-only results and paged handles are `invalid_args`; for a retained write
 result the refusal includes its id and a paging call, so never repeat the
@@ -630,7 +634,7 @@ write for output.
 
 A guest-authored block is exactly `{ type: "text", text }` or
 `{ type: "image" | "audio", data, mimeType }`, all strings, nothing else; an
-image is `image/png`, `jpeg`, `gif` or `webp` with nonempty canonical base64.
+image is `image/png`, `image/jpeg`, `image/gif` or `image/webp` with nonempty canonical base64.
 An invalid block throws catchably and nothing is accepted. A program can never
 author a resource or link URI.
 
@@ -831,12 +835,14 @@ otherwise bounds pages per program
 with unpaired surrogates returns a handle without `resultId`; the call still
 succeeded. Capacity exhaustion or a storage failure returns a successful notice
 without `resultId`. A stashed read the guest never saw a handle for is given
-back once reassembled. Neither path reissues the call or changes a completed
+back once reassembled, at most three per run within one shared second; the
+rest, a write's stash and any handle the guest saw keep their capacity charge
+until they expire. Neither path reissues the call or changes a completed
 write's outcome.
 
 Over-bound arguments and other unpaged results fail catchably; a result names
 its address, an argument payload names none. QuickJS bounds each host-call
-message at 256 KiB (`X10`).
+message at 256 KiB (`X10`) and a whole return at 64 MiB.
 
 **L7.** Executions are admitted, not queued indefinitely, before any catalog or
 provider is built. A full queue (`Executor queue is full.`) or a wait past
