@@ -684,7 +684,7 @@ describe("every inline element renders as something, or is named (H9)", () => {
 // whole calls: CPU-bound, with no timing behavior,
 // and seconds long even on an idle machine. A loaded one ran them past
 // vitest's 5s default, so this is a hang guard, not a speed assertion.
-describe("round-3 review: outcomes by observed status, bounded copies, one final guard", { timeout: 60_000 }, () => {
+describe("default reads stay within the bridge budget", { timeout: 60_000 }, () => {
   it("refuses a default read past the bridge budget, and lets an explicit one through", async () => {
     const tabs = Array.from({ length: 2_000 }, (_, index) => ({
       tabProperties: { tabId: `t.${index}`, title: "題".repeat(100) },

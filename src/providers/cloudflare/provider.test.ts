@@ -910,7 +910,7 @@ describe("cloudflare() over a key", () => {
     expect(sent).toHaveLength(3);
   });
 
-  describe("default-deny pins (round 1, finding 1)", () => {
+  describe("a pinned connector denies operations it cannot verify", () => {
     const legacy = () => cloudflare("legacy", GLOBAL);
 
     it("INV-4: refuses unscoped operations a pin cannot verify, and admits only the reviewed few", async () => {
@@ -949,7 +949,7 @@ describe("cloudflare() over a key", () => {
     });
   });
 
-  describe("value safety (round 1, findings 2–4)", () => {
+  describe("value safety: header values and credential producers", () => {
     // The table's completeness, coverage, keeps, and refusal sweep run in the
     // shared harness (value-safety.node.test.ts); these are the regressions.
     it("INV-5: withholds every AI Search crawler header value in object/list and echoed configuration before fields (#890)", async () => {
@@ -1123,7 +1123,7 @@ describe("cloudflare() over a key", () => {
     expect(sent).toHaveLength(before);
   });
 
-  it("keeps billed, activating, and outbound POSTs out of the read tool (round 1, finding 5)", async () => {
+  it("keeps billed, activating, and outbound POSTs out of the read tool", async () => {
     const connector = cloudflare("cf", TOKEN);
     for (const path of [
       `/accounts/${ACCOUNT}/ai-search/namespaces/ns/instances/i1/search`,
@@ -1143,7 +1143,7 @@ describe("cloudflare() over a key", () => {
     expect(sent).toEqual([]);
   });
 
-  it("reads standard GraphQL variable declarations and defaults as declarations, not filters (finding 6)", async () => {
+  it("reads standard GraphQL variable declarations and defaults as declarations, not filters", async () => {
     const connector = cloudflare("cf", { ...TOKEN, pin: { zoneIds: [ZONE] } });
     respond = () => Response.json({ data: { viewer: { zones: [] } } });
     const query = (header: string) =>
@@ -1175,7 +1175,7 @@ describe("cloudflare() over a key", () => {
     expect(sent).toHaveLength(3);
   });
 
-  it("frames a Vectorize record list as NDJSON before validating it (finding 7)", async () => {
+  it("frames a Vectorize record list as NDJSON before validating it", async () => {
     const connector = cloudflare("cf", TOKEN);
     respond = () => envelope({ mutationId: "m1" });
     await connector.callTool(
@@ -1223,7 +1223,7 @@ describe("cloudflare() over a key", () => {
     expect(sent[0]!.body).toBe(body);
   });
 
-  it("bounds zone-ownership reads per call (finding 8)", async () => {
+  it("bounds zone-ownership reads per call", async () => {
     const connector = cloudflare("cf", { ...TOKEN, pin: { accountIds: [ACCOUNT] } });
     respond = (request) => envelope({ id: request.url.pathname.split("/").pop(), account: { id: ACCOUNT } });
     const zones = ["1", "2", "3", "4"].map((digit) => `"${digit.repeat(32)}"`).join(", ");
@@ -1239,8 +1239,8 @@ describe("cloudflare() over a key", () => {
     expect(sent.some((request) => request.url.pathname.endsWith("/graphql"))).toBe(false);
   });
 
-  describe("round 2 regressions", () => {
-    it("INV-4: checks every scoped GraphQL field's resolved filter on its own (finding 1)", async () => {
+  describe("pins check each GraphQL field and body account; redaction holds in every nested shape", () => {
+    it("INV-4: checks every scoped GraphQL field's resolved filter on its own", async () => {
       const connector = cloudflare("cf", { ...TOKEN, pin: { accountIds: [ACCOUNT], zoneIds: [ZONE] } });
       respond = () => Response.json({ data: { viewer: {} } });
       const bypasses: Array<[string, Record<string, unknown>]> = [
@@ -1280,7 +1280,7 @@ describe("cloudflare() over a key", () => {
       expect(sent.filter((request) => request.url.pathname.endsWith("/graphql"))).toHaveLength(1);
     });
 
-    it("refuses the bulk subscription payment secret and redacts custom-provider headers in either shape (finding 2)", async () => {
+    it("refuses the bulk subscription payment secret and redacts custom-provider headers in either shape", async () => {
       const connector = cloudflare("cf", TOKEN);
       const payment = await refusal(
         connector.callTool(
@@ -1305,7 +1305,7 @@ describe("cloudflare() over a key", () => {
       }
     });
 
-    it("redacts environment and binding values across Pages, Containers, Builds, and Workers, keeping names and types (finding 3)", async () => {
+    it("redacts environment and binding values across Pages, Containers, Builds, and Workers, keeping names and types", async () => {
       const connector = cloudflare("cf", TOKEN);
       const cases: Array<[string, unknown, (data: any) => void]> = [
         [
@@ -1371,7 +1371,7 @@ describe("cloudflare() over a key", () => {
     });
   });
 
-  describe("round 3 regressions", () => {
+  describe("pinned GraphQL runs one operation; URL Scanner captures are refused and headers redacted", () => {
     it("INV-4: runs one GraphQL operation per document under a pin, with its own defaults and every fragment it reaches", async () => {
       const connector = cloudflare("cf", { ...TOKEN, pin: { accountIds: [ACCOUNT], zoneIds: [ZONE] } });
       respond = () => Response.json({ data: { viewer: { zones: [] } } });
@@ -1488,7 +1488,7 @@ describe("cloudflare() over a key", () => {
     });
   });
 
-  describe("round 3 regressions (#801 consolidated detector)", () => {
+  describe("the consolidated credential detector redacts nested secrets (#801)", () => {
     it("INV-5: redacts webhook destinations, database and storage credentials, and transform header values", async () => {
       const connector = cloudflare("cf", TOKEN);
       const read = async (path: string, result: unknown) => {

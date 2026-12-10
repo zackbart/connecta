@@ -65,7 +65,7 @@ function failure(pending: Promise<unknown>): Promise<unknown> {
   );
 }
 
-describe("an error code after dispatch is no refusal (round 11)", () => {
+describe("an error code after dispatch is no refusal", () => {
   it("INV-9: a direct guarded POST answered 200 whose mapper throws rate_limited is unknown, each time", async () => {
     let sent = 0;
     const send = guardedFetch({
@@ -655,7 +655,7 @@ function brokenResult(mode: "output" | "invalidParams") {
   return { state, connector, registry };
 }
 
-describe("a remote MCP write that was sent: no JSON-RPC error or output verdict is a refusal (round 11)", () => {
+describe("a remote MCP write that was sent: no JSON-RPC error or output verdict is a refusal", () => {
   it.each([
     ["a failed output validation", "output"],
     ["a server's -32602 for a malformed result", "invalidParams"],
@@ -856,7 +856,7 @@ describe("a remote MCP write that was sent: no JSON-RPC error or output verdict 
   });
 });
 
-describe("an operation hint grants no retry credit (round 11)", () => {
+describe("an operation hint grants no retry credit", () => {
   it("INV-9: two direct Sheets update_values writes that time out after delivery are each unknown", async () => {
     const id = crypto.randomUUID();
     const origin = `${inject("evidenceHttpServer")}/${id}`;
@@ -908,7 +908,7 @@ function catchingProgram(
   });
 }
 
-describe("a served write's unknown outcome is final before any advice (round 12)", () => {
+describe("a served write's unknown outcome is final before any advice", () => {
   /**
    * A custom connector (neither api() nor remoteMcp()) that applies each
    * call, counted in `applied`, and then throws `failure`.
@@ -968,7 +968,7 @@ describe("a served write's unknown outcome is final before any advice (round 12)
   );
 });
 
-describe("a write's input_required suspension is no proof the handler never ran (round 12)", () => {
+describe("a write's input_required suspension is no proof the handler never ran", () => {
   /** A real SDK server whose tools suspend for input after `create_item` applied. */
   function suspending() {
     const state = { applied: 0 };
@@ -1016,7 +1016,7 @@ describe("a write's input_required suspension is no proof the handler never ran 
   });
 });
 
-describe("refusal evidence holds only for its whole logical call (round 13)", () => {
+describe("refusal evidence holds only for its whole logical call", () => {
   const stripeWrite = (id: string) => ({ method: "DELETE", path: `/v1/customers/${id}` });
 
   /** A Stripe connection whose odd-numbered requests delete and even-numbered ones are refused 429. */
@@ -1125,7 +1125,7 @@ describe("refusal evidence holds only for its whole logical call (round 13)", ()
   });
 });
 
-describe("a logical call's identities are captured when they run (round 14)", () => {
+describe("a logical call's identities are captured when they run", () => {
   const stripeWrite = { method: "DELETE", path: "/v1/customers/cus_2" };
 
   /** Stripe, behind a vault, whose odd-numbered requests apply and even-numbered ones are refused 429. */
@@ -1292,7 +1292,7 @@ describe("a logical call's identities are captured when they run (round 14)", ()
   });
 });
 
-describe("a logical call's identities are bound to the objects that own them (round 15)", () => {
+describe("a logical call's identities are bound to the objects that own them", () => {
   const stripeWrite = { method: "DELETE", path: "/v1/customers/cus_2" };
 
   /** Stripe behind a vault: side requests apply, every Stripe request is refused 429. */
@@ -1433,7 +1433,7 @@ describe("a logical call's identities are bound to the objects that own them (ro
   });
 });
 
-describe("a write's MCP isError is a 2xx reply, never a known failure (round 13)", () => {
+describe("a write's MCP isError is a 2xx reply, never a known failure", () => {
   /** A real SDK server whose write applies, then answers isError over HTTP 200. */
   function erroring() {
     const state = { applied: 0, statuses: [] as number[] };
@@ -1479,7 +1479,7 @@ describe("a write's MCP isError is a 2xx reply, never a known failure (round 13)
   });
 });
 
-describe("key-reuse advice needs its key to protect the whole logical call (round 16)", () => {
+describe("key-reuse advice needs its key to protect the whole logical call", () => {
   const KEY_ADVICE = /cannot repeat the write|Reusing it|recovery\.idempotencyKey/;
   const create = (name: string, idempotencyKey?: string) => ({
     method: "POST",

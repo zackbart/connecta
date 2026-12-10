@@ -89,7 +89,6 @@ describe("deployment shapes", () => {
     ]) {
       expect(readme).toContain(pin);
     }
-    expect(readme).toContain("npx alchemy deploy --stage production");
   });
 
   // Both shapes carry the whole operator feature set — sign-in, vault, access

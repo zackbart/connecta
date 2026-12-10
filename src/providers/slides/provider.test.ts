@@ -553,7 +553,7 @@ describe("get_page and list_layouts: every page, element, and layout is reachabl
   });
 });
 
-describe("round three: content-bound cursors, the notes master, bounded replies and links", { timeout: 60_000 }, () => {
+describe("text and list cursors are bound to their content, connector and caller", { timeout: 60_000 }, () => {
   const letters = (length: number, from = 0) =>
     Array.from({ length }, (_, index) => String.fromCharCode(97 + ((index + from) % 26))).join("");
 
@@ -672,7 +672,7 @@ describe("round three: content-bound cursors, the notes master, bounded replies 
   });
 });
 
-describe("round four: nested reply ids, and every write result bounded", () => {
+describe("bounded write results keep every nested reply id", () => {
   beforeEach(() => {
     installOwnedTransport();
   });
@@ -704,7 +704,7 @@ describe("round four: nested reply ids, and every write result bounded", () => {
   });
 });
 
-describe("comments: the read path (#696)", { timeout: 60_000 }, () => {
+describe("comment reads page each thread once and refuse incomplete views (#696)", { timeout: 60_000 }, () => {
   it("refuses a reply in any other view mode rather than pass off a list that may be missing threads", async () => {
     route = () => ({ body: { ...COMMENT_DECK, commentsViewMode: "COMMENTS_VIEW_MODE_OMITTED", comments: [] } });
     const failure = await call(connection(), "list_comments", { presentationId: "deck1" }).catch((error) => error);
@@ -758,7 +758,7 @@ describe("comments: the read path (#696)", { timeout: 60_000 }, () => {
   });
 });
 
-describe("comments: writes (#696)", () => {
+describe("comment writes use the one Slides anchor for their target (#696)", () => {
   beforeEach(() => {
     installOwnedTransport();
   });
@@ -1019,7 +1019,7 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
   });
 });
 
-describe("comments: full JSON through the hatch (#696)", { timeout: 60_000 }, () => {
+describe("the hatch returns comments as full JSON within its boundaries (#696)", { timeout: 60_000 }, () => {
   it("INV-4: the hatch preserves HTML and anchors while named comment fields narrow each item", async () => {
     route = () => ({ body: COMMENT_DECK });
     const c = connection();
@@ -1063,7 +1063,7 @@ describe("comments: full JSON through the hatch (#696)", { timeout: 60_000 }, ()
   });
 });
 
-describe("comments: a thread whose anchors alone pass one result (#696)", () => {
+describe("a thread whose anchors alone pass one result keeps every id and save state (#696)", () => {
   it("INV-5 INV-9: hatch batches retain every id and report independent comment saves, including missing state", async () => {
     installOwnedTransport();
     const c = connection();

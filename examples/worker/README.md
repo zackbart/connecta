@@ -70,13 +70,12 @@ the Worker script and every binding, the one D1 database, the Worker Loader,
 the vars and secrets, the Worker-level Access application with Managed OAuth,
 and [the agent bypass](#let-agents-through-access). Each deploy reconciles all
 of them, so change the stack and redeploy instead of editing these resources in
-the dashboard. Install `alchemy@2.0.0-beta.87`, `@alchemy.run/cloudflare@2.0.0-beta.87`,
-`effect@4.1.7`, `@effect/platform-node@4.1.7`, and `@effect/sql-d1@4.1.7` at
-exact versions. Effect and every `@effect/*` package must match connecta's own
-exact pin; check `npm ls effect` for one resolved copy. Alchemy's CLI needs
-Node 24.11.1 or later, although the deployed Worker does not. Inside the connecta
-repository these are already development dependencies; a copied deployment
-installs them as [below](#copied-into-its-own-repository).
+the dashboard. Alchemy and Effect install at exact versions: inside the
+connecta repository they are already development dependencies, and a copied
+deployment installs them as [below](#copied-into-its-own-repository). Effect and
+every `@effect/*` package must match connecta's own exact pin; check
+`npm ls effect` for one resolved copy. Alchemy's CLI needs Node 24.11.1 or
+later, although the deployed Worker does not.
 
 Before the first deploy, edit `alchemy.run.ts`:
 
@@ -395,11 +394,9 @@ stack:
 }
 ```
 
-`@cloudflare/codemode` is the optional peer behind `execute_code`, declared in
-connecta's manifest but never installed with it, and published as
-`^0.4.4 || ^0.5.0`: install a version inside that and npm stays quiet, install
-one outside and npm says so at install time instead of leaving a Worker to
-discover the skew in production ([#376](https://github.com/zackbart/connecta/issues/376)).
+`@cloudflare/codemode` is the optional peer behind `execute_code`, never
+installed with connecta. Its supported range is `peerDependencies` in
+connecta's `package.json`; npm reports a version outside it at install time.
 
 `cloudflareAccessAuth()` has no dependency of its own. This Worker example has
 no Clerk import, secret, package, or fallback provider. Docker deployments keep

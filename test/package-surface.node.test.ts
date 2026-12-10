@@ -273,13 +273,6 @@ describe("public package boundary", () => {
       satisfiesCaretRange(resolved ?? "", published ?? ""),
       `locked @cloudflare/codemode ${resolved} is outside the published ` + `peer range ${published}`,
     ).toBe(true);
-    // A range in the manifest and a different one in the prose a deployment
-    // follows is the same drift one file over.
-    const doc = join("examples", "worker", "README.md");
-    expect(
-      readFileSync(join(ROOT, doc), "utf8"),
-      `${doc} does not state the published @cloudflare/codemode range`,
-    ).toContain(published);
   });
 
   // Transforms and loads every provider module cold: CPU-bound, with no timing
