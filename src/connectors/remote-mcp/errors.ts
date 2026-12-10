@@ -48,7 +48,6 @@ import {
 import type { ConnectorContext } from "../../types.js";
 import type { OAuthStep } from "./oauth.js";
 import type { RemoteMcpRuntime, RemoteMcpShared } from "./runtime.js";
-import { orAbsent } from "../../failure.js";
 
 /**
  * An `authorize_connector` start message for a failure: its text, which has
@@ -160,10 +159,13 @@ export function downstreamCallError(
     let message = `The downstream service answered HTTP ${status}.`;
     if (error instanceof SdkHttpError && status < 500 && typeof error.data.text === "string") {
       message = error.message;
-      const text = error.data.text;
-      const body = orAbsent(() => JSON.parse(text));
-      const detail = body?.message ?? body?.error?.message ?? body?.error_description;
-      if (typeof detail === "string") message = detail;
+      try {
+        const body = JSON.parse(error.data.text);
+        const detail = body?.message ?? body?.error?.message ?? body?.error_description;
+        if (typeof detail === "string") message = detail;
+      } catch {
+        // Non-JSON MCP refusals retain only a bounded diagnostic.
+      }
     }
     return new ConnectorCallError(
       status === 401 && !(error instanceof RegistrationRejectedError)

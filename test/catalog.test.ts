@@ -94,7 +94,7 @@ describe("schemaObjectKeys follows the rendered schema", () => {
     properties,
     ...(required ? { required } : {}),
   });
-  const schemas: JsonSchema[] = [
+  const described: JsonSchema[] = [
     object({ a: { type: "string" }, b: { type: "number" } }, ["b", "undeclared"]),
     object({ "kebab-key": { type: "string" } }, ["kebab-key"]),
     { properties: { a: {} } },
@@ -107,6 +107,8 @@ describe("schemaObjectKeys follows the rendered schema", () => {
       $defs: { B: object({ a: { type: "string" } }, ["a"]) },
     },
     { ...object({ own: { type: "string" } }, ["own"]), allOf: [object({ a: {} })] },
+  ];
+  const undescribed: JsonSchema[] = [
     { allOf: [object({ a: {} })], oneOf: [object({ b: {} }), { type: "string" }] },
     { allOf: [object({ a: {} }), { type: "string" }] },
     { allOf: [object({ a: {} }), { $ref: "#/$defs/R" }], $defs: { R: { $ref: "#/$defs/R" } } },
@@ -125,16 +127,19 @@ describe("schemaObjectKeys follows the rendered schema", () => {
     {},
   ];
 
-  it.each(schemas.map((schema) => [JSON.stringify(schema), schema] as const))("%s", (_label, schema) => {
-    const keys = schemaObjectKeys(schema);
-    if (keys) expect(keys).toEqual(renderedKeys(compactSchema(schema)));
-  });
+  it.each(described.map((schema) => [JSON.stringify(schema), schema] as const))(
+    "lists the rendered keys of %s",
+    (_label, schema) => {
+      expect(schemaObjectKeys(schema)).toEqual(renderedKeys(compactSchema(schema)));
+    },
+  );
 
-  it("covers both object shapes and shapes with no key list", () => {
-    const described = schemas.filter((schema) => schemaObjectKeys(schema) !== undefined).length;
-    expect(described).toBeGreaterThan(5);
-    expect(schemas.length - described).toBeGreaterThan(5);
-  });
+  it.each(undescribed.map((schema) => [JSON.stringify(schema), schema] as const))(
+    "lists no keys for %s",
+    (_label, schema) => {
+      expect(schemaObjectKeys(schema)).toBeUndefined();
+    },
+  );
 });
 
 describe("compactSchema $ref handling", () => {

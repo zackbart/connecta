@@ -74,7 +74,7 @@ import {
   assertDownstreamOutputSafe,
   type DownstreamInputResult,
 } from "./downstream-input-context.js";
-import { bestEffort, orAbsent } from "./failure.js";
+import { bestEffort } from "./failure.js";
 
 function defined<T extends object>(values: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
   return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as {
@@ -1170,12 +1170,14 @@ export class InvocationService {
             return undefined;
           }
           observedResult = attempt.value.observed.data;
-          const observed = observedResult;
-          const serialized =
-            attempt.value.observed.format === "text" && typeof observed === "string"
-              ? observed
-              : orAbsent(() => JSON.stringify(observed));
-          if (serialized !== undefined) resultBytes = new TextEncoder().encode(serialized).byteLength;
+          const observed = attempt.value.observed;
+          bestEffort(() => {
+            const serialized =
+              observed.format === "text" && typeof observed.data === "string"
+                ? observed.data
+                : JSON.stringify(observed.data);
+            if (serialized !== undefined) resultBytes = new TextEncoder().encode(serialized).byteLength;
+          });
           valueFormat = attempt.value.observed.format;
           rawResult = attempt.value.raw;
           result = context.unwrapResult ? observedResult : rawResult;
