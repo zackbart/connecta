@@ -49,7 +49,6 @@ export function trackRemoteClientRequest(secrets: SentSecrets, input: RequestInf
       secrets.identifier(form.get("client_id") ?? "");
       secrets.secret(secret);
     }
-    // RFC 7009 uses token, rather than the token endpoint's refresh_token.
     const token = form.get("token");
     if (token) secrets.add(token);
   }
@@ -124,7 +123,6 @@ export function downstreamRedirectUri(baseUrl: string, publicUrl: string | undef
   return `${clientId ? new URL(clientId).origin : baseUrl.replace(/\/$/, "")}/oauth/callback/${id}`;
 }
 
-// Built-in declarations only, with no credentials or provider-controlled document bytes.
 const documents = new WeakMap<Connector, { scope?: string }>();
 export function declareSelfHostedClient(connector: Connector, scope?: string): void {
   documents.set(connector, scope === undefined ? {} : { scope });

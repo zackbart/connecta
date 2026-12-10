@@ -72,8 +72,6 @@ export function jwksKeys(url: string): JwksLookup {
         if (signal.aborted) return Effect.fail(signal.reason);
         const now = Date.now();
         const elapsed = performance.now();
-        // workerd drops a cancelled invocation's I/O without running its
-        // callbacks, so a fetch that outlived every bound is no longer running.
         const superseded = pending && elapsed > pending.abandonAfter ? pending.outcomes : [];
         if (superseded.length > 0) pending = undefined;
         if (!pending) {

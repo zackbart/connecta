@@ -1,13 +1,3 @@
-// The Effect face of bounded admission (src/executor-admission.ts).
-//
-// AdmissionController is a published class, and its declaration — private
-// member names included — is part of what ships, so its Effect program cannot
-// hang off a new field or method. The class hands that program here from a
-// static block instead: the one place outside its instance methods that may
-// read its private bookkeeping, and one that emits nothing into the `.d.ts`.
-// Promise callers keep `acquire()`, which runs the same program through
-// runEdge; Effect callers come through this module and never see a Promise.
-
 import { Effect } from "effect";
 import type { AdmissionController, AdmissionLease, ExecutorAdmissionError } from "../executor-admission.js";
 

@@ -765,6 +765,28 @@ export function sqlStorageContract(open: () => Promise<SqlFixture>): void {
     await activity.record(event(5, { occurredAt: "2026-07-26T12:00:00.000Z" }));
     expect((await activity.list!({ limit: 10 })).events.map((entry) => entry.id)).toEqual([id(5)]);
   });
+
+  it("prunes a bounded batch of expired rows per write, so writes catch up on a backlog", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-07-27T00:00:00.000Z") });
+    const db = await open();
+    const backlog = db.activity({ retentionDays: 30 });
+    for (let index = 0; index < 20; index++) {
+      await backlog.record(event(index, { occurredAt: "2026-07-20T00:00:00.000Z" }));
+    }
+    const activity = db.activity({ retentionDays: 1 });
+    await activity.record(event(30, { occurredAt: "2026-07-26T12:00:00.000Z" }));
+    expect((await backlog.list!({ limit: 50 })).events).toHaveLength(5);
+    await activity.record(event(31, { occurredAt: "2026-07-26T12:00:00.000Z" }));
+    expect((await backlog.list!({ limit: 50 })).events.map((entry) => entry.id)).toEqual([id(31), id(30)]);
+  });
+
+  it("keeps the friction of a successful call that has no error code", async () => {
+    const activity = (await open()).activity();
+    await activity.record(event(1, { friction: "result_too_large" }));
+    const [entry] = (await activity.list!({ limit: 1 })).events;
+    expect(entry).toMatchObject({ outcome: "success", friction: "result_too_large" });
+    expect(entry!.errorCode).toBeUndefined();
+  });
 }
 
 /** The 0.28 example's activity table: no actor_namespace, friction, or approval. */

@@ -274,3 +274,30 @@ describe.skipIf(!nativeLoader)("Worker shutdown on the native Worker Loader", ()
     expect(executor.admissionSnapshot?.()).toMatchObject({ active: 0, queued: 0, closed: true });
   });
 });
+
+it("INV-7: observes a custom executor's late failure and its logs after the caller's run already lost a race", async () => {
+  const controller = new AbortController();
+  let fail!: (error: unknown) => void;
+  const executor: Executor = {
+    execute: () =>
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+  };
+  const observed = vi.fn();
+  const pending = runEdge(
+    executorProgram(executor, "async () => 1", [], {
+      result: vi.fn(),
+      error: observed,
+      interrupted: vi.fn(),
+    }),
+    { signal: controller.signal },
+  ).catch((error: unknown) => error);
+  await Promise.resolve();
+  controller.abort(new Error("caller left"));
+  await pending;
+  const late = { error: "late", logs: ["prefix"] };
+  fail(late);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(observed).toHaveBeenCalledExactlyOnceWith(late);
+});

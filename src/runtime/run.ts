@@ -1,28 +1,6 @@
-// The one place an Effect becomes a Promise.
-//
-// Connecta's published surface is Promise-shaped and stays that way; Effect is
-// an implementation detail behind it. Every edge where a fiber starts runs
-// through this module, so the rules for that crossing live in one file instead
-// of being re-derived at each call site — and test/purity.node.test.ts fails if any
-// other file under src/ calls Effect.run*, runFork, forkDaemon, or
-// ManagedRuntime.make.
-//
-// Two things the stock runners get wrong for this codebase:
-//
-// - The default MixedScheduler yields through setImmediate, which vitest's
-//   fake timers replace. A fiber that yields under vi.useFakeTimers() then
-//   waits for a timer tick nobody advances. Yielding through a microtask keeps
-//   fibers moving under fakes, and Workers never had setImmediate to begin
-//   with. The cost is that a fiber never yields to I/O, which is why CPU-heavy
-//   work stays out of Effect loops.
-// - Effect.runPromise rejects an interrupted fiber with a generic "All fibers
-//   interrupted without error". Callers of withDeadline today see the abort
-//   reason the caller chose, and runEdge keeps it that way.
-
 import { Cause, Context, Duration, Effect, Exit, Scheduler, type Scope, type Fiber } from "effect";
 import type { DeadlineOptions } from "../timeout.js";
 
-/** Yield to the scheduler through the microtask queue, never a timer. */
 function setMicrotask(task: () => void): () => void {
   let cancelled = false;
   queueMicrotask(() => {
@@ -33,7 +11,6 @@ function setMicrotask(task: () => void): () => void {
   };
 }
 
-/** The scheduler every edge-run fiber uses; see the header for why. */
 const microtaskScheduler: Scheduler.Scheduler = new Scheduler.MixedScheduler("async", setMicrotask);
 
 const runExit = Effect.runPromiseExitWith(Context.make(Scheduler.Scheduler, microtaskScheduler));
@@ -89,9 +66,6 @@ export async function runEdge<A, E>(effect: Effect.Effect<A, E>, options: EdgeOp
  */
 export function fromSignal(signal: AbortSignal): Effect.Effect<never, unknown> {
   return Effect.callback<never, unknown>((resume) => {
-    // Remove the listener on every path, firing included. `once` already
-    // drops it from a real AbortSignal, but the cleanup below runs only on
-    // interruption, and a signal-shaped wrapper sees no removal otherwise.
     const onAbort = () => {
       signal.removeEventListener("abort", onAbort);
       resume(Effect.fail(abortReason(signal)));
@@ -123,18 +97,11 @@ export function withDeadlineEffect<A, E, R>(
   options: DeadlineOptions,
 ): Effect.Effect<A, unknown, R> {
   return Effect.suspend(() => {
-    // Do not dispatch work that already lost its caller. The operation is the
-    // first race contender and can finish before the abort contender starts.
     if (options.signal?.aborted) return Effect.fail(abortReason(options.signal));
     const controller = new AbortController();
     const forwardAbort = () => controller.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", forwardAbort, { once: true });
     if (options.signal?.aborted) forwardAbort();
-    // One race, not a race nested in a race: every contender is a forked
-    // fiber, and forks are most of what a deadline costs (P1-S02 measured
-    // about 2µs per raceFirst). Fork order is unchanged — operation, abort,
-    // timer — and the timer still aborts the signal before anything is
-    // interrupted, so the abort contender wins with the labelled reason.
     const contenders: Array<Effect.Effect<A, unknown, R>> = [
       Effect.suspend(() => operation(controller.signal)),
       fromSignal(controller.signal),

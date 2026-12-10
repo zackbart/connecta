@@ -3,7 +3,6 @@ import { decodeJwt, type JwtResult, type KeyResolver, maxJwtLength, verifyRs256J
 import { decodeBase64url } from "../bytes.js";
 import { authCall, authFlow, authMethod } from "./native.js";
 import { jwksKeys, keyResolver, validJwtTime } from "./jwks-keys.js";
-// Built-in workload credentials: Web APIs only; no SDK or platform import.
 import type { ResolvedAgent } from "../agent-config.js";
 import { AGENT_NAMESPACE, agentSubjectId, trustAgentProvider } from "../agent-identity.js";
 import { withAuthenticationDeadline } from "../auth-admission.js";

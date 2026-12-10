@@ -15,9 +15,6 @@ import {
   authValue,
   registerAuth,
 } from "./native.js";
-// Clerk as the OAuth 2.1 authorization server; connecta is the resource server.
-// Single tenant, no tenant-tag requirement, optional organizationId,
-// allowedDomains, and gate() with ~60s identity caching.
 
 import { decodeJwt } from "@zackbart/edge-auth";
 import { failureRecord, logFailure, type AuthDenialReason } from "../operator-record.js";
@@ -93,21 +90,6 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, mcp-protocol-version",
 };
 
-/**
- * Clerk Frontend API origin, derived from pk_(test|live)_<b64 domain>.
- *
- * The key is operator config, and a key that cannot yield an origin is a
- * structural mistake: it throws here, at construction, in the same voice as the
- * `allowedDomains` checks. Left unvalidated, `atob` raises a bare
- * `InvalidCharacterError` from inside the returned object — which, on a
- * deployment that builds per request (the Workers shape), turns every route
- * including `/health` into a 500 with a stack that names base64 rather than the
- * environment variable the operator has to fix.
- *
- * The rejected value is never quoted back. A publishable key is public, but the
- * commonest way to land here is pasting the *secret* key into the publishable
- * slot, and a startup error is a log line.
- */
 function fapiUrl(publishableKey: string): string {
   const shape =
     " Copy the publishable key from the Clerk dashboard: `pk_test_` or " +
@@ -125,7 +107,6 @@ function fapiUrl(publishableKey: string): string {
   } catch {
     throw new Error("clerkAuth: `publishableKey` does not carry decodable base64." + shape);
   }
-  // Clerk terminates the encoded domain with `$`; everything else is the host.
   const domain = decoded.replace(/\$$/, "");
   if (!isDomain(domain)) {
     throw new Error("clerkAuth: `publishableKey` does not decode to a Frontend API domain." + shape);
@@ -136,26 +117,16 @@ function fapiUrl(publishableKey: string): string {
 const GATE_ALLOWED_TTL_MS = 60 * 1000;
 const GATE_FORBIDDEN_TTL_MS = 30 * 1000;
 const BACKEND_LOOKUP_TIMEOUT_MS = 10_000;
-// Per organization-mode clerkAuth/isolate, shared by membership and the extra
-// opaque verification. Clerk's quota is per instance (100/10s development,
-// 1,000/10s production), not per deployment. These cap bursts, not request
-// rates: ingress rate limiting must protect the shared quota. No queue or
-// request-owned object is retained; only counters and a backoff timestamp.
+// Upstream: https://clerk.com/docs/guides/how-clerk-works/system-limits the Backend API quota is per Clerk instance, so these caps bound bursts, not rates
 const ORGANIZATION_MAX_BACKEND_LOOKUPS = 16;
 const ORGANIZATION_MAX_BACKEND_LOOKUPS_PER_IDENTITY = 2;
 const BACKEND_RETRY_DEFAULT_MS = 10_000;
 const BACKEND_RETRY_MAX_MS = 60_000;
-// A user-filtered membership list holds at most one row, and a token
-// verification describes one token.
 const MAX_BACKEND_RESPONSE_BYTES = 65_536;
 const ACTIVITY_LABEL_TTL_MS = 5 * 60 * 1000;
 const ACTIVITY_LABEL_MISS_TTL_MS = 30 * 1000;
 const ACTIVITY_LABEL_LOOKUP_TIMEOUT_MS = 1_250;
 const ACTIVITY_LABEL_MAX_IN_FLIGHT = 8;
-// Per clerkAuth instance. This is deliberately fixed rather than an operator
-// knob: admission correctness never depends on retaining an entry, and 1,024
-// keeps the common steady identity set hot without letting one-off denied
-// identities define the isolate's lifetime memory footprint.
 const GATE_CACHE_MAX_IDENTITIES = 1_024;
 const ACTIVITY_LABEL_MAX_LENGTH = 160;
 
@@ -183,7 +154,6 @@ function cleanActivityLabel(value: string | null | undefined): string | undefine
   return Array.from(compact).slice(0, ACTIVITY_LABEL_MAX_LENGTH).join("");
 }
 
-/** Prefer a person's name, then a verified primary email, then username. */
 function activityLabelForUser(user: ClerkUser): string | undefined {
   const fullName = user.fullName ?? [user.firstName, user.lastName].filter(Boolean).join(" ");
   const primary = user.emailAddresses?.find(
@@ -192,24 +162,8 @@ function activityLabelForUser(user: ClerkUser): string | undefined {
   return cleanActivityLabel(fullName) ?? cleanActivityLabel(primary?.emailAddress) ?? cleanActivityLabel(user.username);
 }
 
-/**
- * One label of a domain: ASCII letters/digits, interior hyphens only, 63
- * characters at most. ASCII-only is deliberate — an internationalized domain
- * must be in its punycode (`xn--…`) form, so a Unicode confusable can neither be
- * typed into the allowlist nor arrive in an email address and pass for a domain
- * the operator cannot tell from theirs by eye.
- */
 const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-/**
- * Is this string a domain, before any case folding? Both sides of the
- * comparison — the operator's allowlist entries and the domain read off a
- * user's email — are checked against this one grammar, so neither side can be
- * *repaired* into a match by the normalization that follows: `"acme.com\n"` and
- * `" acme.com"` are malformed, not `acme.com`, and an `akme.com` spelled with a
- * U+212A KELVIN SIGN is rejected here rather than folded to plain ASCII `k` by
- * `toLowerCase`.
- */
 function isDomain(domain: string): boolean {
   return (
     domain.length > 0 &&
@@ -219,20 +173,12 @@ function isDomain(domain: string): boolean {
   );
 }
 
-/**
- * Validate and lowercase `allowedDomains` at construction. Everything here
- * throws rather than dropping the entry: an allowlist that does not say what
- * its author meant is invisible until the day it admits the wrong caller.
- */
 function normalizeAllowedDomains(value: readonly string[] | undefined): ReadonlySet<string> | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) {
     throw new Error("clerkAuth: `allowedDomains` must be an array of domains.");
   }
   if (value.length === 0) {
-    // Fail-closed, an empty list admits nobody and the deployment is dead on
-    // arrival; read as "no restriction", it is the one shape here that fails
-    // OPEN. Neither is what anyone meant to write.
     throw new Error(
       "clerkAuth: `allowedDomains` is empty. List at least one domain, or " +
         "drop the option to admit every authenticated user.",
@@ -243,9 +189,6 @@ function normalizeAllowedDomains(value: readonly string[] | undefined): Readonly
     if (typeof entry !== "string") {
       throw new Error(`clerkAuth: \`allowedDomains\` entry ${JSON.stringify(entry)} is not a string.`);
     }
-    // Surrounding whitespace is the one thing forgiven, and only here: this is
-    // operator config read at construction, where a stray space is a typo the
-    // operator can see in the throw. Nothing is forgiven on the email side.
     const domain = entry.trim();
     if (!isDomain(domain)) {
       const hint = domain.includes("@") ? " Write the domain alone, with no `@` and no local part." : "";
@@ -259,7 +202,6 @@ function normalizeAllowedDomains(value: readonly string[] | undefined): Readonly
   return domains;
 }
 
-/** No wildcard or implicit all-clients mode for unbound OAuth tokens. */
 function normalizeOAuthClientIds(value: readonly string[] | undefined): ReadonlySet<string> {
   if (value === undefined) return new Set();
   if (!Array.isArray(value)) {
@@ -278,10 +220,6 @@ function normalizeOAuthClientIds(value: readonly string[] | undefined): Readonly
   return new Set(value);
 }
 
-/**
- * Checked at construction because the ID becomes a Backend API path segment,
- * and a typo would otherwise refuse every person at request time.
- */
 function normalizeOrganizationId(value: string | undefined, allowedOAuthClientIds: ReadonlySet<string>) {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !/^org_[A-Za-z0-9_]{27}$/.test(value)) {
@@ -290,9 +228,6 @@ function normalizeOrganizationId(value: string | undefined, allowedOAuthClientId
         "the Clerk dashboard: `org_` followed by 27 letters and digits.",
     );
   }
-  // On a shared instance every deployment's OAuth clients and tokens come
-  // from one issuer, so the resource-bound audience is what keeps a token for
-  // one deployment out of another. An unbound-token fallback removes it.
   if (allowedOAuthClientIds.size > 0) {
     throw new Error(
       "clerkAuth: `organizationId` requires resource-bound OAuth tokens. Remove " +
@@ -302,11 +237,6 @@ function normalizeOrganizationId(value: string | undefined, allowedOAuthClientId
   return value;
 }
 
-/**
- * Is this user a member of the organization, according to Clerk now? The
- * given signal and a ten-second deadline bound the call. Any response that is
- * not a clear answer throws, so the caller refuses.
- */
 function organizationMember(
   secretKey: string,
   organizationId: string,
@@ -329,8 +259,6 @@ const organizationMemberNative = /* @__PURE__ */ registerAuth(
       if (!isRecord(list) || !Array.isArray(list.data)) {
         throw new Error("Organization membership response invalid");
       }
-      // The filter narrows the list; membership is still read exactly from each
-      // row, so an ignored or widened filter cannot admit someone else's row.
       return list.data.some(
         (membership: any) =>
           isRecord(membership) &&
@@ -344,12 +272,6 @@ const organizationMemberNative = /* @__PURE__ */ registerAuth(
   },
 );
 
-/**
- * One Backend API request, bounded by the signal, a ten-second deadline, and
- * `MAX_BACKEND_RESPONSE_BYTES`. A redirect, a non-2xx status, or an unreadable
- * body throws. Every exit aborts the request and cancels its body, so no
- * upstream outlives the caller's decision (INV-7).
- */
 function backendJson(url: URL | string, init: RequestInit, signal: AbortSignal): Promise<unknown> {
   return runEdge(authProgram<unknown>(backendJsonNative, [url, init, signal]));
 }
@@ -361,9 +283,6 @@ const backendJsonNative = /* @__PURE__ */ registerAuth(
       const request = AbortSignal.any([signal, settled.signal, AbortSignal.timeout(BACKEND_LOOKUP_TIMEOUT_MS)]);
       let response: Response | undefined;
       try {
-        // Workers reject `redirect: "error"`; `manual` returns a redirect
-        // unfollowed, and a redirect is not an answer. Workers and Node return
-        // its 3xx; an `opaqueredirect` has status 0, which `ok` refuses.
         response = (yield authFetch(url, { ...init, redirect: "manual", signal: request })) as Response;
         if (response.status === 429) throw new BackendRateLimited(backendRetryMs(response.headers.get("Retry-After")));
         if (response.status >= 300 && response.status < 400) throw new Error("Clerk Backend API request redirected");
@@ -377,7 +296,6 @@ const backendJsonNative = /* @__PURE__ */ registerAuth(
   },
 );
 
-/** Only locally parsed, bounded timing facts leave the response's request. */
 class BackendRateLimited extends Error {
   constructor(readonly retryMs: number) {
     super("Clerk Backend API rate limited");
@@ -390,7 +308,6 @@ class OrganizationLookupBusy extends Error {
   }
 }
 
-/** Clerk sends seconds; accept an HTTP date too. Never trust an unbounded delay. */
 function backendRetryMs(value: string | null): number {
   let delay = BACKEND_RETRY_DEFAULT_MS;
   if (value !== null) {
@@ -404,11 +321,6 @@ function backendRetryMs(value: string | null): number {
   return Math.max(1_000, Math.min(BACKEND_RETRY_MAX_MS, delay));
 }
 
-/**
- * The body as text, read as bytes (see `byteReadResponse`) and refused past
- * `MAX_BACKEND_RESPONSE_BYTES`. An abort cancels a read the upstream has
- * stopped feeding, so the caller's deadline holds while a body stays open.
- */
 function boundedText(response: Response, signal: AbortSignal): Promise<string> {
   return runEdge(authProgram<string>(boundedTextNative, [response, signal]));
 }
@@ -439,30 +351,17 @@ const boundedTextNative = /* @__PURE__ */ registerAuth(boundedText, function (re
   });
 });
 
-/**
- * A cached membership answer: when its lookup started by the wall clock, and
- * its place in start order. Plain values only, because every lookup's fetch,
- * signal, and body belong to the request that made it (INV-7). Once found
- * expired, an entry keeps its place without `member`, so no later clock step
- * revives it and no older lookup writes over it.
- */
 interface MembershipVerdict {
   readonly member?: boolean;
   readonly started: number;
   readonly sequence: number;
 }
 
-/**
- * Valid only while the clock reads from the lookup's start to start + ttl.
- * A step back before the start expires the entry, and a step forward can
- * only expire it early.
- */
 function withinTtl(started: number, ttl: number): boolean {
   const age = Date.now() - started;
   return age >= 0 && age < ttl;
 }
 
-/** Only verified claims reach this comparison; resource URLs match exactly. */
 function oauthBindingRejection(
   claims: Readonly<Record<string, unknown>>,
   resource: string,
@@ -485,11 +384,7 @@ function oauthBindingRejection(
   return matches ? null : "oauth_binding_mismatch";
 }
 
-/**
- * Clerk 3.12's OAuth deserializer drops `aud`. Read the same verification
- * endpoint directly after SDK authentication, without a shared response cache
- * or SDK patch. Its subject/client and active verdict must still agree.
- */
+// Upstream: https://github.com/clerk/javascript/blob/main/packages/backend/src/api/resources/IdPOAuthAccessToken.ts the SDK deserializer drops `aud`, so the verification endpoint is read directly
 function opaqueOAuthClaims(
   token: string,
   secretKey: string,
@@ -540,18 +435,6 @@ const opaqueOAuthClaimsNative = /* @__PURE__ */ registerAuth(
   },
 );
 
-/**
- * The domain of an email address, lowercased for comparison, or null when the
- * address does not have exactly one well-formed domain to read.
- *
- * Nothing here repairs the input. The domain is validated as it arrived and
- * only then lowercased, so `dev@ acme.com`, `dev@acme.com\n` and `dev@acme.com.`
- * are malformed addresses that DENY, rather than whitespace-trimmed or
- * dot-stripped into a match for `acme.com`. The split is on the last `@`, the
- * part a mail system routes on, so this reads the same domain that would
- * receive the mail. (Under exact set matching a first-`@` split could not fail
- * open either — it would just read a domain nobody delivers to.)
- */
 function emailDomain(email: string): string | null {
   const at = email.lastIndexOf("@");
   if (at <= 0 || at === email.length - 1) return null;
@@ -581,8 +464,6 @@ function assertPublicUrl(value: unknown): void {
 export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   assertPublicUrl(opts.publicUrl);
   assertNoRetiredToolkitOptions("clerkAuth", opts);
-  // Before the Clerk client, so a malformed key fails as a connecta
-  // configuration error rather than however the SDK happens to treat it.
   const frontendApiUrl = fapiUrl(opts.publishableKey);
   const allowedDomains = normalizeAllowedDomains(opts.allowedDomains);
   const allowedOAuthClientIds = normalizeOAuthClientIds(opts.allowedOAuthClientIds);
@@ -597,15 +478,10 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   const scopes = [...requestedScopes];
   const gateCache = new Map<string, { allowed: boolean; exp: number }>();
   const membershipCache = new Map<string, MembershipVerdict>();
-  // Membership lookups started, in order, and the latest start among the
-  // entries the cache has evicted.
   let membershipLookupsStarted = 0;
   let evictedMembershipSequence = 0;
   let activeOrganizationLookups = 0;
   const organizationLookupsByIdentity = new Map<string, number>();
-  // Wall-clock end of the current 429 backoff. Like the membership TTLs it
-  // assumes the clock does not step back: a rollback lengthens the remaining
-  // window by the size of the step.
   let organizationRetryUntil = 0;
 
   const organizationLookup = authMethod(<T>(userId: string, signal: AbortSignal, lookup: () => Promise<T>) => {
@@ -633,9 +509,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
         if (remaining === 0) organizationLookupsByIdentity.delete(userId);
         else organizationLookupsByIdentity.set(userId, remaining);
       };
-      // workerd may discard the awaited continuation when its caller leaves.
-      // Release in that request's own abort handler too; finally is idempotent.
-      // The same caller signal cancels backendJson's request-owned upstream.
       signal.addEventListener("abort", release, { once: true });
       try {
         return (yield authCall(lookup, [])) as Awaited<T>;
@@ -669,8 +542,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
       if (owner?.aborted) return undefined;
       const cached = readIdentityCache(activityLabelCache, userId);
       if (cached) return cached.label;
-      // Each reader owns its lookup and transport. Keep raw concurrency bounded
-      // even if a custom transport fails to settle after cancellation.
       if (inFlightActivityLabelIds.has(userId) || activeActivityLabelLookups >= ACTIVITY_LABEL_MAX_IN_FLIGHT) {
         return undefined;
       }
@@ -745,13 +616,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     );
   };
 
-  /**
-   * The domain half of admission. Fails CLOSED on every uncertainty — no
-   * primary email, an unverified one, a malformed address, or the lookup
-   * itself failing — because "we could not tell" and "they belong here" must
-   * not be the same answer for a membership rule. A failed or cancelled
-   * lookup is `undefined`, not a verdict, so it refuses without being cached.
-   */
   const checkDomain = authMethod((userId: string, clerk: ClerkGateClient) => {
     return authFlow<boolean | undefined>(function* () {
       if (!allowedDomains) return true;
@@ -787,7 +651,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     });
   });
 
-  /** A cached answer still within its TTL, counted from its lookup's start. */
   const cachedMembership = (key: string): boolean | undefined => {
     const verdict = membershipCache.get(key);
     if (verdict?.member === undefined) return undefined;
@@ -800,22 +663,10 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     return verdict.member;
   };
 
-  /**
-   * Cache a lookup's answer unless a lookup that started later has already
-   * written this key. Evicting an entry raises a floor under every key,
-   * because the evicted entry no longer guards its own: a lookup that started
-   * before it never writes. Either way an older answer never replaces a
-   * newer verdict. A floor-suppressed answer invalidates an older entry for
-   * its own key rather than leaving that older verdict authoritative.
-   */
   const cacheMembership = (key: string, verdict: MembershipVerdict & { member: boolean }): void => {
     const current = membershipCache.get(key);
     if (current && current.sequence > verdict.sequence) return;
     if (verdict.sequence <= evictedMembershipSequence) {
-      // The floor may have advanced past both lookups while an older verdict
-      // for this key remained cached. Suppressing the newer answer must not
-      // preserve that older admission. Forget it; the floor still prevents
-      // either lookup (or an evicted, newer one) from being overwritten.
       if (current && current.sequence < verdict.sequence) membershipCache.delete(key);
       return;
     }
@@ -827,25 +678,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     evictedMembershipSequence = Math.max(evictedMembershipSequence, oldest.sequence);
   };
 
-  /**
-   * The organization half of admission, checked before the domain allowlist
-   * and `gate`, for every token type and session. No claim answers it or is
-   * read: an OAuth JWT verifies offline and can outlive a removed membership
-   * by a day, and a member's token is audience-bound to this deployment
-   * whichever organization they chose at consent. Membership always comes
-   * from the Backend API, cached per organization and user for 60 seconds
-   * from the start of the lookup that answered (30 for a non-member), since
-   * Clerk answered no earlier. With a clock that does not step back unseen
-   * within the TTL window, every request reaching this check 60 seconds or
-   * more after a member's removal is refused. An unseen rollback within that
-   * window can extend admission beyond 60 seconds of elapsed time.
-   *
-   * Each request that misses the cache runs and owns its own lookup. On
-   * Workers one request may not touch another's fetch, signal, or body, so
-   * concurrent misses within the plain-counter bounds each ask Clerk, and a caller that leaves cancels only
-   * its own lookup. A failed or abandoned lookup is not an answer, so it
-   * refuses without being cached.
-   */
   const checkOrganization = authMethod((userId: string, signal: AbortSignal) => {
     return authFlow<boolean | Response>(function* () {
       if (!organizationId) return true;
@@ -877,12 +709,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     });
   });
 
-  /**
-   * Is this authenticated user admitted? The domain allowlist and `gate` both
-   * have to say yes, and the allowlist runs first so an outsider never reaches
-   * operator gate code. One cached verdict covers both, so composing them costs
-   * no more Clerk calls than `gate` alone did.
-   */
   const checkGate = authMethod((userId: string, clerk: ClerkGateClient, signal: AbortSignal) => {
     return authFlow<boolean>(function* () {
       if (!opts.gate && !allowedDomains) return true;
@@ -894,8 +720,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
         if (domainAllowed === undefined) return false;
         signal.throwIfAborted();
         allowed = domainAllowed && (opts.gate ? ((yield authInvoke(opts, "gate", [userId, clerk])) as boolean) : true);
-        // `clerk` is bound to this signal; a gate may turn its cancelled
-        // lookup into `false`. Only a completed, uncancelled verdict is cached.
         signal.throwIfAborted();
         if (domainAllowed && !allowed) logDenial("gate_denied");
       } catch {
@@ -972,9 +796,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
           BACKEND_LOOKUP_TIMEOUT_MS,
         );
         const pending = new Set<Promise<unknown>>();
-        // SDK-created verification clients, JWKS, handshakes, domain lookups and
-        // gate calls all close over this authorization's signal, never another
-        // request's client. The long-lived client above serves display labels only.
         const clerk = createByteReadingClerkClient(opts, signal, pending);
         try {
           signal.throwIfAborted();
@@ -996,8 +817,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
               toAuth(): ClerkAuth | null;
             };
             const browserOAuth = !tokenPresent && browserOAuthRoute;
-            // Consent can outlast Clerk's session JWT. Preserve the SDK's browser
-            // handshake, which returns here with a refreshed, verified session.
             if (browserOAuth && state.status === "handshake" && state.headers.has("location")) {
               return {
                 ok: false,
@@ -1053,10 +872,6 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
                 logDenial(rejection);
                 return { ok: false, response: unauthorized(baseUrl, tokenPresent, request) };
               }
-              // The membership lookup is keyed by subject, so on a shared
-              // instance the issuer and subject must be this instance's and the
-              // SDK's. An opaque token's claims come from this instance's Backend
-              // API, which has already matched the subject and carries no issuer.
               if (
                 organizationId &&
                 !token.startsWith("oat_") &&
@@ -1070,14 +885,12 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
                 logDenial("token_type_mismatch");
                 return { ok: false, response: unauthorized(baseUrl, tokenPresent, request) };
               }
-              // Browser session origins retain their existing deployment pin.
               const azp = auth.sessionClaims?.azp;
               const origin = new URL(resolveBase(baseUrl)).origin;
               if (azp && azp !== origin) {
                 logDenial("session_origin_mismatch");
                 return { ok: false, response: unauthorized(baseUrl, tokenPresent, request) };
               }
-              // The session's active organization is not read; membership is.
               if (
                 organizationId &&
                 (auth.sessionClaims.iss !== frontendApiUrl || auth.sessionClaims.sub !== auth.userId)

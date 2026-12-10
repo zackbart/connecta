@@ -1,5 +1,3 @@
-// Candidate credential tests are anonymous read calls, never context copies
-// that borrow an admitted caller, budget, or served write classification.
 import { callFromContext, contextView, operationView, viewLease } from "./call.js";
 import type { ConnectorContext, ConnectorCredentialValues } from "../types.js";
 function credentialProbeContext(ctx: ConnectorContext, values: ConnectorCredentialValues): ConnectorContext {

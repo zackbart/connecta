@@ -3,8 +3,6 @@ import { RequestScope } from "../runtime/request-scope.js";
 import { hasTimingTraces, traceFor, type TimingFamily } from "../timing-trace.js";
 import { utf8Length } from "../bytes.js";
 
-// Request-wide totals include admission, credentials and catalog work. These
-// I/O-spanning observations are not pure storage latency or CPU attribution.
 function timedD1<A, E>(family: TimingFamily, statements: number, operation: Effect.Effect<A, E>): Effect.Effect<A, E> {
   return Effect.suspend(() => {
     if (!hasTimingTraces()) return operation;
@@ -16,7 +14,6 @@ function timedD1<A, E>(family: TimingFamily, statements: number, operation: Effe
       return operation.pipe(
         Effect.tap((value) =>
           Effect.sync(() => {
-            // Count serialized application result bytes, not D1 wire bytes.
             bestEffort(() => {
               bytes = utf8Length(JSON.stringify(value) ?? "");
             });
@@ -57,8 +54,6 @@ export function d1Driver(db: D1DatabaseBinding): SqlDriver {
               .then((result) => result.meta.changes ?? 0),
           ),
         ),
-      // D1's public binding API preserves per-statement changes, including zero;
-      // execute the whole array once. No withTransaction, RETURNING, or replay.
       batch: (statements) =>
         timedD1(
           "d1.batch",

@@ -495,10 +495,31 @@ describe("clerkAuth organization Backend API bounds", () => {
     expect(lookups()).toHaveLength(3);
   });
 
+  it("INV-6 INV-7: caps lookups across identities at sixteen and refuses the seventeenth identity fast", async () => {
+    const auth = orgAuth();
+    const held: { answer: (member: boolean) => void; result: ReturnType<typeof auth.authorize> }[] = [];
+    for (let index = 0; index < 16; index++) {
+      const user = `user_cap${index}`;
+      oauth(jwt({ sub: user }), user);
+      const lookup = heldLookup(user);
+      const result = auth.authorize(mcp(), BASE);
+      await lookup.sent;
+      held.push({ answer: lookup.answer, result });
+    }
+    oauth(jwt({ sub: "user_cap16" }), "user_cap16");
+    await busy(await auth.authorize(mcp(), BASE));
+    expect(lookups()).toHaveLength(16);
+    for (const { answer, result } of held) {
+      answer(false);
+      expect((await result).ok).toBe(false);
+    }
+  });
+
   it.each([
     ["seconds", "2", 2_000],
     ["malformed", "planted-upstream-text", 10_000],
     ["bounded maximum", "99999999999999999999999", 60_000],
+    ["HTTP date", "Tue, 20 Oct 2026 12:00:05 GMT", 5_000],
   ])(
     "INV-6 INV-7: backs off on 429 with %s Retry-After, serves cache hits, and retries only after expiry",
     async (_name, retryAfter, delay) => {

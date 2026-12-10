@@ -600,6 +600,33 @@ describe("clerkAuth inbound auth", () => {
       if (!result.ok) expect(result.response.status).toBe(401);
       expect(gate).toHaveBeenCalledTimes(1);
     });
+
+    it("never caches a gate verdict reached after its request was cancelled", async () => {
+      const caller = new AbortController();
+      const gate = vi.fn(() => {
+        if (gate.mock.calls.length > 1) return true;
+        caller.abort();
+        return false;
+      });
+      const auth = clerkAuth({
+        publishableKey,
+        secretKey: "sk_test_fake",
+        publicUrl: BASE,
+        allowedOAuthClientIds: ["client_connecta"],
+        gate,
+      });
+      authenticateOAuth("oat_verified");
+      const cancelled = new Request(mcpRequest("/mcp"), { signal: caller.signal });
+      expect((await auth.authorize(cancelled, BASE)).ok).toBe(false);
+      expect((await auth.authorize(mcpRequest("/mcp"), BASE)).ok).toBe(true);
+      expect(gate).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses a wildcard among unbound OAuth client IDs at construction", () => {
+      expect(() =>
+        clerkAuth({ publishableKey, secretKey: "sk_test_fake", publicUrl: BASE, allowedOAuthClientIds: ["*"] }),
+      ).toThrowError(/non-wildcard/);
+    });
   });
 
   // allowedDomains decides who this deployment admits (documentation/auth.md).
@@ -672,6 +699,67 @@ describe("clerkAuth inbound auth", () => {
         expect(result.ok, JSON.stringify(user)).toBe(false);
         if (!result.ok) expect(result.response.status).toBe(403);
       }
+    });
+
+    it("denies an email domain that only matches once trimmed, dot-stripped or case-folded", async () => {
+      for (const [allowed, email] of [
+        ["acme.com", "dev@acme.com."],
+        ["acme.com", "dev@ acme.com"],
+        ["acme.com", "dev@acme.com\n"],
+        ["akme.com", "dev@a\u212Ame.com"],
+        ["bücher.example", "dev@bücher.example"],
+      ]) {
+        mocks.getUser.mockResolvedValue(userWithEmail(email!));
+        const result = await authorize({
+          allowedDomains: [allowed === "bücher.example" ? "xn--bcher-kva.example" : allowed!],
+        });
+        expect(result.ok, JSON.stringify(email)).toBe(false);
+        if (!result.ok) expect(result.response.status).toBe(403);
+      }
+    });
+
+    it.each([
+      ["an empty list", [], /is empty/],
+      ["one malformed entry beside a valid one", ["acme.com", "not a domain"], /is not a domain/],
+      ["an internationalized domain not in punycode", ["bücher.example"], /is not a domain/],
+    ])("refuses %s at construction", (_label, allowedDomains, error) => {
+      expect(() =>
+        clerkAuth({ publishableKey, secretKey: "sk_test_fake", publicUrl: BASE, allowedDomains }),
+      ).toThrowError(error);
+    });
+
+    it("trims surrounding whitespace from an operator's allowlist entry", async () => {
+      mocks.getUser.mockResolvedValue(userWithEmail("dev@acme.com"));
+      expect((await authorize({ allowedDomains: [" acme.com "] })).ok).toBe(true);
+    });
+
+    it("refuses after a failed Clerk lookup without caching the refusal", async () => {
+      mocks.authenticateRequest.mockResolvedValue({
+        toAuth: () => ({
+          isAuthenticated: true,
+          userId: "user_123",
+          tokenType: "oauth_token",
+          clientId: "client_connecta",
+          getToken: async () => "oat_verified",
+        }),
+      });
+      const auth = clerkAuth({
+        publishableKey,
+        secretKey: "sk_test_fake",
+        allowedOAuthClientIds: ["client_connecta"],
+        publicUrl: BASE,
+        allowedDomains: ["acme.com"],
+      });
+      const request = () =>
+        auth.authorize(
+          new Request(`${BASE}/mcp`, { method: "POST", headers: { Authorization: "Bearer oauth-token" } }),
+          BASE,
+        );
+      mocks.getUser.mockReset();
+      mocks.getUser.mockRejectedValueOnce(new Error("clerk 500")).mockResolvedValue(userWithEmail("dev@acme.com"));
+      expect((await request()).ok).toBe(false);
+      expect((await request()).ok).toBe(true);
+      expect(mocks.getUser).toHaveBeenCalledTimes(2);
     });
 
     it("fails closed when the Clerk lookup itself fails", async () => {
@@ -750,6 +838,50 @@ describe("clerkAuth inbound auth", () => {
         expect(() => construct(key)).not.toThrowError(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
       }
     });
+  });
+});
+
+describe("Clerk SDK transport", () => {
+  const transport = () =>
+    vi.importActual<typeof import("../src/auth/clerk-transport.js")>("../src/auth/clerk-transport.js");
+  const options = { publishableKey: `pk_test_${btoa("clerk.example.com$")}`, secretKey: "sk_test_fake" };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("stops reading an SDK response past its byte bound and cancels the upstream body", async () => {
+    let pulls = 0;
+    const cancel = vi.fn();
+    const chunk = new Uint8Array(64 * 1024).fill(32);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (++pulls > 32) controller.close();
+                else controller.enqueue(chunk);
+              },
+              cancel,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      ),
+    );
+    const client = (await transport()).createByteReadingClerkClient(options);
+    await expect(client.users.getUser("user_123")).rejects.toBeDefined();
+    expect(pulls).toBeLessThanOrEqual(18);
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("sends no SDK log records, which telemetry.disabled does not cover", async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    const client = (await transport()).createByteReadingClerkClient(options);
+    client.telemetry.record({ event: "connecta-test", payload: {} });
+    client.telemetry.recordLog({ level: "error", message: "connecta-test", timestamp: Date.now() });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

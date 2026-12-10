@@ -35,8 +35,6 @@ export function callEntry(connector: Connector, own: CallTool): Entry | undefine
   return entry?.own === own ? entry.run : undefined;
 }
 
-// Native tool programs are registered against their original handler identity.
-// Replacing or copying a handler cannot inherit a maintained program's proof.
 type ToolProgram = (args: unknown, ctx: ApiHandlerContext) => Effect.Effect<unknown, unknown>;
 const tools = new WeakMap<ApiTool, { readonly own: ApiTool["handler"]; readonly run: ToolProgram }>();
 export function registerToolEntry(tool: ApiTool, run: ToolProgram): void {

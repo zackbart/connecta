@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { connectorWith } from "./fixtures/connectors.js";
 import { makeDeployment, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { deferred } from "./fixtures/misc.js";
+import { trackOAuthStartReset } from "../src/auth/oauth-start-reset.js";
 
 const TOKEN = "test-token-123";
 
@@ -92,4 +93,11 @@ it("INV-7: a deadline that ends a call during its catalog listing leaves no unha
   } finally {
     await app.close();
   }
+});
+
+it("INV-7: a tracked OAuth start reset that rejects after its caller left leaves no unhandled rejection", async () => {
+  const reasons = await unhandledDuring(async () => {
+    trackOAuthStartReset({}, Promise.reject(new Error("reset failed")));
+  });
+  expect(reasons).toEqual([]);
 });
