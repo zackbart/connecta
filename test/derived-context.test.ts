@@ -32,8 +32,7 @@ import { redactSentSecrets, sentSecretsFor } from "../src/sent-secrets.js";
 import { responseCacheKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { ConnectorContext } from "../src/types.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
-import { makeRegistry, required, silentLogger } from "./helpers.js";
+import { makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const SECRET = "derived-context-secret-0123456789";
@@ -316,7 +315,7 @@ describe("derived connector contexts", () => {
     const registry = new Registry([connector(async () => ({}))], {
       storage,
       logger: silentLogger,
-      credentialVault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      credentialVault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       catalogDriftActivity: {
         recordChange,
         sink: { record: () => {} },

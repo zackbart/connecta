@@ -1,3 +1,4 @@
+import { TEST_VAULT_KEY } from "./helpers.js";
 import { beforeEach as beforeTransportTest } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 
@@ -22,7 +23,6 @@ import { oauthFlowKeys, oauthGrantKeys, scopes } from "../src/storage/keys.js";
 import { consentKey, seedGrant } from "./fixtures/oauth.js";
 import { CredentialVault } from "../src/credentials.js";
 import { vaultOAuthSealer } from "../src/oauth-sealing.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 
 const BASE = "https://connecta.test";
@@ -34,7 +34,7 @@ const sealedProvider = (storage: KVStorage) =>
     `${BASE}/oauth/callback/remote`,
     undefined,
     undefined,
-    vaultOAuthSealer(new CredentialVault(memoryStorage(), CREDENTIAL_KEY), "remote", undefined, console),
+    vaultOAuthSealer(new CredentialVault(memoryStorage(), TEST_VAULT_KEY), "remote", undefined, console),
   );
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
 

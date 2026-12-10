@@ -5,9 +5,8 @@ import { ConnectorCallError } from "../src/errors.js";
 import { fixture as stripeFixture } from "../src/providers/stripe/fixtures.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
-import { createTestConnecta } from "./helpers.js";
+import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 
 const apps: ReturnType<typeof handoffFixture>["app"][] = [];
 afterEach(async () => {
@@ -98,7 +97,7 @@ it("INV-4 INV-5 INV-10: auth handoffs preserve management boundaries and statele
   for (const connector of [generic, stripeFixture.create("payments")]) {
     for (const withUi of [true, false]) {
       const storage = memoryStorage();
-      const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+      const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
       const secret = connector === generic ? "evk_rejected_0000" : "not-a-stripe-key-0000";
       await vault.setAll(
         connector.id,

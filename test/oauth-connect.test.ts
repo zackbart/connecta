@@ -9,9 +9,8 @@ import { sha256Hex } from "../src/bytes.js";
 import { oauthConnectKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
-import { createTestConnecta } from "./helpers.js";
+import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { authenticate } from "../src/auth-admission.js";
 import type { AuthResult } from "../src/types.js";
 import { silentLogger } from "./helpers.js";
@@ -44,7 +43,7 @@ function setup(
   } = {},
 ) {
   const storage = memoryStorage();
-  const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+  const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
   let state = "";
   const startAuth = vi.fn(async (ctx, opts) => {
     state = crypto.randomUUID();
@@ -783,7 +782,7 @@ describe("OAuth identity and signature boundaries", () => {
       pools: { agents: { tools: ["service"], members: ["agent:machine"] } },
       storage,
       publicUrl: BASE,
-      vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
       logger: "silent",
     });
     deployments.push(app);
@@ -862,7 +861,7 @@ describe("OAuth identity and signature boundaries", () => {
     const withoutFixedOrigin = createTestConnecta({
       connectors: [flow.app.registry.getConnector("service")!],
       auth: fakeClerkAuth({ token: "alice", userId: "alice" }),
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
       logger: "silent",
     });
     deployments.push(withoutFixedOrigin);

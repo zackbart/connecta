@@ -11,7 +11,6 @@ import { fakeClerkAuth } from "./fixtures/http.js";
 import {
   BASE,
   CLERK_OPTIONS,
-  CREDENTIAL_KEY,
   credentialConnector,
   credentialRequest,
   makeCredentialConnecta,
@@ -19,7 +18,7 @@ import {
   makeShapeDriftConnecta,
   TOKEN,
 } from "./fixtures/ui.js";
-import { createTestConnecta, fetchTestUiDetails } from "./helpers.js";
+import { createTestConnecta, fetchTestUiDetails, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
 
 describe("status UI credential management", () => {
@@ -29,7 +28,7 @@ describe("status UI credential management", () => {
     // still answers every read the connector makes, so nothing may break —
     // but the operator is told the vault is carrying a passenger.
     const storage = memoryStorage();
-    await new CredentialVault(storage, CREDENTIAL_KEY).setAll(
+    await new CredentialVault(storage, TEST_VAULT_KEY).setAll(
       "superset",
       { email: "operator@example.com", apiKey: "live-key-secret" },
       "user_123",
@@ -50,7 +49,7 @@ describe("status UI credential management", () => {
       auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
       storage,
       publicUrl: BASE,
-      vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
     });
 
     const data = await fetchTestUiDetails(
@@ -95,7 +94,7 @@ describe("status UI credential management", () => {
 
   it("detects named-to-single storage drift and recovers after replacement", async () => {
     const storage = memoryStorage();
-    await new CredentialVault(storage, CREDENTIAL_KEY).setAll(
+    await new CredentialVault(storage, TEST_VAULT_KEY).setAll(
       "drift",
       { email: "operator@example.com", apiKey: "old-key-secret" },
       "user_123",
@@ -261,7 +260,7 @@ it.each(["resolves", "throws", "never settles"] as const)(
   "INV-7: closes the credential test scope once when the hook %s",
   async (hook) => {
     const storage = memoryStorage();
-    await new CredentialVault(storage, CREDENTIAL_KEY).set("key", "test-secret", "operator");
+    await new CredentialVault(storage, TEST_VAULT_KEY).set("key", "test-secret", "operator");
     let active = 0;
     const testCredential = vi.fn(async (_value: string, _ctx: ConnectorContext) => {
       active++;
@@ -281,7 +280,7 @@ it.each(["resolves", "throws", "never settles"] as const)(
       storage,
       publicUrl: BASE,
       discovery: { probeTimeoutMs: 100 },
-      vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
     });
     const expected: { ok: boolean; failure?: string } = {
       resolves: { ok: true },
@@ -328,7 +327,7 @@ describe("test then save", () => {
     outcome: (value: string, ctx: ConnectorContext) => Promise<{ ok: boolean; message?: string; failure?: any }>,
   ) {
     const storage = memoryStorage();
-    await new CredentialVault(storage, CREDENTIAL_KEY).set("key", STORED, "operator");
+    await new CredentialVault(storage, TEST_VAULT_KEY).set("key", STORED, "operator");
     const logged: unknown[] = [];
     const logger = {
       debug: () => {},
@@ -352,7 +351,7 @@ describe("test then save", () => {
       publicUrl: BASE,
       logger,
       discovery: { probeTimeoutMs: 100 },
-      vault: encryptedCredentialVault(storage, CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
     });
     const put = async (body: unknown) => {
       const response = await credentialRequest(connecta, "/ui/credentials/key", {
@@ -363,7 +362,7 @@ describe("test then save", () => {
       const text = await response.text();
       return { status: response.status, text, body: JSON.parse(text) };
     };
-    const vault = () => new CredentialVault(storage, CREDENTIAL_KEY);
+    const vault = () => new CredentialVault(storage, TEST_VAULT_KEY);
     const stored = () => vault().getAll("key");
     const everything = async () =>
       JSON.stringify([
@@ -442,7 +441,7 @@ describe("test then save", () => {
       auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
       storage: memoryStorage(),
       publicUrl: BASE,
-      vault: encryptedCredentialVault(memoryStorage(), CREDENTIAL_KEY),
+      vault: encryptedCredentialVault(memoryStorage(), TEST_VAULT_KEY),
     });
     const refused = await credentialRequest(untestable, "/ui/credentials/plain", {
       method: "PUT",
@@ -518,7 +517,7 @@ describe("test then save", () => {
     });
     expect(await save.json()).toMatchObject({ saved: true, verification: { outcome: "ok" } });
     expect(
-      (await detailRow(connecta.registry, "multi", new CredentialVault(storage, CREDENTIAL_KEY))).verification,
+      (await detailRow(connecta.registry, "multi", new CredentialVault(storage, TEST_VAULT_KEY))).verification,
     ).toMatchObject({ outcome: "ok" });
     const removed = await credentialRequest(connecta, "/ui/credentials/multi", { method: "DELETE" });
     expect(removed.status).toBe(204);

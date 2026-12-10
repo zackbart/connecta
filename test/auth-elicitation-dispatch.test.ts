@@ -8,10 +8,9 @@ import { ConnectorCallError } from "../src/errors.js";
 import { tracksEveryRequest } from "../src/provider-call.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ConnectorContext } from "../src/types.js";
-import { createTestConnecta, required } from "./helpers.js";
+import { createTestConnecta, required, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { guestErrorText, guestFailureFacts } from "./fixtures/misc.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 
 beforeEach(() => {
   installOwnedTransport();
@@ -38,7 +37,7 @@ function setup(
 ) {
   const storage = memoryStorage();
   const connectors = [connector, ...(options.additional ?? [])];
-  const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+  const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
   const app = createTestConnecta({
     connectors,
     storage,

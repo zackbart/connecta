@@ -11,8 +11,7 @@ import type { Connector, KVStorage } from "../src/types.js";
 import { operatorUi } from "../src/ui.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { guestErrorText, guestFailureFacts } from "./fixtures/misc.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
-import { createTestConnecta, required } from "./helpers.js";
+import { createTestConnecta, required, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 const SHORT_LINK = /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/;
@@ -42,7 +41,7 @@ function setup(
   const storage = options.storage ?? memoryStorage();
   const member = options.member || options.native;
   const caller = member ? MEMBER : "alice";
-  const vault = encryptedCredentialVault(storage, CREDENTIAL_KEY);
+  const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
   let connected = false;
   const call = vi.fn(async (name: string) => {
     if (name !== "write" && !connected) throw new ConnectorCallError("auth_required", "DOWNSTREAM_PRIVATE_TEXT");

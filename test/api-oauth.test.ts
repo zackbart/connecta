@@ -23,10 +23,9 @@ import { memoryStorage } from "../src/storage/memory.js";
 import { classifyWriteOutcome } from "../src/write-outcome.js";
 import { oauthFlowKeys, oauthGrantKeys, scopes } from "../src/storage/keys.js";
 import type { Connector, ConnectorContext, InboundAuth, KVStorage } from "../src/types.js";
-import { activitySink, createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
+import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { InvocationService } from "../src/invocation.js";
-import { CREDENTIAL_KEY } from "./fixtures/ui.js";
 import { deferred, scriptedExecutor } from "./fixtures/misc.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { PUBLIC_TOKEN_REQUEST_HEADERS } from "../src/auth/static-oauth.js";
@@ -49,7 +48,7 @@ describe("OAuth handoff lifetime", () => {
       publicUrl: BASE,
       auth: callbackAuth,
       maintainers: [CLERK_OPTIONS.userId],
-      vault: new CredentialVault(storage, CREDENTIAL_KEY),
+      vault: new CredentialVault(storage, TEST_VAULT_KEY),
       logger: "silent",
     });
     try {
@@ -156,7 +155,7 @@ describe("OAuth handoff lifetime", () => {
       publicUrl: BASE,
       auth: callbackAuth,
       maintainers: [CLERK_OPTIONS.userId],
-      vault: new CredentialVault(storage, CREDENTIAL_KEY),
+      vault: new CredentialVault(storage, TEST_VAULT_KEY),
       logger: "silent",
     });
     try {
@@ -565,7 +564,7 @@ describe("api() oauth authorization start", () => {
     const storage = memoryStorage();
     const registry = makeRegistry([connector], {
       storage,
-      credentialVault: new CredentialVault(storage, CREDENTIAL_KEY),
+      credentialVault: new CredentialVault(storage, TEST_VAULT_KEY),
     });
     const started = await connector.startAuth!(registry.contextFor("ccb", BASE));
     const again = await connector.startAuth!(registry.contextFor("ccb", BASE));
@@ -753,7 +752,7 @@ describe("api() oauth callback exchange", () => {
       publicUrl: BASE,
       auth: callbackAuth,
       maintainers: [CLERK_OPTIONS.userId],
-      vault: new CredentialVault(storage, CREDENTIAL_KEY),
+      vault: new CredentialVault(storage, TEST_VAULT_KEY),
       logger: "silent",
     });
     try {
@@ -856,7 +855,7 @@ describe("api() oauth callback exchange", () => {
       maintainers: ["operator"],
       storage,
       publicUrl: BASE,
-      vault: new CredentialVault(storage, CREDENTIAL_KEY),
+      vault: new CredentialVault(storage, TEST_VAULT_KEY),
     });
     try {
       const startResponse = await connecta.fetch(
@@ -1892,7 +1891,7 @@ describe("api() oauth replay is for reads only", () => {
         ],
       });
       const storage = memoryStorage();
-      const vault = new CredentialVault(storage, CREDENTIAL_KEY);
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
       await vault.setAll("notes", { value: "fixture-secret" }, "fixture");
       const viaTransport = JSON.parse(
         (
@@ -2208,7 +2207,7 @@ describe("api() oauth ownership", () => {
     const connector = ccb({ authScope: "personal" });
     const registry = makeRegistry([connector], {
       storage,
-      credentialVault: new CredentialVault(storage, CREDENTIAL_KEY),
+      credentialVault: new CredentialVault(storage, TEST_VAULT_KEY),
     });
     const key = await identityStorageKey({ namespace: "synthetic", id: "alice" });
     const alice = () => registry.scoped({ connectorIds: "all", principalKey: key }).contextFor("ccb", BASE);
