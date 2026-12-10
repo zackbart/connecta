@@ -109,8 +109,6 @@ publishes for any Worker or Node service (on npm from 0.2.0). Its
 | [Safety and trust](./guides/safety-and-trust.md)    | Uncertain changes, secrets, read-only access, and your responsibilities. |
 | [Operator documentation](./documentation/README.md) | Setup, feature availability, upgrades, and exact contracts.              |
 
-Upgrading? Follow the [upgrade guide](./documentation/deploying.md#upgrade-an-existing-deployment).
-Pre-0.29 storage and OAuth layouts must first migrate on 0.37.1; see the
-[required bridge upgrade](./documentation/migration-retired-layouts.md).
+Upgrading? Follow the [upgrade guide](./documentation/upgrading.md).
 Breaking changes are expected before 1.0. See the [changelog](./CHANGELOG.md)
 and [security policy](./SECURITY.md).
