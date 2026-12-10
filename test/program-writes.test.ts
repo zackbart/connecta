@@ -12,8 +12,8 @@ import { createConnecta, customExecutor } from "../src/index.js";
 import { InvocationService } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { delegatesEachCall, knownProviderFailure } from "../src/provider-call.js";
-import { writeStateOf } from "../src/program-writes.js";
-import { sentSecretsFor } from "../src/sent-secrets.js";
+import { ProgramWrites, writeStateOf } from "../src/program-writes.js";
+import { sentSecretsFor, sentSecretsForRequest } from "../src/sent-secrets.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, ConnectorContext, Executor, ExecutorProvider, ToolDef } from "../src/types.js";
 import { makeRegistry, required, silentLogger } from "./helpers.js";
@@ -1320,5 +1320,52 @@ describe("write accounting's authorization handoff", () => {
       },
     });
     expect(JSON.stringify(state)).not.toContain(link);
+  });
+
+  const answeredWrite = {
+    state: "unknown",
+    failure: {
+      code: "connector_call_failed",
+      toolAnswered: true,
+      address: "tickets.update",
+      text: "Approve it",
+      cut: false,
+    },
+  } as const;
+  const finished = (writes: ProgramWrites) =>
+    writes.finish({ content: [] }, sentSecretsForRequest({}), MAX_EXECUTE_RESULT_CHARS).structuredContent as {
+      error: { message: string; unknownWrites: { message?: string }[] };
+    };
+
+  it("INV-9: a tool's own words lead the unknown-write result once, not again in its entry", () => {
+    const writes = new ProgramWrites();
+    writes.begin()(answeredWrite);
+    const { error } = finished(writes);
+    expect(error.message).toMatch(/^tickets\.update answered: Approve it\n/);
+    expect(error.unknownWrites[0]!.message).toBeUndefined();
+  });
+
+  it("INV-5 INV-9: an authorization handoff keeps the lead over another write's tool words", () => {
+    const writes = new ProgramWrites();
+    writes.begin()(answeredWrite);
+    writes.begin()(
+      writeStateOf({
+        ok: false,
+        dispatched: true,
+        answered: false,
+        error: {
+          code: "auth_required",
+          message: "The token was refused",
+          retryable: false,
+          connector: "tickets",
+          writeOutcome: "unknown",
+          reconciliationRequired: true,
+          nextAction: { tool: "authorize_connector", arguments: { connector: "tickets" } },
+        },
+      } as never),
+    );
+    const { error } = finished(writes);
+    expect(error.message).toMatch(/^A write this program sent failed authorization after it left/);
+    expect(error.unknownWrites[0]!.message).toBe("Approve it");
   });
 });

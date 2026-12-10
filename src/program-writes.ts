@@ -1,6 +1,4 @@
 import { toolError } from "./tool-error.js";
-// Budget and outcome accounting for writes dispatched by programs on writable endpoints.
-// Await each dispatched write once; never conceal an unknown outcome.
 
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
 import { Effect } from "effect";
@@ -14,14 +12,8 @@ import { classifyWriteOutcome, type WriteState } from "./write-outcome.js";
 export const DEFAULT_MAX_WRITES = CONFIG_DEFAULTS.execute.maxWrites;
 
 type WriteDeadline = Pick<NonNullable<CallErrorDetails["details"]>, "operation" | "stage" | "elapsedMs" | "deadlineMs">;
-/** An authorization verdict a write met after it left: the grant still needs recovery. */
 type WriteHandoff = Pick<CallErrorDetails, "code" | "connector" | "recovery" | "nextAction" | "retry">;
-/** Which write failed; its outcome stays unknown whatever its failure said. */
 type UnknownWriteFacts = Pick<CallErrorDetails, "code" | "toolAnswered"> & { address?: string };
-/**
- * What it said, longer than any report holds so the run's final credentials can match
- * whole before a cut. Request memory only; activity and logs never see it (INV-6, INV-7).
- */
 type UnknownWrite = UnknownWriteFacts & { text: string; cut: boolean };
 type WriteCompletion =
   | WriteState
@@ -33,13 +25,9 @@ type WriteCompletion =
       handoff?: WriteHandoff;
     };
 
-/** Unknown writes one run retains and reports. */
 const MAX_REPORTED_WRITES = 10;
-/** UTF-16 code units per write, so its UTF-8 size can reach three times this. */
 const RETAINED_UNITS = 4 * MAX_TOOL_ERROR_BYTES;
-/** Serialized bytes of the whole report: two full messages, or more shorter ones. */
 const MAX_REPORT_BYTES = 2 * MAX_TOOL_ERROR_BYTES;
-/** Room kept for what joins the result after the report: counters and a quoted address. */
 const RESULT_RESERVE = 256;
 
 const CHECK_UNKNOWN_WRITE = "Read its target to see whether it applied before anything depends on it.";
@@ -50,7 +38,6 @@ const NO_PROGRAM_RERUN =
 const encoder = new TextEncoder();
 const serializedBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 
-/** `text` clipped so its JSON string fits `room` bytes, or nothing when not even the marker does. */
 function fitted(text: string, room: number): string | undefined {
   let budget = room;
   let clipped = clipText(text, budget);
@@ -85,8 +72,6 @@ export function writeStateOf(outcome: InvocationOutcome<unknown>): WriteCompleti
           code: error.code,
           connector: error.connector,
           ...(error.recovery !== undefined ? { recovery: error.recovery } : {}),
-          // This terminal result carries no handoff fields, so it never holds a link:
-          // the agent fetches one, whatever the call's own error was given.
           nextAction: {
             tool: "authorize_connector",
             arguments: { connector: error.connector },
@@ -237,9 +222,6 @@ export class ProgramWrites {
     if (this.states.length === 0) return result;
     const writes = this.counts();
     if (writes.unknown > 0) {
-      // Caught or not, an authorization verdict a write met after it left is
-      // the result, as a direct call reports it: its code and handoff, never
-      // retryable, with the write's outcome unknown.
       const handoff = this.handoff;
       const facts = {
         code: handoff?.code ?? "write_outcome_unknown",
@@ -266,8 +248,6 @@ export class ProgramWrites {
           maxResultChars - RESULT_RESERVE - serializedBytes({ error: { ...facts, message: advice } }),
         ),
       );
-      // The first tool's own words lead, once: they may be the only way forward. An
-      // authorization verdict keeps its lead, since recovery starts with the connector.
       const quoted = handoff ? undefined : entries.find((entry) => entry.toolAnswered && entry.message !== undefined);
       const words = quoted?.message;
       if (quoted) delete quoted.message;
@@ -309,13 +289,6 @@ function runFacts(structured: Record<string, unknown> | undefined): {
   };
 }
 
-/**
- * An error result from a program that sent writes, carrying their counts: a
- * program that fails after writing is not a program that is safe to repeat.
- * Whatever ended the run, once a write has landed the program is not retryable
- * and no wait window invites it (INV-9). A failed write is proven not applied,
- * so failed writes alone leave the failure's own verdict standing.
- */
 function withWrites(result: ToolResult, writes: WriteCounts): ToolResult {
   const structured = result.structuredContent;
   const error = structured?.error;

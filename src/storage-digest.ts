@@ -1,13 +1,3 @@
-// Keyed digests of configuration and credentials that address stored entries.
-//
-// Some stored keys must tell configurations and credentials apart: a catalog,
-// negotiation verdict or health record kept for one URL, header, token or
-// vault credential is never used for another (INV-4, INV-5). Stored keys
-// depend on those values only through HMAC-SHA-256 under a deployment key that
-// never enters storage: the vault's storage digest key, derived from the
-// deployment's credential key, or without one a random key held only in this
-// process. A process key keeps the partitions exact; its entries are simply not
-// found by another process or isolate, and expire on their own TTLs.
 import type { CredentialVault } from "./credential-contract.js";
 import { Context } from "effect";
 import { bytesToHex } from "./bytes.js";
@@ -21,7 +11,6 @@ class StorageDigestKey extends Context.Service<StorageDigestKey, () => Promise<C
 const importHmac = (raw: Uint8Array) =>
   crypto.subtle.importKey("raw", new Uint8Array(raw), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 
-// Drawn synchronously on first use, so concurrent first digests share one key.
 let processBytes: Uint8Array | undefined;
 let processKey: Promise<CryptoKey> | undefined;
 const fallbackKey = () => (processKey ??= importHmac((processBytes ??= crypto.getRandomValues(new Uint8Array(32)))));

@@ -1,6 +1,3 @@
-// Pure physical-request facts, failure provenance and construction identities.
-// No operation/call services or transport graph: provider definitions and
-// operator sinks can preserve provenance without acquiring Effect.
 import { carryResendAdvice, ConnectorCallError } from "./errors.js";
 import { followRedactedCopies } from "./redaction-identity.js";
 import type { Connector } from "./types.js";
@@ -33,28 +30,15 @@ export interface ProviderRequest {
    */
   readonly renewed?: true;
 }
-// A redacted copy of a failure is the same failure: its verdict follows it.
 const refusals = followRedactedCopies(new WeakMap<object, ProviderRequest>());
 const knownFailures = followRedactedCopies(new WeakSet<object>());
-// Verdicts that already account for a write's 401 in words of their own: a
-// renewal's (`unsentAfterUnauthorized`) or Q8's own. Q8 adds no sentence to them.
 const explainedUnauthorized = followRedactedCopies(new WeakSet<object>());
-// Verdicts the one Q8 decision (`settleWrite`) made. They are final: nothing
-// after it may add retry, resend, key-reuse or wait advice to them.
 const settledWrites = followRedactedCopies(new WeakSet<object>());
-// The authorization verdict a request's own 401 was mapped to, kept for the
-// call's verdict whatever failure surfaces after it (Q8).
 const unauthorizedAnswers = new WeakMap<ProviderRequest, ConnectorCallError>();
 const trackedConnectors = new WeakSet<object>();
 
-// Call identities, each bound to the connector object it was built as and
-// the `callTool` function it had then. A copy (`{ ...boundary }`,
-// `Object.assign`) is another object and is in neither table, so it can
-// share a boundary's function but never its standing; reassigning the
-// property on the original leaves the recorded function behind.
 export type CallTool = Connector["callTool"];
 interface Boundary {
-  /** The api() or remoteMcp() object whose own code enters the logical call. */
   boundary: object;
   own: CallTool;
 }

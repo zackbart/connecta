@@ -6,16 +6,21 @@ describe("normalizeProgramSource", () => {
     ["I will read the value.\n```js\nasync () => 42;\n```\nHere is the program.", "async () => 42"],
     ["export default async () => ({ value: 42 });", "async () => ({ value: 42 })"],
     ["async function main() { return 42; }", "async (...args) => (async function main() { return 42; })(...args)"],
+    [
+      'async function main() { return /}/.test("}"); }',
+      'async (...args) => (async function main() { return /}/.test("}"); })(...args)',
+    ],
   ])("recovers one wrapped program", (code, expected) => {
     expect(normalizeProgramSource(code)).toBe(expected);
   });
 
-  it.each(["async () => 42; 1 + 1", "Before\n```js\nasync () => 1\n```\n```js\nasync () => 2\n```"])(
-    "leaves unsupported source %j unchanged",
-    (code) => {
-      expect(normalizeProgramSource(code)).toBe(code);
-    },
-  );
+  it.each([
+    "async () => 42; 1 + 1",
+    "async function main() { return 1; } main()",
+    "Before\n```js\nasync () => 1\n```\n```js\nasync () => 2\n```",
+  ])("leaves unsupported source %j unchanged", (code) => {
+    expect(normalizeProgramSource(code)).toBe(code);
+  });
   it("does not extract a fence from a valid arrow's comment", () => {
     const code = `async () => {
 /*
@@ -34,6 +39,7 @@ describe("withoutProgramTerminator", () => {
     ["async () => {\n}; // done;\n/* ; */ ;", "async () => {\n} // done;\n/* ; */ "],
     ["async () => `${`;${1}`}`;", "async () => `${`;${1}`}`"],
     ["async () => /;[;/]/.test(x);", "async () => /;[;/]/.test(x)"],
+    ['async () => ({ a: {} / 2, b: "/" });', 'async () => ({ a: {} / 2, b: "/" })'],
   ])("strips the terminator from %j", (code, expected) => {
     expect(withoutProgramTerminator(code)).toBe(expected);
   });

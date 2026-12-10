@@ -1,10 +1,3 @@
-// `@zackbart/connecta/sqlite`: connecta's storage on Node, in one SQLite file.
-//
-// Built on `node:sqlite` (Node 22.13 or later), so there is nothing to
-// install. `sqliteStorage` is the deployment's `KVStorage` and
-// `sqliteActivityStore` its activity history; both create their tables on
-// first use. Node-only: nothing reachable from the root entry imports this.
-
 import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -25,7 +18,6 @@ export type SqliteActivityOptions = SqlActivityOptions;
 /** A database path, or a `DatabaseSync` that `openSqlite` (or you) opened. */
 export type SqliteDatabase = string | DatabaseSync;
 
-/** Milliseconds a write waits for another process's write lock. */
 const BUSY_TIMEOUT_MS = 5_000;
 
 /**
@@ -57,7 +49,6 @@ function sqliteDriver(database: SqliteDatabase): SqlDriver {
   const db = typeof database === "string" ? openSqlite(database) : database;
   const existing = drivers.get(db);
   if (existing) return existing;
-  // The statement set is the fixed SQL in ./sql.ts, so the cache is bounded.
   const statements = new Map<string, StatementSync>();
   const prepare = (statement: SqlStatement) => {
     let prepared = statements.get(statement.sql);
@@ -76,8 +67,6 @@ function sqliteDriver(database: SqliteDatabase): SqlDriver {
       run: (statement) => sqlSync(() => run(statement)),
       batch: (batch) =>
         sqlSync(() => {
-          // One synchronous native leaf: no fiber can yield between BEGIN and
-          // COMMIT and let another caller interleave on this DatabaseSync.
           db.exec("BEGIN IMMEDIATE");
           try {
             const changes = batch.map(run);

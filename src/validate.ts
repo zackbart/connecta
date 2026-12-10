@@ -37,10 +37,6 @@ export interface CompileValidatorOptions {
   address: string;
 }
 
-// Lazy validator cache keyed by the schema object itself; null marks a schema
-// the validator could not compile (warned once, then passed through rather
-// than breaking a working tool). A WeakMap so schemas belonging to a discarded
-// connector are collectable, the same pattern compactSchema uses.
 const validators = new WeakMap<JsonSchema, Validator | null>();
 const evaluationWarnings = new WeakSet<JsonSchema>();
 const REQUIRED_PROPERTY_RE = /^Instance does not have required property "([^"]+)"\.$/;
@@ -55,8 +51,6 @@ function plainContainer(value: unknown): value is object {
 
 /** Optional in-process properties have the same absence semantics as JSON input. Never mutate the caller. */
 export function normalizeToolInput<A>(value: A): A {
-  // Keep unchanged inputs and their pass-through subtrees by identity. JSON
-  // callers have nothing to omit, so they never need a copy.
   const seen = new WeakSet<object>();
   const remaining: unknown[] = [value];
   let needed = false;
@@ -98,7 +92,6 @@ interface ValidationUnit {
   keywordLocation: string;
   instanceLocation: string;
   error: string;
-  /** For a false subschema an additionalProperties wrapper applied: the closed object's schema location. */
   closedBy?: string;
 }
 
@@ -194,7 +187,6 @@ function normalizedValidationUnits(schema: JsonSchema, units: ValidationUnit[]):
     const key = validationUnitKey(unit);
     if (seen.has(key)) return [];
     seen.add(key);
-    // The validator locates a false subschema by instance; its wrapper names the object.
     const wrapper = units[index - 1];
     return unit.keyword === "false" &&
       wrapper?.keyword === "additionalProperties" &&
@@ -207,7 +199,6 @@ function normalizedValidationUnits(schema: JsonSchema, units: ValidationUnit[]):
 
 const JSON_TYPES: ReadonlySet<string> = new Set(["string", "number", "integer", "boolean", "object", "array", "null"]);
 
-/** A schema's `type`, when it names JSON types and nothing else. */
 function declaredType(value: unknown): string | undefined {
   const types = typeof value === "string" ? [value] : value;
   return Array.isArray(types) &&
@@ -225,10 +216,6 @@ function receivedType(value: unknown): string {
   return value === undefined ? "missing" : value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
 }
 
-/**
- * No caller values are used to invent an example, and a writeOnly position or
- * anything inside one never renders a schema literal. A candidate must validate.
- */
 function exampleCandidate(
   schema: unknown,
   root: JsonSchema,
@@ -297,11 +284,8 @@ function exampleCandidate(
             candidate,
             exampleCandidate(matches ? node.then : node.else, root, depth + 1, budget, secret),
           );
-        } catch {
-          // An unevaluable branch cannot establish a valid example.
-        }
+        } catch {}
       }
-      // Branches may declare required keys while their types live on the parent.
       for (const key of Object.keys(schemaObject(candidate))) {
         if (schemaObject(candidate)[key] === undefined) {
           schemaObject(candidate)[key] = exampleCandidate(properties[key], root, depth + 1, budget, secret, key);
@@ -348,11 +332,6 @@ function exampleCandidate(
   }
 }
 
-/**
- * `<id>` for a plain string argument: an empty string would satisfy local
- * validation and reach the downstream looking like a real value. A secret
- * position, an odd key, and a length bound it misses keep the plain sample.
- */
 function namedPlaceholder(key: string, node: JsonSchema): string | undefined {
   if (!/^[\w.-]{1,64}$/.test(key)) return undefined;
   const text = `<${key}>`;
@@ -375,7 +354,6 @@ function mergeExample(a: unknown, b: unknown): unknown {
   return b === undefined ? a : b;
 }
 
-/** Remove optional sample fields only when the complete example stays valid. */
 function minimizeExample(example: unknown, validator: Validator): void {
   let attempts = 0;
   const valid = () => {
@@ -412,7 +390,6 @@ function minimizeExample(example: unknown, validator: Validator): void {
   visit(example, 0);
 }
 
-/** The JSON Pointer of the argument a unit names; a missing property gets its own path. */
 function unitLocation(unit: ValidationUnit): { location: string; missing?: string; with?: string } {
   const dependent = DEPENDENT_PROPERTY_RE.exec(unit.error);
   const missing = unit.keyword === "required" ? REQUIRED_PROPERTY_RE.exec(unit.error)?.[1] : dependent?.[2];
@@ -425,7 +402,6 @@ function unitLocation(unit: ValidationUnit): { location: string; missing?: strin
       };
 }
 
-/** A schema node with its local references followed. */
 function resolved(root: JsonSchema, value: unknown): Record<string, unknown> {
   let node = schemaObject(value);
   for (let hops = 0; typeof node.$ref === "string" && hops < 8; hops++)
@@ -433,12 +409,6 @@ function resolved(root: JsonSchema, value: unknown): Record<string, unknown> {
   return node;
 }
 
-/**
- * Where a finding may point, and whether that position is sensitive. A path
- * names only properties the schema declares and array indices; the first
- * other key reads `<key>` and ends it, since a map key is caller text. A
- * position is sensitive when it or any ancestor is writeOnly.
- */
 function publicPosition(root: JsonSchema, location: string): { path: string; sensitive: boolean } {
   let node = resolved(root, root);
   let path = "";
@@ -472,7 +442,6 @@ function publicPosition(root: JsonSchema, location: string): { path: string; sen
 const patternText = (pattern: unknown, sensitive: boolean) =>
   `matching ${!sensitive && typeof pattern === "string" && pattern.length <= 64 ? pattern : "the inputSchema pattern"}`;
 
-/** Every other constraint a schema node declares, so one finding states them all; no literal of a sensitive one. */
 function constraints(node: Record<string, unknown>, failed: string, sensitive: boolean): unknown[] {
   return Object.keys(node).flatMap((key) =>
     key === failed
@@ -489,12 +458,6 @@ function constraints(node: Record<string, unknown>, failed: string, sensitive: b
   );
 }
 
-/**
- * One finding per unit, told from the reviewed schema, never the validator's
- * own sentences or a submitted string or key. A bound violation states the
- * bound and, unless the position is sensitive, the submitted number. A
- * sensitive position never renders a schema literal (enum, const, pattern).
- */
 function issueFor(schema: JsonSchema, args: unknown, safeArgs: unknown, unit: ValidationUnit): ArgumentValidationIssue {
   const { location, missing, with: present } = unitLocation(unit);
   const position = publicPosition(schema, location);
@@ -504,7 +467,6 @@ function issueFor(schema: JsonSchema, args: unknown, safeArgs: unknown, unit: Va
     pointerValue(schema, missing === undefined ? parent : `${parent}/properties/${encodePointerPart(missing)}`),
   );
   const path = position.path;
-  // Unresolved sensitivity (no redacted copy) is treated as sensitive.
   const sensitive = position.sensitive || node.writeOnly === true || safeArgs === undefined;
   let received = receivedType(pointerValue(args, location));
   let expected: string;
@@ -512,7 +474,6 @@ function issueFor(schema: JsonSchema, args: unknown, safeArgs: unknown, unit: Va
     expected = `${declaredType(node.type) ?? "a value"} (required${present ? ` with ${present}` : ""})`;
     received = "missing";
   } else if (unit.keyword === "false") {
-    // A false subschema under additionalProperties names its object's accepted keys.
     if (unit.closedBy === undefined) return { path, expected: "absent: the inputSchema forbids this value" };
     const keys = Object.entries(schemaObject(schemaObject(pointerValue(schema, unit.closedBy)).properties))
       .filter(([, child]) => child !== false)
@@ -543,16 +504,13 @@ function issueFor(schema: JsonSchema, args: unknown, safeArgs: unknown, unit: Va
   };
 }
 
-/** Every unit as a merged finding, bounded and without duplicates. */
 function validationIssues(schema: JsonSchema, args: unknown, units: ValidationUnit[]): ArgumentValidationIssue[] {
-  // writeOnly positions are omitted; unresolved sensitivity withholds every value.
   let safeArgs: unknown;
   try {
     safeArgs = redactCallArguments(args, schema).value;
   } catch {
     safeArgs = undefined;
   }
-  // One finding per schema position: each already states every constraint it declares.
   const seen = new Set<string>();
   return units.flatMap((unit) => {
     const issue = issueFor(schema, args, safeArgs, unit);
@@ -561,28 +519,26 @@ function validationIssues(schema: JsonSchema, args: unknown, units: ValidationUn
   });
 }
 
+function asSentToAgent(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value)) as unknown;
+}
+
 /** One example synthesized from the published schema alone, checked by its validator; never caller values. */
 export function schemaExample(schema: JsonSchema): Pick<ArgumentValidationDetails, "example" | "exampleUnavailable"> {
   try {
     const validator = validators.get(schema) ?? new Validator(schema as never, "2020-12", false);
-    // Named placeholders first; a schema that refuses them, such as one with a
-    // pattern, falls back to the plain sample rather than losing its example.
     for (const placeholders of [true, false]) {
       const budget = { remaining: 128, active: new Set<object>(), placeholders };
-      // Serialization makes the validation cover exactly what the agent receives.
-      const example = JSON.parse(JSON.stringify(exampleCandidate(schema, schema, 0, budget))) as unknown;
+      const example = asSentToAgent(exampleCandidate(schema, schema, 0, budget));
       if (validator.validate(example).valid) {
         minimizeExample(example, validator);
         if (validator.validate(example).valid) return { example };
       }
     }
-  } catch {
-    // Unsatisfiable or complex schemas do not get a made-up valid example.
-  }
+  } catch {}
   return { exampleUnavailable: "No valid example could be synthesized. Inspect the published inputSchema." };
 }
 
-/** Names from the published schema and one synthesized example; no caller values and no schema conditions. */
 function schemaFacts(schema: JsonSchema): Omit<ArgumentValidationDetails, "issues"> {
   const root = schemaObject(schema);
   const conditionalRequirements: ArgumentConditionalRequirement[] = [];
@@ -602,8 +558,6 @@ function schemaFacts(schema: JsonSchema): Omit<ArgumentValidationDetails, "issue
     }
     for (const [key, child] of Object.entries(schemaObject(node.properties)))
       visit(child, `${path === "/" ? "" : path}/${encodePointerPart(key)}`, depth + 1);
-    // Alternatives can make a dependency branch-specific. Do not state its
-    // requirements without proving the complete branch condition.
     if (Array.isArray(node.allOf)) for (const child of node.allOf) visit(child, path, depth + 1);
   };
   visit(schema, "/", 0);
@@ -632,12 +586,6 @@ function unusableSchema(address: string, detail: string): Error {
   );
 }
 
-/**
- * The validator's account of an unusable schema quotes the schema (an
- * unresolvable `$ref`, an invalid `pattern`), and a downstream wrote that
- * schema, so the log records only the tool's catalog entry and the error's
- * class.
- */
 function disableValidation(schema: JsonSchema, subject: FailureSubject, logger: Logger, err: unknown): void {
   validators.set(schema, null);
   logFailure(logger, "input schema unusable; arguments are not validated", failureRecord(subject, err));
@@ -698,8 +646,6 @@ export function validateCatalogToolInput(
       validator = null;
     }
   }
-  // A schema the validator could not compile:
-  // pass through by default, refuse when the caller opted into fail-closed.
   if (validator === null) {
     return opts.failClosed ? unevaluableSchema(opts.address) : null;
   }
@@ -708,9 +654,6 @@ export function validateCatalogToolInput(
     args = normalizeToolInput(args);
     result = validator.validate(args);
   } catch (err) {
-    // Evaluation can fail on an instance (unsupported JS values or cycles),
-    // not just a lazy schema reference. Never disable a compiled validator
-    // because of one call's input; subsequent valid calls must still validate.
     if (!evaluationWarnings.has(schema)) {
       evaluationWarnings.add(schema);
       logFailure(logger, "input schema unusable; arguments are not validated", failureRecord(subject, err));
@@ -720,8 +663,6 @@ export function validateCatalogToolInput(
   if (result && !result.valid) {
     const units = normalizedValidationUnits(schema, result.errors);
     const nested = (unit: ValidationUnit) => unit.instanceLocation !== "#" || unitLocation(unit).missing !== undefined;
-    // A root-level finding often restates a nested one (an alternative that
-    // did not match), so nested findings lead and the message names only them.
     const issues = validationIssues(schema, args, [...units.filter(nested), ...units.filter((unit) => !nested(unit))]);
     const named = issues.some((issue) => issue.path !== "/") ? issues.filter((issue) => issue.path !== "/") : issues;
     const limit = (schema as { properties?: { limit?: { enum?: unknown[] } } }).properties?.limit?.enum;
@@ -762,8 +703,6 @@ export function validateCatalogToolInput(
 export function compileValidator(schema: JsonSchema, opts: CompileValidatorOptions): void {
   const cached = validators.get(schema);
   if (cached) return;
-  // null marks a schema an earlier call already found unusable; recompiling it
-  // into a working validator would be the fail-open behavior wearing a hat.
   if (cached === null) {
     throw unusableSchema(opts.address, "an earlier call could not evaluate it");
   }

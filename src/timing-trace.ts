@@ -1,5 +1,3 @@
-// Payload-free, request-owned aggregates. The sink accepts only fixed families
-// and finite numeric facts; it never receives keys, identities or error objects.
 import type { Logger } from "./types.js";
 import { bestEffort } from "./failure.js";
 export type TimingFamily =
@@ -34,7 +32,7 @@ export type TimingFamily =
   | "memo.fresh";
 interface Totals {
   count: number;
-  // I/O-spanning elapsed observation on Workers; zero is ambiguous, not zero CPU.
+  // Upstream: https://developers.cloudflare.com/workers/reference/security-model/ Date.now() advances only on I/O in Workers, so a zero durationMs is not zero CPU
   durationMs: number;
   bytes: number;
   statements: number;

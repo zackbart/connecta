@@ -28,6 +28,7 @@ import { createMetaTools } from "../src/meta-tools.js";
 import { attachOAuthPartition, oauthPartitionFor } from "../src/oauth-partition.js";
 import { attachOAuthSealer, oauthSealerFor, type OAuthStateSealer } from "../src/oauth-sealing.js";
 import { Registry } from "../src/registry.js";
+import { requestPrincipalFor } from "../src/request-principal.js";
 import { redactSentSecrets, sentSecretsFor } from "../src/sent-secrets.js";
 import { responseCacheKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
@@ -360,5 +361,21 @@ describe("derived connector contexts", () => {
     await chargeConnectorCall(bobCopy);
     await chargeConnectorCall(bobCopy);
     await chargeConnectorCall(bobCopy);
+  });
+});
+
+describe("request principal", () => {
+  it("serializes a person in a fixed key order, since that JSON partitions their remote MCP clients", () => {
+    const ctx = attachCaller(makeRegistry([]).contextFor("crm", "https://connecta.example"), {
+      authenticated: true,
+      identity: {
+        actor: { kind: "human", id: "alice", namespace: "directory" },
+        principal: { namespace: "directory", id: "alice" },
+        interactive: true,
+      },
+    });
+    expect(JSON.stringify(requestPrincipalFor("human", ctx, (reason) => new Error(reason)))).toBe(
+      '{"kind":"human","namespace":"directory","id":"alice"}',
+    );
   });
 });

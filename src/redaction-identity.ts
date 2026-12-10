@@ -1,7 +1,3 @@
-// Facts Connecta keeps beside a value by identity, never as its properties: failure facts,
-// classifications, statuses, a vendor's reasons. Redaction returns a copy of what it checked for
-// every error, every array or object that is not verified plain data, and every container a
-// change reaches, so each store registered here follows the copy. Web APIs only.
 type Store = WeakMap<object, unknown> | WeakSet<object>;
 
 const stores: Store[] = [];
@@ -22,10 +18,6 @@ export function redactedCopyOf<T extends object>(from: object, to: T): T {
   return to;
 }
 
-// Error classes whose instances' `name` redaction keeps whatever was sent, by identity: the
-// built-in errors, DOMException, and connecta's and the pinned MCP SDK's own classes, each
-// registered with literals beside its class. Any other name an error carries, including one a
-// custom class gives itself, is checked like other text.
 const errorNames = new Map<object, ReadonlySet<string>>();
 
 /** Keep `names` as the `name` of `ctor`'s instances and its subclasses'. */

@@ -181,6 +181,14 @@ describe("agent endpoint admission", () => {
     await c.close();
   });
 
+  it("INV-4: unauthenticated /health counts no connector that has members", async () => {
+    const [notes, wiki, docs] = connectors();
+    const c = deployment({ connectors: [notes!, { ...wiki!, members: ["bob"] }, docs!] });
+    const health = (await (await c.fetch(new Request(`${BASE}/health`))).json()) as { connectors: number };
+    expect(health.connectors).toBe(2);
+    await c.close();
+  });
+
   it("INV-4: hides a connector whose members omit the agent exactly as an unknown one, and serves a listed agent (#1377)", async () => {
     const storage = memoryStorage();
     const [notes, wiki, docs] = connectors();

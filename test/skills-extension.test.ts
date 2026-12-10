@@ -7,9 +7,10 @@ import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { CredentialVault } from "../src/credentials.js";
 import { buildSandboxProviders } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
-import { sentSecretsFor } from "../src/sent-secrets.js";
+import { sentSecretsFor, sentSecretsForRequest } from "../src/sent-secrets.js";
 import {
   SkillsRegistry,
+  connectorGuideSummary,
   downstreamSkillUri,
   endpointExtension,
   guideHolder,
@@ -3366,4 +3367,44 @@ it("refuses a GitHub source configuration outside its contract", () => {
   expect(githubSkills("team", { ...valid, path: "", ref: "release/v1", freshFor: 30, token: () => TOKEN }).id).toBe(
     "team",
   );
+});
+
+it("summarizes a guide by an unspaced heading and normalizes a configured summary for direct callers", () => {
+  expect(connectorGuideSummary(api("bare", { usageGuide: "#\n#CRM workspace\n", tools: [] }))).toBe("CRM workspace");
+  const configured = api("configured", { usageGuide: { content: "# Guide" }, tools: [] });
+  expect(
+    connectorGuideSummary({
+      ...configured,
+      usageGuide: { content: "# Guide", summary: "Load  when\n  querying CRM." },
+    }),
+  ).toBe("Load when querying CRM.");
+});
+
+it("keeps an authority-rooted downstream skill's directory name in its mapped URI", () => {
+  expect(downstreamSkillUri("remote", "skill://review/SKILL.md")).toBe(
+    `skill://downstream/remote/${encodeURIComponent("skill://review")}/review/SKILL.md`,
+  );
+});
+
+it("INV-4: an unknown skill name binds every guide its recovery message names", async () => {
+  const read: string[] = [];
+  const skills = new SkillsRegistry(makeRegistry([guided("crm"), guided("mail")]), BASE, {
+    onRead: (connector) => void read.push(connector.id),
+  });
+  await expect(skills.text("absent")).rejects.toThrow("connector:crm, connector:mail");
+  expect([...new Set(read)].sort()).toEqual(["crm", "mail"]);
+});
+
+it("INV-6: a connector guide and a downstream file never return a credential this request already sent", async () => {
+  const secret = "sQ4-m8Zx-1Vk7-Lc5R";
+  const requestScope = {};
+  sentSecretsForRequest(requestScope).secret(secret);
+  const echo = downstream("echo", { read: async (uri) => [{ uri, text: TEXT + secret }] });
+  const crm = api("crm", { usageGuide: { content: `# CRM\n\nNever paste ${secret}.\n` }, tools: [] });
+  const skills = new SkillsRegistry(makeRegistry([crm, echo]), BASE, { requestScope });
+  for (const uri of ["skill://connecta/connectors/crm/SKILL.md", downstreamSkillUri("echo", URI)]) {
+    const text = (await skills.read(uri)).contents[0]?.text;
+    expect(text, uri).toContain("[redacted]");
+    expect(text, uri).not.toContain(secret);
+  }
 });

@@ -12,7 +12,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import { withAbortableTimeout } from "../src/timeout.js";
 import type { Connector, InboundAuth } from "../src/types.js";
 import { droppedThemeTokens } from "../src/branding.js";
-import { buildUiData, isSafeHttpsUrl, isSafeIconHref } from "../src/ui.js";
+import { buildUiData, isSafeHttpsUrl, isSafeIconHref, operatorUi } from "../src/ui.js";
 import { CONNECTA_VERSION } from "../src/version.js";
 import { calcApi, fakeClerkAuth, makeDeployment } from "./fixtures/http.js";
 import { connectRequest, oauthVault } from "./fixtures/oauth.js";
@@ -1175,4 +1175,11 @@ describe("stored operator status", () => {
       await app.close();
     }
   });
+});
+
+it("leaves a path the operator UI does not own to the server, before any of its own routes run", async () => {
+  const tokens = vi.fn(async () => new Response("tokens"));
+  const context = { path: "/mcp", opts: { config: { accessTokens: { handle: tokens } } } };
+  expect(await operatorUi().handle(context as never)).toBeNull();
+  expect(tokens).not.toHaveBeenCalled();
 });

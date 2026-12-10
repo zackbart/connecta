@@ -4,6 +4,7 @@ import { z } from "zod";
 import { chargeConnectorCall } from "../src/call-admission-context.js";
 import { callClassification } from "../src/call-classification.js";
 import { recordRecovery } from "../src/call-recovery.js";
+import { knownProviderFailure } from "../src/provider-call-facts.js";
 import { callerOf } from "../src/connector-caller.js";
 import { api } from "../src/connectors/api.js";
 import { guardedFetch } from "../src/connectors/guarded-fetch.js";
@@ -14,7 +15,18 @@ import { ConnectorCallError } from "../src/errors.js";
 import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { createMetaTools } from "../src/meta-tools.js";
-import { tracksEveryRequest } from "../src/provider-call.js";
+import {
+  bindProviderResponse,
+  handoffProviderRequest,
+  isRecordingFetch,
+  knownCallFailure,
+  openLogicalCall,
+  providerRequest,
+  recordingFetch,
+  responseProviderRequest,
+  takeProviderHandoff,
+  tracksEveryRequest,
+} from "../src/provider-call.js";
 import {
   Budget,
   Classification,
@@ -1088,4 +1100,36 @@ describe("SharedRead", () => {
     reader.abort(new Error("left"));
     expect(ended).toHaveBeenCalledExactlyOnceWith(false);
   });
+});
+
+it("INV-9: a fetch's provider handoff is taken once, so a replay or another call cannot take it again", () => {
+  const init: RequestInit = {};
+  const request = providerRequest(makeRegistry([]).contextFor("tickets", BASE), false, "Tickets");
+  handoffProviderRequest(init, request);
+  expect(takeProviderHandoff(init)).toBe(request);
+  expect(takeProviderHandoff(init)).toBeUndefined();
+});
+
+it("INV-9: only a fetch that records its physical sends may accept a handoff", () => {
+  expect(isRecordingFetch(async () => new Response(null))).toBe(false);
+  expect(isRecordingFetch(recordingFetch(async () => new Response(null)))).toBe(true);
+});
+
+it("INV-9: a reply names the physical request it answered only to the request that owns it", () => {
+  const ctx = makeRegistry([]).contextFor("tickets", BASE);
+  const [owner, other, replay] = [0, 1, 2].map(() => providerRequest(ctx, false, "Tickets"));
+  const reply = new Response(null);
+  bindProviderResponse(reply, replay!, owner);
+  expect(responseProviderRequest(reply, owner!)).toBe(replay);
+  expect(responseProviderRequest(reply, other!)).toBeUndefined();
+});
+
+it("INV-9: a boundary's own function gives it standing only when that boundary was the one entered", () => {
+  const tickets = api("tickets", { tools: [] });
+  const call = openLogicalCall(makeRegistry([]).contextFor("tickets", BASE), tickets, tickets.callTool);
+  const refusal = knownProviderFailure(new Error("refused"));
+  call.boundaries.push(api("other", { tools: [] }));
+  expect(knownCallFailure(call, refusal)).toBe(false);
+  call.boundaries[0] = tickets;
+  expect(knownCallFailure(call, refusal)).toBe(true);
 });

@@ -1,6 +1,3 @@
-// The deadline vocabulary shared by downstream discovery probes and tool calls.
-// One definition keeps those waits bounded consistently.
-
 import { ConnectorCallError } from "./errors.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
 import { Effect } from "effect";
@@ -78,7 +75,6 @@ export function withAbortableTimeout<T>(
   });
 }
 
-/** The most time a call may have left before its deadline and still be refused as too little. */
 const MIN_DISPATCH_BUDGET_MS = 100;
 
 /**

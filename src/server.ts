@@ -38,21 +38,12 @@ export function createFetchHandler(
     Effect.promise(async () => (await authMetadata(request, baseUrl, auth))?.response ?? null);
 
   const health = async (): Promise<Response> => {
-    // The executor is required, so code admission always has a shape to
-    // report: either the executor's own pool or the fallback controller
-    // wrapped around it at construction.
     const codeAdmission = isAdmittingExecutor(opts.executor) ? opts.executor.admissionSnapshot?.() : undefined;
-    // Unauthenticated: a connector with members is neither counted nor
-    // aggregated, so its existence and use stay with the people it lists.
     const unrestricted = (id: string) => registry.connectorMembers(id) === undefined;
     return Response.json({
       status: "ok",
       connectors: registry.listConnectors().filter((connector) => unrestricted(connector.id)).length,
       server: opts.config.serverInfo,
-      // Which sandbox, not how it is tuned: `connecta doctor` reports the
-      // executor it just exercised rather than assuming one, and a
-      // deployment whose executor identifies as nothing omits the key
-      // instead of inviting a guess.
       ...(opts.executorName !== undefined ? { executor: { name: opts.executorName } } : {}),
       admission: {
         policy: "global-fifo",
@@ -95,20 +86,7 @@ export function createFetchHandler(
         return Effect.succeed(withSecurityHeaders(originRefusal, url));
       }
 
-      // Container and orchestrator probes reach /health over plain HTTP on
-      // loopback, where no proxy has set X-Forwarded-Proto. Redirecting them to
-      // the public origin would make an internal liveness check depend on
-      // external DNS, TLS, and the tunnel in front of connecta — so /health is
-      // exempt. It is unauthenticated, returns no user data, and sets no
-      // cookies, so forcing HTTPS on it protects nothing.
       if (publicUrl && path !== "/health" && new URL(publicUrl).protocol === "https:" && url.protocol === "http:") {
-        // Assign the path and query onto the configured URL instead of resolving
-        // attacker-controlled text against it. A pathname beginning with `//`
-        // (including a backslash form normalized by URL parsing) is an authority
-        // when passed to `new URL(value, base)` and would otherwise replace the
-        // deployment host. `/ui` is canonicalized while upgrading it so an old
-        // bookmark reaches the new Connections entry point in one permanent
-        // redirect.
         const target = new URL(publicUrl);
         target.pathname = path === "/ui" ? "/" : url.pathname;
         target.search = url.search;

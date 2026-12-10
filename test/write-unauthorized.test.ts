@@ -13,7 +13,7 @@ import { stripe } from "../src/providers/stripe/index.js";
 import { tithely } from "../src/providers/tithely/index.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
-import { classifyWriteOutcome } from "../src/write-outcome.js";
+import { classifyWriteOutcome, unsentAfterUnauthorized } from "../src/write-outcome.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
 import { makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
@@ -434,6 +434,78 @@ describe("a write answered 401 is decided before every other exception", () => {
       writeOutcome: "unknown",
       message: `Tickets answered this write with HTTP 401. ${SENTENCE}`,
     });
+  });
+
+  it("INV-9: a direct api() call's transports only record a caught 401; the boundary settles it once the handler ends", async () => {
+    const sent: string[] = [];
+    const send = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.example",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+      fetch: async (url, init) => {
+        const path = new URL(url).pathname;
+        sent.push(`${init.method} ${path}`);
+        return path === "/tickets" ? new Response(null, { status: 401 }) : Response.json({ ok: true });
+      },
+    });
+    const connector = api("tickets", {
+      tools: [
+        {
+          name: "create",
+          description: "Create a ticket",
+          annotations: { readOnlyHint: false },
+          handler: async (_args, ctx) => {
+            await send({ method: "POST", path: "/tickets" }, ctx, retryingRefusal).catch(() => undefined);
+            await send({ method: "POST", path: "/notes" }, ctx, (response) => response.json());
+            return send({ method: "GET", path: "/notes" }, ctx, (response) => response.json());
+          },
+        },
+      ],
+    });
+    const error = await connector.callTool("create", {}, makeRegistry([connector]).contextFor("tickets", BASE)).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(classifyCallError(error)).toMatchObject({ code: "auth_required", writeOutcome: "unknown" });
+    expect(sent).toEqual(["POST /tickets", "POST /notes", "GET /notes"]);
+  });
+
+  it("INV-9: a failed renewal tells the write only its class, never its words, which may say to try again", () => {
+    const verdict = unsentAfterUnauthorized("Tickets", new Error("Please try again shortly."));
+    expect(verdict.message).toContain("Renewing the credential failed (connector_call_failed)");
+    expect(verdict.message).not.toContain("try again");
+  });
+
+  it("INV-9: an unavailable write made unknown drops the diagnostics of the code it replaced", async () => {
+    const send = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.example",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+      fetch: async () => new Response(null, { status: 503 }),
+    });
+    const connector = tracksEveryRequest(
+      api("tickets", {
+        tools: [
+          {
+            name: "create",
+            description: "Create a ticket",
+            annotations: { readOnlyHint: false },
+            handler: (_args, ctx) =>
+              send({ method: "POST", path: "/tickets" }, ctx, () => {
+                throw new ConnectorCallError("unavailable", "Busy.", { retryable: true, details: { code: "EPROTO" } });
+              }),
+          },
+        ],
+      }),
+    );
+    const error = await connector.callTool("create", {}, makeRegistry([connector]).contextFor("tickets", BASE)).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(classifyCallError(error)).toMatchObject({ code: "connector_call_failed", writeOutcome: "unknown" });
+    expect(classifyCallError(error)).not.toHaveProperty("details");
   });
 
   it("INV-9: a 401 the handler caught keeps its own auth verdict after a later failure", async () => {

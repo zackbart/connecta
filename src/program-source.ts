@@ -1,23 +1,12 @@
-// Program source handling shared by every executor. Web-API only: execute_code
-// runs it before handing a program to QuickJS or a Dynamic Worker, and the
-// QuickJS normalizer runs it too for callers that drive that executor directly.
-
-/** A whole-program markdown fence, as QuickJS's normalizer recognizes one. */
 const FENCE = /^```[\w-]*\s*\n([\s\S]*?)\n?```$/;
 
-/** Intake accepts one JavaScript fence, optionally surrounded by prose. */
 const PROGRAM_FENCE = /^```(?:js|javascript)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm;
 
 /** Leading whitespace and comments, which may precede the arrow expression. */
 export const LEADING_TRIVIA = /^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+/;
 
-/** One character of an identifier, keyword, or number; `\\` for escapes. */
 const WORD = /[\w$\\\u0080-\uffff]/;
 
-/**
- * Words after which a `/` begins a regular expression rather than dividing.
- * Any other word is an identifier or a literal, which a `/` divides.
- */
 const REGEX_AFTER_WORD = new Set([
   "await",
   "case",
@@ -73,8 +62,6 @@ export function withoutProgramTerminator(code: string): string {
 export function normalizeProgramSource(code: string): string {
   let source = code.trim();
   const head = source.replace(LEADING_TRIVIA, "");
-  // A program may itself contain fenced Markdown in a comment or string. Once
-  // the source starts as a program, a fence inside it is data, never a wrapper.
   if (!/^(?:async\b|\(|export\s+default\s+async\b)/.test(head)) {
     const fences = [...source.matchAll(PROGRAM_FENCE)];
     if (fences.length === 1) {
@@ -90,15 +77,10 @@ export function normalizeProgramSource(code: string): string {
 
   source = source.replace(/^export\s+default\s+(?=async\s*(?:\(|[A-Za-z_$]))/, "");
 
-  // The declaration must be the whole source. A scanner finds its own closing
-  // brace rather than mistaking a brace in a string or a second statement for
-  // the end of the function.
   const named = /^async\s+function\s+([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*\{/.exec(source);
   if (named) {
     const end = functionBodyEnd(source, named[0].length - 1);
     if (end !== undefined && /^(?:\s|;|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(source.slice(end + 1))) {
-      // Invoke a named function expression inside the arrow. Its own name and
-      // `arguments` binding then work exactly as in the original declaration.
       source = `async (...args) => (async function ${named[1]}(${named[2]}) {${source.slice(named[0].length, end)}})(...args)${source.slice(end + 1)}`;
     }
   }
@@ -106,7 +88,6 @@ export function normalizeProgramSource(code: string): string {
   return withoutProgramTerminator(source);
 }
 
-/** Find the matching closing brace of a named function's body. */
 function functionBodyEnd(source: string, open: number): number | undefined {
   let depth = 0;
   let previous = "";
@@ -174,18 +155,11 @@ function stripTerminators(source: string): string {
   if (!/^async\b/.test(head) && !head.startsWith("(")) return source;
   const n = source.length;
   let depth = 0;
-  /** Bracket depth at which each open template substitution resumes its template. */
   const substitutions: number[] = [];
-  /** Positions of the top-level semicolons, all of which must trail. */
   const terminators: number[] = [];
-  /**
-   * The previous significant token: a punctuator character or a word, with a
-   * string, template, or regex literal recorded as `0` — a value, like a number.
-   */
   let previous = "";
   let i = 0;
 
-  /** Scan template text from `from` to its closing backtick or next `${`. */
   const template = (from: number): number | undefined => {
     for (let j = from; j < n; j++) {
       const c = source[j];
@@ -225,8 +199,6 @@ function stripTerminators(source: string): string {
       i++;
       continue;
     }
-    // Code after a top-level semicolon means the program is more than one
-    // expression; that is for the executor to refuse, not for us to repair.
     if (terminators.length > 0) return source;
     if (c === '"' || c === "'") {
       let j = i + 1;
@@ -299,14 +271,10 @@ function stripTerminators(source: string): string {
   return out + source.slice(from);
 }
 
-/** Whether a `/` after `previous` opens a regular expression. */
 function startsRegex(previous: string): boolean {
   if (previous === "") return true;
   if (WORD.test(previous[0]!)) {
-    // A number or an identifier divides; a keyword introduces an operand.
     return REGEX_AFTER_WORD.has(previous);
   }
-  // After a closing bracket a value precedes; after any other punctuator
-  // an operand is expected.
   return previous !== ")" && previous !== "]" && previous !== "}";
 }

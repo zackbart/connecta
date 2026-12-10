@@ -148,23 +148,11 @@ export function renderUiHtml(
   uiAuth?: UiAuthConfig,
   mcpUrl = "/mcp",
   branding?: ConnectaBranding,
-  /** @deprecated Scripts load from same-origin assets; ignored. */
   _nonce?: string,
   page: OperatorPage = "endpoints",
 ): string {
   const clerk = uiAuth?.kind === "clerk" ? uiAuth : undefined;
-  // The Clerk loader's origin. A value that fails the gate is dropped rather
-  // than escaped into the page: the loader tag is simply not emitted, the gate
-  // reports that Clerk could not load, and the rest of the shell still renders —
-  // the same fallback-and-warn posture the branding URLs take, with the drop
-  // named in a startup warning (see `droppedUiAuthUrls`).
   const clerkScriptOrigin = clerk && isSafeHttpsUrl(clerk.frontendApiUrl) ? clerk.frontendApiUrl : undefined;
-  // Enumerated field by field, because this object is serialized into the page's
-  // JSON config: a rejected frontendApiUrl must not reach the document through
-  // `AUTH` after being kept out of the `<script src>`, and a rejected
-  // signInUrl/signUpUrl — which `AUTH` is the only path into the page for — must
-  // not reach it at all. Dropping one leaves the key absent, so `Clerk.load`
-  // falls back to its own default the same way it does for an unset value.
   const auth = clerk
     ? {
         kind: clerk.kind,
@@ -181,10 +169,6 @@ export function renderUiHtml(
       ? `<script crossorigin="anonymous" data-clerk-publishable-key="${escapeHtml(clerk.publishableKey)}" src="${escapeHtml(clerkScriptOrigin)}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script>`
       : "";
 
-  // The shared layout owns the head, scheme, theme, and masthead; the shell
-  // adds its own bundle (which already imports the shared tokens), the nav
-  // mount, and the app. The scheme initializer blocks, ahead of the
-  // stylesheet, so a saved color scheme holds from the first paint.
   return renderPage(branding, {
     title: operatorPageTitle(page, brand.pageTitle),
     uiMounted: true,
@@ -228,7 +212,6 @@ function ownsOperatorPath(reserved: readonly string[], path: string): boolean {
   );
 }
 
-/** The closed options operatorUi() accepts; see `assertKnownOptions`. */
 const OPERATOR_UI_OPTIONS = optionsOf<{ branding?: ConnectaBranding }>()({
   branding: optionsOf<ConnectaBranding>()({
     ...keys("productName", "productUrl", "ownerName", "ownerUrl", "description", "pageTitle", "themeColor"),
@@ -261,10 +244,6 @@ export function operatorUi(options: { branding?: ConnectaBranding } = {}): Opera
       return new URL("/", baseUrl).toString();
     },
     async handle(context) {
-      // Everything else belongs to the server, and reaches it untouched: no
-      // route here, and no activity module, runs for a path this surface does
-      // not own. The Activity page is the one addition; the server reserves
-      // it only when history is readable, and routeUi checks the same thing.
       if (!ownsOperatorPath(reservedPaths, context.path)) return null;
       const tokenResponse = await context.opts.config.accessTokens?.handle(context);
       if (tokenResponse) return tokenResponse;

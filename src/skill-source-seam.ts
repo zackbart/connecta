@@ -198,7 +198,6 @@ export function defineSkillSource(
   return source;
 }
 
-/** The per-request part of {@link SkillSourceContext}; the registry binds storage and warnings. */
 type SkillSourceRequest = Pick<SkillSourceContext, "signal" | "deadlineAt" | "secret">;
 
 /** A configured source as a registry view lists it. */

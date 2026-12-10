@@ -8,10 +8,6 @@ import {
   type ProviderRequest,
   type CallTool,
 } from "./provider-call-facts.js";
-// One API call's request ledger in call services, and private failure
-// provenance. Each api() entry installs fresh services even if a direct caller
-// reuses its context concurrently. No request facts escape into agent or
-// operator records.
 import {
   Classification,
   ProviderLedger,
@@ -39,10 +35,6 @@ export interface ProviderCall {
   /** The call whose handler entered this one; undefined for the outermost. */
   parent?: ProviderCall;
 }
-// One invocation's logical call: the connector object and the `callTool`
-// function it invoked, and the object of every boundary entered beneath it,
-// each captured when it ran, never read back from a mutable property. The
-// LogicalLedger service shares it with derived views.
 export interface LogicalCall {
   target: object;
   entered: CallTool;
@@ -201,7 +193,6 @@ export function dispatchProviderRequest(
   method = request.method,
 ): void {
   if (ctx) assertProviderCallOpen(ctx, request.provider, request.auxiliary);
-  // Credential and token requests may still leave; the call's own may not.
   if (!request.auxiliary) assertDispatchTime(ctx, request.provider);
   if (request.dispatched) throw new Error("Provider request already dispatched.");
   if (hasMethodOverride(headers)) request.classification = "write";
@@ -210,16 +201,12 @@ export function dispatchProviderRequest(
   const logical = ctx && recordedService(ctx, LogicalLedger);
   if (logical) {
     if (!request.auxiliary) logical.sent.push(request);
-    // Auxiliary ownership is the provider's read declaration; the served
-    // classification may still be write. Bind method/header evidence now,
-    // so token POSTs and overridden GETs cannot supply this proof later.
     else if (method !== undefined && readRequest({ classification: "read", method }, headers))
       logical.auxiliaryReads.push(request);
     else if (request.blocksAuxiliaryProof) logical.nonReadAuxiliaryDispatched = true;
   }
 }
 
-// Only a fetch that records physical sends may accept an unsent handoff.
 const recordingFetches = new WeakSet<object>();
 export function recordingFetch<T extends object>(send: T): T {
   recordingFetches.add(send);
@@ -234,12 +221,10 @@ export function handoffProviderRequest(init: RequestInit, request: ProviderReque
   handoffs.set(init, request);
 }
 export function takeProviderHandoff(init: RequestInit): ProviderRequest | undefined {
-  // Consume before any await: a read replay or another call cannot take it.
   const request = handoffs.get(init);
   handoffs.delete(init);
   return request?.dispatched ? undefined : request;
 }
-// Observation only: a mapper must name the physical reply it actually received.
 const responseRequests = new WeakMap<object, { request: ProviderRequest; owner: ProviderRequest }>();
 export function bindProviderResponse(
   response: object,
@@ -253,7 +238,6 @@ export function responseProviderRequest(response: object, owner: ProviderRequest
   return answer?.owner === owner ? answer.request : undefined;
 }
 
-/** Override presence invalidates read evidence, whatever value the header carries. */
 function hasMethodOverride(headers: HeadersInit | undefined): boolean {
   const sent = new Headers(headers);
   return ["x-http-method-override", "x-http-method", "x-method-override"].some((name) => sent.has(name));
@@ -358,14 +342,6 @@ export function keyProtectsCall(call: LogicalCall | undefined, key: string | und
   return ownsLogicalCall(call) && writes.length === 1 && writes[0]?.key === key;
 }
 
-/**
- * The call's invoked object owns it: a boundary object invoked with the
- * function recorded for it at construction, and that boundary was the one
- * entered; or a declared delegator object, likewise. Only identities captured
- * at construction, dispatch and entry decide it, so a wrapper that reassigns
- * `callTool` mid-call, or a copy that shares a boundary's function, cannot
- * borrow its standing.
- */
 function ownsLogicalCall(call: LogicalCall): boolean {
   const boundary = boundaryFor(call.target);
   return (
