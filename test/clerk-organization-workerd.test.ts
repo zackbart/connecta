@@ -1,12 +1,3 @@
-// Organization membership lookups (src/auth/clerk.ts) inside workerd, with
-// nothing in place of fetch. The workers project builds
-// test/fixtures/clerk-organization-worker.ts into its own Worker, with the
-// Worker example's compatibility settings, binds it here as
-// CLERK_ORGANIZATION, and sends that Worker's outbound fetches over TCP to the
-// Backend API stand-in in test/fixtures/clerk-backend-server.ts. Each call
-// below is a separate request to that Worker, so lookups meet workerd's own
-// Request validation and its rule that one request may not touch another's
-// I/O. In the Node project the binding is absent and the suite skips.
 import { describe, expect, inject, it, vi } from "vitest";
 import { ORGANIZATION_ID, PUBLIC_URL } from "./fixtures/clerk-organization-deployment.js";
 
@@ -27,12 +18,10 @@ interface Exchange {
 
 const backend = `http://${inject("clerkBackendServer")}/control`;
 
-/** A user no other test touches, since every test shares the Worker's cache. */
 function newUser(): string {
   return `user_${crypto.randomUUID().replaceAll("-", "")}`;
 }
 
-/** An SDK-verified JWT access token for this deployment's `/mcp`. */
 function jwt(userId: string): string {
   return [
     { alg: "RS256", typ: "at+jwt", kid: "test" },
@@ -44,7 +33,6 @@ function jwt(userId: string): string {
     .join(".");
 }
 
-/** One request to the Worker, answered with its status and denial reasons. */
 async function authorize(
   token: string,
   signal?: AbortSignal,
@@ -72,7 +60,6 @@ const exchanges = (userId: string) => control(`log/${userId}`) as Promise<Exchan
 const membershipPath = (userId: string) =>
   `api.clerk.com/v1/organizations/${ORGANIZATION_ID}/memberships?user_id=${userId}`;
 
-/** Wait until the stand-in has seen `count` exchanges for this user. */
 async function sent(userId: string, count: number): Promise<Exchange[]> {
   let seen: Exchange[] = [];
   await vi.waitFor(
@@ -98,7 +85,6 @@ describe.skipIf(!worker)("clerkAuth organization lookups in workerd", () => {
       status: 403,
       denials: [{ reason: "organization_lookup_failed" }],
     });
-    // The redirect was not followed, and it was not cached.
     await expect(authorize(jwt(redirected))).resolves.toEqual({ status: 200, denials: [] });
     expect(await exchanges(redirected)).toEqual([
       { path: membershipPath(redirected), outcome: "answered" },
@@ -161,7 +147,6 @@ describe.skipIf(!worker)("clerkAuth organization lookups in workerd", () => {
     expect((await first).status).toBe(403);
     await release(userId, 1, true);
     expect((await second).status).toBe(200);
-    // The cache is served; the busy refusal did not become a cached denial.
     expect((await authorize(jwt(userId))).status).toBe(200);
     expect(await exchanges(userId)).toHaveLength(2);
   });

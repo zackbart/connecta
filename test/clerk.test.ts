@@ -108,7 +108,6 @@ describe("OAuth browser token policy", () => {
 const BASE = "https://connecta.test";
 const domain = "clerk.example.com$";
 const publishableKey = "pk_test_" + Buffer.from(domain, "utf8").toString("base64");
-// Browser-flow setup enters through MCP with a resource-bound OAuth token.
 function browserFlowMcpAuth(userId: string, audience = `${BASE}/mcp`) {
   const token = [
     btoa(JSON.stringify({ alg: "RS256", typ: "at+jwt" })),
@@ -246,8 +245,6 @@ describe("clerkAuth inbound auth", () => {
     await vi.advanceTimersByTimeAsync(1_250);
     await expect(Promise.all(lookups)).resolves.toEqual(Array(12).fill(undefined));
 
-    // Caller-facing promises and pending-map entries have settled, but the
-    // eight raw Clerk calls are still physically hung. Do not start a ninth.
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(auth.activityActorLabel!("user_after_timeout")).resolves.toBeUndefined();
     expect(mocks.getUser).toHaveBeenCalledTimes(8);
@@ -410,8 +407,6 @@ describe("clerkAuth inbound auth", () => {
     }
 
     function authenticateOAuth(token: string, clientId = "client_connecta") {
-      // The SDK boundary has already verified this exact token. Its OAuth
-      // auth object exposes clientId/scopes but drops the JWT's aud/resource.
       mocks.authenticateRequest.mockResolvedValue({
         toAuth: () => ({
           isAuthenticated: true,
@@ -529,7 +524,6 @@ describe("clerkAuth inbound auth", () => {
 
     it.each([
       () => Response.json({ message: "oat_private" }, { status: 503 }),
-      // A redirect is not an answer, even one carrying a valid verification.
       () =>
         Response.json(opaqueVerification({ aud: [`${BASE}/mcp`] }), {
           status: 302,
@@ -602,9 +596,7 @@ describe("clerkAuth inbound auth", () => {
     });
   });
 
-  // allowedDomains decides who this deployment admits (documentation/auth.md).
   describe("allowedDomains", () => {
-    /** A Clerk user with one primary email, verified unless told otherwise. */
     const userWithEmail = (emailAddress: string, status: string | null = "verified") => ({
       primaryEmailAddressId: "idn_primary",
       emailAddresses: [
@@ -644,12 +636,12 @@ describe("clerkAuth inbound auth", () => {
 
     it("rejects lookalikes, subdomains and substrings of an allowed domain", async () => {
       for (const email of [
-        "dev@evil-acme.com", // substring on the left
-        "dev@acme.com.evil.com", // substring on the right
-        "dev@mail.acme.com", // subdomain, not spelled
-        "dev@acme.co", // prefix of the label
+        "dev@evil-acme.com",
+        "dev@acme.com.evil.com",
+        "dev@mail.acme.com",
+        "dev@acme.co",
         "dev@xacme.com",
-        '"dev@acme.com"@evil.com', // allowed domain hidden in the local part
+        '"dev@acme.com"@evil.com',
       ]) {
         mocks.getUser.mockResolvedValue(userWithEmail(email));
         const result = await authorize({ allowedDomains: ["acme.com"] });
@@ -688,11 +680,8 @@ describe("clerkAuth inbound auth", () => {
         userId: "user_123",
       });
 
-      // The gate denies a user the domain admits.
       expect((await authorize({ allowedDomains: ["acme.com"], gate: () => false })).ok).toBe(false);
 
-      // The domain denies a user the gate admits — and the allowlist runs
-      // first, so an outsider never reaches operator gate code.
       const gate = vi.fn(() => true);
       mocks.getUser.mockResolvedValue(userWithEmail("dev@other.com"));
       expect((await authorize({ allowedDomains: ["acme.com"], gate })).ok).toBe(false);
@@ -718,11 +707,6 @@ describe("clerkAuth inbound auth", () => {
     });
   });
 
-  // A key that cannot yield a Frontend API origin is a structural mistake, and
-  // PRINCIPLES.md says those throw at construction. Before this check the failure
-  // was `atob`'s DOMException raised from inside the returned object: on the
-  // Workers shape, which builds per request, that made every route — /health
-  // included — a 500 whose stack named base64, not the misconfigured variable.
   describe("publishableKey validation", () => {
     const construct = (key: unknown) =>
       clerkAuth({
@@ -733,18 +717,12 @@ describe("clerkAuth inbound auth", () => {
       });
 
     it.each([
-      // What examples/worker/wrangler.jsonc ships unedited.
       ["the shipped placeholder", "pk_test_replace-me"],
-      // Every character is legal base64 and the length is not, which is the
-      // one way to reach `atob` and have it throw.
       ["a key whose payload is not decodable base64", "pk_test_A"],
-      // Decodable, but nothing a Frontend API could live at.
       ["a key that decodes to a non-domain", `pk_test_${btoa("localhost$")}`],
-      // The commonest paste error of all.
       ["a secret key in the publishable slot", "sk_test_deadbeef"],
     ])("refuses %s at construction", (_label, key) => {
       expect(() => construct(key)).toThrowError(/^clerkAuth: `publishableKey`/);
-      // Never a DOMException, and never the value itself in the log line.
       expect(() => construct(key)).not.toThrowError(/atob|base64-encoded data/);
       if (typeof key === "string" && key !== "") {
         expect(() => construct(key)).not.toThrowError(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
@@ -805,7 +783,6 @@ describe("resolved publicUrl", () => {
         toAuth: () => browserFlowMcpAuth("alice", audience),
       });
     try {
-      // A token minted for the origin the request names is not for this deployment.
       signedInWith(`${attacker}/mcp`);
       expect((await post()).status).toBe(401);
       signedInWith(`${BASE}/mcp`);

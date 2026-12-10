@@ -1,18 +1,3 @@
-/**
- * Labelled lexical-search queries over every maintained provider's offline
- * catalog plus a deliberately lookalike-heavy fake deployment.
- *
- * Method: every query and label was written from the tool list alone, before
- * any ranking change and before any query's results were seen. Each query's
- * half is the FNV-1a hash of its text, except the four audit reproductions,
- * which are pinned to `tune` because their failures were already known. Tuning
- * inspected `tune` per query. `heldOut` was never inspected per query, but its
- * aggregate scores were read six times while comparing ranking rules, so it is
- * not an untouched test set and its scores can flatter the final rules.
- *
- * `expect` lists every address that would genuinely answer the query. A hatch
- * belongs there only when no named tool performs the operation.
- */
 import type { Connector, ToolDef } from "../../src/types.js";
 import { connectorWith } from "./connectors.js";
 
@@ -27,7 +12,6 @@ const tool = (name: string, description: string, annotations: ToolDef["annotatio
   ...(title ? { title } : {}),
 });
 
-/** Near-identical names, tails that mention each other's words, one stuffed console and opaque titled tools. */
 export const lookalikeConnectors = (): Connector[] => [
   fake("billing", [
     tool("list_subscriptions", "List a customer's subscriptions with plan, status and renewal date. Canceled subscriptions are excluded unless asked for."),
@@ -110,19 +94,15 @@ export const lookalikeConnectors = (): Connector[] => [
 
 export interface LabelledQuery {
   query: string;
-  /** Addresses that genuinely answer the query. */
   expect: readonly string[];
-  /** Pinned to `tune` because the audit already published its failure. */
   audit?: true;
 }
 
 export const LABELLED_QUERIES: readonly LabelledQuery[] = [
-  // Audit reproductions, known before this fixture existed.
   { query: "cancel a subscription", expect: ["billing.update_subscription", "stripe.stripe_api_search"], audit: true },
   { query: "send a customer email", expect: ["mailer.send_customer_email"], audit: true },
   { query: "find a conversation with a user", expect: ["support.search_conversations", "support.search"], audit: true },
   { query: "vercel environment variables", expect: ["vercel.list_project_env_vars"], audit: true },
-  // Maintained providers: named tools.
   { query: "list upcoming service plans", expect: ["planning-center.list_plans"] },
   { query: "who attended a church event", expect: ["ccb.list_event_attendees", "breeze.list_attendance"] },
   { query: "replace text in a google doc", expect: ["docs.replace_all_text"] },
@@ -166,12 +146,10 @@ export const LABELLED_QUERIES: readonly LabelledQuery[] = [
   { query: "upload a worker script", expect: ["cloudflare.cloudflare_api_upload"] },
   { query: "list teams", expect: ["vercel.list_teams", "planning-center.list_teams"] },
   { query: "add a new tab to a spreadsheet", expect: ["sheets.add_sheet"] },
-  // Maintained providers: no named tool, so the hatch is the answer.
   { query: "dns records for a domain", expect: ["cloudflare.cloudflare_api_search"] },
   { query: "create a stripe refund", expect: ["stripe.stripe_api_search"] },
   { query: "open a github issue", expect: ["github.github_api_search"] },
   { query: "granola meeting notes", expect: ["granola.granola_api_search"] },
-  // Lookalike-heavy fake deployment.
   { query: "close a support ticket", expect: ["tickets.close_ticket"] },
   { query: "ticket comments", expect: ["tickets.list_ticket_comments"] },
   { query: "assign ticket to an agent", expect: ["tickets.assign_ticket"] },
@@ -194,17 +172,7 @@ export const LABELLED_QUERIES: readonly LabelledQuery[] = [
   { query: "has my email been delivered", expect: ["mailer.get_delivery_status"] },
 ];
 
-/**
- * A separate group, so `LABELLED_QUERIES` and its held-out half stay as they
- * were. Each operation is served only by a hatch, or the later sentences of a
- * hatch's description are the only text naming it, and a common verb competes
- * with a rare noun. The last three are guards: a stuffed description must not
- * beat the tools that name the answer. Written from descriptions and operation
- * indexes before any ranking change for them, and split as above; only the
- * `tune` half was inspected per query. `heldOut` was scored in aggregate.
- */
 export const HATCH_QUERIES: readonly LabelledQuery[] = [
-  // The review's reproduction, whose failure was already known.
   { query: "get repository contents", expect: ["github.github_api_read", "github.github_api_search"], audit: true },
   { query: "read repository contents", expect: ["github.github_api_read", "github.github_api_search"] },
   { query: "list repository commits", expect: ["github.github_api_read", "github.github_api_search"] },
@@ -225,7 +193,6 @@ export const HATCH_QUERIES: readonly LabelledQuery[] = [
   { query: "get meeting transcripts", expect: ["granola.granola_api_read", "granola.granola_api_search"] },
   { query: "get developer metadata", expect: ["sheets.sheets_api_read", "sheets.sheets_api_search"] },
   { query: "get quote pdf", expect: ["stripe.stripe_api_read", "stripe.stripe_api_search"] },
-  // Guards: the admin console's stuffed description mentions all of these.
   { query: "get refunds", expect: ["overflow.list_refunds", "stripe.stripe_api_search", "planning-center.pco_api_search"] },
   { query: "get audit logs", expect: ["audit.op_1042", "cloudflare.cloudflare_api_search", "breeze.breeze_api_search"] },
   { query: "get deployment logs", expect: ["vercel.get_deployment_build_logs", "vercel.get_runtime_logs"] },
@@ -243,7 +210,6 @@ function fnv1a(text: string): number {
 export const queryHalf = (entry: LabelledQuery): "tune" | "heldOut" =>
   entry.audit || fnv1a(entry.query) % 2 === 0 ? "tune" : "heldOut";
 
-/** Mean reciprocal rank and top-3 count of labelled answers across ranked address pages. */
 export function rankingScore(
   entries: readonly LabelledQuery[],
   pages: ReadonlyMap<string, readonly string[]>,

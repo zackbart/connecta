@@ -11,14 +11,11 @@ import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
 import { machineAuth, TEST_MACHINE_NAMESPACE } from "./helpers/machine-auth.js";
 
 const BASE = "https://connecta.test";
-/** Any slot revision: opaque, 22 base64url characters. */
 const REVISION = expect.stringMatching(/^[A-Za-z0-9_-]{22}$/u);
-/** Well-formed, and the revision of no slot. */
 const UNKNOWN_REVISION = "A".repeat(22);
 const NAMESPACE = "connecta:access-tokens:v1";
 const owner = { namespace: "clerk:test", id: "owner" };
 const human = { ...fakeClerkAuth({ userId: "owner" }), activityActorNamespace: owner.namespace };
-/** The person behind `human`; a spread fixture is never a default maintainer. */
 const maintainers = [owner];
 const recordKey = `access-token:v1:record:${fixture.unbound.accessToken.id}`;
 function request(token: string, path = "/mcp", method = "GET", body?: unknown) {
@@ -43,7 +40,6 @@ async function snapshot(storage: KVStorage) {
 }
 const admits = async (manager: AccessTokenManager, token: string) =>
   (await manager.auth.authorize(request(token), BASE)).ok;
-/** A refusal as a caller sees it: status, challenge and body. */
 async function refusal(result: AuthResult) {
   if (result.ok) throw new Error("admitted");
   return {
@@ -52,7 +48,6 @@ async function refusal(result: AuthResult) {
     body: await result.response.text(),
   };
 }
-/** Hold the first `count` reads of `key` until all of them have started. */
 function barrierStorage(base: KVStorage, key: string, count: number): KVStorage {
   let waiting = 0;
   let release!: () => void;
@@ -88,7 +83,6 @@ describe("agent token slots", () => {
       expect(response.headers.get("cache-control")).toContain("no-store");
       return { text: await response.clone().text(), body: (await response.json()) as { agents: unknown[] } };
     };
-    // Each mutation names the revision the list shows for the slot it decides from.
     const send = async (method: "POST" | "DELETE", name = "simon") => {
       const { agents } = (await list()).body as { agents: Array<{ name: string; revision: string }> };
       const revision = agents.find((agent) => agent.name === name)?.revision ?? UNKNOWN_REVISION;
@@ -142,7 +136,6 @@ describe("agent token slots", () => {
       const reissued = (await (await send("POST")).json()) as { token: string };
       expect(await admits(manager, reissued.token)).toBe(true);
 
-      // Agents come from code: nothing creates, renames or rebinds one here.
       expect((await send("POST", "nobody")).status).toBe(404);
       expect((await app.fetch(request("clerk-operator", "/ui/access-tokens", "POST", { name: "x" }))).status).toBe(405);
       expect(
@@ -162,8 +155,6 @@ describe("agent token slots", () => {
       connectors: [calcApi()],
       vault: new CredentialVault(storage, TEST_VAULT_KEY),
       auth: [human, member, machineAuth("static")],
-      // The machine principal is a maintainer too, so its refusal is the
-      // interactive-user requirement, not the maintainer gate.
       maintainers: [owner, { namespace: TEST_MACHINE_NAMESPACE, id: "machine" }],
       agents: ["simon"],
       accessTokens: accessTokens(storage),
@@ -173,9 +164,6 @@ describe("agent token slots", () => {
       },
     });
     try {
-      // An agent (never a maintainer) and a machine maintainer are refused as
-      // non-interactive; a pool member who is not a maintainer gets the
-      // private 404 every operator route gives them.
       const expected: Record<string, number> = { static: 403, [agentToken]: 403, member: 404 };
       for (const [token, status] of Object.entries(expected)) {
         expect((await app.fetch(request(token, "/ui/access-tokens/simon", "POST"))).status, token).toBe(status);
@@ -218,7 +206,6 @@ describe("rotation and revocation", () => {
     const winner = (won[0] as PromiseFulfilledResult<{ token: string }>).value.token;
     expect(await admits(seed, winner)).toBe(true);
     expect(await admits(seed, previous.token)).toBe(false);
-    // The previous token and the winner; each loser removed its uncommitted pair.
     expect(await base.list("access-token:v1:lookup:")).toHaveLength(2);
   });
 
@@ -285,7 +272,6 @@ describe("tokens issued before agents", () => {
     const authz = await authorizeAgent(request(fixture.unbound.token, "/agent/pool"), BASE, [manager.auth]);
     expect(authz).toMatchObject({ ok: true, identity: { agent: "legacy" } });
     expect(await storage.get(recordKey)).toBe(fixture.records[recordKey as keyof typeof fixture.records]);
-    // Repeating the same adoption is idempotent; anything else is refused.
     await expect(manager.adopt(fixture.unbound.accessToken.id, "legacy")).resolves.toMatchObject({ state: "issued" });
     for (const [tokenId, agent] of [
       [fixture.unbound.accessToken.id, "other"],
@@ -297,13 +283,11 @@ describe("tokens issued before agents", () => {
     }
     expect(await admits(manager, fixture.bound.token)).toBe(false);
     expect((await manager.unboundTokens()).map((token) => token.id)).not.toContain(fixture.unbound.accessToken.id);
-    // An agent whose slot was ever issued is rotated, never adopted into.
     const fresh = new AccessTokenManager(await legacyStorage(), { agents: ["other"] });
     await fresh.rotate("other");
     await expect(fresh.adopt(fixture.unbound.accessToken.id, "other")).rejects.toMatchObject({
       code: "not_adoptable",
     });
-    // Rotation after adoption cuts the adopted secret over like any other.
     const replacement = await manager.rotate("legacy");
     expect(await admits(manager, fixture.unbound.token)).toBe(false);
     expect(await admits(manager, replacement.token)).toBe(true);
@@ -322,7 +306,6 @@ describe("tokens issued before agents", () => {
     );
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     const manager = new AccessTokenManager(base, { agents: ["legacy", "other"] });
-    // The adoption claim admits one agent; the other never reaches its commit.
     expect((await manager.list()).map((slot) => slot.state).sort()).toEqual(["issued", "none"]);
     expect(await admits(manager, fixture.unbound.token)).toBe(true);
   });
@@ -359,7 +342,6 @@ describe("agent identity", () => {
     const { token } = await manager.rotate("simon");
     const authz = await authorizeAgent(request(token, "/agent/pool"), BASE, [manager.auth, human]);
     if (!authz.ok) throw new Error("not admitted");
-    // Human endpoints refuse the same token outright.
     expect((await authorize(request(token), BASE, [manager.auth, human])).ok).toBe(false);
     expect(authz.identity).toEqual({
       actor: { kind: "access_token", id: "simon", namespace: NAMESPACE },
@@ -391,7 +373,6 @@ describe("agent identity", () => {
         await app.close();
       }
     }
-    // Without the claim the same provider is admitted, so the claim is what refuses.
     const plain: InboundAuth = { ...claim("custom"), authorize: () => ({ ok: true, subjectId: "service" }) };
     expect((await authorize(request("custom"), BASE, [plain])).ok).toBe(true);
   });
@@ -419,7 +400,6 @@ describe("agent identity", () => {
       maintainers,
       agents: ["simon"],
       accessTokens: accessTokens(storage),
-      // The agent's pool declares the personal connector the maintainer reaches at /mcp.
       pools: { "shared-agents": { tools: ["calc", "mine"], members: ["agent:simon"] } },
     });
     try {
@@ -442,7 +422,6 @@ describe("agent identity", () => {
         ),
       );
       expect(JSON.stringify(search)).not.toContain("mine");
-      // The same connector is there for a human with a principal.
       expect(JSON.stringify(await readJsonRpc(await call("mine.read", "clerk-operator")))).toContain("personal data");
     } finally {
       await app.close();

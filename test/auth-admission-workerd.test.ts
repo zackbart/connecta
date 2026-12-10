@@ -1,4 +1,3 @@
-// Native separate Worker requests and real TCP fetch, with no fetch mock.
 import { describe, expect, inject, it, vi } from "vitest";
 
 const worker = await (async () => {

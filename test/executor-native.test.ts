@@ -1,4 +1,3 @@
-// Native dispatch must preserve wrappers and synchronous resource ownership.
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { awaitExecutorLease, executorProgram, provideExecutorProgram } from "../src/runtime/executor.js";
@@ -106,7 +105,6 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     lease.release();
     expect(h.events).toHaveLength(3);
     expect(await settled).toMatchObject({ code: "executor_cancelled" });
-    // A late rejected SDK leaf is observed and cannot dispose a successor.
     h.reject(new Error("late native rejection"));
     const successor = await h.executor.acquire();
     successor.release();
@@ -153,9 +151,6 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     const host = dispatcher.call("wait", "[]");
     await vi.waitFor(() => expect(called).toHaveBeenCalledOnce());
     lease.release();
-    // Upstream 0.5.5+ refuses through its own call gate once the lease ends;
-    // earlier releases refuse through the detached forwarder. Either way the
-    // guest sees a failure and the host is never called again.
     const refused = (reply: string) => {
       const value = JSON.parse(reply) as { result?: { ok?: unknown }; error?: unknown };
       return value.result?.ok === false || typeof value.error === "string";
@@ -186,8 +181,6 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     expect(await outcome).toBe(reason);
     expect(h.events).toEqual(["load", "entry disposed", "worker disposed"]);
     expect(h.executor.admissionSnapshot?.()).toMatchObject({ active: 0 });
-    // Native evaluation outlives the cancelled run; its late result, and any
-    // stubs it carries, is still disposed exactly once.
     const disposed = vi.fn(() => h.events.push("late result disposed"));
     h.resolve(Object.defineProperty({ result: { f: "stub" } }, Symbol.dispose, { value: disposed }));
     await vi.waitFor(() => expect(disposed).toHaveBeenCalledOnce());
@@ -251,7 +244,6 @@ describe.skipIf(!nativeLoader)("Worker shutdown on the native Worker Loader", ()
     const write = vi.fn(async () => 42);
     const host = [{ name: "host", fns: { write } }];
     const admission = { concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 5_000 };
-    // Control: this loader does run the program and its host call.
     const control = workerModule.workerExecutor({ loader: nativeLoader, admission });
     expect(await control.execute("async () => host.write()", host)).toMatchObject({ result: 42 });
     expect(write).toHaveBeenCalledOnce();
@@ -262,7 +254,6 @@ describe.skipIf(!nativeLoader)("Worker shutdown on the native Worker Loader", ()
     const first = await executor.acquire();
     const queued = executor.acquire();
     await vi.waitFor(() => expect(executor.admissionSnapshot?.()).toMatchObject({ queued: 1 }));
-    // The grant is recorded here; the queued caller hears it only later.
     first.release();
     await executor.close?.();
     const outcome = await queued.then(

@@ -92,7 +92,6 @@ export function fakeExecutor(outcome: {
   };
 }
 
-/** Extract source from the host-authored runner for closure-based, non-evaluating test executors. */
 export function guestSource(code: string): string {
   const start = "()(async (connecta) => await (\n";
   const end = "\n)())";
@@ -101,7 +100,6 @@ export function guestSource(code: string): string {
   return from >= 0 && to > from ? code.slice(from + start.length, to).trim() : code.trim();
 }
 
-/** Simulate a guest Error while keeping host failure identity in private test state. */
 const guestFailures = new WeakMap<Error, InvocationFailure>();
 export function guestError(error: unknown): Error {
   if (!(error instanceof InvocationFailure)) return error instanceof Error ? error : new Error(String(error));
@@ -116,13 +114,11 @@ export function guestErrorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Only a host-retained identity can supply typed failure facts. */
 export function guestFailureFacts(error: unknown) {
   const failure = error instanceof InvocationFailure ? error : error instanceof Error ? guestFailures.get(error) : undefined;
   return { name: error instanceof Error ? error.name : "Error", ...(failure ? { call: failure.details } : {}) };
 }
 
-/** Counts successful `TransferMemory` holds and keeps every instance that was asked, until the test ends. */
 export function watchTransferMemory() {
   const hold = TransferMemory.prototype.hold;
   const memories = new Set<TransferMemory>();

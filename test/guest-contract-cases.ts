@@ -1,8 +1,4 @@
 import { recordToolActivity } from "../src/activity.js";
-// The guest API contract cases from documentation/code-mode.md, written once
-// and run against every executor. Each case names the clauses it verifies; a
-// case that behaves differently under two executors is either a bug or a
-// documented exception in that guide.
 
 import { expect, it, vi } from "vitest";
 import type { ActivityRequestContext, ToolCallActivityEvent } from "../src/activity.js";
@@ -22,7 +18,6 @@ import { deferred } from "./fixtures/misc.js";
 
 export const CONTRACT_BASE = "https://connecta.contract";
 
-/** Connector-owned blocks must not change retained output or its budget charges. */
 export async function checkNativeSnapshots(executor: Executor): Promise<void> {
   const image = { type: "image", data: "aGkA", mimeType: "image/png" };
   const paused = deferred<void>();
@@ -74,8 +69,6 @@ export async function checkNativeSnapshots(executor: Executor): Promise<void> {
   const images = createExecuteTool(registry, CONTRACT_BASE, executor, silentLogger, undefined, {
     maxEmittedBytes: 100,
   });
-  // Exercise mutation both before and after acceptance, with the reviewer's
-  // 1.1 MB result still subject to the ordinary inline/paging limit.
   for (const before of [true, false]) {
     const out = await images({
       diagnostics: true,
@@ -146,14 +139,7 @@ export async function checkNativeSnapshots(executor: Executor): Promise<void> {
   expect(outB.structuredContent).toMatchObject({ result: "asset://B" });
 }
 
-/**
- * Every executor pages through the admitted route and rechecks live authority.
- * Pool access is static (#837), so what can change between a stash and its
- * page is the caller, its origin, and what the auth provider answers now.
- */
 export async function checkStashAuthority(executor: Executor, programReturn = false): Promise<void> {
-  // What `control.revoke` does to authentication mid-program: refuse it, or
-  // admit a different member of the same pool.
   let revoke: "refused" | "swapped" = "refused";
   let live: "admitted" | "refused" | "swapped" = "admitted";
   const alice = { namespace: "owners", id: "alice" };
@@ -234,7 +220,6 @@ export async function checkStashAuthority(executor: Executor, programReturn = fa
     return (await readJsonRpc(response)).result as ToolResult;
   };
   try {
-    // A read-only endpoint never runs a write, so it never has a write result to page.
     const refused = await rpc("call_destructive_tool", { address: "docs.write" }, { app: readonly });
     expect(refused.isError).toBe(true);
     expect(refused.structuredContent).toMatchObject({ error: { code: "read_only_endpoint", retryable: false } });
@@ -279,15 +264,12 @@ export async function checkStashAuthority(executor: Executor, programReturn = fa
       expect(result.structuredContent).toMatchObject({ error: { code: "not_found" } });
       expect(JSON.stringify(result)).not.toContain("stash-disclosure-sentinel");
     };
-    // A maintainer's whole catalog, and another pool's member who reaches docs.read.
     await deny({ token: "root" });
     await deny({ token: "nina" });
-    // Another member of the same pool, and the same principal under another subject.
     await deny({ token: "bob" });
     await deny({ token: "other" });
     await deny({ origin: "https://second.test" });
     await deny({ app: readonly });
-    // A person in no pool never reaches the stash: plain /mcp is the endpoint-not-found 404.
     const outsider = await app.fetch(
       new Request(`${CONTRACT_BASE}/mcp`, {
         method: "POST",
@@ -307,15 +289,12 @@ export async function checkStashAuthority(executor: Executor, programReturn = fa
     );
     expect(outsider.status).toBe(404);
     expect(await outsider.text()).not.toContain("stash-disclosure-sentinel");
-    // Paging re-admits the caller: authentication refused, or answering for
-    // another member, mid-program denies the page.
     revoke = "refused";
     await deny({}, 'await connecta.call("control.revoke")');
     live = "admitted";
     revoke = "swapped";
     await deny({}, 'await connecta.call("control.revoke")');
     live = "admitted";
-    // Every refusal above was scoped; the admitted caller still pages it.
     const again = await rpc("execute_code", { code });
     expect(again.isError).toBeFalsy();
     expect(again.structuredContent).toMatchObject({ result: { text: JSON.stringify(secret).slice(0, 20) } });
@@ -325,11 +304,6 @@ export async function checkStashAuthority(executor: Executor, programReturn = fa
   }
 }
 
-/**
- * Skill and catalog returns keep their bindings through a second return stash.
- * Pool access is static (#837): a narrower pool is another person's, and the
- * live part is re-admitting the caller when a page is read.
- */
 export async function checkProgramReadDependencies(executor: Executor): Promise<void> {
   let refused = false;
   const uri = "skill://vendor/private/SKILL.md";
@@ -392,7 +366,6 @@ export async function checkProgramReadDependencies(executor: Executor): Promise<
       },
     },
     maintainers: [person("root")],
-    // Writable, so discovery still lists remote.write; no program here writes.
     pools: {
       reader: { tools: ["remote", "control"], readOnly: false, members: [person(memberOf.reader)] },
       narrow: { tools: ["remote.read", "control"], readOnly: false, members: [person(memberOf.narrow)] },
@@ -435,7 +408,6 @@ export async function checkProgramReadDependencies(executor: Executor): Promise<
       expect(original.isError, JSON.stringify(original)).toBeFalsy();
       const id = (original.structuredContent!.result as { resultId: string }).resultId;
       expect(id).toMatch(/^[a-f0-9-]{36}$/);
-      // Carry the dependency through paging, without another source read.
       const derived = await run(`async () => {
         let text = "", offset = 0, page;
         do { page = await connecta.result(${JSON.stringify(id)}, { offset });
@@ -450,13 +422,11 @@ export async function checkProgramReadDependencies(executor: Executor): Promise<
         const visible = await run(`async () => { ${pageCode} }`);
         expect(visible.isError).toBeFalsy();
         expect(JSON.stringify(visible)).toContain(sentinel);
-        // Another person's narrower pool, or one without remote, never pages it.
         for (const pool of ["narrow", "bare"] as const) {
           const elsewhere = await run(`async () => { ${pageCode} }`, pool);
           expect(elsewhere.structuredContent).toMatchObject({ error: { code: "not_found" } });
           expect(JSON.stringify(elsewhere)).not.toContain(sentinel);
         }
-        // Authentication refused mid-program denies the page.
         const live = await run(`async () => { await connecta.call("control.revoke"); ${pageCode} }`);
         refused = false;
         expect(live.structuredContent).toMatchObject({ error: { code: "not_found" } });
@@ -468,11 +438,6 @@ export async function checkProgramReadDependencies(executor: Executor): Promise<
   }
 }
 
-/**
- * Pre-resolution failures and local guides keep visibility through inherited
- * stashes. Pool access is static (#837): a pool without remote is another
- * person's, and the live part is re-admitting the caller when a page is read.
- */
 export async function checkProgramVisibilityDependencies(executor: Executor): Promise<void> {
   let refused = false;
   let catalogFails = false;
@@ -605,7 +570,6 @@ export async function checkProgramVisibilityDependencies(executor: Executor): Pr
   }
 }
 
-/** A caught error about a shared guide stays bound to every account the guide covers (#1545). */
 export async function checkSharedGuideDependencies(executor: Executor): Promise<void> {
   const storage = memoryStorage();
   const account = (id: string): Connector => ({
@@ -671,7 +635,6 @@ export async function checkSharedGuideDependencies(executor: Executor): Promise<
   }
 }
 
-/** Provider preludes run together before a guest's callback in both sandboxes. */
 export async function checkSharedPreludes(executor: Executor): Promise<void> {
   const result = await executor.execute("async () => combineFromPrelude(2, 3)", [
     { name: "first", fns: { noop: async () => 1 }, prelude: "const combine = (a, b) => a + b;" },
@@ -685,7 +648,6 @@ export async function checkSharedPreludes(executor: Executor): Promise<void> {
   expect(result.result).toBe(5);
 }
 
-/** Guest codec hooks and edits cannot change the host's validation record. */
 export async function checkHostFailureArrays(executor: Executor): Promise<void> {
   const harness = contractHarness();
   const call = 'await connecta.call("remote.echo", { text: ["echoed"], options: { uppercase: "wrong" } })';
@@ -720,7 +682,6 @@ export async function checkHostFailureArrays(executor: Executor): Promise<void> 
   }
 }
 
-/** Host write accounting retains deadline facts even when guest code catches the error. */
 export async function checkWriteDeadlineDiagnostics(executor: Executor): Promise<void> {
   let writes = 0;
   let onWrite = () => {};
@@ -766,9 +727,6 @@ export async function checkWriteDeadlineDiagnostics(executor: Executor): Promise
     serverInfo: { name: "connecta-contract", version: "0" },
     logger,
   };
-  // The 25 ms deadline also covers catalog resolution and admission. Expire it
-  // only once every write the run makes is waiting downstream, so a slow host
-  // cannot end a call in an earlier stage than the one under test.
   const expireAfterDispatch = async <T>(run: () => Promise<T>, dispatches = 1): Promise<T> => {
     const before = writes;
     const dispatched = deferred<void>();
@@ -863,14 +821,6 @@ export async function checkWriteDeadlineDiagnostics(executor: Executor): Promise
   expect(sinks).not.toContain("deadlineMs");
 }
 
-/** Review regression: a write passed its gate but is still in admission. */
-/** Reads other than connecta.call end before the run does too. */
-/**
- * The final gate (INV-9). Runs on the 2 s executor, whose reads stop at 1.8 s; a
- * program write's own deadline runs on past that, so its auth step can cross the
- * time with no timer to stop it. The hung read's deadline releases that step, so
- * the crossing needs no sleep sized to the sandbox's startup.
- */
 export async function checkDispatchGateAfterAuth(executor: Executor): Promise<void> {
   const calls: Record<string, number> = {};
   const count = (name: string) => {
@@ -901,7 +851,6 @@ export async function checkDispatchGateAfterAuth(executor: Executor): Promise<vo
       callTool: async (_name, _args, ctx) =>
         new Promise<never>((_resolve, reject) => {
           ctx.signal!.addEventListener("abort", () => {
-            // Timers may round either way: clear the gate's time for certain.
             setTimeout(readsStopped, 20);
             reject(ctx.signal!.reason);
           });
@@ -925,8 +874,6 @@ export async function checkDispatchGateAfterAuth(executor: Executor): Promise<vo
   const crossing = `connecta.call("clock.hung", {}, { timeoutMs: 600000 }).catch(() => {});
       await connecta.call("held.write", {});`;
 
-  // With no write landed, the refusal stays retryable and proven unsent. Past its
-  // budget gate, the write counts as one that failed: nothing applied.
   const alone = await run(`async () => {
     ${crossing}
     return "sent";
@@ -942,7 +889,6 @@ export async function checkDispatchGateAfterAuth(executor: Executor): Promise<vo
   expect(refused["message"]).toContain("not sent");
   expect(calls["held.write"]).toBeUndefined();
 
-  // After a write landed: running the program again would repeat that write.
   const composed = await run(`async () => {
     await connecta.call("first.write", {});
     ${crossing}
@@ -962,24 +908,17 @@ export async function checkDispatchGateAfterAuth(executor: Executor): Promise<vo
   expect(calls["held.write"]).toBeUndefined();
 }
 
-/**
- * The final gate after catalog resolution crosses the time. Only a jump in the
- * clock models it on every runtime: workerd's clock stands still through synchronous
- * work, the case the timers cannot see. The write's earlier gate catches the same
- * crossing, so the read is what this gate adds. A call that starts after the time
- * is spent never resolves: the run deadline refuses it first.
- */
 export async function checkDispatchGateAfterCatalog(executor: Executor): Promise<void> {
   const now = Date.now.bind(Date);
-  const clockJump = vi.spyOn(Date, "now");
+  const clockJumpSinceWorkerdHoldsTimeStillThroughSyncWork = vi.spyOn(Date, "now");
   const run = async (first: string) => {
-    clockJump.mockImplementation(now);
+    clockJumpSinceWorkerdHoldsTimeStillThroughSyncWork.mockImplementation(now);
     const calls: string[] = [];
     const stalled: Connector = {
       id: "stalled",
       kind: "api",
       async listTools() {
-        clockJump.mockImplementation(() => now() + 1_800);
+        clockJumpSinceWorkerdHoldsTimeStillThroughSyncWork.mockImplementation(() => now() + 1_800);
         return [readOnly("read"), { name: "write", annotations: { readOnlyHint: false } }];
       },
       async callTool(name) {
@@ -1020,16 +959,10 @@ export async function checkDispatchGateAfterCatalog(executor: Executor): Promise
       next,
     });
   } finally {
-    clockJump.mockRestore();
+    clockJumpSinceWorkerdHoldsTimeStillThroughSyncWork.mockRestore();
   }
 }
 
-/**
- * A program that stalls past the response ceiling (`stall`: guest source). Nothing
- * wrote: running it again is safe. A write landed first: running it again repeats
- * that write, so no failure may invite it (INV-9). `stall` differs per executor:
- * QuickJS fails an unsettleable await fast, as documented, so it spins instead.
- */
 export async function checkStallAtCeiling(executor: Executor, stall: string): Promise<void> {
   let writes = 0;
   const tracker: Connector = {
@@ -1111,11 +1044,6 @@ export async function checkReadDeadlineUtilities(executor: Executor): Promise<vo
   expect(Date.now() - started).toBeGreaterThan(1_000);
 }
 
-/**
- * The cap ends the work, not only the wait: the downstream signal aborts before
- * the program hears `timeout`, on every read path it covers, and the run is still
- * going when that happens, so teardown is not what aborted it.
- */
 export async function checkReadDeadlineCancels(executor: Executor): Promise<void> {
   const operations = [
     { name: "search", code: `connecta.search({ connector: "slow" })` },
@@ -1177,7 +1105,6 @@ export async function checkReadDeadlineCancels(executor: Executor): Promise<void
     const execute = createExecuteTool(makeRegistry([slow]), CONTRACT_BASE, observed, silentLogger);
     let program = code;
     if (name === "result") {
-      // An id from a run with a working catalog; reading it rechecks access.
       const stored = await execute({ code: `async () => (await connecta.call("slow.read")).data` });
       const { resultId } = required(stored.structuredContent).result as { resultId: string };
       program = code.replace("RESULT_ID", JSON.stringify(resultId));
@@ -1230,12 +1157,6 @@ export async function checkQueuedWriteAtExhaustion(executor: Executor): Promise<
           if (Date.now() > deadline) throw new Error("write never queued");
           await new Promise((resolve) => setTimeout(resolve, 1));
         }
-        // Release the read the moment exhaustion withdraws the queued write,
-        // rather than on a bare 40ms timer a slow guest could outlast before its
-        // fourth call. An implementation that never withdraws the write still
-        // gets the read released 250ms on, while the run waits on it, and the
-        // write that capacity then admits fails the checks below. 250ms is six
-        // times the old margin; it is only the fallback for a broken run.
         void (async () => {
           const fallback = Date.now() + 250;
           while (!finished && Date.now() < fallback && registry.callAdmissionSnapshot().limited?.queued !== 0) {
@@ -1264,8 +1185,6 @@ export async function checkQueuedWriteAtExhaustion(executor: Executor): Promise<
       error: { code: "budget_exceeded", writes: { succeeded: 0, failed: 1, unknown: 0 } },
       hostCalls: { attempted: 4, admitted: 3 },
     });
-    // With the read released, admission drains; a write still queued behind
-    // it would be admitted and run before it does.
     releaseRead();
     const drained = Date.now() + 5_000;
     while (Date.now() < drained) {
@@ -1283,20 +1202,16 @@ export async function checkQueuedWriteAtExhaustion(executor: Executor): Promise<
 }
 
 export interface ContractState {
-  /** Calls that reached a connector, by canonical address. */
   calls: Record<string, number>;
   events: ToolCallActivityEvent[];
 }
 
-/** What the model receives: the parsed tool result of one execute_code call. */
 export interface ContractOutcome {
   isError: boolean;
   text: string;
   value: Record<string, unknown>;
   result: unknown;
-  /** The full content array, envelope first — where emitted blocks land. */
   content: Array<Record<string, unknown>>;
-  /** Optional tool result metadata. */
   meta?: Record<string, unknown>;
 }
 
@@ -1306,22 +1221,15 @@ export interface ContractCase {
   clauses: string;
   name: string;
   code: string;
-  /** A second program run on the same executor, for cross-run clauses. */
   follows?: string | ((outcome: ContractOutcome) => string);
-  /** Set for the cases that need a read cap and a run deadline apart: a 2 s executor. */
   runDeadline?: true;
-  /** `execute.watchdogMs`, the response ceiling, for cases that reach it. */
   watchdogMs?: number;
-  /** Small output budget for utility-budget contract cases. */
   maxEmittedBytes?: number;
-  /** Bounded stash capacity for native result transfer cases. */
   maxStashEntries?: number;
-  /** Run on a read-only endpoint, where every write is refused. */
   readOnly?: true;
   check(outcome: ContractOutcome, state: ContractState, follow?: ContractOutcome): void;
 }
 
-/** One program that pins the guest capability matrix on every shipped executor. */
 export const CAPABILITY_PROBE_CODE = `async () => {
   const attempt = async (fn) => {
     try { await fn(); return "resolved"; }
@@ -1628,8 +1536,6 @@ function contractConnectors(state: ContractState): Connector[] {
       return { done: true };
     },
   };
-  // Declares a credential with no vault behind it, so connecta cannot supply
-  // one and refuses before dispatch.
   const needsStore: Connector = {
     id: "needsstore",
     kind: "api",
@@ -1643,8 +1549,6 @@ function contractConnectors(state: ContractState): Connector[] {
       return { done: true };
     },
   };
-  // An id whose text trips the retryable-message heuristic. A policy refusal
-  // about this connector must still report retryable: false.
   const retryableLooking: Connector = {
     id: "temporary-503-service",
     kind: "api",
@@ -1677,13 +1581,11 @@ function contractConnectors(state: ContractState): Connector[] {
     },
     async callTool(name, args) {
       count(`hang.${name}`);
-      // Outlasts the case's run deadline and its read cap, and then answers.
       if (name === "slow_write") {
         await new Promise((resolve) => setTimeout(resolve, (args as { ms: number }).ms));
         return { written: "slow-write-output" };
       }
       if (name === "write") return { written: "write-output" };
-      // Every other tool never answers, past any deadline a case can set.
       return new Promise<never>(() => {});
     },
   };
@@ -1771,7 +1673,6 @@ interface CaseConfig {
   watchdogMs?: number;
 }
 
-/** The execute_code configuration a case asks for, the same on every arm. */
 export function caseConfig(contractCase: ContractCase): CaseConfig {
   return {
     ...(contractCase.maxEmittedBytes !== undefined ? { maxEmittedBytes: contractCase.maxEmittedBytes } : {}),
@@ -1780,7 +1681,6 @@ export function caseConfig(contractCase: ContractCase): CaseConfig {
   };
 }
 
-/** One fresh registry, activity sink, and call counter per case. */
 export function contractHarness(maxStashEntries?: number): {
   state: ContractState;
   run: (executor: Executor, code: string, config?: CaseConfig) => Promise<ContractOutcome>;
@@ -1894,7 +1794,6 @@ const CONTRACT_CASES: ContractCase[] = [
       expect(outcome.value).not.toHaveProperty("result");
       expect(outcome.value.note).toBe(RETURNED_NOTHING_AFTER_WRITE);
       expect(outcome.value.hostCalls).toEqual({ attempted: 1, admitted: 1, succeeded: 1, failed: 0 });
-      // The note is the whole recovery: nothing in the run sends the write again.
       expect(state.calls["reader.wipe"]).toBe(1);
     },
   },
@@ -2474,7 +2373,6 @@ const CONTRACT_CASES: ContractCase[] = [
     'const page = connecta.search({ query: "read" });\nreturn page.tools.map((tool) => tool.address);',
     'const { tools } = connecta.describe("reader.read");\nreturn tools.length;',
     'for (const tool of (await connecta.search({ query: "read" }).tools)) return tool;',
-    // Every registry function that spends a host call, aliases included.
     ...GUEST_FUNCTIONS.flatMap((fn) =>
       fn.budget === "hostCall" ? [fn.name, ...("alias" in fn ? [fn.alias.name] : [])] : [],
     ).map((name) => `return connecta.${name}().data.length;`),
@@ -2492,7 +2390,6 @@ const CONTRACT_CASES: ContractCase[] = [
           hint: "Await the connecta call before reading its result fields, for example const result = await connecta.call(address, args).",
         },
       });
-      // The engine name appears once, and reporting the read spends no host call.
       expect(error.message).toMatch(/^Program TypeError: (?!TypeError)/);
       expect(outcome.value.hostCalls).toMatchObject({ attempted: 1, admitted: 1 });
     },
@@ -3057,8 +2954,6 @@ return fs;
   ].map((replacement): ContractCase => ({
     clauses: "P1, E6, X11",
     name: `INV-3 INV-6: module statement injection is refused before host calls: ${replacement}`,
-    // Close the inner call and the export expression, then leave a balanced
-    // expression for the trusted suffix. The former whole-module parse accepted it.
     code: `async () => 1\n)()); ${replacement};\n((async () => await connecta.call("missing.read")`,
     follows: `async () => await connecta.call("missing.read")`,
     check(outcome, _state, follow) {
@@ -3134,9 +3029,6 @@ return fs;
   {
     clauses: "P1",
     name: "a trailing semicolon after the arrow expression is accepted",
-    // Models end a program with `};` as often as not. The semicolons inside
-    // the strings, the regex, and the trailing comments are data, not
-    // terminators, and must survive untouched.
     code: `async () => {
       const text = "a;b";
       const tail = \`;\${text};\`;
@@ -3464,7 +3356,6 @@ return fs;
         retryable: false,
       });
       expect(required(outcomes[1]).nextAction).toBeUndefined();
-      // The findings name the fix, so nothing sends the program off to search first.
       expect(required(outcomes[2]).nextAction).toBeUndefined();
       expect(required(outcomes[2])).toMatchObject({
         ok: false,
@@ -3482,7 +3373,6 @@ return fs;
         ok: false,
         code: "unknown_address",
         retryable: false,
-        // A program cannot call search_tools; recovery names the route it owns.
         nextAction: "connecta.search",
       });
       expect(required(outcomes[5])).toMatchObject({
@@ -3498,7 +3388,6 @@ return fs;
       });
       expect(JSON.stringify(required(outcomes[5]))).not.toContain("submitted-secret");
       expect(state.calls["remote.echo"]).toBeUndefined();
-      // The message a program can log stays beside the type it must branch on.
       expect(String(required(outcomes[2]).error)).toContain("unavailable");
     },
   },
@@ -3592,10 +3481,6 @@ return fs;
     },
   },
   {
-    // The discovery path a model used to reach through `list_connectors`, which
-    // the code-first surface folded away (#224). An unfiltered browse is the
-    // replacement: it names every connector a program can reach and how many
-    // tools each one has, which is the part of that tool a model ever used.
     clauses: "S1, S2",
     name: "an unfiltered browse enumerates the deployment's connectors",
     code: `async () => {
@@ -3617,10 +3502,6 @@ return fs;
     }`,
     check(outcome) {
       const result = record(outcome);
-      // Every connector whose catalog loads, not merely the ones a query
-      // happened to match. badcatalog throws on listTools and so has no tools
-      // to browse; its absence here is the complete-or-failure rule holding,
-      // not a gap in the browse.
       expect(result.connectors).toEqual([
         "assets",
         "collide",
@@ -3993,9 +3874,6 @@ return fs;
       return cycle;
     }`,
     check(outcome) {
-      // Executors differ on how they refuse it (X9): the Dynamic Worker ends
-      // the run with an error, QuickJS dumps the value lossily. The contract is
-      // that the cycle never comes back as data a program could trust.
       expect(outcome.text.length).toBeGreaterThan(0);
       if (outcome.isError) return;
       const result = outcome.result;
@@ -4037,8 +3915,6 @@ return fs;
       expect(state.events.map((event) => event.address)).toEqual([
         "reader.read",
         "reader.read",
-        // The address as the program wrote it. No connector answered, which is
-        // the event's point: an invented id is the most common address mistake.
         "nope.read",
         "reader.wipe",
       ]);
@@ -4063,7 +3939,6 @@ return fs;
       }
     }`,
     check(outcome) {
-      // A new Error identity cannot borrow a caught host failure classification.
       expect(outcome.isError).toBe(true);
       expect(outcome.value.error).toMatchObject({
         code: "program_error",
@@ -4125,13 +4000,10 @@ return fs;
     }`,
     check(outcome, state) {
       expect(outcome.isError, outcome.text).toBe(false);
-      // Four refusals named a real connector; the last named one that does not
-      // exist and is recorded anyway, as the address the program wrote.
       expect(state.events.map((event) => [event.address, event.errorCode])).toEqual([
         ["reader.nope", "unknown_tool"],
         ["collide.get_thing", "unknown_tool"],
         ["badcatalog.read", "catalog_lookup_failed"],
-        // Refused before dispatch, so no connector call happened.
         ["needsstore.read", "auth_required"],
         ["nope.read", "unknown_address"],
       ]);
@@ -4164,9 +4036,7 @@ return fs;
     }`,
     check(outcome) {
       const result = record(outcome);
-      // Both executors expose the same finite namespace without inherited members.
       expect(result.inheritedType).toBe("undefined");
-      // The registry's public functions and aliases, and nothing else.
       expect(result.methods).toEqual(
         GUEST_FUNCTIONS.flatMap((fn) =>
           fn.budget === "once" ? [] : [fn.name, ...("alias" in fn ? [fn.alias.name] : [])],
@@ -4232,7 +4102,6 @@ return fs;
       expect(String(result.link)).toContain('"text", "image", and "audio"');
       expect(String(result.annotated)).toContain("annotations");
       expect(String(result.partial)).toContain("mimeType");
-      // Only the valid block survived the four refused ones.
       expect(outcome.value.emitted).toBe(1);
       expect(outcome.content).toHaveLength(2);
       expect(required(outcome.content[1]).text).toBe("still fine");
@@ -4337,7 +4206,6 @@ return fs;
         idRows: 12_000,
         stillReadable: 10,
       });
-      // The call, then two whole reads and one explicit page, whatever the page count.
       expect(outcome.value.hostCalls).toMatchObject({ attempted: 4, succeeded: 4, failed: 0 });
     },
   },
@@ -4360,7 +4228,6 @@ return fs;
         ends: true,
         bareId: "text",
         bareLength: 1_100_000,
-        // A handle that says JSON is never quietly handed back as text.
         claimed: expect.stringContaining("Page it with { offset } instead"),
       });
     },
@@ -4443,7 +4310,6 @@ return fs;
     check(outcome) {
       expect(outcome.isError, outcome.text).toBe(false);
       expect(outcome.result).toEqual({ formats: Array(8).fill("json"), small: "text" });
-      // Reclaiming spends no host call beyond the reads themselves.
       expect(outcome.value.hostCalls).toMatchObject({ attempted: 9 });
     },
   },
@@ -4451,17 +4317,12 @@ return fs;
     clauses: "L3, X1, W9",
     name: "an execution that outruns its deadline ends as an error, and the drain learns its write's outcome",
     runDeadline: true,
-    // Past the read cap and the run deadline: only a write still runs this long.
     code: `async () => {
       await connecta.call("hang.slow_write", { ms: 2500 }, { timeoutMs: 600000 });
       return "never";
     }`,
     check(outcome, state) {
       expect(outcome.isError).toBe(true);
-      // Either side of the QuickJS deadline may end it: the child reports its
-      // own timeout, or, when a loaded host delays that report past the
-      // parent's grace, the parent terminates the child at its wall budget.
-      // Both are this clause; a hang or an unrelated error is not.
       expect(outcome.text.toLowerCase()).toMatch(/timed out|timeout|wall budget/);
       expect(outcome.value.error).toMatchObject({
         code: "timeout",
@@ -4498,7 +4359,6 @@ return fs;
         retryable: true,
         operation: "hang.read",
       });
-      // Capped below the 2 s run deadline, by its margin of a tenth.
       expect((outcome.result as { deadlineMs: number }).deadlineMs).toBeLessThanOrEqual(1_800);
       expect(state.calls["hang.read"]).toBe(1);
     },
@@ -4558,7 +4418,6 @@ return fs;
         writes: { succeeded: 0, failed: 0, unknown: 1 },
         details: { operation: "hang.hung_write" },
       });
-      // A request for ten minutes buys nothing past the ceiling.
       const { deadlineMs } = (outcome.value.error as { details: { deadlineMs: number } }).details;
       expect(deadlineMs).toBeLessThanOrEqual(2_500);
       expect(outcome.value.hostCalls).toMatchObject({ attempted: 2, succeeded: 1 });
@@ -4577,7 +4436,6 @@ return fs;
     }`,
     check(outcome) {
       expect(outcome.isError).toBe(true);
-      // The read's own timeout or, on a loaded host, the sandbox's: both keep the counts.
       expect(outcome.value.error).toMatchObject({ code: "timeout" });
       expect(outcome.value.hostCalls).toEqual({ attempted: 2, admitted: 2, succeeded: 1, failed: 1 });
     },
@@ -4619,12 +4477,10 @@ return fs;
       expect(outcome.value.error).toMatchObject({
         code: "timeout",
         retryable: false,
-        // The run's time was spent before the write could even resolve.
         details: { stage: "run deadline" },
         writes: { succeeded: 1, failed: 0, unknown: 0 },
       });
       expect((outcome.value.error as { message: string }).message).toContain("not sent");
-      // The refused write stayed home: replaying the first would be the only way to double it.
       expect(state.calls["hang.write"]).toBe(1);
     },
   },

@@ -1,4 +1,3 @@
-// Loopback CONNECT proxy: observe authentication/tunnels without inspecting TLS or rewriting requests.
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { once } from "node:events";

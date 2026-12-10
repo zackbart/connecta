@@ -7,16 +7,6 @@ import { meet } from "../src/providers/meet/index.js";
 import { CALENDAR_SCOPES, calendar } from "../src/providers/calendar/index.js";
 import { sheets } from "../src/providers/sheets/index.js";
 import { slides } from "../src/providers/slides/index.js";
-// Google Workspace domain-wide delegation, the layer every Workspace product
-// provider shares (src/providers/_shared/google/). Driven through gmail() because the
-// layer has no export of its own; the Gmail suite owns the tool surface.
-//
-// What this pins: the RS256 JWT-bearer assertion (header, claims, and a
-// signature that verifies against the key's public half, signed with Web
-// Crypto in whichever runtime runs this suite), the in-memory token cache and
-// its refresh and dedupe, and the one rule INV-3 exists for — the
-// subject comes from deployment config applied to the admitted identity, and
-// from nothing a call, a header, or a program sends (#678).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { machineAuth } from "./helpers/machine-auth.js";
@@ -95,7 +85,6 @@ import { scriptedExecutor } from "./fixtures/misc.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { accessTokens } from "../src/access-tokens.js";
 
-/** The search_tools hits for "labels" in one Gmail connector, best first. */
 const LABEL_HITS = [
   "list_labels",
   "update_message_labels",
@@ -132,7 +121,6 @@ function pem(der: ArrayBuffer): string {
 const PRIVATE_KEY = pem((await crypto.subtle.exportKey("pkcs8", keys.privateKey)) as ArrayBuffer);
 const DER_BASE64 = PRIVATE_KEY.replace(/-----[A-Z ]+-----|\s/g, "");
 
-/** A second, distinct RSA key, for rotation under one client email. */
 const ROTATED_KEY = pem(
   (await crypto.subtle.exportKey(
     "pkcs8",
@@ -167,31 +155,25 @@ function indexOf(der: Uint8Array, needle: readonly number[]): number {
   throw new Error("pattern not found in the fixture key");
 }
 
-/** Where the NULL parameters' tag sits, right after the rsaEncryption OID. */
 function afterOid(der: Uint8Array): number {
   return indexOf(der, RSA_OID) + RSA_OID.length;
 }
 
-/** The RSAPrivateKey's own version byte: OCTET STRING, SEQUENCE, INTEGER 0. */
 function rsaVersionAt(der: Uint8Array): number {
   const nullAt = afterOid(der);
-  // 05 00 | 04 82 hh ll | 30 82 hh ll | 02 01 00
   return nullAt + 2 + 4 + 4 + 2;
 }
 
-/** The fixture key with its DER changed in place, plus any appended bytes. */
 function mutated(change: (der: Uint8Array) => void, append: number[] = []): string {
   const der = Uint8Array.from(atob(DER_BASE64), (character) => character.charCodeAt(0));
   change(der);
   return armor(String.fromCharCode(...der, ...append));
 }
 
-/** Arbitrary binary in PEM armor. */
 function armor(binary: string): string {
   return `-----BEGIN PRIVATE KEY-----\n${btoa(binary)}\n-----END PRIVATE KEY-----`;
 }
 
-/** Each test gets its own service account, so the module-level cache is fresh. */
 let accounts = 0;
 function account(): { clientEmail: string; privateKey: string; clientId: string } {
   accounts += 1;
@@ -235,8 +217,6 @@ function mailbox(overrides: Record<string, unknown> = {}, serviceAccount: unknow
   } as Parameters<typeof gmail>[1]);
 }
 
-// --- Network stub -----------------------------------------------------------------
-
 interface TokenCall {
   grant: string | null;
   assertion: string;
@@ -262,7 +242,6 @@ function tokenResponse(token: string, expiresIn = 3599): Response {
   return Response.json({ access_token: token, expires_in: expiresIn, token_type: "Bearer" });
 }
 
-/** A response held until the test releases it, honoring the request's signal. */
 function deferred(): { reply: Reply; release: (response: Response) => void } {
   let release!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => {
@@ -323,8 +302,6 @@ function bytesOf(segment: string): Uint8Array {
 const labels = (connector: Connector, ctx: ConnectorContext, args: Record<string, unknown> = {}) =>
   connector.callTool("list_labels", args, ctx) as Promise<any>;
 
-// Exercise the signed paging seam against the real delegated send path.
-// The paging suites cover named-list and hatch adapters through api().
 async function continuedLabels(
   registry: ReturnType<typeof makeRegistry>,
   caller: ConnectorCaller,
@@ -345,7 +322,6 @@ async function continuedLabels(
   }
 }
 
-// Exercise the shared adapter with the production Drive binary/text projection.
 const clientOutcomes = new WeakMap<object, GoogleOutcome>();
 const outcomeOf = (failure: object) => clientOutcomes.get(failure);
 
@@ -387,8 +363,6 @@ function client(maxResponseBytes = 1024, subject: GoogleWorkspaceSubject = "alic
   let dispatches: Dispatch[] = [];
   const drive = driveContentClient(googleClient(connection, driveIndex));
   const run = <A>(request: GoogleRequest, ctx: ConnectorContext, work: Effect.Effect<A, HttpFailure, CallServices>) => {
-    // Product tools already carry this verdict into their context. This direct
-    // adapter fixture supplies the old direct-call method fallback explicitly.
     const classification = callClassification(ctx) ?? (request.method === "GET" ? "read" : "write");
     attachCallClassification(ctx, classification);
     const lease = fromConnectorContext(ctx, classification);
@@ -419,7 +393,6 @@ function client(maxResponseBytes = 1024, subject: GoogleWorkspaceSubject = "alic
             boundary,
             isKnownProviderFailure(boundary),
           );
-          // Products inspect the Effect failure here, before Promise error mapping.
           const outcome = googleOutcomeOf(failure);
           if (outcome && error !== null && typeof error === "object") clientOutcomes.set(error, outcome);
           return error;
@@ -450,8 +423,6 @@ function client(maxResponseBytes = 1024, subject: GoogleWorkspaceSubject = "alic
     ) => run(request, ctx, drive.text(request, accept, options)),
   };
 }
-
-// --- The assertion ----------------------------------------------------------------
 
 describe("the JWT-bearer assertion", () => {
   it("is RS256 with the delegation claims, and verifies against the key", WORKERS, async () => {
@@ -488,7 +459,6 @@ describe("the JWT-bearer assertion", () => {
       type: "service_account",
       project_id: "project",
       private_key_id: "abc",
-      // An environment variable that kept the JSON's escapes literally.
       private_key: owner.privateKey.replace(/\n/g, "\\n"),
       client_email: owner.clientEmail,
       client_id: owner.clientId,
@@ -501,8 +471,6 @@ describe("the JWT-bearer assertion", () => {
     });
   });
 });
-
-// --- Construction ---------------------------------------------------------------------
 
 describe("construction refuses a structural mistake", () => {
   const build = (overrides: Record<string, unknown>) => () =>
@@ -578,7 +546,6 @@ describe("construction refuses a structural mistake", () => {
           clientEmail: "a@b.c",
           privateKey: mutated(
             (der) => {
-              // Grow the outer SEQUENCE by two and put a NULL after the key.
               const length = (der[2]! << 8) + der[3]! + 2;
               der[2] = length >> 8;
               der[3] = length & 0xff;
@@ -618,8 +585,6 @@ describe("construction refuses a structural mistake", () => {
   });
 });
 
-// --- Subject ------------------------------------------------------------------------
-
 describe("whose account a call acts as", () => {
   it("fails closed with no admitted caller, before any network call", NODE, async () => {
     await expect(labels(mailbox(), context())).rejects.toMatchObject({
@@ -631,8 +596,6 @@ describe("whose account a call acts as", () => {
   });
 
   it("never asks the mapping about an unauthenticated caller", NODE, async () => {
-    // An open deployment admits everyone as the anonymous actor; a mapping
-    // that answers for anyone must still never be consulted for them.
     const mapping = vi.fn(() => "alice@org.example");
     const failure = await labels(
       mailbox({ subject: mapping }),
@@ -644,7 +607,6 @@ describe("whose account a call acts as", () => {
     });
     expect(mapping).not.toHaveBeenCalled();
     expect(tokenCalls).toEqual([]);
-    // A fixed subject is the deployment's explicit choice and still works.
     await labels(
       mailbox({ subject: "shared-inbox@org.example" }),
       context({ actor: { kind: "anonymous" }, interactive: false }, undefined, false),
@@ -699,14 +661,11 @@ describe("whose account a call acts as", () => {
   });
 
   it("INV-3: cannot be chosen by an argument", NODE, async () => {
-    // Every schema is closed, so a subject- or user-shaped argument is refused
-    // locally rather than reaching anything that might read it.
     for (const args of [{ subject: "ceo@org.example" }, { userId: "ceo@org.example" }]) {
       await expect(labels(mailbox(), context(identity("alice")), args)).rejects.toMatchObject({
         code: "invalid_args",
       });
     }
-    // An id cannot climb out of users/me either.
     await expect(
       mailbox().callTool("get_thread", { threadId: "../../ceo@org.example/threads/1" }, context(identity("alice"))),
     ).rejects.toMatchObject({ code: "invalid_args" });
@@ -746,7 +705,6 @@ describe("over MCP, the subject is the authorization's and nothing else's", () =
         },
         { token: user },
       );
-      // A header naming someone else's mailbox is just a header.
       request.headers.set("X-Goog-Subject", "ceo@org.example");
       request.headers.set("X-Connecta-Subject", "ceo@org.example");
       return await readJsonRpc(await connecta.fetch(request));
@@ -779,13 +737,10 @@ describe("over MCP, the subject is the authorization's and nothing else's", () =
       } else {
         expect(await continuedLabels(registry, bob, cursor)).toBe(cursor);
       }
-      // Object property order is not part of the identity.
       expect(await continuedLabels(registry, { authenticated: true, identity: identity("alice") }, cursor)).toBe(
         cursor,
       );
     }
-    // Product row: real Forms named-list and hatch continuations retain the
-    // caller-identity tag applied by the delegated provider constructor.
     for (const tool of ["list_responses", "forms_api_read"]) {
       const connector = forms("forms", {
         purpose: "Forms responses",
@@ -856,8 +811,6 @@ describe("over MCP, the subject is the authorization's and nothing else's", () =
   });
 });
 
-// --- Pool owners --------------------------------------------------------------------
-
 describe("pool owners: agents act as the pool's owner, humans as themselves", () => {
   const agent = (name: string): AuthenticatedIdentity => ({
     actor: { kind: "access_token", id: `agent:${name}` },
@@ -880,7 +833,6 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
       for (const ctx of [
         inPool(agent("assistant"), "team"),
         inPool(agent("assistant")),
-        // An owner without the pool it belongs to is not one core set.
         inPool(agent("assistant"), undefined, "bob@org.example"),
       ]) {
         const failure = await labels(mailbox({ subject: mapping }), ctx).catch((error) => error);
@@ -941,7 +893,6 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
       };
     }
 
-    // One gmail() serves a pool per person, built in code from the team list.
     const team = [
       { id: "alice", email: "alice@org.example" },
       { id: "bob", email: "bob@org.example" },
@@ -966,9 +917,7 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
               { tools: ["mail"], owner: person.email, members: ["agent:assistant"] },
             ]),
           ),
-          // Alice assists Bob: Bob owns it, and Alice still acts as herself.
           "assist-bob": { tools: ["mail"], owner: "bob@org.example", members: ["alice"] },
-          // A group pool names no owner, so its agents have no mailbox.
           group: {
             tools: ["mail", ...(options.extra ?? []).map((connector) => connector.id)],
             members: ["bob"],
@@ -1005,7 +954,6 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
       NODE,
       async () => {
         const { connecta, mapping, assistant } = await deployment();
-        // The same agent at the people's endpoint is refused before any delegation.
         const human = await connecta.fetch(
           mcpRpc(
             "tools/call",
@@ -1020,7 +968,6 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
         expect((await callOver(connecta, assistant, "assistant-bob")).isError).toBeFalsy();
         expect((await callOver(connecta, assistant, "assistant-alice")).isError).toBeFalsy();
         expect(mapping).not.toHaveBeenCalled();
-        // The delegated subject in each token request; the third reuses Alice's token.
         expect(tokenCalls.map((_, index) => sub(index))).toEqual(["alice@org.example", "bob@org.example"]);
         expect(apiCalls.map((call) => call.authorization)).toEqual([
           "Bearer token-1",
@@ -1043,13 +990,11 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
       "INV-4: an agent in an ownerless pool does not see a mapping Workspace connector anywhere, and a call fails as for a missing connector",
       NODE,
       async () => {
-        // A fixed subject is the shared-account exception and stays visible.
         const shared = gmail("shared_mail", {
           purpose: "Shared inbox",
           serviceAccount: account(),
           subject: "shared-inbox@org.example",
         } as Parameters<typeof gmail>[1]);
-        // A kit-built mapping connector carries the same subject tag.
         const formsMapping = vi.fn(() => "alice@org.example");
         const mappedForms = forms("forms", { purpose: "Forms", serviceAccount: account(), subject: formsMapping });
         const code = (error: unknown) => String((error as { code?: string }).code ?? error);
@@ -1075,7 +1020,6 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
           result.structuredContent.tools.map((tool) => tool.address);
         const group = { agentPool: "group-agents" };
 
-        // Every Gmail label tool matches; only the fixed-subject connector's appear.
         const labelHits = (connector: string) => LABEL_HITS.map((tool) => `${connector}.${tool}`);
         expect(addresses(await rpc(assistant, group, "search_tools", { query: "labels" }))).toEqual(
           labelHits("shared_mail"),
@@ -1121,12 +1065,10 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
         const program = (await rpc(assistant, group, "execute_code", { code: "async () => null" })).structuredContent
           .result;
         expect(program.search).toEqual(labelHits("shared_mail"));
-        // Byte-for-byte what a connector that never existed gets, name aside.
         const asGhost = (value: unknown) => JSON.stringify(value).replaceAll('"mail.', '"ghost.');
         expect(asGhost(program.describe)).toBe(JSON.stringify(program.describeGhost));
         expect(asGhost(program.call)).toBe(JSON.stringify(program.callGhost));
 
-        // People in the same pool, and the agent in an owned pool, still see it.
         const both = await rpc("bob", {}, "search_tools", { query: "labels" });
         expect(both.structuredContent.tools.map((tool: { address: string; alsoOn?: string[] }) => tool.alsoOn)).toEqual(
           LABEL_HITS.map((tool) => [`shared_mail.${tool}`]),
@@ -1169,8 +1111,6 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
       {
         name: "off-page aggregate counts",
         args: { query: "labels", offset: 10_000 },
-        // The label tools, the operation index and the tools whose input properties name labels,
-        // each offered identically by both Gmail connectors.
         expected: { tools: [], total: 12, hasMore: false },
       },
       {
@@ -1246,7 +1186,6 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
       } finally {
         await owned.close();
       }
-      // Same storage, token, identity and endpoint; only the owner changes.
       const ownerless = deployment();
       try {
         if (name.startsWith("off-page")) {
@@ -1341,8 +1280,6 @@ describe("pool owners: agents act as the pool's owner, humans as themselves", ()
   });
 });
 
-// --- Token cache --------------------------------------------------------------------
-
 describe("the in-memory token cache", () => {
   it("reuses a token until a minute before it expires, then mints anew", NODE, async () => {
     let now = 1_800_000_000_000;
@@ -1355,7 +1292,6 @@ describe("the in-memory token cache", () => {
     await labels(connector, ctx());
     expect(tokenCalls).toHaveLength(1);
 
-    // 3,599 s granted: at 3,538 s it still has more than the minute's margin.
     now = 1_800_000_000_000 + 3_538_000;
     await labels(connector, ctx());
     expect(tokenCalls).toHaveLength(1);
@@ -1395,11 +1331,6 @@ describe("the in-memory token cache", () => {
   });
 
   it("lets a follower in another request mint again, never reading the owner's signal", WORKERS, async () => {
-    // On workerd an AbortSignal belongs to the request that made it, and
-    // reading it from another throws. Each "request" here runs in its own
-    // async context, and the owner's signal throws the same way when read
-    // from anywhere else — so a follower that so much as checks whether the
-    // owner was cancelled fails this test.
     const requests = new AsyncLocalStorage<string>();
     const owner = new AbortController();
     const ownersSignal = new Proxy(owner.signal, {
@@ -1417,11 +1348,9 @@ describe("the in-memory token cache", () => {
     await vi.waitFor(() => expect(tokenCalls).toHaveLength(1));
     const following = requests.run("follower", () => labels(connector, context(identity("alice"))));
     requests.run("owner", () => owner.abort(new Error("owner left")));
-    // The owner failed for its own reason; reading its own signal was fine.
     const ownerFailure = await owning.catch((error) => error);
     expect(ownerFailure.cause?.message ?? ownerFailure.message).toBe("owner left");
     await following;
-    // The follower heard "abandoned" and asked Google itself.
     expect(tokenCalls).toHaveLength(2);
     expect(apiCalls.map((call) => call.authorization)).toEqual(["Bearer token-2"]);
   });
@@ -1434,19 +1363,14 @@ describe("the in-memory token cache", () => {
     const connector = mailbox();
     const first = labels(connector, context(identity("alice")));
     await vi.waitFor(() => expect(apiCalls).toHaveLength(1));
-    // token-1 nears expiry while that request is out; the next call renews.
     now += 3_545_000;
     await labels(connector, context(identity("alice")));
     late.release(Response.json({ error: { code: 401, message: "Invalid Credentials" } }, { status: 401 }));
     await first;
-    // The 401 named token-1, which was already replaced: token-2 survives and
-    // carries the replay, and nothing mints a third.
     expect(apiCalls.map((call) => call.authorization)).toEqual(["Bearer token-1", "Bearer token-2", "Bearer token-2"]);
     await labels(connector, context(identity("alice")));
     expect(tokenCalls).toHaveLength(2);
 
-    // A kit-built write's late 401 discards only the token it carried
-    // (writeRenewal "discard"): it mints nothing and the newer token stays.
     const restore = installOwnedTransport();
     try {
       const form = forms("forms", { purpose: "Forms", serviceAccount: account(), subject: "alice@example.com" });
@@ -1509,7 +1433,6 @@ describe("the in-memory token cache", () => {
     const connector = mailbox();
     const short = context(identity("alice"));
     short.timeoutMs = 50;
-    // The owner's request hangs and never settles its flight.
     void labels(connector, short).catch(() => undefined);
     await vi.waitFor(() => expect(tokenCalls).toHaveLength(1));
     await labels(connector, context(identity("alice")));
@@ -1529,7 +1452,6 @@ describe("the in-memory token cache", () => {
       maxResponseBytes: 1024,
       fetch: async () => new Response(null, { status: 401 }),
     });
-    // A direct write that sends a Tickets POST, then reads Drive, then fails.
     const mixed = api("mixed", {
       tools: [
         {
@@ -1575,7 +1497,6 @@ describe("the in-memory token cache", () => {
         }),
       () => Response.json({ error: { code: 503, message: "Backend Error" } }, { status: 503 }),
     );
-    // A write call never replays even its auxiliary GET (0010 B.2).
     const restoreTransport = installOwnedTransport();
     try {
       const failure = await mailbox()
@@ -1600,7 +1521,6 @@ describe("the in-memory token cache", () => {
 });
 
 describe("Workspace served classification on unauthorized requests", () => {
-  // Kit-built Workspace writes go through the Node owned transport that listen() installs.
   beforeEach(() => {
     installOwnedTransport();
   });
@@ -1628,12 +1548,9 @@ describe("Workspace served classification on unauthorized requests", () => {
       { method: "GET", authorization: "Bearer token-1" },
     ]);
     expect(tokenCalls).toHaveLength(1);
-    // A deliberate repeat is a new call and uses a fresh token.
     expect((await tools.callDestructiveTool({ address: "gmail.list_labels", args: {} })).isError).toBeFalsy();
     expect(apiCalls.map((call) => call.authorization)).toEqual(["Bearer token-1", "Bearer token-2"]);
 
-    // Every multi-request mail read also completes when served as a write.
-    // Distinct body and row steps must survive more than one summary or body.
     const stored = (id: string) => ({
       id,
       threadId: "t1",
@@ -1729,8 +1646,6 @@ describe("Workspace served classification on unauthorized requests", () => {
         error: { code: "connector_call_failed", retryable: false },
       });
       expect(apiCalls).toHaveLength(1);
-      // Forms reads that send two requests declare a step for each: served as
-      // writes, both GETs leave once and the call answers as on a read.
       const paired = createMetaTools(
         makeRegistry(
           [forms("workspace", { purpose: "Forms", serviceAccount: account(), subject: "alice@example.com" })],
@@ -1827,8 +1742,6 @@ describe("Workspace served classification on unauthorized requests", () => {
       });
       expect(apiCalls).toHaveLength(1);
       expect(tokenCalls).toHaveLength(1);
-      // A program's call meets the same catalog schema before any handler:
-      // an undeclared argument is refused and nothing is minted or sent.
       const connecta = createTestConnecta({
         connectors: [
           provider("workspace", { purpose: "Files", serviceAccount: account(), subject: "alice@example.com" }),
@@ -1857,8 +1770,6 @@ describe("Workspace served classification on unauthorized requests", () => {
       expect(tokenCalls).toHaveLength(1);
       await connecta.close();
       if (_name === "forms") {
-        // The product's indexed methods cross native and program boundaries
-        // with the same delegated subject, admission and write-once verdict.
         const storage = memoryStorage();
         const native = createTestConnecta({
           connectors: [
@@ -1918,9 +1829,6 @@ describe("Workspace served classification on unauthorized requests", () => {
         }
       }
       if (_name === "drive") {
-        // INV-5/9: the primary and upload connections share one delegated
-        // cache. A late upload refusal must discard only its exact token,
-        // never the newer token the primary connection has already minted.
         tokenCalls.length = 0;
         apiCalls.length = 0;
         const shared = drive("shared", {
@@ -1954,8 +1862,6 @@ describe("Workspace served classification on unauthorized requests", () => {
         expect(tokenCalls).toHaveLength(2);
         held.release(rejected());
         expect(await pending).toMatchObject({ code: "auth_required", retryable: false });
-        // A refused write does not mint or resend, and its old-token discard
-        // leaves token-2 available to both connections on their next calls.
         expect(tokenCalls).toHaveLength(2);
         expect(apiCalls).toHaveLength(5);
         apiReplies.push(ok, ok);
@@ -1967,8 +1873,6 @@ describe("Workspace served classification on unauthorized requests", () => {
     },
   );
 });
-
-// --- Failures -----------------------------------------------------------------------
 
 describe("token refusals map to what fixes them, and never carry a secret", () => {
   async function refusedWith(status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -2012,7 +1916,6 @@ describe("token refusals map to what fixes them, and never carry a secret", () =
       error_description: "Invalid email or User ID",
     });
     expect(failure.code).toBe("auth_required");
-    // The step, the host, and the code; never the server's description (#695).
     expect(failure.message).toContain(
       "The token request to https://oauth2.googleapis.com was answered HTTP 400 with OAuth error invalid_grant",
     );
@@ -2053,8 +1956,6 @@ describe("token refusals map to what fixes them, and never carry a secret", () =
 });
 
 describe("API refusals map by Google's reason codes", () => {
-  // The kit passes only bounded token facts to its detail mapper. These replace
-  // assertions against the legacy client's private googleReasonsOf WeakMap.
   let detail: MockInstance<typeof gmailErrors.detail>;
   beforeEach(() => {
     detail = vi.spyOn(gmailErrors, "detail");
@@ -2115,8 +2016,6 @@ describe("API refusals map by Google's reason codes", () => {
   );
 
   it("reports a refused precondition neutrally, with Google's own words for which", NODE, async () => {
-    // The same reason means a user without Gmail and a stale write elsewhere,
-    // so the classification asserts neither; Google's message says which.
     const failure = await apiFailure(400, {
       message: "Mail service not enabled",
       status: "FAILED_PRECONDITION",
@@ -2226,8 +2125,6 @@ describe("API refusals map by Google's reason codes", () => {
   });
 });
 
-// --- Non-JSON requests ----------------------------------------------------------------
-
 describe("the shared client reads bytes and text for the products that need them", () => {
   beforeEach(() => {
     installOwnedTransport();
@@ -2286,7 +2183,6 @@ describe("the shared client reads bytes and text for the products that need them
         retryable: false,
         message: "Google Drive refused the write because the item changed after the revision it named.",
       });
-      // Its advice to send it again is a segment of its own, composed at output.
       expect(classifyCallError(failure).message).toBe(
         "Google Drive refused the write because the item changed after the revision it named. Re-read it for the current revision, reapply the change, and retry.",
       );
@@ -2310,9 +2206,6 @@ describe("the shared client reads bytes and text for the products that need them
       await expect(drive.json(write, context(), {})).rejects.toMatchObject({ code: "connector_call_failed" });
     });
 
-    // Google's specific reason outranks the guard: a guarded write refused
-    // because the API is off, a quota ran out, or a policy forbids it must
-    // say so, never "re-read and retry".
     it.each([
       ["SERVICE_DISABLED", 400, "FAILED_PRECONDITION", "connector_call_failed", "is not enabled"],
       ["ACCESS_TOKEN_SCOPE_INSUFFICIENT", 400, "FAILED_PRECONDITION", "provider_permission_denied", "lacks a scope"],
@@ -2352,7 +2245,6 @@ describe("the shared client reads bytes and text for the products that need them
   });
 
   describe("how far a failed request got, and what that means for retrying it", () => {
-    /** A 200 whose body breaks off partway, as a dropped socket does. */
     const brokenReply = () =>
       new Response(
         new ReadableStream<Uint8Array>({
@@ -2377,7 +2269,6 @@ describe("the shared client reads bytes and text for the products that need them
       expect(unadmitted.code).toBe("auth_required");
       expect(outcomeOf(unadmitted)).toEqual({ dispatched: false, phase: "before-send" });
 
-      // The kit's closed operation review rejects a path no tool declares.
       const undeclared = await failing(
         client().json({ method: "POST", path: "/undeclared", template: "/undeclared" }, context()),
       );
@@ -2398,16 +2289,13 @@ describe("the shared client reads bytes and text for the products that need them
       });
       expect(outcomeOf(accepted)).toEqual({ dispatched: true, status: 200, phase: "reading-body" });
 
-      // The same for a write through bytes(), whose read is not JSON.
       const viaBytes = await failing(
         drive.bytes({ ...write, method: "PATCH", path: "/files/f1", template: "/files/{fileId}" }, context()),
       );
       expect(viaBytes).toMatchObject({ code: "connector_call_failed", retryable: false });
       expect(outcomeOf(viaBytes)).toMatchObject({ status: 200, phase: "reading-body" });
 
-      // A read broken off the same way keeps its unreadable-body refusal.
       const reread = await failing(drive.bytes(read, context()));
-      // The kit's UnreadableBody verdict is non-retryable for reads too.
       expect(reread).toMatchObject({ code: "connector_call_failed", retryable: false });
       expect(reread.message).toBe("Google Drive's response could not be read completely.");
       expect(outcomeOf(reread)).toEqual({ dispatched: true, status: 200, phase: "reading-body" });
@@ -2435,7 +2323,6 @@ describe("the shared client reads bytes and text for the products that need them
       expect(redirected.message).not.toContain("probably applied");
       expect(outcomeOf(redirected)).toEqual({ dispatched: true, status: 303, phase: "redirected" });
 
-      // A read that overflows keeps its own, unchanged refusal.
       const big = await failing(drive.bytes(read, context()));
       expect(big.message).toContain("1024-byte");
       expect(outcomeOf(big)).toEqual({ dispatched: true, status: 200, phase: "reading-body" });
@@ -2538,8 +2425,6 @@ describe("the shared client reads bytes and text for the products that need them
       });
 
       it("neither refreshes nor replays a 401 once the caller has left, and keeps the 401", NODE, async () => {
-        // Abort during body reading, with JSON and non-JSON headers. The
-        // caller's reason wins while the ledger retains Google's 401.
         for (const request of [write, read]) {
           for (const reply of [
             () => Response.json({ error: { code: 401, message: "Invalid Credentials" } }, { status: 401 }),
@@ -2565,7 +2450,6 @@ describe("the shared client reads bytes and text for the products that need them
   describe("a bounded read (maxBytes)", () => {
     const CHUNK = 64 * 1024;
 
-    /** A 2 MiB body produced chunk by chunk, recording what was pulled. */
     function source(chunks = 32) {
       const seen = { pulled: 0, cancelled: false };
       const stream = new ReadableStream<Uint8Array>(
@@ -2614,7 +2498,6 @@ describe("the shared client reads bytes and text for the products that need them
       );
       expect(result.bytes).toEqual(new Uint8Array(10).fill(65));
       expect(result).toMatchObject({ truncated: true, status: 206, contentRange: "bytes 0-9/2097152" });
-      // An ignored Range sent the whole file; almost none of it was read.
       await vi.waitFor(() => expect(seen.cancelled).toBe(true));
       expect(seen.pulled).toBeLessThan(4);
     });
@@ -2633,7 +2516,6 @@ describe("the shared client reads bytes and text for the products that need them
       );
       expect(small).toMatchObject({ truncated: true, status: 200 });
       expect(small.bytes.length).toBe(100);
-      // A bound past the ceiling reads to the ceiling, and says it stopped.
       const large = await drive.bytes(
         { method: "GET", path: "/files/f1", template: "/files/{fileId}" },
         context(),
@@ -2699,9 +2581,7 @@ describe("the shared client reads bytes and text for the products that need them
         contentType: "text/plain",
         contentRange: "bytes */0",
       });
-      // Unbounded reads behave exactly as before: a 416 is a failure.
       await expect(drive.bytes(request, context())).rejects.toMatchObject({ code: "connector_call_failed" });
-      // And a 416 for a file that is not empty is still one.
       await expect(drive.bytes(request, context(), undefined, { maxBytes: 100 })).rejects.toMatchObject({
         code: "connector_call_failed",
       });
@@ -2753,8 +2633,6 @@ describe("the shared client reads bytes and text for the products that need them
       headers: { "Content-Type": "application/octet-stream" },
       rawBody: new Uint8Array([1, 2, 3, 4]),
     };
-    // A served read's physical POST is never replayable; a deliberate new
-    // call sends the same bytes with the replacement delegated token.
     const readCall = context();
     attachCallClassification(readCall, "read");
     const drive = client();
@@ -2768,7 +2646,6 @@ describe("the shared client reads bytes and text for the products that need them
       [1, 2, 3, 4],
       [1, 2, 3, 4],
     ]);
-    // A write's is sent once, whatever classification is missing or says.
     for (const classification of [undefined, "write"] as const) {
       apiCalls.length = 0;
       apiReplies.push(rejected);
@@ -2783,8 +2660,6 @@ describe("the shared client reads bytes and text for the products that need them
     }
   });
 });
-
-// --- OAuth mode ----------------------------------------------------------------------
 
 describe("OAuth mode: each connected Google account's own grant (#1375)", () => {
   const CLIENT = { clientId: "client-1.apps.googleusercontent.com", clientSecret: "client-secret-do-not-print" };
@@ -2803,7 +2678,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
   const unauthorized = () =>
     Response.json({ error: { code: 401, message: "Invalid Credentials", status: "UNAUTHENTICATED" } }, { status: 401 });
 
-  /** Google's token endpoint and APIs for authorization-code grants, keyed by owner. */
   let google: {
     tokenRequests: URLSearchParams[];
     api: { url: string; method: string; authorization: string }[];
@@ -2811,17 +2685,12 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
     codes: Map<string, string>;
     access: Map<string, string>;
     refresh: Map<string, string>;
-    /** The ID token each owner's code exchange answers with, if any. */
     idTokens: Map<string, string>;
-    /** The signing keys Google publishes. */
     jwks: Record<string, unknown>[];
     jwksReads: number;
     minted: number;
-    /** Answers the next refresh, and lets a test act the moment it is redeemed. */
     refreshGate?: (() => "ok" | "invalid_grant") | undefined;
-    /** The access token the latest code exchange issued. */
     codeAccess?: string;
-    /** `expires_in` of the next tokens issued; 3599 by default. */
     expiresIn?: number | undefined;
   };
   beforeEach(() => {
@@ -2902,7 +2771,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       typeof gmail
     >[1]);
 
-  /** The parameters Google's authorization response carries, RFC 9207 `iss` included. */
   const googleCallback = (
     code: string,
     state: string,
@@ -2910,7 +2778,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
     iss: string | null = "https://accounts.google.com",
   ) => new URLSearchParams({ state, ...(iss === null ? {} : { iss }), code, scope, authuser: "0", prompt: "consent" });
 
-  /** Start, consent as `owner`, and finish one grant through the connector's own hooks. */
   async function connect(connector: Connector, ctx: () => ConnectorContext, owner: string): Promise<URL> {
     const started = await connector.startAuth!(ctx());
     expect(started.state).toBe("auth_required");
@@ -2955,7 +2822,7 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
   });
 
   it.each(PRODUCTS)(
-    "%s requests Google's consent for exactly its scopes, keeps no subject tag and configures no revocation",
+    "%s requests Google's consent for exactly its scopes, keeps no subject tag and configures no revocation, which would end every grant of the Cloud project",
     NODE,
     async (name, factory, scopes, origin) => {
       const connector = factory(name, {
@@ -2978,15 +2845,11 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(url.searchParams.get("code_challenge_method")).toBe("S256");
       expect(url.searchParams.get("redirect_uri")).toBe(`${BASE}/oauth/callback/${name}`);
       expect(url.href).not.toContain(CLIENT.clientSecret);
-      // Google documents the client credentials in the token request body.
       const exchange = google.tokenRequests.at(-1)!;
       expect(exchange.get("grant_type")).toBe("authorization_code");
       expect(exchange.get("client_secret")).toBe(CLIENT.clientSecret);
       expect(exchange.get("code_verifier")).toBeTruthy();
       expect((await connector.status!(ctx())).state).toBe("ok");
-      // Disconnect removes only Connecta's grant: revoking at Google would end
-      // every grant the person gave the Google Cloud project, including its
-      // other OAuth clients and other connectors.
       const before = google.tokenRequests.length;
       await connector.disconnectAuth!(ctx());
       expect(google.tokenRequests).toHaveLength(before);
@@ -3007,7 +2870,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       const as = (owner: number) => () =>
         registry.scoped({ connectorIds: "all", principalKey: keys[owner]! }).contextFor("mail", BASE);
 
-      // Before consent, a read hands back authorization and sends nothing.
       const unconnected = await labels(connector, as(0)()).catch((error: unknown) => error);
       expect(classifyCallError(unconnected).code).toBe("downstream_oauth_required");
       expect(google.api).toEqual([]);
@@ -3021,7 +2883,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         true,
       );
 
-      // A read answered 401 renews once and is replayed once, with the fresh token.
       google.replies.push(unauthorized);
       expect(JSON.stringify(await labels(connector, as(0)()))).toContain("alice label");
       const refresh = google.tokenRequests.at(-1)!;
@@ -3032,14 +2893,12 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         "Bearer ya29.alice-3",
       ]);
 
-      // A replay answered 401 again is the grant's own refusal: no third request.
       const sent = google.api.length;
       google.replies.push(unauthorized, unauthorized);
       const twice = await labels(connector, as(0)()).catch((error: unknown) => error);
       expect(classifyCallError(twice).code).toBe("downstream_oauth_required");
       expect(google.api).toHaveLength(sent + 2);
 
-      // A write answered 401 is never sent again; its outcome is unknown.
       const writes = () => google.api.filter((call) => call.method === "POST").length;
       google.replies.push(unauthorized);
       const failure = await connector
@@ -3047,7 +2906,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         .catch((error: unknown) => error);
       expect(classifyCallError(failure)).toMatchObject({ retryable: false, writeOutcome: "unknown" });
       expect(writes()).toBe(1);
-      // The renewed grant serves the next deliberate call.
       expect(JSON.stringify(await labels(connector, as(1)()))).toContain("bob label");
       expect(google.api.at(-1)!.authorization).toMatch(/^Bearer ya29\.bob-\d+$/);
       expect(google.api.at(-1)!.authorization).not.toBe("Bearer ya29.bob-2");
@@ -3139,7 +2997,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
   });
 
   describe("accounts: which Google account an OAuth connection may bind (#1381)", () => {
-    /** A personal connection whose bare person keys resolve in "synthetic", as createConnecta resolves them. */
     const restricted = (overrides: Record<string, unknown> = {}) => {
       const connector = personal(overrides);
       const restriction = accountRestrictionOf(connector);
@@ -3166,7 +3023,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
     };
     beforeAll(async () => {
       signer = await keyPair("google-key-1");
-      // Same kid, another key: a token Google never signed.
       forger = await keyPair("google-key-1");
     });
     beforeEach(() => {
@@ -3192,7 +3048,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       );
       return `${input}.${b64url(signature)}`;
     };
-    /** The Google account `owner`'s next consent signs into. */
     const signsInAs = async (owner: string, email: string, extra: Record<string, unknown> = {}) =>
       google.idTokens.set(owner, await signed(claimsFor(email, extra)));
 
@@ -3204,7 +3059,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       },
       authenticated: true,
     });
-    /** A person's view of a personal connector, as the callback route builds it. */
     const asPerson = async (registry: ReturnType<typeof makeRegistry>, id: string) => {
       const principalKey = await identityStorageKey({ namespace: "synthetic", id });
       return () => registry.scoped({ connectorIds: "all", principalKey, caller: caller(id) }).contextFor("mail", BASE);
@@ -3229,12 +3083,10 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(url.searchParams.get("access_type")).toBe("offline");
       expect(await connector.status!(alice())).toEqual({ state: "ok", account: "alice@org.example" });
       expect(JSON.stringify(await labels(connector, alice()))).toContain("alice label");
-      // A refresh keeps the label it renewed.
       google.replies.push(unauthorized);
       await labels(connector, alice());
       expect(google.tokenRequests.at(-1)!.get("grant_type")).toBe("refresh_token");
       expect((await connector.status!(alice())).account).toBe("alice@org.example");
-      // Without accounts, consent asks for the product's scopes alone and keeps no label.
       const open = restricted();
       const openRegistry = makeRegistry([open]);
       const bob = await asPerson(openRegistry, "bob");
@@ -3257,7 +3109,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect((await connector.status!(alice())).state).toBe("auth_required");
       const unconnected = await labels(connector, alice()).catch((error: unknown) => error);
       expect(classifyCallError(unconnected).code).toBe("downstream_oauth_required");
-      // Nothing reached Google's APIs, and nothing was revoked.
       expect(google.api).toEqual([]);
       expect(google.tokenRequests.map((form) => form.get("grant_type"))).toEqual(["authorization_code"]);
     });
@@ -3278,7 +3129,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       await signsInAs("carol", "Carol@Org.Example", { hd: "ORG.example" });
       await connect(everyone, carol, "carol");
       expect((await everyone.status!(carol())).account).toBe("carol@org.example");
-      // A person's own entry replaces "*" for them.
       const alice = await asPerson(everyoneRegistry, "alice");
       await signsInAs("alice", "alice2@org.example", { hd: "org.example" });
       expect(await refusalOf(connect(everyone, alice, "alice"))).toBeInstanceOf(OAuthAccountRefusedError);
@@ -3288,7 +3138,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       const connector = restricted({ accounts: { domain: "org.example" } });
       const registry = makeRegistry([connector]);
       const dave = await asPerson(registry, "dave");
-      // A consumer account with a verified address at the domain has no hd.
       await signsInAs("dave", "dave@org.example");
       const refusal = await refusalOf(connect(connector, dave, "dave"));
       expect((refusal as OAuthAccountRefusedError).expected).toBe("an account in org.example");
@@ -3353,26 +3202,22 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       };
       const bound = { state: "ok", account: "alice@org.example" };
 
-      // Pending and abandoned: the working grant and its label stay.
       await startReconnect();
       expect(await connector.status!(alice())).toEqual(bound);
       expect(JSON.stringify(await labels(connector, alice()))).toContain("alice label");
 
-      // Refused: nothing replaces the grant, which still serves calls with its own token.
       await signsInAs("alice", "mallory@org.example");
       expect(await refusalOf(finish(await startReconnect()))).toBeInstanceOf(OAuthAccountRefusedError);
       expect(await connector.status!(alice())).toEqual(bound);
       await labels(connector, alice());
       expect(google.api.at(-1)!.authorization).toBe("Bearer ya29.alice-1");
 
-      // Admitted: the exchange replaces the tokens and the label together.
       await signsInAs("alice", "alice@alt.example");
       await finish(await startReconnect());
       expect(await connector.status!(alice())).toEqual({ state: "ok", account: "alice@alt.example" });
       await labels(connector, alice());
       expect(google.api.at(-1)!.authorization).not.toBe("Bearer ya29.alice-1");
 
-      // A Disconnect while a reconnect is pending wins: its consent cannot complete.
       const pending = await startReconnect();
       await connector.disconnectAuth!(alice());
       expect(await connector.verifyState!(pending.state, alice())).toBe(false);
@@ -3390,7 +3235,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         accounts: [{ person: { namespace: "synthetic", id: "alice" }, accounts: "alice@org.example" }],
       });
       const registry = makeRegistry([connector]);
-      // The same id in another namespace is someone else, with no entry.
       const principalKey = await identityStorageKey({ namespace: "elsewhere", id: "alice" });
       const impostor = () =>
         registry
@@ -3412,7 +3256,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(refusal).toBeInstanceOf(OAuthAccountRefusedError);
       expect((refusal as OAuthAccountRefusedError).expected).toBeUndefined();
       expect((await connector.status!(impostor())).state).toBe("auth_required");
-      // The explicit reference admits its own person.
       const alice = await asPerson(registry, "alice");
       await signsInAs("alice", "alice@org.example");
       await connect(connector, alice, "alice");
@@ -3420,7 +3263,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
     });
 
     describe("an admitted reconnect commits under a new epoch", () => {
-      /** Start a kept-grant reconnect and register the code its callback will carry. */
       const reconnectOf = (connector: Connector, ctx: () => ConnectorContext) => ({
         start: async () => {
           const started = await connector.startAuth!(ctx(), { force: true });
@@ -3436,11 +3278,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
           await connector.finishAuth!(code, ctx(), googleCallback(code, state, scope));
         },
       });
-      /**
-       * Another isolate's store: one store underneath, but its next grant
-       * compare-and-set after `arm()` waits until `release()`, as a slow write
-       * from an isolate that redeemed the refresh token before a reconnect.
-       */
       const slowGrantWrites = (inner: KVStorage) => {
         let armed = false;
         let held!: () => void;
@@ -3469,8 +3306,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         "an old refresh answered %s after an admitted reconnect cannot touch the new grant",
         NODE,
         async (answer) => {
-          // Two isolates of one deployment: separate connector instances, and
-          // so separate refresh coordinators, over one store.
           const storage = memoryStorage();
           const slow = slowGrantWrites(storage);
           const accounts = { alice: ["alice@org.example", "alice@alt.example"] };
@@ -3479,14 +3314,11 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
           const alice = await asPerson(makeRegistry([connector], { storage }), "alice");
           const aliceElsewhere = await asPerson(makeRegistry([elsewhere], { storage: slow.store }), "alice");
           await signsInAs("alice", "alice@org.example");
-          // The grant's token is within a minute of expiry, so a call renews it first.
           google.expiresIn = 30;
           await connect(connector, alice, "alice");
           google.expiresIn = undefined;
           const reconnect = reconnectOf(connector, alice);
 
-          // In the other isolate, a read renews the token before sending it; its
-          // grant write (the renewal, or dropping the refused grant) is slow to land.
           google.refreshGate = () => {
             slow.arm();
             return answer;
@@ -3494,13 +3326,11 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
           const stale = labels(elsewhere, aliceElsewhere()).catch((error: unknown) => error);
           await slow.holding;
 
-          // Meanwhile the person reconnects, and Google hands back the same refresh token.
           await signsInAs("alice", "alice@alt.example");
           await reconnect.finish(await reconnect.start());
           const admitted = google.codeAccess!;
           expect(await connector.status!(alice())).toEqual({ state: "ok", account: "alice@alt.example" });
 
-          // The old write lands late: it neither restores the old tokens nor deletes the new grant.
           slow.release();
           await stale;
           expect(await connector.status!(alice())).toEqual({ state: "ok", account: "alice@alt.example" });
@@ -3526,8 +3356,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         await reconnect.finish(await reconnect.start());
         expect(google.tokenRequests.at(-1)!.get("grant_type")).toBe("authorization_code");
 
-        // The same refresh token, redeemed again under the reconnected grant,
-        // reaches Google and renews: nothing refuses it locally.
         google.replies.push(unauthorized);
         expect(JSON.stringify(await labels(connector, alice()))).toContain("alice label");
         expect(refreshes()).toHaveLength(2);
@@ -3615,7 +3443,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
           activityActorNamespace: "https://identity.test",
           authorize(request) {
             const user = /^Bearer (alice|bob|impostor)$/u.exec(request.headers.get("authorization") ?? "")?.[1];
-            // A provider may admit a principal in another namespace: the same id, someone else.
             if (user === "impostor")
               return {
                 ok: true,
@@ -3667,7 +3494,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
           return as(`/oauth/callback/mail?${params}`, {}, token);
         };
         try {
-          // Bob's id in another namespace is not bob: no entry, so no rules and no disclosure.
           await signsInAs("impostor", "bob@org.example");
           const impostor = await consent("impostor");
           const impostorPage = await impostor.text();
@@ -3694,7 +3520,6 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
           const unbound = (await config()).connectors.find((c) => c.id === "mail")!.connection!;
           expect(unbound.state).toBe("auth_required");
           expect(unbound).not.toHaveProperty("account");
-          // A reconnect keeps the working grant until a new account is admitted (#1385).
           expect((await config()).connectors.find((c) => c.id === "mail")!.manage).toEqual({
             kind: "oauth",
             actions: ["connect", "restart", "disconnect"],

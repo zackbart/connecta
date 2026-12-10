@@ -1,4 +1,3 @@
-// Separate native requests share only admission state, never request I/O.
 import { createConnecta, customExecutor } from "../../src/index.js";
 
 const BASE = "https://connecta.test";

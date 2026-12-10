@@ -1,13 +1,6 @@
 import type { AgentRouteNames } from "../src/types.js";
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
-// The Effect provider kit (src/http/): the guarded
-// client's confinement and ceilings, the error contract and its bounded
-// vendor facts, the provenance it records for the core's write-outcome
-// decision (src/write-outcome.ts, which the kit never restates), the
-// value-safety boundary, the catalog JSON Schema dialect, the cursor codec,
-// call and operation services with explicit lifetimes, and the OAuth
-// refresh-once rule that reads the call's classification, not the method.
 import { Context, Effect, Schema } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
@@ -278,7 +271,6 @@ const MAPPING_RULES: ReadonlyArray<readonly [string, () => void]> = [
           /Numeric error facts/,
         );
 
-      // Presence is a closed structural declaration: neither callback sees the text it classifies.
       for (const [field, content, value, present, nonBlank] of [
         ["retry_guidance", "text", undefined, false, false],
         ["retry_guidance", "text", "", false, false],
@@ -410,7 +402,6 @@ const MAPPING_RULES: ReadonlyArray<readonly [string, () => void]> = [
       expectTypeOf<Classified>().not.toHaveProperty("body");
       expectTypeOf<Classified>().not.toHaveProperty("detail");
       expectTypeOf<Parameters<StatusRule>[0]>().toEqualTypeOf<Classified>();
-      // Words receive the redacted detail line and route names, never facts or the body.
       expectTypeOf<NonNullable<Verdict["words"]>>().toEqualTypeOf<
         (detail: string, routes: AgentRouteNames) => string
       >();
@@ -645,7 +636,6 @@ describe("catalog JSON Schema dialect", NODE, () => {
       }
     }
     expect(codePoints("😀e\u0301\ud800")).toBe(4);
-    // Effect's own string lengths count UTF-16 units and render an approximation: refused.
     const approximate = (check: Schema.Codec<unknown, unknown, never, never>) => () =>
       read(acme(), {
         name: "loose",
@@ -659,7 +649,6 @@ describe("catalog JSON Schema dialect", NODE, () => {
     expect(approximate(Schema.String.check(Schema.makeFilter((value: string) => value !== "x")))).toThrow(
       /no exact catalog spelling/,
     );
-    // Exact checks stay allowed: a one-character minimum, an array's maxItems.
     expect(approximate(Schema.String.check(Schema.isMinLength(1)))).not.toThrow();
     expect(approximate(Schema.Array(Schema.String).check(Schema.isMaxLength(2)))).not.toThrow();
   });
@@ -687,7 +676,6 @@ describe("catalog JSON Schema dialect", NODE, () => {
     const recursive: Schema.Codec<{ readonly next?: unknown }> = Schema.suspend(() =>
       Schema.Struct({ next: Schema.optionalKey(recursive) }),
     ).annotate({ identifier: "Node" });
-    // The exactness walk terminates; the existing inline-only renderer refuses definitions.
     expect(() => catalogSchema(recursive, "input")).toThrow(/inline/);
   });
 });
@@ -727,8 +715,6 @@ describe("fields", () => {
       'Dot paths to keep. Paths start at each item in items, e.g. ["id"]. It only narrows the result. A withheld value reads "[redacted]"; truncated lists paths cut for size, and the ids to fetch them stay.',
     );
     const connector = apiConnector("acme", { tools: [one, many] });
-    // Declared paths the data lacks (an absent optional, an empty list's items) and paths
-    // below an open record are selections, not refusals.
     const declared = ["owner.email", "tags.label", "tags[].label", "extra.color", "extra.anything.deeper"];
     await expect(connector.callTool("get_record", { fields: declared }, context())).resolves.toEqual({
       owner: {},
@@ -739,8 +725,6 @@ describe("fields", () => {
       items: [{ owner: {} }],
     });
     expect(sent).toBe(2);
-    // Below the first segment JSON Schema's default applies: the rendered objects are open, so
-    // undeclared nested paths and paths past a scalar are selections too. The first segment is closed.
     const nested = ["owner.zz_secret", "tags.zz_label", "id.zz_value"];
     await expect(connector.callTool("get_record", { fields: nested }, context())).resolves.toEqual({
       id: "r1",
@@ -760,12 +744,10 @@ describe("fields", () => {
           expected: `a path beginning with a property of ${of}: one of id, owner, tags, extra`,
         })),
       );
-      // A refusal names positions and declared properties, never what was submitted.
       expect(JSON.stringify([(failure as Error).message, (failure as ConnectorCallError).validation])).not.toMatch(
         /zz_/,
       );
     }
-    // An explicitly closed object (`additionalProperties: false`) refuses an undeclared nested path.
     const closed = fieldsContract("result", {
       type: "object",
       properties: {
@@ -852,7 +834,6 @@ describe("paging", () => {
           Effect.provideService(ContinuationBinding, owner),
         ),
       );
-    // Distinct clients model separate processes/isolates racing on first use.
     let reads = 0;
     let release!: () => void;
     const barrier = new Promise<void>((resolve) => {
@@ -910,7 +891,6 @@ describe("paging", () => {
       const result = await run(Effect.result(boundCursor.decode("list_charges", args, token)), storage, owner);
       expect(result._tag === "Failure" && result.failure.error.code).toBe("invalid_args");
     }
-    // Canonical envelope encoding rejects equivalent reordered/whitespace/extra-key spellings.
     for (const altered of [
       JSON.stringify({ m: claims.m, c: claims.c, d: claims.d, v: claims.v }),
       JSON.stringify(claims, null, 1),
@@ -920,11 +900,9 @@ describe("paging", () => {
       const result = await run(Effect.result(boundCursor.decode("list_charges", args, forged)));
       expect(result._tag === "Failure" && result.failure.error.code).toBe("invalid_args");
     }
-    // Object key order never changes the canonical argument binding.
     expect(await run(boundCursor.encode("list_charges", { filter: { a: 1, b: 2 } }, "next"))).toBe(
       await run(boundCursor.encode("list_charges", { filter: { b: 2, a: 1 } }, "next")),
     );
-    // Warm calls cache only the imported key, and a failed load can be retried.
     const get = vi.spyOn(cold, "get");
     await run(boundCursor.encode("list_charges", args, "ch_3"), cold);
     expect(get).not.toHaveBeenCalled();
@@ -947,8 +925,6 @@ describe("paging", () => {
     }
   });
 });
-
-// --- The value-safety boundary (B.4) -----------------------------------------------
 
 const keys = get("listKeys", "/keys");
 const ACME_API = vendor("Acme", keys);
@@ -1089,7 +1065,6 @@ it(
           test.streamed
             ? new ReadableStream({
                 start(controller) {
-                  // Split the multi-byte é across chunks, as a native response may.
                   for (const byte of bytes) controller.enqueue(new Uint8Array([byte]));
                   controller.close();
                 },
@@ -1153,7 +1128,6 @@ it(
     const [plainSafety, dropSafety] = [[], ["paragraph"]].map((names) =>
       resultSafety({ review: "Fixture JSON has no stored values.", sensitiveFields: { names, choice: "drop" } }),
     );
-    // Stripe's body-failure opt-in changes only its reviewed status and wording.
     for (const errors of [stripeErrors, VENDOR]) {
       for (const declared of [false, true]) {
         const ctx = services();
@@ -1201,9 +1175,6 @@ it(
       { review: "Reviewed", statusOnly: [424.5], readFailed: "Read failed." },
     ])
       expect(() => validateVendorErrors({ ...VENDOR, bodyFailures })).toThrow(/Body-failure/);
-    // Parsed JSON keeps its keys for value safety and projections (#703), while
-    // every value and JSON embedded in text keep the ordinary protection.
-    // A vendor can inspect only its declared numeric sources; diagnostic numbers and headers stay redacted.
     for (const inBand of [false, true]) {
       for (const withheld of [false, true]) {
         let classified: Classified | undefined;
@@ -1261,7 +1232,6 @@ it(
               }
             : {}),
         });
-        // Construction snapshots the declaration, including its body path and header.
         numericFacts.bodyCount.path[0] = "undeclared";
         numericFacts.headerCount.header = "x-undeclared-count";
         const result = await runEdge(
@@ -1336,7 +1306,6 @@ it(
             },
       );
     }
-    // Value safety drops a field by the name the vendor gave it.
     answers.push(() => Response.json({ id: "a1", paragraph: "vendor-held", nested: { paragraph: "vendor-held" } }));
     const dropped = connect(ACME_API, guardedClient({ ...OPTIONS, maxResponseBytes: 1024 }), {
       errors: VENDOR,
@@ -1345,8 +1314,6 @@ it(
     expect(
       (await runEdge(dropped.send(keys, {}).pipe(Effect.provideContext(services("read", privateSecrets))))).data,
     ).toEqual({ id: "a1", nested: {} });
-    // Header names are protocol constants `Headers` must accept: a private value inside one
-    // leaves the name, and only header values are redacted.
     const typeSecrets = new SentSecrets();
     typeSecrets.arguments(
       { private: "type" },
@@ -1412,7 +1379,6 @@ it(
         timeoutMs: 5,
         stop: (chunk: Uint8Array): boolean => {
           callbacks++;
-          // A callback cannot mutate accepted answer bytes.
           chunk.fill(120);
           if (mode === "defect") throw new Error("stored-secret-fixture");
           if (mode === "abort") controller.abort();
@@ -1456,7 +1422,6 @@ it(
 async function encodedFieldEvidence() {
   const secret = "sk_test_0123456789";
   const encode = (text: string) => btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  // The echo crosses the projection's cut, in both encoded content and ordinary JSON.
   const original = `${"x".repeat(493)}${secret} ${encode(secret)} safe suffix`;
   const declarations = [
     {
@@ -1793,7 +1758,6 @@ function acme(
       review: "Fixture paths share the same redaction and error policy, including unindexed paths.",
       reviewed: {
         resolve: (method, path) => ({ method, template: path }),
-        // The review: a key's `token` is a credential wherever it appears.
         redact: (data) =>
           Array.isArray(data)
             ? data.map((row) => ({ ...(row as object), ...("token" in row ? { token: "[redacted]" } : {}) }))
@@ -1819,8 +1783,6 @@ it(
         credentialKey: { path: [secret], content: "string" as const },
         headerOnly: { path: ["x-presence"], content: "string" as const },
       };
-      // Keys keep the vendor's names (#703), so a review finds one that echoes a credential; the
-      // credential the detail line then quotes is redacted before the message leaves.
       const expected = {
         guidance: { present: true, nonBlank: true },
         credentialKey: { present: true, nonBlank: true },
@@ -1847,7 +1809,6 @@ it(
           },
         },
       });
-      // A connection captures the original declaration, including each path and content mode.
       path[0] = "changed";
       review.content = "string";
       declarations.guidance = { path: ["missing"], content: "string" };
@@ -1901,7 +1862,6 @@ describe("value-safety boundary", NODE, () => {
     const page = await runEdge(
       lookahead({
         provider: "Acme",
-        // A cursor built from a field the review redacts carries the redaction, never the value.
         idKey: "token",
         limit: 2,
         fetch: () =>
@@ -1920,8 +1880,6 @@ describe("value-safety boundary", NODE, () => {
   });
 });
 
-// Request equivalence and bulk capacity need deterministic probes; physical replay
-// and cancellation are covered through sockets and registry entry points.
 const POST_ITEMS = { method: "POST", path: "/items", template: "/items" } as const;
 const LOOKUP = { method: "GET", path: "/items/1", template: "/items/:id" } as const;
 
@@ -1934,7 +1892,6 @@ async function through(tool: ApiTool, args: Record<string, unknown>): Promise<{ 
     );
 }
 
-/** A write tool whose program is `run`, called as the deployment serves it. */
 async function invoke(
   connection: Connection,
   run: (connection: Connection) => Effect.Effect<unknown, HttpFailure, CallServices>,
@@ -1961,7 +1918,6 @@ async function invoke(
 }
 
 const STOPPED = "A second attempt to send it was stopped before it left: connecta sends a write once.";
-// The core's words for an unknown write (src/write-outcome.ts), on a retryable common failure.
 const UNKNOWN = "Whether the write took effect at Acme is unknown; check the target before repeating it.";
 
 describe("one dispatch per logical write", () => {
@@ -2044,7 +2000,6 @@ describe("one dispatch per logical write", () => {
           ),
       };
       const tool = write(connection, spec);
-      // Mutating the caller's declaration after construction cannot increase the bound.
       spec.writeSteps.rows.maxItems = 100;
       const oneStep = { rows: { ...spec.writeSteps.rows, maxItems: 1 } };
       const one = write(connection, { ...spec, writeSteps: oneStep });
@@ -2119,7 +2074,6 @@ describe("one dispatch per logical write", () => {
     });
     const result = await through(tool, {});
     expect(sent).toHaveLength(2);
-    // The refusal was served to the bytes step alone; the accepted session makes the call unknown.
     expect(result.error).toMatchObject({ code: "conflict", retryable: false, writeOutcome: "unknown" });
     expect(resendAdviceOf(result.error)).toBeUndefined();
   });
@@ -2218,7 +2172,6 @@ describe("one dispatch per logical write", () => {
       answers = [() => new Response(null, { status: 503 }), () => Response.json({ ok: true })];
       expect((await through(tool, {})).error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
       expect(sent).toHaveLength(1);
-      // A declaration itself is checked before any operation starts, too.
       const invalid = write(connection, {
         name: "invalid",
         description: "Invalid.",
@@ -2416,7 +2369,6 @@ describe("one dispatch per logical write", () => {
       () => Response.json({ session: "s_1" }),
       () => Response.json({ ok: true }),
     );
-    // A resumable upload: open a session, then send the bytes. Two steps, each once.
     const upload = await invoke(
       acme(),
       (connection) =>
@@ -2430,8 +2382,6 @@ describe("one dispatch per logical write", () => {
     expect(upload).toEqual({ value: { ok: true } });
     expect(sent.map((request) => request.method)).toEqual(["POST", "PUT"]);
 
-    // Positive auxiliary evidence must not hide a call-owned dispatch in
-    // either a binary upload or a tool with several declared write steps.
     for (const shape of ["upload", "writeSteps"] as const) {
       for (const status of [401, 408]) {
         const label = `${shape}, ${status}`;
@@ -2606,7 +2556,6 @@ describe("idempotency keys", NODE, () => {
     answers.push(() => new Response(null, { status: 500 }));
     const outcome = await through(keyed(acme()), { key: "create-1" });
     expect(sent.map((request) => [request.method, request.headers["idempotency-key"]])).toEqual([["POST", "create-1"]]);
-    // A direct caller whose one write carried a genuine key may repeat it (the core's rule).
     expect(outcome.error).toMatchObject({ code: "unavailable", retryable: true });
     expect((outcome.error as ConnectorCallError).writeOutcome).toBeUndefined();
   });

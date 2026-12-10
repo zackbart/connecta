@@ -15,7 +15,6 @@ let rpcId = 0;
 type RpcOptions = {
   baseUrl?: string;
   id?: number | string;
-  /** A named pool's agent endpoint: the request goes to `/agent/<pool>`. */
   agentPool?: string;
   path?: string;
   headers?: Record<string, string>;
@@ -107,11 +106,6 @@ export function mcpRpc(
     : request;
 }
 
-/**
- * A response whose headers arrive now and whose body never closes after
- * `chunk`. `waiting` resolves once a read waits on the body; `cancelled`
- * records each cancellation of it.
- */
 export function stalledResponse(status: number, chunk: string) {
   const cancelled = vi.fn();
   let reading!: () => void;

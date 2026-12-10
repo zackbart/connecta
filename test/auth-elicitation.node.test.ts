@@ -174,7 +174,6 @@ const forcedStarts = (...flows: ReturnType<typeof setup>[]) =>
     .flatMap((flow) => vi.mocked(flow.connector.startAuth!).mock.calls)
     .filter(([, options]) => options?.force === true).length;
 
-/** Hold the next browser start open until `resume`, then let it succeed or fail. */
 function holdNextStart(flow: ReturnType<typeof setup>, failure?: Error) {
   let resume!: () => void;
   let enter!: () => void;
@@ -379,18 +378,14 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
         authorizationUrl: expect.stringMatching(SHORT_LINK),
         nextAction: { url: error.authorizationUrl, purpose: expect.stringMatching(/once.*stop/s) },
       });
-      // Neither claims a person refused nor invites another prompt.
       expect(error.message).toMatch(/possibly automatically/);
       expect(error.message).not.toMatch(/^Connection was/);
       expect(error.authorizationUrl).not.toBe(first.inputRequests.connecta_auth.params.url);
       expect(JSON.stringify(retry)).not.toMatch(/alice|DOWNSTREAM_PRIVATE_TEXT|downstream\.test|authorize_connector/);
-      // Issuing the link dispatches nothing and starts no consent.
       expect(flow.call).toHaveBeenCalledOnce();
       expect(flow.connector.startAuth).not.toHaveBeenCalled();
       expect(sign).toHaveBeenCalledTimes(2);
 
-      // The state stays one-shot, so a client cannot farm links from one prompt,
-      // and discovery with that state issues none.
       const replay = await flow.rpc(undefined, undefined, { state: first.requestState, action });
       expect(replay.result.structuredContent.error.code).toBe("invalid_request_state");
       const search = await flow.rpc("search_tools", { query: "read" }, { state: first.requestState, action });
@@ -461,7 +456,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
       },
     });
     expect(JSON.stringify(retry)).not.toContain("SIGNING_KEY_PRIVATE_TEXT");
-    // The step it names works: the same request prompts again, and that refusal carries the link.
     sign.mockRestore();
     const again = (await flow.rpc()).result;
     expect(again.resultType).toBe("input_required");
@@ -517,14 +511,12 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
     try {
       declined = (await pending.rpc("authorize_connector", args, { state: opening.requestState, action: "decline" }))
         .result.structuredContent.error;
-      // The pending start owns the reset, so this link waits on it and cannot begin another.
       expect((await pending.browser(declined.authorizationUrl)).status).toBe(409);
       expect(pending.connector.startAuth).toHaveBeenCalledOnce();
     } finally {
       held.resume();
     }
     await browser;
-    // Waiting spent nothing, and the same link now continues that attempt.
     expect((await pending.browser(declined.authorizationUrl)).status).toBe(302);
     expect(forcedStarts(pending)).toBe(1);
     expect(pending.connector.startAuth).toHaveBeenLastCalledWith(expect.anything(), { force: false });
@@ -557,7 +549,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
     const args = { connector: "service", force: true };
     const LINK = (result: { inputRequests: { connecta_auth: { params: { url: string } } } }) =>
       result.inputRequests.connecta_auth.params.url;
-    // Two app instances over one store, so nothing can rest on request or process memory.
     const pair = (storage: KVStorage = memoryStorage()) => {
       const asking = setup({ storage });
       const other = setup({ storage });
@@ -565,7 +556,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
       other.connect();
       return { asking, other, flows: [asking, other] as const };
     };
-    /** Accept every prompt at once, as the SDK does: a round returns before any browser moves. */
     const rounds = async (pairing: ReturnType<typeof pair>, count: number) => {
       let result = (await pairing.asking.rpc("authorize_connector", args)).result;
       const links = [LINK(result)];
@@ -625,7 +615,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
           expect(visitor.connector.startAuth).toHaveBeenLastCalledWith(expect.anything(), { force: position === 0 });
         }
         expect(forcedStarts(...pairing.flows)).toBe(1);
-        // Live is not reusable: each link is still spent by its own visit.
         for (const link of links) expect((await pairing.other.browser(link)).status).toBe(400);
         expect(forcedStarts(...pairing.flows)).toBe(1);
       }
@@ -662,10 +651,8 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
         const waiting = await pairing.other.browser(links[1]!);
         expect(waiting.status).toBe(409);
         expect(await waiting.json()).toEqual({ error: expect.stringMatching(/Reload this page/) });
-        // A second wait is as harmless as the first.
         expect((await pairing.other.browser(links[1]!)).status).toBe(409);
         expect(forcedStarts(...pairing.flows)).toBe(1);
-        // Completion cannot claim the old grant while the reset is still running.
         const retried = (
           await pairing.other.rpc("authorize_connector", args, { state: last.requestState, action: "accept" })
         ).result;
@@ -684,13 +671,11 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
       const { links } = await rounds(pairing, 3);
       vi.mocked(pairing.asking.connector.startAuth!).mockRejectedValueOnce(new Error("Reset failed"));
       expect((await pairing.asking.browser(links[0]!)).status).toBe(400);
-      // The failed link is spent; the flow is not. Its other links can recover it.
       expect((await pairing.asking.browser(links[0]!)).status).toBe(400);
       expect((await pairing.other.browser(links[1]!)).status).toBe(302);
       expect(pairing.other.connector.startAuth).toHaveBeenLastCalledWith(expect.anything(), { force: true });
       expect((await pairing.asking.browser(links[2]!)).status).toBe(302);
       expect(pairing.asking.connector.startAuth).toHaveBeenLastCalledWith(expect.anything(), { force: false });
-      // One failed attempt and the one reset that succeeded, never a reset over a live attempt.
       expect(forcedStarts(...pairing.flows)).toBe(2);
     });
 
@@ -716,7 +701,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
       const first = (await flow.rpc("authorize_connector", args)).result;
       const late = (await flow.rpc("authorize_connector", args, { state: first.requestState, action: "accept" }))
         .result;
-      // Exactly the storage a killed start leaves: claimed, never settled.
       const opts = { config: { vault: flow.vault }, registry: flow.app.registry } as unknown as Parameters<
         typeof verifyOAuthHandoff
       >[0];
@@ -738,7 +722,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
       const { links, last } = await rounds(pairing, 1);
       const start = Date.now();
       const now = vi.spyOn(Date, "now");
-      // Round two arrives at the end of the retry window, just before the first link expires.
       now.mockReturnValue(start + 9 * 60_000);
       const next = (
         await pairing.other.rpc("authorize_connector", args, { state: last.requestState, action: "accept" })
@@ -794,8 +777,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
         try {
           const stores = databases.map((database) => sqliteStorage(database));
           const [first, second] = stores.map((storage) => setup({ storage }));
-          // node:sqlite answers synchronously, so visitors would otherwise run one after another.
-          // Hold each racing visitor at its read until all have read, so they meet at the claim.
           let racers = 0;
           let arrive = () => {};
           const met = () => new Promise<void>((resolve) => (arrive = resolve));
@@ -824,7 +805,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
             const statuses = visits.map((visit) => visit.status);
             expect(statuses).toContain(302);
             for (const status of statuses) expect([302, 409]).toContain(status);
-            // A visitor told to wait reloads and continues the same attempt.
             for (const [index, status] of statuses.entries())
               if (status === 409) expect((await second!.browser(links[index]!)).status).toBe(302);
             expect(forcedStarts(first!, second!)).toBe(1);
@@ -839,7 +819,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
   });
 
   describe("a legacy link carrying the retired predecessor field", () => {
-    /** A pre-upgrade signed JSON or sealed v2 link, exactly as an older deployment minted it. */
     const legacyLink = async (flow: ReturnType<typeof setup>, format: string, fields: Record<string, unknown> = {}) => {
       const json = JSON.stringify({
         connector: "service",
@@ -1079,7 +1058,6 @@ describe("auth URL elicitation", { tags: ["node"] }, () => {
     }
     expect((await browser).status).toBe(400);
     expect(flow.connector.startAuth).toHaveBeenCalledOnce();
-    // Nothing completes against the old grant; the next round's prompt and the waiting link both restart.
     const replacement = (await flow.rpc("authorize_connector", args, { state: pending.requestState, action: "accept" }))
       .result;
     expect(replacement.resultType).toBe("input_required");

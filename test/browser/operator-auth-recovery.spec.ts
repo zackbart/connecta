@@ -1,4 +1,3 @@
-// Real operator routes and production assets with trusted Worker Access context.
 import { expect, test, type Page } from "@playwright/test";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
@@ -82,7 +81,6 @@ test.beforeEach(async () => {
   app = createTestConnecta({
     logger: "silent",
     auth: cloudflareAccessAuth(),
-    // The Access identity below; operator routes serve maintainers only (#837).
     maintainers: ["operator"],
     storage,
     vault,

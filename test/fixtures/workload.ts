@@ -1,4 +1,3 @@
-// Loopback-only workload credentials: no real Vercel resource or credential.
 export const workloadBinding = { team: "team_assistant", project: "prj_assistant" };
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
 const json = (value: unknown) => encode(new TextEncoder().encode(JSON.stringify(value)));

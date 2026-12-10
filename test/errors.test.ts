@@ -96,8 +96,6 @@ describe("unavailableCallError", () => {
 
 describe("classifyCallError", () => {
   it("treats a typed error as authoritative — no message sniffing", () => {
-    // The motivating bug: legitimate error text mentioning "timeout" must not
-    // be reclassified as a retryable timeout when the connector typed it.
     const details = classifyCallError(new ConnectorCallError("invalid_args", 'invalid field: "timeout"'));
     expect(details).toEqual({
       code: "invalid_args",
@@ -125,7 +123,6 @@ describe("classifyCallError", () => {
     expect(details.validation?.issues[0]?.path.length).toBeLessThanOrEqual(256);
     expect(details.validation?.issues[0]?.expected.length).toBeLessThanOrEqual(256);
     expect(details.validation?.issues[0]?.received?.length).toBeLessThanOrEqual(64);
-    // The keyword is accepted from custom connectors but no longer returned.
     expect(details.validation?.issues[0]).not.toHaveProperty("code");
     expect(details).not.toHaveProperty("repair");
   });
@@ -148,9 +145,6 @@ describe("classifyCallError", () => {
 
 describe("framingError", () => {
   it("pins the policy codes non-retryable however the address reads", () => {
-    // The message embeds the address, and the heuristic matches 503/429/
-    // temporar — a connector named for a transient failure must not turn a
-    // refusal that can never succeed into one a caller is told to retry.
     for (const code of [
       "unknown_address",
       "unknown_tool",

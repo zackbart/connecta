@@ -2,11 +2,6 @@ import type { UiData } from "../../src/ui.js";
 import type { OperatorUiContractV2 } from "../../src/operator-ui/contract.js";
 import { createTestConnecta } from "../helpers.js";
 
-/**
- * The real server's maintainer contract for these connectors, with
- * deterministic, route-intercepted live facts. An open deployment's anonymous
- * caller is the maintainer, so nobody is listed and no owner is shown.
- */
 export async function fixtureContract(data: UiData): Promise<OperatorUiContractV2> {
   const ids = data.connectors.map((c) => c.id);
   const app = createTestConnecta({

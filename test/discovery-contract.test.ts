@@ -27,7 +27,6 @@ async function searchBoth(registry: RegistryView, args: CatalogSearchArgs) {
   const guest = required(providers.find((provider) => provider.name === "connecta"));
   const program = (await required(guest.fns.search)(args)) as SearchResult;
   expect(program).toEqual(top);
-  // Connector facts are hoisted once per page, only for connectors with a row on it.
   const onPage = new Set(top.tools.map((tool) => tool.address.split(".")[0]!));
   for (const id of Object.keys(top.connectors ?? {})) expect(onPage.has(id), id).toBe(true);
   for (const tool of top.tools) expect(tool).not.toHaveProperty("connectorTitle");

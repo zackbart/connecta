@@ -1,4 +1,3 @@
-// Independent peer so the server's process.exit cannot hide truncation of queued bytes.
 import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 
@@ -32,11 +31,9 @@ socket.on("end", () => {
   else if (["short", "long", "pipeline"].includes(mode)) assert.match(output, /finished/, "complete response bytes arrive");
   if (mode === "pipeline") assert.match(output, /after-pipeline/, "the queued pipelined response arrives");
   console.log(`peer verified ${mode}`);
-  // The peer never initiates FIN; it exits only after the server closes first.
   process.exit(0);
 });
 socket.on("error", (error) => {
-  // A partial first request and a failed stream may be reset rather than FIN.
   if (["partial", "unused", "error", "deadline"].includes(mode)) {
     console.log(`peer verified ${mode}`);
     process.exit(0);

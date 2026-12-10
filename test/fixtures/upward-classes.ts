@@ -10,7 +10,6 @@ import type { Connector } from "../../src/types.js";
 
 class CompositionProbe extends Context.Service<CompositionProbe, true>()("test/upward/CompositionProbe") {}
 
-/** A Promise shell starts a new edge and loses this test-only ambient service. */
 export async function upwardClassSmoke() {
   const report: Record<string, { catalog: boolean; invocation: boolean }> = {};
   for (const mode of ["base", "inherited", "decorated", "custom", "restored"] as const) {

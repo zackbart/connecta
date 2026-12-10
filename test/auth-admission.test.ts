@@ -196,8 +196,6 @@ describe("inbound authentication admission", () => {
   });
 });
 
-// These promises model a native binding/storage operation that has no cancel
-// argument. The adapter must return promptly without releasing the real work.
 it.each(["access", "agent"] as const)(
   "INV-6 INV-7: %s hard deadlines recover partial stalls and bound permanent abandonment",
   async (kind) => {
@@ -255,7 +253,6 @@ it.each(["access", "agent"] as const)(
       snapshot(1, 0);
       await vi.advanceTimersByTimeAsync(6_000);
       snapshot(0, 1);
-      // One stuck operation no longer prevents the normal pool accepting 16.
       const wave = Array.from({ length: 16 }, start);
       await vi.advanceTimersByTimeAsync(1);
       await vi.waitFor(() => expect(finishes).toHaveLength(17));
@@ -268,10 +265,9 @@ it.each(["access", "agent"] as const)(
         expect(result.admitted).toBe(true);
         if (result.admitted) expect(result.result.ok).toBe(false);
       }
-      snapshot(16, 1); // caller deadline did not release any native work
+      snapshot(16, 1);
       await vi.advanceTimersByTimeAsync(1_000);
-      snapshot(1, 16); // the extra overdue charge cannot overflow the allowance
-      // Callers keep one retryable contract; only the log names saturation.
+      snapshot(1, 16);
       const saturated = await start();
       expect(saturated.admitted).toBe(false);
       if (!saturated.admitted) await expectBusy(saturated.response);
@@ -282,7 +278,7 @@ it.each(["access", "agent"] as const)(
       expect(finishes).toHaveLength(17);
       finishes.shift()!();
       await vi.advanceTimersByTimeAsync(0);
-      snapshot(0, 16); // real settlement promotes the waiting overdue charge
+      snapshot(0, 16);
       finishes.shift()!();
       await vi.advanceTimersByTimeAsync(0);
       snapshot(0, 15);
@@ -293,7 +289,6 @@ it.each(["access", "agent"] as const)(
       await recovered;
       await Promise.all(waits);
       snapshot(0, 0);
-      // No double release after abort, timeout, promotion, and late settlement.
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       callers.forEach((caller) => caller.abort());

@@ -15,7 +15,6 @@ let app: ReturnType<typeof createConnecta>;
 export default {
   async fetch(request: Request, env: { LOADER: WorkerLoader }) {
     if (!app) {
-      // Observe the real native handles, not a stand-in executor.
       const loader = new Proxy(env.LOADER, {
         get(target, key) {
           if (key !== "load") return Reflect.get(target, key);

@@ -294,7 +294,6 @@ describe("auth recovery invocation eligibility", () => {
           "Then re-read the target of the write that failed to check whether it took effect before any fresh call;",
         );
       expect(flow.counts()).toEqual({ calls: 1, items: 1, failedListings: 1 });
-      // Restoring listing availability cannot authorize a recovery prompt.
       flow.change({ listingFails: false, authFails: false });
       expect(flow.counts().items).toBe(1);
     },
@@ -384,8 +383,6 @@ describe("auth recovery invocation eligibility", () => {
       });
       vi.stubGlobal("fetch", send);
       const handler = async (_args: unknown, ctx: ConnectorContext) => {
-        // Both sends bypass Connecta's fetch wrappers. Replacing the scope
-        // must not detach the host's invocation facts either.
         ctx.requestScope = {};
         await fetch(`${API}/items`, { method: "POST" });
         const response = await fetch(`${API}/audit`);
@@ -436,8 +433,6 @@ describe("auth recovery invocation eligibility", () => {
           },
         ],
       });
-      // A handler that declares every request goes through the ledger refused
-      // a write it never sent; an undeclared one's write has no known outcome.
       const service = tracked ? tracksEveryRequest(entered) : entered;
       const protectedRead = api("protected", {
         credential: { label: "Read token" },
@@ -458,9 +453,7 @@ describe("auth recovery invocation eligibility", () => {
         program: async (call) => {
           try {
             await call("service.write", {});
-          } catch {
-            /* Continue to the protected read. */
-          }
+          } catch {}
           return call("protected.read", {});
         },
       });
@@ -684,8 +677,6 @@ describe("auth recovery invocation eligibility", () => {
             }
           : {}),
       });
-      // The no-auth transport gives the exact HTTP 401 boundary without beginning
-      // a separate SDK authorization flow. Recovery remains available to the host.
       if (!oauth)
         connector.startAuth = async () => ({
           state: "auth_required",

@@ -1,5 +1,3 @@
-// Public, throwaway RSA key for provider write-provenance fixtures.
-// Never use for real credentials.
 export const PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----
 MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDW8qk1qLjEXfBV
 ubNhAv5xq7l1BxZ/mwT489eR039HFDUjbfwbkeHLRhgcy5WFtWz9eKP4epE9zw//

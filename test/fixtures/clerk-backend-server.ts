@@ -1,8 +1,3 @@
-// Runs in Vitest's Node coordinator. A stand-in for Clerk's Backend API that
-// the `clerk-organization` Worker reaches over TCP: the workers project sends
-// that Worker's outbound fetches here (vitest.config.ts), so a lookup goes
-// through workerd's own Request and fetch. Tests script and inspect it per
-// user through `/control/`.
 import { createServer, type ServerResponse } from "node:http";
 import type { TestProject } from "vitest/node";
 
@@ -20,7 +15,6 @@ interface Exchange {
 }
 
 interface User {
-  /** Answers for this user's lookups, in order; then `non-member` (`valid` for verification). */
   script: Step[];
   verifications: Step[];
   exchanges: Exchange[];
@@ -38,7 +32,6 @@ export default async function setup(project: TestProject) {
     return found;
   };
 
-  // A held answer may be released after its caller has gone.
   const json = (response: ServerResponse, status: number, value: unknown, headers = {}) => {
     if (response.destroyed) return;
     response.writeHead(status, { "content-type": "application/json", ...headers });
@@ -61,8 +54,6 @@ export default async function setup(project: TestProject) {
         return;
       }
 
-      // Everything else is the Clerk Backend API, which the Worker asked for
-      // by its own host name.
       const exchange: Exchange = { path: `${request.headers.host}${url.pathname}${url.search}`, outcome: "pending" };
       response.on("close", () => {
         exchange.outcome = response.writableFinished ? "answered" : "closed";
@@ -118,8 +109,6 @@ export default async function setup(project: TestProject) {
         });
         return;
       }
-      // A followed redirect, or anything else, is recorded against the user
-      // the path names and refused.
       const followed = /^\/v1\/followed\/([^/]+)$/.exec(url.pathname)?.[1];
       if (followed) user(followed).exchanges.push(exchange);
       json(response, 404, {});

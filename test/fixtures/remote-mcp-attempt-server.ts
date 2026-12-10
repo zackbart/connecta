@@ -1,4 +1,3 @@
-// Node coordinator: real MCP handlers behind sockets, shared with workerd.
 import { createServer, type Server } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -106,8 +105,6 @@ export default async function setup(project: TestProject) {
           ...(body ? { body } : {}),
         }));
         if (key === "sse-hold" && rpc?.method === "tools/call") {
-          // The real handler completed the write. Hold its answer stream until
-          // the caller cancels, so the owned response/client must be released.
           await answer.arrayBuffer();
           outgoing.writeHead(200, { "content-type": "text/event-stream" });
           outgoing.write(": waiting\n\n");

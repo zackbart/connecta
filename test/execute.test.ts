@@ -28,7 +28,6 @@ import { activitySink, calcConnector, makeRegistry, required, silentLogger } fro
 
 const BASE = "https://connecta.test";
 
-/** Records the providers it was handed; returns a canned outcome. */
 function fakeExecutor(
   outcome: { result?: unknown; error?: string; logs?: string[] } = {},
 ): Executor & { seen: { code: string; providers: ExecutorProvider[] }[] } {
@@ -249,8 +248,6 @@ describe("buildSandboxProviders", () => {
       code: "result_too_large",
       message: expect.stringContaining(`${MAX_DISCOVERY_RESULT_BYTES}-byte ceiling`),
     });
-    // The same ceiling applies to a full JSON schema, which is the other way a
-    // single description can outgrow the discovery budget.
     const wide = await buildSandboxProviders(
       makeRegistry([
         connectorWith({
@@ -355,7 +352,6 @@ it("a bridge may send the uncounted missing-await notice only once per run", asy
 });
 
 describe("execute_code run deadline", () => {
-  /** Calls one provider function directly, as a sandbox would, with the run's deadline published. */
   const running = (
     deadlineMs: number | undefined,
     program: (fns: ExecutorProvider["fns"]) => Promise<unknown>,
@@ -420,7 +416,6 @@ describe("execute_code run deadline", () => {
     const out = await createExecuteTool(
       makeRegistry([{ ...hanging, callTool, readResource }]),
       "https://example.test",
-      // Reads stop 100 ms before this deadline, and the floor is 100 ms.
       running(1_000, async (fns) => {
         while (Date.now() < startedAt + 860);
         seen.push((await fns.call!("slow.read", {}).catch(failure)) as CallErrorDetails);
@@ -445,7 +440,6 @@ describe("execute_code run deadline", () => {
       expect(error.message).toContain("was not sent");
       expect(error.message).toContain("Return the results you already have");
     }
-    // Nothing went downstream, so nothing timed out there: no attempt, no failure.
     expect(callTool).not.toHaveBeenCalled();
     expect(readResource).not.toHaveBeenCalled();
     expect(
@@ -486,7 +480,6 @@ describe("execute_code run deadline", () => {
     const executor = {
       execute,
       acquire: async () => {
-        // Admission spent the rest without yielding to a timer, so the lease wins the race.
         while (Date.now() < requestStartedAt + 400);
         return { waitMs: 400, execute, release };
       },
@@ -516,7 +509,6 @@ describe("execute_code run deadline", () => {
       undefined,
       { watchdogMs: 2_000, requestStartedAt: started - 1_500 },
     )({ code: "async () => {}" });
-    // 2 s ceiling, 200 ms of storage room past it: 700 ms left at the start.
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(out.isError, JSON.stringify(out.structuredContent)).toBeFalsy();
     expect(out.structuredContent?.result).toMatchObject({ truncated: true });
@@ -597,13 +589,6 @@ describe("execute_code run deadline", () => {
 });
 
 describe("execute_code executor watchdog", () => {
-  // Ported from executor's wedge repro (UsefulSoftwareCo/executor,
-  // runtime-dynamic-worker/src/wedge-repro.test.ts): an executor whose own
-  // deadline runs inside the sandbox never settles once the sandbox wedges,
-  // and before the watchdog that held its admission slot forever. Each case
-  // carries its own timeout so the old behavior fails fast instead of hanging.
-
-  /** Never settles, like a Dynamic Worker whose in-isolate timer never fires. */
   function wedgedExecutor(): Executor & { started: Promise<void> } {
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => {
@@ -618,7 +603,6 @@ describe("execute_code executor watchdog", () => {
     };
   }
 
-  /** The controller createConnecta wraps around a non-admitting executor. */
   function fallbackAdmission(): AdmissionController {
     return new AdmissionController({
       concurrency: 2,
@@ -673,11 +657,8 @@ describe("execute_code executor watchdog", () => {
   });
 
   it("keeps two wedged runs from starving the default code pool", { timeout: 8_000 }, async () => {
-    // The production failure: the fallback pool defaults to two slots, so
-    // two wedged programs used to block every later execute_code.
     let executions = 0;
     const deployment = makeDeployment({
-      // Long enough to start both runs on a busy host; the ceiling also bounds queueing.
       execute: { watchdogMs: 1_000 },
       executor: {
         execute: () => {
@@ -721,8 +702,6 @@ describe("execute_code executor watchdog", () => {
     const abortedAt = Date.now();
     controller.abort();
     const out = await pending;
-    // The default ceiling is two minutes, so settling this fast means the
-    // abort, not the watchdog, ended the wait.
     expect(Date.now() - abortedAt).toBeLessThan(1_000);
     expect(out.isError).toBe(true);
     expect(parsedError(out)).toMatchObject({
@@ -937,9 +916,7 @@ describe("execute_code handler", () => {
           await required(connecta.call)("calc.missing", {
             raw: "failure-secret",
           });
-        } catch {
-          // A caught failure must still be counted.
-        }
+        } catch {}
         await Promise.allSettled([
           required(connecta.call)("calc.add", { a: 1, b: 2, token: "parallel-secret" }),
           required(connecta.call)("calc.missing", { raw: "parallel-failure-secret" }),
@@ -1048,8 +1025,6 @@ describe("execute_code handler", () => {
     const executor: Executor = {
       async execute(_code, providers) {
         pending = callCanonical(providers, "hanging", "read");
-        // The helper's derived promise belongs to this custom executor too.
-        // Handle it before async return stashing lets cancellation settle it.
         pending.catch(() => {});
         return { result: "finished" };
       },
@@ -1061,7 +1036,6 @@ describe("execute_code handler", () => {
   });
 });
 
-// E6: a caught connector failure must not classify an unrelated program error.
 it("reports an empty terminal executor error as failure with a fixed message", async () => {
   const out = await createExecuteTool(
     makeRegistry([calcConnector]),
@@ -1165,8 +1139,6 @@ it.each([0, 1, 64])(
   },
 );
 
-// L2: once the run's signal aborts, no further host call is admitted and an
-// in-flight one fails `cancelled` — discovery included, not only calls.
 describe("host-call cancellation covers discovery (L2)", () => {
   function countingCatalog(listTools: Connector["listTools"]): {
     connector: Connector;
@@ -1220,8 +1192,6 @@ describe("host-call cancellation covers discovery (L2)", () => {
       const started = new Promise<void>((resolve) => {
         loading = resolve;
       });
-      // A catalog that ignores its signal: only the run's end can stop the
-      // program waiting on it before the 30s probe deadline.
       const catalog = countingCatalog(() => {
         loading();
         return new Promise<never>(() => {});
@@ -1262,8 +1232,6 @@ describe("host-call cancellation covers discovery (L2)", () => {
   );
 });
 
-// L2/L7: cancellation returns without waiting on an admitting executor whose
-// acquire ignores the signal, and a lease granted afterwards is given back.
 it("returns a cancelled run promptly when acquire ignores the signal", { timeout: 8_000 }, async () => {
   let grant!: (lease: ExecutorLease) => void;
   const release = vi.fn();
@@ -1304,9 +1272,6 @@ it("returns a cancelled run promptly when acquire ignores the signal", { timeout
 it.each([undefined, 30])(
   "INV-7: direct and guest calls share default and requested deadlines (%s)",
   async (requestedMs) => {
-    // Discovery and catalog hashing run inside the same deadline, so a real
-    // 30-40 ms timer can expire before the downstream call starts on a slow
-    // host. Advance the deadline only once the downstream call is waiting.
     let started!: () => void;
     let downstream = Promise.resolve();
     const connector = connectorWith({

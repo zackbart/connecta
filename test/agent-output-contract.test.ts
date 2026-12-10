@@ -26,8 +26,6 @@ const wire = vi.hoisted(() => ({
 }));
 const TOKEN = "serialized-agent-output-credential";
 
-// Inject an SDK-produced response after a real handler sent a credential.
-// These values never pass through connector or meta-tool result redaction.
 vi.mock("@modelcontextprotocol/server", async (importOriginal) => {
   const sdk = await importOriginal<typeof import("@modelcontextprotocol/server")>();
   return {
@@ -425,7 +423,6 @@ it.each(["rpc-error", "http-400", "isError", "structuredContent", "paging", "ser
       expect(text).not.toContain(TOKEN);
       expect(text).toContain("[redacted]");
       if (kind === "isError") {
-        // Each block keeps its own piece of the match as a placeholder.
         expect(
           JSON.parse(text)
             .result.content.map((block: { text: string }) => block.text)
@@ -495,7 +492,6 @@ it.each([
             interactiveOperator: true,
             authorize: () => ({ ok: true as const, userId: "caller" }),
           },
-          // The caller is a maintainer except where the refusal is that it is not one (#837).
           maintainers: [kind === "not-maintainer-404" ? "operator" : "caller"],
         }),
     pools: { refused: { tools: ["calc"], members: [{ namespace: "connecta:test", id: "other" }] } },
@@ -538,8 +534,6 @@ it("INV-5 INV-7: a deadline refusal shares credentials sent by the registered me
   const entered = deferred<void>();
   const blocked = deferred<void>();
   const message = "MCP request lifetime exceeded.";
-  // Hold SDK serialization after the connector sent its credential, so the
-  // route deadline has to produce its own response with that request's set.
   wire.blocked = blocked.promise;
   const connector = api("sender", {
     tools: [
@@ -681,7 +675,6 @@ it.each(["promise", "native"] as const)(
       const requestScope = {};
       const secrets = sentSecretsForRequest(requestScope);
       secrets.secret(TOKEN);
-      // An envelope-only credential: the intake refusal never enters payload checks.
       secrets.secret("65536-byte");
       if (ending === "cancel") secrets.secret("Execution was cancelled.");
       if (ending === "write-unknown") secrets.secret("A write this program sent");
@@ -798,7 +791,6 @@ it.each(["promise", "native"] as const)(
 );
 
 it("INV-6: caller and downstream values carrying DEL or route-like bytes reach the agent unchanged", async () => {
-  // These spelled the retired route tokens, partial ones and a literal name.
   const odd = ["\u007frandom", `\u007fr${"\u007f".repeat(7)}`, "\u007fw\u007f call_tool", "é\u007fk"];
   const registry = makeRegistry([
     {

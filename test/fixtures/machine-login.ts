@@ -1,5 +1,3 @@
-// A synthetic kit provider keeps machine-grant lifetime and renewal coverage
-// independent of the maintained provider roster.
 import { Effect, Schema } from "effect";
 import { optionsOf } from "../../src/config-schema.js";
 import { PROVIDER_COMMON } from "../../src/connectors/option-shapes.js";

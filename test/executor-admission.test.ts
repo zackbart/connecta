@@ -16,8 +16,6 @@ describe("AdmissionController", () => {
       vi.setSystemTime(1_049);
       await expect(admission.acquire()).rejects.toMatchObject({ code: "executor_overloaded" });
 
-      // No timer or old-response callback runs. The incoming request itself
-      // reaps only the expired lease's scalar admission record.
       vi.setSystemTime(1_050);
       const next = await admission.acquire();
       expect(admission.activeCount).toBe(1);
@@ -44,8 +42,6 @@ describe("AdmissionController", () => {
       });
       const old = await admission.acquire();
       const orphaned = admission.acquire();
-      // Promotion happens while the queued request is still eligible, but its
-      // continuation never acts on the permit (as in a runtime-ended request).
       vi.setSystemTime(1_050);
       expect(admission.snapshot()).toMatchObject({ active: 1, queued: 0 });
       vi.setSystemTime(1_100);

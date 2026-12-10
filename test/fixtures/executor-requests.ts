@@ -9,23 +9,12 @@ interface Env {
   ORIGIN: string;
 }
 
-// Isolate-level apps and executors, as the Worker example builds them. Every
-// request is a separate workerd request sharing only these singletons. `/mcp`
-// uses the Worker executor's default admission; `/tight/mcp` a one-slot pool
-// with a short queue, for refusals.
 let apps: { standard: ReturnType<typeof createConnecta>; tight: ReturnType<typeof createConnecta> } | undefined;
-// A writable endpoint with remote MCP connectors over TCP, and what it logged.
 let writer: ReturnType<typeof createConnecta> | undefined;
 const callFailures: unknown[] = [];
 let executors: { standard: AdmittingExecutor; tight: AdmittingExecutor } | undefined;
-// A host call that ran outside the request owning its program, or failed.
 const failures: string[] = [];
-// One signal per program, created by its request. workerd refuses to read a
-// request's signal from any other request, so reading it proves where a host
-// call runs.
 const owned = new Map<string, AbortSignal>();
-// An AsyncResource made by one /probe request and entered by later ones, to
-// check that the fixture's request binding refuses what workerd refuses.
 interface Probe {
   runInAsyncScope(fn: () => string): string;
 }
@@ -47,13 +36,11 @@ function probeRoute(url: URL): Response {
   if (url.pathname === "/probe/create") {
     const created = new AsyncResource("probe");
     probe = created;
-    // Its own request may enter it outside the token, as workerd allows.
     return Response.json({ outcome: requestToken.exit(() => enter(created)) });
   }
   return Response.json({ outcome: probe ? enter(probe) : "no probe" });
 }
 
-// A tool error holding a credential that another connector sends only later in the run.
 const LATE_SECRET = "Zqx79UVW_LATE_SECRET";
 function lateCredentialSource(): Connector {
   const text = `${"a ".repeat(996)}x${LATE_SECRET}${" trailing ".repeat(10)}`;
@@ -85,7 +72,6 @@ function slowConnector(env: Env): Connector {
     async listTools() {
       return [{ name: "read", annotations: { readOnlyHint: true }, inputSchema: { type: "object" } }];
     },
-    // Real TCP I/O, from whichever request is running the program.
     async callTool(_name, args, context) {
       const { id, ms } = args as { id: string; ms: number };
       const program = id.slice(0, id.lastIndexOf("-"));
@@ -111,7 +97,6 @@ function slowConnector(env: Env): Connector {
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
-    // `?untokened` serves a probe outside any request token.
     if (url.searchParams.has("untokened")) return probeRoute(url);
     return requestToken.run(ownedByThisRequest(), () => serve(request, url, env, ctx));
   },
