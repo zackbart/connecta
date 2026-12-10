@@ -3,8 +3,7 @@ import { skill } from "./skill.generated.js";
 /**
  * Tithe.ly's giving API (v1) on the provider kit. No SDK
  * exists to depend on, and none would be welcome: this is a payments API, and
- * every tool was chosen and written, not generated (decision record 0001:
- * hand-authored tools). The vendor lives in `api.ts` and the tools in
+ * every tool was chosen and written, not generated. The vendor lives in `api.ts` and the tools in
  * `tools.ts`; this file holds the definition and its options.
  *
  * - **Access is gated.** Keys are issued on request: email support@tithe.ly
@@ -135,7 +134,7 @@ const sensitiveFields = (options: Readonly<TithelyOptions>) =>
   sensitiveFieldsOption("tithely", options.sensitiveFields);
 
 /**
- * The connection context ahead of the maintained guide (decision 0011, G):
+ * The connection context ahead of the maintained guide:
  * the environment, purpose, the deployment's sensitive-field choice, and the
  * options that change what an agent can do. `ProviderContext.usageGuide`
  * renders it with `SKILL.md`'s body and the generated Conventions.

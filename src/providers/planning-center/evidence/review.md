@@ -1,6 +1,6 @@
 # Planning Center step 2 review
 
-Reviewed 2026-10-24 for #703 and decisions 0011/0014. This is contributor
+Reviewed 2026-10-24 for #703. This is contributor
 evidence, not deployment setup. Operator instructions live in
 [Planning Center setup](../../../../documentation/providers.md#planning-center).
 

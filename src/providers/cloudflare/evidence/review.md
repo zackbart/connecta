@@ -30,7 +30,7 @@ The bounded display rows retain the kit limits: two HTTP 403 responses with a 12
 
 All 48 separate construction cases match their legacy results or refusal bytes, including the hosted-MCP migration message. All five option-mode catalog/title/description/guide snapshots match. A loaded Linux host measured legacy/kit construction at 36.3/62.6 ms, catalog rendering at 6.7/2.6 ms and the first read at 100.9/88.8 ms; these single cold observations describe this run, not a performance threshold. The full lazy manifest took 3.76 seconds and was not built during catalog rendering or the first read.
 
-## Decision 0011 step 2 (#703)
+## Standard surface (#703)
 
 The standard hatch retains the full safe vendor envelope. Operation-specific
 paths still apply relative to `result`; the envelope itself also passes the

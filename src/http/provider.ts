@@ -151,7 +151,7 @@ interface ApiProviderDefinition<O extends ProviderOptions> extends Omit<Provider
   readonly guide: (options: Readonly<O>) => ProviderGuideInput;
   /** Pure construction-owned adjustment after the normal guide renderer; absent preserves its exact result. */
   readonly transformGuide?: (guide: ConnectorUsageGuide, options: Readonly<O>) => ConnectorUsageGuide;
-  /** The standard hatch (decision 0011 S1); `notes` adds connection-dependent description sentences. */
+  /** The standard hatch; `notes` adds connection-dependent description sentences. */
   readonly hatch?: Omit<HatchDeclaration, "binding" | "writeEnabled"> & {
     /** Pure deployment-config selector; absent keeps every reviewed write available. */
     readonly writeEnabled?: (options: Readonly<O>) => boolean;

@@ -1,4 +1,4 @@
-// Internal provider kit (decision 0011 S1). Unreachable from src/index.ts.
+// Internal provider kit. Unreachable from src/index.ts.
 //
 // The standard hatch validates every request against an operation index. A
 // vendor with a pinned OpenAPI document compiles one at generation time; a

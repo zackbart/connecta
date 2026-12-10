@@ -348,8 +348,7 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
 
   it("keeps the provider kit out of the root graph", () => {
     // Its Schema, Stream, and HTTP modules cost about 116 KB gzip, far past
-    // the root cap's headroom; a deployment pays it through a provider entry
-    // (decisions/0010-effect-provider-kit.md).
+    // the root cap's headroom; a deployment pays it through a provider entry.
     const kit = join(SRC, "http") + "/";
     for (const file of importGraph(ENTRY)) expect(file.startsWith(kit), `index.ts reaches ${file}`).toBe(false);
   });

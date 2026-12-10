@@ -1,5 +1,5 @@
 /**
- * Tithe.ly giving tasks for decision 0011's first step 2 (#703). Graders read
+ * Tithe.ly giving tasks (#703). Graders read
  * only the fake's state, its HTTP ledger and the final answer, so one task file
  * grades the legacy surface (`tithely_api_get`/`_api_mutate`, `raw`) and the
  * standard one (`tithely_api_search`/`_details`/`_read`/`_write`, `fields`)

@@ -1,4 +1,4 @@
-// Internal provider kit (decision 0011 S5). Unreachable from src/index.ts.
+// Internal provider kit. Unreachable from src/index.ts.
 //
 // `fields` narrows a result to the dot paths an agent names. It runs on the
 // result a tool already built (after value safety, the privacy projection and

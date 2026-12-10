@@ -100,7 +100,7 @@ export type SheetsOptions = GoogleWorkspaceOptions;
  * ```
  *
  *    Agents never reach that function: give each pool they use an `owner`,
- *    the address they act as there (decisions/0006).
+ *    the address they act as there.
  *
  * Reads are read-only. Every write, including `create_spreadsheet`, `add_sheet`,
  * `append_values` and `batch_update_spreadsheet`, uses call_destructive_tool or a

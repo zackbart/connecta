@@ -385,7 +385,7 @@ const generatedSkill = (root: string, name: string) => {
   return JSON.parse(source.slice(source.indexOf("= ") + 2, source.lastIndexOf(" as const")));
 };
 
-describe("decision 0011 guides and drift records", () => {
+describe("generated guides and drift records", () => {
   const KIT = `kit: { operations: ["POST /b", "GET /a", "GET /a"], pageSize: { default: 25, max: 100 }, ${KIT_FACTS},
     hatch: { name: "alpha", verdicts: { "GET /a": "read", "POST /b": "write", "DELETE /c": "refuse" } } },`;
 
@@ -1521,7 +1521,7 @@ describe("value-safety candidate detection", () => {
   });
 });
 
-describe("decision 0011 evidence names in providers:spec and value safety", () => {
+describe("standard evidence names in providers:spec and value safety", () => {
   interface Spec {
     composeOpenApi(directory: string, source: object): Promise<{ document: any; digest: string }>;
     checkOpenApiOutputs(root: string, providers: { directory: string }[]): Promise<string[]>;

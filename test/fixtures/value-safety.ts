@@ -1,4 +1,4 @@
-// The shared value-safety harness (decision 0005, "Value safety"). Every REST
+// The shared value-safety harness. Every REST
 // vendor runs it from its own `provider.safety.node.test.ts` over its reviewed
 // table, its pinned index, and the candidates `providers:spec` derived from
 // the pinned spec. `reviewProblems` is pure, so `test/value-safety-harness`

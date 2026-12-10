@@ -2,7 +2,7 @@ import { accountRestrictionOf } from "../oauth-account.js";
 import { storedAuthObservation } from "../auth/stored-observation.js";
 import { agentDescriptions } from "../agent-description.js";
 import { readAgentAdmission } from "../agent-observation.js";
-// `GET /ui/api/config`: operator contract v2 (#837, decisions/0006), the
+// `GET /ui/api/config`: operator contract v2 (#837), the
 // operator page's only gate. A maintainer gets the unfiltered view; a human
 // pool member gets exactly their own projection; anyone else gets the private
 // 404 every operator route gives them, and a signed-out caller the auth

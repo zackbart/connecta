@@ -858,7 +858,7 @@ describe("over MCP, the subject is the authorization's and nothing else's", () =
 
 // --- Pool owners --------------------------------------------------------------------
 
-describe("pool owners: agents act as the pool's owner, humans as themselves (decisions/0006)", () => {
+describe("pool owners: agents act as the pool's owner, humans as themselves", () => {
   const agent = (name: string): AuthenticatedIdentity => ({
     actor: { kind: "access_token", id: `agent:${name}` },
     subject: { namespace: "connecta:agent", id: name },

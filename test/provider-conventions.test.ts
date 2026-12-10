@@ -158,7 +158,7 @@
 // with its argument, so an accepted miss stays visible instead of quietly
 // widening the bar for everyone ([#342](https://github.com/zackbart/connecta/issues/342)).
 //
-// Decision 0011's provider standard adds S1–S6, one agent-facing shape across
+// The provider standard adds S1–S6, one agent-facing shape across
 // api() surfaces (hatch names, paging, result envelope, errors, `fields`, and
 // privacy as deployment config), defined in `test/provider-standard.ts`. A
 // provider meets these rules, and the Node-only
@@ -247,7 +247,7 @@ describe.each(providers)("$name meets the hand-written provider conventions", ({
       const more = page?.properties?.hasMore;
       return page && more?.const !== false && !(more?.enum?.length === 1 && more.enum[0] === false);
     });
-    // Continuation is stated where the agent acts (decision 0011, G note), so a
+    // Continuation is stated where the agent acts, so a
     // tool that an excluded product removes can never be named by a guide line.
     const guide = connector.usageGuide;
     if (typeof guide === "object") expect(guide.content).not.toContain("**Paging:**");
@@ -379,7 +379,7 @@ const authoredProviders = await Promise.all(
   })),
 );
 
-describe("a read-only connection is not served its write rules (decision 0011, G)", () => {
+describe("a read-only connection is not served its write rules", () => {
   const content = (name: string, options: object) => {
     const guide = providerFixtures.find((fixture) => fixture.name === name)!.create("fixture", options).usageGuide;
     if (typeof guide !== "object") throw new Error("expected a structured usage guide");
@@ -425,7 +425,7 @@ describe("a read-only connection is not served its write rules (decision 0011, G
   });
 });
 
-describe("standard api() surfaces share one agent-facing shape (decision 0011, S1–S6)", () => {
+describe("standard api() surfaces share one agent-facing shape (S1–S6)", () => {
   it("holds every provider to the S rules, on this runtime", () => {
     const found = authoredProviders.flatMap(({ name, tools }) =>
       surfaceViolations(tools!).map((finding) => `${name} ${finding}`),

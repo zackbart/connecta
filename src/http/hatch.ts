@@ -1,4 +1,4 @@
-// Internal kit hatch (decisions 0010 B.4, 0011 S1, 0014). Unreachable from src/index.ts.
+// Internal kit hatch. Unreachable from src/index.ts.
 // The operation index validates requests; only an explicit verdict routes
 // them. Connection.sendPath owns admission, dispatch and result safety.
 //

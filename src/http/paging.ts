@@ -13,7 +13,7 @@ import { continuationKeys } from "../storage/keys.js";
 import type { KVStorage } from "../types.js";
 
 /**
- * The standard `page` (decision 0011 S2): `nextCursor` is present exactly
+ * The standard `page`: `nextCursor` is present exactly
  * when `hasMore` is true and continuation is safe. A hatch adapter can report
  * more data without a cursor when its continuation cannot be confined.
  */

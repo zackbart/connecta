@@ -813,7 +813,7 @@ describe("drift evidence validation", () => {
   });
 });
 
-describe("version 2 drift records (decision 0011, D)", { timeout: CASE_TIMEOUT_MS }, () => {
+describe("version 2 drift records", { timeout: CASE_TIMEOUT_MS }, () => {
   const day = (offset: number) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
   const generated = (operations: string[] = []) => ({ operations, evidence: {} });
   const v2 = (checks: unknown[], extra: object = {}) => ({

@@ -37,7 +37,7 @@ according to its selected kind. No new write operation is admitted.
 Session logs showed agents leaving for the `gh` CLI after check-runs refusals. The
 eight admitted reads are the check and commit-status endpoints those logs actually
 used, each read with one named permission. Writes, rerequests and suite preferences
-stay refused. No named tool is warranted under decision 0014: these are ordinary
+stay refused. No named tool is warranted: these are ordinary
 indexed reads with `{status, data, page?}` hatch envelopes, and no projection or
 multi-step guard. Paged lists use the existing GitHub Link adapter; `ref` keeps the
 repository-local `%2F` and owner-prefix rules. The pinned schema flags only
@@ -218,5 +218,5 @@ before any row is projected, so a replacement repository created at a renamed
 grant's old name is withheld; a fork's foreign `head.repo` stays valid. Rows project number, id, title, state, draft, author
 login, head and base ref names, label names, timestamps and html_url. Bodies,
 head/base repository objects and SHAs are not projected. Search qualifiers such as
-`is:open` remain refused in `search_scoped` by design (decision 0014); recorded
+`is:open` remain refused in `search_scoped` by design; recorded
 traffic needed the hatch to count open pull requests.

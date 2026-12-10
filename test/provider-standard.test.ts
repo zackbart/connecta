@@ -87,7 +87,7 @@ function changed(name: string, update: (tool: any) => void): ToolFacts[] {
   return tools;
 }
 
-describe("standard authored tool surfaces on both runtimes (decision 0011)", () => {
+describe("standard authored tool surfaces on both runtimes", () => {
   it("accepts typed envelopes, optional cursors, projections, and hatch pages", () => {
     expect(surfaceViolations(standard())).toEqual([]);
     const capped = changed("list_charges", (tool) => {

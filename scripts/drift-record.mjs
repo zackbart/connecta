@@ -1,4 +1,4 @@
-// drift.json version 2, the vendor-contract record of decision 0011 (D):
+// drift.json version 2, the vendor-contract record:
 // humans write sources, reasons, and dates; tools write lists and digests.
 // `providers:generate` writes the `generated` block from the provider's
 // definition and its evidence bytes, and `drift-check.mjs` reads both

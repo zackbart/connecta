@@ -1,8 +1,8 @@
 import type { UiConnector } from "../src/operator-ui/model.js";
 import { z } from "zod";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
-// Operator contract v2 as the server serves it (#837 P6b,
-// decisions/0006-pools-are-the-access-model.md). Every member assertion runs
+// Operator contract v2 as the server serves it (#837 P6b).
+// Every member assertion runs
 // against a real `GET /ui/api/config` body, checked by
 // `expectMemberViewWithholds` against a projection built from config,
 // membership and each member's own partition, never from the response.
@@ -422,7 +422,6 @@ describe("operator contract v2 server", () => {
         personal: {},
       }),
     );
-    // The projection covers every kind the decision record names.
     expect(bob.connectors.map((c) => `${c.id}:${c.authScope}:${c.manage.kind}`)).toEqual([
       "wiki:shared:none",
       "mail:personal:oauth",

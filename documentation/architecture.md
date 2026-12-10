@@ -31,8 +31,8 @@ implementation boundary. Use these sections for the affected subsystem.
 | Find code and deployment evidence       | [Source map](#where-else-to-look), [sharp edges](#sharp-edges), [repository policy](https://github.com/zackbart/connecta/blob/main/AGENTS.md) |
 
 Source paths and test names in each section identify its implementation and
-regression evidence. Decision records preserve historical measurements; current
-contracts and executable evidence describe the implementation.
+regression evidence. Current contracts and executable evidence describe the
+implementation.
 
 ## The two lifetimes
 
@@ -1568,8 +1568,7 @@ use generic `remoteMcp()` entries; provider reviews and hosted defaults are
 removed. Legacy hosted selectors fail at construction with the generic migration
 path. GitHub retains its scope-enforced App identity and exposes a bounded repository-read and release-write hatch plus local scope discovery, scoped data search and guarded merge.
 
-[Decision 0011](https://github.com/zackbart/connecta/blob/main/decisions/0011-provider-standard.md)
-records the provider standard implemented by every maintained provider. It fixes
+Every maintained provider implements the provider standard. It fixes
 one folder layout per kind and fixed evidence names. `drift.json` gets a
 generated block and the guide a generated Conventions section, and every
 `api()` surface gets one agent-facing shape. Every maintained provider meets the
@@ -1717,7 +1716,7 @@ semantics and every maintained provider.
 
 #### Value safety for REST vendors
 
-The bar ([decision 0005](https://github.com/zackbart/connecta/blob/main/decisions/0005-auth-selects-implementation.md)):
+The bar:
 no REST tool response, success or error, returns a credential that grants
 access to the vendor or a third party, or a stored secret value, unless a
 reviewed named tool exists to return it. The threat model assumes an honest server; secrets people type into free
@@ -3166,7 +3165,7 @@ leading `list` queries with one exact resource noun plus modifiers, collection
 ties sort by exact root, fewer nested resources, matching namespace, shallow
 depth and authored tool. Other leading `list` queries prefer authored tools
 whose summary/id covers every noun. This retains descriptive aliases while
-restoring [decision 0014](https://github.com/zackbart/connecta/blob/main/decisions/0014-api-tool-shape.md)'s
+restoring the
 noun-phrase preference. Person/people and mail/email aliases, s/es/ies plurals and hyphenated list
 roots share the collection keys. Sort keys are computed once per operation
 per query; lexical relevance and index order resolve remaining ties.
@@ -3384,8 +3383,7 @@ freshness validate the original bytes against `discovery.json` and the primary
 pin, then derive the conversion in memory, including reviewed summary overrides.
 Its digest uses two-space JSON indentation and a terminal newline; the generated
 module records that independent document digest, preserving freshness checks
-for changes to the normalizer or summaries. This supersedes Decision 0011's
-retained-conversion requirement for deterministic Discovery evidence. Frozen
+for changes to the normalizer or summaries. Frozen
 measurements read those same provider-owned originals but validate the existing
 `test/fixtures/google-discovery/manifest.json` digests independently: a provider
 pin update must fail the historical measurement rather than silently rebase it.
@@ -3763,8 +3761,8 @@ ends. Server-route, request-admission and request-pipeline suites retain ingress
 ordering, security headers, overload/shutdown and cancellation regressions.
 Root purity, declaration and bundle checks own import boundaries and size caps.
 The frozen legacy dispatcher, source transforms, diagnostic latency loops and
-rejected Effect MCP adapters were migration evidence; their historical source
-is linked from decision 0016 rather than rebuilt by ordinary tests.
+rejected Effect MCP adapters were migration evidence and are not rebuilt by
+ordinary tests.
 The upward MCP protocol leaves remain SDK implementations with native
 orchestration and compatibility evidence.
 
@@ -3822,8 +3820,6 @@ budget and timeout errors, operator log lines, construction errors, the
 configuration reference, the OAuth callback page and operator fix prompts. The
 eval code arm marks its configuration with `renderRoutesAsPrograms`, an internal
 hook no package entry exports; no configuration key selects it.
-
-[Decision 0019](https://github.com/zackbart/connecta/blob/main/decisions/0019-core-validation-http-boundaries.md) records the rejected Schema/HttpApi measurements.
 
 ## Where else to look
 

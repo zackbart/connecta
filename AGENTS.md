@@ -18,7 +18,6 @@ detail. Update the owning contract when changing behavior, and keep the README
 and explanatory guides consistent without adding a configuration reference.
 The [0.35.0 rework plan of record #703](https://github.com/zackbart/connecta/issues/703)
 records decisions and authorizations for that completed rework.
-[decisions/](./decisions/) explains past choices without binding later PRs.
 [spec/coverage.json](./spec/coverage.json) records current MCP support, gaps,
 and test evidence. Describe planned work as planned, not shipped behavior.
 The roadmap lives in [GitHub issues](https://github.com/zackbart/connecta/issues):
@@ -37,7 +36,7 @@ links also work for installed-package readers. The same neutral-name rule below
 applies to the README and guides.
 State every operator convention as self-contained rules with a neutral example;
 decision records and issues may explain why, never supply required steps.
-`decisions/`, `spec/`, and `.claude/` do not ship. Separate contributor-only
+`spec/` and `.claude/` do not ship. Separate contributor-only
 source maps, INV citations, and implementation/test evidence under clearly
 labeled contributor headings; operator tasks must not need them. Use neutral
 names (`assistant`, `alice`, `bob`, `crm`, `tickets`, `notes_alice`,

@@ -1,6 +1,6 @@
 # CCB v2 surface review
 
-Contributor evidence for decision 0011 step 2, reviewed 2026-10-24.
+Contributor evidence for the standard surface, reviewed 2026-10-24.
 
 ## Source and coverage
 
