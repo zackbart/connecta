@@ -101,8 +101,8 @@ the vault **before connecting accounts**. Follow
 and [OAuth storage rules](../documentation/auth.md#downstream-oauth-state-at-rest).
 
 If your team already keeps service keys in a password manager or secrets
-store, a maintainer can point a shared credential at the entry instead of
-pasting a copy. Connecta reads it on each call and never stores the value, and
+store, a maintainer can point a shared credential at the entry from its
+credential form instead of pasting a copy. Connecta reads it on each call and never stores the value, and
 each store is limited in code to the vaults it may read. See
 [secret sources](../documentation/auth.md#read-a-credential-from-a-secret-source).
 

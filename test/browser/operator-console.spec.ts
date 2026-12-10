@@ -375,6 +375,179 @@ test("the member credential form submits named fields and masks its secret input
     ]);
 });
 
+const SOURCES = [
+  { id: "team", title: "Team store", scheme: "store" },
+  { id: "ops", title: "Ops store", scheme: "ops" },
+];
+const LOCKED = 'Secret source "Ops store" is locked, so credential field "token" could not be read.';
+
+/** A connector's detail row with a credential card, as a maintainer's `/ui/connectors/<id>` answers it. */
+function withCredential(id: string, credential: Record<string, unknown>, permissions: Record<string, boolean>) {
+  const contract = crowdedMaintainer();
+  return {
+    json: {
+      ...data.connectors.find((c) => c.id === id),
+      viewerKey: contract.you.viewerKey,
+      permissions: { use: true, manageSharedAuth: false, connectPersonal: false, ...permissions },
+      credential,
+    },
+  };
+}
+
+test("a maintainer binds shared credential fields to secret sources, mixes them with values and reads each refusal", async ({
+  page,
+}) => {
+  const card = {
+    label: "GitHub login",
+    fields: [
+      {
+        name: "workspace",
+        label: "Workspace",
+        inputType: "text",
+        configured: true,
+        updatedAt: VISUAL_NOW,
+        binding: { source: "team", sourceTitle: "Team store", reference: "store://team/github/workspace" },
+      },
+      {
+        name: "token",
+        label: "Token",
+        inputType: "password",
+        configured: true,
+        lastFour: "9f2a",
+        updatedAt: VISUAL_NOW,
+      },
+    ],
+    configured: true,
+    removable: true,
+    testable: true,
+    secretSources: SOURCES,
+  };
+  const answers: Answer[] = [
+    { status: 400, json: { error: "workspace: refused", problem: "secret_reference_not_allowed" } },
+    { json: { saved: false, failure: "source", message: LOCKED, retryable: true } },
+    { json: { saved: true } },
+  ];
+  const sent = await install(page, crowdedMaintainer(), ({ method, path }) => {
+    if (method === "GET" && path.startsWith("/ui/connectors/github"))
+      return withCredential("github", card, { manageSharedAuth: true });
+    if (method === "PUT" && path === "/ui/credentials/github") return answers.shift();
+    return undefined;
+  });
+  await page.goto(VISUAL_ORIGIN + "/connectors/github#auth");
+  const form = page.locator("#credential-github");
+  await expect(form.locator('[data-credential-binding="team"]')).toContainText("From Team store");
+  await expect(form.locator('[data-credential-binding="team"]')).toContainText("store://team/github/workspace");
+  await form.getByRole("button", { name: "Replace", exact: true }).click();
+
+  const mode = (field: string, name: "Value" | "Reference") =>
+    form.getByRole("group", { name: `How to supply ${field}` }).getByRole("button", { name, exact: true });
+  await expect(mode("Workspace", "Reference")).toHaveAttribute("aria-pressed", "true");
+  await expect(mode("Token", "Value")).toHaveAttribute("aria-pressed", "true");
+  await expect(form.getByRole("combobox", { name: "Workspace source" })).toHaveValue("team");
+  const workspace = form.getByRole("textbox", { name: "Workspace reference" });
+  await expect(workspace).toHaveValue("store://team/github/workspace");
+  const token = form.getByLabel("Token", { exact: true });
+  await expect(token).toHaveAttribute("type", "password");
+  await token.fill("ghp_console_value_0001");
+
+  await form.getByRole("button", { name: "Test and save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText(
+    "Not saved. A reference points outside what its source may read for this deployment.",
+  );
+  await expect(form.getByRole("button", { name: "Save without testing", exact: true })).toHaveCount(0);
+
+  await workspace.fill("store://team/github/workspace-2");
+  await mode("Token", "Reference").focus();
+  await page.keyboard.press("Enter");
+  await expect(mode("Token", "Reference")).toHaveAttribute("aria-pressed", "true");
+  await expect(form.getByLabel("Token", { exact: true })).toHaveCount(0);
+  await form.getByRole("combobox", { name: "Token source" }).selectOption({ label: "Ops store" });
+  const tokenReference = form.getByRole("textbox", { name: "Token reference" });
+  await expect(tokenReference).toHaveAttribute("placeholder", "ops:…");
+  await tokenReference.fill("ops://deploy/github/token");
+  await form.getByRole("button", { name: "Test and save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText(
+    `Not saved. ${LOCKED} You can save it anyway, unverified.`,
+  );
+
+  await mode("Workspace", "Value").click();
+  await expect(form.getByRole("textbox", { name: "Workspace reference" })).toHaveCount(0);
+  await form.getByLabel("Workspace", { exact: true }).fill("acme");
+  await form.getByRole("button", { name: "Save without testing", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText("Credential saved without a test.");
+
+  expect(sent.filter((r) => r.method === "PUT").map((r) => ({ path: r.path, body: JSON.parse(r.body!) }))).toEqual([
+    {
+      path: "/ui/credentials/github",
+      body: {
+        values: { token: "ghp_console_value_0001" },
+        bindings: { workspace: { source: "team", reference: "store://team/github/workspace" } },
+        verify: "test",
+      },
+    },
+    {
+      path: "/ui/credentials/github",
+      body: {
+        values: {},
+        bindings: {
+          workspace: { source: "team", reference: "store://team/github/workspace-2" },
+          token: { source: "ops", reference: "ops://deploy/github/token" },
+        },
+        verify: "test",
+      },
+    },
+    {
+      path: "/ui/credentials/github",
+      body: {
+        values: { workspace: "acme" },
+        bindings: { token: { source: "ops", reference: "ops://deploy/github/token" } },
+      },
+    },
+  ]);
+  await noCsp(page);
+});
+
+test("a single-value shared credential saves a reference, and a personal credential never offers one", async ({
+  page,
+}) => {
+  const shared = { label: "API key", configured: false, testable: false, secretSources: SOURCES };
+  const personal = { label: "Notes token", configured: false, testable: false, secretSources: SOURCES };
+  const sent = await install(page, crowdedMaintainer(), ({ method, path }) => {
+    if (method === "GET" && path.startsWith("/ui/connectors/github"))
+      return withCredential("github", shared, { manageSharedAuth: true });
+    if (method === "GET" && path.startsWith("/ui/connectors/notes"))
+      return withCredential("notes", personal, { connectPersonal: true });
+    if (method === "PUT") return { json: { saved: true } };
+    return undefined;
+  });
+  await page.goto(VISUAL_ORIGIN + "/connectors/github#auth");
+  const form = page.locator("#credential-github");
+  await form.getByRole("button", { name: "Add credential", exact: true }).click();
+  await form
+    .getByRole("group", { name: "How to supply API key" })
+    .getByRole("button", { name: "Reference", exact: true })
+    .click();
+  await expect(form.getByLabel("API key", { exact: true })).toHaveCount(0);
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText("Enter a reference before saving.");
+  await form.getByRole("textbox", { name: "API key reference" }).fill("store://team/github/api");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(form.locator("#credentialNotice-github")).toHaveText("Credential saved without a test.");
+
+  await page.goto(VISUAL_ORIGIN + "/connectors/notes#auth");
+  const notes = page.locator("#credential-notes");
+  await notes.getByRole("button", { name: "Add credential", exact: true }).click();
+  await expect(notes.getByLabel("Notes token", { exact: true })).toHaveAttribute("type", "password");
+  await expect(notes.getByRole("group", { name: /^How to supply/ })).toHaveCount(0);
+  await expect(notes.getByRole("button", { name: "Reference", exact: true })).toHaveCount(0);
+  await expect(notes.getByRole("combobox")).toHaveCount(0);
+
+  expect(sent.filter((r) => r.method === "PUT").map((r) => JSON.parse(r.body!))).toEqual([
+    { binding: { source: "team", reference: "store://team/github/api" } },
+  ]);
+  await noCsp(page);
+});
+
 test("member OAuth controls connect, reconnect and confirm disconnect", async ({ page }) => {
   const contract = structuredClone(OPERATOR_V2_MEMBER) as OperatorUiContractV2;
   const calendar = contract.connectors.find((c) => c.id === "calendar")!;

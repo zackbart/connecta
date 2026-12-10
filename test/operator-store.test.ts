@@ -2256,6 +2256,48 @@ describe("cached admission and scoped observations (#1113)", () => {
     expect(store.getState().credentialUntested).toBe(untested);
   });
 
+  it("puts a mixed candidate's bindings beside its values in the save, unchanged", async () => {
+    const { store, fetchMock } = await ready();
+    const bodies: unknown[] = [];
+    fetchMock.mockImplementation(async (path: string, init: RequestInit) => {
+      if (path === "/ui/credentials/crm") {
+        bodies.push(JSON.parse(String(init.body)));
+        return Response.json({ saved: true });
+      }
+      return Response.json(row("crm"));
+    });
+    const candidate = {
+      values: { token: "secret-token" },
+      bindings: { workspace: { source: "team", reference: "store://crm/workspace" } },
+    };
+    await store.saveCredential("crm", candidate, "test");
+    await store.saveCredential("crm", { binding: { source: "team", reference: "store://crm/api" } });
+    expect(bodies).toEqual([
+      { ...candidate, verify: "test" },
+      { binding: { source: "team", reference: "store://crm/api" } },
+    ]);
+    expect(store.getState()).toMatchObject({ credentialEditing: null, credentialUntested: null });
+  });
+
+  it.each([
+    ["secret_reference_invalid", "isn't in its source's format"],
+    ["secret_reference_not_allowed", "outside what its source may read"],
+    ["secret_source_unknown", "no longer configured"],
+    ["secret_references_unsupported", "doesn't keep references"],
+  ])("words a refused reference (%s) itself, never in the route's words", async (problem, copy) => {
+    const { store, fetchMock } = await ready();
+    fetchMock.mockImplementation(async (path: string) =>
+      path === "/ui/credentials/crm"
+        ? Response.json({ error: "workspace: route words store://crm/private", problem }, { status: 400 })
+        : Response.json(row("crm")),
+    );
+    await store.saveCredential("crm", { binding: { source: "team", reference: "store://crm/private" } }, "test");
+    const notice = store.getState().credentialNotice;
+    expect(notice).toMatchObject({ tone: "error", message: expect.stringContaining(copy) });
+    expect(notice?.message).not.toContain("store://");
+    expect(store.getState().credentialUntested).toBeNull();
+  });
+
   it("a slow detail after admission fails only its connector; siblings publish and late data cannot undo a newer mutation", async () => {
     const { store, fetchMock, paths } = await ready();
     const pending = deferred<Response>();

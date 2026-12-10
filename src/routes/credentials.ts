@@ -16,7 +16,7 @@ import { ConnectorCallError } from "../errors.js";
 import { secretSourceMap } from "../secret-resolution.js";
 import { admitReference, type SecretSources } from "../secret-source.js";
 import type { ConnectorCredentialConfig, ConnectorCredentialValues, CredentialFailureClass } from "../types.js";
-import { authorizedPerson, refuse, serveOperator, managementRegistry, type Answer } from "./operator.js";
+import { Answer, authorizedPerson, refuse, serveOperator, managementRegistry } from "./operator.js";
 import { boundedText, mayManageConnector, isSameOrigin, msg, privateJson, type RouteContext } from "./shared.js";
 
 interface CredentialInput {
@@ -57,6 +57,17 @@ function bindingInput(field: string, raw: unknown): { source: string; reference:
   return { source: raw.source, reference };
 }
 
+/** Why a binding was refused, as a closed set the operator page words for itself. */
+type ReferenceProblem =
+  | "secret_reference_invalid"
+  | "secret_reference_not_allowed"
+  | "secret_source_unknown"
+  | "secret_references_unsupported";
+
+function refuseReference(error: string, problem: ReferenceProblem): Effect.Effect<never, Answer> {
+  return Effect.fail(new Answer(privateJson({ error, problem }, { status: 400 })));
+}
+
 /** Field-by-field checks, in words the Credentials page shows as written. */
 function credentialInput(
   body: CredentialBody,
@@ -67,7 +78,7 @@ function credentialInput(
       if (body.value !== undefined) return refuse("send either value or binding, not both", 400);
       const binding = bindingInput("value", body.binding);
       return typeof binding === "string"
-        ? refuse(binding, 400)
+        ? refuseReference(binding, "secret_reference_invalid")
         : Effect.succeed({ kind: "single", values: {}, bindings: { value: binding } });
     }
     if (typeof body.value !== "string" || !body.value.trim()) {
@@ -93,7 +104,7 @@ function credentialInput(
         return refuse(`${field.name} must hold either a value or a reference, not both`, 400);
       }
       const binding = bindingInput(field.name, rawBindings[field.name]);
-      if (typeof binding === "string") return refuse(binding, 400);
+      if (typeof binding === "string") return refuseReference(binding, "secret_reference_invalid");
       bindings[field.name] = binding;
       continue;
     }
@@ -119,16 +130,24 @@ function admitBindings(
   const bound = Object.entries(bindings);
   if (bound.length === 0) return Effect.void;
   if (context.personal) return refuse("secret references are available only on shared credentials", 403);
-  if (!context.vaultStoresBindings) return refuse("this credential vault does not store secret references", 400);
+  if (!context.vaultStoresBindings) {
+    return refuseReference("this credential vault does not store secret references", "secret_references_unsupported");
+  }
   for (const [field, binding] of bound) {
     const source = sources.get(binding.source);
-    if (!source) return refuse(`${field}: unknown secret source "${binding.source}"`, 400);
+    if (!source) return refuseReference(`${field}: unknown secret source "${binding.source}"`, "secret_source_unknown");
     const admitted = admitReference(source, binding.reference);
     if (admitted === "invalid") {
-      return refuse(`${field}: the reference is not valid for secret source "${source.title}"`, 400);
+      return refuseReference(
+        `${field}: the reference is not valid for secret source "${source.title}"`,
+        "secret_reference_invalid",
+      );
     }
     if (admitted === "outside_allowlist") {
-      return refuse(`${field}: secret source "${source.title}" does not allow that reference`, 400);
+      return refuseReference(
+        `${field}: secret source "${source.title}" does not allow that reference`,
+        "secret_reference_not_allowed",
+      );
     }
   }
   return Effect.void;

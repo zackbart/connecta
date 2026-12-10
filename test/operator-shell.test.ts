@@ -6,7 +6,7 @@ import { Context, Effect, Fiber, Layer, Option, Stream } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import type { OperatorUiContractV2 } from "../src/operator-ui/contract.js";
 import { steadyHealth } from "../src/operator-ui/health.js";
-import type { UiData } from "../src/operator-ui/model.js";
+import type { UiConnector, UiData } from "../src/operator-ui/model.js";
 import { initialState, type OperatorState, type UiActivityEvent } from "../src/operator-ui/view.js";
 import { projectView, type OperatorView } from "../src/operator-ui/app/shell/operator-view.js";
 import type {
@@ -753,6 +753,117 @@ describe("connector pages", () => {
             }),
           )
           .resolve(connectorCommands.RequestPageWrite, Component.noop);
+      }),
+    ));
+
+  const SOURCES = [
+    { id: "team", title: "Team store", scheme: "store" },
+    { id: "ops", title: "Ops store", scheme: "ops" },
+  ];
+  const boundSlot = (patch: Partial<NonNullable<UiConnector["credential"]>> = {}) => {
+    const auth = detailData(maintainerState({ credentialEditing: "slot" }), "slot").auth!;
+    return {
+      ...auth,
+      editing: true,
+      connector: {
+        ...auth.connector,
+        authScope: "shared" as const,
+        credential: {
+          ...auth.connector.credential!,
+          configured: true,
+          fields: [
+            {
+              name: "workspace",
+              label: "Workspace",
+              inputType: "text" as const,
+              configured: true,
+              binding: { source: "team", sourceTitle: "Team store", reference: "store://crm/workspace" },
+            },
+            { name: "token", label: "Token", inputType: "password" as const, configured: true, lastFour: "1234" },
+          ],
+          secretSources: SOURCES,
+          ...patch,
+        },
+      },
+    };
+  };
+
+  it("opens a bound field on its source and reference, and switches each field between a value and a reference", () =>
+    story(
+      Effect.gen(function* () {
+        const s = yield* Scene.make(ConnectorAuthNoDeps, boundSlot());
+        const mode = (field: string, name: "Value" | "Reference") =>
+          Locator.inside(
+            HtmlLocator.role("group", { name: `How to supply ${field}` }),
+            HtmlLocator.role("button", { name }),
+          );
+        s.expectMount(
+          SubmitCredential({ connector: "slot", fields: ["workspace", "token"], references: { workspace: "team" } }),
+        )
+          .expect(mode("Workspace", "Reference"))
+          .toHaveAttribute("aria-pressed", "true")
+          .expect(mode("Token", "Value"))
+          .toHaveAttribute("aria-pressed", "true")
+          .expect(Locator.attr("id", "credential-reference-slot-0"))
+          .toHaveAttribute("value", "store://crm/workspace")
+          .expect(Locator.attr("id", "credential-reference-slot-0-source"))
+          .toHaveText(/Team store.*Ops store/)
+          .expect(Locator.attr("id", "credential-input-slot-0"))
+          .toBeAbsent()
+          .expect(Locator.attr("id", "credential-input-slot-1"))
+          .toHaveAttribute("type", "password")
+          .expect(Locator.attr("id", "credential-reference-slot-1"))
+          .toBeAbsent()
+          .click(mode("Token", "Reference"))
+          .expectMount(
+            SubmitCredential({
+              connector: "slot",
+              fields: ["workspace", "token"],
+              references: { workspace: "team", token: "team" },
+            }),
+          )
+          .expect(Locator.attr("id", "credential-reference-slot-1"))
+          .toHaveAttribute("placeholder", "store:…")
+          .expect(Locator.attr("id", "credential-input-slot-1"))
+          .toBeAbsent()
+          .fire(Locator.attr("id", "credential-reference-slot-1-source"), "change", {
+            value: "ops",
+            composing: false,
+            inputType: "",
+            selectionStart: null,
+            selectionEnd: null,
+          })
+          .expectMount(
+            SubmitCredential({
+              connector: "slot",
+              fields: ["workspace", "token"],
+              references: { workspace: "team", token: "ops" },
+            }),
+          )
+          .expect(Locator.attr("id", "credential-reference-slot-1"))
+          .toHaveAttribute("placeholder", "ops:…")
+          .click(mode("Workspace", "Value"))
+          .expectMount(
+            SubmitCredential({ connector: "slot", fields: ["workspace", "token"], references: { token: "ops" } }),
+          )
+          .expect(Locator.attr("id", "credential-input-slot-0"))
+          .toHaveAttribute("type", "text")
+          .expect(Locator.attr("id", "credential-reference-slot-0"))
+          .toBeAbsent();
+      }),
+    ));
+
+  it("offers no reference without configured sources, as on a personal credential", () =>
+    story(
+      Effect.gen(function* () {
+        const s = yield* Scene.make(ConnectorAuthNoDeps, boundSlot({ secretSources: [] }));
+        s.expectMount(SubmitCredential({ connector: "slot", fields: ["workspace", "token"], references: {} }))
+          .expect(HtmlLocator.role("group", { name: "How to supply Workspace" }))
+          .toBeAbsent()
+          .expect(Locator.attr("id", "credential-reference-slot-0"))
+          .toBeAbsent()
+          .expect(Locator.attr("id", "credential-input-slot-0"))
+          .toHaveAttribute("type", "text");
       }),
     ));
 
@@ -1587,7 +1698,13 @@ describe("secrets never enter Effect UI state", () => {
         const button = new EventTarget();
         const clicks = yield* Stream.runCollect(
           Stream.take(
-            credentialSubmissions(button, hold, readField, { connector: "notes", fields: names }, Stream.empty),
+            credentialSubmissions(
+              button,
+              hold,
+              readField,
+              { connector: "notes", fields: names, references: {} },
+              Stream.empty,
+            ),
             1,
           ),
         ).pipe(Effect.forkScoped);
@@ -1600,7 +1717,9 @@ describe("secrets never enter Effect UI state", () => {
         });
 
         const typing = yield* Scene.make(memberPage.MemberPageNoDeps, { data, account: "alice@example.com" });
-        typing.expectMount(SubmitCredential({ connector: "notes", fields: names })).expectMount(TakeLandingFocus());
+        typing
+          .expectMount(SubmitCredential({ connector: "notes", fields: names, references: {} }))
+          .expectMount(TakeLandingFocus());
         for (const id of ["credential-input-notes-0", "credential-input-notes-1"]) {
           typing.expect(Locator.attr("id", id)).toExist();
           expect([id, typedInto(typing, id)]).toEqual([id, false]);
@@ -1608,7 +1727,7 @@ describe("secrets never enter Effect UI state", () => {
         expect(serialized(typing.pending, typing.props)).not.toContain(KEYSTROKE);
 
         const s = yield* Scene.make(memberPage.MemberPageNoDeps, { data, account: "alice@example.com" });
-        s.expectMount(SubmitCredential({ connector: "notes", fields: names }))
+        s.expectMount(SubmitCredential({ connector: "notes", fields: names, references: {} }))
           .expectMount(TakeLandingFocus())
           .expect(Locator.attr("id", "credential-input-notes-1"))
           .toHaveAttribute("type", "password")
@@ -1703,7 +1822,7 @@ describe("secrets never enter Effect UI state", () => {
               button,
               hold,
               (id) => typed[id] ?? "",
-              { connector: "slot", fields: [] },
+              { connector: "slot", fields: [], references: {} },
               Stream.empty,
             ),
             2,
@@ -1720,13 +1839,13 @@ describe("secrets never enter Effect UI state", () => {
         expect(serialized(submitted, refused)).not.toContain(CANDIDATE);
 
         const typing = yield* Scene.make(ConnectorAuthNoDeps, data.auth!);
-        typing.expectMount(SubmitCredential({ connector: "slot", fields: [] }));
+        typing.expectMount(SubmitCredential({ connector: "slot", fields: [], references: {} }));
         typing.expect(Locator.attr("id", "credential-input-slot")).toExist();
         expect(typedInto(typing, "credential-input-slot")).toBe(false);
         expect(serialized(typing.pending, typing.props)).not.toContain(KEYSTROKE);
 
         const s = yield* Scene.make(ConnectorAuthNoDeps, data.auth!);
-        s.expectMount(SubmitCredential({ connector: "slot", fields: [] }))
+        s.expectMount(SubmitCredential({ connector: "slot", fields: [], references: {} }))
           .expect(Locator.attr("id", "credential-input-slot"))
           .toHaveAttribute("type", "password")
           .expect(Locator.attr("id", "credential-input-slot"))
@@ -1753,12 +1872,14 @@ describe("secrets never enter Effect UI state", () => {
         expect(Object.keys((SubmitCredential.args as unknown as { fields: object }).fields).sort()).toEqual([
           "connector",
           "fields",
+          "references",
         ]);
         const fieldsOf = Object.fromEntries(
           Object.entries(ConnectorAuthMessage.cases).map(([tag, message]) => [tag, Object.keys(message.fields).sort()]),
         );
         expect(fieldsOf.HeldCredentialCandidate).toEqual(["_tag", "candidate", "verify"]);
         expect(fieldsOf.RefusedCredentialCandidate).toEqual(["_tag", "copy"]);
+        expect(fieldsOf.SwitchedCredentialField).toEqual(["_tag", "field", "source"]);
       }),
     ));
 
@@ -1780,7 +1901,7 @@ describe("secrets never enter Effect UI state", () => {
                 return "candidate-1" as CandidateHandle;
               },
               (id) => typed[id] ?? "",
-              { connector: "notes", fields: ["workspace", "token"] },
+              { connector: "notes", fields: ["workspace", "token"], references: {} },
               Stream.empty,
             ),
             2,
@@ -1797,6 +1918,59 @@ describe("secrets never enter Effect UI state", () => {
         ]);
         expect(bodies).toEqual([{ values: { workspace: "acme", token: CANDIDATE } }]);
         expect(serialized(emitted)).not.toContain(CANDIDATE);
+      }),
+    ));
+
+  it("sends a field in reference mode as a binding beside the other fields' values", () =>
+    story(
+      Effect.gen(function* () {
+        const bodies: unknown[] = [];
+        const typed: Record<string, string> = {
+          "credential-reference-notes-0": "  store://notes/workspace  ",
+          "credential-input-notes-0": "ignored",
+          "credential-input-notes-1": CANDIDATE,
+          "credential-reference-slot": "store://crm/api",
+        };
+        const button = new EventTarget();
+        const hold = (body: unknown) => {
+          bodies.push(body);
+          return `candidate-${bodies.length}` as CandidateHandle;
+        };
+        const submissions = (args: { connector: string; fields: string[]; references: Record<string, string> }) =>
+          credentialSubmissions(button, hold, (id) => typed[id] ?? "", args, Stream.empty);
+        const mixed = yield* Stream.runCollect(
+          Stream.take(
+            submissions({ connector: "notes", fields: ["workspace", "token"], references: { workspace: "team" } }),
+            2,
+          ),
+        ).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+        button.dispatchEvent(new Event("click"));
+        typed["credential-reference-notes-0"] = " ";
+        button.dispatchEvent(new Event("click"));
+        expect(yield* Fiber.join(mixed)).toEqual([
+          { _tag: "Held", candidate: "candidate-1" },
+          { _tag: "Refused", copy: "Fill every field before saving." },
+        ]);
+
+        const single = yield* Stream.runCollect(
+          Stream.take(submissions({ connector: "slot", fields: [], references: { value: "ops" } }), 2),
+        ).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+        button.dispatchEvent(new Event("click"));
+        typed["credential-reference-slot"] = "";
+        button.dispatchEvent(new Event("click"));
+        expect(yield* Fiber.join(single)).toEqual([
+          { _tag: "Held", candidate: "candidate-2" },
+          { _tag: "Refused", copy: "Enter a reference before saving." },
+        ]);
+        expect(bodies).toEqual([
+          {
+            values: { token: CANDIDATE },
+            bindings: { workspace: { source: "team", reference: "store://notes/workspace" } },
+          },
+          { binding: { source: "ops", reference: "store://crm/api" } },
+        ]);
       }),
     ));
 

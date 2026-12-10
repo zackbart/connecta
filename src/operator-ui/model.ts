@@ -46,6 +46,14 @@ export interface UiCredentialBinding {
   reference: string;
 }
 
+/** A configured secret source a shared credential's field may be bound to. Never its allowlist. */
+export interface UiSecretSource {
+  id: string;
+  title: string;
+  /** References to this source start with `<scheme>:`. */
+  scheme: string;
+}
+
 /** A stored credential that cannot be used, by cause. */
 export type UiCredentialProblem = "credential_mismatch" | "credential_unreadable";
 
@@ -84,6 +92,12 @@ interface UiCredential {
   updatedAt?: string;
   /** A single-value credential bound to a secret source. */
   binding?: UiCredentialBinding;
+  /**
+   * The sources its fields may be bound to. Present only on a shared
+   * credential, for a maintainer, when the deployment configures sources and
+   * its vault stores bindings.
+   */
+  secretSources?: UiSecretSource[];
   testable: boolean;
   error?: string;
   /** Present exactly when `error` is: the cause, for the fix prompt. */

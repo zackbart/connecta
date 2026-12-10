@@ -2451,7 +2451,9 @@ bearer field and credential inputs are uncontrolled: the gate submits the
 bearer straight to the controller, and the credential form reads its fields
 from the DOM inside the click and hands them to
 `controller.holdCredentialCandidate`, so only an opaque `CandidateHandle`
-travels. An issued agent token stays in the controller; the Tokens page shows
+travels. A field's Value or Reference mode and its chosen secret source are
+not secrets and live in the connection page's Model; the reference text is
+read from the DOM in the same click as the values. An issued agent token stays in the controller; the Tokens page shows
 and copies it through an `IssuedTokenHandle`, and the copy Command reads the
 value only when it runs. `CopyButton` receives only endpoint URLs and setup
 commands.

@@ -142,7 +142,9 @@ fails, **Save without testing** stores the value anyway, marked unverified,
 so an outage at the service never blocks a replacement.
 
 `PUT /ui/credentials/<id>` takes `{ "value": "…" }` (or `{ "values": {…} }`
-for a multi-field slot) and an optional `"verify"`:
+for a multi-field slot), or a field bound to a
+[secret source](#read-a-credential-from-a-secret-source), and an optional
+`"verify"`:
 
 - `"test"`: test the candidate, then store it. A failure answers 200
   `{ "saved": false, "failure": "<class>" }` and stores nothing.
@@ -211,7 +213,14 @@ rotation in the store reaches the next call without a save or a restart.
    does; a custom vault must implement `setBound` and return `bindings` from
    `snapshot`. Construction refuses repeated ids, a malformed source and a
    vault without those members.
-2. Bind the field. `PUT /ui/credentials/<id>` takes
+2. Bind the field. On the connector's Connection tab, choose **Add
+   credential** or **Replace**, switch the field from **Value** to
+   **Reference**, pick the source by its title, and enter the reference.
+   Each field switches on its own, so one save can bind some fields and take
+   pasted values for the others. The switch appears only on a shared
+   credential, for a maintainer, when the deployment configures sources and
+   its vault stores bindings; a personal credential never shows it. The form
+   sends `PUT /ui/credentials/<id>`, which a script can also call directly:
    `{ "binding": { "source": "<source id>", "reference": "<reference>" } }`
    for a single-value slot, or `"bindings": { "<field>": { … } }` beside
    `"values"` for a multi-field slot, with every declared field in exactly
@@ -219,8 +228,8 @@ rotation in the store reaches the next call without a save or a restart.
    falls back to a default vault.
 3. Check the binding with **Test and save** (`verify: "test"`), which
    resolves the candidate reference and tests the resolved value before
-   storing anything. `verify: "skip"`, which is also what a body without
-   `verify` asks for, stores the binding without resolving it.
+   storing anything. **Save without testing** and a body without `verify`
+   (`verify: "skip"`) store the binding without resolving it.
 
 ```ts
 export default defineConfig((env) => ({
@@ -241,7 +250,12 @@ Rules:
   A personal credential refuses a binding with 403, and a vault that stores no
   bindings refuses it with 400. Saving checks the source exists, the
   reference's syntax, and the allowlist; each failure is a 400 naming the
-  field and source.
+  field and source, never the reference, with a `problem`:
+  `secret_source_unknown`, `secret_reference_invalid` (also an empty or
+  over-long reference), `secret_reference_not_allowed`, or
+  `secret_references_unsupported` for a vault that stores no bindings. The
+  operator page shows its own sentence for each `problem`, never the
+  route's `error` text, and stores nothing.
 - A reference must start with its source's `<scheme>:` and may not contain
   `%`, `\`, `?`, `#`, a control character, or a `.` or `..` path segment,
   whatever the source's own `check` says. Connecta refuses it as malformed at
@@ -283,7 +297,12 @@ Rules:
   rotated value moves the connector to a fresh catalog partition.
 - The operator page shows a bound field as its source title and reference,
   never a masked value. A last verification of a bound credential is shown
-  with its date, since the entry can change after it.
+  with its date, since the entry can change after it. **Replace** opens a
+  bound field on **Reference** with its source and reference filled in;
+  switching it to **Value** and saving replaces the binding with the pasted
+  value. A shared credential's card lists the sources the form offers as
+  `secretSources: [{ id, title, scheme }]`, never their `allow` lists, and
+  only for a viewer who may manage that credential.
 - Removing a source from `secretSources` leaves its bindings stored; calls
   report `auth_required` naming the missing source until the source returns
   or the credential is saved again.

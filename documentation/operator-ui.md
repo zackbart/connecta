@@ -809,6 +809,24 @@ credential form offers **Test and save** and, after a failed test, **Save withou
 testing**. The member form saves without a test and offers Test when
 `manage.actions` includes `test`.
 
+A shared credential's detail row carries `credential.secretSources:
+[{ id, title, scheme }]` when the deployment configures
+[secret sources](./auth.md#read-a-credential-from-a-secret-source) and its
+vault stores bindings; personal credentials and the member page never get it.
+With it, each field of the maintainer's form has a **Value**/**Reference**
+switch, a button group named "How to supply <field>". **Reference** replaces
+the field's input with a source select, labelled "<field> source" and listing
+sources by title, and a text input, labelled "<field> reference", whose
+placeholder is the selected source's `<scheme>:`. A bound field opens on
+**Reference** with its source and reference filled in. Fields switch
+independently, so a save may mix values and bindings; an empty reference is
+refused in the page before anything is sent. The route's binding refusals
+(`problem: "secret_source_unknown"`, `"secret_reference_invalid"`,
+`"secret_reference_not_allowed"`, `"secret_references_unsupported"`) show the
+page's own sentence, and a source that produced no value shows its
+`failure: "source"` message, offering **Save without testing** only when it is
+`retryable`.
+
 Unreadable credential metadata uses `configured: null`, including named fields,
 and renders as unavailable with a retry prompt. It does not claim that the slot
 is empty. Overview, Endpoints, Connectors, connector
@@ -940,7 +958,8 @@ from a page to the content root as `PageWrite`s and run as the content root's
 Commands; token actions are forked detached by the Tokens page's Commands. No
 secret enters an Effect UI Model, message, Command argument or props: the
 bearer field is an uncontrolled input a mount submits straight to the
-controller, a credential candidate travels as a one-shot `CandidateHandle`,
+controller, a credential candidate (values and references alike) travels as
+a one-shot `CandidateHandle`,
 and an issued agent token is shown and copied through an `IssuedTokenHandle`.
 [Operator UI browser app](./architecture.md#operator-ui-browser-app-contributor)
 gives each request's lifetime.

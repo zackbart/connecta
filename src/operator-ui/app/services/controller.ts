@@ -3,7 +3,15 @@ import type { OperatorState, PendingConfirm } from "../../view.js";
 
 export type OAuthStartMode = "continue" | "restart";
 
-export type CredentialBody = { value: string } | { values: Record<string, string> };
+export interface CredentialBinding {
+  readonly source: string;
+  readonly reference: string;
+}
+
+export type CredentialBody =
+  | { value: string }
+  | { binding: CredentialBinding }
+  | { values: Record<string, string>; bindings?: Record<string, CredentialBinding> };
 
 export type CandidateHandle = string & Brand.Brand<"CandidateHandle">;
 
