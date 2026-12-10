@@ -1,4 +1,3 @@
-// Google Docs' vendor on the provider kit (C.7 step 1).
 import { Schema } from "effect";
 import { get, post, vendor } from "../../http/vendor.js";
 import type { VendorErrors } from "../../http/errors.js";
@@ -10,7 +9,6 @@ export const DOCS: GoogleProduct = {
   provider: "Google Docs",
   api: "Google Docs API",
   scopes: DOCS_SCOPES,
-  // A document is a Drive file: 404 means absent or not shared with this user.
   notFound: "ambiguous",
 };
 

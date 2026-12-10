@@ -1,34 +1,4 @@
 import { skill } from "./skill.generated.js";
-/**
- * Google Forms, as the signed-in Workspace user: read a form's questions,
- * create a form, read its responses, and edit it through Google's own
- * batchUpdate. Hand-written against the Forms API v1 reference
- * (https://developers.google.com/workspace/forms/api/reference/rest).
- *
- * Whose forms. In delegation mode, access is a service account with domain-wide delegation
- * (`src/providers/_shared/google/`): deployment config maps the admitted
- * identity to a Workspace address, and each call mints, or reuses, a token as
- * that user. The Forms API has no per-user path to confine beneath — a form id
- * is a Drive file id — so the token's subject is what decides what a request
- * can reach: exactly the forms that person can open in Forms.
- *
- * What it does not do. Listing forms is Drive's job (a Drive files query for
- * `mimeType = 'application/vnd.google-apps.form'`); the Forms API has no list
- * method and this connection requests no Drive scope. Deleting,
- * sharing, and publishing are Drive or `setPublishSettings`, outside both of
- * this connection's scopes or its surface, and watches (push notifications)
- * are out of scope entirely. Responses are read-only: `forms.responses.readonly`
- * is the only response scope requested.
- *
- * OAuth mode (`{ oauth, authScope }`) instead uses the downstream OAuth grant
- * of each connected Google account, or one shared account, with the same
- * scopes and tool surface (`src/providers/_shared/google/kit.ts`).
- *
- * Drift. Google publishes a credential-free Discovery document per API.
- * `src/providers/forms/drift.json` records the five methods the tools
- * call, and `pnpm run providers:check --provider forms` reports a touched
- * contract that moved or a method that stopped accepting the scopes below.
- */
 import { bearer } from "../../http/oauth.js";
 import { defineApiProvider } from "../../http/provider.js";
 import { FORMS_HATCH, formsBinding } from "./lib/hatch.js";
@@ -58,8 +28,6 @@ export type {
 
 /** Options for {@link forms}: the shared Workspace delegation options. */
 export type FormsOptions = GoogleWorkspaceOptions;
-
-// --- Construction -----------------------------------------------------------------
 
 /**
  * A maintained Google Forms connection acting as each signed-in Workspace
@@ -104,7 +72,7 @@ export const forms = defineApiProvider<FormsOptions>({
   readme: "Google Forms",
   bundle: {
     baselineGzip: 372442,
-    note: "./providers/forms step-2 round-2 snapshot measures 372,120 B gzip standalone before refreshing these bundle facts (#703), Node 26.12.0 with scripts/measure-google-index.mjs. The same-toolchain main f9bf5afb snapshot measures 353,598 B. This entry includes the shared Effect provider kit, paid once per deployment; standalone provider sizes are not additive. Provider entries are reported, not capped (#899). Combined Gmail/Docs/Forms merge snapshot over main 84fb4eee measures 372,171 B gzip before recording these facts, Node 22.23.3, esbuild 0.28.1, neutral Worker conditions and gzip level 9; no cap changes (#703). Combined Google merge snapshot over main db979604 measures 372,442 B gzip before recording these facts, Node 22.23.3, esbuild 0.28.1, neutral Worker conditions and gzip level 9; no cap changes (#703).",
+    note: "./providers/forms step-2 round-2 snapshot measures 372,120 B gzip standalone before refreshing these bundle facts (#703), Node 26.12.0. The same-toolchain main f9bf5afb snapshot measures 353,598 B. This entry includes the shared Effect provider kit, paid once per deployment; standalone provider sizes are not additive. Provider entries are reported, not capped (#899). Combined Gmail/Docs/Forms merge snapshot over main 84fb4eee measures 372,171 B gzip before recording these facts, Node 22.23.3, esbuild 0.28.1, neutral Worker conditions and gzip level 9; no cap changes (#703). Combined Google merge snapshot over main db979604 measures 372,442 B gzip before recording these facts, Node 22.23.3, esbuild 0.28.1, neutral Worker conditions and gzip level 9; no cap changes (#703).",
   },
   skill,
   options: GOOGLE_WORKSPACE_OPTIONS,
@@ -113,8 +81,6 @@ export const forms = defineApiProvider<FormsOptions>({
   vendor: FormsApi,
   baseUrl: (options) => options.baseUrl?.trim() || FORMS_API_BASE_URL,
   maxResponseBytes: FORMS_MAX_RESPONSE_BYTES,
-  // The delegated token: the subject resolves per call, and the service
-  // account mints as that user. The key was checked at construction.
   grant: (options) => googleDelegatedGrant(FORMS, "forms", options),
   grantRenewal: GOOGLE_GRANT_RENEWAL,
   oauth: (options) => googleOAuth(FORMS, "forms", options, [options.baseUrl?.trim() || FORMS_API_BASE_URL]),
@@ -137,8 +103,6 @@ export const forms = defineApiProvider<FormsOptions>({
     ],
     instructions: options.instructions,
     summary: "Load for form questions, labeled responses and revision-checked batch edits.",
-    // Required: whose forms they are, that Drive lists them, and the
-    // revision-checked edit sequence are conventions no schema can carry.
     required: true,
   }),
   idempotencyKey: false,

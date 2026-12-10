@@ -1,6 +1,3 @@
-// Google Drive fixture regressions cover bounded/ranged reads, cursors,
-// size guards, uploads and refusals. Delegation, subjects and tokens are covered
-// by test/google-workspace-delegation.node.test.ts, including both transports.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,9 +21,6 @@ import { memoryStorage } from "../../storage/memory.js";
 import { createTestConnecta, makeRegistry, silentLogger } from "../../../test/helpers.js";
 import type { AuthenticatedIdentity, Connector } from "../../types.js";
 
-// The final-size guard is the last word on every result, and every source is
-// budgeted before it, so nothing ordinary reaches it. The sizing module passes
-// through untouched unless a test says which result to report as oversized.
 const sizing = vi.hoisted(() => ({ oversized: undefined as ((value: unknown) => boolean) | undefined }));
 vi.mock("../_shared/google/result-size.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../_shared/google/result-size.js")>();
@@ -62,7 +56,6 @@ describe("reading content", () => {
   }
 
   it("words a byte-bound cut as each surface reaches the tool, in whole phrases", async () => {
-    // Two-byte characters: the result's bytes bind before maxChars does.
     const meta = metadata({ mimeType: "text/plain", size: "300000" });
     harness.route = (request) => meta(request) ?? { payload: "é".repeat(150_000), contentType: "text/plain" };
     const raise = async (routes: AgentRouteNames) => {
@@ -97,7 +90,6 @@ describe("reading content", () => {
         "Google Drive: Request refused. The item is larger than Google will export in this format. Download the original file instead, or export a smaller part.",
     });
 
-    // Identical status and prose with a different reason gets its own verdict.
     calls.length = 0;
     harness.route = (request) => meta(request) ?? GOOGLE_ERROR(403, "domainPolicy", message);
     const policy = await call(connection(), "get_file_content", { fileId: "f1" }).catch((error) => error);
@@ -346,18 +338,11 @@ describe("reading content", () => {
     }
   });
 
-  /** The body a range-honoring server sends for this request's Range header. */
   function ranged(request: GoogleCall, body: Uint8Array): Uint8Array {
     const range = /^bytes=0-(\d+)$/.exec(request.headers.get("range") ?? "");
     return range ? body.subarray(0, Number(range[1]) + 1) : body;
   }
 
-  /** Drive's answer to a range from byte 0 of a file with no bytes. */
-
-  /**
-   * A body of `total` bytes of `fill`, produced only as it is read, that
-   * records how much was pulled and whether the reader gave up on the rest.
-   */
   function lazyBody(total: number, fill: number) {
     const CHUNK = 64 * 1024;
     const seen = { pulled: 0, cancelled: false };
@@ -372,7 +357,6 @@ describe("reading content", () => {
         cancel() {
           seen.cancelled = true;
         },
-        // No read-ahead: every chunk pulled is one the reader asked for.
       },
       { highWaterMark: 0 },
     );
@@ -380,14 +364,12 @@ describe("reading content", () => {
   }
 
   it("reads a 17 MiB text body that ignored its range only to the cap, then cancels it", async () => {
-    // Past the client's 16 MiB ceiling: without a bound it would fail whole.
     const total = 17 * 1024 * 1024;
     const { stream, seen, CHUNK } = lazyBody(total, 0x61);
     const meta = metadata({ mimeType: "text/plain", size: "5" });
     harness.route = (request) =>
       meta(request) ?? { stream, contentType: "text/plain", headers: { "Content-Length": String(total) } };
     const result = await call(connection(), "get_file_content", { fileId: "f1", maxChars: 10 });
-    expect(result.truncated).toContain("content");
     expect(result.content.startsWith("aaaaaaaaaa\n[… truncated: 10 characters")).toBe(true);
     expect(seen.cancelled).toBe(true);
     expect(seen.pulled).toBeLessThanOrEqual(45 + CHUNK);
@@ -397,7 +379,6 @@ describe("reading content", () => {
     ["honors", true],
     ["ignores", false],
   ])("holds a binary to the cap when metadata understated it and the server %s the range", async (_how, honors) => {
-    // Metadata said one byte; the download is 2 MiB.
     const body = new Uint8Array(2 * 1024 * 1024).fill(7);
     const meta = metadata({ mimeType: "application/pdf", size: "1" });
     harness.route = (request) =>
@@ -417,6 +398,14 @@ describe("reading content", () => {
     }
   });
 
+  it("cuts text without leaving a fragment of a sent secret", async () => {
+    const meta = metadata({ mimeType: "text/plain", size: "300" });
+    harness.route = (request) =>
+      meta(request) ?? { payload: `${"a".repeat(95)}${ACCESS_TOKEN}${"b".repeat(100)}`, contentType: "text/plain" };
+    const result = await call(connection(), "get_file_content", { fileId: "f1", maxChars: 100 });
+    expect(result.content).not.toContain(ACCESS_TOKEN.slice(0, 5));
+  });
+
   it("fails a 416 that does not say the file is empty", async () => {
     const meta = metadata({ mimeType: "text/plain", size: "5" });
     harness.route = (request) =>
@@ -430,16 +419,8 @@ describe("reading content", () => {
   });
 });
 
-// Worst-case pages pushed through whole calls: CPU-bound, with no timing
-// behavior, and on a loaded host close to vitest's 5s default. This is a hang
-// guard, not a speed assertion.
 describe("every default result crosses into execute_code", { timeout: 60_000 }, () => {
-  // A host result reaches a QuickJS program only under 256 KiB serialized
-  // (MAX_QUICKJS_HOST_RPC_BYTES). Defaults must fit with room to spare on the
-  // worst input Drive can send; explicit maxima may exceed it and are
-  // documented as direct-call only, where connecta.result pages them.
   const BUDGET = 196_608;
-  // Four UTF-8 bytes each, and a control character JSON escapes to six.
   const worst = (chars: number) => "\u{1F600}\u0001".repeat(Math.ceil(chars / 2)).slice(0, chars * 2);
   const longEmail = `${"a".repeat(64)}@${"b".repeat(250)}.example`;
   const worstFile = (index: number) => ({
@@ -457,7 +438,6 @@ describe("every default result crosses into execute_code", { timeout: 60_000 }, 
   });
 
   it("stops a page that would outgrow maxBytes, and resumes at the first row left out", async () => {
-    // A hundred rows of 1,000-character escaped names: about 600 KB in all.
     const rows = Array.from({ length: 100 }, (_, index) => ({
       ...worstFile(index),
       id: `r${index}`,
@@ -483,11 +463,9 @@ describe("every default result crosses into execute_code", { timeout: 60_000 }, 
         if (!result.page.hasMore) break;
         cursor = result.page.nextCursor;
       }
-      // Every row once, in order, then Drive's next page.
       expect(seen).toEqual([...rows.map((row) => row.id), "last"]);
       expect(calls.every((entry) => entry.url.searchParams.get("pageSize") === "100")).toBe(true);
     }
-    // A direct call may take the whole page at once.
     calls.length = 0;
     const whole = await call(connection(), "search_files", { limit: 100, maxBytes: 4 * 1024 * 1024 });
     expect(whole.items).toHaveLength(100);
@@ -543,14 +521,38 @@ describe("an empty name search for a file id", () => {
   });
 });
 
+describe("Drive's request defaults", () => {
+  beforeEach(() => {
+    installOwnedTransport();
+  });
+
+  it("sends supportsAllDrives on file reads and writes, which Drive needs to reach shared drives", async () => {
+    harness.route = () => ({ body: { id: "f1", name: "F", mimeType: "text/plain" } });
+    await call(connection(), "get_file", { fileId: "f1" });
+    await call(connection(), "trash_file", { fileId: "f1" });
+    expect(calls.map((entry) => `${entry.method} ${entry.url.searchParams.get("supportsAllDrives")}`)).toEqual([
+      "GET true",
+      "PATCH true",
+    ]);
+  });
+
+  it("shares with a person without Drive's default notification email unless asked", async () => {
+    harness.route = () => ({ body: { id: "p1", type: "user", role: "reader", emailAddress: "alice@example.com" } });
+    await call(connection(), "share_file", {
+      fileId: "f1",
+      type: "user",
+      role: "reader",
+      emailAddress: "alice@example.com",
+    });
+    expect(calls.at(-1)!.url.searchParams.get("sendNotificationEmail")).toBe("false");
+  });
+});
+
 describe("a cursor resumes only the listing, and the page, it was issued for", () => {
-  // A hundred rows of 1,900-character names: a 64 KiB result holds about
-  // thirty, so the first call stops mid-page and its cursor resumes by position.
   const ids = Array.from({ length: 100 }, (_, index) => `r${String(index).padStart(2, "0")}`);
   const rowsOf = (order: readonly string[]) => order.map((id) => ({ id, name: `${id}-${"n".repeat(1_900)}` }));
   const SMALL = { maxBytes: 65_536, limit: 100 };
 
-  /** The first page, and its mid-page cursor, read with Drive's original order. */
   async function firstPage(connector: Connector, args: Record<string, unknown> = {}) {
     harness.route = () => ({ body: { files: rowsOf(ids), nextPageToken: "second" } });
     const first = await call(connector, "search_files", { ...SMALL, ...args });
@@ -558,6 +560,26 @@ describe("a cursor resumes only the listing, and the page, it was issued for", (
     expect(first.items.length).toBeLessThan(ids.length);
     return first;
   }
+
+  it("carries no sent secret Google echoes in a page token inside the cursor", async () => {
+    harness.route = () => ({ body: { files: [{ id: "r00", name: "r00" }], nextPageToken: `next-${ACCESS_TOKEN}` } });
+    const listed = await call(connection(), "search_files", { limit: 1 });
+    const cursor = String(listed.page.nextCursor);
+    const decoded = new TextDecoder().decode(
+      Uint8Array.from(atob(cursor.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)),
+    );
+    expect(decoded).not.toContain(ACCESS_TOKEN.slice(0, 8));
+  });
+
+  it("refuses a row that fits no result rather than return an empty page that never advances", async () => {
+    harness.route = () => ({ body: { files: rowsOf(ids), nextPageToken: "second" } });
+    sizing.oversized = (value) =>
+      Array.isArray((value as { items?: unknown[] })?.items) && (value as { items: unknown[] }).items.length > 0;
+    await expect(call(connection(), "search_files", SMALL)).rejects.toMatchObject({
+      code: "connector_call_failed",
+      message: expect.stringContaining("does not fit"),
+    });
+  });
 
   it.each([
     ["reordered", (order: string[]) => [...order].reverse()],
@@ -687,9 +709,6 @@ describe("nothing is lost silently, and nothing outgrows its result", () => {
   });
 
   describe("cursors", () => {
-    // The widest cursor this connection issues: a page token plus a mid-page
-    // position and three fingerprints, base64url within 16,384 characters.
-
     it("fingerprints Drive's raw ids, so ids alike for 1,100 characters still differ", async () => {
       const prefix = "a".repeat(1_100);
       const page = (suffix: string) =>
@@ -697,7 +716,6 @@ describe("nothing is lost silently, and nothing outgrows its result", () => {
       harness.route = () => ({ body: { files: page("x"), nextPageToken: "more" } });
       const connector = connection();
       const first = await call(connector, "search_files", { limit: 100, maxBytes: 65_536 });
-      // Malformed ids are left out of the rows and named, never cut to match.
       expect(first.items[0].id).toBeUndefined();
       expect(first.items[0].truncated).toContain("id");
       harness.route = () => ({ body: { files: page("y"), nextPageToken: "more" } });

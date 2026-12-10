@@ -1,5 +1,3 @@
-// People projections and contact, group, other-contact and directory tools on
-// the standard provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -21,7 +19,6 @@ import { peopleIndex } from "./lib/hatch.js";
 
 type JsonRecord = Record<string, any>;
 
-/** Every person field Google's masks accept, less app-private clientData. */
 const PERSON_FIELDS = [
   "addresses",
   "ageRanges",
@@ -52,32 +49,20 @@ const PERSON_FIELDS = [
   "urls",
   "userDefined",
 ] as const;
-/** The only fields Google's otherContacts.list mask accepts. */
 const OTHER_CONTACT_LIST_FIELDS = ["emailAddresses", "metadata", "names", "phoneNumbers", "photos"] as const;
-/** The only fields Google's otherContacts.search mask accepts: no photos. */
 const OTHER_CONTACT_SEARCH_FIELDS = ["emailAddresses", "metadata", "names", "phoneNumbers"] as const;
-/** What resolving a person needs, and all a default read asks for. */
 const DEFAULT_FIELDS = ["names", "emailAddresses", "phoneNumbers", "organizations"] as const;
 const DEFAULT_OTHER_FIELDS = ["names", "emailAddresses", "phoneNumbers"] as const;
 const DIRECTORY_SOURCES = ["DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE", "DIRECTORY_SOURCE_TYPE_DOMAIN_CONTACT"];
 
-/** Google caps one search at 30 results; the named tools keep that. */
 const MAX_SEARCH = 30;
-/** Connecta's page cap, narrower than Google's 1,000, so a page stays one readable result. */
 const MAX_PAGE = 100;
 const DEFAULT_PAGE = 25;
-/** A listed text value is cut here; get_person returns it whole. */
 const LIST_TEXT_CHARS = 1_000;
-/** A single person's text value, before it would crowd out the rest. */
 const GET_TEXT_CHARS = 20_000;
-/** Resource names in one batch read; Google's own maximum is 200. */
 const MAX_BATCH = 200;
-/** Members one group read lists; Google returns none unless asked. */
 const MAX_MEMBERS = 1_000;
-/** Contacts one membership change may name; Google's own maximum is 1,000. */
 const MAX_MEMBER_CHANGES = 1_000;
-
-// --- Schemas ----------------------------------------------------------------------
 
 const pattern = (source: string) =>
   Schema.makeFilter((value: string) => new RegExp(source).test(value), { toJsonSchema: () => ({ pattern: source }) });
@@ -100,7 +85,6 @@ const contactSource = Schema.Struct({
   description: "The contactSource the latest get_person, search, list or update returned for this contact, unchanged.",
 });
 const Truncated = Schema.Array(Schema.String);
-/** Google's searches return one capped page with no continuation. */
 const TerminalPage = Schema.Struct({
   hasMore: Schema.Literal(false).annotate({
     description: "Always false: a search returns one page; narrow the query.",
@@ -108,7 +92,6 @@ const TerminalPage = Schema.Struct({
 });
 const Entries = Schema.Array(Schema.Unknown);
 
-/** A projected person: field entries keep their values; Google's per-entry metadata becomes `primary`. */
 const PersonRecord = optional({
   resourceName: Schema.String,
   etag: Schema.String,
@@ -129,10 +112,6 @@ const GroupRecord = optional({
 
 const PERSON_ITEM_FIELDS = fieldsContract("item", PersonRecord, "It only narrows each person.");
 
-/**
- * A person-field selection. The allowed names are checked in `check` rather
- * than as a schema enum, which would not fit the catalog's constraint budget.
- */
 function fieldsInput(choices: readonly string[], defaults: readonly string[], what: string) {
   return {
     choices,
@@ -146,7 +125,6 @@ function fieldsInput(choices: readonly string[], defaults: readonly string[], wh
   };
 }
 
-/** Record every requested field this connection cannot read, naming only the allowed set. */
 function fieldProblems(
   problems: ArgumentProblems,
   requested: readonly string[] | undefined,
@@ -201,7 +179,6 @@ const contactFields = {
   ),
 };
 
-/** The People mask names for the contact fields an agent sent. */
 const MASKS: Readonly<Record<keyof typeof contactFields, string>> = {
   name: "names",
   emailAddresses: "emailAddresses",
@@ -218,9 +195,6 @@ function contactBody(args: JsonRecord): JsonRecord {
   });
 }
 
-// --- Projection -------------------------------------------------------------------
-
-/** Cut text at `max` characters and say so in it, after replacing every secret the request sent. */
 function capped(ctx: ConnectorContext, whole: string, max: number, remedy: string): string {
   if (whole.length <= max) return whole;
   const value = redactSentSecrets(ctx, whole);
@@ -231,10 +205,6 @@ function capped(ctx: ConnectorContext, whole: string, max: number, remedy: strin
   return `${cut}\n[… ${value.length - cut.length} more characters truncated; ${remedy}]`;
 }
 
-/**
- * The CONTACT source and its etag, which Google requires in an updateContact
- * body as `metadata.sources` and checks as the revision.
- */
 function contactSourceOf(person: JsonRecord): { id: string; etag: string } | undefined {
   const source = asArray(asRecord(person["metadata"])["sources"])
     .map(asRecord)
@@ -242,12 +212,6 @@ function contactSourceOf(person: JsonRecord): { id: string; etag: string } | und
   return source ? { id: source["id"], etag: source["etag"] } : undefined;
 }
 
-/**
- * One person as an agent reads it: the resource name, etag and contact source,
- * then each field's entries with Google's per-entry source metadata reduced to
- * a `primary` flag. Person metadata appears only when `metadata` was asked
- * for. Long text is cut and its path reported in `truncated`.
- */
 function projectPerson(
   ctx: ConnectorContext,
   value: unknown,
@@ -273,9 +237,7 @@ function projectPerson(
     if (field === "resourceName" || field === "etag") out[field] = entries;
     else if (field === "metadata") {
       if (metadata) out[field] = cut(entries, field);
-    }
-    // clientData is other applications' storage, withheld by review: the hatch shows its keys.
-    else if (Array.isArray(entries) && (PERSON_FIELDS as readonly string[]).includes(field))
+    } else if (Array.isArray(entries) && (PERSON_FIELDS as readonly string[]).includes(field))
       out[field] = entries.map((raw) => {
         const { metadata, ...rest } = asRecord(raw);
         const kept = cut(rest, `${field}[]`) as JsonRecord;
@@ -302,8 +264,6 @@ function projectGroup(value: unknown): JsonRecord {
   });
 }
 
-// --- Shared call plumbing ---------------------------------------------------------
-
 const contextOf = Effect.gen(function* () {
   const operation = yield* Effect.serviceOption(Operation);
   if (Option.isNone(operation) || !operation.value)
@@ -318,7 +278,6 @@ const refuse = (code: "invalid_args" | "connector_call_failed", message: string)
     }),
   );
 
-/** A page must still cross execute_code's bridge whole; say what to narrow instead of cutting rows silently. */
 function fitPage<T>(rows: readonly T[]): Effect.Effect<readonly T[], Refusal> {
   return jsonBytes(rows) > RESULT_BUDGET_BYTES
     ? refuse(
@@ -328,7 +287,6 @@ function fitPage<T>(rows: readonly T[]): Effect.Effect<readonly T[], Refusal> {
     : Effect.succeed(rows);
 }
 
-/** Google's continuation, held in a cursor only when it carries no value the request sent. */
 function continuation(ctx: ConnectorContext, token: unknown, size: number) {
   if (token === undefined || token === null || token === "") return Effect.succeed(null);
   if (typeof token !== "string" || redactSentSecrets(ctx, token) !== token)
@@ -336,7 +294,6 @@ function continuation(ctx: ConnectorContext, token: unknown, size: number) {
   return Effect.succeed(JSON.stringify({ t: token, n: size }));
 }
 
-/** The token and page size a cursor this tool issued carries. */
 function resumeFrom(cursor: string | undefined, limit: number) {
   if (cursor === undefined) return Effect.succeed({ token: undefined as string | undefined, size: limit });
   let parsed: JsonRecord = {};
@@ -369,15 +326,12 @@ export function peopleTools({
   const otherSearchFields = fieldsInput(OTHER_CONTACT_SEARCH_FIELDS, DEFAULT_OTHER_FIELDS, "Other contact");
   const maskOf = (fields: readonly string[] | undefined, defaults: readonly string[]) =>
     [...new Set(fields ?? defaults)].join(",");
-  /** A contact read's mask, always with person metadata so the result carries its contactSource. */
   const contactMask = (fields: readonly string[] | undefined = DEFAULT_FIELDS) => maskOf([...fields, "metadata"], []);
   const asked = (fields: readonly string[] | undefined) => fields?.includes("metadata") === true;
   const segment = (resourceName: string) => encodeURIComponent(resourceName.slice(resourceName.indexOf("/") + 1));
   const json = (request: GoogleRequest, step?: string) => client.json(request, step ? { step } : undefined);
-  /** An update at the etag a read returned: a stale one maps to `conflict`. */
   const guarded = (request: GoogleRequest) => client.json(request, { revisionGuarded: true });
 
-  /** A directory call that names the account type when Google refuses it. */
   const directory = (request: GoogleRequest) =>
     json(request).pipe(
       Effect.catch((failure: HttpFailure) => {
@@ -388,7 +342,6 @@ export function peopleTools({
       }),
     );
 
-  /** A created resource may exist after an uncertain answer: say where to look before creating it again. */
   const uncertainCreate = (look: string) => (failure: HttpFailure) => {
     const outcome = googleOutcomeOf(failure);
     return outcome?.dispatched === true && outcome.phase !== "refused" && outcome.phase !== "before-send"
@@ -396,7 +349,6 @@ export function peopleTools({
       : Effect.fail(failure);
   };
 
-  /** Search after the warm-up request Google documents, which refreshes the search cache. */
   const searched = (request: (query: string) => GoogleRequest, query: string) =>
     Effect.gen(function* () {
       yield* json(request(""), "warmup");
@@ -464,7 +416,6 @@ export function peopleTools({
         }),
     });
 
-  /** A paged People list: Google's page token behind a cursor bound to these arguments. */
   const pagedPeople = <F extends Schema.Struct.Fields>(spec: {
     name: string;
     description: string;

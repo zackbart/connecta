@@ -1,5 +1,3 @@
-// Slides' five API methods and explicit reviewed hatch admission. Delegation,
-// transport and standard Google failures remain in the shared kit.
 import { Effect, Schema } from "effect";
 import { get, post, vendor, type Connection, type ConnectOptions } from "../../http/vendor.js";
 import { googleErrors, googleSafety, type GoogleProduct, type GoogleFacts } from "../_shared/google/kit.js";
@@ -16,7 +14,6 @@ export const SLIDES: GoogleProduct = {
   provider: "Google Slides",
   api: "Google Slides API",
   scopes: SLIDES_SCOPES,
-  // A deck is a Drive file: 404 cannot distinguish absence from lack of access.
   notFound: "ambiguous",
 };
 
@@ -27,7 +24,6 @@ const ReadQuery = {
   commentsViewMode: Schema.optionalKey(Schema.String),
 };
 
-// Discovery calls this one parameter `presentationsId` (plural).
 const getPresentation = get("getPresentation", "/presentations/:presentationsId", {
   params: { presentationsId: Schema.String },
   query: ReadQuery,
@@ -71,14 +67,12 @@ export const errors: VendorErrors<GoogleFacts> = {
 };
 export const safety = googleSafety(SLIDES.provider, OPERATIONS);
 
-// Delegation has no operator credential to test, so this probe is never run.
 export const probe = {
   operation: getPresentation,
   request: { params: { presentationsId: "-" } },
   describe: () => "Google Slides delegation has no credential to test.",
 };
 
-// Full frozen inventory; execution is the literal reviewed subset below.
 export const SLIDES_INDEX = new OperationIndex(openapi, {
   vendor: "slides",
   title: "Google Slides",

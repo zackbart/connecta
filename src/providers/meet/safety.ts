@@ -1,11 +1,3 @@
-// Reviewed against archived Meet Discovery revision 20261109.
-// Spaces, conference records, participants and artifacts are the user's own
-// meeting data. Join details (meetingUri, meetingCode, dial-in PINs and SIP
-// access codes) are what the space's organizer shares with invitees and what
-// Calendar already shows them; they authorize joining one meeting, never an
-// account, and remain available. Recording and transcript destinations are
-// Drive and Docs file ids and their ordinary browser links, opened only with
-// the reader's own Google access. No response carries a minted access URL.
 import { safe, vendorErrors, type ValueSafetyTable } from "../_shared/rest/value-safety.js";
 
 const joinDetails = [

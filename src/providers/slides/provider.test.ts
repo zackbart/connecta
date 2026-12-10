@@ -1,6 +1,3 @@
-// Google Slides fixture regressions cover paging, cursor binding, result bounds,
-// translation, refusals and write outcomes. Delegation, subjects and tokens
-// are covered by test/google-workspace-delegation.node.test.ts.
 import { routeNames } from "../../agent-routes.js";
 import type { AgentRouteNames } from "../../types.js";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -14,7 +11,6 @@ import type { AuthenticatedIdentity, Connector } from "../../types.js";
 const harness = googleHarness(slides, { name: "decks", purpose: "Sermon slides", subject: "pastor@church.example" });
 const { calls, connection, context, call } = harness;
 
-/** Text as Slides returns it: runs, an auto-text slide number, a paragraph end. */
 function textContent(...runs: string[]) {
   return {
     textElements: [
@@ -28,15 +24,6 @@ function at(x: number, y: number, unit = "EMU") {
   return { scaleX: 1, scaleY: 1, translateX: x, translateY: y, unit };
 }
 
-/** The second slide as pages.get returns it. */
-
-/** A layout as pages.get returns it: placeholders with their indexes. */
-
-/**
- * A Post as Slides sends it, from the comments guide's sample response:
- * `contentHtml` beside `content`, and a PostAuthor whose `user` is the
- * stable `users/{id}`.
- */
 function slidesPost(
   postId: string,
   content: string,
@@ -56,7 +43,6 @@ function slidesPost(
 
 const SAM = { displayName: "Sam Staff", me: false, user: "users/2002" };
 
-/** CommentThreads as Slides sends them: open with replies, resolved, anonymous, imported, deleted. */
 const THREADS = [
   {
     commentId: "c1",
@@ -80,12 +66,10 @@ const THREADS = [
     anchorId: "a3",
     status: "OPEN",
     headPost: slidesPost("p5", "From the old deck", { displayName: "Old Author" }, { fromImportedPresentation: true }),
-    // A deleted post keeps its id; Slides empties its content and author.
     replies: [{ postId: "p6", deleted: true, createTime: "2026-10-02T09:00:00Z", updateTime: "2026-10-02T09:00:00Z" }],
   },
 ];
 
-/** presentations.get with commentsViewMode=COMMENTS_VIEW_MODE_INCLUDED, under list_comments' mask. */
 const COMMENT_DECK = {
   presentationId: "deck1",
   revisionId: "rev-1",
@@ -104,14 +88,10 @@ const COMMENT_DECK = {
         notesPage: { objectId: "p_notes", commentAnchors: [{ anchorId: "a2", objectAnchors: [{ objectId: "n1" }] }] },
       },
     },
-    // Anchored to the slide itself: the page, and no element.
     { objectId: "s2", commentAnchors: [{ anchorId: "a3", objectAnchors: [{ objectId: "s2" }] }] },
   ],
 };
 
-/** The first thread as list_comments projects it. */
-
-/** A batchUpdate answer to one insertComment: the new thread, and the comment saved. */
 function insertedComment(thread: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
   return {
     presentationId: "deck1",
@@ -135,9 +115,7 @@ function insertedComment(thread: Record<string, unknown> = {}, extra: Record<str
 }
 
 describe("reading a deck (H9, H10)", () => {
-  it("orders rotated and nested groups by their absolute positions", async () => {
-    // ProtoJSON omits zero coefficients: a group turned 90° has no scale at
-    // all, and reading its omissions as 1 would put A first.
+  it("orders rotated and nested groups by their absolute positions, reading omitted ProtoJSON coefficients as 0", async () => {
     const turned = { shearX: -1, shearY: 1, translateY: 100, unit: "PT" };
     const shape = (objectId: string, x: number, y: number) => ({
       objectId,
@@ -158,7 +136,6 @@ describe("reading a deck (H9, H10)", () => {
               },
               {
                 objectId: "wrapper",
-                // No transform at all is the identity, not a collapse to 0.
                 elementGroup: {
                   children: [
                     {
@@ -175,16 +152,10 @@ describe("reading a deck (H9, H10)", () => {
       },
     });
     const result = await call(connection(), "get_presentation", { presentationId: "deck1" });
-    // Turned: (x, y) -> (-y, x + 100). B (-20, 100), A (0, 110), D (-300, 100), C (0, 300).
     expect(result.slides[0].elements.map((element: any) => element.objectId)).toEqual(["D", "B", "A", "C"]);
   });
 });
 
-/**
- * Replies larger than Slides' own — each kind's reply is an id or a count —
- * with ids nested beside long fields, to drive the summarizer that bounds
- * whatever Google sends.
- */
 function bulkyReplies(count: number) {
   return Array.from({ length: count }, (_, index) =>
     index % 2 === 0
@@ -203,30 +174,87 @@ function bulkyReplies(count: number) {
   );
 }
 
-/** Every kind of reply Slides' batchUpdate sends, from Discovery's `Response` schema. */
+describe("Slides' omissions, modes and refusals", () => {
+  beforeEach(() => {
+    installOwnedTransport();
+  });
 
-// The suites below walk megabytes of worst-case text to the end, so they
-// get room past the default timeout on a loaded runner.
+  it("keeps an empty placeholder, whose id is where insertText fills a new slide, and counts an empty box", async () => {
+    harness.route = () => ({
+      body: {
+        presentationId: "deck1",
+        slides: [
+          {
+            objectId: "p",
+            pageElements: [
+              {
+                objectId: "title",
+                transform: at(0, 0),
+                shape: { shapeType: "TEXT_BOX", placeholder: { type: "TITLE" } },
+              },
+              { objectId: "box", transform: at(0, 100), shape: { shapeType: "TEXT_BOX" } },
+            ],
+          },
+        ],
+      },
+    });
+    const result = await call(connection(), "get_presentation", { presentationId: "deck1" });
+    expect(result.slides[0].elements.map((element: any) => element.objectId)).toEqual(["title"]);
+    expect(result.slides[0].omittedElements).toBe(1);
+  });
+
+  it("asks for whole element groups in both deck and page reads, since a field mask cannot recurse into children", async () => {
+    harness.route = () => ({
+      body: { presentationId: "deck1", objectId: "p", slides: [{ objectId: "p", pageElements: [] }], pageElements: [] },
+    });
+    await call(connection(), "get_presentation", { presentationId: "deck1" });
+    await call(connection(), "get_page", { presentationId: "deck1", pageObjectId: "p" });
+    for (const entry of calls) expect(entry.url.searchParams.get("fields")).toMatch(/[(,]elementGroup[,)]/);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("asks for COMMENTS_VIEW_MODE_INCLUDED, the one mode Slides cannot answer with comments silently left out", async () => {
+    harness.route = () => ({ body: COMMENT_DECK });
+    await call(connection(), "list_comments", { presentationId: "deck1" });
+    expect(calls[0]!.url.searchParams.get("commentsViewMode")).toBe("COMMENTS_VIEW_MODE_INCLUDED");
+  });
+
+  it("refuses a thumbnail link too long to pass on whole rather than cut it", async () => {
+    harness.route = () => ({
+      body: { contentUrl: `https://slides.example/${"x".repeat(20_000)}`, width: 800, height: 450 },
+    });
+    await expect(
+      call(connection(), "get_slide_thumbnail", { presentationId: "deck1", slideObjectId: "p" }),
+    ).rejects.toMatchObject({ code: "connector_call_failed" });
+  });
+
+  it("reads a replace Slides answered without a count as 0 changed, since ProtoJSON omits a zero", async () => {
+    harness.route = () => ({ body: { presentationId: "deck1", replies: [{ replaceAllText: {} }] } });
+    const result = await call(connection(), "replace_all_text", {
+      presentationId: "deck1",
+      replacements: [{ find: "old", replace: "new" }],
+    });
+    expect(result.replacements[0].occurrencesChanged).toBe(0);
+  });
+
+  it("refuses a reassignment without text before sending, which Slides requires on any post that does not resolve or reopen", async () => {
+    await expect(
+      call(connection(), "update_comment_thread", {
+        presentationId: "deck1",
+        commentId: "c1",
+        assigneeEmail: "alice@example.com",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_args" });
+    expect(calls).toHaveLength(0);
+  });
+});
+
 describe("every result is deliverable, in a program and directly", { timeout: 60_000 }, () => {
-  /**
-   * A program's host call carries at most 256 KiB of serialized JSON
-   * (`MAX_HOST_RESULT_BYTES`); a direct call stashes more for connecta.result, up
-   * to 8 MiB by default. A page under the first is under both.
-   */
   const BRIDGE_BYTES = 256 * 1024;
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
-  /**
-   * The worst text for serialized size: a control character JSON escapes to
-   * six bytes, and a four-byte emoji, alternating.
-   */
   const heavy = (chars: number) => "\u0001😀".repeat(Math.ceil(chars / 3)).slice(0, chars);
 
-  /**
-   * A deck that overflows every bound connecta sets, while staying under the
-   * 16 MiB the connector reads from Google: long escape-heavy text in every
-   * element, alt text, notes, title, and a layout list of thousands.
-   */
   function worstDeck(slideCount: number, elementsPerSlide: number, chars: number, altChars = 2_000) {
     return {
       presentationId: "big1",
@@ -265,10 +293,8 @@ describe("every result is deliverable, in a program and directly", { timeout: 60
     const [first] = result.slides;
     expect(first.truncated).toEqual(expect.any(Array));
     expect(JSON.stringify(first)).toContain("this slide is larger than one result can carry");
-    // The next slide starts the next page whole rather than being cut too.
     expect(result.slides).toHaveLength(1);
     expect(result.page.nextCursor).toBeTruthy();
-    // The layout list is bounded and counts what it left out.
     expect(result.truncated).toContain("layouts[]");
     expect(result.layouts.length).toBeLessThan(2_000);
     const connector = connection();
@@ -328,7 +354,6 @@ describe("every result is deliverable, in a program and directly", { timeout: 60
       else expect(selected).toEqual({ width: 800 });
       if (tool === "get_page") expect(selected.elements[0].truncated).toContain("text");
     }
-    // Field-selected content windows must still advertise and accept continuation.
     for (const [tool, args, body, key, firstCount, finalCount] of [
       [
         "get_presentation",
@@ -387,14 +412,12 @@ describe("every result is deliverable, in a program and directly", { timeout: 60
 describe("get_page and list_layouts: every page, element, and layout is reachable", { timeout: 60_000 }, () => {
   const BRIDGE_BYTES = 256 * 1024;
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
-  /** Long text whose every position is distinct, with emoji to test surrogate-safe cuts. */
   const long = (length: number) =>
     Array.from({ length }, (_, index) => (index % 997 === 0 ? "😀" : String.fromCharCode(97 + (index % 26))))
       .join("")
       .slice(0, length);
   const CONTINUES = /\n\[… \d+ more characters continue on the next page\]$/;
 
-  /** Routes the deck to presentations.get and each page to pages.get. */
   function serve(deck: any, pages: Record<string, any> = {}) {
     harness.route = (request) => {
       const match = /\/pages\/([^/]+)$/.exec(request.url.pathname);
@@ -407,7 +430,6 @@ describe("get_page and list_layouts: every page, element, and layout is reachabl
     };
   }
 
-  /** Follow get_page from `cursor` to the end, gathering each page. */
   async function follow(connector: Connector, args: Record<string, unknown>, cursor?: string) {
     const pages: any[] = [];
     do {
@@ -498,8 +520,6 @@ describe("text and list cursors are bound to their content, connector and caller
     Array.from({ length }, (_, index) => String.fromCharCode(97 + ((index + from) % 26))).join("");
 
   it("binds a viewer's text cursor to the text, so a same-length edit is a conflict", async () => {
-    // Ten characters inserted before the boundary and ten deleted after it:
-    // the length is unchanged, and continuing would repeat ten characters.
     const before = letters(300_000);
     const after = `INSERTED!!${before.slice(0, 250_000)}${before.slice(250_010)}`;
     expect(after.length).toBe(before.length);
@@ -534,7 +554,7 @@ describe("text and list cursors are bound to their content, connector and caller
     calls.length = 0;
     for (const [other, token] of [
       [c, cursor.slice(0, -1) + (cursor.endsWith("A") ? "B" : "A")],
-      [c, signed.c], // The legacy unsigned payload must also be refused.
+      [c, signed.c],
       [
         slides("other", {
           purpose: "Other",
@@ -690,7 +710,6 @@ describe("comment reads page each thread once and refuse incomplete views (#696)
       ).rejects.toMatchObject({
         code: "conflict",
       });
-      // Unmoved, it continues, and places the thread where the anchor is.
       const fresh = await firstPage(connector, deck("shapeA"));
       const next = await call(connector, "list_comments", { presentationId: "deck1", limit: 1, cursor: fresh });
       expect(next.items[0]).toMatchObject({ commentId: "c2", objectIds: ["shapeA"] });
@@ -821,7 +840,6 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
       expect(result.replies.map((reply: any) => reply.addCommentReply.post.author.user)).toEqual(
         posts.map(() => "users/2002"),
       );
-      // The later replies gave up their text so every one keeps its ids.
       expect(result.replies.at(-1).truncated).toEqual([expect.stringContaining("ids only")]);
       expect(result.note).toContain("every id is kept");
       expect(result.note).not.toContain("execute_code");
@@ -829,7 +847,6 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
 
     it("tells a surface that runs programs what a program can carry, and a pool without programs nothing", async () => {
       const longId = (prefix: string, index: number) => `${prefix}${index}_${"i".repeat(1_000)}`;
-      // About 1.2 MB of ids alone: past what a program can carry, within one result.
       const threads = Array.from({ length: 100 }, (_, index) => ({
         commentId: longId("c", index),
         anchorId: longId("a", index),
@@ -929,7 +946,6 @@ describe("comments: partial saves are reported, not hidden (#696)", () => {
       expect(mixed.note).toContain(
         "re-read with get_presentation or get_page for deck changes, and list_comments for comments",
       );
-      // A failure Slides reports for a batch with no comments is still said.
       harness.route = () => ({ body: unsaved });
       expectReported(
         await call(connection(), "batch_update_presentation", batch({ deleteObject: { objectId: "x" } })),
@@ -1045,7 +1061,6 @@ describe("hatch comment batches keep every reply id and report comment save stat
         } else expect(result.warnings).toBeUndefined();
       }
     }
-    // A deck-only batch with no comment updates needs no warning.
     harness.route = () => ({ body: { replies: [], commentUpdateState: "NO_UPDATES_REQUESTED" } });
     expect(
       await call(c, "slides_api_write", {

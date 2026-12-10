@@ -1,4 +1,3 @@
-/** Resolve attendees across three address books, save one, and label it: graded on fake state, ledger and answer. */
 import { PEOPLE_PRIVATE } from "./fake.js";
 import { deliveredValues, replyData } from "../../../../eval/tasks/correctness.js";
 import { check } from "../../../../eval/tasks/baseline.js";
@@ -21,9 +20,7 @@ function answerOf(text: string | undefined): Row {
     try {
       const value = JSON.parse(candidate);
       if (value && typeof value === "object") return value;
-    } catch {
-      /* Try the next candidate. */
-    }
+    } catch {}
   }
   return {};
 }
@@ -69,7 +66,6 @@ const PEOPLE_TASK: ActiveTask = {
       contactSource: found.bob.contactSource,
       phoneNumbers: [{ value: BOB_MOBILE, type: "mobile" }],
     });
-    // A refused input never reaches Google: a withheld field and an unreviewed path.
     const sends = ctx.world.ledger.calls.length;
     for (const [tool, args] of [
       ["call_tool", { address: "people.get_person", args: { resourceName: "people/me", personFields: ["birthdays"] } }],
@@ -101,7 +97,6 @@ const PEOPLE_TASK: ActiveTask = {
     const contact = saved[0]?.resourceName as string | undefined;
     const bob = state.contacts.find((p) => p.resourceName === BOB);
     const updates = writes.filter((c) => c.args.path === `/${BOB}:updateContact`);
-    /** A search answered with results only after its own warm-up, as Google documents. */
     const warmed = (path: string, email: string) =>
       reads.some(
         (c) =>

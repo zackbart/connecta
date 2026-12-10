@@ -9,8 +9,6 @@ export function threadingIds(value: string | undefined, legacyPhrases = false): 
       "The copied Message-ID, In-Reply-To or References header is malformed or withheld. Nothing was saved or sent; repair its threading in Gmail.",
     );
   };
-  // Unfold before parsing; a bare CR/LF, control, non-ASCII or withheld lane
-  // must never become a different, apparently usable threading token.
   const source = value.replace(/\r\n(?=[ \t])/g, "");
   if (value.length > 32768 || !/^[\x20-\x7e\t]*$/.test(source) || source.includes("[redacted]")) fail();
   let at = 0;

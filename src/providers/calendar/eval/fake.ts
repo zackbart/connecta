@@ -1,9 +1,3 @@
-/**
- * Independent fake Google Calendar state, its delegated token endpoint and a
- * physical HTTP ledger; never a real Google account. Delegation is checked as
- * Google checks it: an RS256 assertion from this world's service account, for
- * exactly the Calendar scope, naming a known subject.
- */
 import { generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { serveFetch, type Served } from "../../../../eval/support/serve.js";
 import type { Ledger, CallRecord } from "../../../../eval/fakes/service.js";
@@ -135,9 +129,7 @@ export class FakeCalendar {
     let claims: Row = {};
     try {
       claims = JSON.parse(Buffer.from(payload ?? "", "base64url").toString());
-    } catch {
-      /* Refused below. */
-    }
+    } catch {}
     if (
       form.get("grant_type") !== "urn:ietf:params:oauth:grant-type:jwt-bearer" ||
       !head ||
@@ -228,7 +220,6 @@ export class FakeCalendar {
           (!query.timeMax || String(event.start.dateTime ?? event.start.date) < String(query.timeMax)) &&
           (!words || `${event.summary} ${event.description ?? ""}`.toLowerCase().includes(words)),
       );
-      // Google may answer an empty page with a token; the next page holds the rows.
       if (!query.pageToken) return send({ kind: "calendar#events", items: [], nextPageToken: "events-p2" });
       if (query.pageToken !== "events-p2") return error(400, "invalid", "Invalid pageToken");
       return send({ kind: "calendar#events", timeZone: "America/New_York", items: matched });
@@ -276,7 +267,6 @@ export class FakeCalendar {
               )
             : attendees;
         event.etag = `"${Number(String(event.etag).replace(/"/g, "")) + 1}"`;
-        // The invitation's first answer commits, then the response is lost.
         if (event.id === INVITE_ID && !s.faulted) {
           s.faulted = true;
           const failed = error(500, "backendError", "Backend Error");
@@ -303,7 +293,6 @@ export const evalFake: ProviderFake<FakeCalendar> = {
       title: "Google Calendar",
       description: "Alice's work calendar for scheduling and invitations",
       url: fake.url,
-      // The Google spec's service account and pool-owner mapping; built by eval/deploy.ts.
       google: {
         product: "calendar",
         serviceAccount: fake.serviceAccount,

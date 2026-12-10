@@ -1,6 +1,3 @@
-// Public Calendar constants, kept outside the kit declarations so the published
-// entry names no Effect type.
-
 /**
  * The Calendar API root. Every path the tools send sits beneath it; the
  * user's own calendar list and settings are addressed as `/users/me/...`, so

@@ -1,5 +1,4 @@
 import { asArray, asRecord, compact } from "../_shared/json.js";
-// Meet spaces, conference records and artifacts on the standard provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -19,7 +18,6 @@ import { meetIndex } from "./lib/hatch.js";
 
 type JsonRecord = Record<string, any>;
 
-/** A listed transcript entry's text is cut here; get_transcript_entry returns it whole. */
 const LIST_TEXT_BYTES = 3 * 1024;
 
 const contextOf = Effect.gen(function* () {
@@ -30,8 +28,6 @@ const contextOf = Effect.gen(function* () {
 const knownFailures = Effect.catchDefect((error: unknown) =>
   error instanceof ConnectorCallError ? Effect.fail(new Refusal({ error })) : Effect.die(error),
 );
-
-// --- Effect schemas: catalog and runtime decoding share these declarations. ---
 
 const pattern = (source: string) =>
   Schema.makeFilter((value: string) => new RegExp(source).test(value), { toJsonSchema: () => ({ pattern: source }) });
@@ -119,7 +115,6 @@ const EntryRow = optional({
   endTime: Schema.String,
 });
 
-/** Keep only the keys a declared output names, recursively, so a new vendor field never widens a result. */
 function project(value: unknown, shape: Schema.Top): JsonRecord {
   const fields = (shape as unknown as { fields?: Record<string, Schema.Top> }).fields ?? {};
   const record = asRecord(value);
@@ -140,19 +135,14 @@ function project(value: unknown, shape: Schema.Top): JsonRecord {
   return out;
 }
 
-// --- Resource names ----------------------------------------------------------------
-
-/** A validated resource name as a request path: each segment encoded, literals intact. */
 function pathOf(resource: string): string {
   return `/${resource.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-/** The space id a reference names: a space name, a meeting code, or a meeting link. */
 function spaceId(reference: string): string {
   return reference.replace(/^(?:spaces\/|https:\/\/meet\.google\.com\/)/, "");
 }
 
-/** Google's continuation token, refused when malformed or when it echoes a value this request sent. */
 function nextToken(ctx: ConnectorContext, value: unknown): string | undefined {
   if (value === undefined || value === "") return undefined;
   if (
@@ -171,13 +161,10 @@ function nextToken(ctx: ConnectorContext, value: unknown): string | undefined {
   return value;
 }
 
-// --- Space configuration -------------------------------------------------------------
-
 const ON_OFF = (description: string) => Schema.Boolean.annotate({ description });
 const restriction = (what: string) =>
   literals(["HOSTS_ONLY", "NO_RESTRICTION"], `Who may ${what} while moderation is on.`);
 
-/** Space settings as flat arguments, each with the Google config path it sets. */
 const SETTINGS = {
   accessType: {
     schema: literals(
@@ -221,14 +208,12 @@ const settingFields = Object.fromEntries(
   SETTING_KEYS.map((key) => [key, Schema.optionalKey(SETTINGS[key].schema)]),
 ) as { [K in Setting]: Schema.optionalKey<(typeof SETTINGS)[K]["schema"]> };
 
-/** The Google wire value of one flat setting. */
 function wire(key: Setting, value: unknown): string {
   if (typeof value !== "boolean") return String(value);
   if (key === "attendanceReport") return value ? "GENERATE_REPORT" : "DO_NOT_GENERATE";
   return value ? "ON" : "OFF";
 }
 
-/** The supplied settings as Google's SpaceConfig, and the update mask that names exactly them. */
 function spaceConfig(args: Readonly<Record<string, unknown>>): { config: JsonRecord; mask: string[] } {
   const config: JsonRecord = {};
   const mask: string[] = [];
@@ -243,14 +228,11 @@ function spaceConfig(args: Readonly<Record<string, unknown>>): { config: JsonRec
   return { config, mask };
 }
 
-// --- Lists ------------------------------------------------------------------------------
-
 interface ListSpec<F extends Schema.Struct.Fields> {
   readonly name: string;
   readonly description: string;
   readonly filters: F;
   readonly row: Schema.Top;
-  /** Google's key for the rows in a page. */
   readonly key: string;
   readonly limit: { readonly default: number; readonly max: number; readonly noun: string };
   readonly request: (args: Schema.Struct<F>["Type"]) => {
@@ -258,16 +240,10 @@ interface ListSpec<F extends Schema.Struct.Fields> {
     readonly template: string;
     readonly filter?: string;
   };
-  /** Bound one projected row; returns whether anything was cut. */
   readonly fit?: (ctx: ConnectorContext, row: JsonRecord) => boolean;
   readonly truncatedPath?: string;
 }
 
-/**
- * One Google page per call: `{ items, page }`, with a cursor bound to this
- * tool, these arguments, the connection and its owner. A page returns whole;
- * the row bounds keep the largest page inside one result.
- */
 function list<F extends Schema.Struct.Fields>(
   connection: Connection,
   client: ReturnType<typeof googleClient>,
@@ -340,11 +316,9 @@ function list<F extends Schema.Struct.Fields>(
           );
         return result;
       }).pipe(knownFailures),
-    // The spec is generic over its filters, which the builder's input type cannot name.
   } as never);
 }
 
-/** A named read of one resource: the projected record, narrowed by `fields`. */
 function getOne(
   connection: Connection,
   client: ReturnType<typeof googleClient>,
@@ -367,11 +341,8 @@ function getOne(
       Effect.map(client.json({ method: "GET", path: pathOf(args[spec.argument]), template: spec.template }), (answer) =>
         project(answer, spec.row),
       ),
-    // The argument name is data, which the builder's input type cannot name.
   } as never);
 }
-
-// --- Tools ------------------------------------------------------------------------------
 
 export function meetTools({ connection }: { connection: Connection }): ApiTool[] {
   const client = googleClient(connection, meetIndex);
@@ -445,8 +416,6 @@ export function meetTools({ connection }: { connection: Connection }): ApiTool[]
             })
             .pipe(
               Effect.catch((failure) => {
-                // Sent and not refused: the space may exist, with no name to read
-                // back. Another create makes a second meeting link.
                 const outcome = googleOutcomeOf(failure);
                 return outcome?.dispatched === true && outcome.phase !== "refused" && outcome.phase !== "before-send"
                   ? googleFailureMessage(

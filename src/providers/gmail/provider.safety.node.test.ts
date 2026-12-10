@@ -10,8 +10,6 @@ it("INV-5: reviews every Gmail candidate, keeps mail content and withholds setti
   const problems = reviewProblems({ table: GMAIL_VALUE_SAFETY, index, source, candidates });
   for (const rows of Object.values(problems)) expect(rows).toEqual([]);
   const safety = gmailSafety().reviewed!;
-  // Mail is the requested content and keeps its original object, so named
-  // projections still find the encoded-field provenance attached to it.
   const message = {
     id: "m1",
     payload: { headers: [{ name: "Authorization", value: "Bearer looks-like-a-token" }] },
@@ -24,7 +22,6 @@ it("INV-5: reviews every Gmail candidate, keeps mail content and withholds setti
     { method: "GET", template: "/settings/sendAs/{sendAsEmail}" },
   ) as Record<string, any>;
   expect(alias).toEqual({ sendAsEmail: "a@example.com", signature: "<b>A</b>", smtpMsa: { password: "[redacted]" } });
-  // A request carrying the SMTP credential keeps the vendor's error text withheld.
   expect(safety.withholdsErrors({ method: "POST", template: "/settings/sendAs" })).toBe(true);
   expect(safety.withholdsErrors({ method: "PUT", template: "/settings/vacation" })).toBe(false);
 });

@@ -1,4 +1,3 @@
-// Gmail's declared operations are confined to the delegated user's own mailbox.
 import { Effect, Schema } from "effect";
 import { encodedFieldProvenance, get, post, put, type EncodedFieldProvenance } from "../../http/vendor.js";
 import { googleErrors, type GoogleProduct } from "../_shared/google/kit.js";
@@ -12,7 +11,6 @@ export const GMAIL: GoogleProduct = {
   provider: "Gmail",
   api: "Gmail API",
   scopes: GMAIL_SCOPES,
-  // users/me confines every request to the token's own mailbox.
   notFound: "absent",
 };
 
@@ -68,7 +66,6 @@ const OPERATIONS = [
   }),
 ] as const;
 
-// The manifest uses Discovery's path; transport stays fixed beneath users/me.
 const bodyPaths = [
   "payload",
   "message.payload",
@@ -79,22 +76,16 @@ const bodyPaths = [
   "history[*].messagesDeleted[*].message.payload",
   "history[*].labelsAdded[*].message.payload",
   "history[*].labelsRemoved[*].message.payload",
-].flatMap((prefix) =>
-  // The normal MIME walk and a parsed forwarded-message walk each admit 20 levels.
-  Array.from({ length: 41 }, (_, depth) => `${prefix}${".parts[*]".repeat(depth)}.body.data`),
-);
+].flatMap((prefix) => Array.from({ length: 41 }, (_, depth) => `${prefix}${".parts[*]".repeat(depth)}.body.data`));
 const MANIFEST_BASE = "/gmail/v1/users/{userId}";
 const indexed = indexedVendor("Gmail", index, OPERATIONS);
 export const GmailApi = {
   ...indexed,
   manifestBase: MANIFEST_BASE,
-  // Every indexed route has a literal hatch verdict, so the whole pinned inventory is declared.
   indexed: {
     ...indexed.indexed!,
     operations: index.ops.map((op) => `${op.method} ${MANIFEST_BASE}${op.path}`).sort(),
   },
-  // Legacy body reads accept optional sizes. Attachment projection instead checks
-  // originalLength against the fresh part's required size and the download's optional size.
   encodedFields: [
     ...bodyPaths,
     "data",
@@ -128,8 +119,6 @@ export const result = (body: unknown) =>
       if (node === null || typeof node !== "object") return;
       const provenance = encodedFieldProvenance(body, [...path, "data"]);
       if (provenance) bodyProvenance.set(node, provenance);
-      // A generic MIME read cannot expose an encoded lane beyond the reviewed
-      // decoder paths. Named walks are bounded too, but hatch JSON keeps the whole graph.
       if (!provenance && typeof (node as Record<string, unknown>)["data"] === "string" && path.at(-1) === "body")
         throw new ConnectorCallError(
           "connector_call_failed",

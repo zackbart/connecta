@@ -1,14 +1,16 @@
-// The Google Meet connection. Delegation, subjects, tokens and OAuth mode live
-// in test/google-workspace-delegation.node.test.ts. This suite covers Meet's own
-// behavior: resource-name requests, filters, cursors, settings masks, cuts and
-// hatch admission.
 import { beforeEach, describe, expect, it } from "vitest";
 import { googleHarness } from "../../../test/fixtures/google-provider.js";
 import { meet } from "./index.js";
 import { installOwnedTransport } from "../../../test/fixtures/owned-transport.js";
 import { jsonBytes, RESULT_BUDGET_BYTES } from "../_shared/google/result-size.js";
 
-const harness = googleHarness(meet, { name: "meet", purpose: "Team meetings", subject: "office@example.com" });
+const ACCESS_TOKEN = "q7J4x9N2v6C8r3L5";
+const harness = googleHarness(meet, {
+  name: "meet",
+  purpose: "Team meetings",
+  subject: "office@example.com",
+  accessToken: ACCESS_TOKEN,
+});
 const { calls, connection, call } = harness;
 beforeEach(() => {
   installOwnedTransport();
@@ -22,7 +24,7 @@ describe("spaces", () => {
         meetingCode: "abc-mnop-xyz",
         meetingUri: "https://meet.google.com/abc-mnop-xyz",
         config: { accessType: "TRUSTED" },
-        activeConference: { conferenceRecord: "conferenceRecords/c1" },
+        activeConference: { conferenceRecord: "conferenceRecords/c1", futureField: "dropped" },
         futureField: "dropped",
       },
     });
@@ -106,11 +108,17 @@ describe("spaces", () => {
       body: { error: { code: 500, status: "INTERNAL", message: "Backend failed" } },
     });
     const failure = await call(connector, "create_space", { accessType: "TRUSTED" }).catch((error) => error);
-    // A dispatched create's outcome is unknown: never retryable, never resent.
     expect(failure).toMatchObject({ code: "connector_call_failed", retryable: false });
     expect(failure.message).toContain("create_space makes a new meeting link on every call");
     expect(calls.filter((c) => c.url.pathname === "/v2/spaces")).toHaveLength(1);
     expect(calls.at(-1)!.body).toEqual({ config: { accessType: "TRUSTED" } });
+
+    harness.route = () => ({
+      status: 400,
+      body: { error: { code: 400, status: "INVALID_ARGUMENT", message: "Bad config" } },
+    });
+    const refused = await call(connector, "create_space", { accessType: "TRUSTED" }).catch((error) => error);
+    expect(refused.message).not.toContain("create_space makes a new meeting link on every call");
   });
 });
 
@@ -142,7 +150,6 @@ describe("conference records and artifacts", () => {
     const second = await call(connector, "list_conference_records", { ...args, cursor: first.page.nextCursor });
     expect(calls[1]!.url.searchParams.get("pageToken")).toBe("next-1");
     expect(second).toEqual({ items: [{ name: "conferenceRecords/c2", space: "spaces/s1" }], page: { hasMore: false } });
-    // A cursor carried to other arguments would page through another listing.
     await expect(
       call(connector, "list_conference_records", { space: "spaces/other", cursor: first.page.nextCursor }),
     ).rejects.toMatchObject({ code: "invalid_args" });
@@ -203,11 +210,17 @@ describe("conference records and artifacts", () => {
     expect(whole.text).toBe(long);
   });
 
-  it("fails closed on malformed paging metadata", async () => {
+  it("fails closed on malformed paging metadata and on a page token echoing a sent secret", async () => {
     harness.route = () => ({ body: { recordings: [], nextPageToken: "https://elsewhere.example/next" } });
     await expect(
       call(connection(), "list_recordings", { conferenceRecord: "conferenceRecords/c1" }),
     ).rejects.toMatchObject({ code: "connector_call_failed" });
+    harness.route = () => ({ body: { recordings: [], nextPageToken: `next-${ACCESS_TOKEN}` } });
+    const withheld = await call(connection(), "list_recordings", { conferenceRecord: "conferenceRecords/c1" }).catch(
+      (error) => error,
+    );
+    expect(withheld).toMatchObject({ code: "connector_call_failed" });
+    expect(withheld.message).toContain("withheld Meet page token");
   });
 });
 

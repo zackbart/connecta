@@ -1,6 +1,3 @@
-// Public People constants, kept outside the kit declarations so the published
-// entry names no Effect type.
-
 /**
  * The People API root. Every path the tools send sits beneath `/people`,
  * `/contactGroups` or `/otherContacts`; there is no user segment, because the

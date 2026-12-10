@@ -1,4 +1,3 @@
-// The complete reviewed 17-method Sheets inventory; hatches validate against the frozen index.
 import { Schema } from "effect";
 import { get, post, put, vendor } from "../../http/vendor.js";
 import { googleErrors, type GoogleProduct } from "../_shared/google/kit.js";
@@ -11,7 +10,6 @@ export const SHEETS: GoogleProduct = {
   provider: "Google Sheets",
   api: "Google Sheets API",
   scopes: SHEETS_SCOPES,
-  // A Drive file can be absent or simply not shared with this user.
   notFound: "ambiguous",
 };
 
@@ -135,7 +133,6 @@ export const safety = {
   sensitiveFields: { names: [], choice: "drop" },
 } as const;
 
-// Delegation has no operator credential slot to probe. Never run.
 export const probe = {
   operation: getSpreadsheet,
   request: { params: { spreadsheetId: "-" } },

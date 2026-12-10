@@ -1,4 +1,3 @@
-// Reviewed Request kinds from the archived Slides Discovery pin. No additional preview methods.
 export const REQUEST_KINDS = [
   "addCommentReply",
   "createImage",

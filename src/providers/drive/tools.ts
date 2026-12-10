@@ -1,7 +1,6 @@
 import { routePhrases } from "../../agent-routes.js";
 import { asRecord, asArray, compact, text } from "../_shared/json.js";
 import { decodeBase64, decodeBase64url, encodeBase64url } from "../../bytes.js";
-// Google Drive named workflows, bounded projections and bound continuation on the provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
 import { ConnectorCallError } from "../../errors.js";
@@ -22,49 +21,19 @@ import * as contracts from "./lib/contracts.js";
 import { driveClient, driveUploadConnection, type DriveClient } from "./api.js";
 import type { DriveOptions } from "./index.js";
 import { encodeForAgent, redactSentSecrets, redactBoundedRead } from "../../sent-secrets.js";
-/** Rows are one cheap request per page; Drive's own maximum is 1,000. */
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 25;
 const DEFAULT_CONTENT_CHARS = 20_000;
 const MAX_CONTENT_CHARS = 100_000;
-/** A binary file is returned as base64 at or under this size, never above. */
 const BINARY_INLINE_BYTES = 1024 * 1024;
-/**
- * Serialized bytes of a whole read result — rows or content, envelope and
- * cursor included. Every read is built to stay under `maxBytes`, measured as
- * the UTF-8 length of its JSON, the way both delivery routes measure it. The
- * default is the shared Workspace budget, three quarters of the 256 KiB a
- * host result may carry into execute_code, so a program always receives a
- * default result. A direct call_tool caller may ask for up to 4 MiB, which the
- * result stash (8 MiB by default) still pages through connecta.result; execute_code
- * cannot receive that much.
- */
 const DEFAULT_RESULT_BYTES = RESULT_BUDGET_BYTES;
-/** Maximum whole-result budget for a direct call. */
 const MAX_RESULT_BYTES = 4 * 1024 * 1024;
-/**
- * Strings Drive does not bound for us, cut in JSON bytes so one row or one
- * file always fits under the smallest `maxBytes`: a name in a listing, a
- * write result, or a content result; a name and description in get_file; and
- * labels such as a display name. A cut string ends with "…" and its field is
- * named in the result's `truncated`, so a real ellipsis is never taken
- * for a cut. Identifiers are never cut: one that is not a well-formed Drive id
- * is left out and named there instead.
- */
 const ROW_NAME_BYTES = 2 * 1024;
 const DETAIL_NAME_BYTES = 32 * 1024;
 const DETAIL_DESCRIPTION_BYTES = 64 * 1024;
 const LABEL_BYTES = 1024;
-/** Owners and parents listed per file; Drive returns one of each today. */
 const MAX_LISTED_IDS = 10;
-/** What a Drive id looks like; anything else is malformed, never echoed. */
 const DRIVE_ID = /^[A-Za-z0-9_-]{1,256}$/;
-/**
- * The longest inner cursor; its signed outer envelope has a 32 KiB input cap.
- * Drive's page tokens are a few hundred characters; one so long that a cursor
- * carrying it would pass this is refused when Drive sends it, rather than
- * issued and then refused on replay.
- */
 const MAX_CURSOR_CHARS = 16_384;
 const FILE_ID_SHAPE = /^(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_-]{25,256}$/;
 const QUERY_TOKEN = /\s+|'((?:[^'\\]|\\.)*)'|([()])|(!=|<=|>=|=|<|>)|([^\s'()=<>!]+)/y;
@@ -133,7 +102,6 @@ function namesAFileId(query: string | undefined): boolean {
 const FOLDER = "application/vnd.google-apps.folder";
 const SHORTCUT = "application/vnd.google-apps.shortcut";
 const NATIVE = "application/vnd.google-apps.";
-/** Google file types the content tool exports, and as what. */
 const EXPORTS: Readonly<
   Record<
     string,
@@ -152,7 +120,6 @@ const EXPORTS: Readonly<
   },
   "application/vnd.google-apps.presentation": { mimeType: "text/plain", format: "text" },
 };
-/** `convertTo` values, as the Google type a created file becomes. */
 const CONVERSIONS: Readonly<Record<string, string>> = {
   document: "application/vnd.google-apps.document",
   spreadsheet: "application/vnd.google-apps.spreadsheet",
@@ -163,31 +130,23 @@ const SUMMARY_FIELDS =
 const DETAIL_FIELDS = `${SUMMARY_FIELDS},description,createdTime,lastModifyingUser(emailAddress,displayName),shared,starred,capabilities(canEdit,canComment,canShare,canDownload,canTrash,canRename,canAddChildren)`;
 const PERMISSION_FIELDS =
   "id,type,role,emailAddress,domain,displayName,allowFileDiscovery,expirationTime,deleted,permissionDetails(inherited,inheritedFrom)";
-/** Every file request reaches shared drives as well as My Drive. */
 const ALL_DRIVES = { supportsAllDrives: true } as const;
 type JsonRecord = Record<string, any>;
 type ContentFormat = "markdown" | "csv" | "text" | "base64" | "unavailable";
 function bool(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
-/** Drive reports sizes as int64 strings. */
 function sizeOf(ctx: ConnectorContext, value: unknown): number | undefined {
   if (redactSentSecrets(ctx, value) !== value) return undefined;
   const size = typeof value === "string" ? Number(value) : value;
   return typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : undefined;
 }
-/** Well-formed Drive ids in a list, for a decision rather than a result. */
 function idsOf(value: unknown): string[] {
   return asArray(value).filter((entry): entry is string => typeof entry === "string" && DRIVE_ID.test(entry));
 }
-/**
- * What one projection kept, and the name of every field it shortened or left
- * out — reported as `truncatedFields`, never silently.
- */
 class Cuts {
   private readonly cut = new Set<string>();
   constructor(private readonly ctx: ConnectorContext) {}
-  /** A string Drive does not bound, cut to `bytes` of JSON with "…". */
   label(field: string, value: unknown, bytes = LABEL_BYTES): string | undefined {
     const whole = typeof value === "string" ? value : undefined;
     if (whole === undefined || (whole === "" && field !== "name")) return undefined;
@@ -195,7 +154,6 @@ class Cuts {
     if (kept !== whole) this.cut.add(field);
     return kept;
   }
-  /** An identifier whole, or left out and named when it is malformed. */
   id(field: string, value: unknown): string | undefined {
     const whole = text(value);
     if (whole === undefined) return undefined;
@@ -203,14 +161,12 @@ class Cuts {
     this.cut.add(field);
     return undefined;
   }
-  /** Up to ten well-formed ids; the rest, and any malformed one, are named. */
   ids(field: string, value: unknown): string[] | undefined {
     const all = asArray(value).filter((entry) => typeof entry === "string");
     const kept = idsOf(all);
     if (kept.length !== all.length || kept.length > MAX_LISTED_IDS) this.cut.add(`${field}[]`);
     return kept.length > 0 ? kept.slice(0, MAX_LISTED_IDS) : undefined;
   }
-  /** Up to ten labels, each cut as {@link label} cuts one. */
   labels(field: string, values: unknown[]): string[] | undefined {
     const present = values.filter((value): value is string => typeof value === "string" && value !== "");
     if (present.length > MAX_LISTED_IDS) this.cut.add(`${field}[]`);
@@ -221,12 +177,6 @@ class Cuts {
     return this.cut.size > 0 ? [...this.cut] : undefined;
   }
 }
-// --- Projections ------------------------------------------------------------------
-/**
- * A file as an agent reads it. `fallbackId` is the id the call already named,
- * for a response that omits it; `nameBytes` bounds the name. Fields cut or
- * left out become `truncated` paths at the result boundary.
- */
 function projectFile(
   ctx: ConnectorContext,
   value: unknown,
@@ -299,45 +249,21 @@ function projectPermission(ctx: ConnectorContext, value: unknown, fallbackId?: s
     displayName: cuts.label("displayName", permission["displayName"]),
     allowFileDiscovery: bool(permission["allowFileDiscovery"]),
     expirationTime: cuts.label("expirationTime", permission["expirationTime"]),
-    // On a shared drive, a role granted by the drive or a parent folder.
     inherited: details.length > 0 ? details.some((detail) => detail["inherited"] === true) : undefined,
-    // The folder or shared drive to change instead, since an inherited share
-    // cannot be changed or removed here.
     inheritedFrom,
     deleted: permission["deleted"] === true ? true : undefined,
     truncatedFields: cuts.fields,
   });
 }
-// --- Pages ------------------------------------------------------------------------
-/**
- * Where a listing resumes. A result that would outgrow `maxBytes` stops
- * mid-page, and Drive's own token resumes only after a whole page, so the
- * cursor names Drive's token for the page being read, the rows of it already
- * returned, and the page size it was asked with.
- *
- * Resuming by position is only honest on the same page. A mid-page cursor
- * therefore also carries a fingerprint of the page's ids in Drive's order and
- * the last id it returned; if the page reads back any different — a row added,
- * removed, or reordered — the call fails `conflict` rather than skip or repeat
- * a row. A whole-page boundary is Drive's own token and needs neither. Every
- * cursor is bound to its tool and the arguments that decide its rows, so it
- * cannot resume a different listing.
- */
 interface Resume {
   token: string | null;
   skip: number;
   size: number;
-  /** Fingerprint of the tool and the Drive query it lists. */
   scope: string;
-  /**
-   * Mid-page only: fingerprints of the page's ids in Drive's order and of the
-   * last id returned — Drive's raw ids, before any projection.
-   */
   page: string | null;
   last: string | null;
 }
 const encoder = new TextEncoder();
-/** A short SHA-256 fingerprint: 96 bits, as 16 base64url characters. */
 async function fingerprint(value: unknown): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(value))));
   return encodeBase64url(digest.subarray(0, 12));
@@ -346,11 +272,6 @@ function cursorText(resume: Resume): string {
   const { token, skip, size, scope, page, last } = resume;
   return JSON.stringify([token, skip, size, scope, page, last]);
 }
-/**
- * The cursor an agent pages with. Drive's page token is the only downstream
- * text in it, and it arrives redacted ({@link pageOf}); the rest is
- * connecta's counts and fingerprints.
- */
 function encodeCursor(ctx: ConnectorContext, resume: Resume): string {
   return encodeForAgent(ctx, cursorText(resume), { url: true, claims: true });
 }
@@ -370,7 +291,6 @@ function decodeCursor(cursor: string): Resume {
       (size as number) <= MAX_PAGE_SIZE &&
       typeof scope === "string" &&
       FINGERPRINT.test(scope) &&
-      // A cursor inside a page proves which page; one at a boundary has nothing to prove.
       ((skip as number) > 0 ? midPage : page === null && last === null)
     ) {
       refuseWithheldValues(token, "Drive continuation", true);
@@ -383,18 +303,12 @@ function decodeCursor(cursor: string): Resume {
         last: midPage ? (last as string) : null,
       };
     }
-  } catch {
-    // Reported below, as any other cursor this connection did not issue.
-  }
+  } catch {}
   throw new ConnectorCallError(
     "invalid_args",
     "cursor is not a page.nextCursor this connection issued; pass it back unchanged, or omit it to start over.",
   );
 }
-/**
- * Whether a cursor carrying this page token stays within
- * {@link MAX_CURSOR_CHARS} wherever it resumes, mid-page fingerprints included.
- */
 function issuable(token: string): boolean {
   const widest = "A".repeat(16);
   const text = cursorText({
@@ -407,25 +321,16 @@ function issuable(token: string): boolean {
   });
   return Math.ceil((encoder.encode(text).length * 4) / 3) <= MAX_CURSOR_CHARS;
 }
-/** One page of rows as Drive returned it. */
 interface Fetched {
-  /** Drive's own ids for the rows, in order, before any projection. */
   ids: string[];
   rows: JsonRecord[];
   next: string | undefined;
-  /** Fields beside the rows, such as Drive's incompleteSearch. */
   extra?: JsonRecord | undefined;
 }
-/**
- * One page of a listing, as many rows as fit `maxBytes` with the whole
- * result — envelope and cursor included — and a cursor that resumes at the
- * first row left out, inside Drive's page or after it.
- */
 function pageOf(
   ctx: ConnectorContext,
   key: string,
   args: JsonRecord,
-  /** The tool and every argument that decides which rows, in which order. */
   binding: JsonRecord,
   fetch: (token: string | undefined, size: number) => Effect.Effect<Fetched, HttpFailure, CallServices>,
 ): Effect.Effect<JsonRecord, HttpFailure, CallServices> {
@@ -444,8 +349,6 @@ function pageOf(
       );
     }
     const fetched = yield* fetch(resume.token ?? undefined, resume.size);
-    // Drive's token goes into a cursor the agent decodes, which no later pass reads through:
-    // it is redacted first, so a token echoing a sent value cannot carry it.
     if (fetched.next !== undefined) fetched.next = redactSentSecrets(ctx, fetched.next);
     if (fetched.next !== undefined && !issuable(fetched.next)) {
       throw new ConnectorCallError(
@@ -454,7 +357,6 @@ function pageOf(
         { retryable: false },
       );
     }
-    // Drive's ids as Drive sent them, so two that differ anywhere differ here.
     const page = yield* Effect.promise(() => fingerprint(fetched.ids));
     const lasts = yield* Effect.promise(() => Promise.all(fetched.ids.map((id) => fingerprint(id))));
     if (resume.skip > 0 && (page !== resume.page || lasts[resume.skip - 1] !== resume.last)) {
@@ -484,7 +386,6 @@ function pageOf(
       };
     };
     if (jsonBytes(build(rows.length)) <= maxBytes) return build(rows.length);
-    // The most rows that fit, by binary search; a result's size grows with them.
     let low = 0;
     let high = rows.length - 1;
     while (low < high) {
@@ -493,8 +394,6 @@ function pageOf(
       else high = middle - 1;
     }
     if (low === 0) {
-      // Every row is bounded well under the smallest maxBytes; only a cursor
-      // stuck on a row that never fits could land here, and it must not loop.
       throw new ConnectorCallError(
         "connector_call_failed",
         `One ${key} row does not fit this result's maxBytes of ${maxBytes}; raise maxBytes.`,
@@ -504,7 +403,6 @@ function pageOf(
     return build(low);
   });
 }
-// --- Content ----------------------------------------------------------------------
 const TEXT_TYPES = new Set([
   "application/json",
   "application/xml",
@@ -522,16 +420,10 @@ function isText(mimeType: string): boolean {
   const type = mimeType.toLowerCase();
   return type.startsWith("text/") || TEXT_TYPES.has(type) || type.endsWith("+json") || type.endsWith("+xml");
 }
-/** Whether the UTF-16 unit at `index` opens a surrogate pair that is whole. */
 function pairAt(value: string, index: number): boolean {
   const unit = value.charCodeAt(index);
   return unit >= 0xd800 && unit <= 0xdbff && (value.charCodeAt(index + 1) & 0xfc00) === 0xdc00;
 }
-/**
- * The string index just past the first `max` characters, counted as code
- * points — so a cut never splits a surrogate pair — and how many characters
- * the whole string holds.
- */
 function codePointCut(
   value: string,
   max: number,
@@ -549,12 +441,6 @@ function codePointCut(
   }
   return { end: total > max ? end : value.length, total };
 }
-/**
- * Cut text to what both bounds allow and say so in the text itself: `max`
- * characters (code points, so never inside a pair), and whatever `fits` — the
- * whole result under `maxBytes` — admits, marker included. `partial` is a body
- * read only in part, which is cut whatever its length: there is more past it.
- */
 function capped(
   ctx: ConnectorContext,
   whole: string,
@@ -571,7 +457,6 @@ function capped(
 } {
   if (codePointCut(whole, max).total <= max && !partial && fits(whole))
     return { content: whole, contentTruncated: false };
-  // Every secret the request sent is replaced before the cut, which could otherwise split one.
   const body = redactSentSecrets(ctx, whole);
   const { total } = codePointCut(body, max);
   if (total <= max && !partial && fits(body)) return { content: body, contentTruncated: false };
@@ -584,7 +469,6 @@ function capped(
     `${body.slice(0, codePointCut(body, count).end)}\n[… truncated: ${count} characters of ${of} shown; raise ${raise} to read more]`;
   const byChars = cut(Math.min(total, max), `maxChars (up to ${MAX_CONTENT_CHARS})`);
   if (fits(byChars)) return { content: byChars, contentTruncated: true };
-  // The bytes bind first: the most characters that fit, by binary search.
   const raise = `maxBytes (up to ${MAX_RESULT_BYTES}, ${routePhrases(ctx).directOnly})`;
   let low = 0;
   let high = Math.min(total, max);
@@ -598,7 +482,6 @@ function capped(
 function charsetOf(contentType: string | undefined): string {
   return /charset="?([^";\s]+)"?/i.exec(contentType ?? "")?.[1] ?? "utf-8";
 }
-/** Bytes as text in the charset the response declared, where the runtime knows it. */
 function decodeIn(bytes: Uint8Array, contentType: string | undefined): string {
   try {
     return new TextDecoder(charsetOf(contentType)).decode(bytes);
@@ -606,11 +489,6 @@ function decodeIn(bytes: Uint8Array, contentType: string | undefined): string {
     return new TextDecoder().decode(bytes);
   }
 }
-/**
- * Why the content tool returns no content for a file, as the note says it.
- * Only a well-formed id or media type is interpolated; anything else Drive
- * sends is named by kind, so a note stays a sentence.
- */
 function unreadable(file: JsonRecord): string | undefined {
   const mimeType = String(file["mimeType"] ?? "");
   if (mimeType === FOLDER) return "A folder has no content; list it with list_folder_items.";
@@ -631,29 +509,9 @@ function unreadable(file: JsonRecord): string | undefined {
   }
   return undefined;
 }
-/**
- * The bytes a text read keeps: enough for `maxChars` of UTF-8 at four bytes
- * each and one more character, so a body this long is always cut.
- */
 function textBudget(maxChars: number): number {
   return maxChars * 4 + 4;
 }
-/**
- * A media download of at most `limit` bytes, and whether the file had more.
- *
- * The limit is enforced on the response, never on the size metadata
- * reported: that is a separate read, and a file can grow, shrink, or empty
- * between the two. The range asks for one byte past the limit, so a file that
- * has more says so by sending it, and the shared client's `maxBytes` reads the
- * body only that far and cancels the rest unread — so a server that ignores
- * the range, or a body past the client's own ceiling, costs no more than the
- * limit either.
- *
- * The range is sent even when the metadata says the file is empty, since that
- * may no longer be so. A range from byte 0 of a file with no bytes is answered
- * 416 with `Content-Range: bytes *\/0`, which the client returns as an empty
- * body: a verified empty file, not a failure. Any other 416 still fails.
- */
 function download(
   client: DriveClient,
   ctx: ConnectorContext,
@@ -719,12 +577,9 @@ function readContent(
     });
     const refusal = unreadable(file);
     if (refusal) return { ...base, format: "unavailable", contentTruncated: false, note: refusal };
-    /** Whether the whole result, with this content, stays under maxBytes. */
     const within = (result: JsonRecord) => (content: string) => jsonBytes({ ...result, content }) <= maxBytes;
     const exported = EXPORTS[mimeType];
     if (exported) {
-      // Past Drive's 10 MB export limit, the shared client names Google's
-      // exportSizeLimitExceeded itself; nothing here guesses at a 403.
       const { text: body } = yield* client.text(
         { method: "GET", path: `${filePath}/export`, query: { mimeType: exported.mimeType } },
         exported.mimeType,
@@ -743,14 +598,10 @@ function readContent(
     if (isText(mimeType)) {
       const read = yield* download(client, ctx, filePath, textBudget(maxChars));
       let body = decodeIn(read.bytes, read.contentType);
-      // A cut can land inside a character; drop the half, never show it. A sent
-      // secret the read stopped inside never arrives whole, so its start goes too.
       if (read.more) body = redactBoundedRead(ctx, body.replace(/(?:\uFFFD|[\uD800-\uDBFF])$/, ""));
       const result = { ...base, format: "text", content: "", contentTruncated: false };
       return { ...result, ...capped(ctx, body, maxChars, read.more ? { size } : undefined, within(result)) };
     }
-    // Base64 is four characters per three bytes and never escaped, so the file
-    // bytes that fit are known before anything is downloaded.
     const envelope = jsonBytes({ ...base, format: "base64", content: "", contentTruncated: false });
     const fitting = Math.floor(Math.max(0, maxBytes - envelope) / 4) * 3;
     const limit = Math.min(BINARY_INLINE_BYTES, fitting);
@@ -763,28 +614,12 @@ function readContent(
           ? `A binary file of ${bytes} does not fit this result's maxBytes (${maxBytes}), which holds ${limit} bytes of file; no content is returned. Raise maxBytes, up to ${MAX_RESULT_BYTES} ${routePhrases(ctx).directOnly}, to read up to ${BINARY_INLINE_BYTES} bytes, or open webViewLink.`
           : `A binary file of ${bytes} is past this connection's ${BINARY_INLINE_BYTES}-byte inline cap; no content is returned. Open webViewLink.`,
     });
-    // Metadata that already says too large saves the download; metadata that
-    // says small is not trusted, and the download is held to the cap itself.
     if (size !== undefined && size > limit) return tooLarge(`${size} bytes`);
     const read = yield* download(client, ctx, filePath, limit);
     if (read.more) return tooLarge(`more than ${limit} bytes`);
     return { ...base, format: "base64", content: encodeForAgent(ctx, read.bytes), contentTruncated: false };
   });
 }
-// --- Writes -----------------------------------------------------------------------
-/**
- * Run a write that adds something, saying what to check before repeating it
- * when it may have landed: whenever the request left connecta and Google did
- * not refuse it. That is no answer (`awaiting-response`), an unfollowed
- * redirect (`redirected`), a 5xx (`server-error`) — each of which leaves the
- * outcome unknown — or a 2xx whose reply broke (`reading-body`), which
- * probably applied. The shared client already says which, in its own words,
- * and makes the failure non-retryable; this adds only the read that tells,
- * because a repeat of an additive write is not harmless — it makes a second
- * file, folder, copy, or share. The code is kept, so core still reads the
- * outcome as unknown. A refusal, or a failure before anything was sent,
- * passes through untouched.
- */
 function adding<T>(connection: Connection, work: () => Effect.Effect<T, HttpFailure, CallServices>, check: string) {
   return Effect.suspend(work).pipe(
     Effect.catch((failure) =>
@@ -812,7 +647,6 @@ function adding<T>(connection: Connection, work: () => Effect.Effect<T, HttpFail
 }
 const CHECK_CREATED =
   "Find it with search_files or list_folder_items before creating it again: a second call makes a second one.";
-// --- Uploads ----------------------------------------------------------------------
 const MEDIA_TYPE = /^[A-Za-z0-9][\w.+-]*\/[A-Za-z0-9][\w.+-]*$/;
 function mediaType(value: unknown, fallback: string): string {
   const type = typeof value === "string" ? value : fallback;
@@ -827,7 +661,6 @@ function mediaType(value: unknown, fallback: string): string {
   }
   return type;
 }
-/** The uploaded bytes and their media type, from exactly one of the two fields. */
 function media(args: JsonRecord):
   | {
       bytes: Uint8Array;
@@ -860,11 +693,6 @@ function media(args: JsonRecord):
   }
   return undefined;
 }
-/**
- * One `multipart/related` body: the metadata as JSON, then the media. Built
- * whole as bytes, never a stream: GoogleRequest.rawBody admits only strings
- * and byte arrays. An upload is a write and is never resent.
- */
 function multipart(
   metadata: JsonRecord,
   content: {
@@ -888,7 +716,6 @@ function multipart(
   body.set(tail, head.length + content.bytes.length);
   return { body, contentType: `multipart/related; boundary=${boundary}` };
 }
-// --- Tools ------------------------------------------------------------------------
 export function driveTools({
   id,
   connection,
@@ -902,10 +729,7 @@ export function driveTools({
   const uploadConnection = driveUploadConnection(options, id);
   const upload = driveClient(uploadConnection);
   const readOnly = { readOnlyHint: true } as const;
-  // Additive: creates something new that discloses nothing, and changes
-  // nothing that existed.
   const additive = { readOnlyHint: false, destructiveHint: false } as const;
-  // Overwrites, moves, trashes, or changes who can see a file.
   const destructive = { readOnlyHint: false, destructiveHint: true } as const;
   const filePath = (id: string) => `/files/${encodeURIComponent(id)}`;
   const list = (
@@ -915,7 +739,6 @@ export function driveTools({
     query: Record<string, string | number | boolean | undefined>,
     step?: string,
   ) =>
-    // The Drive query decides the rows: folder, search, corpus, drive, order.
     pageOf(ctx, "files", args, { tool, ...query }, (pageToken, pageSize) =>
       Effect.gen(function* () {
         const listing = asRecord(
@@ -939,7 +762,6 @@ export function driveTools({
           ids: asArray(listing["files"]).map((file) => String(asRecord(file)["id"] ?? "")),
           rows: asArray(listing["files"]).map((file) => projectFile(ctx, file)),
           next: nextToken(listing["nextPageToken"]),
-          // Drive's own truncation: it stopped before searching every corpus.
           extra: listing["incompleteSearch"] === true ? { incompleteSearch: true } : undefined,
         };
       }),
@@ -1004,8 +826,6 @@ export function driveTools({
       run: (args, ctx) =>
         Effect.gen(function* () {
           const folderId = String(args["folderId"]);
-          // A shared drive folder is listed within its drive, which Drive
-          // searches only when asked by id; the folder itself says which.
           let driveId: string | undefined;
           if (folderId !== "root") {
             const folder = decisionRecord(
@@ -1193,9 +1013,6 @@ export function driveTools({
       name: "create_file",
       description:
         "Create a Drive file from text or base64 content, or an empty one; convertTo makes a Google Doc, Sheet, or Slides file. Whoever can see its folder can see it.",
-      // Destructive though nothing is overwritten: a new file takes its
-      // folder's sharing, so content written into a shared folder is
-      // disclosed to everyone it is shared with, at once.
       annotations: destructive,
       contract: contracts.create_file,
       run: (args, ctx) =>
@@ -1252,8 +1069,6 @@ export function driveTools({
       name: "update_file_content",
       description:
         "Replace a Drive file's entire content with new text or base64 bytes; the old content survives only in Drive's version history. Keeps name, folder, and sharing.",
-      // Destructive: the whole content is overwritten. Drive keeps revisions
-      // for a while, but this connection offers no way back to one.
       annotations: destructive,
       contract: contracts.update_file_content,
       run: (args, ctx) =>
@@ -1279,8 +1094,6 @@ export function driveTools({
       name: "update_file",
       description:
         "Rename a Drive file or folder, or replace its description. Never its content, folder, or sharing: use update_file_content, move_file, or share_file.",
-      // Destructive: the old name or description is overwritten, and a
-      // rename can break what finds the file by name.
       annotations: destructive,
       contract: contracts.update_file,
       run: (args, ctx) =>
@@ -1296,9 +1109,6 @@ export function driveTools({
       writeSteps: { parents: "once", write: "once" },
       description:
         "Move a Drive file or folder into another folder or shared drive, out of the folder it is in now. Can change who has access to it. Moving an item into a shared drive can transfer its ownership to that drive.",
-      // Destructive: a file inherits sharing from its folder, so a move can
-      // revoke access granted through the old folder or grant it through the
-      // new one, and moving into a shared drive hands ownership to the drive.
       annotations: destructive,
       contract: contracts.move_file,
       run: (args, ctx) =>
@@ -1326,9 +1136,6 @@ export function driveTools({
       name: "copy_file",
       description:
         "Copy a Drive file into a new file, optionally renamed or in another folder. The copy is shared like its folder, not like the original; no folders.",
-      // Destructive though nothing is overwritten: the copy takes its
-      // destination folder's sharing, so a private file copied into a shared
-      // folder is disclosed — the same exposure move_file carries.
       annotations: destructive,
       contract: contracts.copy_file,
       run: (args, ctx) =>
@@ -1353,8 +1160,6 @@ export function driveTools({
       name: "trash_file",
       description:
         "Move a Drive file or folder to the trash, where Drive deletes it for good after 30 days; restore_file undoes it. Never deletes permanently itself.",
-      // Destructive: collaborators lose the file at once, and the trash
-      // empties itself.
       annotations: destructive,
       contract: contracts.trash_file,
       run: (args, ctx) =>
@@ -1366,7 +1171,6 @@ export function driveTools({
       name: "restore_file",
       description:
         "Restore (untrash) a trashed Drive file or folder to where it was. Cannot recover a file already deleted from the trash.",
-      // Additive: brings back exactly what was there, losing nothing.
       annotations: additive,
       contract: contracts.restore_file,
       run: (args, ctx) =>
@@ -1409,7 +1213,6 @@ export function driveTools({
                   query: {
                     ...ALL_DRIVES,
                     fields: PERMISSION_FIELDS,
-                    // Drive's default is to email; this connection's is not to.
                     sendNotificationEmail: notify,
                     emailMessage: args["emailMessage"],
                   },
@@ -1465,20 +1268,6 @@ export function driveTools({
   ];
   return declarations.map((declaration) => buildTool(connection, guarded(declaration)));
 }
-/**
- * The last word on size, around every tool and every way it can return:
- * whatever a handler built, a result past the call's `maxBytes` — or the
- * shared budget, for a tool without one — is refused rather than delivered.
- * Each source is budgeted where it is built, so this should never fire; when
- * it does, the caller learns why instead of a result execute_code cannot
- * receive.
- *
- * A write handler returns only from Google's recorded 2xx to its write — the
- * shared client throws on every other status, a redirect included, and on a
- * reply it could not read — so a write that gets here has applied, and only
- * here does this connection say so, pointing at a re-read rather than a
- * repeat.
- */
 function guarded(tool: DriveTool): DriveTool {
   return {
     ...tool,
@@ -1568,12 +1357,10 @@ function buildTool(connection: Connection, tool: DriveTool): ApiTool {
     : write(connection, { ...spec, destructive: tool.annotations.destructiveHint !== false });
 }
 
-/** Field selection narrows data, while size provenance remains result metadata. */
 function retainTruncated(source: unknown, selected: unknown): unknown {
   const truncated = asRecord(source)["truncated"];
   return truncated === undefined ? selected : { ...asRecord(selected), truncated };
 }
-/** Convert size reports before the final byte guard and field selection. */
 function standardResult(value: unknown): any {
   const all = new Set<string>();
   const normalize = (value: unknown, path = ""): any => {
@@ -1603,7 +1390,6 @@ function nextToken(value: unknown): string | undefined {
 }
 function decisionRecord(value: unknown): JsonRecord {
   if (!value || typeof value !== "object" || Array.isArray(value)) decisionFailure();
-  // A withheld key may have been mimeType/parents; absence cannot then mean a legitimate omission.
   for (const key of Object.keys(value)) {
     try {
       refuseWithheldValues(key, "Drive decision metadata", true);
@@ -1620,7 +1406,6 @@ function decisionFailure(): never {
     { retryable: false },
   );
 }
-/** Only safe response values are inspected; never recover the original decision inputs. */
 function decisionInputs(file: JsonRecord, keys: readonly string[]): void {
   for (const key of keys) {
     const value = file[key];

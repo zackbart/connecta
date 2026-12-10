@@ -1,6 +1,3 @@
-// The Google Forms connection. Delegation, subjects, and tokens live in
-// test/google-workspace-delegation.node.test.ts. This suite covers additional
-// behavior: refusals, cuts, declared keys, result bounds, and cursors.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { googleHarness } from "../../../test/fixtures/google-provider.js";
 import { createMetaTools } from "../../meta-tools.js";
@@ -17,13 +14,11 @@ const harness = googleHarness(forms, {
 const { calls, connection, call } = harness;
 
 describe("writing forms", () => {
-  // Kit writes on Node go through the owned transport that listen() installs.
   beforeEach(() => {
     installOwnedTransport();
   });
 
   it.each([
-    // 100 grids of 3,000 rows: every row's question id, ~4.5 MB of reply.
     [
       "drops question ids and keeps each created item's id",
       (index: number) => ({
@@ -37,7 +32,6 @@ describe("writing forms", () => {
         expect(result.replies[7]).toEqual({ createdItemId: "item7" });
       },
     ],
-    // Item ids too long for even the id-only reply: counts are what is left.
     [
       "keeps only counts when even the item ids cannot fit",
       (index: number) => ({ createItem: { itemId: `${index}-${"x".repeat(3_000)}`, questionId: ["q"] } }),
@@ -102,20 +96,32 @@ describe("writing forms", () => {
       expect(calls).toHaveLength(sent);
     },
   );
+
+  it("advises looking for the form before creating again only when a create may have landed", async () => {
+    const connector = connection();
+    harness.route = () => ({
+      status: 500,
+      body: { error: { code: 500, status: "INTERNAL", message: "Backend failed" } },
+    });
+    const uncertain = await call(connector, "create_form", { title: "Signup" }).catch((error) => error);
+    expect(uncertain).toMatchObject({ retryable: false });
+    expect(uncertain.message).toContain("create_form makes a new form on every call");
+
+    harness.route = () => ({
+      status: 400,
+      body: { error: { code: 400, status: "INVALID_ARGUMENT", message: "Bad title" } },
+    });
+    const refused = await call(connector, "create_form", { title: "Signup" }).catch((error) => error);
+    expect(refused.message).not.toContain("create_form makes a new form on every call");
+  });
 });
 
-// Every result must cross execute_code's host bridge, which refuses one
-// serialized host result over 256 KiB (`MAX_HOST_RESULT_BYTES` in
-// src/executors/quickjs-runtime.ts), as well as a direct call's inline cap.
-// A few large items and a grid force both outer-item and inner-question paging.
 describe("bounded form pages fit one host result (256 KiB)", () => {
   const BRIDGE_BYTES = 256 * 1024;
   const bridged = (value: unknown) => new TextEncoder().encode(JSON.stringify({ ok: true, value })).length;
 
-  /** Item ids in page order, a grid continued across pages counted once. */
   const itemIds = (pages: any[]) =>
     pages.flatMap((page) => page.items.filter((item: any) => !item.questionsFrom).map((item: any) => item.itemId));
-  /** Every question id one item returned, across every page, in order. */
   const rowsOf = (pages: any[], itemId: string) =>
     pages.flatMap((page) =>
       page.items
@@ -129,8 +135,6 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
     let cursor: string | undefined;
     do {
       const page = await call(connector, name, { ...args, ...(cursor ? { cursor } : {}) });
-      // The complete result, cursor included, inside the shared budget — and
-      // so inside the bridge, envelope and all.
       expect(jsonBytes(page)).toBeLessThanOrEqual(RESULT_BUDGET_BYTES);
       expect(bridged(page)).toBeLessThan(BRIDGE_BYTES);
 
@@ -172,7 +176,6 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
     expect(pages.length).toBeGreaterThan(1);
     expect(itemIds(pages)).toEqual([...Array.from({ length: 2 }, (_, index) => `i${index}`), "grid"]);
     expect(pages.every((page) => page.itemCount === 3)).toBe(true);
-    // The grid continues across pages until every row is out, each once.
     expect(rowsOf(pages, "grid")).toEqual(Array.from({ length: 750 }, (_, index) => `row${index}`));
     const parts = pages.flatMap((page) => page.items.filter((item: any) => item.itemId === "grid"));
     expect(parts.length).toBeGreaterThan(1);
@@ -181,7 +184,6 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
     expect(parts[1].questionsFrom).toBe(parts[0].questions.length);
     expect(parts.at(-1).moreQuestions).toBeUndefined();
 
-    // The retired raw argument is refused before dispatch.
     const raw = await call(connection(), "get_form", { formId: "huge", raw: true }).catch((error) => error);
     expect(raw).toMatchObject({ code: "invalid_args" });
 
@@ -223,7 +225,6 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
     const selected = await call(connector, "get_form", { formId: "huge", fields: ["title"] });
     expect(selected).toMatchObject({ title: "Huge", page: { hasMore: true } });
     expect(selected).not.toHaveProperty("items");
-    // Items are addressed by index; a page of a changed form would skip some.
     const first = await call(connection(), "get_form", { formId: "huge" });
     harness.route = () => ({ body: { ...form, revisionId: "00000010" } });
     await expect(
@@ -350,7 +351,6 @@ describe("bounded form pages fit one host result (256 KiB)", () => {
 });
 
 describe("list_responses resumes only on the page it was issued for", () => {
-  /** Twelve long answers each: two responses fill a page, a third does not. */
   const form = {
     formId: "f",
     revisionId: "1",
@@ -371,7 +371,6 @@ describe("list_responses resumes only on the page it was issued for", () => {
     ),
   });
 
-  /** Rows the responses route serves, read afresh on every list call. */
   let rows: string[] | (() => string[]) = [];
   beforeEach(() => {
     harness.route = (request) =>
@@ -381,27 +380,49 @@ describe("list_responses resumes only on the page it was issued for", () => {
   });
 
   it.each([
-    // Google promises no stable order: the anchor alone would continue after
-    // r1 here and return r0 again while skipping r2.
     ["reordered", ["r2", "r1", "r0", "r3", "r4"]],
     ["the anchor deleted", ["r0", "r2", "r3", "r4"]],
-  ])("refuses a page that came back %s, with restart guidance", async (_case, refetched) => {
-    rows = ["r0", "r1", "r2", "r3", "r4"];
-    const connector = connection();
-    const first = await call(connector, "list_responses", { formId: "f" });
-    rows = refetched;
-    const failure = await call(connector, "list_responses", { formId: "f", cursor: first.page.nextCursor }).catch(
-      (error) => error,
-    );
-    expect(failure).toMatchObject({ code: "conflict", retryable: false });
-    expect(failure.message).toContain("Start again without cursor");
-    expect(failure.message).toContain("submittedAfter");
-  });
+  ])(
+    "refuses a page that came back %s, with restart guidance, since Google keeps no stable response order",
+    async (_case, refetched) => {
+      rows = ["r0", "r1", "r2", "r3", "r4"];
+      const connector = connection();
+      const first = await call(connector, "list_responses", { formId: "f" });
+      rows = refetched;
+      const failure = await call(connector, "list_responses", { formId: "f", cursor: first.page.nextCursor }).catch(
+        (error) => error,
+      );
+      expect(failure).toMatchObject({ code: "conflict", retryable: false });
+      expect(failure.message).toContain("Start again without cursor");
+      expect(failure.message).toContain("submittedAfter");
+    },
+  );
 
   it("points a cut listed answer at get_response without promising it whole", async () => {
     rows = ["r0"];
     const listed = JSON.stringify(await call(connection(), "list_responses", { formId: "f" }));
     expect(listed).toContain("more characters truncated; read it with get_response, using questionIds if needed]");
     expect(listed).not.toContain("whole");
+  });
+
+  it("cuts a listed answer without leaving half a surrogate pair", async () => {
+    harness.route = (request) =>
+      request.url.pathname.endsWith("/responses")
+        ? {
+            body: {
+              responses: [
+                {
+                  responseId: "r0",
+                  answers: {
+                    q0: { questionId: "q0", textAnswers: { answers: [{ value: `${"a".repeat(1_999)}😀tail` }] } },
+                  },
+                },
+              ],
+            },
+          }
+        : { body: form };
+    const listed = await call(connection(), "list_responses", { formId: "f" });
+    expect(JSON.stringify(listed)).not.toMatch(/\\ud83d(?!\\ude00)/i);
+    expect(JSON.stringify(listed)).toContain("more characters truncated");
   });
 });

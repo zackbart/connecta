@@ -1,40 +1,4 @@
 import { skill } from "./skill.generated.js";
-/**
- * Google Sheets as the signed-in Workspace user: read a spreadsheet's shape
- * and its values, write, append, and clear values, create spreadsheets and
- * sheets, and use indexed discovery, details, reads and writes for reviewed
- * editor operations. Pinned against the Sheets API v4 Discovery contract
- * (https://developers.google.com/workspace/sheets/api/reference/rest).
- *
- * Whose spreadsheets. In delegation mode, access is a service account with domain-wide delegation
- * (`src/providers/_shared/google/`): deployment config maps the admitted
- * identity to a Workspace address, and each call mints, or reuses, a token as
- * that user. There is no per-user consent step, no operator credential slot,
- * and no argument that names an account. Sheets has no `users/me` root to
- * confine paths beneath, so the token is the confinement: a spreadsheet id
- * reaches exactly what that user could open in the Sheets UI, and nothing
- * more.
- *
- * What it will not do. Finding a spreadsheet by name is Google Drive's job —
- * the Sheets API has no list method — so this connection starts from an id.
- * It never moves, shares, or trashes a file, which are Drive's too.
- *
- * The safety classes. Reads are read-only. All writes use the host's
- * destructive route. Named create/add/append catalog entries retain their
- * explicit destructiveHint:false through the shared builder; approval
- * routing is unchanged. Named append is pinned to `INSERT_ROWS`; hatch append
- * may choose Google's `OVERWRITE`, which can replace cells below the table.
- * Structural batches can delete sheets, rows and protections.
- *
- * OAuth mode (`{ oauth, authScope }`) instead uses the downstream OAuth grant
- * of each connected Google account, or one shared account, with the same
- * scopes and tool surface (`src/providers/_shared/google/kit.ts`).
- *
- * Drift. Google publishes a credential-free Discovery document per API.
- * `src/providers/sheets/drift.json` records all 17 indexed methods, including those the named tools
- * call, and `pnpm run providers:check --provider sheets` reports a touched
- * contract that moved or a method that stopped accepting the scope below.
- */
 import { bearer } from "../../http/oauth.js";
 import { defineApiProvider } from "../../http/provider.js";
 import {
@@ -64,8 +28,6 @@ export type {
 
 /** Options for {@link sheets}: the shared Workspace delegation options. */
 export type SheetsOptions = GoogleWorkspaceOptions;
-
-// --- Construction -----------------------------------------------------------------
 
 /**
  * A maintained Google Sheets connection acting as each signed-in Workspace
@@ -144,8 +106,6 @@ export const sheets = defineApiProvider<SheetsOptions>({
     ],
     instructions: options.instructions,
     summary: "Load for spreadsheet A1 ranges, paged cells, RAW/USER_ENTERED writes and formatting.",
-    // Whose spreadsheets they are, how Drive finds them, and the cell-write
-    // meanings of null and "" are conventions no schema carries.
     required: true,
   }),
   idempotencyKey: false,

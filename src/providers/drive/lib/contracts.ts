@@ -1,4 +1,3 @@
-// Drive named tool contracts, kept separate from the workflow programs.
 import { routeDescription } from "../../../agent-routes.js";
 import { Schema } from "effect";
 import { Integer, isMinChars, isMaxChars } from "../../../http/json-schema.js";
@@ -8,7 +7,6 @@ const matchesPattern = (pattern: RegExp) =>
     toJsonSchema: () => ({ pattern: pattern.source }),
   });
 
-/** maxBytes on every read: a program receives the default; only a direct call raises it. */
 const MAX_BYTES_DESCRIPTION = routeDescription(
   (phrases) =>
     `Serialized bytes of the whole result; defaults to 196608${phrases.program ? `, what ${phrases.program} can receive` : ""}. Raise it, to 4194304, ${phrases.onlyDirectRead}.`,

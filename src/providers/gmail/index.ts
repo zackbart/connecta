@@ -1,35 +1,4 @@
 import { skill } from "./skill.generated.js";
-/**
- * Gmail, full read-write, as the signed-in Workspace user: search and read
- * mail; send, reply and forward; draft; relabel, archive, trash and
- * permanently delete; manage labels, filters and the vacation responder; and
- * reach every other mailbox setting through the indexed hatch. Hand-written
- * against the Gmail API v1 reference
- * (https://developers.google.com/workspace/gmail/api/reference/rest).
- *
- * Whose mailbox. In delegation mode, access is a service account with domain-wide delegation
- * (`src/providers/_shared/google/workspace.ts`): deployment config maps the admitted
- * identity to a Workspace address, and each call mints, or reuses, a token as
- * that user. There is no per-user consent step, no operator credential slot,
- * and no argument that names a mailbox — the transport is confined beneath
- * `users/me`, so the token's subject is the only mailbox any request reaches.
- *
- * Why full access. Owners want an agent to work the mailbox as a person
- * does, so the connection requests `https://mail.google.com/` (the only scope
- * admitting permanent deletion) and both settings scopes. Every write is
- * classified as one, and sends and permanent deletes are destructive and say
- * so; the host owns approval. A deployment that wants less marks the
- * connection `readOnly` or exposes only chosen tools through its pools.
- *
- * OAuth mode (`{ oauth, authScope }`) instead uses the downstream OAuth grant
- * of each connected Google account, or one shared account, with the same
- * scopes and tool surface (`src/providers/_shared/google/kit.ts`).
- *
- * Drift. Google publishes a credential-free Discovery document per API.
- * `src/providers/gmail/drift.json` records the frozen inventory and the methods the tools
- * call, and `pnpm run providers:check --provider gmail` reports a touched
- * contract that moved or a method that stopped accepting the scopes below.
- */
 import { bearer } from "../../http/oauth.js";
 import { defineApiProvider } from "../../http/provider.js";
 import {
@@ -58,8 +27,6 @@ export type {
   GoogleWorkspaceSubject,
 } from "../_shared/google/workspace.js";
 export type GmailOptions = GoogleWorkspaceOptions;
-
-// --- Construction -----------------------------------------------------------------
 
 /**
  * A maintained, full read-write Gmail connection acting as each signed-in

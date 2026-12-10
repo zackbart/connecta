@@ -1,33 +1,4 @@
 import { skill } from "./skill.generated.js";
-/**
- * Google People, as the signed-in Google user: the user's own contacts and
- * contact groups, "Other contacts" Gmail saved from interactions, the user's
- * own profile (`people/me`), and in Google Workspace the organization
- * directory. Hand-written against the People API v1 reference
- * (https://developers.google.com/people/api/rest).
- *
- * Whose contacts. In delegation mode, access is a service account with
- * domain-wide delegation (`src/providers/_shared/google/`): deployment config
- * maps the admitted identity to a Workspace address, and each call mints, or
- * reuses, a token as that user. The People API has no per-user path to
- * confine beneath, so the token's subject decides what a request reaches:
- * exactly that person's contacts and the directory their domain shows them.
- * OAuth mode (`{ oauth, authScope }`) instead uses the downstream OAuth grant
- * of each connected Google account, or one shared account, with the same
- * scopes and tool surface (`src/providers/_shared/google/kit.ts`).
- *
- * Privacy. Contacts are personal data. Addresses, birthdays, notes, events,
- * external ids, genders, relations and custom fields
- * ({@link PEOPLE_SENSITIVE_FIELDS}) leave every result unless the deployment
- * sets `sensitiveFields: "return"`; no tool argument can ask for them. Photo
- * destinations and other applications' private client data are always
- * withheld.
- *
- * Drift. Google publishes a credential-free Discovery document per API.
- * `src/providers/people/drift.json` records the methods the tools call, and
- * `pnpm run providers:check --provider people` reports a touched contract
- * that moved or a method that stopped accepting the scopes below.
- */
 import { keys, optionsOf } from "../../config-schema.js";
 import { bearer } from "../../http/oauth.js";
 import { defineApiProvider } from "../../http/provider.js";
@@ -70,15 +41,12 @@ export type PeopleOptions = GoogleWorkspaceOptions & {
   sensitiveFields?: "drop" | "return";
 };
 
-/** The closed options people() accepts; see `assertKnownOptions`. */
 const PEOPLE_OPTIONS = optionsOf<PeopleOptions>()({
   ...GOOGLE_WORKSPACE_OPTIONS.shape,
   ...keys("sensitiveFields"),
 });
 
 const sensitiveFields = (options: Readonly<PeopleOptions>) => sensitiveFieldsOption("people", options.sensitiveFields);
-
-// --- Construction -----------------------------------------------------------------
 
 /**
  * A maintained Google People connection acting as each signed-in Workspace
@@ -130,8 +98,6 @@ export const people = defineApiProvider<PeopleOptions>({
   vendor: PeopleApi,
   baseUrl: (options) => options.baseUrl?.trim() || PEOPLE_API_BASE_URL,
   maxResponseBytes: PEOPLE_MAX_RESPONSE_BYTES,
-  // The delegated token: the subject resolves per call, and the service
-  // account mints as that user. The key was checked at construction.
   grant: (options) => googleDelegatedGrant(PEOPLE, "people", options),
   grantRenewal: GOOGLE_GRANT_RENEWAL,
   oauth: (options) => googleOAuth(PEOPLE, "people", options, [options.baseUrl?.trim() || PEOPLE_API_BASE_URL]),
@@ -155,8 +121,6 @@ export const people = defineApiProvider<PeopleOptions>({
     ],
     instructions: options.instructions,
     summary: "Load to resolve people to emails and phones across contacts, other contacts and the Workspace directory.",
-    // Required: which of three address books answers a question, and the
-    // etag-guarded replace semantics of edits, are conventions no schema carries.
     required: true,
   }),
   idempotencyKey: false,

@@ -1,4 +1,3 @@
-// Real Effect declarations for Gmail's curated surface. MIME interpretation stays in tools.ts.
 import { routeDescription } from "../../../agent-routes.js";
 import { Schema } from "effect";
 import { Integer, isMinChars, isMaxChars } from "../../../http/json-schema.js";
