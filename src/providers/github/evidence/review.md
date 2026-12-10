@@ -9,7 +9,8 @@
 - `pull_requests:read`: [pull requests](https://docs.github.com/en/rest/pulls/pulls), [reviews](https://docs.github.com/en/rest/pulls/reviews), [review comments](https://docs.github.com/en/rest/pulls/comments). PR commits need this, not `contents:read`.
 - `contents:read`: [commits](https://docs.github.com/en/rest/commits/commits), [contents](https://docs.github.com/en/rest/repos/contents), [releases](https://docs.github.com/en/rest/releases/releases).
 - `actions:read`: [workflows](https://docs.github.com/en/rest/actions/workflows), [runs](https://docs.github.com/en/rest/actions/workflow-runs), [jobs](https://docs.github.com/en/rest/actions/workflow-jobs).
-- `checks:read` and `statuses:read`: [permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps#repository-permissions-for-checks).
+- `checks:read`: [checks permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps#repository-permissions-for-checks).
+- `statuses:read`: [commit statuses permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps#repository-permissions-for-commit-statuses).
 
 ## Vendor behavior
 

@@ -22,7 +22,7 @@ are hand-declared from the primary sources below.
 
 - Minor versions 1–74 are ignored from 2025-08-01, so requests send 75 ([announcement](https://medium.com/intuitdev/changes-to-our-accounting-api-that-may-impact-your-application-c330bd1a06f5)).
 - Modernized report responses can reorder rows, add section types and leave values blank, so no metric occupies a fixed column ([report migration](https://medium.com/intuitdev/upcoming-changes-to-reports-apis-5083ec9aadce)).
-- 500 requests per minute per company, 10 per second per company and app, and a 60-second wait after 429 ([limits](https://developer.intuit.com/quickbooks-online/docs/learn/limits-and-throttles)).
+- 500 requests per minute per company, 10 per second per company and app, and a 60-second wait after 429 ([limits](https://static.developer.intuit.com/output_html/qbo/docs/learn/limits-and-throttles.html)).
 
 ## Writes
 
