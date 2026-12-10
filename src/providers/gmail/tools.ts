@@ -2218,8 +2218,7 @@ function standardResult(value: unknown, tool: GmailToolName): JsonRecord {
                 : key.replace("Omitted", "") + "[]",
             ),
           );
-      } else if (key === "nextCursor" && child === null) {
-      } else out[key] = visit(child, target(key));
+      } else if (key !== "nextCursor" || child !== null) out[key] = visit(child, target(key));
     }
     return out;
   };
