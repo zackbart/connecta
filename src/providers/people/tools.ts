@@ -13,7 +13,7 @@ import type { Connection } from "../../http/vendor.js";
 import { Operation } from "../../runtime/call.js";
 import { redactSentSecrets } from "../../sent-secrets.js";
 import type { ConnectorContext } from "../../types.js";
-import { asArray, asRecord, compact } from "../_shared/json.js";
+import { asArray, asRecord, compact, text } from "../_shared/json.js";
 import { googleClient, googleFailureMessage, googleOutcomeOf, type GoogleRequest } from "../_shared/google/kit.js";
 import { jsonBytes, RESULT_BUDGET_BYTES } from "../_shared/google/result-size.js";
 import { PEOPLE_SENSITIVE_FIELDS } from "./lib/constants.js";
@@ -219,10 +219,6 @@ function contactBody(args: JsonRecord): JsonRecord {
 }
 
 // --- Projection -------------------------------------------------------------------
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 /** Cut text at `max` characters and say so in it, after replacing every secret the request sent. */
 function capped(ctx: ConnectorContext, whole: string, max: number, remedy: string): string {

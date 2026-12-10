@@ -1,4 +1,4 @@
-import { asRecord, asArray, compact } from "../_shared/json.js";
+import { asRecord, asArray, compact, text } from "../_shared/json.js";
 // Forms projections and revision-checked workflows on the standard provider kit.
 import { Effect, Option, Schema } from "effect";
 import type { ApiTool } from "../../connectors/api-connector.js";
@@ -47,10 +47,6 @@ const MAX_REQUESTS = 100;
 const PAGE_RESERVE_BYTES = 4 * 1024;
 
 type JsonRecord = Record<string, any>;
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;

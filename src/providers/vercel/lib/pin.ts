@@ -1,4 +1,5 @@
 // Deployment confinement, separate from Vercel's optional routing default.
+import { record } from "../../_shared/json.js";
 import { Effect } from "effect";
 import { ConnectorCallError } from "../../../errors.js";
 import { Refusal, type HttpFailure } from "../../../http/errors.js";
@@ -35,8 +36,6 @@ export function pinOptions(options: Readonly<VercelTokenOptions>): Readonly<Verc
   settings.set(options, snapshot);
   return snapshot;
 }
-const object = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const fail = (reason: string): never => {
   throw new ConnectorCallError(
     "provider_permission_denied",
@@ -115,7 +114,7 @@ function at(value: unknown, path: string): unknown[] {
   const [head = "", ...tail] = path.split(".");
   const array = head.endsWith("[]"),
     key = array ? head.slice(0, -2) : head;
-  const next = key ? object(value)[key] : value;
+  const next = key ? record(value)[key] : value;
   if (next === undefined) return [];
   if (array) {
     if (!Array.isArray(next)) fail("A resource reference list is malformed.");
@@ -154,7 +153,7 @@ export function pinQuery(index: OperationIndex, call: RestCall, pin: VercelTeamP
   for (const path of bodySelectors)
     for (const value of at(call.body, path))
       if (scalar(value) !== pin.teamId) fail("A body team selector is outside the deployment pin.");
-  for (const key of Object.keys(object(call.body)))
+  for (const key of Object.keys(record(call.body)))
     if (selectorName(key) === "teamid" && key !== "teamId") fail("Ambiguous body team selector.");
   return route === "query-team" ? { ...call.query, teamId: pin.teamId } : call.query;
 }
@@ -245,7 +244,7 @@ export function pinAdmission(
     if (call.query["slug"] !== undefined) {
       const answer = yield* lookup(`/v2/teams/${pin.teamId}`, "/v2/teams/{teamId}");
       yield* checked(() => {
-        const data = object(answer.data);
+        const data = record(answer.data);
         if (data["id"] !== pin.teamId || data["slug"] !== call.query["slug"])
           fail("The team slug does not belong to the pinned team.");
       });
@@ -253,7 +252,7 @@ export function pinAdmission(
     for (const project of refs.projects) {
       const answer = yield* lookup(`/v9/projects/${encodeURIComponent(project)}`, "/v9/projects/{idOrName}");
       yield* checked(() => {
-        const data = object(answer.data);
+        const data = record(answer.data);
         if (typeof data["id"] !== "string" || !data["id"] || data["accountId"] !== pin.teamId)
           fail("Project ownership is foreign, missing, or malformed.");
       });
@@ -261,13 +260,13 @@ export function pinAdmission(
     for (const deployment of refs.deployments) {
       const answer = yield* lookup(`/v13/deployments/${encodeURIComponent(deployment)}`, "/v13/deployments/{idOrUrl}");
       yield* checked(() => {
-        const data = object(answer.data);
+        const data = record(answer.data);
         if (
           typeof data["id"] !== "string" ||
           !data["id"] ||
           data["ownerId"] !== pin.teamId ||
           (data["teamId"] !== undefined && data["teamId"] !== pin.teamId) ||
-          (object(data["team"])["id"] !== undefined && object(data["team"])["id"] !== pin.teamId)
+          (record(data["team"])["id"] !== undefined && record(data["team"])["id"] !== pin.teamId)
         )
           fail("Deployment ownership is foreign, missing, or malformed.");
       });
@@ -279,7 +278,7 @@ export function readPinnedTeam(connection: Connection, pin: VercelTeamPin) {
   return connection.sendPath({ method: "GET", path: `/v2/teams/${pin.teamId}`, template: "/v2/teams/{teamId}" }).pipe(
     Effect.flatMap((answer) =>
       checked(() => {
-        const data = object(answer.data);
+        const data = record(answer.data);
         if (data["id"] !== pin.teamId || typeof data["slug"] !== "string" || !data["slug"])
           fail("The pinned team's identity is missing or malformed.");
         return data;

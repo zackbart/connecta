@@ -11,6 +11,7 @@
 // deep as that schema is closed, so a path outside the declared contract is
 // refused before anything is sent. A declared path the response happens to
 // lack is never refused: absent optional values and empty lists are ordinary.
+import { isRecord } from "../json-record.js";
 import { Schema } from "effect";
 import { ConnectorCallError } from "../errors.js";
 import type { JsonSchema } from "../types.js";
@@ -46,10 +47,6 @@ export function fieldsInput(description: string) {
     .annotate({ description });
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 /** A dot path's property names; `a[].b` and `a.b` both select `b` in each item of `a`. */
 const segments = (path: string) => path.replace(/\[\](?=\.|$)/g, "").split(".");
 
@@ -63,14 +60,14 @@ const segments = (path: string) => path.replace(/\[\](?=\.|$)/g, "").split(".");
  * declared properties of the result or item as its closed set.
  */
 function propertiesAt(node: unknown, into: Map<string, unknown[]>, root: boolean): boolean {
-  if (!record(node)) return node === false;
+  if (!isRecord(node)) return node === false;
   const additional = node["additionalProperties"];
   if ("$ref" in node || "allOf" in node || (additional !== undefined && additional !== false)) return false;
   const branches = [node["anyOf"], node["oneOf"]].flatMap((value) => (Array.isArray(value) ? value : []));
   if (!branches.every((branch) => propertiesAt(branch, into, root))) return false;
   if (node["items"] !== undefined && !propertiesAt(node["items"], into, root)) return false;
   const properties = node["properties"];
-  if (record(properties)) {
+  if (isRecord(properties)) {
     for (const [name, child] of Object.entries(properties)) into.set(name, [...(into.get(name) ?? []), child]);
     return root || additional === false;
   }
@@ -175,7 +172,7 @@ export function selectFields(data: unknown, fields: readonly string[] | undefine
   if (!fields?.length) return data;
   const pick = (value: unknown, paths: readonly string[]): unknown => {
     if (Array.isArray(value)) return value.map((item) => pick(item, paths));
-    if (!record(value)) return value;
+    if (!isRecord(value)) return value;
     const children = new Map<string, string[]>();
     for (const path of paths) {
       const [key, ...tail] = segments(path);
@@ -193,7 +190,7 @@ export function selectFields(data: unknown, fields: readonly string[] | undefine
 const empty = (value: unknown) =>
   value === null ||
   value === undefined ||
-  (Array.isArray(value) ? value.length === 0 : record(value) && !Object.keys(value).length);
+  (Array.isArray(value) ? value.length === 0 : isRecord(value) && !Object.keys(value).length);
 
 /** Warning bounds: each warning's characters, the count kept, and every kept warning's characters together. */
 export const WARNING_BUDGET = { chars: 512, warnings: 10, totalChars: 4096 } as const;
@@ -264,13 +261,13 @@ export function fieldsMisses(
     const path = segments(field);
     let values = flat([data]);
     for (const [depth, name] of path.entries()) {
-      const holders = values.filter((value) => record(value) && Object.hasOwn(value, name));
+      const holders = values.filter((value) => isRecord(value) && Object.hasOwn(value, name));
       if (holders.length) {
         values = flat(holders.map((value) => (value as Record<string, unknown>)[name]));
         continue;
       }
       // Selection keeps a scalar or null a path runs past, so only an object lacking the key is a miss.
-      if (!values.some(record)) return [];
+      if (!values.some(isRecord)) return [];
       const prefix = path.slice(0, depth);
       const names = [
         ...new Set(

@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import { Effect } from "effect";
 import { operationActivity } from "./operation-activity.js";
 import { SkillLookupError, SkillRequestError } from "./skills.js";
@@ -96,9 +97,7 @@ const dec = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
 export function jsonResult(obj: unknown, text = JSON.stringify(obj)): ToolResult {
   return {
     content: [{ type: "text", text }],
-    ...(obj !== null && typeof obj === "object" && !Array.isArray(obj)
-      ? { structuredContent: obj as Record<string, unknown> }
-      : {}),
+    ...(isRecord(obj) ? { structuredContent: obj } : {}),
   };
 }
 

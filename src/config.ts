@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import type { ClassificationOverride } from "./tool-safety.js";
 import { registerAgentDescriptions } from "./agent-description.js";
 // ConnectaConfig as one schema.
@@ -44,13 +45,10 @@ import type { Connector, Executor, InboundAuth, KVStorage, Logger } from "./type
 import { CONNECTA_VERSION } from "./version.js";
 import { isWorkspaceAddress } from "./workspace-address.js";
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 const STORAGE_METHODS = ["get", "set", "delete", "list", "compareAndSet"] as const;
 
 const hasMethods = (value: unknown, methods: readonly string[]): boolean =>
-  isObject(value) && methods.every((method) => typeof value[method] === "function");
+  isRecord(value) && methods.every((method) => typeof value[method] === "function");
 
 /** An absolute http(s) URL without credentials; a request's Host never substitutes for it. */
 function httpUrl(value: unknown, path: string): void {
@@ -454,13 +452,13 @@ const connectaConfig = {
     array(
       opaque<Connector>({
         check: (value, path) => {
-          if (isObject(value) && Object.hasOwn(value, "approval")) {
+          if (isRecord(value) && Object.hasOwn(value, "approval")) {
             throw new ConfigError(
               `${path}.approval was removed; the MCP client owns approval. Set readOnly: true to refuse writes.`,
             );
           }
           if (
-            !isObject(value) ||
+            !isRecord(value) ||
             typeof value.id !== "string" ||
             typeof value.listTools !== "function" ||
             typeof value.callTool !== "function"
@@ -483,7 +481,7 @@ const connectaConfig = {
       const list = Array.isArray(value) ? value : [value];
       list.forEach((provider, index) => {
         if (
-          !isObject(provider) ||
+          !isRecord(provider) ||
           typeof provider.kind !== "string" ||
           typeof provider.authorize !== "function" ||
           ["recognizesCredential", "handleMetadata", "challenge"].some(
@@ -585,7 +583,7 @@ const connectaConfig = {
             "memoryStorage() in tests. Workers KV is not supported: it is eventually " +
             "consistent and cannot compare-and-set.",
         );
-      if (!isObject(value) || !isObject(value.capabilities) || value.capabilities.absoluteExpiry !== true) {
+      if (!isRecord(value) || !isRecord(value.capabilities) || value.capabilities.absoluteExpiry !== true) {
         throw new ConfigError(
           `${path} must declare capabilities.absoluteExpiry: true and honor expiresAtMs on set and compareAndSet. ` +
             "Upgrade the storage adapter before declaring this capability.",
@@ -626,7 +624,7 @@ const connectaConfig = {
   /** Optional recorder and reader, created by activityHistory() from /activity. */
   activity: opaque<ActivityModule>({
     check: (value) => {
-      if (!isObject(value) || typeof value.recordTool !== "function") {
+      if (!isRecord(value) || typeof value.recordTool !== "function") {
         throw new ConfigError("ConnectaConfig.activity must be created with activityHistory(...)");
       }
     },
@@ -675,10 +673,10 @@ const connectaConfig = {
   /** Optional agent tokens for the declared `agents`, created by accessTokens() from /auth/access-tokens. */
   accessTokens: opaque<AccessTokensModule>({
     check: (value) => {
-      const auth = isObject(value) ? value.auth : undefined;
+      const auth = isRecord(value) ? value.auth : undefined;
       if (
         !hasMethods(value, ["handle", "slots", "forAgents"]) ||
-        !isObject(auth) ||
+        !isRecord(auth) ||
         typeof auth.authorize !== "function" ||
         auth.interactiveOperator
       ) {
@@ -724,7 +722,7 @@ const connectaConfig = {
   /** Deployment metadata exposed by /health (for example a Worker version). */
   deploymentInfo: opaque<Record<string, unknown>>({
     check: (value, path) => {
-      if (!isObject(value)) throw new ConfigError(`${path} must be an object.`);
+      if (!isRecord(value)) throw new ConfigError(`${path} must be an object.`);
     },
   }),
   /**

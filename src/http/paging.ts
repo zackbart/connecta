@@ -1,4 +1,4 @@
-import { bytesToHex, decodeBase64url } from "../bytes.js";
+import { bytesToHex, decodeBase64url, encodeBase64url } from "../bytes.js";
 // Provider kit. Unreachable from src/index.ts.
 //
 // List tools take one page at a time. Lookahead detects an extra row; bound
@@ -128,7 +128,7 @@ export const boundCursor = {
       const binding = yield* ContinuationBinding;
       const claims = new TextEncoder().encode(canonicalJson([2, binding.connection, binding.principal, d, cursor]));
       const mac = yield* Effect.promise(() => crypto.subtle.sign("HMAC", key, claims));
-      const m = base64urlBytes(new Uint8Array(mac));
+      const m = encodeBase64url(new Uint8Array(mac));
       return encode(JSON.stringify({ v: 2, d, c: cursor, m }));
     });
   },
@@ -160,7 +160,7 @@ export const boundCursor = {
         canonicalJson([record.v, binding.connection, binding.principal, record.d, record.c]),
       );
       const valid = yield* Effect.promise(() => crypto.subtle.verify("HMAC", key, mac, claims));
-      if (!valid || base64urlBytes(mac) !== record.m) {
+      if (!valid || encodeBase64url(mac) !== record.m) {
         return yield* Effect.fail(new Refusal({ error: new ConnectorCallError("invalid_args", STRAY_CURSOR) }));
       }
       return record.c;
@@ -180,11 +180,5 @@ function digest(tool: string, args: Readonly<Record<string, unknown>>): Effect.E
 }
 
 function base64url(text: string): string {
-  return base64urlBytes(new TextEncoder().encode(text));
-}
-
-function base64urlBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return encodeBase64url(new TextEncoder().encode(text));
 }

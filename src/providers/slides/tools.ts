@@ -1,5 +1,5 @@
 import { routePhrases } from "../../agent-routes.js";
-import { asRecord, asArray, compact } from "../_shared/json.js";
+import { asRecord, asArray, compact, text } from "../_shared/json.js";
 import { decodeBase64url } from "../../bytes.js";
 // Google Slides named workflows on real kit schemas, with bound content continuation.
 import { Effect, Option, Schema } from "effect";
@@ -142,10 +142,6 @@ const COMMENT_DECK_FIELDS =
 const COMMENT_PAGE_FIELDS = "objectId,revisionId,commentsViewMode,comments,commentAnchors";
 
 type JsonRecord = Record<string, any>;
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
 
 function editUrl(presentationId: string): string {
   return `https://docs.google.com/presentation/d/${encodeURIComponent(presentationId)}/edit`;

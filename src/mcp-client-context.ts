@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, type ServerContext } from "@modelcontextprotocol/server";
 import type { ActivityRequestContext } from "./activity.js";
 
@@ -29,8 +30,8 @@ export function bindMcpClient(
   const info = envelope?.[CLIENT_INFO_META_KEY];
   delete client.clientCapabilities;
   delete client.clientInfo;
-  if (capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)) {
-    client.clientCapabilities = ownCapabilities(capabilities as Record<string, unknown>);
+  if (isRecord(capabilities)) {
+    client.clientCapabilities = ownCapabilities(capabilities);
   }
   if (
     info &&

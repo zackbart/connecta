@@ -1,5 +1,6 @@
 import { codePoints } from "../../../http/json-schema.js";
 import type { Connection } from "../../../http/vendor.js";
+import { record } from "../../_shared/json.js";
 import { googleBatchGuard, googleHatchBinding } from "../../_shared/google/hatch.js";
 import { OperationIndex } from "../../_shared/rest/operation-index.js";
 import type { RestCall } from "../../_shared/rest/kit.js";
@@ -37,9 +38,6 @@ function sheetsPath(path: string): string {
   if (/%3a(?:append|clear)$/i.test(range)) return path;
   return `${match[1]}${range.replace(/%3a/gi, ":")}${action}`;
 }
-
-const record = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
 /** Same scalar, range and write-cell ceilings as the named workflows, including filter-selected writes. */
 function sheetsRequestProblem(call: Pick<RestCall, "method" | "op" | "query" | "body" | "params">): string | undefined {

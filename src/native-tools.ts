@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import { resolvedConnectorGuides } from "./skills.js";
 import { bytesToHex } from "./bytes.js";
 import { routeNames } from "./agent-routes.js";
@@ -287,10 +288,6 @@ const IGNORED_KEYWORDS = new Set([
 const MAX_DECLARATION_NODES = 256;
 const declarations = new WeakMap<JsonSchema, Map<string, boolean>>();
 
-function plainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function mayDeclare(schema: JsonSchema | undefined, key: string): boolean {
   if (schema === undefined) return false;
   let known = declarations.get(schema);
@@ -309,13 +306,13 @@ function provablyUndeclared(root: JsonSchema, key: string): boolean {
   while (pending.length > 0) {
     const node = pending.pop();
     if (typeof node === "boolean" || visited.has(node)) continue;
-    if (!plainObject(node) || visited.size === MAX_DECLARATION_NODES) return false;
+    if (!isRecord(node) || visited.size === MAX_DECLARATION_NODES) return false;
     visited.add(node);
     for (const [keyword, operand] of Object.entries(node)) {
       if (IGNORED_KEYWORDS.has(keyword) || keyword.startsWith("x-")) continue;
       switch (keyword) {
         case "properties":
-          if (!plainObject(operand) || Object.hasOwn(operand, key)) return false;
+          if (!isRecord(operand) || Object.hasOwn(operand, key)) return false;
           break;
         case "required":
           if (!Array.isArray(operand) || operand.includes(key)) return false;

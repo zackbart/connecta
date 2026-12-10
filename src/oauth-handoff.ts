@@ -1,4 +1,4 @@
-import { decodeBase64url, sha256Hex } from "./bytes.js";
+import { decodeBase64url, encodeBase64url, sha256Hex } from "./bytes.js";
 import { upwardStep } from "./upward.js";
 import { authCall, authInvoke, authFlow, authStorage, authValue, registerAuth } from "./auth/native.js";
 import { runEdge } from "./runtime/run.js";
@@ -71,9 +71,7 @@ function decodeHandoff(value: string): Handoff {
 }
 
 function encodeSegment(value: string): string {
-  let binary = "";
-  for (const byte of new TextEncoder().encode(value)) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return encodeBase64url(new TextEncoder().encode(value));
 }
 
 function decodeSegment(value: string): string {

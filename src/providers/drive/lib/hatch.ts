@@ -1,4 +1,5 @@
 // Full frozen inventory; every callable method has a literal reviewed verdict.
+import { record } from "../../_shared/json.js";
 import { googlePageToken } from "../../../http/hatch-paging.js";
 import { googleHatchBinding } from "../../_shared/google/hatch.js";
 import { OperationIndex } from "../../_shared/rest/operation-index.js";
@@ -117,10 +118,7 @@ function guard(call: RestCall): string | undefined {
     if (Object.hasOwn(call.query, name))
       return `${name} is outside the Drive hatch: explicit ownership transfer and administrator authority are unavailable. Moving an item into a shared drive can still transfer its ownership to that drive.`;
   if (call.method === "GET" || call.method === "DELETE") return undefined;
-  const body =
-    call.body && typeof call.body === "object" && !Array.isArray(call.body)
-      ? (call.body as Record<string, unknown>)
-      : {};
+  const body = record(call.body);
   if (call.op.path.endsWith("/permissions/{permissionId}")) {
     if (Object.keys(body).some((key) => !["role", "allowFileDiscovery", "expirationTime"].includes(key)))
       return "Only role, allowFileDiscovery and expirationTime may change; use update_permission for the named workflow.";

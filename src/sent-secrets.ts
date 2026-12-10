@@ -1,3 +1,4 @@
+import { isRecord } from "./json-record.js";
 import { authCall, authMethod } from "./auth/native.js";
 import { Effect } from "effect";
 // Credentials and submitted private argument values used by one upstream request. Memory
@@ -2697,7 +2698,7 @@ function withRequestIds(
 ): unknown {
   if (!requestIds?.size) return projected;
   const restore = (message: unknown, copy: unknown) => {
-    if (!isObject(message) || !isObject(copy)) return;
+    if (!isRecord(message) || !isRecord(copy)) return;
     const { jsonrpc, id } = message as { jsonrpc?: unknown; id?: unknown };
     if (jsonrpc !== "2.0" || (typeof id !== "string" && typeof id !== "number") || !requestIds.has(id)) return;
     if (Object.hasOwn(message, "result") === Object.hasOwn(message, "error")) return;
@@ -2707,9 +2708,6 @@ function withRequestIds(
   else if (Array.isArray(projected)) sent.forEach((message, index) => restore(message, projected[index]));
   return projected;
 }
-
-const isObject = (value: unknown): value is object =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 
 export function sentSecretsFor(ctx: ConnectorContext): SentSecrets {
   return viewSecrets(ctx);

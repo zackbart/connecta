@@ -3,7 +3,8 @@ import { Effect, Schema } from "effect";
 import { read } from "../../http/tools.js";
 import type { Connection } from "../../http/vendor.js";
 import type { RestCall } from "../_shared/rest/kit.js";
-import { connectedAccount, record, text, sendStripe, stripeIndex } from "./api.js";
+import { nonBlankText, record } from "../_shared/json.js";
+import { connectedAccount, sendStripe, stripeIndex } from "./api.js";
 import type { StripeApiKeyOptions } from "./index.js";
 const NullableText = Schema.Union([Schema.String, Schema.Null]);
 const NullableFlag = Schema.Union([Schema.Boolean, Schema.Null]);
@@ -46,9 +47,9 @@ export function stripeTools({
               dashboard = record(record(account["settings"])["dashboard"]);
             return {
               accountId: String(account["id"] ?? ""),
-              name: text(profile["name"]) ?? text(dashboard["display_name"]) ?? null,
-              country: text(account["country"]) ?? null,
-              defaultCurrency: text(account["default_currency"]) ?? null,
+              name: nonBlankText(profile["name"]) ?? nonBlankText(dashboard["display_name"]) ?? null,
+              country: nonBlankText(account["country"]) ?? null,
+              defaultCurrency: nonBlankText(account["default_currency"]) ?? null,
               mode: options.mode,
               livemode: options.mode === "production",
               connectedAccount: connectedAccount(options) ?? null,

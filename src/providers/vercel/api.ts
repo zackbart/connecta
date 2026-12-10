@@ -1,4 +1,4 @@
-import { isRecord } from "../_shared/json.js";
+import { nonBlankText, record } from "../_shared/json.js";
 // Vercel's pinned contract, authentication, failures and value-safety boundary.
 import { Effect, Schema } from "effect";
 import { ConnectorCallError, tokenPrefix } from "../../errors.js";
@@ -37,14 +37,6 @@ const READ_POSTS: readonly RestReadPost[] = [
 ];
 
 export type JsonRecord = Record<string, unknown>;
-
-export function record(value: unknown): JsonRecord {
-  return isRecord(value) ? value : {};
-}
-
-export function text(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
 
 export function invalid(message: string): never {
   throw new ConnectorCallError("invalid_args", message);
@@ -115,9 +107,11 @@ export const vercelErrors: VendorErrors = {
   detail: ({ body, status, withheld, facts }) => {
     const root = record(withholdEmbeddedUrlsIn(body));
     const error = record(root["error"]);
-    const code = text(error["code"]);
+    const code = nonBlankText(error["code"]);
     const message =
-      text(error["message"])?.trim() ?? text(root["message"])?.trim() ?? `Vercel returned HTTP ${status}.`;
+      nonBlankText(error["message"])?.trim() ??
+      nonBlankText(root["message"])?.trim() ??
+      `Vercel returned HTTP ${status}.`;
     const reviewed = withheld ? facts["code"] : reviewedCode(code);
     const detail =
       tokenPrefix(code ? `Vercel ${code}: ${message}` : message, 1_000) || `Vercel returned HTTP ${status}.`;
@@ -488,7 +482,11 @@ export const probe = {
     if (pin) return `Authenticated for pinned team ${pin.teamId}.`;
     const payload = record(data);
     const user = record(payload["user"] ?? payload);
-    const identity = text(user["username"]) ?? text(user["email"]) ?? text(user["name"]) ?? text(user["id"]);
+    const identity =
+      nonBlankText(user["username"]) ??
+      nonBlankText(user["email"]) ??
+      nonBlankText(user["name"]) ??
+      nonBlankText(user["id"]);
     return `Authenticated as ${identity ?? "a Vercel user"}.`;
   },
   failure: (error: ConnectorCallError) => ({
