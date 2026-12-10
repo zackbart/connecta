@@ -292,7 +292,9 @@ One checklist item is one PR; reference its owning issue in the body.
 The orchestrator squash-merges clean, green PRs with the PR title as summary and deletes the branch.
 Deployments, advisory publication and npm publishing require the owner's authorization
 for that release or operation. Authorization given in the session remains valid.
-Bundle cap moves need no owner approval and are not raised with the owner. When a
-change passes a cap in `scripts/bundle-budget.json`, set it from CI's measurement
-of the PR plus about 350 B of headroom, and add a dated note naming the change and
-its measured size.
+Bundle caps in `scripts/bundle-budget.json` are ceilings, not ratchets: about twice
+each entry's size when set, at least 250,000 B, and `examples/worker` at the
+3,000,000 B compressed script limit of a Cloudflare Workers free-plan Worker. An
+ordinary change never moves them. Only when a change passes a cap, raise that cap
+to about twice the new size, with no dated note. Cap moves need no owner approval
+and are not raised with the owner.
