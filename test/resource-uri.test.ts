@@ -28,6 +28,7 @@ it.each([
   ["https://h/100%25/{p}", "https://h/100%25/a"],
   ["https://h/{p}", "https://h/50%2525off"],
   ["https://h/{p:3}/{p}", "https://h/50%25/50%25off"],
+  ["https://h/{p}", "https://h/50%252541%2525zz"],
 ])("INV-3: preserves encoded-percent data in template literals and values %s as %s", (template, uri) => {
   expect(resourceUriMatchesTemplate(uri, template)).toBe(true);
   expect(resourceUriMatchesTemplates(uri, [{ uriTemplate: template }])).toEqual({ matched: true });
@@ -68,6 +69,8 @@ it.each([
   ["https://h{/x}.evil.com:8443/", "https://h.evil.com:8443/"],
   ["https://h{/x}@evil.com:1/", "https://h@evil.com:1/"],
   ["https://h{?x}.evil.com/", "https://h.evil.com/"],
+  ["https://h{/x}@h/", "https://h@h/"],
+  ["https://h{/x}:443/", "https://h:443/"],
 ])("INV-3 INV-4: re-checks the literal authority after empty expansion %s as %s", (template, uri) => {
   expect(resourceUriMatchesTemplate(uri, template)).toBe(false);
   expect(resourceUriMatchesTemplates(uri, [{ uriTemplate: template }])).toEqual({ matched: false });

@@ -10,7 +10,7 @@ import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { guardedClient } from "../src/http/client.js";
 import { RequestRefused, type VendorErrors } from "../src/http/errors.js";
 import { DETAILS_BUDGET_BYTES, hatch, SEARCH_BUDGET } from "../src/http/hatch.js";
-import { boundWarnings, WARNING_BUDGET } from "../src/http/fields.js";
+import { boundWarnings, fieldsMisses, WARNING_BUDGET } from "../src/http/fields.js";
 import {
   googlePageToken,
   cloudflarePage,
@@ -1781,6 +1781,20 @@ it("INV-5: bounds fields miss warnings and never echoes response keys", NODE, as
   expect(cut).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
 });
 
+it("INV-5: a fields miss that stops where an earlier one did refers back instead of listing names again", NODE, () => {
+  expect(
+    fieldsMisses(
+      { id: "i1", nested: { id: "i2" } },
+      ["zz_a", "zz_b", "nested.zz_c"],
+      ["id", "nested.id", "nested.email"],
+    ),
+  ).toEqual([
+    "fields/0 matched nothing after filtering, at segment 1; declared there: id, nested.",
+    "fields/1 matched nothing after filtering, at segment 1; declared there: same as fields/0.",
+    "fields/2 matched nothing after filtering, at segment 2; declared there: id, email.",
+  ]);
+});
+
 it("INV-3 INV-5 INV-6 INV-9: preserves admission, privacy, withheld errors and one write attempt", NODE, async () => {
   for (const entry of [
     { args: { path: "/items" }, deny: true, message: "Account pin", sends: 0, auth: 0 },
@@ -1917,4 +1931,31 @@ it("INV-3 INV-5 INV-6 INV-9: preserves admission, privacy, withheld errors and o
     data: { id: "i1" },
     page: { hasMore: false, param: "starting_after", in: "query" },
   });
+});
+
+it("INV-1: derives a kit index through recursive references and key-level descriptions", NODE, () => {
+  interface Tree {
+    readonly name: string;
+    readonly children: readonly Tree[];
+  }
+  const TreeSchema: Schema.Codec<Tree> = Schema.Struct({
+    name: Schema.String,
+    children: Schema.Array(Schema.suspend((): Schema.Codec<Tree> => TreeSchema)),
+  }).annotate({ identifier: "Tree" });
+  const index = vendorIndex(
+    vendor(
+      "trees",
+      get("listTrees", "/trees", {
+        query: Schema.Struct({ tag: Schema.String.annotateKey({ description: "Key-level tag doc." }) }),
+        success: Schema.Struct({ id: Schema.String }),
+      }),
+      post("createTree", "/trees", { payload: Schema.Struct({ root: TreeSchema }), success: Schema.Struct({}) }),
+    ),
+    { prefix: "trees", title: "Trees", revision: "r1" },
+  );
+  expect(index.contract(index.operation("GET", "/trees")!).parameters).toEqual([
+    { name: "tag", in: "query", required: true, description: "Key-level tag doc.", schema: { type: "string" } },
+  ]);
+  const create = index.operation("POST", "/trees")!;
+  expect(() => index.check(create, {}, { root: { name: "a", children: [{ name: "b", children: [] }] } })).not.toThrow();
 });

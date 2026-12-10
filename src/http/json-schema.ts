@@ -1,35 +1,3 @@
-// Provider kit. Unreachable from src/index.ts.
-//
-// One Schema is a tool's type, its argument decoder, and its catalog JSON
-// Schema. Effect's generator is correct but spells some things differently
-// from the catalogs agents already read, and catalog bytes may not change
-// without a recorded decision. This renders the "connecta dialect": the same
-// constraints, minus what JSON Schema already defaults or Effect adds for its
-// own decoder.
-//
-// - `additionalProperties: true` is the default and is dropped. Inputs are
-//   closed (`onExcessProperty: "error"`), and their root always names
-//   `required`, as every hand-written input does.
-// - Nothing the decoder enforces is dropped. `Schema.Int` refuses integers
-//   past 2^53 and says so (`minimum`/`maximum`); catalogs have always meant
-//   any whole number, so kit Schemas use `Integer` below, which decodes and
-//   renders exactly that.
-// - String lengths count code points, as JSON Schema and api()'s validator
-//   (@cfworker/json-schema's `ucs2length`) do: an astral character is one,
-//   a combining mark is one, and a lone surrogate is one. Effect's
-//   `isMinLength`/`isMaxLength` count UTF-16 units and render an
-//   approximation, so kit Schemas use `isMinChars`/`isMaxChars` below, and an
-//   input whose check renders approximately, or not at all, is refused at
-//   construction.
-// - An array's own keywords (`maxItems`, `description`) come before `items`.
-// - `anyOf` over primitive branches with disjoint types, each constrained only
-//   by keywords that apply to its own type, becomes one `type` array. Bare
-//   object and array branches also collapse. JSON
-//   Schema applies `minLength` only to strings and `minimum` only to numbers,
-//   so the two spellings accept exactly the same values.
-//
-// Only the stable `effect` Schema module is used here.
-
 import { Schema, SchemaAST } from "effect";
 import type { JsonSchema } from "../types.js";
 
@@ -42,7 +10,6 @@ const OWN_KEYWORDS: Readonly<Record<string, ReadonlySet<string>>> = {
   number: NUMERIC,
   boolean: new Set(),
   null: new Set(),
-  // Bare object/array unions are exact too; constrained branches keep anyOf.
   object: new Set(),
   array: new Set(["items", "minItems", "maxItems", "uniqueItems"]),
 };
@@ -64,6 +31,7 @@ export const Integer = Schema.Finite.check(
  * surrogate counted as one. The same loop as api()'s validator.
  */
 export function codePoints(value: string): number {
+  // Upstream: https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1 minLength and maxLength count characters, not UTF-16 units
   let count = 0;
   for (let index = 0; index < value.length; count++) {
     const unit = value.charCodeAt(index++);
@@ -98,17 +66,9 @@ const JSON_TYPES: Readonly<Record<string, string>> = {
   Objects: "object",
 };
 
-/**
- * Refuse an input whose checks the catalog cannot state exactly: a check
- * with no JSON Schema rendering, or one Effect marks approximate (a UTF-16
- * string length, a RegExp whose flags differ). The validator api() runs on
- * the catalog and the decoder would then disagree about some value.
- */
 function exactChecks(ast: SchemaAST.AST, seen = new Set<SchemaAST.AST>()): void {
   if (seen.has(ast)) return;
   seen.add(ast);
-  // Transformations can change what the decoder accepts; the inline renderer
-  // has no reviewed exactness contract for them.
   if (ast.encoding) throw new Error("A kit input encoding has no exact catalog spelling.");
   const type = JSON_TYPES[ast._tag];
   const visit = (checks: SchemaAST.Checks | ReadonlyArray<SchemaAST.Check<any>>): void => {
@@ -221,6 +181,7 @@ function normalize(value: unknown): unknown {
   const node = value as Node;
   const out: Node = {};
   for (const [key, child] of Object.entries(node)) {
+    // Upstream: https://json-schema.org/draft/2020-12/json-schema-core#section-10.3.2.3 an omitted additionalProperties equals true, so true is dropped
     if (key === "additionalProperties" && child === true) continue;
     if (key === "properties") {
       out[key] = Object.fromEntries(Object.entries(child as Node).map(([name, schema]) => [name, normalize(schema)]));
@@ -235,8 +196,6 @@ function normalize(value: unknown): unknown {
     }
     out[key] = key === "items" || key === "additionalProperties" ? normalize(child) : child;
   }
-  // A discrete integer constraint may render in one allOf member beside its integer type.
-  // Flatten disjoint keywords so enum/default/max remain one usable parameter contract.
   const members = out["allOf"];
   if (out["type"] === "integer" && Array.isArray(members) && members.length === 1) {
     const part = members[0] as Node;
@@ -252,7 +211,6 @@ function normalize(value: unknown): unknown {
       Object.assign(out, part);
     }
   }
-  // Hand-written catalogs spell an array's own keywords before its `items`.
   if ("items" in out) {
     const { items, ...rest } = out;
     return { ...rest, items };
@@ -260,8 +218,8 @@ function normalize(value: unknown): unknown {
   return out;
 }
 
-/** One `type` array for disjoint branches whose constraints cannot collide, else undefined. */
 function collapse(branches: Node[]): Node | undefined {
+  // Upstream: https://json-schema.org/draft/2020-12/json-schema-core#section-7.6.1 a type-specific keyword passes values of other types, so disjoint branches merge into one type array
   const types: string[] = [];
   const merged: Node = {};
   for (const branch of branches) {
@@ -274,7 +232,6 @@ function collapse(branches: Node[]): Node | undefined {
     }
     types.push(type);
   }
-  // integer and number share keywords, so they never merge.
   if (types.includes("integer") && types.includes("number")) return undefined;
   return { type: types, ...merged };
 }

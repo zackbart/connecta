@@ -21,7 +21,6 @@ export type {
  * (`ctx.oauth`), managed exactly like a `remoteMcp()` grant.
  */
 export function api(id: string, opts: ApiOptions): Connector {
-  // Read the options once, as plain data, before choosing a grant from them.
   opts = assertKnownOptions(opts, `api(${JSON.stringify(id)})`, API_OPTIONS);
   if (opts.oauth !== undefined && opts.credential !== undefined) {
     throw new Error(

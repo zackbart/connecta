@@ -1,22 +1,5 @@
 import { confinementBase, REDIRECT_STATUSES, BODILESS_STATUSES } from "../http-policy.js";
 import { guardedTransport, sendGuarded } from "../guarded-transport.js";
-// Guarded HTTP transport. Unreachable from src/index.ts.
-//
-// The guarded transport as an Effect `HttpClient`, with the behaviour of
-// src/connectors/guarded-fetch.ts: requests confined beneath one base URL,
-// credentials applied last and registered as sent secrets, redirects refused,
-// bodies read under a byte ceiling, and network failures normalized. It is
-// built with `HttpClient.makeWith`, not `HttpClient.make`, so it carries no
-// span, no `traceparent`/`b3` header, and no response registry: what leaves
-// connecta is exactly what this file assembles. It is also the one place a
-// request reaches `fetch`, so it keeps the call's dispatch ledger and refuses
-// a second dispatch of any logical write, whatever above it asked for one.
-// Each request enters the core's ledger (src/provider-call.ts) synchronously
-// before `fetch`, with its method, any idempotency key it carries, and its
-// status once answered: the facts `api()`'s boundary decides a write from.
-//
-// effect/http is annotated unstable in 4.1.7. Only client.ts, oauth.ts and
-// vendor.ts import the HTTP area modules; providers never do.
 
 import { Context, Effect, Stream } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
@@ -84,14 +67,11 @@ export interface GuardedOptions<R = never> {
   readonly publicIdentifierHeaders?: readonly Lowercase<string>[];
 }
 
-/** One answer, read under the ceiling. `text` is undefined when the body could not be read. */
 interface Reply {
   readonly status: number;
   readonly headers: Headers;
   readonly text: string | undefined;
-  /** Fixed phase fact only; the read exception itself never reaches a mapper. */
   readonly readFailed?: true;
-  /** Present only for a reviewed binary read, still under the same byte ceiling. */
   readonly bytes?: Uint8Array;
   readonly prefix?: PrefixResult;
 }
@@ -125,8 +105,6 @@ export interface GuardedClient<R = CallServices> {
 
 const decoder = new TextDecoder();
 const responseEntries = new WeakMap<object, ProviderRequest>();
-// Private request identity for middleware observing a rejected response. Never
-// attach headers or body to the failure or its payload-free ledger entry.
 const failedRequests = new WeakMap<object, HttpClientRequest.HttpClientRequest>();
 export function failedResponseRequest(failure: object): HttpClientRequest.HttpClientRequest | undefined {
   return failedRequests.get(failure);
@@ -155,7 +133,6 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
 
   const preparedEntries = new WeakMap<HttpClientRequest.HttpClientRequest, ProviderRequest>();
 
-  // Confine, then authenticate last, then register what will be sent.
   const preprocess = (request: HttpClientRequest.HttpClientRequest) =>
     Effect.gen(function* () {
       const facts = yield* RequestFacts;
@@ -207,8 +184,6 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
         if (!options.publicIdentifierHeaders?.includes(lower as Lowercase<string>)) secrets.header(value);
         else if (secrets.publicIdentifierHeader(value)) identifiers.add(lower);
       }
-      // Registered as guarded-fetch registers: the final URL, headers, and a
-      // text body (a form body's secrets are read from it).
       const text = bodyText(confined);
       secrets.request(wireUrl(confined), {
         headers: Object.fromEntries(Object.entries(confined.headers).filter(([name]) => !identifiers.has(name))),
@@ -226,12 +201,9 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
       yield* live();
       const facts = yield* RequestFacts;
       const ledger = yield* Dispatches;
-      // A new attempt: until it is handed to `fetch`, no failure is its answer.
       if (facts.sent) delete facts.sent.dispatch;
       const earlyWrite = (yield* Classification) === "write";
       const capacity = yield* WriteCapacity;
-      // Claim the early Send reservation (or reserve a direct HttpClient call)
-      // atomically, before evaluating `prepared`. A wrapper cannot reuse it.
       const claim = () => {
         const reserved = facts.sent?.reservation ?? reserveWrite(ledger, capacity, facts);
         if (reserved instanceof RequestRefused || reserved instanceof ResendRefused) return reserved;
@@ -259,10 +231,6 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
         const headers = Object.fromEntries(
           Object.entries(request.headers).filter(([name]) => name !== "content-length"),
         );
-        // A genuine key the vendor honors rides only on the tool's own request,
-        // added after sent-secret registration like guarded-fetch's visible
-        // headers. Only a key sent here is recorded, so only it can make the
-        // write repeatable or earn key-reuse advice (`keyProtectsCall`).
         const idempotency = facts.effect === "call" ? yield* IdempotencyKey : undefined;
         if (idempotency) {
           const name = idempotency.header.toLowerCase();
@@ -281,8 +249,6 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
             ...(idempotency ? { key: idempotency.key } : {}),
           });
         const write = !readRequest({ classification: entry.classification, method: request.method }, headers);
-        // Preparation can reveal a write in a served read or auxiliary request.
-        // The core's actual facts and final headers decide before any dispatch.
         if (write && !slot) {
           const reserved = yield* Effect.sync(claim);
           if (reserved instanceof RequestRefused || reserved instanceof ResendRefused)
@@ -320,14 +286,11 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
           if (actual !== writeRequestKey(expected))
             return yield* refuse("This write item's request differs from its declared identifying content.");
         }
-        // Resolve the runtime-owned sender before recording a physical dispatch.
         const transport = yield* Effect.try({
           try: () => guardedTransport(write),
           catch: (error) => new Refusal({ error: error as ConnectorCallError }),
         });
         const body = bodyInit(request);
-        // A reservation is never released, including preparation failures and
-        // failures to connect. Only a new deliberate call gets capacity.
         const dispatch: Dispatch = slot ?? {
           write: false,
           ...(facts.operation ? { operation: facts.operation } : {}),
@@ -344,8 +307,6 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
         };
         const response = yield* Effect.tryPromise({
           try: (interrupted) => {
-            // Synchronous with the send: from here the core counts it as left,
-            // and it refuses a request whose call has already ended.
             if (facts.effect === "read" && !readRequest({ classification: "read", method: request.method }, headers))
               recordRequestField(entry, "blocksAuxiliaryProof", true);
             dispatch.state = "pending";
@@ -356,7 +317,6 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
                 method: request.method,
                 headers,
                 ...body,
-                // A redirect re-sends the credential wherever `Location` points.
                 redirect: "manual",
                 signal: AbortSignal.any([
                   interrupted,
@@ -373,9 +333,6 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
                 ? new Refusal({ error: failure })
                 : new RequestRefused({ message: "This call has ended; no transport work may continue." });
             }
-            // No rejection proves a write unsent: one fetch can hide several
-            // attempts (a 421 or HTTP/2 refused-stream resend, a retrying
-            // dispatcher), whatever the last one reports (#902 round 8).
             dispatch.state = "lost";
             return (dispatch.failure = new TransportFailure({ failure, host: url.href }));
           },
@@ -413,6 +370,7 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
 
   return {
     provider,
+    // Upstream: https://github.com/Effect-TS/effect/blob/effect%404.1.7/packages/effect/src/http/HttpClient.ts#L644-L777 make adds a client span and traceparent; makeWith adds neither
     client: HttpClient.makeWith(postprocess, preprocess),
     read: (response, maxBytes, format, prefix) => {
       if (maxBytes !== undefined && (!Number.isInteger(maxBytes) || maxBytes < 1))
@@ -441,14 +399,12 @@ export function guardedClient<R = never>(options: GuardedOptions<R>): GuardedCli
   };
 }
 
-/** The exact URL `fetch` receives: confined path plus encoded query. */
 function wireUrl(request: HttpClientRequest.HttpClientRequest): URL {
   const built = Url.make(request.url, request.urlParams, undefined);
   if (built._tag === "Failure") throw new Error("A confined request URL failed to build.");
   return built.success;
 }
 
-/** A JSON, form, or text body as the string guarded-fetch would have sent. */
 function bodyText(request: HttpClientRequest.HttpClientRequest): string | undefined {
   const body = request.body;
   if (body._tag === "Uint8Array") return body.text;
@@ -463,13 +419,10 @@ function bodyInit(request: HttpClientRequest.HttpClientRequest): { body?: BodyIn
     case "Raw":
       return { body: body.body as BodyInit };
     case "Uint8Array":
-      // The retained text when there is one, so the wire carries exactly the
-      // string guarded-fetch sent.
       return { body: (body.text ?? body.body) as BodyInit };
     case "FormData":
       return { body: body.formData };
     case "Stream":
-      // A stream cannot be read twice or measured; no kit operation sends one.
       throw new Error("The guarded client does not send stream bodies.");
   }
 }
@@ -484,7 +437,6 @@ function cancel(response: Response): Effect.Effect<void> {
   return Effect.promise(() => response.body?.cancel().catch(() => {}) ?? Promise.resolve());
 }
 
-/** Stream finalization cancels the unread body on every early stop or interruption. */
 function readSuccessPrefix(
   response: HttpClientResponse.HttpClientResponse,
   prefix: SuccessPrefix,
@@ -509,7 +461,6 @@ function readSuccessPrefix(
         stopped = "bytes";
         return Effect.succeed(false);
       }
-      // A callback closes over no Effect services from the invoking request.
       return Effect.sync(() => prefix.stop?.(kept.slice()) === true).pipe(
         Effect.setContext(Context.empty()),
         Effect.map((stop) => {
@@ -557,14 +508,6 @@ function readSuccessPrefix(
   });
 }
 
-/**
- * The body as UTF-8 decoded from bounded bytes (never `text()`, whose runtime
- * log can quote a non-text Content-Type, INV-6). The stream is abandoned at
- * the chunk that crosses the ceiling, and its reader is cancelled when the
- * read ends either way. A runtime with no body stream has buffered already,
- * so the buffer is measured instead. Any other read failure leaves `text`
- * undefined, as guarded-fetch's `jsonResult` reported a parse failure.
- */
 function readReply(
   provider: string,
   limit: number,

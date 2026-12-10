@@ -1,5 +1,6 @@
 // Node-only: physical HTTP bodies through an owned undici CONNECT proxy.
 import { randomUUID } from "node:crypto";
+import { Resolver } from "node:dns/promises";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, URL } from "node:url";
@@ -156,7 +157,15 @@ it("INV-11: listen validates explicit proxies synchronously without disclosing c
     "http://alice:private@localhost:1/?query",
     "http://%ZZ:secret@localhost:1",
   ]) {
-    expect(() => listen({} as Connecta, { port: 0, proxy, gracefulShutdown: false })).toThrow(/^proxy must/);
+    let error: Error | undefined;
+    try {
+      listen({} as Connecta, { port: 0, proxy, gracefulShutdown: false });
+    } catch (thrown) {
+      error = thrown as Error;
+    }
+    expect(error?.message).toMatch(/^proxy must/);
+    expect(error?.message).not.toMatch(/private|secret|ZZ/);
+    expect(error?.cause).toBeUndefined();
   }
 });
 
@@ -311,4 +320,73 @@ it("bounds stalled learned DNS without a caller deadline", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("frames text bodies with Content-Length and decodes at most five content codings like fetch", async () => {
+  const requests: Array<{ length: string | undefined; chunked: string | undefined; body: string }> = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    requests.push({ length: request.headers["content-length"], chunked: request.headers["transfer-encoding"], body });
+    const codings = Number(new URL(request.url!, "http://local").searchParams.get("codings") ?? "0");
+    const coding = new URL(request.url!, "http://local").searchParams.get("coding") ?? "gzip";
+    let reply: Buffer = Buffer.from("decoded");
+    for (let index = 0; index < codings; index++) reply = gzipSync(reply);
+    response
+      .writeHead(401, { "content-encoding": Array.from({ length: codings }, () => coding).join(", ") || "identity" })
+      .end(reply);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const sender = createNodeGuardedTransport();
+  await sender.send(new URL(`${base}/text`), { method: "POST", body: "é-text" });
+  await sender.send(new URL(`${base}/form`), { method: "POST", body: new URLSearchParams({ a: "é" }) });
+  expect(requests).toEqual([
+    { length: String(Buffer.byteLength("é-text")), chunked: undefined, body: "é-text" },
+    { length: String(Buffer.byteLength("a=%C3%A9")), chunked: undefined, body: "a=%C3%A9" },
+  ]);
+
+  const five = await sender.send(new URL(`${base}/?codings=5`), {});
+  expect([five.status, await five.text()]).toEqual([401, "decoded"]);
+  for (const query of ["codings=6", "codings=1&coding=compress"]) {
+    const unreadable = await sender.send(new URL(`${base}/?${query}`), {});
+    expect(unreadable.status, query).toBe(401);
+    await expect(unreadable.text(), query).rejects.toThrow("Unsupported response content encoding.");
+  }
+  const head = await sender.send(new URL(`${base}/?codings=1&coding=compress`), { method: "HEAD" });
+  expect([head.status, head.body]).toEqual([401, null]);
+});
+
+it("INV-7: a cancelled learned send settles only after its own DNS resolver drains", async () => {
+  let drained = false;
+  const queries: Array<() => void> = [];
+  const query = () =>
+    new Promise<never>((_, reject) =>
+      queries.push(() => reject(Object.assign(new Error("cancelled"), { code: "ECANCELLED" }))),
+    );
+  vi.spyOn(Resolver.prototype, "resolve4").mockImplementation(query as never);
+  vi.spyOn(Resolver.prototype, "resolve6").mockImplementation(query as never);
+  vi.spyOn(Resolver.prototype, "cancel").mockImplementation(() => {
+    setTimeout(() => {
+      for (const reject of queries.splice(0)) reject();
+      drained = true;
+    }, 20);
+  });
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  const controller = new AbortController();
+  const reason = new Error("request ended");
+  const pending = createNodeGuardedTransport().send(new URL("https://learned.test"), {
+    [learnedDestination]: new URL("https://configured.test"),
+    signal: controller.signal,
+  } as LearnedRequestInit);
+  controller.abort(reason);
+  await expect(pending).rejects.toBe(reason);
+  expect(drained).toBe(true);
 });

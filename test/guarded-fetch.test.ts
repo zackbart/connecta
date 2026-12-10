@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { guardedFetch, oauthBearer, retryAfterMs } from "../src/connectors/guarded-fetch.js";
 import type { ApiHandlerContext } from "../src/connectors/api-connector.js";
 import { ConnectorCallError } from "../src/errors.js";
+import { closeProviderCall, providerCallContext, providerRequests } from "../src/provider-call.js";
+import { openRequest } from "../src/runtime/call.js";
 import { sentSecretsFor } from "../src/sent-secrets.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { ConnectorContext } from "../src/types.js";
@@ -231,6 +233,7 @@ describe("guardedFetch() confinement", () => {
     expect(error.code).toBe("connector_call_failed");
     expect(error.retryable).toBe(false);
     expect(error.message).toContain("never forwards its credential");
+    expect(calls[0]!.init.redirect).toBe("manual");
   });
 });
 
@@ -321,6 +324,13 @@ describe("guardedFetch() response handling", () => {
     expect(error.message).toContain("1024-byte response ceiling");
   });
 
+  it("answers a HEAD whose Content-Length describes a representation past the ceiling", async () => {
+    stubFetch(() => new Response(null, { headers: { "content-length": "1048576" } }));
+    await expect(
+      transport()({ method: "HEAD", path: "/big" }, context(), (response) => response.headers.get("content-length")),
+    ).resolves.toBe("1048576");
+  });
+
   it("reads a body that fits, as bytes, text, or JSON", async () => {
     stubFetch(() => json({ id: "p-1" }));
     const send = transport();
@@ -378,6 +388,101 @@ describe("guardedFetch() sending through a connector's own fetch", () => {
   });
 });
 
+describe("guardedFetch() after its call or request ends", () => {
+  it("records and authenticates nothing for a call that already ended", async () => {
+    const ctx = providerCallContext(context(), "read");
+    closeProviderCall(ctx);
+    const authenticate = vi.fn(() => ({ Authorization: "Bearer secret" }));
+    const error = await failure(transport({ authenticate })({ method: "GET", path: "/self" }, ctx, asJson));
+    expect(error.message).toContain("belongs to a call that has already ended, so it was not sent");
+    expect(authenticate).not.toHaveBeenCalled();
+    expect(providerRequests(ctx)).toEqual([]);
+  });
+
+  it("refuses an auxiliary request in the provider's words when its request ends mid-flight", async () => {
+    const ctx = context();
+    const send = transport({
+      fetch: () => {
+        openRequest(ctx.requestScope ?? ctx).close();
+        return new Promise<Response>(() => {});
+      },
+    });
+    const error = await failure(send({ method: "GET", path: "/self", auxiliary: true }, ctx, asJson));
+    expect(error.message).toContain("Example request belongs to a request that has already ended");
+  });
+
+  it("rejects with the caller's own abort reason, not a network failure", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    const send = transport({
+      fetch: (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+          controller.abort(reason);
+        }),
+    });
+    await expect(
+      send({ method: "GET", path: "/slow", classification: "read" }, context({ signal: controller.signal }), asJson),
+    ).rejects.toBe(reason);
+  });
+
+  it("ends with the caller even while refusing a redirect whose body never finishes cancelling", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    stubFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            cancel() {
+              controller.abort(reason);
+              return new Promise<void>(() => {});
+            },
+          }),
+          { status: 302, headers: { location: "https://evil.example/steal" } },
+        ),
+    );
+    const outcome = transport()(
+      { method: "GET", path: "/self", classification: "read" },
+      context({ signal: controller.signal }),
+      asJson,
+    ).then(
+      () => "resolved",
+      (error: unknown) => error,
+    );
+    const stalled = new Promise((resolve) => setTimeout(() => resolve("stalled"), 1000));
+    await expect(Promise.race([outcome, stalled])).resolves.toBe(reason);
+  });
+
+  it("cancels a late response from a transport that ignores cancellation, unmapped", async () => {
+    const controller = new AbortController();
+    let deliver: ((response: Response) => void) | undefined;
+    let cancelled = false;
+    const map = vi.fn(asJson);
+    const pending = transport({ fetch: () => new Promise<Response>((resolve) => (deliver = resolve)) })(
+      { method: "GET", path: "/slow" },
+      context({ signal: controller.signal }),
+      map,
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.waitFor(() => expect(deliver).toBeDefined());
+    controller.abort(new Error("caller left"));
+    deliver!(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      ),
+    );
+    await pending;
+    await vi.waitFor(() => expect(cancelled).toBe(true));
+    expect(map).not.toHaveBeenCalled();
+  });
+});
+
 describe("Retry-After", () => {
   it("accepts delta seconds and HTTP dates, clamping past dates to zero", () => {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse("Wed, 16 Sep 2026 12:00:00 GMT"));
@@ -415,6 +520,19 @@ describe("guarded fetch diagnostics and bodies without streams", () => {
         retryable: true,
         details: { host: "https://api.example.com", code: code === "AbortError" ? "timeout" : code },
       });
+    },
+  );
+
+  it.each(["ECONNREFUSED", "ECONNRESET"])(
+    "INV-9: a write whose fetch rejects with %s is never proven unsent",
+    async (code) => {
+      stubFetch(() => {
+        throw new TypeError("fetch failed", { cause: { code } });
+      });
+      const error = await failure(
+        transport()({ method: "POST", path: "/items", body: {}, classification: "write" }, context(), asJson),
+      );
+      expect(error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
     },
   );
 

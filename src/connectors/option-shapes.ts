@@ -1,10 +1,3 @@
-// Closed option shapes shared by the built-in connector factories: `api()`,
-// `remoteMcp()`, and every maintained provider. Each factory walks its options
-// against its shape with `assertKnownOptions` before reading a value, so a
-// misspelled `maxResultByte` or `requireHTTPs` throws at construction with its
-// path instead of silently doing nothing (INV-11). Values stay the factory's
-// to validate; handlers, schemas, and loggers pass through as `opaque()`.
-
 import { array, keys, optionsOf, strings, variants } from "../config-schema.js";
 import type { ConnectorCredentialConfig, ConnectorCredentialFieldConfig, ConnectorUsageGuide } from "../types.js";
 export { READ_ONLY, ACCOUNT, MEMBERS, CALL_ADMISSION, PROVIDER_COMMON } from "../provider.js";

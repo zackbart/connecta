@@ -1,4 +1,3 @@
-// HTTP request facts and fixed write reservations (B.2/B.4).
 import { Context, Effect } from "effect";
 import type { ProviderRequest } from "../provider-call.js";
 import { dispatchProviderRequest, providerRequest } from "../provider-call.js";
@@ -104,7 +103,6 @@ export const RequestFacts = Context.Reference<{
   readonly step?: string;
   readonly item?: string;
   readonly operation?: OperationRef;
-  /** A bounded success read may deliberately stop before a declared body length. */
   readonly successPrefix?: true;
   readonly sent?: { reservation?: Dispatch; dispatch?: Dispatch };
 }>("connecta/http/RequestFacts", { defaultValue: () => ({ effect: "call" }) });

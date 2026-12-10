@@ -1,22 +1,6 @@
 import { confinementBase, REDIRECT_STATUSES, BODILESS_STATUSES } from "../http-policy.js";
 export { retryAfterMs } from "../http-policy.js";
 import { callerSignal, duringViewCall, settleOnClose, viewSignal } from "../runtime/call.js";
-/**
- * The safety machinery every hand-written HTTP surface needs, extracted once
- *: path confinement, encoded query and framed bodies, per-request
- * credential headers applied last, a refused redirect, a bounded read, and
- * network-failure normalization. It owns no vendor-specific meaning and never
- * invents an auth scheme, because the same 403 means an ungranted
- * capability at one provider and a token scope at another, and those want
- * opposite next moves. The provider's `authenticate` supplies headers and its
- * mapper turns one `GuardedResponse` into a result or a typed failure. Core
- * then settles retry advice and write outcome from the served classification
- * and dispatch facts, consistently across every provider (INV-9).
- *
- * Not exported this release: the migrations proved the shape preserves behavior
- * for connectors that already had this machinery, not that it is the right
- * public surface. Web APIs only.
- */
 import { ConnectorCallError, unavailableCallError } from "../errors.js";
 import {
   assertProviderCallOpen,
@@ -33,14 +17,6 @@ import { sentSecretsFor } from "../sent-secrets.js";
 import type { ConnectorContext } from "../types.js";
 import type { ApiHandlerContext } from "./api-connector.js";
 
-// Five of the types below carry no `export`: they are reached through the
-// exported `GuardedRequest`, `GuardedFetchOptions` and `GuardedTransport`
-// rather than named directly, and the unused-export gate is right to say so
-// while this module is internal.
-// They get their own `export` on the day the helper joins the published
-// surface, and not before.
-
-/** The methods a hand-written provider surface actually uses. */
 type GuardedMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface GuardedRequest {
@@ -99,45 +75,18 @@ export interface GuardedRequest {
   idempotencyKey?: string;
 }
 
-/**
- * One downstream response, read under the connector's byte ceiling.
- *
- * The accessors are the whole read surface — there is no escape to the
- * underlying `Response`, because an unbounded `.text()` on it is exactly the
- * mistake this type exists to remove. `status`, `ok`, and `headers` are the
- * raw facts a provider mapper needs to make its own classification.
- */
 interface GuardedResponse {
   readonly status: number;
   readonly ok: boolean;
   readonly headers: Headers;
-  /** Cancel an unread body without waiting for the vendor to emit a chunk. */
   cancel(): Promise<void>;
-  /** The body as bytes. */
   bytes(): Promise<Uint8Array>;
-  /** The body decoded as UTF-8. */
   text(): Promise<string>;
-  /** The body parsed as JSON; `undefined` for an empty body, throws on junk. */
   json(): Promise<unknown>;
-  /** Parse JSON while distinguishing malformed content from transport failure. */
   jsonResult(): Promise<{ value: unknown } | { parseError: unknown }>;
-  /**
-   * At most `maxBytes` of the body (never past the ceiling), then the rest of
-   * the stream cancelled unread. Exactly: it retains at most `maxBytes` bytes,
-   * and consumes from the transport at most `maxBytes` plus one chunk — the
-   * chunk that crosses the bound, whose overflow is how it learns there was
-   * more (`truncated`). Chunks are whatever size the runtime delivers (64 KiB
-   * is common), so that one chunk is the whole of the overrun. Exclusive with
-   * the other readers: a body is read once.
-   */
   prefix(maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }>;
 }
 
-/**
- * Turn one response into the provider's own result, or throw the provider's
- * own typed failure. This is where status codes acquire meaning, and it is
- * always the provider's code.
- */
 type GuardedResponseMapper<T> = (response: GuardedResponse, ctx: ConnectorContext) => T | Promise<T>;
 
 export interface GuardedFetchOptions {
@@ -195,23 +144,14 @@ export interface GuardedFetchOptions {
   authBeforeExecution?: AuthBeforeExecution;
 }
 
-/**
- * A trusted per-vendor review: types cannot verify what a vendor does, so the
- * reviewer checks the cited documentation and the predicate against it.
- */
 interface AuthBeforeExecution {
-  /** The vendor's documented guarantee: its URL and what it says. Never empty. */
   evidence: string;
-  /**
-   * Whether this raw 401 is one the evidence covers, from its status and
-   * headers and the request's method and provider-relative path only: never a
-   * mapped code or prose.
-   */
   matches: (answer: { status: 401; headers: Headers; method: string; path: string }) => boolean;
 }
 
-/** Sends one already-guarded request on behalf of one call's context. */
 type GuardedFetcher = (url: string, init: RequestInit, ctx: ConnectorContext) => Promise<Response>;
+
+const oauthSenders = new WeakSet<GuardedFetcher>();
 
 /**
  * The transport half of a guarded connector that authenticates through its
@@ -227,13 +167,10 @@ type GuardedFetcher = (url: string, init: RequestInit, ctx: ConnectorContext) =>
  * once it is provably beneath `baseUrl`; the grant's origin check is the second
  * fence, not the only one.
  */
-const oauthSenders = new WeakSet<GuardedFetcher>();
 export function oauthBearer(provider: string): Pick<GuardedFetchOptions, "authenticate" | "fetch"> {
   const send: GuardedFetcher = (url, init, ctx) => {
     const grant = (ctx as ApiHandlerContext).oauth;
     if (!grant) {
-      // A wiring bug, not an outage: the transport was built for a grant the
-      // connector does not have, so no request can be authenticated.
       throw new ConnectorCallError(
         "connector_call_failed",
         `The ${provider} transport authenticates through the connector's OAuth grant, and this call's context carries none.`,
@@ -255,14 +192,6 @@ export type GuardedTransport = <T>(
 
 const decoder = new TextDecoder();
 
-/**
- * Resolve a provider-relative path beneath the base and prove it stayed there.
- *
- * The proof is the point. `new URL` normalizes `..` and percent-escapes for
- * us, which is convenient and also exactly how a path escapes its prefix, so
- * the origin and prefix are re-checked *after* normalization rather than
- * before it.
- */
 function confinedUrl(provider: string, base: URL, basePath: string, request: GuardedRequest): URL {
   const path = request.path;
   if (!path.startsWith("/")) {
@@ -306,13 +235,11 @@ function oversized(provider: string, limit: number, detail: string): ConnectorCa
   );
 }
 
-/** The response body as a `ReadableStream`, or null when there is none to read. */
 function readableBody(response: Response): ReadableStream<Uint8Array> | null {
   const body: unknown = response.body;
   return body && typeof (body as ReadableStream).getReader === "function" ? (body as ReadableStream<Uint8Array>) : null;
 }
 
-/** Read a stream to the ceiling and stop there — never past it. */
 function ownedReader(stream: ReadableStream<Uint8Array>, signal: AbortSignal) {
   const reader = stream.getReader();
   void reader.closed.catch(() => {});
@@ -364,18 +291,6 @@ async function drain(
   return body;
 }
 
-/**
- * Every read is capped at `maxResponseBytes`: a streaming body is abandoned at
- * the ceiling rather than buffered past it, and where a runtime gives no body
- * stream the buffered bytes are measured before they are accepted, with text
- * and JSON decoded from them. Such a runtime still buffers internally, but
- * cannot return an oversized body as a successful result.
- *
- * A mapper must re-throw `ConnectorCallError` and swallow only what it
- * recognizes: a bare `catch` around `response.json()` eats this refusal along
- * with a parse error and turns a response nobody was allowed to read into an
- * empty success.
- */
 function boundedResponse(provider: string, response: Response, limit: number, signal: AbortSignal): GuardedResponse {
   if (BODILESS_STATUSES.has(response.status)) {
     const emptyJson = async (): Promise<unknown> => undefined;
@@ -397,8 +312,6 @@ function boundedResponse(provider: string, response: Response, limit: number, si
   const prefix = async (maxBytes: number) => {
     const keep = Math.min(Math.max(0, Math.trunc(maxBytes)), limit);
     if (stream) return await readPrefix(stream, keep, signal);
-    // A runtime with no body stream buffers the body regardless; the
-    // ceiling still bounds what is accepted.
     const buffer = new Uint8Array(await response.arrayBuffer());
     if (buffer.byteLength > limit && keep === limit) {
       throw oversized(provider, limit, `${buffer.byteLength} bytes`);
@@ -419,8 +332,7 @@ function boundedResponse(provider: string, response: Response, limit: number, si
   };
   let readText: Promise<string> | undefined;
   const text = (): Promise<string> => {
-    // Bytes, then UTF-8, never `response.text()`: workerd quotes a text
-    // read's non-text Content-Type in its own log (INV-6).
+    // Upstream: https://github.com/cloudflare/workerd/blob/7127da5994bc2c9b457da7e32d92924b3fce446c/src/workerd/api/util.c%2B%2B#L262-L275 workerd logs a non-text Content-Type on .text()
     readText ??= bytes().then((body) => decoder.decode(body));
     return readText;
   };
@@ -443,13 +355,6 @@ function boundedResponse(provider: string, response: Response, limit: number, si
   };
 }
 
-/**
- * Read until a chunk crosses `keep` — at most one chunk past it — keep the
- * first `keep` bytes, and cancel the stream: the source stops producing
- * instead of being drained to the ceiling for bytes nobody will look at.
- * A BYOB reader could stop at `keep + 1` exactly, but not every runtime's
- * fetch body offers one, and one chunk is a bounded overrun.
- */
 async function readPrefix(
   stream: ReadableStream<Uint8Array>,
   keep: number,
@@ -514,12 +419,10 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
     throw new Error(`${provider} authBeforeExecution needs nonempty evidence and a narrow matches predicate.`);
   }
   const base = confinementBase(provider, options.baseUrl);
-  // "" for a root base, so joining never doubles the separator.
   const basePath = base.pathname.replace(/\/+$/, "");
   const constantHeaders = { ...options.headers };
   const send = options.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
 
-  // The reviewed predicate is trusted code; one that throws proves nothing.
   const authenticatedFirst = (response: Response, request: GuardedRequest): boolean => {
     try {
       return (
@@ -533,7 +436,6 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
 
   return async function guarded<T>(request: GuardedRequest, ctx: ConnectorContext, map: GuardedResponseMapper<T>) {
     const auxiliary = options.auxiliary === true || request.auxiliary === true;
-    // A call that already ended sends nothing more, not even a credential read.
     assertProviderCallOpen(ctx, provider, auxiliary);
     const signal = viewSignal(ctx, auxiliary);
     let dispatch = providerRequest(ctx, auxiliary, provider, {
@@ -544,18 +446,11 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
     let response: Response | undefined;
     let result: T;
     try {
-      // Own the whole helper, including refusal cleanup between I/O and the
-      // mapper. Settle its ledger outside the race so revocation cannot skip
-      // the dispatched write's final verdict.
       result = await settleOnClose(ctx, () => requestOnce(request, ctx, map), auxiliary);
     } catch (error) {
-      // Auxiliary preparation has always refused an ended request in the
-      // provider's words, even if closure wins the whole-helper race first.
       const source = callerSignal(ctx);
       if (auxiliary || !(source?.aborted && error === source.reason)) assertProviderCallOpen(ctx, provider, auxiliary);
-      // No rejection proves a dispatched write unsent: fetch may have made
-      // several attempts behind it (a 421 or HTTP/2 refused-stream resend, a
-      // retrying dispatcher), whatever the last one reports.
+      // Upstream: https://www.rfc-editor.org/rfc/rfc9110#section-15.5.20 a client may resend even a non-idempotent request after a 421
       throw providerCallFailure(ctx, { title: provider }, vendorRefusal(error, dispatch), {
         dispatched: dispatch.dispatched && !auxiliary,
         ...(response ? { status: response.status } : {}),
@@ -591,9 +486,6 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
       if (request.body !== undefined && !hasHeader(headers, "content-type")) {
         headers["Content-Type"] = "application/json";
       }
-      // Authentication is applied last and may not be shadowed. A caller-shaped
-      // header that reaches this point wearing the credential's name is a bug
-      // worth failing on, not a precedence question worth resolving quietly.
       let authentication: Record<string, string>;
       try {
         authentication = await duringViewCall(ctx, () => Promise.resolve(options.authenticate(ctx)), auxiliary);
@@ -619,9 +511,6 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
           method: request.method,
           headers,
           ...(body !== undefined ? { body } : {}),
-          // A redirect is an instruction to re-send the credential to whatever
-          // origin `Location` names, and a confinement a redirect can undo was
-          // never one. Refused below rather than followed.
           redirect: "manual",
           signal,
         };
@@ -643,8 +532,6 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
           ctx,
           async () => {
             const answer = await send(url.toString(), init, ctx);
-            // A custom transport may ignore cancellation. Its late response
-            // owns no live mapper or body after revocation.
             if (signal.aborted) {
               void answer.body?.cancel().catch(() => {});
               throw signal.reason;
@@ -657,7 +544,6 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
         if (answered) dispatch = answered;
         else recordProviderResponse(dispatch, response.status);
       } catch (cause) {
-        // A cancelled wait is the caller's own reason, not a network failure.
         if (signal.aborted && cause === signal.reason) throw cause;
         if (cause instanceof ConnectorCallError) throw cause;
         throw unavailableCallError(cause, url.href, `Could not reach the ${provider} API.`, signal);
@@ -672,10 +558,7 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
         );
       }
       const declared = Number(response.headers.get("content-length"));
-      // A prefix read takes only what it was asked for, so a long body is not
-      // a reason to refuse it; the ceiling still bounds what is read. A HEAD
-      // response has no body: its Content-Length describes the GET
-      // representation, which is exactly what a HEAD asks about.
+      // Upstream: https://www.rfc-editor.org/rfc/rfc9110#section-8.6 a HEAD response's Content-Length sizes the GET content it does not carry
       if (
         Number.isFinite(declared) &&
         declared > limit &&
@@ -699,7 +582,6 @@ export function guardedFetch(options: GuardedFetchOptions): GuardedTransport {
   };
 }
 
-/** The stored spelling of a header already present, case-insensitively. */
 function hasHeader(headers: Record<string, string>, name: string): string | undefined {
   const wanted = name.toLowerCase();
   return Object.keys(headers).find((key) => key.toLowerCase() === wanted);

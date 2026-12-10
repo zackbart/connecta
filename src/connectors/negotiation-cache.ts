@@ -18,9 +18,6 @@ const readNegotiationNative = /* @__PURE__ */ registerAuth(readNegotiation, (ctx
   authFlow<PriorDiscovery | undefined>(function* () {
     let prior: PriorDiscovery | undefined;
     try {
-      // Memoized per request: a verdict only orders the versions a handshake
-      // tries, so one read earlier in this request at worst costs a fallback.
-      // This request's own storeNegotiation is a write, which clears the memo.
       const key = negotiationKeys.verdict(digest);
       const raw = (yield viewReads(ctx).read(
         ctx.storage,

@@ -1413,6 +1413,16 @@ describe("the in-memory token cache", () => {
     }
   });
 
+  it("forgets the renewed token a read's replay was refused with, so the next call mints anew", NODE, async () => {
+    const unauthorized = () => Response.json({ error: { code: 401, message: "Invalid Credentials" } }, { status: 401 });
+    apiReplies.push(unauthorized, unauthorized);
+    const connector = mailbox();
+    await expect(labels(connector, context(identity("alice")))).rejects.toMatchObject({ code: "auth_required" });
+    await labels(connector, context(identity("alice")));
+    expect(apiCalls.map((call) => call.authorization)).toEqual(["Bearer token-1", "Bearer token-2", "Bearer token-3"]);
+    expect(tokenCalls).toHaveLength(3);
+  });
+
   it("keys the cache by the key itself, so a rotated key never reuses a token", WORKERS, async () => {
     const owner = account();
     await labels(mailbox({}, owner), context(identity("alice")));

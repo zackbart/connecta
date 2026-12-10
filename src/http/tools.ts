@@ -1,18 +1,3 @@
-// Provider kit. Unreachable from src/index.ts.
-//
-// Tool builders. A tool is a name, a description, an input Schema, an output
-// Schema, and a program; the builder renders both Schemas as catalog JSON
-// Schema and annotates the tool from which builder was called (never from an
-// HTTP method). At run time the call's served classification decides, so a
-// deployment that reclassifies a tool is obeyed by the transport and the
-// write-outcome rule alike. Failures leave through the one mapping in
-// src/http/errors.ts.
-//
-// The result is an ordinary `ApiTool`, so a kit tool sits in `api()` beside
-// hand-written ones and keeps every guarantee `api()` already gives:
-// argument validation, sent-secret redaction, withheld handler text. Its
-// boundary also decides every write's outcome, from the core ledger the kit's
-// transport records into, so a kit connector declares `tracksEveryRequest`.
 import { isRecord } from "../json-record.js";
 import { routesOf } from "../agent-routes.js";
 import { Context, Effect, Schema } from "effect";
@@ -50,10 +35,8 @@ import {
 } from "./services.js";
 import type { Connection } from "./vendor.js";
 
-/** An input Schema the kit can render as catalog JSON Schema and decode without services. */
 type Input = Schema.Top & { readonly DecodingServices: never };
 
-/** A fixed step, or a bounded set of deterministic identities selected once from validated arguments. */
 type WriteSteps<A> = Readonly<
   Record<
     string,
@@ -61,7 +44,6 @@ type WriteSteps<A> = Readonly<
     | {
         readonly maxItems: number;
         readonly items: (args: A) => readonly string[];
-        /** Pure: the kit derives each item's request once, before run. */
         readonly request: (item: string, args: A) => WriteRequest;
       }
   >
@@ -99,7 +81,6 @@ export function takesIdempotencyKey(tool: ApiTool): boolean {
   return keyed.has(tool);
 }
 
-/** Copy decoded values only; the input supplies key order, never values or admission. */
 function originalOrder<A>(decoded: A, original: unknown): A {
   const copies = new WeakMap<object, unknown>();
   const copy = (value: unknown, source: unknown): unknown => {
@@ -133,14 +114,12 @@ function originalOrder<A>(decoded: A, original: unknown): A {
   return copy(decoded, original) as A;
 }
 
-/** Refuse `fields` on anything but a Schema.Struct. */
 function struct(schema: Schema.Top, what: string): Schema.Top {
   if (!(schema as { readonly fields?: unknown }).fields)
     throw new Error(`fields needs ${what} declared as a Schema.Struct.`);
   return schema;
 }
 
-/** A tool's own check plus every bad `fields` path, refused together before anything is sent. */
 function withFields<A extends { readonly fields?: readonly string[] }>(
   contract: FieldsContract,
   check: ((args: never, problems: ArgumentProblems) => void) | undefined,
@@ -181,7 +160,6 @@ export function read<I extends Input, O extends Schema.Top>(
           const { fields, ...rest } = args;
           return selectFields(yield* spec.run(rest as I["Type"]), fields);
         }),
-      // A selection may omit any property: the result is typed unknown and rendered sparse.
       output: Schema.Unknown,
     } as unknown as ToolSpec<Input, typeof Schema.Unknown>,
     "read",
@@ -200,13 +178,7 @@ export function get<I extends Input, O extends Schema.Top>(
   return read(connection, spec);
 }
 
-/**
- * A standard list: `{ items, page }`, with the kit
- * appending `limit` (its declared default and maximum), `cursor` and
- * `fields` to the tool's own filters.
- */
 interface StandardListSpec<F extends Schema.Struct.Fields, Row extends Schema.Top> {
-  /** Required when the list performs a reviewed read-only POST. */
   readonly review?: string;
   readonly name: string;
   readonly description: string;
@@ -219,11 +191,8 @@ interface StandardListSpec<F extends Schema.Struct.Fields, Row extends Schema.To
     readonly values?: readonly number[];
   };
   readonly cursor?: "plain" | "bound";
-  /** Immutable deployment policy in a separate continuation namespace. Absent preserves existing MACs. */
   readonly cursorScope?: Readonly<Record<string, unknown>>;
-  /** Expose only an exact count supplied by the vendor, never an estimate from observed rows. */
   readonly total?: true;
-  /** Filter checks the input Schema cannot express, refused with every `fields` problem before `page`. */
   readonly check?: (args: Schema.Struct<F>["Type"], problems: ArgumentProblems) => void;
   readonly page: (
     args: Schema.Struct<F>["Type"] & { readonly limit: number },
@@ -288,12 +257,10 @@ export function list(
       name: spec.name,
       description: spec.description,
       input,
-      // `fields` narrows each item, so items render sparse; the envelope keeps items and page required.
       output: Schema.Unknown,
       check: withFields(contract, spec.check as ((args: never, problems: ArgumentProblems) => void) | undefined),
       run: (args: Readonly<Record<string, unknown>> & { readonly fields?: readonly string[] }) =>
         Effect.gen(function* () {
-          // A cursor stays valid when only the projection changes between pages.
           const { fields, cursor: supplied, ...rest } = args;
           const scope =
             spec.cursorScope === undefined
@@ -358,10 +325,7 @@ export function list(
   );
 }
 
-/** What a `fields` selection may return: the declared shape with no property required, at any depth. */
 function sparse(schema: JsonSchema): JsonSchema {
-  // Walk schema positions deliberately: drop each `required` keyword, keep property names (a
-  // property may be called "required") and literal data (enum, const, default, examples) as is.
   const map = (value: unknown) =>
     isRecord(value) ? Object.fromEntries(Object.entries(value).map(([name, child]) => [name, walk(child)])) : value;
   const walk = (node: unknown): unknown => {
@@ -382,7 +346,6 @@ function sparse(schema: JsonSchema): JsonSchema {
   return walk(schema) as JsonSchema;
 }
 
-/** A standard list's output with each item sparse. */
 function sparseItems(schema: JsonSchema): JsonSchema {
   const root = schema as { properties: { items: { items: JsonSchema } } };
   return {
@@ -394,11 +357,8 @@ function sparseItems(schema: JsonSchema): JsonSchema {
   } as JsonSchema;
 }
 
-/** An idempotency key the vendor honors, sent on a write's one request. */
 interface Idempotency<A> {
-  /** The header the vendor reads it from, such as `Idempotency-Key`. */
   readonly header: string;
-  /** The key from validated arguments, such as an `idempotencyKey` argument; undefined sends none. */
   readonly key: (args: A) => string | undefined;
 }
 
@@ -425,10 +385,6 @@ export function write<I extends Input, O extends Schema.Top>(
   );
 }
 
-/**
- * A key the transport may send: not blank, and only characters an HTTP
- * header carries. The REST layer refuses the same keys before dispatch.
- */
 function unsendableKey(key: string): boolean {
   return key.trim() === "" || !/^[\t\x20-\x7e\x80-\xff]*$/.test(key);
 }
@@ -440,10 +396,8 @@ function build<I extends Input, O extends Schema.Top>(
   annotations: ApiTool["annotations"],
   idempotency?: Idempotency<I["Type"]>,
   review?: string,
-  /** A rendered output schema that replaces the Schema's, for sparse `fields` results. */
   rendered?: JsonSchema,
 ): ApiTool {
-  // One key protects one request: a tool with several write steps cannot share it.
   const declared = Object.entries(spec.writeSteps ?? { write: "once" });
   if (idempotency && (declared.length !== 1 || declared[0]?.[1] !== "once" || !idempotency.header.trim())) {
     throw new Error("An idempotency key needs a header name and a tool with one write step sent once.");
@@ -455,7 +409,6 @@ function build<I extends Input, O extends Schema.Top>(
       throw new Error("An idempotency key needs a valid HTTP header name.");
     }
   }
-  // Snapshot the declaration now; mutations and retries cannot add step names or increase bounds.
   const steps = Object.entries(spec.writeSteps ?? { write: "once" }).map(([name, declaration]) => {
     if (
       !name ||
@@ -484,7 +437,6 @@ function build<I extends Input, O extends Schema.Top>(
           throw new Error("Write item identities must be unique nonempty strings within the declared maxItems bound.");
         }
         const requests = items.map((item) => {
-          // Copy identifying content: a retained mutable object cannot change its request later.
           const request = structuredClone(declaration.request(item, args));
           const key = writeRequestKey(request);
           if (identities.has(key)) throw new Error("Write item aliases must not identify identical request content.");
@@ -506,7 +458,6 @@ function build<I extends Input, O extends Schema.Top>(
   };
   const program = (args: unknown, ctx: ApiHandlerContext, served = false) =>
     Effect.suspend(() => {
-      // The builder's verdict only stands in for a call no invocation dispatched.
       const lease = fromConnectorContext(ctx, verdict);
       const classification = Context.get(lease.services, Classification);
       const dispatches = Context.get(lease.services, Dispatches);
@@ -526,7 +477,6 @@ function build<I extends Input, O extends Schema.Top>(
         Effect.catch((error) =>
           error instanceof ConnectorCallError ? Effect.fail(new Refusal({ error })) : Effect.die(error),
         ),
-        // Its message can quote the argument; as a defect, api() withholds it.
         Effect.flatMap(() => decode(args).pipe(Effect.orDie)),
         Effect.map((decoded) => (spec.inputOrder === "original" ? originalOrder(decoded, args) : decoded)),
         Effect.flatMap((decoded) => {
@@ -557,8 +507,6 @@ function build<I extends Input, O extends Schema.Top>(
                 }),
               );
             }
-            // Recorded before anything leaves: a deadline that interrupts
-            // the call still returns the key for reconciliation.
             if (key !== undefined) yield* (yield* Recovery).record({ idempotencyKey: key });
             return yield* Effect.suspend(() => spec.run(decoded)).pipe(
               Effect.provideService(ReadTool, verdict === "read" ? (review ? { review } : {}) : undefined),
@@ -570,15 +518,11 @@ function build<I extends Input, O extends Schema.Top>(
             );
           }),
         ),
-        // A native served call shares its invocation's cancellation. The
-        // invocation settles that interruption from the raw ledger before
-        // any completed handler verdict exists, just as at the Promise edge.
         Effect.mapError((failure) =>
           served && ctx.signal?.aborted ? ctx.signal.reason : toConnectorCallError(failure, connection.errors, map),
         ),
         Effect.catchDefect((defect) => Effect.die(withheldDefect(defect, map))),
         Effect.provideContext(lease.services),
-        // The call's finalizer: every capability kept from it refuses after this.
         Effect.ensuring(Effect.sync(lease.close)),
         Effect.onError((cause) =>
           Effect.sync(() => {

@@ -1,26 +1,3 @@
-// Provider kit. Unreachable from src/index.ts.
-//
-// A vendor is an `HttpApi`: endpoints with Schemas for path params, query,
-// and payload, from which requests are encoded and the endpoint manifest is
-// derived. This is the only kit module that imports effect/http-api, which
-// 4.1.7 annotates unstable; providers declare operations through the names
-// re-exported here, so an upstream change is absorbed in this file.
-// Re-exporting confines those modules; it does not make them stable.
-//
-// The typed client runs in `response-only` mode, and `Send` hands providers an
-// `Answer`, never a response. HttpApiClient's own decoding would read the
-// whole body without a ceiling, quote the body in a SchemaError, and fail an
-// empty 200. Every answer, from a declared operation or a hatch's path, takes
-// one route: bounded read, JSON, closed public classifier facts captured,
-// the request's sent secrets redacted from
-// every value of the whole body before anything can cut or extract from it,
-// its keys kept for value safety to match by name, status (with
-// its operation, so value safety decides what a failure may quote), the
-// vendor's `result` hook, then the connection's ResultSafety. A provider
-// cannot reach a body earlier. A Content-Type redaction altered selects the
-// format the vendor reads as JSON, so no altered type routes a body around
-// ResultSafety as text or bytes.
-
 import { Context, Effect, type Schema } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -86,14 +63,12 @@ type Part<Key extends string, S> = [S] extends [never]
   ? {}
   : { readonly [K in Key]: S extends Schema.Top ? S["Type"] : never };
 
-/** What one call to an operation supplies, typed from its Schemas. */
 type RequestOf<Op extends Operation> = Part<"params", Op["~Params"]> &
   Part<"query", Op["~Query"]> &
   Part<"payload", Op["~Payload"]> &
   Part<"headers", Op["~Headers"]>;
 
 export interface Vendor {
-  // The group type is erased here: kit callers name operations, never groups.
   readonly api: HttpApi.HttpApi<string, any>;
   /** A pinned-index adapter keeps bulk manifest declarations outside the typed client. */
   readonly indexed?: { readonly operations: readonly string[]; readonly api: () => HttpApi.HttpApi<string, any> };
@@ -149,7 +124,6 @@ function encodedPath(path: string): EncodedPath {
 
 function decodedBase64url(value: string): Uint8Array | undefined {
   try {
-    // Linear checks: a repeated-group pattern overflows the regex stack on multi-MiB fields.
     const units = value.replace(/={1,2}$/, "");
     if (!/^[A-Za-z0-9_+/-]*$/.test(units) || units.length % 4 === 1) return undefined;
     if (units.length !== value.length && value.length % 4 !== 0) return undefined;
@@ -177,7 +151,6 @@ function encodedFieldsReview(fields: Vendor["encodedFields"]) {
       seen.add(field.path);
       const path = encodedPath(field.path);
       const sizePath = field.sizePath === undefined ? undefined : encodedPath(field.sizePath);
-      // Wildcards refer to the same array elements; a size cannot come from another lane.
       if (
         sizePath &&
         (sizePath.filter((part) => part === "*").length !== path.filter((part) => part === "*").length ||
@@ -235,7 +208,6 @@ function normalizeEncodedFields(
             const redacted = secrets.redact(text);
             sanitized = redacted === text ? bytes : new TextEncoder().encode(redacted);
           } catch {
-            // Preserve arbitrary bytes; encode's byte path also checks UTF-8 and nested encodings.
             let binary = "";
             for (const byte of bytes) binary += String.fromCharCode(byte);
             sanitized = Uint8Array.from(secrets.redact(binary), (unit) => unit.charCodeAt(0));
@@ -245,7 +217,6 @@ function normalizeEncodedFields(
           safe = /=+$/.test(encoded) ? safe + "=".repeat((4 - (safe.length % 4)) % 4) : safe.replace(/=+$/, "");
           const safeBytes = decodedBase64url(safe)!;
           changed = safeBytes.length !== bytes.length || safeBytes.some((byte, i) => byte !== bytes[i]);
-          // Preserve untouched spelling, including padding. The ordinary JSON pass still checks it.
           if (changed) record[key] = safe;
         }
         provenance.set(
@@ -284,13 +255,10 @@ export function vendor(
   };
 }
 
-/** One answer, after every check: the only thing a provider reads. */
 interface Answer {
   readonly status: number;
-  /** The JSON body after the vendor's `result` hook and the connection's ResultSafety; `undefined` when empty. */
   readonly data: unknown;
   readonly prefix?: PrefixResult;
-  /** Only explicitly requested response headers, after sent-secret redaction. */
   readonly headers?: Readonly<Record<string, string>>;
 }
 
@@ -314,18 +282,15 @@ export interface SendOptions {
   readonly context?: Readonly<Record<string, string>>;
 }
 
-/** Send one operation and settle its answer. */
 type Send<R = CallServices> = <Op extends Operation>(
   operation: Op,
   request: RequestOf<Op>,
   options?: SendOptions,
 ) => Effect.Effect<Answer, HttpFailure, R>;
 
-/** A request addressed by its actual method and path; safety resolves the canonical operation. */
 type PathRequest = WriteRequest & {
   readonly headers?: Readonly<Record<string, string>>;
   readonly emptyForm?: true;
-  /** Pre-framed bodies are for single requests, never bulk identifying content. */
   readonly rawBody?: string | Uint8Array<ArrayBuffer> | FormData;
 };
 
@@ -386,10 +351,7 @@ export function connect<R>(
   if (textBodies && (!textBodies.review.trim() || typeof textBodies.forResponse !== "function"))
     throw new Error("Text bodies require a nonempty vendor review and a response contract selector.");
   let built: Record<string, Method<R>> | undefined;
-  // HttpApiClient closes over the services it is built in (its middleware
-  // lookup), and the client outlives every call. Build it with none, so it
-  // holds no caller's context, signal, credentials or request scope (INV-7);
-  // its endpoints read each call's services when they run.
+  // Upstream: https://github.com/Effect-TS/effect/blob/effect%404.1.7/packages/effect/src/http-api/HttpApiClient.ts#L423-L451 makeWith keeps its construction context for middleware lookup
   const construct = HttpApiClient.makeWith(vendor.api, { httpClient: guarded.client }).pipe(
     Effect.setContext(Context.empty()),
   );
@@ -405,9 +367,6 @@ export function connect<R>(
     sendOptions: SendOptions | undefined,
   ): Effect.Effect<Answer, HttpFailure, R | CallServices> =>
     Effect.suspend(() => {
-      // The transport names the request it handed to `fetch` here; whatever
-      // its answer settles into is recorded on it in the ledger, so the
-      // write-outcome rule can tell the write's own failure from a later one.
       const sent: { reservation?: Dispatch; dispatch?: Dispatch } = {};
       return Effect.gen(function* () {
         const authored = yield* ReadTool;
@@ -416,7 +375,6 @@ export function connect<R>(
         if ((yield* Classification) === "write" && sendOptions?.effect !== "read") {
           const ledger = yield* Dispatches;
           const capacity = yield* WriteCapacity;
-          // Reserve before request encoding, authentication, or any asynchronous preparation.
           const slot = yield* Effect.sync(() => reserveWrite(ledger, capacity, { ...sendOptions, operation }));
           if (slot instanceof RequestRefused || slot instanceof ResendRefused) return yield* Effect.fail(slot);
           sent.reservation = slot;
@@ -440,13 +398,9 @@ export function connect<R>(
               ),
             );
         });
-        // Header-derived format decisions see only redacted Content-Type. Names are protocol
-        // constants `Headers` must accept, so only the values are redacted, together.
         const entries = [...reply.headers];
         const values = secrets.redact(entries.map(([, value]) => value));
         const headers = new Headers(entries.map(([name], index) => [name, values[index]!]));
-        // Whole, before a detail line trims it or a projection extracts from it. Values only:
-        // result safety and projections match fields by their vendor names.
         let classifierFacts: ReturnType<typeof captureClassifierFacts> | undefined;
         const parsed =
           reply.bytes !== undefined
@@ -481,7 +435,6 @@ export function connect<R>(
                 textBodies?.forResponse(reply.status, operation, formatType(headers.get("content-type") ?? "")),
               );
 
-        // Empty and malformed bodies still carry declared numeric response headers.
         if ((reply.status < 200 || reply.status > 299 || options.inBandRefusals) && !classifierFacts)
           classifierFacts = captureClassifierFacts(undefined, options.errors, reply.headers);
 
@@ -600,12 +553,11 @@ export function connect<R>(
             client.pipe(
               Effect.flatMap((methods) => {
                 const method = methods[operation.identifier];
+                // Upstream: https://github.com/Effect-TS/effect/blob/effect%404.1.7/packages/effect/src/http-api/HttpApiClient.ts#L1014-L1032 the default decoder buffers the whole body via arrayBuffer before decoding
                 return method
                   ? method({ ...request, responseMode: "response-only" })
                   : Effect.fail(new RequestRefused({ message: "This operation is not a named vendor endpoint." }));
               }),
-              // The guarded client fails only with HttpFailure. Anything else is a
-              // request the vendor's own Schemas could not encode: a provider bug.
               Effect.catch((error: unknown) => (isHttpFailure(error) ? Effect.fail(error) : Effect.die(error))),
             ),
             sendOptions,
@@ -662,7 +614,6 @@ export function connect<R>(
                     : request.rawBody instanceof Uint8Array
                       ? HttpClientRequest.bodyUint8Array(built, request.rawBody, type)
                       : HttpClientRequest.bodyFormData(built, request.rawBody);
-                // Body combinators supply defaults; an explicit reviewed media type wins.
                 if (type !== undefined) built = HttpClientRequest.setHeader(built, "content-type", type);
               }
               return guarded.client.execute(built);
@@ -676,11 +627,6 @@ export function connect<R>(
   return connection;
 }
 
-/**
- * The Content-Type a format decision reads. One redaction altered reads as
- * `application/json`: a vendor's text or binary choice for it would hand
- * result safety a body it cannot read field by field.
- */
 function formatType(redacted: string): string {
   return redactionAltered(redacted) ? "application/json" : redacted.toLowerCase();
 }

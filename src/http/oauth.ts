@@ -1,29 +1,3 @@
-// Refresh-once middleware. Unreachable from src/index.ts.
-//
-// Refresh-once for a connection that authenticates with a token it can
-// renew: a downstream OAuth grant, a service-account assertion, a machine
-// login. A 401 earns one renewal. A read is then replayed once; a second 401
-// is the grant's own refusal. A write is never sent again (INV-9): the
-// renewal still runs, so the next deliberate call has a fresh token, and this
-// call answers with the write's own 401.
-//
-// This file decides nothing about that write. The transport recorded its
-// answer in the call's dispatch ledger when the resource server gave it, and
-// api()'s boundary delegates the verdict to the core's settleWrite. The
-// middleware records facts only, including a successful renewal. By default a failed
-// renewal is discarded; the static bridge can opt into the core's grant diagnostic.
-// Neither path can turn the write into a known refusal or advertise a retry; the
-// ledger notes only a renewal that succeeded, so the agent is not sent to
-// re-authorize a credential that already works. Even a wrapper here that
-// did resend would be stopped by the transport's one-dispatch guard.
-//
-// The core's positive-read classifier is authoritative: only a positively
-// classified GET/HEAD is replayable. Overrides force a write, and a reviewed
-// POST or an auxiliary label cannot bypass the physical-write reservation.
-//
-// The grant itself (storage, coordination across isolates, the token
-// request, the request-scope latch) stays in src/auth/.
-
 import { Routes } from "../agent-routes.js";
 import type { AgentRouteNames } from "../types.js";
 import { Cause, Context, Effect, Option } from "effect";
@@ -48,8 +22,6 @@ export class Grant extends Context.Service<
      * Renew because `stale` was refused: the token another call already
      * rotated in, else one coordinated refresh.
      */
-    // Interruptible call use; after claim submission the storage coordinator commits
-    // rotation under its own deadline, without returning it to a closed call.
     readonly refresh: (stale: string) => Effect.Effect<string, HttpFailure>;
     /** Record a response for the epoch and revision captured when this token was issued. */
     readonly observe?: (token: string, outcome: "accepted" | "refused") => Effect.Effect<void, HttpFailure>;
@@ -97,7 +69,6 @@ export const bearer: Effect.Effect<Readonly<Record<string, string>>, HttpFailure
   Effect.map(grant.token, (token) => ({ Authorization: `Bearer ${token}` })),
 );
 
-/** Renewal facts only: a mapper never receives either access token. */
 type Write401Renewal =
   | { readonly _tag: "Renewed" }
   | { readonly _tag: "Unchanged" }
@@ -117,7 +88,6 @@ export interface GrantRenewal {
   readonly writeRenewal?: "discard";
 }
 
-/** The bearer token a prepared request carried, as the grant issued it. */
 function sentToken(request: HttpClientRequest.HttpClientRequest): string {
   return (request.headers["authorization"] ?? "").replace(/^Bearer /, "");
 }
@@ -172,7 +142,6 @@ export function refreshOnce(
       if (grant.observe && (response.status === 401 || (response.status >= 200 && response.status < 300)))
         yield* grant.observe(sentToken(response.request), response.status === 401 ? "refused" : "accepted");
       if (response.status !== 401) return response;
-      // Read under the ceiling now, so nothing is left open while renewing.
       const reply = yield* guarded
         .read(response, options?.challengeMaxBytes)
         .pipe(
@@ -185,8 +154,6 @@ export function refreshOnce(
       const stale = sentToken(response.request);
       const entry = responseRequest(response);
       if (!readRequest(entry ?? {}) && options?.writeRenewal === "discard") {
-        // No renewal: the next deliberate call obtains a fresh token. The
-        // write's own 401 is answered; nothing is marked renewed (Q8).
         if (grant.discard) yield* grant.discard(stale);
         return HttpClientResponse.fromWeb(
           request,
@@ -194,12 +161,7 @@ export function refreshOnce(
         );
       }
       if (!readRequest(entry ?? {})) {
-        // Whatever renewal meets is the authorization server's, not the
-        // write's. The ledger keeps only whether it succeeded, which decides
-        // whether the agent still needs the handoff, never the outcome.
         const renewal = yield* Effect.exit(grant.refresh(stale));
-        // Recorded on this request's own ledger entry, and only for a token
-        // other than the one it sent; the core decides from it (Q8).
         if (renewal._tag === "Success" && !(yield* Signal)?.aborted)
           renewedAfterUnauthorized(entry, stale, renewal.value);
         if (options?.writeUnauthorized) {
@@ -215,8 +177,6 @@ export function refreshOnce(
                       ? failure.error
                       : (failure ?? new Error("OAuth renewal did not complete.")),
                 };
-          // This is still the resource request's own 401. The common failure
-          // mapper attaches its provenance; settleWrite decides the outcome.
           return yield* Effect.fail(new Refusal({ error: options.writeUnauthorized(facts, yield* Routes) }));
         }
         return HttpClientResponse.fromWeb(
@@ -224,13 +184,13 @@ export function refreshOnce(
           new Response(reply.text ?? "", { status: reply.status, headers: reply.headers }),
         );
       }
+      // Upstream: https://www.rfc-editor.org/rfc/rfc6750#section-3.1 a 401 invalid_token lets the client renew its token and retry the request
       const fresh = yield* grant.refresh(stale);
       if ((yield* Signal)?.aborted)
         return yield* Effect.fail(
           new RequestRefused({ message: "This call has ended; no renewal work may continue." }),
         );
       renewedAfterUnauthorized(entry, stale, fresh);
-      // `authenticate` runs again on the replay and reads the renewed token.
       const replay = yield* inner.execute(request).pipe(
         Effect.tapErrorTag("ResponseTooLarge", observeOversized),
         Effect.catchTag("ResponseTooLarge", (failure) =>
@@ -243,7 +203,6 @@ export function refreshOnce(
         yield* grant.observe(sentToken(replay.request), replay.status === 401 ? "refused" : "accepted");
       if (replay.status !== 401) return replay;
       if (options?.replayRejection === "answer") {
-        // The connection reads and redacts this answer like any other.
         if (grant.discard) yield* grant.discard(sentToken(replay.request));
         return replay;
       }
