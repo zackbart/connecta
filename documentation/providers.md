@@ -722,7 +722,7 @@ widens that boundary.
 
 **Vendor prerequisites.** The key must have permission for each API operation
 the workflow needs. Hosted MCP is a separate generic connection; follow
-[the hosted Stripe migration](./hosted-mcp-migration.md#stripe).
+[Hosted vendor MCP servers](./integrating.md#hosted-vendor-mcp-servers).
 
 **Limits.** The index is pinned to Stripe-Version `2026-09-30.endive`.
 Responses are bounded to 8 MiB and request reads to 60 seconds. Default
@@ -915,7 +915,7 @@ operator UI. Choose the account/team and expiry the deployment needs. It is
 stored encrypted; it is sent only to api.vercel.com, or a configured baseUrl proxy.
 `authScope: "personal"` selects per-owner credentials; the default is shared.
 The legacy hosted selector is unsupported; connect hosted MCP with generic
-`remoteMcp()` as described in [Hosted MCP migration](./hosted-mcp-migration.md).
+`remoteMcp()` as described in [Hosted vendor MCP servers](./integrating.md#hosted-vendor-mcp-servers).
 
 Without `pin`, `teamId` is a routing default, not a tenant restriction. On operations accepting
 team selectors, an explicit `teamId` or `slug` overrides it. For personal scope, set `teamId: null` and omit `slug`. All named tools, hatch calls and uploads
@@ -2244,7 +2244,7 @@ hint. Requests have a 30-second deadline and an 8 MiB response ceiling.
 Intercom's hosted MCP server stays a separate generic connection for
 lookups: `remoteMcp()` at `https://mcp.intercom.com/mcp`
 (`https://mcp.eu.intercom.com/mcp` in Europe) under a distinct id, as in
-[the hosted MCP migration](./hosted-mcp-migration.md). `intercom()` refuses the
+[Hosted vendor MCP servers](./integrating.md#hosted-vendor-mcp-servers). `intercom()` refuses the
 removed hosted preset's `auth` option. See Intercom's
 [REST API overview](https://developers.intercom.com/docs/build-an-integration/learn-more/rest-apis),
 [authentication](https://developers.intercom.com/docs/build-an-integration/learn-more/authentication)

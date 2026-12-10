@@ -475,6 +475,11 @@ describe("connecta doctor --config", () => {
       }
       expect(dispatched).toBe(0);
       expect(executions).toBe(3);
+      await expect(
+        run(process.execPath, [CLI, "doctor", "--url", url, "--pool", "bots"], {
+          env: { ...env, CONNECTA_TOKEN: `cta_${"A".repeat(43)}` },
+        }),
+      ).rejects.toThrow("npm run adopt-token -- <token-id> <agent>");
       await expect(run(process.execPath, [CLI, "doctor", "--url", url], { env })).rejects.toThrow(
         "An agent token reaches only /agent/<pool>",
       );

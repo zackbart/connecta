@@ -1740,7 +1740,7 @@ names the unsupported layout and the need to Connect again or migrate on
 0.37.1. The check inspects key names only, never old credential values, and
 leaves them untouched. Existing layout-3 records remain readable even with an
 obsolete cleanup marker. Complete every owner's grant migration on 0.37.1
-before upgrading, or reconnect afterward; follow [Retired layout migrations](./migration-retired-layouts.md).
+before upgrading, or reconnect afterward; see the [support floor](./upgrading.md#support-floor).
 
 ## Starting, restarting, and disconnecting
 
@@ -3388,7 +3388,7 @@ authentication. Changing from an external document to the self-hosted URL needs
 one Disconnect and reconnect because tokens belong to the old client ID.
 Basecamp restricts DCR for HTTPS callbacks, so its generic `remoteMcp()` entry
 needs a public HTTPS deployment or an external document. Preserve its client
-identity when following the [hosted MCP migration guide](./hosted-mcp-migration.md).
+identity; see [Hosted vendor MCP servers](./integrating.md#hosted-vendor-mcp-servers).
 
 For a pre-registered client, use:
 
