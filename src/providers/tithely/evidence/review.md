@@ -12,3 +12,4 @@ snippet; `drift.json` names the page of every operation in `api.ts`.
 - Nothing documents whether an id outside the key's reach answers 404, so a 404 proves no absence. No conflict status is documented.
 - Keys carry `pub_` and `pri_` prefixes, but Tithe.ly has never promised them, so only a swapped pair is refused.
 - An undocumented, non-public v2 exists at `https://tithe.ly/api/v2`; the client is confined below `/api/v1`.
+- The v1 reference documents no idempotency key for any write, charges and refunds included ([create a charge](https://docs.tithe.ly/reference/create-a-charge), [refund a charge](https://docs.tithe.ly/reference/refund-a-charge)).

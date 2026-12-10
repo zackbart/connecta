@@ -46,6 +46,7 @@ export function googleAccountIdentity(
   return async ({ idToken }, { signal }) => {
     if (!idToken) throw new Error("Google's token response carried no ID token; openid and email were not granted.");
     const keys = (googleKeys ??= jwksKeys(GOOGLE_JWKS_URL));
+    // Upstream: https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation OIDC lets a client skip the signature on an ID token taken straight from the token endpoint over TLS; the signature is checked whatever path delivered it
     const verified = await verifyRs256Jwt(idToken, {
       keys: (kid) =>
         keys(kid, signal).then(

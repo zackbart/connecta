@@ -83,6 +83,7 @@ function decodedKey(owner: string, pem: string): Uint8Array<ArrayBuffer> {
   return der;
 }
 
+// Upstream: https://www.rfc-editor.org/rfc/rfc7518.html#section-3.3 RS256 requires an RSA key of 2048 bits or larger
 const MIN_RSA_BITS = 2048;
 const RSA_ENCRYPTION_OID = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 

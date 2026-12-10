@@ -892,7 +892,7 @@ describe("reviewed text policy and global admission (#846)", () => {
   });
 
   it("INV-5: withholds text nested deeper than any vendor shape", () => {
-    let deep: unknown = "https://files.example/a?X-Amz-Signature=PRIVATE";
+    let deep: unknown = "plain PRIVATE text";
     for (let level = 0; level < 60; level++) deep = { a: deep };
     expect(JSON.stringify(withholdEmbeddedUrlsIn(deep))).not.toContain("PRIVATE");
   });
