@@ -23,11 +23,12 @@ stderr, and the run exits 1.
   --list-kept  print each comment the policy keeps as file:line: form: text
   -h, --help   print this help
 
-For an area: read --dry-run first. A comment recording behavior a vendor,
+For a pending file or area: read --dry-run first. A comment recording behavior a vendor,
 platform, protocol or upstream bug forces becomes a name, a test title, or
 \`// Upstream: <https URL> <what it forces>\`; a comment some code or test reads
-must keep working (fix that reader first). Run without flags, add the area's
-glob to NO_COMMENTS in oxlint.config.ts, and run pnpm run check:static.`;
+must keep working (fix that reader first). Run without flags, remove each
+cleaned file from PENDING in scripts/comment-policy.mjs, and run
+pnpm run check:static.`;
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const SOURCE = /\.(ts|mts|cts|js|mjs|cjs)$/;
