@@ -52,7 +52,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } else if (entry === "--build") {
     process.exitCode = await withRuntimeLock(true, "sh", [
       "-c",
-      "pnpm run providers:generate && pnpm run clean && pnpm run build:edge-auth && node node_modules/typescript/bin/tsc -p tsconfig.build.json && node scripts/prune-declarations.mjs",
+      "pnpm run clean && pnpm run build:edge-auth && node node_modules/typescript/bin/tsc -p tsconfig.build.json && node scripts/prune-declarations.mjs",
     ]);
   } else {
     const flags = new Map();

@@ -4,7 +4,7 @@ import { recordToolActivity } from "../src/activity.js";
 // case that behaves differently under two executors is either a bug or a
 // documented exception in that guide.
 
-import { expect, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ActivityRequestContext, ToolCallActivityEvent } from "../src/activity.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
@@ -1860,7 +1860,7 @@ function record(outcome: ContractOutcome): Record<string, unknown> {
 const RETURNED_NOTHING_AFTER_WRITE =
   "Program returned nothing. Its writes were already sent. Do not rerun it, even with a fix: read their targets in a new program.";
 
-export const CONTRACT_CASES: ContractCase[] = [
+const CONTRACT_CASES: ContractCase[] = [
   {
     clauses: "R9",
     name: "a program that throws after a completed read keeps that read pageable in its call log",
@@ -4629,3 +4629,71 @@ return fs;
     },
   },
 ];
+
+const DUPLICATE_CASES = new Set([
+  "INV-3: Luna's exact p5-direct-rich-output program emits the badge and caption",
+  "INV-3: object and positional calls declare JSON versus text",
+  "INV-3: malformed calls fail with the exact supported signatures",
+  "INV-6: rethrown required-field validation messages keep plain JavaScript guidance",
+  "INV-3: plain downstream text declares its format",
+  "TypeScript syntax is not JavaScript and does not run",
+  "a trailing semicolon after the arrow expression is accepted",
+  "one fenced program surrounded by prose runs on both executors",
+  "a named async declaration keeps recursion and its arguments binding",
+  "canonical addresses preserve punctuation",
+  "unknown addresses and unknown tools are distinguishable",
+  "a conflict carries where things stand, bounded, into the program",
+  "program discovery defaults to JSON and labels compact schemas as text",
+  "search returns guide and code-mode key metadata on flat rows",
+  "an unfiltered browse enumerates the deployment's connectors",
+  "describe answers per address and reports bad ones inline",
+  "a small result reaches the model byte-identical and unadorned",
+  "an oversized result truncates once, successfully, and honestly",
+  "console output is captured in order",
+  "logs survive a failing program",
+  "a policy refusal stays non-retryable however the address reads",
+  "every refusal is an event, including one at an address nothing owns",
+  "emitted blocks are delivered after the envelope, in order",
+  "an invalid emit throws catchably and accepts nothing",
+  "utility validation and budget failures use distinct codes",
+  "pins the portable ambient-authority boundary",
+  "INV-6: program errors repair fs.readFile('secret')",
+  "INV-6: program errors repair callTool('reader.read')",
+  "INV-6: program errors repair callTool.query()",
+  "INV-6: program errors repair skills()",
+  "INV-6: program errors repair await connecta.guide('usage')",
+]);
+
+export function contractCaseTests(executorFor: (contractCase: ContractCase) => Executor): void {
+  for (const contractCase of CONTRACT_CASES.filter(({ name }) => !DUPLICATE_CASES.has(name))) {
+    it(`[${contractCase.clauses}] ${contractCase.name}`, async () => {
+      const harness = contractHarness(contractCase.maxStashEntries);
+      const executor = executorFor(contractCase);
+      const config = caseConfig(contractCase);
+      const outcome = await harness.run(executor, contractCase.code, config);
+      const follow = contractCase.follows
+        ? await harness.run(
+            executor,
+            typeof contractCase.follows === "function" ? contractCase.follows(outcome) : contractCase.follows,
+            config,
+          )
+        : undefined;
+      contractCase.check(outcome, harness.state, follow);
+    });
+  }
+}
+
+export async function loadWorkerExecutor(options: { timeout?: number } = {}): Promise<Executor | undefined> {
+  try {
+    const testModule = "cloudflare:test";
+    const { env } = (await import(/* @vite-ignore */ testModule)) as {
+      env: Record<string, unknown>;
+    };
+    const loader = env.LOADER;
+    if (!loader) return undefined;
+    const { workerExecutor } = await import("../src/worker.js");
+    return workerExecutor({ loader: loader as WorkerLoader, ...options });
+  } catch {
+    return undefined;
+  }
+}

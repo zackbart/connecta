@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
@@ -21,6 +22,8 @@ const WORKERS_SUITES = [
   "test/executor-native.test.ts",
   "test/executor-requests.test.ts",
   "test/guest-api-contract.test.ts",
+  "test/guest-api-contract-sealing.test.ts",
+  "test/guest-api-contract-deadlines.test.ts",
   "test/codemode-compat.test.ts",
   "test/auth-admission-binding.test.ts",
   "test/auth-admission-live.test.ts",
@@ -204,6 +207,16 @@ async function executorRequestsWorker(origin: string) {
 }
 
 export default defineConfig({
+  plugins: [
+    {
+      name: "connecta-operator-ui-sources",
+      configureVitest() {
+        execFileSync(process.execPath, [fileURLToPath(new URL("./scripts/build-operator-ui.mjs", import.meta.url))], {
+          stdio: "inherit",
+        });
+      },
+    },
+  ],
   test: {
     // Vitest 5 enables the persistent module cache by default. Under a full
     // run, @cloudflare/vitest-plugin's workerd runtime exits mid-file when its
@@ -339,7 +352,10 @@ export default defineConfig({
         test: {
           name: "workers",
           allowOnly: false,
-          tags: [{ name: "node", skip: true }, { name: "workers" }],
+          tags: [
+            { name: "node", skip: true, priority: 2 },
+            { name: "workers", skip: false, priority: 1 },
+          ],
           globalSetup: ["./test/fixtures/clerk-backend-server.ts", "./test/fixtures/auth-admission-server.ts"],
           include: WORKERS_SUITES,
           exclude: EXCLUDE,

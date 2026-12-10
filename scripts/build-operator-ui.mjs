@@ -1,13 +1,33 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { build, transform } from "esbuild";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const generatedPath = resolve(root, "src/operator-ui/generated.ts");
 const pageStylesPath = resolve(root, "src/page-styles.ts");
 const checkOnly = process.argv.includes("--check");
+const cachePath = resolve(root, "node_modules/.cache/connecta-operator-ui.json");
+const fixedInputs = [
+  "scripts/build-operator-ui.mjs",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "LICENSE",
+  "src/operator-ui/tokens.css",
+  "src/operator-ui/page.css",
+];
+async function stateKey(inputs) {
+  const hash = createHash("sha256");
+  for (const path of [...fixedInputs, ...inputs, relative(root, generatedPath), relative(root, pageStylesPath)]) {
+    hash.update(`${path}\0`);
+    hash.update(await readFile(resolve(root, path)).catch(() => "\0missing"));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+const cached = await readFile(cachePath, "utf8").then(JSON.parse, () => undefined);
+if (Array.isArray(cached?.inputs) && cached.key === (await stateKey(cached.inputs))) process.exit(0);
+const { build, transform } = await import("esbuild");
 const fontPaths = {
   "@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2": fileURLToPath(
     import.meta.resolve("@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2"),
@@ -156,4 +176,12 @@ for (const [path, contents] of [
       process.exitCode = 1;
     }
   } else if (current !== contents) await writeFile(path, contents);
+}
+if (!process.exitCode) {
+  const inputs = Object.keys(result.metafile.inputs)
+    .filter((input) => !input.includes("node_modules/"))
+    .sort();
+  await mkdir(dirname(cachePath), { recursive: true });
+  await writeFile(`${cachePath}.${process.pid}`, JSON.stringify({ inputs, key: await stateKey(inputs) }));
+  await rename(`${cachePath}.${process.pid}`, cachePath);
 }

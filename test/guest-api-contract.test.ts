@@ -9,7 +9,6 @@
 // neither module resolves — there the arm skips and the host-side clauses below
 // carry the file.
 
-import { CONFIG_DEFAULTS } from "../src/config-defaults.js";
 import { describe, expect, it } from "vitest";
 import { createExecuteTool } from "../src/execute.js";
 import { customExecutor } from "../src/executor-contract.js";
@@ -19,22 +18,17 @@ import type { Executor } from "../src/types.js";
 import { checkAuthHandoffProgram } from "./fixtures/authorization-handoff.js";
 import {
   CAPABILITY_PROBE_CODE,
-  caseConfig,
   checkHostFailureArrays,
   checkNativeSnapshots,
   checkProgramReadDependencies,
   checkProgramVisibilityDependencies,
   checkQueuedWriteAtExhaustion,
-  checkReadDeadlineCancels,
-  checkReadDeadlineUtilities,
-  checkDispatchGateAfterAuth,
-  checkDispatchGateAfterCatalog,
-  checkStallAtCeiling,
   checkSharedPreludes,
   checkStashAuthority,
   checkWriteDeadlineDiagnostics,
   CONTRACT_BASE,
-  CONTRACT_CASES,
+  loadWorkerExecutor,
+  contractCaseTests,
   contractHarness,
 } from "./guest-contract-cases.js";
 import { calcConnector, makeRegistry, required, silentLogger } from "./helpers.js";
@@ -42,11 +36,6 @@ import {
   checkLargeProgramRead,
   checkPreviewProgram,
   checkLargeProgramWrite,
-  checkRetainedResultsPassFinalSet,
-  checkRetainedResultsSameRunAndCost,
-  checkRetainedResultsUnreadableWhileSealing,
-  retainedSealingCases,
-  wholeReadSealingCases,
   checkProgramResultBom,
   checkProgramResultSurrogates,
   checkProgramReturnFallback,
@@ -55,21 +44,6 @@ import {
   checkTransferReclaim,
   memoryTransferCases,
 } from "./program-result-cases.js";
-
-async function loadWorkerExecutor(options: { timeout?: number } = {}): Promise<Executor | undefined> {
-  try {
-    const testModule = "cloudflare:test";
-    const { env } = (await import(/* @vite-ignore */ testModule)) as {
-      env: Record<string, unknown>;
-    };
-    const loader = env.LOADER;
-    if (!loader) return undefined;
-    const { workerExecutor } = await import("../src/worker.js");
-    return workerExecutor({ loader: loader as WorkerLoader, ...options });
-  } catch {
-    return undefined;
-  }
-}
 
 const workerExecutor = await loadWorkerExecutor();
 const workerReadDeadlineExecutor = await loadWorkerExecutor({ timeout: 2_000 });
@@ -449,31 +423,6 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
         custom ? customExecutor(workerExecutor!, { lifecycle: "self-managed" }) : workerExecutor!,
       );
     });
-    it(`INV-5: ${custom ? "customExecutor: " : ""}a retained result is readable from later runs only if it passes its run's final secret set`, async () => {
-      await checkRetainedResultsPassFinalSet(
-        custom ? customExecutor(workerExecutor!, { lifecycle: "self-managed" }) : workerExecutor!,
-      );
-    }, 60_000);
-    it(`INV-5: ${custom ? "customExecutor: " : ""}same-run paging keeps working and a run pays no extra storage to seal`, async () => {
-      await checkRetainedResultsSameRunAndCost(
-        custom ? customExecutor(workerExecutor!, { lifecycle: "self-managed" }) : workerExecutor!,
-      );
-    }, 60_000);
-    for (const [title, check] of Object.entries(wholeReadSealingCases)) {
-      it(`[S11, R4a] INV-5: ${custom ? "customExecutor: " : ""}${title}`, async () => {
-        await check(custom ? customExecutor(workerExecutor!, { lifecycle: "self-managed" }) : workerExecutor!);
-      }, 60_000);
-    }
-    for (const [title, check] of Object.entries(retainedSealingCases)) {
-      it(`INV-5 INV-7: ${custom ? "customExecutor: " : ""}${title}`, async () => {
-        await check(custom ? customExecutor(workerExecutor!, { lifecycle: "self-managed" }) : workerExecutor!);
-      }, 60_000);
-    }
-    it(`INV-5: ${custom ? "customExecutor: " : ""}at every step of sealing another request reads only what sealing published`, async () => {
-      await checkRetainedResultsUnreadableWhileSealing(
-        custom ? customExecutor(workerExecutor!, { lifecycle: "self-managed" }) : workerExecutor!,
-      );
-    }, 60_000);
     it(`INV-3 INV-6: ${custom ? "customExecutor: " : ""}codec array hooks cannot change host validation and repair`, async () => {
       const executor = required(workerExecutor);
       await checkHostFailureArrays(custom ? customExecutor(executor, { lifecycle: "self-managed" }) : executor);
@@ -493,80 +442,7 @@ describe.skipIf(!workerExecutor)("guest API contract (Dynamic Worker executor)",
       await checkSharedPreludes(custom ? customExecutor(executor, { lifecycle: "self-managed" }) : executor);
     });
   }
-  const duplicateCases = new Set([
-    "INV-3: Luna's exact p5-direct-rich-output program emits the badge and caption",
-    "INV-3: object and positional calls declare JSON versus text",
-    "INV-3: malformed calls fail with the exact supported signatures",
-    "INV-6: rethrown required-field validation messages keep plain JavaScript guidance",
-    "INV-3: plain downstream text declares its format",
-    "TypeScript syntax is not JavaScript and does not run",
-    "a trailing semicolon after the arrow expression is accepted",
-    "one fenced program surrounded by prose runs on both executors",
-    "a named async declaration keeps recursion and its arguments binding",
-    "canonical addresses preserve punctuation",
-    "unknown addresses and unknown tools are distinguishable",
-    "a conflict carries where things stand, bounded, into the program",
-    "program discovery defaults to JSON and labels compact schemas as text",
-    "search returns guide and code-mode key metadata on flat rows",
-    "an unfiltered browse enumerates the deployment's connectors",
-    "describe answers per address and reports bad ones inline",
-    "a small result reaches the model byte-identical and unadorned",
-    "an oversized result truncates once, successfully, and honestly",
-    "console output is captured in order",
-    "logs survive a failing program",
-    "a policy refusal stays non-retryable however the address reads",
-    "every refusal is an event, including one at an address nothing owns",
-    "emitted blocks are delivered after the envelope, in order",
-    "an invalid emit throws catchably and accepts nothing",
-    "utility validation and budget failures use distinct codes",
-    "pins the portable ambient-authority boundary",
-    "INV-6: program errors repair fs.readFile('secret')",
-    "INV-6: program errors repair callTool('reader.read')",
-    "INV-6: program errors repair callTool.query()",
-    "INV-6: program errors repair skills()",
-    "INV-6: program errors repair await connecta.guide('usage')",
-  ]);
-  for (const contractCase of CONTRACT_CASES.filter(({ name }) => !duplicateCases.has(name))) {
-    it(`[${contractCase.clauses}] ${contractCase.name}`, async () => {
-      const harness = contractHarness(contractCase.maxStashEntries);
-      const executor = required(contractCase.runDeadline ? workerReadDeadlineExecutor : workerExecutor);
-      const config = caseConfig(contractCase);
-      const outcome = await harness.run(executor, contractCase.code, config);
-      const follow = contractCase.follows
-        ? await harness.run(
-            executor,
-            typeof contractCase.follows === "function" ? contractCase.follows(outcome) : contractCase.follows,
-            config,
-          )
-        : undefined;
-      contractCase.check(outcome, harness.state, follow);
-    });
-  }
-
-  it("[L3] ends connecta.read, search and describe before the run deadline", async () => {
-    await checkReadDeadlineUtilities(required(workerReadDeadlineExecutor));
-  });
-
-  it("[L3, INV-9] a stall after a successful write is never retryable", async () => {
-    await checkStallAtCeiling(required(workerReadDeadlineExecutor), "await new Promise(() => {});");
-  });
-
-  it("[L3, W9, INV-9] the final gate refuses a write its auth step ran out of time, unsent", async () => {
-    await checkDispatchGateAfterAuth(required(workerReadDeadlineExecutor));
-  }, 60_000);
-
-  it("[L3, W9, INV-9] the final gate refuses a read its catalog ran out of time, unsent", async () => {
-    await checkDispatchGateAfterCatalog(required(workerReadDeadlineExecutor));
-  }, 60_000);
-
-  it("[L3] the default run deadline ends below the response ceiling", () => {
-    expect(required(workerExecutor).deadlineMs).toBe(50_000);
-    expect(required(workerExecutor).deadlineMs).toBeLessThan(CONFIG_DEFAULTS.execute.watchdogMs);
-  });
-
-  it("[L3] a read the cap ends stops its downstream work before the program hears", async () => {
-    await checkReadDeadlineCancels(required(workerReadDeadlineExecutor));
-  }, 60_000);
+  contractCaseTests((contractCase) => required(contractCase.runDeadline ? workerReadDeadlineExecutor : workerExecutor));
 
   it("[P2, X5] pins the Dynamic Worker capability exceptions", async () => {
     const outcome = await contractHarness().run(required(workerExecutor), CAPABILITY_PROBE_CODE);
