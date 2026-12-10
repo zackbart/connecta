@@ -151,6 +151,19 @@ syncBuiltinESMExports();
   });
 });
 
+test("refuses a version older than the oldest retained release without changing history", () => {
+  fixture(({ root, command, commit }) => {
+    writeFileSync(join(root, ".changes/good.md"), "---\ntype: fixed\n---\n\nFix.\n");
+    commit();
+    const before = readFileSync(join(root, "CHANGELOG.md"), "utf8");
+    const result = command(["--version", "0.27.3", "--narrative", "narrative.md", "--date", "2026-10-07"]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /0\.27\.3 predates 0\.28\.1.*choose a newer version/);
+    assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), before);
+    assert.equal(readFileSync(join(root, ".changes/good.md"), "utf8"), "---\ntype: fixed\n---\n\nFix.\n");
+  });
+});
+
 test("rejects malformed metadata and empty entries without changing history or consuming fragments", () => {
   for (const text of [
     "No frontmatter",

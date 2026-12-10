@@ -241,7 +241,7 @@ connector's Connection tab (`/connectors/<id>`); there is no separate Credential
 In 0.25.0, this vault also seals downstream OAuth tokens on their first read.
 That is a one-way state migration for those tokens: rolling back to 0.24.x
 requires authorizing each OAuth connector again. See the
-[0.25.0 changelog](https://github.com/zackbart/connecta/blob/main/CHANGELOG.md#0250--2026-09-23) before upgrading a
+[0.25.0 release notes](https://github.com/zackbart/connecta/releases/tag/v0.25.0) before upgrading a
 deployment with existing OAuth connections.
 
 A saved replacement takes effect on the next call. Connecta tests credentials

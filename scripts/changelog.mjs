@@ -95,6 +95,17 @@ function main() {
   if (headings.some(([heading]) => heading === "## Unreleased" || heading.split(/\s/)[1] === version)) {
     throw new Error("Remove the unreleased section or existing version before assembling");
   }
+  const releaseOrder = (release) => release.split(/[-\s]/)[0].split(".").map(Number);
+  const oldest = headings.at(-1)?.[1];
+  if (oldest) {
+    const [a, b] = [releaseOrder(version), releaseOrder(oldest)];
+    const delta = a.map((part, i) => part - b[i]).find((difference) => difference !== 0) ?? 0;
+    if (delta < 0) {
+      throw new Error(
+        `${version} predates ${oldest.split(/\s/)[0]}, the oldest release in CHANGELOG.md; releases before it are archived, so choose a newer version`,
+      );
+    }
+  }
   const sections = types.flatMap((type) => {
     const group = entries.filter((entry) => entry.type === type);
     if (!group.length) return [];

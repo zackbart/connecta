@@ -74,7 +74,8 @@ tokens, upgrading, and diagnosis with `connecta doctor` to their procedures.
   purpose. Bump the exact `@zackbart/connecta` pin in `package.json`, then read
   the [changelog](https://github.com/zackbart/connecta/blob/main/CHANGELOG.md)
   for every release in between — it also ships at
-  `node_modules/@zackbart/connecta/CHANGELOG.md`. Each release opens with what
+  `node_modules/@zackbart/connecta/CHANGELOG.md`, and releases before 0.52.0
+  are in the [full history](https://github.com/zackbart/connecta/blob/v0.63.0/CHANGELOG.md). Each release opens with what
   breaks and what a deployment can ignore.
 
 Do not add alternate entrypoints, policy layers, generated connector catalogs,
