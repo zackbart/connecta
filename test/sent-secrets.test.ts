@@ -953,9 +953,10 @@ describe("call-scoped sent credentials", () => {
     for (const call of sent)
       expect(call).toMatchObject({ project, mirrored: context, args: { projectId: project, scope: context } });
     expect(sent.slice(1).map((call) => call.args.probe)).toEqual(["[redacted]", "[redacted]"]);
-    const text = JSON.stringify(rpc.result);
-    expect(text.split(`${project}.dataset|${context}|[redacted]`).length - 1).toBeGreaterThanOrEqual(3);
-    expect(text).not.toContain(token);
+    const echo = { data: `${project}.dataset|${context}|[redacted]`, format: "text" };
+    expect(rpc.result.structuredContent.result).toEqual([echo, echo, echo]);
+    expect(JSON.parse(rpc.result.content[0].text).result).toEqual([echo, echo, echo]);
+    expect(JSON.stringify(rpc.result)).not.toContain(token);
   });
 
   it("INV-5: api OAuth registers both tokens when a call refreshes its grant", async () => {

@@ -150,7 +150,7 @@ export function layoutViolations(provider: ProviderFacts): string[] {
 }
 
 /** E: fixed evidence names and formats. */
-export function evidenceViolations(provider: ProviderFacts, _today: string): string[] {
+export function evidenceViolations(provider: ProviderFacts, today: string): string[] {
   const found: string[] = [];
   const has = (path: string) => provider.files.includes(path);
   const drift = parse(provider.read("drift.json"));
@@ -263,6 +263,8 @@ export function evidenceViolations(provider: ProviderFacts, _today: string): str
     ) {
       found.push("E3: evidence/pages/recording.json must list every recorded page with its url and sha256");
     }
+    if (!record(recording) || !day(recording["retrievedAt"], today))
+      found.push("E3: evidence/pages/recording.json needs retrievedAt as a past YYYY-MM-DD date");
   }
   if (has("evidence/review.md") && !provider.read("evidence/review.md")?.trim()) {
     found.push("E3: evidence/review.md is empty; write the review or delete the file");
@@ -326,7 +328,7 @@ export function driftViolations(
         )
       ) {
         found.push(
-          `D4: ${at} entries are keyed by an operation in generated.operations, never a hand-listed method and path; run pnpm run providers:generate, then pnpm run providers:check --record --provider ${provider.name}`,
+          `D4: ${at} entries are keyed by an operation in generated.operations, never a hand-listed method and path; replace method and path with an operation from generated.operations, then run pnpm run providers:check --record --provider ${provider.name}`,
         );
       }
     }
