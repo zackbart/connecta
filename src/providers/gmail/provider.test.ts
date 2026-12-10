@@ -1661,7 +1661,7 @@ describe("every result is deliverable both ways it can be called", { timeout: 60
   });
 });
 
-describe("round-5 bounds: identifiers, wrappers, and cursors", () => {
+describe("thread cursors are bound to their thread and label lists are bounded", () => {
   const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
   describe("thread cursors", () => {
@@ -1794,7 +1794,7 @@ describe("round-5 bounds: identifiers, wrappers, and cursors", () => {
   });
 });
 
-describe("round-6: measured budgets, said omissions, declared keys", () => {
+describe("a draft save is reported as saved", () => {
   it("reports a saved draft as saved even when Gmail's id cannot be returned", async () => {
     const restoreTransport = installOwnedTransport();
     try {
