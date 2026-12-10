@@ -293,7 +293,11 @@ export function driftViolations(
   const generated = drift["generated"];
   found.push(...generatedProblems(drift, { kind: provider.kind, files: provider.files }));
   const checks = drift["checks"];
-  if (!Array.isArray(checks)) return [...found, "D3: drift.json needs a checks array, empty when nothing is checked"];
+  if (!Array.isArray(checks))
+    return [
+      ...found,
+      "D3: drift.json needs a nonempty checks array; with nothing to automate, add a manual check with an https source, a reason and lastVerified",
+    ];
   const operations = new Set(
     record(generated) && Array.isArray(generated["operations"]) ? generated["operations"] : [],
   );
@@ -414,7 +418,7 @@ export function guideViolations(
   }
   if (/\bINV-\d+|\b(?:src|test|scripts)\/[\w./-]+|value[- ]safety/i.test(body)) {
     found.push(
-      "G5: SKILL.md carries contributor internals (INV ids, repository paths or value-safety mechanics); move them to evidence/review.md",
+      "G5: SKILL.md carries contributor internals (INV ids, repository paths or value-safety mechanics); delete them from the guide, and keep value-safety rules in safety.ts with their probes in provider.safety.node.test.ts",
     );
   }
   if (/\bskill\.(?:fragments|instructionsHeading)\b/.test(provider.read("index.ts") ?? "")) {
