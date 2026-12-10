@@ -1854,6 +1854,12 @@ describe("search_tools", () => {
     expect(guidance).toContain("Scope by connector and browse with an empty query");
     expect(guidance).toContain("gifts.crm_api_search");
     expect(guidance.indexOf('connector "inventory"')).toBeLessThan(guidance.indexOf("API operation indexes"));
+    const ninthTerm = textOf(
+      await createMetaTools(makeRegistry([hatch("gifts"), warehouse]), BASE).searchTools({
+        query: "pallets crates cartons racks shelves aisles docks forklifts inventory",
+      }),
+    ) as SearchResult;
+    expect(ninthTerm.queryAnalysis!.guidance).toContain('the query names configured connector "inventory"');
     for (const safety of ["readOnly", "approvalRequired"] as const) {
       for (const connectors of [[warehouse], [hatch("gifts"), warehouse]]) {
         const result = textOf(

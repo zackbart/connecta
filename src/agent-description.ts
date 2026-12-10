@@ -1,4 +1,3 @@
-// Immutable construction-time facts. These descriptions grant no authority.
 import type { ResolvedAgent } from "./agent-config.js";
 
 export interface AgentCredentialDescription {

@@ -77,6 +77,13 @@ describe("inbound authentication admission", () => {
     expect((await authenticate(outsider, request(), BASE, undefined, silentLogger)).admitted).toBe(true);
   });
 
+  it("INV-7: a synchronous verdict releases its slot before authenticate returns", async () => {
+    const local: InboundAuth = { kind: "local", authorize: refused };
+    const outcome = authenticate(local, request(), BASE, undefined, silentLogger);
+    expect(authenticationSnapshot().active).toBe(0);
+    expect((await outcome).admitted).toBe(true);
+  });
+
   it("INV-7: admits a burst of 24 concurrent authorizations against slow adapters", async () => {
     const finish: Array<() => void> = [];
     const slow: InboundAuth = {
@@ -155,6 +162,40 @@ describe("inbound authentication admission", () => {
     } finally {
       finishOld(refused());
       await old;
+      await drain(gate, pending);
+    }
+  });
+
+  it("INV-7: a grant that reaches a caller who already left returns its slot and invokes nothing", async () => {
+    const gate = blocking();
+    const leaving = new AbortController();
+    let grantThenLeave: (() => void) | undefined;
+    class LeavesAfterGrant<T> extends Promise<T> {
+      override finally(settled?: (() => void) | null): Promise<T> {
+        return super.finally(() => {
+          settled?.();
+          grantThenLeave?.();
+        });
+      }
+    }
+    const handOff = vi.mocked(gate.provider.authorize);
+    handOff.mockImplementationOnce(
+      () => new LeavesAfterGrant<AuthResult>((resolve) => gate.finish.push(resolve)) as Promise<AuthResult>,
+    );
+    const pending: Promise<unknown>[] = Array.from({ length: 16 }, () => gate.start());
+    try {
+      const waiting = gate.start(leaving.signal);
+      expect(authenticationSnapshot()).toMatchObject({ active: 16, queued: 1 });
+      grantThenLeave = () => leaving.abort();
+      gate.finish.shift()!(refused());
+      const left = await waiting.then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      expect(left).toBe(leaving.signal.reason);
+      expect(handOff).toHaveBeenCalledTimes(16);
+      expect(authenticationSnapshot()).toMatchObject({ active: 15, queued: 0 });
+    } finally {
       await drain(gate, pending);
     }
   });

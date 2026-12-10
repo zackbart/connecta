@@ -808,6 +808,7 @@ describe("droppedThemeTokens", () => {
       "Inter*",
       "Inter/x",
       "Inter:x",
+      "Inter;x",
       '"Söhne',
       "'Söhne\"",
       "Söhne\nInter",
@@ -839,6 +840,8 @@ describe("isSafeIconHref", () => {
     expect(isSafeIconHref("/\\connecta.invalid/x")).toBe(false);
     expect(isSafeIconHref("//connecta.invalid:443/x")).toBe(false);
     expect(isSafeIconHref("//user@connecta.invalid/x")).toBe(false);
+    expect(isSafeIconHref("/\t/connecta.invalid/x")).toBe(false);
+    expect(isSafeIconHref("/\n/connecta.invalid/x")).toBe(false);
   });
 });
 
