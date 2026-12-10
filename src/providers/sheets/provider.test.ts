@@ -244,19 +244,23 @@ describe("Google's omissions and A1 resolution", () => {
     installOwnedTransport();
   });
 
-  it("reads omitted zero indexes and sheet ids as 0, and quotes every sheet title, since Google resolves a bare title to a same-named range first", async () => {
+  it("reads omitted zero indexes and sheet ids as 0, an omitted end as the sheet's edge, and quotes every sheet title, since Google resolves a bare title to a same-named range first", async () => {
     harness.route = () => ({
       body: {
         spreadsheetId: ID,
         properties: { title: "Budget" },
         sheets: [{ properties: { title: "Sheet1", index: 0 } }],
-        namedRanges: [{ namedRangeId: "n1", name: "Totals", range: { endRowIndex: 5, endColumnIndex: 2 } }],
+        namedRanges: [
+          { namedRangeId: "n1", name: "Totals", range: { endRowIndex: 5, endColumnIndex: 2 } },
+          { namedRangeId: "n2", name: "Below", range: { startRowIndex: 2, endColumnIndex: 2 } },
+        ],
       },
     });
     const spreadsheet = await call(connection(), "get_spreadsheet", { spreadsheetId: ID });
     expect(spreadsheet.sheets[0].sheetId).toBe(0);
     expect(spreadsheet.namedRanges).toEqual([
       { namedRangeId: "n1", name: "Totals", sheetId: 0, range: "'Sheet1'!A1:B5" },
+      { namedRangeId: "n2", name: "Below", sheetId: 0, range: "'Sheet1'!A3:B" },
     ]);
   });
 

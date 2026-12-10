@@ -526,10 +526,14 @@ describe("Drive's request defaults", () => {
     installOwnedTransport();
   });
 
-  it("sends supportsAllDrives on file requests, which Drive needs to reach shared drives", async () => {
+  it("sends supportsAllDrives on file reads and writes, which Drive needs to reach shared drives", async () => {
     harness.route = () => ({ body: { id: "f1", name: "F", mimeType: "text/plain" } });
     await call(connection(), "get_file", { fileId: "f1" });
-    expect(calls[0]!.url.searchParams.get("supportsAllDrives")).toBe("true");
+    await call(connection(), "trash_file", { fileId: "f1" });
+    expect(calls.map((entry) => `${entry.method} ${entry.url.searchParams.get("supportsAllDrives")}`)).toEqual([
+      "GET true",
+      "PATCH true",
+    ]);
   });
 
   it("shares with a person without Drive's default notification email unless asked", async () => {

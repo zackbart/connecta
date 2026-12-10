@@ -702,6 +702,26 @@ describe("sending and organizing mail", () => {
     expect(mime.parts[0]!.text).toBe("Yes, 7pm works.");
   });
 
+  it("writes base64 body lines of at most 76 characters and encoded words of at most 45 UTF-8 bytes, as RFC 2045 and 2047 allow", async () => {
+    route = sent;
+    await call(connection(), "send_message", {
+      to: ["a@church.example"],
+      subject: "Café ".repeat(30),
+      body: "Ünïcödé body ".repeat(200),
+    });
+    const source = decodeRaw(calls[0]!.body.raw);
+    const [head, ...rest] = source.split("\r\n\r\n");
+    const words = [...head!.matchAll(/=\?UTF-8\?B\?([^?]+)\?=/g)].map((match) => atob(match[1]!).length);
+    expect(words.length).toBeGreaterThan(1);
+    expect(Math.max(...words)).toBeLessThanOrEqual(45);
+    const bodyLines = rest
+      .join("\r\n\r\n")
+      .split("\r\n")
+      .filter((line) => /^[A-Za-z0-9+/=]+$/.test(line));
+    expect(bodyLines.length).toBeGreaterThan(1);
+    expect(Math.max(...bodyLines.map((line) => line.length))).toBe(76);
+  });
+
   it("keeps the newest 20 References ancestors on a reply", async () => {
     const ancestors = Array.from({ length: 25 }, (_, index) => `<m${index}@mail.example>`);
     route = (request) =>

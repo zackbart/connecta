@@ -200,6 +200,17 @@ describe("Slides' omissions, modes and refusals", () => {
     });
     const result = await call(connection(), "get_presentation", { presentationId: "deck1" });
     expect(result.slides[0].elements.map((element: any) => element.objectId)).toEqual(["title"]);
+    expect(result.slides[0].omittedElements).toBe(1);
+  });
+
+  it("asks for whole element groups in both deck and page reads, since a field mask cannot recurse into children", async () => {
+    harness.route = () => ({
+      body: { presentationId: "deck1", objectId: "p", slides: [{ objectId: "p", pageElements: [] }], pageElements: [] },
+    });
+    await call(connection(), "get_presentation", { presentationId: "deck1" });
+    await call(connection(), "get_page", { presentationId: "deck1", pageObjectId: "p" });
+    for (const entry of calls) expect(entry.url.searchParams.get("fields")).toMatch(/[(,]elementGroup[,)]/);
+    expect(calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it("asks for COMMENTS_VIEW_MODE_INCLUDED, the one mode Slides cannot answer with comments silently left out", async () => {
