@@ -59,7 +59,7 @@ export class Secrets extends Context.Service<Secrets, SentSecrets>()("connecta/c
 /**
  * Everything the request sent, every connector's credentials included: the
  * set that redacts downstream text whole before anything cuts, trims, or
- * extracts from it (#911's `redactBeforeCut`).
+ * extracts from it (`redactSentSecrets`).
  */
 export class RequestSecrets extends Context.Service<RequestSecrets, SentSecrets>()("connecta/call/RequestSecrets") {}
 

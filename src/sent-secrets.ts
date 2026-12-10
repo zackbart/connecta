@@ -2801,12 +2801,6 @@ export function requestSentSecrets(ctx: ConnectorContext): SentSecrets {
   return sentSecretsForRequest(ctx.requestScope ?? ctx);
 }
 
-/** Downstream text, or a parsed body, about to be cut short, trimmed, normalized or
- * extracted from. Redact it whole first: a cut through an echoed form can leave a remnant
- * shorter than any fragment the output boundary matches, and a normalized number or
- * extracted substring may no longer hold the form at all. */
-export const redactBeforeCut = redactSentSecrets;
-
 /** Base64, or base64url with `url`, of bytes or UTF-8 text Connecta returns to an agent: a
  * download, an attachment, a REST body, a page cursor. Every such encoding goes through here,
  * since no later pass reads through an encoding the output does not declare: the content is

@@ -13,7 +13,7 @@ import { Dispatches } from "../../http/services.js";
 import { read, write } from "../../http/tools.js";
 import type { SendOptions } from "../../http/vendor.js";
 import { Operation } from "../../runtime/call.js";
-import { encodeForAgent, redactBeforeCut } from "../../sent-secrets.js";
+import { encodeForAgent, redactSentSecrets } from "../../sent-secrets.js";
 import { tracksEveryRequest } from "../../provider-call.js";
 import type { ConnectorContext } from "../../types.js";
 import { checked } from "../_shared/rest/kit.js";
@@ -245,7 +245,7 @@ function boundedData(data: unknown, ctx: ConnectorContext): { data: unknown; tru
     for (const [key, entry] of Object.entries(source)) {
       const at = `${path}.${key}`;
       if (key === "patch" && typeof entry === "string")
-        out[key] = cut(withholdEmbeddedUrlsIn(redactBeforeCut(ctx, entry)) as string, at);
+        out[key] = cut(withholdEmbeddedUrlsIn(redactSentSecrets(ctx, entry)) as string, at);
       else if (key === "content" && source.encoding === "base64" && typeof entry === "string") {
         if (entry.includes("[redacted]")) {
           out[key] = "[redacted]";
@@ -265,7 +265,7 @@ function boundedData(data: unknown, ctx: ConnectorContext): { data: unknown; tru
             "This GitHub connection returns inline UTF-8 file content only; binary and raw downloads are unavailable.",
           );
         }
-        const safe = withholdEmbeddedUrlsIn(redactBeforeCut(ctx, decoded)) as string;
+        const safe = withholdEmbeddedUrlsIn(redactSentSecrets(ctx, decoded)) as string;
         out[key] = encodeForAgent(ctx, cut(safe, at));
       } else out[key] = visit(entry, at);
     }

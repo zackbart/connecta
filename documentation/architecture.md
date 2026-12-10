@@ -1320,8 +1320,7 @@ match is vanishingly rare and only redacts more; index and scan are linear in
 the registered forms and the scanned text, whatever the number of values. A
 64 Ki-bit bitmap of the runs' first hashes rejects nearly every text position
 in one load, so only a candidate computes its second hash. A pass over a large
-body costs about what the per-leaf matcher it replaced did
-(`scripts/bench-sent-secrets.mjs` compares builds); declared binary content
+body costs about what the per-leaf matcher it replaced did; declared binary content
 costs more, since it is decoded and checked as bytes as well as its base64 text.
 
 Unchecked content is withheld rather than weakening the guarantee: past the
@@ -1377,7 +1376,7 @@ match encodes `[redacted]`.
 
 Text Connecta or a provider cuts short, trims, normalizes or extracts from is
 redacted whole against the request's set, private arguments included, first
-(`redactBeforeCut`, and `clampText` in the Workspace products): a cut leaves a
+(`redactSentSecrets`, and `clampText` in the Workspace products): a cut leaves a
 remnant shorter than K that no later pass can see, and a normalized number may
 no longer hold the form at all (Drive size strings, Breeze amounts and dates).
 Provider text lanes that the projection does not see as adjacent are matched
@@ -3614,7 +3613,7 @@ redacted together. Keys are checked once value safety and the projections have
 run: the `api()` boundary and the invocation apply payload rules to the
 connector's result and failures, keys included, before the agent boundary's
 pass. Until then a key is the vendor's text, so a provider that serializes part
-of a body and cuts it redacts the serialized text first (`redactBeforeCut`), as
+of a body and cuts it redacts the serialized text first (`redactSentSecrets`), as
 Breeze's in-band failure text and Slides' raw chunks do. A private value of four
 to seven units that a vendor echoes only as an object key is therefore matched
 once, at the connector boundary; the agent boundary's envelope rules do not

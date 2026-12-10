@@ -8,7 +8,7 @@ import { Refusal, type HttpFailure } from "../../http/errors.js";
 import { selectFields } from "../../http/fields.js";
 import { Recovery, type CallServices } from "../../http/services.js";
 import type { Connection } from "../../http/vendor.js";
-import { requestSentSecrets, redactBeforeCut } from "../../sent-secrets.js";
+import { requestSentSecrets, redactSentSecrets } from "../../sent-secrets.js";
 import type { ConnectorContext } from "../../types.js";
 import { providerCallFailure } from "../../write-outcome.js";
 import { googleClient, googleFailureMessage, googleOutcomeOf, type GoogleClient } from "../_shared/google/kit.js";
@@ -238,7 +238,7 @@ function paragraphText(paragraph: JsonRecord, state: RenderState): string {
   const safe = requestSentSecrets(state.ctx).parts(pieces.map((piece) => piece.text));
   for (const [index, piece] of pieces.entries()) {
     piece.text = safe[index]!;
-    if (piece.url) piece.url = redactBeforeCut(state.ctx, piece.url);
+    if (piece.url) piece.url = redactSentSecrets(state.ctx, piece.url);
   }
   const lastPiece = pieces[pieces.length - 1];
   if (lastPiece) lastPiece.text = lastPiece.text.replace(/\n$/, "");
@@ -256,7 +256,7 @@ function safeCut(value: string, max: number): number {
 
 function preview(ctx: ConnectorContext, value: string): { text: string; cut: boolean } {
   // Collapsing whitespace can join a value that spans lines, so the flat text is checked too.
-  const flat = redactBeforeCut(ctx, redactBeforeCut(ctx, value).replace(/\s+/g, " ").trim());
+  const flat = redactSentSecrets(ctx, redactSentSecrets(ctx, value).replace(/\s+/g, " ").trim());
   return {
     text: flat.length > PREVIEW_CHARS ? `${flat.slice(0, safeCut(flat, PREVIEW_CHARS))}…` : flat,
     cut: flat.length > PREVIEW_CHARS,
@@ -407,7 +407,7 @@ function endIndexOf(body: unknown): number | undefined {
  * request sent is replaced first: a cut through an echo leaves a fragment nothing redacts. */
 function capped(ctx: ConnectorContext, whole: string, max: number): { text: string; textTruncated: boolean } {
   if (whole.length <= max) return { text: whole, textTruncated: false };
-  const value = redactBeforeCut(ctx, whole);
+  const value = redactSentSecrets(ctx, whole);
   if (value.length <= max) return { text: value, textTruncated: false };
   const cut = safeCut(value, max);
   const rest = value.length - cut;

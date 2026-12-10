@@ -13,7 +13,7 @@
  * against this and its envelope never needs measuring.
  */
 
-import { redactBeforeCut } from "../../../sent-secrets.js";
+import { redactSentSecrets } from "../../../sent-secrets.js";
 import type { ConnectorContext } from "../../../types.js";
 
 /** The size one Workspace result is built to stay under, in UTF-8 JSON bytes. */
@@ -42,7 +42,7 @@ export function clampText(
   marker: (droppedCharacters: number) => string,
 ): string {
   if (jsonBytes(original) <= maxBytes) return original;
-  return clampRedactedText(redactBeforeCut(ctx, original), maxBytes, marker);
+  return clampRedactedText(redactSentSecrets(ctx, original), maxBytes, marker);
 }
 
 /**

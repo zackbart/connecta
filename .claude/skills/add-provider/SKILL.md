@@ -353,7 +353,7 @@ method. Projection/truncation, confinement and the safety split still apply.
 ## Sent-secret text safety (INV-5)
 
 Redact downstream values before cutting, trimming, collapsing whitespace,
-normalizing, or extracting text from them. Use `redactBeforeCut(ctx, …)` from
+normalizing, or extracting text from them. Use `redactSentSecrets(ctx, …)` from
 `src/sent-secrets.ts`; Workspace products use `clampText(ctx, …)` for bounded
 fields. Redact a joined text value before deriving titles, summaries, previews,
 or other copies. The kit's failure mapper and `result` hook receive a
