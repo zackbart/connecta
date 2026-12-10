@@ -965,6 +965,37 @@ describe("closeConnectorScope", () => {
 
   afterEach(() => vi.useRealTimers());
 
+  it("waits up to 100ms for a closing hook, and no longer", async () => {
+    vi.useFakeTimers();
+    const done = (closing: Promise<void>) => {
+      const state = { done: false };
+      void closing.then(() => {
+        state.done = true;
+      });
+      return state;
+    };
+    const quick = done(
+      closeConnectorScope(
+        closingConnector(() => new Promise<void>((resolve) => setTimeout(resolve, 50))),
+        ctx,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(49);
+    expect(quick.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(quick.done).toBe(true);
+    const hung = done(
+      closeConnectorScope(
+        closingConnector(() => new Promise<void>(() => {})),
+        ctx,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(99);
+    expect(hung.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hung.done).toBe(true);
+  });
+
   it("bounds the deferred tail of a close that never settles", async () => {
     vi.useFakeTimers();
     const deferred: Array<Promise<unknown>> = [];

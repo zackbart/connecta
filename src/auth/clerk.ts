@@ -107,6 +107,7 @@ function fapiUrl(publishableKey: string): string {
   } catch {
     throw new Error("clerkAuth: `publishableKey` does not carry decodable base64." + shape);
   }
+  // Upstream: https://github.com/clerk/javascript/blob/main/packages/shared/src/keys.ts a publishable key encodes its Frontend API domain followed by a `$` terminator
   const domain = decoded.replace(/\$$/, "");
   if (!isDomain(domain)) {
     throw new Error("clerkAuth: `publishableKey` does not decode to a Frontend API domain." + shape);
@@ -283,6 +284,7 @@ const backendJsonNative = /* @__PURE__ */ registerAuth(
       const request = AbortSignal.any([signal, settled.signal, AbortSignal.timeout(BACKEND_LOOKUP_TIMEOUT_MS)]);
       let response: Response | undefined;
       try {
+        // Upstream: https://developers.cloudflare.com/workers/configuration/compatibility-flags/#reject-redirects-in-fetch before 2026-12-22 without fetch_redirect_error, workerd throws on redirect: "error", so a redirect is refused from "manual"
         response = (yield authFetch(url, { ...init, redirect: "manual", signal: request })) as Response;
         if (response.status === 429) throw new BackendRateLimited(backendRetryMs(response.headers.get("Retry-After")));
         if (response.status >= 300 && response.status < 400) throw new Error("Clerk Backend API request redirected");
@@ -384,7 +386,7 @@ function oauthBindingRejection(
   return matches ? null : "oauth_binding_mismatch";
 }
 
-// Upstream: https://github.com/clerk/javascript/blob/main/packages/backend/src/api/resources/IdPOAuthAccessToken.ts the SDK deserializer drops `aud`, so the verification endpoint is read directly
+// Upstream: https://github.com/clerk/javascript/blob/@clerk%2Fbackend@3.12.0/packages/backend/src/api/resources/IdPOAuthAccessToken.ts @clerk/backend 3.12.0 drops `aud` when it deserializes an OAuth token, so the verification endpoint is read directly
 function opaqueOAuthClaims(
   token: string,
   secretKey: string,

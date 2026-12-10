@@ -77,6 +77,25 @@ it("gives every key family its own prefixes, disjoint from other families and fr
   }
 });
 
+it("builds every key inside its own family's prefixes", () => {
+  const keyed = Object.values(storageKeys).flatMap((value) =>
+    typeof value === "object" && value !== null && "family" in value ? [value] : [],
+  );
+  const insideScope = (key: string) => key.replace(/^principal:a:/, "").replace(/^(?:conn:a:|subject:a:|results:)/, "");
+  for (const { family, ...builders } of keyed) {
+    const owns = (key: unknown) =>
+      typeof key === "string" && family.prefixes.some((prefix) => insideScope(key).startsWith(prefix));
+    for (const [name, build] of Object.entries(builders)) {
+      if (build === responseCacheKeys.locatorSeparator) continue;
+      const emitted: unknown[] =
+        typeof build === "function"
+          ? [build("a", "a", "a", "a"), build(`${family.prefixes[0]}a`, "a", "a", "a")]
+          : [build];
+      expect(emitted.some(owns), `${family.name}.${name} built ${JSON.stringify(emitted)}`).toBe(true);
+    }
+  }
+});
+
 describe("memoryStorage", () => {
   compareAndSetContract(() => memoryStorage());
 
