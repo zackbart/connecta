@@ -701,4 +701,6 @@ it("INV-5: URL matching joins a credential split across path and query, and matc
   expect(secrets.containsUrl("custom://XN--BCHERBCHER-9DBF/")).toBe(true);
   expect(secrets.containsUrl("custom://xn--bcherbcher-72af/")).toBe(true);
   expect(secrets.containsUrl("custom://XN--BCHER-KVA/")).toBe(false);
+  secrets.secret("bücherab");
+  expect(secrets.containsUrl("custom://xn--bcher-2pa/ab")).toBe(true);
 });

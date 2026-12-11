@@ -612,7 +612,7 @@ describe("test then save", () => {
       JSON.stringify(
         [await Promise.all((await storage.list("")).map(async (key) => [key, await storage.get(key)])), logged],
         (_key, value: unknown) =>
-          value instanceof Error ? { message: value.message, stack: value.stack, cause: value.cause } : value,
+          value instanceof Error ? { ...value, message: value.message, stack: value.stack, cause: value.cause } : value,
       );
     return { connecta, storage, put, stored, vault, everything, testCredential, logged };
   }
