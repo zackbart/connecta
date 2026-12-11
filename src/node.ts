@@ -105,7 +105,10 @@ async function toRequest(
 
 async function writeResponse(res: ServerResponse, response: Response, onBodyError: () => void): Promise<void> {
   res.statusCode = response.status;
-  response.headers.forEach((value, key) => res.setHeader(key, value));
+  response.headers.forEach((value, key) => {
+    if (key !== "set-cookie") res.setHeader(key, value);
+    else res.setHeader(key, response.headers.getSetCookie());
+  });
   if (!response.body) {
     res.end();
     return;

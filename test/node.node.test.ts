@@ -826,6 +826,69 @@ describe("Node listen adapter", () => {
     }
   });
 
+  it("sends each Set-Cookie of a response as its own header line, in order, beside its other headers", async () => {
+    const cookies: Record<string, string[]> = {
+      "/none": [],
+      "/one": ["__session=abc; Path=/; HttpOnly"],
+      "/two": ["__session=abc; Path=/; HttpOnly", "__client_uat=123; Path=/"],
+      "/three": ["a=1; Path=/", "b=2; Path=/; Secure", "c=3; Path=/; SameSite=Lax"],
+      "/expires": ["gone=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/", "kept=yes; Max-Age=60"],
+    };
+    const app = {
+      fetch: async (request: Request) => {
+        const headers = new Headers({ "content-type": "text/plain" });
+        headers.append("vary", "accept");
+        for (const cookie of cookies[new URL(request.url).pathname]!) headers.append("set-cookie", cookie);
+        headers.append("vary", "origin");
+        headers.append("cache-control", "no-store");
+        headers.append("cache-control", "private");
+        return new Response("ok", { headers });
+      },
+      close: async () => {},
+    } as unknown as Connecta;
+    const server = listen(app, { port: 0, host: "127.0.0.1", gracefulShutdown: false });
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const lines = (path: string) =>
+      new Promise<Array<[string, string]>>((resolve, reject) => {
+        httpRequest({ host: "127.0.0.1", port, path, agent: false }, (response) => {
+          response.resume();
+          const raw = response.rawHeaders;
+          const pairs: Array<[string, string]> = [];
+          for (let index = 0; index < raw.length; index += 2) pairs.push([raw[index]!.toLowerCase(), raw[index + 1]!]);
+          response.once("end", () =>
+            resolve(
+              pairs.filter(
+                ([name]) => !["date", "connection", "keep-alive", "transfer-encoding", "content-length"].includes(name),
+              ),
+            ),
+          );
+        })
+          .once("error", reject)
+          .end();
+      });
+    try {
+      for (const [path, sent] of Object.entries(cookies)) {
+        const received = await lines(path);
+        expect(
+          received.filter(([name]) => name === "set-cookie").map(([, value]) => value),
+          path,
+        ).toEqual(sent);
+        expect(
+          received.filter(([name]) => name !== "set-cookie"),
+          path,
+        ).toEqual([
+          ["cache-control", "no-store, private"],
+          ["content-type", "text/plain"],
+          ["vary", "accept, origin"],
+        ]);
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   describe("a response body that fails while it streams", () => {
     type BodyEnd =
       | "fails-before-first-chunk"
