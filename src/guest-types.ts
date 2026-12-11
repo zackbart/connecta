@@ -3,12 +3,13 @@ import type { CallErrorDetails } from "./errors.js";
 
 /** TypeScript notation for the JavaScript guest global; programs receive no arguments. */
 export interface GuestApi {
-  /** Searches the catalog and returns one flat page of `{ tools }`. */
+  /** Searches the catalog and returns one flat page: `tools`, plus `catalogErrors` for connectors it could not list. */
   search(args?: CatalogSearchArgs): Promise<CatalogSearchResult>;
   /** Describes exact addresses, one entry per address in order. */
   describe(args?: CatalogDescribeArgs): Promise<{ tools: CatalogDescription[] }>;
-  /** Calls one tool and inlines transfer pages and native content. */
+  /** Calls one tool. A value within the inline cap arrives whole with its native content; a larger one is a `format: "paged"` handle. */
   call(address: string, args?: unknown, options?: { timeoutMs?: number }): Promise<GuestResult>;
+  /** The same call, given as one request object. */
   call(request: { address: string; args?: unknown; timeoutMs?: number }): Promise<GuestResult>;
   /** Reads one advertised resource URI. */
   read(uri: string): Promise<GuestResourceResult>;
