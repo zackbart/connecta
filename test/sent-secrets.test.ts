@@ -1829,9 +1829,13 @@ describe("INV-5: what a sent request registers", () => {
     });
 
     it("leaves the password registered by its own encoded forms", () => {
+      const decoded = "client-identifier-001:pw-01234";
       const ownRun = btoa("pw-01234").slice(0, 8);
       expect(ownRun).toBe("cHctMDEy");
-      expect(sent("pw-01234").text(`<${ownRun}>`)).toBe("<[redacted]>");
+      for (const framing of ["", "Bearer ", "token "]) expect(btoa(`${framing}${decoded}`)).not.toContain(ownRun);
+      const secrets = new SentSecrets();
+      secrets.header(`Basic ${btoa(decoded)}`);
+      expect(secrets.text(`<${ownRun}>`)).toBe("<[redacted]>");
     });
 
     it("decodes a base64url value", () => {
