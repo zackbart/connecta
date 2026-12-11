@@ -88,6 +88,7 @@ interface StoreEntries {
   values: Map<string, string | null>;
   versions: Map<string, number>;
   started: Map<string, number>;
+  writes: number;
 }
 
 const weakReferences = () => typeof WeakRef === "function" && typeof FinalizationRegistry === "function";
@@ -110,7 +111,7 @@ export class RequestReads {
   private entriesFor(store: StoreIdentity): StoreEntries {
     let entries = this.stores.get(store);
     if (!entries) {
-      entries = { values: new Map(), versions: new Map(), started: new Map() };
+      entries = { values: new Map(), versions: new Map(), started: new Map(), writes: 0 };
       this.stores.set(store, entries);
       pruneCollected(store);
       let memos = open.get(store);
@@ -125,14 +126,14 @@ export class RequestReads {
     const entries = this.stores.get(store);
     if (!entries) return;
     entries.values.delete(key);
-    entries.versions.set(key, (entries.versions.get(key) ?? 0) + 1);
+    entries.versions.set(key, ++entries.writes);
   }
 
   forget(storage: KVStorage, prefix: string): void {
     const address = this.closed || !this.ref ? undefined : physicalStorageAddress(storage, prefix);
     const entries = address && this.stores.get(address.store);
     if (!entries) return;
-    for (const key of entries.values.keys()) if (key.startsWith(address.key)) this.changed(address.store, key);
+    for (const key of entries.started.keys()) if (key.startsWith(address.key)) this.changed(address.store, key);
   }
 
   /** A memoized answer, or how to record the value a storage read returns. */
@@ -140,18 +141,19 @@ export class RequestReads {
     storage: KVStorage,
     key: string,
     fresh: boolean,
+    writesBefore?: number,
   ): { hit: true; value: string | null } | { hit: false; record: (value: string | null) => void } | undefined {
     const address = this.closed || !this.ref ? undefined : physicalStorageAddress(storage, key);
     if (!address) return undefined;
     const entries = this.entriesFor(address.store);
     if (!fresh && entries.values.has(address.key)) return { hit: true, value: entries.values.get(address.key)! };
-    const before = entries.versions.get(address.key) ?? 0;
+    const writesSeen = writesBefore ?? entries.writes;
     const read = (entries.started.get(address.key) ?? 0) + 1;
     entries.started.set(address.key, read);
     return {
       hit: false,
       record: (value) => {
-        if (entries.started.get(address.key) === read && (entries.versions.get(address.key) ?? 0) === before)
+        if (entries.started.get(address.key) === read && (entries.versions.get(address.key) ?? 0) <= writesSeen)
           entries.values.set(address.key, value);
       },
     };
@@ -206,6 +208,7 @@ export class RequestReads {
       const prefix = linked && physicalStorageAddress(linked.storage, linked.prefix);
       const snapshot = getNativeStorage(storage)?.catalogSnapshot;
       if (linked && snapshot && generation?.store === root && prefix?.store === root) {
+        const writesBefore = this.entriesFor(root).writes;
         return Effect.map(
           snapshot(
             pending.map(({ address }) => address!.key),
@@ -219,7 +222,7 @@ export class RequestReads {
             });
             for (const [key, value] of values) {
               if (pending.some(({ address }) => address!.key === key)) continue;
-              const found = this.lookup(storage, key, false);
+              const found = this.lookup(storage, key, false, writesBefore);
               if (found && !found.hit) found.record(value);
             }
           },

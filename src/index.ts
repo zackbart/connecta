@@ -6,6 +6,7 @@ import { secretSourceMap } from "./secret-resolution.js";
 import { declaresSelfHostedClient } from "./auth/downstream-client-metadata.js";
 import { isConnectorId, parseConnectorAccess, parseWriteGrants, POOL_NAME_RE, withWrites } from "./connector-access.js";
 import type { ConnectorAccess } from "./connector-access.js";
+import { quotedForLogLine } from "./tool-name.js";
 import type { ToolAccess } from "./registry.js";
 import type { IdentityReference } from "./types.js";
 import { assertsAgents } from "./agent-identity.js";
@@ -83,7 +84,7 @@ function resolvePools(
   if (!pools) return resolved;
   for (const [name, pool] of Object.entries(pools)) {
     if (!POOL_NAME_RE.test(name)) {
-      throw new Error(`ConnectaConfig.pools: pool name "${name}" must match [a-z0-9_-]+`);
+      throw new Error(`ConnectaConfig.pools: pool name ${quotedForLogLine(name)} must match [a-z0-9_-]+`);
     }
     let access: ConnectorAccess;
     try {
@@ -104,7 +105,7 @@ function resolvePools(
       const known = new Set(connector.staticTools.map((tool) => tool.name));
       for (const tool of granted) {
         if (!known.has(tool)) {
-          throw new Error(`ConnectaConfig.pools.${name}: connector "${id}" has no tool "${tool}"`);
+          throw new Error(`ConnectaConfig.pools.${name}: connector "${id}" has no tool ${quotedForLogLine(tool)}`);
         }
       }
     }
@@ -175,7 +176,7 @@ function resolveWriteGrants(
     if (!connector.staticTools) continue;
     const known = new Set(connector.staticTools.map((tool) => tool.name));
     for (const tool of tools) {
-      if (!known.has(tool)) throw new ConfigError(`${path}: connector "${id}" has no tool "${tool}".`);
+      if (!known.has(tool)) throw new ConfigError(`${path}: connector "${id}" has no tool ${quotedForLogLine(tool)}.`);
     }
   }
   return grants;

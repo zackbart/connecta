@@ -574,7 +574,12 @@ export async function checkProgramReturnPaging(executor: Executor): Promise<void
 }
 
 export async function checkProgramReturnFallback(executor: Executor): Promise<void> {
-  for (const write of [false, true]) {
+  for (const [write, unit, totalChars] of [
+    [false, "x", 50_011],
+    [true, "x", 50_011],
+    [false, '"', 100_011],
+    [true, '"', 100_011],
+  ] as const) {
     let calls = 0;
     const registry = new Registry(
       [
@@ -586,7 +591,7 @@ export async function checkProgramReturnFallback(executor: Executor): Promise<vo
           },
           async callTool() {
             calls++;
-            return { text: "x".repeat(50_000) };
+            return { text: unit.repeat(50_000) };
           },
         },
       ],
@@ -602,7 +607,7 @@ export async function checkProgramReturnFallback(executor: Executor): Promise<vo
     const notice = outcome.structuredContent!.result as Record<string, unknown>;
     expect(notice).toMatchObject({
       truncated: true,
-      totalChars: 50_011,
+      totalChars,
       preview: expect.any(String),
       hint: expect.stringContaining("Paging is unavailable"),
     });
@@ -611,6 +616,12 @@ export async function checkProgramReturnFallback(executor: Executor): Promise<vo
     expect(notice.hint).toContain("filter/map/slice");
     if (write) expect(notice.hint).toContain("This write already ran");
     expect(JSON.stringify(notice).length).toBeLessThanOrEqual(24_000);
+    const returned = JSON.stringify({ text: unit.repeat(50_000) });
+    const preview = notice.preview as string;
+    expect(returned.startsWith(preview)).toBe(true);
+    expect(JSON.stringify({ ...notice, preview: returned.slice(0, preview.length + 1) }).length).toBeGreaterThan(
+      24_000,
+    );
     expect(calls).toBe(1);
     expect(sink.events).toHaveLength(1);
     expect(sink.events[0]).toMatchObject({ outcome: "success", attempts: 1 });

@@ -92,7 +92,7 @@ import {
   stashExpiryKeys,
   stashLedgerKeys,
 } from "./storage/keys.js";
-import { assertStaticToolNames, hasControlCharacters } from "./tool-name.js";
+import { assertStaticToolNames, hasControlCharacters, keyPath, quotedForLogLine } from "./tool-name.js";
 import { assertListedHeaderDeclarations, hasInvalidHeaderDeclaration } from "./header-declarations.js";
 import {
   carryToolClassification,
@@ -596,22 +596,22 @@ export class Registry implements RegistryView {
     this.observedOutputSchemas = new ObservedOutputSchemas();
     this.maxResultBytes = resolveMaxResultBytes(opts.maxResultBytes, DEFAULT_MAX_RESULT_BYTES);
     for (const c of connectors) {
-      assertStaticToolNames(c.staticTools ?? [], `Connector(${JSON.stringify(c.id)}).staticTools`);
+      assertStaticToolNames(c.staticTools ?? [], `Connector(${quotedForLogLine(c.id)}).staticTools`);
       for (const tool of c.staticTools ?? []) {
         if (hasInvalidHeaderDeclaration(tool.inputSchema))
           throw new Error(
-            `Connector "${c.id}" tool "${tool.name}" has an invalid x-mcp-header declaration: ` +
+            `Connector ${quotedForLogLine(c.id)} tool ${quotedForLogLine(tool.name)} has an invalid x-mcp-header declaration: ` +
               "use one per header name, on a string, integer or boolean property of inputSchema.",
           );
       }
       if ("handleRequest" in c) {
         throw new Error(
-          `Connector "${c.id}" declares removed handleRequest. ` +
+          `Connector ${quotedForLogLine(c.id)} declares removed handleRequest. ` +
             "Move custom HTTP routes into the deployment's fetch handler.",
         );
       }
       if (!ID_RE.test(c.id)) {
-        throw new Error(`Invalid connector id "${c.id}": must match ${ID_RE.source}`);
+        throw new Error(`Invalid connector id ${quotedForLogLine(c.id)}: must match ${ID_RE.source}`);
       }
       if (this.connectors.has(c.id)) {
         throw new Error(`Duplicate connector id "${c.id}"`);
@@ -680,12 +680,12 @@ export class Registry implements RegistryView {
       for (const [name, verdict] of Object.entries(overrides)) {
         if (!name || !["read", "read-repeatable", "write", "hidden"].includes(verdict)) {
           throw new Error(
-            `ConnectaConfig.classification.${id}.${name}: expected "read", "read-repeatable", "write", or "hidden"`,
+            `${keyPath(keyPath("ConnectaConfig.classification", id), name)}: expected "read", "read-repeatable", "write", or "hidden"`,
           );
         }
       }
       const connector = this.connectors.get(id);
-      if (!connector) throw new Error(`ConnectaConfig.classification: unknown connector "${id}"`);
+      if (!connector) throw new Error(`ConnectaConfig.classification: unknown connector ${quotedForLogLine(id)}`);
       if (connector.staticTools) this.validateClassification(id, connector.staticTools, overrides);
     }
     this.assertResultCaps(opts.maxResultBytes);
@@ -769,9 +769,8 @@ export class Registry implements RegistryView {
       logFailure(this.opts.logger, "pool tool grant is unreachable", failureRecord({ connector: connectorId }));
       return;
     }
-    const quoted = JSON.stringify(key).replace(/[\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16)}`);
     this.opts.logger.warn(
-      `a pool grants ${quoted} but connector "${connectorId}" lists no such tool; the grant is unreachable`,
+      `a pool grants ${quotedForLogLine(key)} but connector "${connectorId}" lists no such tool; the grant is unreachable`,
     );
   }
 
@@ -833,15 +832,15 @@ export class Registry implements RegistryView {
         );
       }
       for (const t of c.staticTools ?? []) {
-        const address = `${c.id}.${t.name}`;
+        const address = quotedForLogLine(`${c.id}.${t.name}`);
         if (!t.description) {
           logger.warn(
-            `[connecta] tool "${address}" has no description — add one (convention: imperative one-liner, e.g. "Send an email via Resend")`,
+            `[connecta] tool ${address} has no description — add one (convention: imperative one-liner, e.g. "Send an email via Resend")`,
           );
         }
         if (!t.inputSchema) {
           logger.warn(
-            `[connecta] tool "${address}" has no inputSchema — add one (convention: { type: "object" } with a description on every property)`,
+            `[connecta] tool ${address} has no inputSchema — add one (convention: { type: "object" } with a description on every property)`,
           );
         }
       }
@@ -1429,12 +1428,9 @@ export class Registry implements RegistryView {
     for (const [name, override] of Object.entries(overrides ?? {})) {
       const tool = known.get(name);
       if (!tool && staticCatalog) {
-        throw new Error(`ConnectaConfig.classification: connector "${id}" has no tool "${name}"`);
+        throw new Error(`ConnectaConfig.classification: connector "${id}" has no tool ${quotedForLogLine(name)}`);
       }
-      const quoted = JSON.stringify(`${id}.${name}`).replace(
-        /[\u2028\u2029]/g,
-        (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
-      );
+      const quoted = quotedForLogLine(`${id}.${name}`);
       if (tool) {
         const reports = staticCatalog ? !runtime && this.opts.constructionChecks !== false : true;
         if (override === "read" && reports && sourceDeclaresWrite(tool)) {

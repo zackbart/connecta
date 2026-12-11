@@ -19,6 +19,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
+import { authCall, authMethod, authThen } from "../src/auth/native.js";
 import { vaultOAuthSealer } from "../src/oauth-sealing.js";
 import { silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
@@ -41,7 +42,7 @@ import { resolveCredential, secretSourceMap } from "../src/secret-resolution.js"
 import type { SecretSource } from "../src/secret-source.js";
 import { runEdge } from "../src/runtime/run.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { KVStorage } from "../src/types.js";
+import type { Connector, ConnectorContext, KVStorage } from "../src/types.js";
 import { oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/storage/keys.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
@@ -60,6 +61,7 @@ interface Count {
   statements: number;
   log: string[];
   afterRead?: ((params: unknown[]) => Promise<void>) | undefined;
+  beforeWrite?: (() => Promise<void>) | undefined;
 }
 
 function countingD1(db: DatabaseSync, count: Count): D1DatabaseBinding {
@@ -77,6 +79,7 @@ function countingD1(db: DatabaseSync, count: Count): D1DatabaseBinding {
       return { results };
     },
     run: async () => {
+      if (count.beforeWrite) await count.beforeWrite();
       count.roundTrips++;
       count.statements++;
       count.log.push(`run ${JSON.stringify(params)}`);
@@ -86,6 +89,7 @@ function countingD1(db: DatabaseSync, count: Count): D1DatabaseBinding {
   return {
     prepare: (sql) => statement(sql),
     batch: async (list) => {
+      if (count.beforeWrite) await count.beforeWrite();
       count.roundTrips++;
       count.statements += list.length;
       const bound = list as Bound[];
@@ -474,6 +478,31 @@ describe("request read memo", () => {
     expect(loads).toEqual(["k", "other", "k", "k", "k", "k"]);
   });
 
+  it("forgets a prefix's keys, a read of one still in flight included", async () => {
+    const storage = memoryStorage();
+    await storage.set("cache:a", "a1");
+    await storage.set("cache:b", "b1");
+    await storage.set("kept", "k1");
+    const reads = new RequestReads();
+    expect(await reads.readPromise(storage, "cache:a", () => storage.get("cache:a"))).toBe("a1");
+    expect(await reads.readPromise(storage, "kept", () => storage.get("kept"))).toBe("k1");
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const inFlight = reads.readPromise(storage, "cache:b", async () => {
+      const value = await storage.get("cache:b");
+      await gate;
+      return value;
+    });
+    reads.forget(storage, "cache:");
+    release();
+    expect(await inFlight).toBe("b1");
+    const reread = async (key: string) => reads.readPromise(storage, key, async () => "reread");
+    expect(await reread("cache:a")).toBe("reread");
+    expect(await reread("cache:b")).toBe("reread");
+    expect(await reread("kept")).toBe("k1");
+    reads.close();
+  });
+
   it("drops every key an atomic multi-key write touches", async () => {
     const { loads, read, storage } = counting(counted().storage());
     await storage.set("a", "a1");
@@ -543,6 +572,103 @@ describe("request read memo", () => {
     expect(await reads.readPromise(storage, "b", () => storage.get("b"))).toBe("fresh");
     reads.close();
   });
+
+  it.each([
+    ["located", "set"],
+    ["located", "delete"],
+    ["located", "set begun before it"],
+    ["located", "set landing after it"],
+    ["located missing", "set"],
+    ["located missing", "delete"],
+    ["located missing", "set begun before it"],
+    ["located missing", "set landing after it"],
+    ["requested", "set"],
+    ["requested", "delete"],
+    ["requested", "set begun before it"],
+    ["requested", "set landing after it"],
+  ] as const)(
+    "remembers a catalog snapshot's %s key only when no write reached it after the snapshot began (%s)",
+    async (kind, write) => {
+      const d1 = counted();
+      const storage = d1.storage();
+      const generationKey = responseCacheKeys.generation("crm");
+      const prefix = responseCacheKeys.locatorPrefix("crm", "config");
+      const entry = (suffix: string) =>
+        responseCacheKeys.entry(responseCacheKeys.namespace("crm", "config", "g1"), suffix);
+      await storage.set("negotiation", "n1");
+      await storage.set(generationKey, "g1");
+      await storage.set(entry("fence"), "fence-0");
+      await storage.set(entry("public"), "manifest");
+      await storage.set(entry("absent"), "present");
+      await storage.set("unrelated", "u1");
+      const target = { located: entry("fence"), "located missing": entry("absent"), requested: generationKey }[kind];
+      const reads = new RequestReads();
+      expect(await reads.readPromise(storage, "unrelated", () => storage.get("unrelated"))).toBe("u1");
+      await storage.set(entry("fence"), "fence-1");
+      await storage.delete(entry("absent"));
+      const { authStorageMany } = await import("../src/auth/native.js");
+      let land = () => {};
+      let landed: Promise<void> | undefined;
+      const hold = () => {
+        const gate = new Promise<void>((resolve) => (land = resolve));
+        const entered = new Promise<void>((resolve) => {
+          d1.count.beforeWrite = async () => {
+            d1.count.beforeWrite = undefined;
+            resolve();
+            await gate;
+          };
+        });
+        landed = storage.set(target, "written");
+        return entered;
+      };
+      if (write === "set begun before it") await hold();
+      d1.count.afterRead = async () => {
+        d1.count.afterRead = undefined;
+        if (write === "set landing after it") await hold();
+        else if (landed) {
+          land();
+          await landed;
+        } else if (write === "set") await storage.set(target, "written");
+        else await storage.delete(target);
+      };
+      d1.reset();
+      await runEdge(
+        reads.prefetch(
+          [
+            { storage, key: "negotiation" },
+            { storage, key: generationKey },
+          ],
+          (root, keys) => authStorageMany(root, keys),
+          { storage, generationKey, prefix, suffixes: ["fence", "public", "absent"] },
+        ),
+      );
+      const memo = async (key: string) => reads.readPromise(storage, key, async () => "loaded");
+      if (write === "set landing after it") {
+        expect(await reads.readPromise(storage, target, async () => "pending")).toBe("pending");
+        land();
+        await landed;
+      }
+      expect(d1.count.log).toHaveLength(2);
+      expect(d1.count.log[0]).toMatch(/^all \["negotiation","response-cache:v1:crm:generation",/);
+      const remembered = {
+        negotiation: "n1",
+        [generationKey]: "g1",
+        [entry("fence")]: "fence-1",
+        [entry("public")]: "manifest",
+        [entry("absent")]: null,
+      };
+      delete remembered[target];
+      for (const [key, value] of Object.entries(remembered)) expect(await memo(key)).toBe(value);
+      expect(await memo(target)).toBe("loaded");
+      expect(await reads.readPromise(storage, target, async () => "again")).toBe("loaded");
+      await storage.set(entry("public"), "manifest-2");
+      expect(await memo(entry("public"))).toBe("loaded");
+      await storage.delete(entry("absent"));
+      expect(await memo(entry("absent"))).toBe("loaded");
+      expect(await memo("unrelated")).toBe("u1");
+      reads.close();
+    },
+  );
 
   it("reads keys across views fresh in one statement, never from the memo, and refuses mixed stores", async () => {
     const d1 = counted();
@@ -743,8 +869,8 @@ describe("request read memo", () => {
     const gc = runInNewContext("gc") as () => void;
     const collected = new Set<string>();
     const registry = new FinalizationRegistry<string>((name) => collected.add(name));
-    const collect = async (name: string) => {
-      for (let attempt = 0; attempt < 50 && !collected.has(name); attempt++) {
+    const collect = async (name: string, attempts = 50) => {
+      for (let attempt = 0; attempt < attempts && !collected.has(name); attempt++) {
         gc();
         await new Promise((resolve) => setImmediate(resolve));
       }
@@ -807,8 +933,14 @@ describe("request read memo", () => {
     });
 
     const connect = Client.prototype.connect;
+    const listTools = Client.prototype.listTools;
+    const beginFlow = KvOAuthProvider.prototype.beginFlow;
+    const liveEpoch = KvOAuthProvider.prototype.liveEpoch;
     afterEach(() => {
       Client.prototype.connect = connect;
+      Client.prototype.listTools = listTools;
+      KvOAuthProvider.prototype.beginFlow = beginFlow;
+      KvOAuthProvider.prototype.liveEpoch = liveEpoch;
     });
 
     it("INV-7: a closed request that is still referenced keeps none of its connection", async () => {
@@ -886,6 +1018,187 @@ describe("request read memo", () => {
       expect(await collect("closed OAuth connection")).toBe(true);
       expect(connector.id).toBe("down");
     });
+
+    const closePaths = {
+      "the connector's closeScope": (connector: Connector, context: ConnectorContext) => connector.closeScope!(context),
+      "its owner": async (_connector: Connector, context: ConnectorContext) =>
+        requestOwner(context.requestScope!).close(),
+    };
+    const authTypes = { unauthenticated: null, credential: "Bearer service-token", OAuth: "Bearer tok" } as const;
+    it.each(
+      (Object.keys(authTypes) as (keyof typeof authTypes)[]).flatMap((auth) =>
+        (Object.keys(closePaths) as (keyof typeof closePaths)[]).map((closer) => [auth, closer] as const),
+      ),
+    )(
+      "INV-7: a request (%s) closed by %s that is still referenced keeps none of its connection",
+      async (auth, closer) => {
+        const authorizations = new Set<string | null>();
+        let recordedSends: { mockClear(): void } | undefined;
+        const downstream = httpDownstream(
+          (server) => {
+            server.registerTool(
+              "echo",
+              { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+              async ({ text }) => ({ content: [{ type: "text", text }] }),
+            );
+          },
+          { capture: (request) => void authorizations.add(request.headers.get("authorization")) },
+        );
+        const storage = memoryStorage();
+        if (auth === "OAuth") {
+          await seedGrant(storage, { tokens: { access_token: "tok", token_type: "Bearer" } });
+          vi.stubGlobal("fetch", downstream.fetch);
+          recordedSends = installOwnedTransport().send;
+        }
+        const connector = remoteMcp(
+          "down",
+          auth === "OAuth"
+            ? { url: downstream.url, auth: { type: "oauth" } }
+            : {
+                url: downstream.url,
+                fetch: downstream.fetch,
+                ...(auth === "credential" ? { auth: { type: "credential" as const } } : {}),
+              },
+        );
+        const name = `${auth} request's client closed by ${closer}`;
+        let clients = 0;
+        Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
+          clients++;
+          registry.register(this, name);
+          return connect.apply(this, args);
+        };
+        Client.prototype.listTools = async function (this: Client, ...args: Parameters<Client["listTools"]>) {
+          const result = await listTools.apply(this, args);
+          for (const tool of result.tools) registry.register(tool, `${name}'s catalog`);
+          return result;
+        };
+        let providers = 0;
+        const attemptProviders = new WeakSet<KvOAuthProvider>();
+        KvOAuthProvider.prototype.beginFlow = authMethod(function (this: KvOAuthProvider, expectedEpoch?: string) {
+          providers++;
+          attemptProviders.add(this);
+          registry.register(this, `${name}'s OAuth provider`);
+          return authCall<string>(beginFlow, [expectedEpoch], this);
+        });
+        let requestProviders = 0;
+        KvOAuthProvider.prototype.liveEpoch = authMethod(function (this: KvOAuthProvider) {
+          if (!attemptProviders.has(this)) {
+            requestProviders++;
+            registry.register(this, `${name}'s request OAuth provider`);
+          }
+          return authCall<string>(liveEpoch, [], this);
+        });
+        const context: ConnectorContext = {
+          ...connectorContext(storage),
+          ...(auth === "credential"
+            ? { credential: { get: async () => "service-token", getAll: async () => ({ value: "service-token" }) } }
+            : {}),
+          requestScope: {},
+        };
+        await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
+          content: [{ type: "text", text: "x" }],
+        });
+        await expect(connector.listTools(context)).resolves.toEqual([expect.objectContaining({ name: "echo" })]);
+        expect([...authorizations]).toEqual([authTypes[auth]]);
+        recordedSends?.mockClear();
+        expect(clients).toBe(1);
+        expect(providers).toBe(auth === "OAuth" ? 1 : 0);
+        expect(requestProviders).toBe(auth === "OAuth" ? 1 : 0);
+        const held = [
+          name,
+          `${name}'s catalog`,
+          ...(auth === "OAuth" ? [`${name}'s OAuth provider`, `${name}'s request OAuth provider`] : []),
+        ];
+        for (const part of held) expect(await collect(part, 10), part).toBe(false);
+        await closePaths[closer](connector, context);
+        for (const part of held) expect(await collect(part), part).toBe(true);
+        expect(context.requestScope).toEqual({});
+      },
+      20_000,
+    );
+
+    const tokens = KvOAuthProvider.prototype.tokens;
+    const registrationPath = KvOAuthProvider.prototype.registrationPath;
+    afterEach(() => {
+      KvOAuthProvider.prototype.tokens = tokens;
+      KvOAuthProvider.prototype.registrationPath = registrationPath;
+    });
+
+    it("INV-7: a tools/list that settles after the connector's closeScope closed its request keeps none of the catalog on that request", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      const context: ConnectorContext = { ...connectorContext(), requestScope: {} };
+      const name = "tool listed as closeScope closed its request";
+      let listed!: () => void;
+      const listing = new Promise<void>((resolve) => (listed = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let held = false;
+      Client.prototype.listTools = async function (this: Client, ...args: Parameters<Client["listTools"]>) {
+        const result = await listTools.apply(this, args);
+        if (!held) return result;
+        for (const tool of result.tools) registry.register(tool, name);
+        listed();
+        await released;
+        return result;
+      };
+      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toBeDefined();
+      held = true;
+      const listingTools = connector.listTools(context);
+      await listing;
+      await connector.closeScope!(context);
+      release();
+      await expect(listingTools).resolves.toEqual([expect.objectContaining({ name: "echo" })]);
+      expect(await collect(name)).toBe(true);
+      expect(context.requestScope).toEqual({});
+    }, 20_000);
+
+    it("INV-7: an OAuth status that settles after the connector's closeScope closed its request keeps no OAuth provider on that request", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const storage = memoryStorage();
+      await seedGrant(storage, { tokens: { access_token: "tok", token_type: "Bearer" } });
+      const connector = remoteMcp("down", {
+        url: downstream.url,
+        auth: { type: "oauth" },
+        _transportFactory: downstream.transport,
+      });
+      const context: ConnectorContext = { ...connectorContext(storage), requestScope: {} };
+      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toBeDefined();
+      const name = "OAuth provider of a status closeScope closed";
+      let reading!: () => void;
+      const read = new Promise<void>((resolve) => (reading = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      KvOAuthProvider.prototype.tokens = authMethod(function (this: KvOAuthProvider) {
+        return authThen(authCall(tokens, [], this), (read: unknown) => {
+          reading();
+          return released.then(() => read);
+        });
+      });
+      KvOAuthProvider.prototype.registrationPath = authMethod(function (this: KvOAuthProvider) {
+        registry.register(this, name);
+        return authCall(registrationPath, [], this);
+      });
+      const status = connector.status!(context);
+      await read;
+      await connector.closeScope!(context);
+      release();
+      await expect(status).resolves.toMatchObject({ state: "ok" });
+      expect(await collect(name)).toBe(true);
+      expect(context.requestScope).toEqual({});
+    }, 20_000);
 
     it("INV-7: forgets a collected memo that never closed once another memo reads its store", async () => {
       const storage = memoryStorage();

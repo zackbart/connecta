@@ -740,6 +740,7 @@ export function createMcpRoute(opts: ServerOptions): {
     if (request.signal.aborted) onCallerAbort();
     const finishTiming = startTimingTrace(requestScope, opts.config.timingTraceSampleRate, opts.config.logger);
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const lifetimeExceeded = new Error("MCP request lifetime exceeded.");
     return scopedToBody(
       Effect.gen(function* () {
         yield* Effect.addFinalizer(() =>
@@ -786,7 +787,7 @@ export function createMcpRoute(opts: ServerOptions): {
         }
         if (remainingMs !== undefined) {
           deadlineTimer = setTimeout(() => {
-            localAbort.abort(new Error("MCP request lifetime exceeded."));
+            localAbort.abort(lifetimeExceeded);
           }, remainingMs);
         }
         const localRequest = new Request(request, {
@@ -1081,11 +1082,13 @@ export function createMcpRoute(opts: ServerOptions): {
           );
         });
         if (remainingMs === undefined) return yield* handled;
-        const bounded = yield* handled.pipe(Effect.timeoutOption(Duration.millis(remainingMs)));
-        if (Option.isNone(bounded)) localAbort.abort(new Error("MCP request lifetime exceeded."));
-        return Option.isSome(bounded)
-          ? bounded.value
-          : cors(mcpRefusal(sentSecrets, 504, -33003, "MCP request lifetime exceeded."));
+        const outcome = yield* Effect.exit(handled.pipe(Effect.timeoutOption(Duration.millis(remainingMs))));
+        const timedOut = Exit.isSuccess(outcome) && Option.isNone(outcome.value);
+        if (!timedOut && localAbort.signal.reason !== lifetimeExceeded) return Option.getOrThrow(yield* outcome);
+        if (Exit.isSuccess(outcome) && Option.isSome(outcome.value)) {
+          void outcome.value.value.body?.cancel().catch(() => {});
+        }
+        return cors(mcpRefusal(sentSecrets, 504, -33003, "MCP request lifetime exceeded."));
       }).pipe(Effect.provideService(RequestScope, requestOwner(requestScope))),
       localAbort.signal,
     );

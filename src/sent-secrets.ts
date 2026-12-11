@@ -5,7 +5,7 @@ import { classificationCode, ConnectorCallError } from "./errors.js";
 import { credentialUrlViews } from "./credential-url.js";
 import { RequestScope, requestOwner } from "./runtime/request-scope.js";
 import { viewSecrets } from "./runtime/call.js";
-import { visitPrivateCallArguments } from "./argument-redaction.js";
+import { schemaNamesKept, visitPrivateCallArguments } from "./argument-redaction.js";
 import { keptErrorName, redactedCopyOf } from "./redaction-identity.js";
 import { REDACTED } from "./redaction-marker.js";
 import type { ConnectorContext, JsonSchema, Logger } from "./types.js";
@@ -2550,23 +2550,30 @@ export function redactBoundedRead(ctx: ConnectorContext, text: string): string {
   return requestSentSecrets(ctx).redactOpenTail(text);
 }
 
-/** Sanitize listing facts before any cache or consumer receives them. A name
- * cannot be rewritten without changing dispatch, and dropping one entry would
- * publish a partial catalog, so refuse the complete listing instead. */
-export function redactCatalog<T extends { name: string }>(
+/** Sanitize listing facts before any cache or consumer receives them. A tool name, or a
+ * name its schemas hold (see `schemaNamesKept`), cannot be rewritten without changing
+ * dispatch or validation, and dropping one entry would publish a partial catalog, so
+ * refuse the complete listing instead. */
+export function redactCatalog<T extends ListedTool>(
   ctx: ConnectorContext,
   tools: T[],
   use: CredentialPass = "reuse",
 ): T[] {
   sentSecretsFor(ctx);
   const redacted = sentSecretsForRequest(ctx.requestScope ?? ctx).redactCredentials(tools, use);
-  assertToolNamesKept(tools, redacted);
+  assertToolsKept(tools, redacted);
   return redacted;
+}
+
+interface ListedTool {
+  name: string;
+  inputSchema?: unknown;
+  outputSchema?: unknown;
 }
 
 /** A later pass over a catalog `redactCatalog` accepted sees different neighbours, so it can
  * match across a name too: the same refusal applies to whatever it returns. */
-export function assertToolNamesKept(tools: readonly { name: string }[], redacted: unknown): void {
+export function assertToolsKept(tools: readonly ListedTool[], redacted: unknown): void {
   if (
     !Array.isArray(redacted) ||
     redacted.length !== tools.length ||
@@ -2575,6 +2582,19 @@ export function assertToolNamesKept(tools: readonly { name: string }[], redacted
     throw new ConnectorCallError(
       "connector_call_failed",
       "Downstream catalog contains a tool name that echoes a sent credential; refusing the complete catalog.",
+      { retryable: false },
+    );
+  }
+  if (
+    redacted.some(
+      (tool: ListedTool, index) =>
+        !schemaNamesKept(tools[index]!.inputSchema, tool.inputSchema) ||
+        !schemaNamesKept(tools[index]!.outputSchema, tool.outputSchema),
+    )
+  ) {
+    throw new ConnectorCallError(
+      "connector_call_failed",
+      "Downstream catalog contains a tool schema that echoes a sent credential; refusing the complete catalog.",
       { retryable: false },
     );
   }

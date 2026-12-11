@@ -1,5 +1,6 @@
 import { isRecord } from "./json-record.js";
 import { keepErrorName } from "./redaction-identity.js";
+import { keyPath } from "./tool-name.js";
 
 /** One configuration field: its input type, resolved type, and optionality. */
 export interface Field<In, Out, Opt extends boolean = boolean> {
@@ -242,7 +243,7 @@ export function record<In, Out>(
       const out = Object.create(null) as Record<string, Exclude<Out, undefined>>;
       for (const key of Object.keys(input)) {
         if (input[key] === undefined) continue;
-        out[key] = value.parse(input[key], `${path}.${key}`) as Exclude<Out, undefined>;
+        out[key] = value.parse(input[key], keyPath(path, key)) as Exclude<Out, undefined>;
       }
       return Object.freeze(out);
     },
@@ -484,7 +485,7 @@ function walk(value: unknown, path: string, field: AnyField, state: WalkState): 
     const shape = field.shape ?? selectShape(inspected, path, field.variants!);
     const unknown = inspected.own
       .filter(([key]) => typeof key !== "string" || !Object.hasOwn(shape, key))
-      .map(([key]) => `${path}.${String(key)}`)
+      .map(([key]) => keyPath(path, String(key)))
       .sort();
     if (unknown.length > 0) {
       state.unknown.push(...unknown);
@@ -508,7 +509,7 @@ function walk(value: unknown, path: string, field: AnyField, state: WalkState): 
     const out = Object.create(null) as Record<string, unknown>;
     for (const [key, descriptor] of inspected.own) {
       if (typeof key !== "string" || !descriptor.enumerable) continue;
-      const child = `${path}.${key}`;
+      const child = keyPath(path, key);
       const entry = dataValue(descriptor, child, state);
       if (field.strings && !isAccessor(descriptor) && typeof entry !== "string") {
         state.refused.push(`${child} must be a string.`);

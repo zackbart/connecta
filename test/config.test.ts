@@ -653,6 +653,16 @@ describe("vault sealing with OAuth connectors", () => {
     expect(build).toThrow(/encryptedCredentialVault/);
   });
 
+  it("quotes a connector id the way registry warnings quote names in errors raised before the registry checks it", () => {
+    const id = `cr${String.fromCodePoint(0x202e)}m`;
+    expect(() => deployment({ ...plainVault() }, [connector(id, true)])).toThrow(
+      'ConnectaConfig.vault must implement both seal and open: connector "cr\\u202em" stores downstream OAuth',
+    );
+    expect(() => deployment(undefined, [{ ...connector(id, false), members: [] }])).toThrow(
+      'Connector("cr\\u202em").members is empty; omit it instead.',
+    );
+  });
+
   it("accepts a sealing vault, no vault, and a non-sealing vault with no OAuth connector", async () => {
     for (const app of [
       deployment({ ...plainVault(), ...sealing }, [connector("crm", true)]),
