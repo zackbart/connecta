@@ -2070,6 +2070,26 @@ describe("discovery on one clock", () => {
     ]);
   });
 
+  it("answers a search whose cached read fails as though nothing were cached", async () => {
+    clock();
+    const log = timeline();
+    const flaky = {
+      ...clocked("flaky", log, () => 0),
+      peekCatalog: async () => {
+        throw new Error("cache read failed");
+      },
+    };
+    const service = new CatalogService(makeRegistry([flaky], { storage: memoryStorage() }), BASE, { requestScope: {} });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read" });
+    await drained();
+    const outcome = await page.then(
+      (result) => ({ addresses: result.entries.map((entry) => entry.tool.address), errors: result.catalogErrors }),
+      (error: unknown) => ({ rejected: (error as Error).message }),
+    );
+    expect(outcome).toEqual({ addresses: ["flaky.read_flaky"], errors: [] });
+  });
+
   it("finishes a health write it started before the caller left, and only then ends the search", async () => {
     clock();
     const log = timeline();
