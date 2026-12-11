@@ -200,28 +200,42 @@ function apply(value: unknown, plan: Plan, mark: (value: unknown) => void, depth
   );
 }
 
+function schemaKeys(node: object): string[] | Set<string> {
+  const names = Object.getOwnPropertyNames(node);
+  const keys = names.filter((name) => Object.prototype.propertyIsEnumerable.call(node, name));
+  const prototype = Object.getPrototypeOf(node);
+  const inherits = prototype !== Object.prototype && prototype !== null;
+  return inherits || keys.length !== names.length ? new Set([...keys, ...COMPILED_KEYWORDS]) : keys;
+}
+
 function someSchemaNode(root: JsonSchema, found: (node: Record<string, unknown>, position: Position) => boolean) {
-  const pending: [unknown, Position][] = [[root, "schema"]];
+  const values: unknown[] = [root];
+  const positions: Position[] = ["schema"];
   const seen: Record<Position, Set<object>> = { schema: new Set(), map: new Set(), resource: new Set() };
-  while (pending.length) {
-    const [value, reached] = pending.pop()!;
+  while (values.length) {
+    const value = values.pop();
+    const reached = positions.pop()!;
     if (value === null || typeof value !== "object") continue;
     const node = value as Record<string, unknown>;
-    const opensResource = node !== root && !Array.isArray(node) && node["$id"] !== undefined;
-    const position = opensResource ? "resource" : reached;
+    const array = Array.isArray(node);
+    const position = node !== root && !array && node["$id"] !== undefined ? "resource" : reached;
     if (seen[position].has(node)) continue;
     seen[position].add(node);
     if (found(node, position)) return true;
-    if (typeof node["$ref"] === "string") pending.push([reference(root, node["$ref"]), "schema"]);
-    const schemaObject = position !== "map" && !Array.isArray(node);
-    const childPosition = (key: string): Position =>
-      position === "resource" ? "resource" : schemaObject && NAMED_SCHEMA_MAPS.has(key) ? "map" : "schema";
-    for (const key of Object.keys(node)) pending.push([node[key], childPosition(key)]);
-    if (schemaObject)
-      for (const key of COMPILED_KEYWORDS) {
-        const child = node[key];
-        if (child !== undefined) pending.push([child, childPosition(key)]);
-      }
+    if (typeof node["$ref"] === "string") {
+      values.push(reference(root, node["$ref"]));
+      positions.push("schema");
+    }
+    const schemaObject = position === "schema" && !array;
+    const keys = position !== "map" && !array ? schemaKeys(node) : Object.keys(node);
+    for (const key of keys) {
+      const child = node[key];
+      if (child === null || typeof child !== "object") continue;
+      values.push(child);
+      positions.push(
+        position === "resource" ? "resource" : schemaObject && NAMED_SCHEMA_MAPS.has(key) ? "map" : "schema",
+      );
+    }
   }
   return false;
 }
