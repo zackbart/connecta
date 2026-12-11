@@ -1097,8 +1097,8 @@ describe("api() oauth callback exchange", () => {
   });
 
   it.each([
-    ["X-Api-Key", "application/vnd.ccbchurch.v2+json", true],
-    ["X-Api-Key", "application/json", true],
+    ["X-Tenant", "application/vnd.ccbchurch.v2+json", true],
+    ["X-Tenant", "application/json", true],
     ["accept", "application/vnd.ccbchurch.v2+json", false],
     ["ACCEPT", "application/vnd.ccbchurch.v2+json", false],
     ["Accept", "application/vnd.ccbchurch.v3+json", true],
@@ -1472,6 +1472,124 @@ describe("api() oauth refresh", () => {
     expect(classified).toMatchObject({ code: "downstream_oauth_required" });
     expect(sentToNew).toEqual([]);
     expect(provider.apiAuthorizations).not.toContain("Bearer access-alice-2");
+  });
+});
+
+describe("api() oauth 401 challenge body", () => {
+  const challengeCall = async (answer: (events: string[]) => Response, method: "GET" | "HEAD" = "GET") => {
+    const provider = fakeProvider();
+    install(provider);
+    const connector = ccb({
+      tools: [
+        {
+          name: "read",
+          description: "Read the signed-in individual",
+          annotations: { readOnlyHint: true },
+          async handler(_args, ctx) {
+            return (await ctx.oauth!.fetch(`${API}/me`, { method })).status;
+          },
+        },
+      ],
+    });
+    const registry = makeRegistry([connector]);
+    const ctx = () => registry.contextFor("ccb", BASE);
+    await authorize(connector, ctx, provider);
+    const events: string[] = [];
+    let answered = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+        if (String(input) === TOKEN) events.push(new URLSearchParams(String(init.body)).get("grant_type")!);
+        else events.push("api");
+        if (!answered && String(input).startsWith(`${API}/me`)) {
+          answered = true;
+          provider.expireAccess();
+          return answer(events);
+        }
+        return provider.fetchStub(input, init);
+      }),
+    );
+    const outcome = await connector.callTool("read", {}, ctx()).then(
+      (status) => ({ status }),
+      (error: unknown) => ({ error: classifyCallError(error) }),
+    );
+    return { outcome, events };
+  };
+  const streamed = (bytes: number, events: string[], chunk = 65_536) => {
+    let sent = 0;
+    return new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (sent >= bytes) {
+            events.push("challenge read");
+            controller.close();
+            return;
+          }
+          const size = Math.min(chunk, bytes - sent);
+          sent += size;
+          controller.enqueue(new Uint8Array(size));
+        },
+        cancel() {
+          events.push("challenge cancelled");
+        },
+      },
+      { highWaterMark: 0 },
+    );
+  };
+  const challenge = (shape: "declared" | "streamed", bytes: number) => (events: string[]) =>
+    new Response(streamed(bytes, events), {
+      status: 401,
+      headers: shape === "declared" ? { "content-length": String(bytes) } : {},
+    });
+
+  it.each(["declared", "streamed"] as const)(
+    "reads a %s challenge of 1,048,576 bytes to its end before the refresh leaves, then replays the read",
+    async (shape) => {
+      const { outcome, events } = await challengeCall(challenge(shape, 1_048_576));
+      expect(outcome).toEqual({ status: 200 });
+      expect(events).toEqual(["api", "challenge read", "refresh_token", "api"]);
+    },
+  );
+
+  it.each(["declared", "streamed"] as const)(
+    "refuses a %s challenge of 1,048,577 bytes without renewing or replaying",
+    async (shape) => {
+      const { outcome, events } = await challengeCall(challenge(shape, 1_048_577));
+      expect(outcome).toEqual({
+        error: expect.objectContaining({
+          code: "connector_call_failed",
+          retryable: false,
+          message: "The OAuth challenge exceeded its response ceiling.",
+        }),
+      });
+      expect(events).toEqual(["api", "challenge cancelled"]);
+    },
+  );
+
+  it("renews a HEAD's 401 without reading its challenge, whatever length it declares", async () => {
+    const { outcome, events } = await challengeCall(challenge("declared", 10_000_000), "HEAD");
+    expect(outcome).toEqual({ status: 200 });
+    expect(events).toEqual(["api", "challenge cancelled", "refresh_token", "api"]);
+  });
+
+  it("renews and replays a read whose challenge body breaks while it is read", async () => {
+    let pulls = 0;
+    const { outcome, events } = await challengeCall(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulls += 1;
+              if (pulls === 1) controller.enqueue(new Uint8Array(16));
+              else controller.error(new TypeError("terminated"));
+            },
+          }),
+          { status: 401 },
+        ),
+    );
+    expect(outcome).toEqual({ status: 200 });
+    expect(pulls).toBe(2);
+    expect(events).toEqual(["api", "refresh_token", "api"]);
   });
 });
 
