@@ -9,6 +9,7 @@ import { memoryStorage } from "../src/storage/memory.js";
 import { scopes, stashLedgerKeys } from "../src/storage/keys.js";
 import { registerTestMaintainer } from "./helpers/machine-auth.js";
 import { CONFIG_DEFAULTS } from "../src/config-defaults.js";
+import { recordRecovery } from "../src/call-recovery.js";
 import { customExecutor } from "../src/executor-contract.js";
 
 const BASE = "https://connecta.test";
@@ -392,6 +393,46 @@ describe("request admission", () => {
       expect(await underClientLimit(deployment, route, args)).toBe(TRANSPORT_TIMEOUT);
       await vi.advanceTimersByTimeAsync(120_000);
     });
+
+    it(
+      "call_destructive_tool returns the recovery facts a write recorded before the deadline cut it",
+      NODE,
+      async () => {
+        const connector = connectorWith({
+          id: "slow",
+          kind: "api",
+          tools: [{ name: "write", annotations: { readOnlyHint: false } }],
+          call: async (_name, _args, ctx) => {
+            recordRecovery(ctx, { idempotencyKey: "recovery-key-7f3a9c", attempt: "first" });
+            await new Promise((resolve) => setTimeout(resolve, DOWNSTREAM_MS));
+            return { answered: true };
+          },
+        });
+        const deployment = createTestConnecta({
+          connectors: [connector],
+          logger: silentLogger,
+          executor: Object.assign(
+            scriptedExecutor(async () => null),
+            { deadlineMs: 50_000 },
+          ),
+        });
+        const content = typed(
+          await underClientLimit(deployment, "call_destructive_tool", {
+            address: "slow.write",
+            args: {},
+            timeoutMs: 600_000,
+          }),
+        );
+        expect(content.error).toMatchObject({
+          code: "write_outcome_unknown",
+          details: { deadlineMs: 55_000 },
+          uncertainCall: {
+            address: "slow.write",
+            recovery: { idempotencyKey: "recovery-key-7f3a9c", attempt: "first" },
+          },
+        });
+      },
+    );
 
     it("the shipped ceiling leaves time to send a result", NODE, () => {
       expect(CONFIG_DEFAULTS.execute.watchdogMs).toBeLessThanOrEqual(CLIENT_LIMIT_MS - 5_000);

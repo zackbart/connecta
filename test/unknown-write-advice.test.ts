@@ -561,6 +561,36 @@ describe("no unknown write's agent-visible text says to retry or resend it", () 
     }
   });
 
+  it("INV-9: a REST write key of the schema's longest length reaches recovery whole, and a longer one is refused unsent", async () => {
+    let sent = 0;
+    vi.stubGlobal("fetch", async () => {
+      sent++;
+      return Response.json({ error: { type: "api_error", message: "Server error" } }, { status: 500 });
+    });
+    const billing = stripe("billing", { purpose: "Review", auth: { type: "apiKey" }, mode: "sandbox" });
+    const registry = await vaulted([billing], "billing");
+    const service = new InvocationService(registry, new CatalogService(registry, BASE));
+    const write = (idempotencyKey: string) =>
+      service.invoke(
+        "billing.stripe_api_write",
+        { method: "POST", path: "/v1/customers", body: { name: "x" }, idempotencyKey },
+        { source: "call_destructive_tool" },
+      );
+    const longest = "k".repeat(255);
+    const served = await write(longest);
+    if (served.ok) throw new Error("expected the served write to fail");
+    expect(served.error).toMatchObject({
+      writeOutcome: "unknown",
+      uncertainCall: { recovery: { idempotencyKey: longest } },
+    });
+    expect(sent).toBe(1);
+    const refused = await write("k".repeat(256));
+    if (refused.ok) throw new Error("expected the oversized key to be refused");
+    expect(refused.error).not.toHaveProperty("writeOutcome");
+    expect(refused.error).not.toHaveProperty("uncertainCall");
+    expect(sent).toBe(1);
+  });
+
   it("INV-9: control: Stripe's genuine idempotency key keeps its key-reuse advice", async () => {
     vi.stubGlobal("fetch", async () =>
       Response.json({ error: { type: "api_error", message: "Server error" } }, { status: 500 }),
