@@ -2,18 +2,21 @@ import { Effect } from "effect";
 import { operationActivity } from "../src/operation-activity.js";
 import { InvocationFailure } from "../src/invocation-failure.js";
 import { runEdge } from "../src/runtime/run.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   activityHistory,
   recordToolActivity,
+  type ActivityPage,
   type ActivityRequestContext,
   type ToolCallActivityEvent,
 } from "../src/activity.js";
 import { api } from "../src/connectors/api.js";
 import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import type { Connector, InboundAuth } from "../src/types.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
-import { makeRegistry, required, silentLogger } from "./helpers.js";
+import { createTestConnecta, makeRegistry, required, silentLogger } from "./helpers.js";
+import { machineAuth, TEST_MACHINE_NAMESPACE } from "./helpers/machine-auth.js";
 
 const EVENT: ToolCallActivityEvent = {
   schemaVersion: 1,
@@ -422,4 +425,316 @@ it.each(["invalid_args", "cancelled"])("preserves the internal %s operation fail
   expect(await runEdge(operationActivity(context, makeRegistry([]), "search", Effect.succeed(value)))).toBe(value);
   expect(rows[1]?.resultBytes).toBeUndefined();
   expect(serializations).toBe(0);
+});
+
+describe("activity reads", () => {
+  const BASE = "https://connecta.test";
+  const DIRECTORY = "https://identity.test";
+  const READ = { annotations: { readOnlyHint: true }, handler: async () => ({ ok: true }) };
+  const DRIFT = { kind: "catalog_changed" as const, addedTools: 1, removedTools: 0, changedTools: 0 };
+  type Row = ActivityPage["events"][number];
+  type Listing = { cursor?: string; limit?: number };
+
+  function people(label: (id: string) => string | undefined = () => undefined): InboundAuth {
+    return {
+      kind: "people",
+      interactiveOperator: true,
+      activityActorNamespace: DIRECTORY,
+      activityActorLabel: async (id) => label(id),
+      recognizesCredential: (request) => /^Bearer (alice|bob)$/u.test(request.headers.get("authorization") ?? ""),
+      authorize(request) {
+        const user = /^Bearer (alice|bob)$/u.exec(request.headers.get("authorization") ?? "")?.[1];
+        return user
+          ? { ok: true, userId: user }
+          : { ok: false, response: Response.json({ error: "unauthorized" }, { status: 401 }) };
+      },
+    };
+  }
+
+  const journal: Connector = {
+    id: "journal",
+    description: "Journal",
+    authScope: "personal",
+    async listTools() {
+      return [];
+    },
+    async callTool() {},
+    async status() {
+      return { state: "ok" };
+    },
+  };
+
+  function row(id: string, overrides: Partial<Row> = {}): Row {
+    return {
+      ...EVENT,
+      id,
+      actor: { kind: "people", id: "bob", namespace: DIRECTORY },
+      ...overrides,
+    } as Row;
+  }
+
+  function reader(
+    list: (listing: Listing) => ActivityPage | Promise<ActivityPage>,
+    options: {
+      label?: (id: string) => string | undefined;
+      readGate?: (actor: { id?: string }) => boolean;
+      auth?: InboundAuth[];
+    } = {},
+  ) {
+    const listings: Listing[] = [];
+    const app = createTestConnecta({
+      connectors: [
+        api("notes", {
+          description: "Notes",
+          tools: [
+            { name: "search", description: "Search notes", ...READ },
+            { name: "fetch", description: "Fetch a note", ...READ },
+          ],
+        }),
+        api("wiki", { description: "Wiki", tools: [{ name: "read", description: "Read the wiki", ...READ }] }),
+        api("ledger", { description: "Ledger", tools: [{ name: "read", description: "Read the ledger", ...READ }] }),
+        journal,
+      ],
+      auth: [...(options.auth ?? []), people(options.label), machineAuth("machine")],
+      maintainers: ["alice", { namespace: TEST_MACHINE_NAMESPACE, id: "machine" }],
+      pools: { team: { tools: ["notes.search", "wiki"], members: ["bob"] } },
+      activity: activityHistory({
+        ...(options.readGate ? { readGate: options.readGate } : {}),
+        store: {
+          record() {},
+          list: async (listing) => {
+            listings.push(listing as Listing);
+            return list(listing as Listing);
+          },
+        },
+      }),
+      publicUrl: BASE,
+      logger: silentLogger,
+    });
+    const read = async (query = "", token = "alice") => {
+      const response = await app.fetch(
+        new Request(`${BASE}/ui/api/activity${query}`, { headers: { Authorization: `Bearer ${token}` } }),
+      );
+      return { status: response.status, body: (await response.json()) as any };
+    };
+    return { app, read, listings };
+  }
+
+  const ids = (body: { events: Array<{ id: string }> }) => body.events.map((event) => event.id);
+
+  it("INV-4: shows a row only inside its endpoint's grant, a declared pool and its owner's partition", async () => {
+    const operation = (connector: string, pool?: string) => ({
+      kind: "operation" as const,
+      toolName: "search",
+      connectorId: connector,
+      operation: { name: "search" as const, connectors: [connector], personal: false },
+      ...(pool ? { pool } : {}),
+    });
+    const owned = (actor: string) => ({
+      actorBasis: "principal" as const,
+      actor: { kind: "people", id: actor, namespace: DIRECTORY },
+    });
+    const rows = [
+      row("plain"),
+      row("ungrammatical", { toolName: "search notes", address: "notes.search notes" }),
+      row("granted-tool", { pool: "team" }),
+      row("ungranted-tool", { pool: "team", toolName: "fetch", address: "notes.fetch" }),
+      row("ungranted-connector", { pool: "team", connectorId: "ledger", toolName: "read", address: "ledger.read" }),
+      row("undeclared-pool", { pool: "gone" }),
+      row("drift-in-tool-grant", { pool: "team", kind: "catalog_drift", drift: DRIFT }),
+      row("drift-in-whole-grant", { pool: "team", kind: "catalog_drift", drift: DRIFT, connectorId: "wiki" }),
+      row("own-drift", { kind: "catalog_drift", drift: DRIFT, connectorId: "wiki", ...owned("alice") }),
+      row("others-drift", { kind: "catalog_drift", drift: DRIFT, connectorId: "wiki", ...owned("bob") }),
+      row("own-personal", { connectorId: "journal", toolName: "read", address: "journal.read", ...owned("alice") }),
+      row("others-personal", { connectorId: "journal", toolName: "read", address: "journal.read", ...owned("bob") }),
+      row("operation-in-tool-grant", operation("notes", "team")),
+      row("operation-in-whole-grant", operation("wiki", "team")),
+    ];
+    const { app, read } = reader(() => ({ events: rows }));
+    try {
+      const { status, body } = await read();
+      expect(status).toBe(200);
+      expect(ids(body)).toEqual([
+        "plain",
+        "granted-tool",
+        "drift-in-whole-grant",
+        "own-drift",
+        "own-personal",
+        "operation-in-whole-grant",
+      ]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-6: re-checks every stored row, so stored labels, malformed client facts and operation friction never reach the reader", async () => {
+    const rows = [
+      row("call", {
+        actor: { kind: "people", id: "bob", namespace: DIRECTORY, label: "Stored Label" } as Row["actor"],
+        packageVersion: "1.2.3\nforged",
+        clientName: "client\u0000name",
+        clientVersion: "1.0 forged",
+        friction: "tool_not_found",
+      }),
+      row("search", {
+        kind: "operation",
+        toolName: "search",
+        operation: { name: "search", connectors: ["notes"], personal: false },
+        friction: "tool_not_found",
+        packageVersion: "1.2.3",
+        clientName: "@scope/client",
+        clientVersion: "1.0.0",
+      }),
+    ];
+    const { app, read } = reader(() => ({ events: rows }));
+    try {
+      const [call, search] = (await read()).body.events;
+      expect(call.actor).toEqual({ kind: "people", id: "bob", namespace: DIRECTORY });
+      expect(call).not.toHaveProperty("packageVersion");
+      expect(call).not.toHaveProperty("clientName");
+      expect(call).not.toHaveProperty("clientVersion");
+      expect(call.friction).toBe("tool_not_found");
+      expect(search).not.toHaveProperty("friction");
+      expect(search).toMatchObject({ packageVersion: "1.2.3", clientName: "@scope/client", clientVersion: "1.0.0" });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-6: labels actors only on an interactive maintainer's read", async () => {
+    const label = vi.fn((id: string) => (id === "bob" ? "Bob" : undefined));
+    const { app, read } = reader(() => ({ events: [row("call")] }), { label });
+    try {
+      expect((await read("", "machine")).body.events[0].actor).toEqual({
+        kind: "people",
+        id: "bob",
+        namespace: DIRECTORY,
+      });
+      expect(label).not.toHaveBeenCalled();
+      expect((await read()).body.events[0].actor).toEqual({
+        kind: "people",
+        id: "bob",
+        namespace: DIRECTORY,
+        label: "Bob",
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-6: resolves each label from the provider of the actor's own kind, compacted and capped, and leaves a failed lookup unlabelled", async () => {
+    const stranger = vi.fn(async () => "Stranger");
+    const other: InboundAuth = {
+      kind: "other",
+      activityActorNamespace: DIRECTORY,
+      activityActorLabel: stranger,
+      recognizesCredential: () => false,
+      authorize: () => ({ ok: false, response: Response.json({ error: "unauthorized" }, { status: 401 }) }),
+    };
+    const label = (id: string) => {
+      if (id === "carol") throw new Error("directory unavailable");
+      return id === "bob" ? `  Bob \n\t Example ${"x".repeat(200)}  ` : undefined;
+    };
+    const rows = [row("bob"), row("carol", { actor: { kind: "people", id: "carol", namespace: DIRECTORY } })];
+    const { app, read } = reader(() => ({ events: rows }), { label, auth: [other] });
+    try {
+      const { status, body } = await read();
+      expect(status).toBe(200);
+      expect(body.events[0].actor.label).toBe(`Bob Example ${"x".repeat(148)}`);
+      expect(body.events[1].actor).toEqual({ kind: "people", id: "carol", namespace: DIRECTORY });
+      expect(stranger).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("steps past a page boundary the reader may not see one row at a time, so its cursor never names a withheld row", async () => {
+    const pages: Record<string, ActivityPage> = {
+      "": { events: [row("first"), row("hidden-1", { pool: "gone" })], nextCursor: "after-hidden-1" },
+      "after-hidden-1": { events: [row("hidden-2", { pool: "gone" })], nextCursor: "after-hidden-2" },
+      "after-hidden-2": { events: [row("second")], nextCursor: "after-second" },
+    };
+    const { app, read, listings } = reader((listing) => pages[listing.cursor ?? ""]!);
+    try {
+      expect((await read()).body).toEqual({
+        events: [expect.objectContaining({ id: "first" }), expect.objectContaining({ id: "second" })],
+        nextCursor: "after-second",
+      });
+      expect(listings).toEqual([
+        { limit: 50 },
+        { cursor: "after-hidden-1", limit: 1 },
+        { cursor: "after-hidden-2", limit: 1 },
+      ]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("bounds the cursor and page size a reader may ask for", async () => {
+    const { app, read, listings } = reader(() => ({ events: [] }));
+    try {
+      expect(await read(`?cursor=${"c".repeat(501)}`)).toEqual({ status: 400, body: { error: "invalid cursor" } });
+      for (const query of ["?limit=1000", "?limit=0", "?limit=7.9", "?limit=many"])
+        expect((await read(query)).status).toBe(200);
+      expect(listings).toEqual([{ limit: 100 }, { limit: 1 }, { limit: 7 }, { limit: 50 }]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-4: an open deployment has no maintainer, so its anonymous caller reads no history", async () => {
+    const list = vi.fn(async () => ({ events: [row("call")] }));
+    const app = createTestConnecta({
+      connectors: [
+        api("notes", { description: "Notes", tools: [{ name: "search", description: "Search notes", ...READ }] }),
+      ],
+      activity: activityHistory({ store: { record() {}, list } }),
+      publicUrl: BASE,
+      logger: silentLogger,
+    });
+    try {
+      const response = await app.fetch(new Request(`${BASE}/ui/api/activity`));
+      expect({ status: response.status, body: await response.json() }).toEqual({
+        status: 404,
+        body: { error: "not found" },
+      });
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-4: a configured read gate refuses a maintainer it does not pass before any history is read", async () => {
+    const { app, read, listings } = reader(() => ({ events: [row("call")] }), {
+      readGate: (actor) => actor.id === "alice",
+    });
+    try {
+      expect(await read("", "machine")).toEqual({ status: 403, body: { error: "forbidden" } });
+      expect(listings).toEqual([]);
+      expect(ids((await read()).body)).toEqual(["call"]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-7: fails a read whose store repeats a cursor, never stops advancing, or answers a malformed page", async () => {
+    let fresh = 0;
+    const stores: Record<string, (listing: Listing) => ActivityPage> = {
+      repeating: () => ({ events: [row("hidden", { pool: "gone" })], nextCursor: "again" }),
+      endless: () => ({ events: [row("hidden", { pool: "gone" })], nextCursor: `page-${++fresh}` }),
+      malformed: () => ({ events: "rows" }) as unknown as ActivityPage,
+    };
+    for (const [name, list] of Object.entries(stores)) {
+      const { app, read, listings } = reader(list);
+      try {
+        expect(await read(), name).toEqual({
+          status: 503,
+          body: { error: "activity history is temporarily unavailable" },
+        });
+        expect(listings, name).toHaveLength({ repeating: 2, endless: 1_001, malformed: 1 }[name]!);
+      } finally {
+        await app.close();
+      }
+    }
+  });
 });

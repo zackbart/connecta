@@ -142,6 +142,7 @@ describe("optional deployment modules", () => {
       expect(Date.now()).toBe(started);
       await vi.advanceTimersByTimeAsync(7999);
       expect(settled).toBe(false);
+      expect(aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       const body = (await (await pending).json()) as any;
       expect(body).toMatchObject({

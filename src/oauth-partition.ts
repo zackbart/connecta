@@ -2,9 +2,6 @@ import { Context } from "effect";
 import { serviceFor, setViewService } from "./runtime/call.js";
 import type { ConnectorContext } from "./types.js";
 
-// Registry-owned identity for downstream credential coordination. Storage
-// wrappers are rebuilt per context, and epochs can be identical across owners.
-// Keep this beside the context rather than widening the public connector API.
 class OAuthPartition extends Context.Service<OAuthPartition, object | undefined>()(
   "connecta/operation/OAuthPartition",
 ) {}

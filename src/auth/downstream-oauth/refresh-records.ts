@@ -1,6 +1,3 @@
-// Refresh lease and spent records for KvOAuthProvider: the shared-storage
-// claim that keeps isolates from redeeming one refresh token twice, and the
-// stored outcome of each redemption.
 import type { OAuthTokens } from "@modelcontextprotocol/client";
 import { UnauthorizedError } from "@modelcontextprotocol/client";
 import { Effect } from "effect";
@@ -63,15 +60,8 @@ interface StoredRefreshLease {
   verdict?: RefreshFailure;
   completed?: true;
   tokenDigest?: string;
-  /** Resolved holder a reusable-token generation's unsent claim replaces. */
   predecessor?: string;
 }
-/**
- * Polling for another isolate's refresh. Each poll is one batched storage
- * read of its lease, the grant, the spent fingerprint and the owner's
- * liveness key. Doubling from 50 ms to 2 s, a wait that runs to the 35 s
- * deadline costs at most 22 polls; a typical sub-second refresh, four or five.
- */
 const REFRESH_POLL_INITIAL_MS = 50;
 const REFRESH_POLL_MAX_MS = 2_000;
 
@@ -110,9 +100,6 @@ export const refreshRecordMethods = {
           const key = oauthRefreshKeys.lease(epoch, digest);
           const spentKey = oauthRefreshSpentKeys.spent(digest);
           type Polled = { lease: string | null; grant: Grant; spent: string | null; active: string | null };
-          // One batched read per poll. The lease comes first, so a store that
-          // reads the keys one at a time never pairs a completed lease with the
-          // grant as it was before that lease's commit.
           const poll = (activeKey: string | undefined) =>
             authCall<Polled>(wait, [
               authMethod(() =>
@@ -131,7 +118,6 @@ export const refreshRecordMethods = {
                 ),
               ),
             ]);
-          /** The liveness key the previous poll's lease named, read with the next poll. */
           let activeKey: string | undefined;
           while (!waiting.signal.aborted) {
             const polled = (yield poll(activeKey)) as Polled;
@@ -159,8 +145,6 @@ export const refreshRecordMethods = {
               throw new UnauthorizedError("OAuth refresh grant is no longer active.");
             }
             if (plainObject(stored) && stored.state !== "claimed" && !completed) {
-              // Never compare another isolate's clock for a sent request. The
-              // durable record survives expiry of this storage-owned liveness key.
               const named = typeof stored.activeKey === "string" ? stored.activeKey : undefined;
               const active =
                 named === undefined
@@ -202,22 +186,14 @@ export const refreshRecordMethods = {
                 if (
                   spent?.state !== "resolved" ||
                   !(
-                    // A completed lease proves these exact tokens committed.
-                    // Reusable refresh tokens may start another generation,
-                    // but only after its own dispatch is durably resolved.
                     (committed &&
                       spent.epoch === epoch &&
                       spent.holder === (completed ? stored.holder : stored.predecessor)) ||
                     (spent.epoch !== epoch && consent?.digest === digest && consent.resolution === spentExpected)
                   )
                 ) {
-                  // Lease and fingerprint are separate records. A competing
-                  // generation can advance both between these reads; retry
-                  // its new lease instead of discarding a live grant.
                   const latestLease = (yield read(key)) as string | null;
                   if (latestLease !== raw) continue;
-                  // Reset can sweep the old lease while its request remains live.
-                  // Only storage-owned expiry can make an outstanding send ambiguous.
                   if (spent?.state === "outstanding" && ((yield read(spent.activeKey)) as string | null) === null) {
                     (yield authCall(wait, [
                       authMethod(() => {
@@ -240,7 +216,6 @@ export const refreshRecordMethods = {
                 completed ||
                 (plainObject(stored) && typeof stored.expiresAt === "number" && stored.expiresAt <= this.refreshNow())
               ) {
-                // Clock skew can replace an unsent claim; its dispatch CAS then loses.
                 const predecessor = completed ? stored.holder : plainObject(stored) ? stored.predecessor : undefined;
                 const claimed = JSON.stringify({
                   connectaOAuthRefresh: 1,
@@ -346,8 +321,6 @@ export const refreshRecordMethods = {
         if (!won) throw this.refreshContended();
         lease.raw = dispatched;
         if (waiting.signal.aborted) throw aborted(waiting.signal);
-        // One CAS owns the fingerprint across epochs and generations. Only a
-        // proven successful commit or later consent may replace a resolved send.
         lease.spentRaw = JSON.stringify({
           connectaOAuthRefreshSpent: 1,
           epoch,
@@ -374,9 +347,6 @@ export const refreshRecordMethods = {
           this.recordRefreshFailure({ kind: "dead" });
           throw new UnauthorizedError("OAuth refresh token was already spent; authorization required.");
         }
-        // Final owner check and physical submission share one reaction.
-        // Submission already transferred ownership to the coordinator. Only
-        // its own deadline can stop this send; the departed caller cannot.
         if (waiting.signal.aborted) throw aborted(waiting.signal);
         return (yield authCall<Response>(send, [])) as Response;
       }.bind(this),
@@ -392,8 +362,6 @@ export const refreshRecordMethods = {
     return authFlow<void>(
       function* (this: KvOAuthProvider) {
         const stored = parsed(lease.raw) as StoredRefreshLease;
-        // Unsent successors restore the prior completed proof; other unsent
-        // claims may be removed. Dispatched outcomes never reopen a send.
         const next =
           stored.state === "claimed"
             ? stored.predecessor && stored.tokenDigest
@@ -413,7 +381,6 @@ export const refreshRecordMethods = {
                     }
                   : { verdict: { kind: "dead" } }),
               } satisfies StoredRefreshLease);
-        // Verdicts contain fixed typed facts; no downstream causes or text.
         if (verdict) this.recordRefreshFailure(verdict);
         (yield authInvoke(this, "resolveRefreshSpent", [lease, resolution])) as void;
         const released = (yield authCatch(
@@ -433,8 +400,6 @@ export const refreshRecordMethods = {
           const spent = storedRefreshSpent(raw);
           const holder = (parsed(lease.raw) as StoredRefreshLease).holder;
           if (spent?.state !== "outstanding" || spent.holder !== holder) return;
-          // The timestamp belongs to this resolution write, never to dispatch.
-          // Consent copies the exact stored receipt, so wall clocks grant no sends.
           (yield authStorage(this.storage, "compareAndSet", [
             lease.spentKey,
             raw,
@@ -444,10 +409,7 @@ export const refreshRecordMethods = {
               ...(state === "resolved" ? { resolvedAt: Date.now() } : {}),
             }),
           ])) as boolean;
-        } catch {
-          // A lost resolution answer leaves outstanding or the durable outcome;
-          // either blocks replay until a later consent observes a resolved write.
-        }
+        } catch {}
       }.bind(this),
     );
   },
@@ -489,10 +451,7 @@ export const refreshRecordMethods = {
               this.observe(next);
               return committed;
             }
-          } catch {
-            // A failed or lost CAS answer may still have committed. Re-read the
-            // epoch and retry these in-memory tokens without another HTTP request.
-          }
+          } catch {}
         }
         throw this.credentialWriteError();
       }.bind(this),
@@ -522,9 +481,7 @@ export const refreshRecordMethods = {
               ...(signal ? { signal } : {}),
             },
           ])) as boolean;
-        } catch {
-          // See above: a refusal that could not be recorded recurs, it does not hide.
-        }
+        } catch {}
       }.bind(this),
     );
   },
@@ -533,9 +490,6 @@ export const refreshRecordMethods = {
       function* (this: KvOAuthProvider) {
         try {
           const records: Array<[string, string]> = [];
-          // A reset may sweep an old lease while its HTTP request is still live.
-          // Keep holder liveness until completion or its storage-owned TTL: spent
-          // records in later epochs still use it to distinguish live from crashed.
           for (const key of (yield authStorage(this.storage, "list", [oauthRefreshKeys.prefix])) as string[]) {
             const raw = (yield authStorage(this.storage, "get", [key])) as string | null;
             if (raw !== null) records.push([key, raw]);
@@ -546,9 +500,7 @@ export const refreshRecordMethods = {
               (yield authStorage(this.storage, "compareAndSet", [key, raw, null])) as boolean;
             }
           }
-        } catch {
-          // Stale dispatch records cannot grant credentials: epochs never recur.
-        }
+        } catch {}
       }.bind(this),
     );
   },

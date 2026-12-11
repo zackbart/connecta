@@ -2,11 +2,6 @@ import { accountRestrictionOf } from "../oauth-account.js";
 import { storedAuthObservation } from "../auth/stored-observation.js";
 import { agentDescriptions } from "../agent-description.js";
 import { readAgentAdmission } from "../agent-observation.js";
-// `GET /ui/api/config`: operator contract v2 (#837), the
-// operator page's only gate. A maintainer gets the unfiltered view; a human
-// pool member gets exactly their own projection; anyone else gets the private
-// 404 every operator route gives them, and a signed-out caller the auth
-// provider's challenge.
 import { activityEventVisible } from "./activity-disclosure.js";
 import { operatorActivityContext } from "./activity-context.js";
 import { actorKey, principalActor, resolveActorLabels } from "./actor-labels.js";
@@ -85,21 +80,14 @@ const writeAddresses = (access: ConnectorAccess, ids: readonly string[]): string
     ids.includes(id) ? [...tools].filter(validName).map((tool) => `${id}.${tool}`) : [],
   );
 
-/** Whether a pool serves this connector at all. */
 const servesConnector = (pool: ResolvedPool, id: string) =>
   pool.access.connectorIds === "all" || pool.access.connectorIds.includes(id);
 
-/** The humans a pool lists, as references; agents are never people. */
 const humansOf = (pool: ResolvedPool): IdentityReference[] =>
   pool.members.flatMap((member) => (member.kind === "human" ? [{ namespace: member.namespace, id: member.id }] : []));
 
 const referenceKey = (reference: IdentityReference) => JSON.stringify([reference.namespace, reference.id]);
 
-/**
- * One bounded probe of a connector, closed however it ends: the work runs
- * under the deployment's probe deadline and the request's signal, a failure
- * or defect becomes `fallback`, and the connector scope it opened is closed.
- */
 function probe<A>(
   context: RouteContext,
   registry: RegistryView,
@@ -122,12 +110,6 @@ function probe<A>(
   );
 }
 
-/**
- * One read the config build makes outside a connector probe — the vault, the
- * token slots, activity — under the same deadline and request signal. A
- * stalled store must never hang the page, so a read that fails, stalls or
- * loses its caller becomes `fallback`, which callers keep fail-closed.
- */
 function bounded<A, B, E = never>(
   context: RouteContext,
   read: () => Effect.Effect<A, unknown>,
@@ -149,11 +131,6 @@ function requestScope(activity: ActivityRequestContext | undefined): object {
   return scope;
 }
 
-/**
- * Status first, then the catalog only when status is ok, as the operator
- * page has always read a connector. `catalogFailed` tells a failed listing
- * apart from an empty one.
- */
 function observed(
   context: RouteContext,
   registry: RegistryView,
@@ -206,8 +183,6 @@ function observe(
             ...(status.registrationPath ? { auth: { registrationPath: status.registrationPath } } : {}),
             ...(status.state === "ok" && status.account !== undefined ? { account: status.account } : {}),
             ...(problem ? { problem } : {}),
-            // Catalog metadata is allowed for authenticated maintainers. Only the
-            // name and its derived address are withheld when they fail the record grammar.
             tools: describedTools(tools).map((tool) => {
               const name = recordedToolName(tool);
               return { ...tool, name, address: `${id}.${name}`, classification: classified(tool) };
@@ -271,8 +246,6 @@ export function scanOperatorActivity(
     const fallbackChosen = yield* Deferred.make<void>();
     const visible = (event: ActivityPage["events"][number]) =>
       isTimestamp(event.occurredAt) && activityEventVisible(context, authz, registry, event);
-    // A last call is a call; any row recorded for an agent, a catalog
-    // refresh included, is a sign it was seen.
     const visitCall = (event: ActivityPage["events"][number]): boolean => {
       const row = event.kind === undefined && OUTCOMES.has(event.outcome) ? byId.get(event.connectorId) : undefined;
       if (!row || !visible(event)) return false;
@@ -291,9 +264,6 @@ export function scanOperatorActivity(
       if (!agent.lastSeenAt || event.occurredAt > agent.lastSeenAt) agent.lastSeenAt = event.occurredAt;
       return true;
     };
-    // Bound the read even when a custom reader repeats a cursor or ignores its
-    // requested page size. Each page belongs to the request fiber, so
-    // cancellation cannot start the next page.
     const pages = (
       connectorId: string | undefined,
       answered: (event: ActivityPage["events"][number]) => boolean,
@@ -370,11 +340,6 @@ export function scanOperatorActivity(
   });
 }
 
-/**
- * Directory labels for listed people, from the same lookup activity actor
- * labels use, and only on an interactive read, as there. A deployment without
- * a directory (Cloudflare Access) labels nobody.
- */
 function humanLabels(
   context: RouteContext,
   authz: Authorized,
@@ -391,12 +356,6 @@ function humanLabels(
 type SharedRunsAs = Extract<OperatorRunsAs, { kind: "shared" }>;
 const MISSING: SharedRunsAs = { kind: "shared", source: "missing", savedAt: null };
 
-/**
- * Where a shared connector's credential comes from (`OperatorSharedSource`).
- * A declared slot is "vault", "secret" when a field is bound to a secret source, or "missing"; shared OAuth is "oauth" unless the
- * connector reports it needs authorizing; a remote MCP server that declares
- * no auth is "unauthenticated"; everything else lives in deployment code.
- */
 function sharedSource(
   context: RouteContext,
   connector: Connector,
@@ -416,15 +375,11 @@ function sharedSource(
             return { kind: "shared", source: bound ? "secret" : "vault", savedAt: metadata.updatedAt };
           }),
         ),
-      // An unreadable or stalled vault claims nothing was saved; the overlay says why.
       () => Effect.succeed(MISSING),
     );
   }
   const described = opts.configDescription.connectors.find((c) => c.id === connector.id);
   if (connector.startAuth || described?.auth?.mode === "oauth") {
-    // Only a connector asking to be authorized has no grant; any other
-    // state, a credential prompt or an error included, has one. A grant
-    // carries no saved-at time of its own.
     if (cachedMode(context)) {
       const observe = storedAuthObservation(connector);
       return observe
@@ -448,11 +403,6 @@ function sharedSource(
   return Effect.succeed({ kind: "shared", source: "config", savedAt: null });
 }
 
-/**
- * The people among `people` who have connected this personal connector in
- * their own partition: a stored credential of the declared shape, or a status
- * of "ok". Counted, never listed.
- */
 function connectedPeople(
   context: RouteContext,
   connector: Connector,
@@ -469,7 +419,6 @@ function connectedPeople(
         let ok: boolean;
         if (credential) {
           const vault = opts.config.vault;
-          // An unreadable or stalled partition is not counted as connected.
           ok = vault
             ? yield* bounded(
                 context,
@@ -516,7 +465,6 @@ function connectedPeople(
   ).pipe(Effect.as(connected));
 }
 
-/** Every connector × endpoint cell: plain /mcp (`pool: null`) and each pool that serves it. */
 function matrixFor(
   context: RouteContext,
   visible: readonly Connector[],
@@ -535,7 +483,6 @@ function matrixFor(
             .filter(([, pool]) => servesConnector(pool, connector.id))
             .map(([pool, resolved]) => ({ pool, resolved })),
         ];
-        // Only the people the connector's members admit reach it from a cell.
         const humans = (resolved: ResolvedPool | undefined) =>
           (resolved ? humansOf(resolved) : [...opts.maintainers]).filter((principal) =>
             opts.registry.connectorAdmits(connector.id, { actor: { kind: "person" }, principal, interactive: true }),
@@ -548,7 +495,6 @@ function matrixFor(
           runsAs = (resolved) => ({
             kind: "workspace",
             humans: "self",
-            // Plain /mcp admits no agents; a pool's agents act as its owner.
             agents: resolved && ownersVisible ? (resolved.owner ?? null) : null,
           });
         } else if (connector.authScope === "personal") {
@@ -595,8 +541,6 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
     const ids = visible.map((c) => c.id);
     const allIds = registry.listConnectors().map((c) => c.id);
     const config = structuredClone(opts.configDescription);
-    // A connector-filtered read (`?connector=`) discloses only that connector
-    // in the config snapshot, its overlay and its matrix cells.
     config.connectors = config.connectors
       .filter((c) => ids.includes(c.id))
       .map(({ grantOwner, ...c }) => ({
@@ -609,9 +553,6 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
         .filter(([id]) => ids.includes(id))
         .map(([id, tools]) => [id, Object.fromEntries(Object.entries(tools).filter(([name]) => validName(name)))]),
     );
-    // A pool owner is a Workspace mailbox address. Only an authenticated
-    // maintainer reads it; an open deployment's anonymous caller, which this
-    // route admits, gets null, the same as an unset owner.
     const ownersVisible = opts.config.auth.length > 0 && isMaintainer(opts.maintainers, authz.identity);
     config.pools = config.pools.map((pool) => ({
       ...pool,
@@ -639,9 +580,6 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
           () => humanLabels(context, authz, [...people.values()]),
           () => Effect.succeed(() => null),
         ),
-        // Every declared agent's slot, exactly as GET /ui/access-tokens lists
-        // it. Without them the agents list cannot be whole, so a failed read
-        // fails the view rather than dropping agents from it.
         opts.config.accessTokens
           ? bounded(
               context,
@@ -691,7 +629,6 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
     }));
     const activity = yield* scanOperatorActivity(context, authz, registry, rows, agents);
     let admissionsVisible = readsActivity(opts, authz) && activity !== "forbidden";
-    // A configured read gate still applies when the history store has no list.
     if (admissionsVisible && activity === "unconfigured" && opts.config.activity?.readGate) {
       admissionsVisible = yield* bounded(
         context,
@@ -737,13 +674,6 @@ function maintainerRead(context: RouteContext, authz: Authorized): Effect.Effect
   });
 }
 
-/**
- * What this member may do with one personal connector, from three facts: the
- * member's own permission, what the deployment makes available (a vault for
- * credentials; signed OAuth hand-off for connect), and the connector's hooks.
- * Credential `test` and `clear` also need a value stored in the member's own
- * partition, so the actions alone tell the page whether one is.
- */
 function memberManage(
   context: RouteContext,
   authz: Authorized,
@@ -783,8 +713,6 @@ function memberManage(
             return { ...card, actions: testable ? ["save", "test", "clear"] : ["save", "clear"] };
           }),
         ),
-      // Unreadable or stalled: whether a value is stored is unknown, so
-      // nothing that needs one is offered.
       () => Effect.succeed<OperatorMemberManage>({ ...card, actions: ["save"] }),
     );
   }
@@ -800,12 +728,6 @@ function memberManage(
   });
 }
 
-/**
- * One connector in a member's pools: the tools those pools grant, with the
- * registry's classification, and for a personal connector the member's own
- * connection. A shared connector's status is the deployment's and is never
- * read here; only its catalog is.
- */
 function memberConnector(
   context: RouteContext,
   authz: Authorized,
@@ -856,7 +778,6 @@ function memberConnector(
     const manage = owner === id ? yield* memberManage(context, authz, connector) : { kind: "none" as const };
     const addresses = new Set<string>();
     const tools = describedTools(seen.tools).flatMap((tool) => {
-      // A name outside the record grammar is withheld entirely, not shown as a placeholder.
       if (!validName(tool.name) || (granted !== "all" && !granted.has(tool.name))) return [];
       const address = `${id}.${tool.name}`;
       if (addresses.has(address)) return [];
@@ -876,7 +797,6 @@ function memberConnector(
   });
 }
 
-/** This person's one pool, or none. An agent is never a member here. */
 function memberPools(context: RouteContext, authz: Authorized): Array<[string, ResolvedPool]> {
   const match = personPool(context.opts, authz.identity);
   return match ? [[match.name, match.pool]] : [];
@@ -889,8 +809,6 @@ function memberRead(
 ): Effect.Effect<Response, Answer> {
   const { opts } = context;
   return Effect.gen(function* () {
-    // A connector whose members omit this person is absent from the page,
-    // its pool tool lists included, as it is from their endpoints.
     const allIds = opts.registry
       .listConnectors()
       .map((c) => c.id)
@@ -948,8 +866,6 @@ function configRead(context: RouteContext): Effect.Effect<Response, Answer> {
     if (admitsMaintainer(context.opts, authz)) {
       if (!cachedMode(context)) return yield* maintainerRead(context, authz);
       cachedMaintainers.add(context);
-      // The entire metadata build stays below the browser admission deadline,
-      // even for a store that ignores cancellation or an unusually large roster.
       return yield* withDeadlineEffect(() => maintainerRead(context, authz), {
         timeoutMs: 5000,
         signal: context.request.signal,

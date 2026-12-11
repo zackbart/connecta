@@ -18,9 +18,6 @@ interface HandoffOptions {
   routes?: AgentRouteNames | undefined;
 }
 
-// A write whose outcome is unknown is never told to retry after recovery: it
-// re-reads its target first (INV-9). Each handoff keeps that variant beside
-// it, since one handoff per connector serves every call in a request.
 const RECONCILE = "re-read the target of the write that failed to check whether it took effect before any fresh call";
 const RETRY_IF_SAFE =
   "If the original error requires reconciliation or the write outcome is unknown, re-read the target before any fresh call. Otherwise, retry only a failed read or a write proven unapplied";
@@ -32,11 +29,6 @@ function outcomeAware(build: (unknownWrite: boolean) => AuthorizationHandoff): A
   return handoff;
 }
 
-/**
- * What to do with a handoff the error already carries. Passing it on is the
- * whole step: calling authorize_connector would only return the same thing.
- * After a write of unknown outcome the follow-up reconciles, never retries.
- */
 function handoffAction(
   handoff: Pick<AuthorizationHandoff, "authorizationUrl" | "operatorUrl">,
   unknownWrite: boolean,
@@ -85,7 +77,6 @@ export function connectLinkFields(error: Record<string, unknown>, connector: str
 
 function oauthFollowUp(connectorId: string, unknownWrite: boolean, opts: HandoffOptions): string {
   const then = unknownWrite ? `Then ${RECONCILE}` : RETRY_IF_SAFE;
-  // Without programs, no connecta.search can confirm the catalog.
   const { program } = routePhrases(opts.routes);
   return program
     ? `${then}; connecta.search({ connector: ${JSON.stringify(connectorId)} }) inside ${program} confirms the catalog now loads.`
@@ -215,8 +206,6 @@ const authorizeConnectorNative = /* @__PURE__ */ registerAuth(
           authCall<boolean>(registry.credentialReadyFor, [connector.id, requestScope], registry),
         );
         if (ready) {
-          // A later HTTP request cannot know whether a previous call rejected this
-          // key. Keep its recovery fields and state the condition, without probing.
           return {
             ...handoff,
             recovery: "ready",
@@ -225,9 +214,7 @@ const authorizeConnectorNative = /* @__PURE__ */ registerAuth(
               (handoff.message ? ` If recovery is needed: ${handoff.message}` : ""),
           };
         }
-      } catch {
-        // An unreadable slot needs operator repair.
-      }
+      } catch {}
       return handoff;
     });
   },
@@ -270,8 +257,6 @@ export function withAuthorizationHandoffEffect<T extends CallErrorDetails>(scope
         const answer = Deferred.await(outcome);
         request.handoffs.set(connector, answer);
         const scheduler = yield* Scheduler.Scheduler;
-        // Only canonical request ownership and the scheduler enter the producer.
-        // A waiting call's budget, credentials and cancellation cannot own it.
         const services = Context.make(RequestScope, owner).pipe(Context.add(Scheduler.Scheduler, scheduler));
         yield* forkRequest(
           Effect.interruptible(
@@ -294,7 +279,6 @@ export function withAuthorizationHandoffEffect<T extends CallErrorDetails>(scope
     );
     return yield* handoff.pipe(
       Effect.map((shared) => (owner.open ? attachHandoff(error, shared, connector) : error)),
-      // A signing/configuration failure cannot replace the original failure.
       Effect.catch(() => Effect.succeed(error)),
     );
   });

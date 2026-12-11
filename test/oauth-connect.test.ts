@@ -439,6 +439,58 @@ it("INV-4: accepts pre-upgrade JSON tokens only with their original signature an
   expect((await flow.browser(url.href, "alice")).status).toBe(400);
 });
 
+it("INV-4: refuses a signed link presented at another connector's connect route, starting nothing", async () => {
+  const flow = setup("clerk", "personal", { sibling: true });
+  const principal = await identityStorageKey({ namespace: "https://clerk.example.test", id: "alice" });
+  const payload = btoa(
+    JSON.stringify({
+      connector: "service",
+      owner: principal,
+      principal,
+      origin: BASE,
+      expiresAt: Date.now() + 15 * 60_000,
+      nonce: crypto.randomUUID(),
+      force: false,
+    }),
+  );
+  const preUpgrade = `${payload}.${await flow.vault.signOAuthHandoff!(payload)}`;
+  const signed = new URL((await operatorLink(flow)).authorizationUrl).searchParams.get("h")!;
+  expect(signed).toMatch(/^v3\./);
+  for (const token of [signed, preUpgrade]) {
+    const elsewhere = new URL(`${BASE}/connect/service_drive`);
+    elsewhere.searchParams.set("h", token);
+    expect((await flow.browser(elsewhere.href, "alice")).status).toBe(400);
+  }
+  expect(flow.startAuth).not.toHaveBeenCalled();
+  const home = new URL(`${BASE}/connect/service`);
+  home.searchParams.set("h", signed);
+  expect((await flow.browser(home.href, "alice")).status).toBe(302);
+});
+
+it("INV-4: verifies a pre-upgrade token's exact text, so whitespace around a signed payload is refused", async () => {
+  const flow = setup("clerk", "personal");
+  const principal = await identityStorageKey({ namespace: "https://clerk.example.test", id: "alice" });
+  const payload = btoa(
+    JSON.stringify({
+      connector: "service",
+      owner: principal,
+      principal,
+      origin: BASE,
+      expiresAt: Date.now() + 15 * 60_000,
+      nonce: crypto.randomUUID(),
+      force: false,
+    }),
+  );
+  const signature = await flow.vault.signOAuthHandoff!(payload);
+  const padded = new URL(`${BASE}/connect/service`);
+  padded.searchParams.set("h", ` ${payload} . ${signature} `);
+  expect((await flow.browser(padded.href, "alice")).status).toBe(400);
+  expect(flow.startAuth).not.toHaveBeenCalled();
+  const exact = new URL(`${BASE}/connect/service`);
+  exact.searchParams.set("h", `${payload}.${signature}`);
+  expect((await flow.browser(exact.href, "alice")).status).toBe(302);
+});
+
 describe.each([
   ["clerk", "personal"],
   ["access", "shared"],
@@ -601,6 +653,34 @@ describe("clerk OAuth connection", () => {
     const responses = await Promise.all([flow.callback("alice"), flow.callback("alice")]);
     expect(responses.map((response) => response.status).sort()).toEqual([200, 400]);
     expect(flow.finishAuth).toHaveBeenCalledOnce();
+  });
+
+  it("starts one flow when two visits claim the same connect link at once", async () => {
+    const flow = setup("clerk", "personal");
+    const { authorizationUrl } = await flow.authorize();
+    const compareAndSet = flow.storage.compareAndSet.bind(flow.storage);
+    let arrivals = 0;
+    let release!: () => void;
+    const bothClaiming = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(flow.storage, "compareAndSet").mockImplementation(async (key, ...rest) => {
+      if (key.includes("oauth:connect-used:") && rest[0] === null) {
+        if (++arrivals === 2) release();
+        await bothClaiming;
+      }
+      return compareAndSet(key, ...rest);
+    });
+    const responses = await Promise.all([
+      flow.browser(authorizationUrl, "alice"),
+      flow.browser(authorizationUrl, "alice"),
+    ]);
+    expect(arrivals).toBe(2);
+    expect(responses.map((response) => response.status).sort()).toEqual([
+      302,
+      expect.toSatisfy((s) => s === 400 || s === 409),
+    ]);
+    expect(flow.startAuth).toHaveBeenCalledOnce();
   });
 
   it("uses a restart link only once, including before completion", async () => {

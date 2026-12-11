@@ -6,7 +6,9 @@ beforeTransportTest(() => {
   installOwnedTransport();
 });
 
+import type { OAuthClientInformationMixed, OAuthDiscoveryState } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OAuthRevocationError, revokeDownstreamGrant } from "../src/auth/downstream-revocation.js";
 import { remoteMcp, type RemoteMcpAuth } from "../src/connectors/remote-mcp.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { sentSecretsFor } from "../src/sent-secrets.js";
@@ -131,7 +133,7 @@ function setup(
       });
     if (url === `${issuer}/revoke`) {
       if (options.revokeThrows) throw new Error(`${SECRET} ${TEXT}`);
-      return new Response(TEXT, {
+      return new Response(options.revokeStatus === 204 ? null : TEXT, {
         status: options.revokeStatus ?? 200,
         headers: { Location: `${issuer}/revoke-again` },
       });
@@ -667,7 +669,36 @@ describe("downstream OAuth best practice", () => {
     expect(flow.sent.filter((request) => request.url.endsWith("/revoke"))).toHaveLength(1);
   });
 
-  it.each([302, "network"])(
+  it.each([
+    ["refuses", "http://auth.example/revoke", 0],
+    ["refuses", "http://10.0.0.7/revoke", 0],
+    ["allows", "http://127.0.0.1:8787/revoke", 1],
+  ] as const)(
+    "INV-5: %s a revocation endpoint at %s whatever origin the grant's server trusts",
+    async (_verdict, endpoint, sends) => {
+      const issuer = new URL(endpoint).origin;
+      const send = vi.fn(async () => new Response(null, { status: 200 }));
+      const revoking = revokeDownstreamGrant(
+        {
+          issuer,
+          client: {
+            value: { client_id: "public-client", token_endpoint_auth_method: "none" } as OAuthClientInformationMixed,
+          },
+          tokens: { access_token: "ACCESS_TOKEN_SENTINEL", token_type: "Bearer" },
+          discovery: {
+            authorizationServerUrl: issuer,
+            authorizationServerMetadata: { issuer, revocation_endpoint: endpoint },
+          } as unknown as OAuthDiscoveryState,
+        },
+        send,
+      );
+      if (sends) await revoking;
+      else await expect(revoking).rejects.toBeInstanceOf(OAuthRevocationError);
+      expect(send).toHaveBeenCalledTimes(sends);
+    },
+  );
+
+  it.each([204, 302, "network"])(
     "INV-5 INV-6 INV-9: revocation failure %s leaves the grant removed and reports only a typed code",
     async (failure) => {
       const flow = setup({

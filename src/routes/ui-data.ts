@@ -1,13 +1,6 @@
 import { accountRestrictionOf } from "../oauth-account.js";
 import { describedTools } from "../described.js";
 import type { OperatorTool } from "../operator-ui/contract.js";
-// The Effect core of the operator payload: `buildUiData` in src/ui.ts is its
-// Promise face, and the `/ui/connectors/<id>` route yields it directly.
-//
-// Every visible connector is one slot of a bounded fan-out: its probe runs
-// under a deadline, any failure becomes that connector's error row rather
-// than the payload's, and its connector scope closes as the slot ends,
-// however it ends.
 
 import { Effect } from "effect";
 import { bindActivityRequest } from "../activity-request.js";
@@ -92,14 +85,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
   return Effect.suspend(() => {
     const vault = options.credentialVault;
     const owner = options.personalCredentialOwner;
-    /**
-     * A connector's status message stops here: the payload carries only the
-     * classified `problem`, and the log a record of the state and, when
-     * connecta described the failure itself, that failure's typed facts. The
-     * message is never logged, whatever it looks like: a connector's own
-     * `status()` can quote a downstream error body, which can quote the
-     * secret it just rejected (INV-6). Non-error `ok` and `per_caller` states are dropped.
-     */
     const logStatus = (
       id: string,
       state: ConnectorStatus["state"] | "failed",
@@ -116,11 +101,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
       );
     };
 
-    // A stored row: the observation's state and problem, and no tools. They
-    // stay in the catalog cache (INV-8), and the browser's live read, which
-    // follows in its own request, shows them. Reading them here could connect,
-    // and the row's scope would wait for that listing to end.
-    // The credential's stored verification is local, so it is read fresh here too.
     const observeStored = (
       c: Connector,
       stored: StatusObservation,
@@ -137,13 +117,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
             verification,
           }));
 
-    /**
-     * The stored last verification of an operator-managed credential
-     * (src/credential-verification.ts). Read only, never probed (INV-10). A
-     * record counts only for the save it observed, whose revision the card's
-     * memoized vault read already holds; a vault without revisions has none
-     * to match.
-     */
     const verificationFor = (c: Connector, requestScope: object): Effect.Effect<UiVerification | undefined> =>
       c.credential && vault
         ? attempt(async () => {
@@ -157,9 +130,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
           }).pipe(Effect.orElseSucceed(() => undefined))
         : Effect.succeed(undefined);
 
-    // Status first, then the catalog only when status is ok. A failed status
-    // read is an error status, not a failed row: the row still reports the
-    // connector's credential.
     const observe = (
       c: Connector,
       drift: string | undefined,
@@ -184,10 +154,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
         if (status.state !== "ok" || signal.aborted) {
           return { status, tools: [], catalogFailed: false, verification };
         }
-        // A catalog is configuration the operator chose to load, and its
-        // descriptions are the agent's too, so the page shows them as text.
-        // A name outside MCP's tool-name grammar is withheld here as in every
-        // record (INV-6), and so is the address built from it.
         return yield* attempt(async () =>
           (
             await registry.getTools(c.id, baseUrl, requestScope, {
@@ -204,11 +170,7 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
             })),
         ).pipe(
           Effect.map((tools) => ({ status, tools, catalogFailed: false, verification })),
-          // The registry owns the failed catalog observation; the page only
-          // needs to know there was one.
           Effect.catch(() => Effect.succeed({ status, tools: [], catalogFailed: !signal.aborted, verification })),
-          // Loading the catalog may replace an earlier clean observation.
-          // Read this view's current bounded facts without another status probe.
           Effect.map((observed) => ({
             ...observed,
             status: registry.withCatalogObservations(c.id, baseUrl, observed.status),
@@ -225,10 +187,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
       );
     };
 
-    // The observation under its own deadline. Its abort reaches the status
-    // and catalog reads through `inner`, which then settle as an error or a
-    // failed catalog; either way the reason on `inner` says the deadline
-    // ended them, so the row is a timeout rather than a failure.
     const observeWithin = (
       c: Connector,
       drift: string | undefined,
@@ -252,20 +210,14 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
       ).pipe(Effect.catch((error) => (error === timeoutError ? Effect.succeed(timedOut()) : Effect.fail(error))));
     };
 
-    // The credential card, for someone who may manage this connector's auth.
-    // Never fails: a vault that cannot be read is the card's own error.
     const credentialFor = (c: Connector, requestScope: object): Effect.Effect<UiConnector["credential"]> => {
       const mayManageAuth =
         options.mayManage?.(c.id) ?? (c.authScope === "personal" ? Boolean(owner) : options.oauthManagement);
       const declared = c.credential;
       if (!declared || !vault || !mayManageAuth) return Effect.succeed(undefined);
-      // One rule, shared with the test route: only the hook matching the
-      // declared credential shape can run, so the button is offered only
-      // where a click can succeed (src/credentials.ts).
       const testRule = credentialTestRule(c);
       type FieldMetadata = NonNullable<NonNullable<Awaited<ReturnType<CredentialVault["metadata"]>>>["fields"]>[string];
       const sourceTitle = (id: string) => options.secretSources?.find((source) => source.id === id)?.title ?? null;
-      // A bound field shows where it is read from, never a masked value.
       const stored = (fieldMetadata: FieldMetadata | undefined) =>
         fieldMetadata?.binding
           ? {
@@ -304,8 +256,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
           : {}),
       };
       return attempt(async (): Promise<UiConnector["credential"]> => {
-        // Memoized per request: the card only displays what the drift and
-        // status reads of this same detail already read.
         const metadata = await credentialReads(vault, requestReads(requestScope)).metadata(
           c.id,
           c.authScope === "personal" ? owner : undefined,
@@ -327,9 +277,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
             : {}),
           testable: testRule.mode !== null && shape.state !== "mismatch",
           ...(shape.state === "mismatch" ? { error: shape.message, problem: "credential_mismatch" as const } : {}),
-          // A dropped field leaves its secret in the vault, and the field
-          // list below only renders fields the connector still declares —
-          // so without this line there is nowhere an operator could see it.
           ...(shape.state === "valid" && shape.undeclared.length
             ? { notice: describeUndeclaredCredentialFields(shape.undeclared) }
             : {}),
@@ -350,9 +297,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
       );
     };
 
-    // Where this row records what it observed. A live read prepares only the
-    // generation; a stored read looks the observation up and, finding none,
-    // records the live read it falls back to.
     const statusLookup = (
       c: Connector,
       requestScope: object,
@@ -365,22 +309,13 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
 
     const detail = (c: Connector, signal: AbortSignal, requestScope: object, recording: { slot?: StatusSlot }) =>
       Effect.gen(function* () {
-        // The status slot is read before the probe starts, so an invalidation
-        // during it leaves the observation under the generation it replaced.
         const [drift, stored] = yield* Effect.all(
           [attempt(() => registry.credentialDriftFor(c.id, requestScope)), statusLookup(c, requestScope)],
           { concurrency: 2 },
         );
         const observation = stored.observation;
         const statusSlot = observation ? undefined : stored.slot;
-        // The row's own deadline may end it below; it records from here.
         if (statusSlot) recording.slot = statusSlot;
-        // One deadline covers the whole row. The status and catalog reads once
-        // had a second one of the same length inside it, which could only fire
-        // after this one had already ended the row.
-        // The operator page's shorter observation deadline, when it has one,
-        // bounds only the downstream: the credential card below is local
-        // storage and still renders, so a slow vendor's slot stays fixable.
         const { status, tools, catalogFailed, timedOut, verification } = observation
           ? yield* observeStored(c, observation, drift, requestScope)
           : options.observeTimeoutMs === undefined
@@ -395,8 +330,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
               catalogFailed,
             });
         const toolCount = observation ? observation.toolCount : tools.length;
-        // Started only while the caller is still here, then awaited to its
-        // end even if the row's deadline or the caller ends it meanwhile.
         if (statusSlot && !signal.aborted && !options.signal?.aborted)
           yield* Effect.uninterruptible(
             storeStatusObservation(statusSlot, {
@@ -433,8 +366,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
             ...(observedAgeMs !== undefined ? { observedAgeMs } : {}),
           },
           ...(observedAgeMs !== undefined ? { observedAgeMs } : {}),
-          // Counts only, and only when a refresh in this runtime produced them.
-          // `Registry.withCatalogObservations` rebuilt the report through
           ...(status.catalogAccess ? { catalogAccess: status.catalogAccess } : {}),
           ...(status.resourceTemplateRefusals ? { resourceTemplateRefusals: status.resourceTemplateRefusals } : {}),
           ...(status.state === "auth_required" && c.startAuth && options.mayManage?.(c.id) && options.oauthConnectUrl
@@ -452,7 +383,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
     const unavailable = (c: Connector, error: unknown, requestScope: object, timeoutError: Error) =>
       Effect.sync((): UiConnector => {
         logStatus(c.id, "failed", error, requestScope);
-        // The row's own deadline is a timeout too, whichever ran out first.
         const problem = error === timeoutError ? "connector_timeout" : "connector_unavailable";
         return {
           id: c.id,
@@ -475,12 +405,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
         };
       });
 
-    // The row's own deadline ended the read: record that timeout before the
-    // response, so the next stored read parks this row too. A caller who has
-    // already left records nothing. Once started, the write is awaited to its
-    // end, never raced or detached: storage writes cannot be withdrawn once
-    // sent, so the request settles only after it does, bounded by the storage
-    // layer like every other awaited write (INV-7).
     const recordRowTimeout = (slot: StatusSlot | undefined): Effect.Effect<void> =>
       !slot || options.signal?.aborted
         ? Effect.void
@@ -495,8 +419,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
 
     const row = (c: Connector): Effect.Effect<UiConnector> =>
       Effect.suspend(() => {
-        // A row ends independently. Revoking its probe must not revoke a live
-        // sibling that happens to belong to the same operator payload.
         const requestScope = {};
         if (options.activityContext) bindActivityRequest(requestScope, options.activityContext);
         const timeoutError = new Error(DETAIL_TIMED_OUT);
@@ -506,7 +428,6 @@ export function uiData(registry: RegistryView, baseUrl: string, options: UiDataO
           ...(options.signal ? { signal: options.signal } : {}),
           timeoutError,
         }).pipe(
-          // A hook that throws where it should reject fails its own row too.
           Effect.catchDefect((defect) => Effect.fail(defect)),
           Effect.catch((error) =>
             Effect.andThen(

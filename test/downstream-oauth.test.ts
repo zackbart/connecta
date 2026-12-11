@@ -1,11 +1,18 @@
 import type { OAuthClientInformationFull, OAuthDiscoveryState, OAuthTokens } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { META_ROUTES } from "../src/agent-routes.js";
 import { KvOAuthProvider, oauthStateDigest } from "../src/auth/downstream-oauth.js";
 import { CredentialVault } from "../src/credentials.js";
 import { classifyCallError, ConnectorCallError } from "../src/errors.js";
 import { vaultOAuthSealer, type OAuthStateSealer } from "../src/oauth-sealing.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import { OAUTH_FLOW_TTL_SECONDS, oauthConnectKeys, oauthFlowKeys, oauthGrantKeys } from "../src/storage/keys.js";
+import {
+  OAUTH_FLOW_TTL_SECONDS,
+  oauthConnectKeys,
+  oauthFlowKeys,
+  oauthGrantKeys,
+  oauthRefreshSpentKeys,
+} from "../src/storage/keys.js";
 import type { KVStorage, Logger } from "../src/types.js";
 import { required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { deferred, spyLogger } from "./fixtures/misc.js";
@@ -83,6 +90,52 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function claimedCodeExchange() {
+  const backing = memoryStorage();
+  const publisher = provider(backing);
+  await publisher.saveDiscoveryState({
+    authorizationServerUrl: ISSUER,
+    authorizationServerMetadata: {
+      issuer: ISSUER,
+      authorization_endpoint: `${ISSUER}/authorize`,
+      token_endpoint: `${ISSUER}/token`,
+      response_types_supported: ["code"],
+    },
+  });
+  await publisher.saveClientInformation(client, ctxA);
+  const { state } = await publish(publisher, "secret-verifier");
+  const sending: { onRecheckRead?: () => unknown } = {};
+  let grantReads: number | undefined;
+  let rechecked = false;
+  const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const storage: KVStorage = {
+    ...backing,
+    get: async (key) => {
+      if (rechecked) await nextTask();
+      if (grantReads !== undefined && key === GRANT && ++grantReads === 2) {
+        rechecked = true;
+        await sending.onRecheckRead?.();
+      }
+      return backing.get(key);
+    },
+    set: async (...args) => {
+      if (rechecked) await nextTask();
+      return backing.set(...args);
+    },
+    compareAndSet: async (...args) => {
+      if (rechecked) await nextTask();
+      return backing.compareAndSet(...args);
+    },
+  };
+  const reader = provider(storage);
+  expect(await reader.verifyState(state)).toBe(true);
+  reader.validateCallbackIssuer(ISSUER);
+  await reader.bindFlow();
+  await reader.claimCodeExchange();
+  grantReads = 0;
+  return { backing, reader, sending };
+}
+
 describe("KvOAuthProvider over memoryStorage", () => {
   it("persists discovery state across OAuth callback request scopes", async () => {
     const storage = memoryStorage();
@@ -147,6 +200,22 @@ describe("KvOAuthProvider over memoryStorage", () => {
     });
     expect(await p.tokens()).toBeUndefined();
     expect((await storedGrant(storage))?.epoch).toMatch(/^v3:/);
+  });
+
+  it("keeps the expiry an access token was issued with when the same token is saved again", async () => {
+    const storage = memoryStorage();
+    const p = provider(storage);
+    const real = Date.now.bind(Date);
+    let later = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + later);
+    await p.saveTokens({ ...tokens, expires_in: 3600 }, ctxA);
+    const issued = (await storedGrant(storage))?.body?.expiresAt;
+    expect(issued).toBeTypeOf("number");
+    later = 1_800_000;
+    await p.saveTokens({ ...tokens, expires_in: 3600 }, ctxA);
+    expect((await storedGrant(storage))?.body?.expiresAt).toBe(issued);
+    await p.saveTokens({ ...tokens, access_token: "secret-access-2", expires_in: 3600 }, ctxA);
+    expect((await storedGrant(storage))?.body?.expiresAt).toBeGreaterThan(issued!);
   });
 
   it("round-trips the PKCE code verifier and throws when missing", async () => {
@@ -372,6 +441,50 @@ describe("KvOAuthProvider epochs", () => {
       client: { value: required(before).value, binding: BINDING, carried: true, registrationPath: "dcr" },
     });
     expect(await provider(storage).clientInformation(ctxA)).toMatchObject({ client_id: client.client_id });
+  });
+
+  it("lets a flow invalidate the client and tokens it wrote itself", async () => {
+    const storage = memoryStorage();
+    const flow = provider(storage);
+    await flow.saveClientInformation(client, ctxA);
+    await flow.saveTokens(tokens, ctxA);
+    await flow.invalidateCredentials("all");
+    expect((await storedGrant(storage))?.body).toEqual({ issuer: ISSUER });
+  });
+
+  it("commits an exchange under a fresh epoch even when sweeping the replaced epoch's records fails", async () => {
+    const backing = memoryStorage();
+    await provider(backing).saveTokens(tokens, ctxA);
+    const replaced = required(await storedGrant(backing)).epoch;
+    const storage: KVStorage = {
+      ...backing,
+      list: async () => {
+        throw new Error("list unavailable");
+      },
+    };
+    const exchange = provider(storage);
+    exchange.exchangeNewEpoch = true;
+    const fresh = { access_token: "fresh-access", token_type: "Bearer", refresh_token: "fresh-refresh" };
+    await exchange.saveTokens(fresh, ctxA);
+    const grant = required(await storedGrant(backing));
+    expect(grant.epoch).not.toBe(replaced);
+    expect(grant.body?.tokens).toMatchObject(fresh);
+  });
+
+  it("completes a reset whose sweep of the replaced epoch's consents and leases fails", async () => {
+    const backing = memoryStorage();
+    await provider(backing).saveTokens(tokens, ctxA);
+    const replaced = required(await storedGrant(backing)).epoch;
+    const storage: KVStorage = {
+      ...backing,
+      list: async () => {
+        throw new Error("list unavailable");
+      },
+    };
+    await provider(storage).resetAuthorization(false);
+    const grant = required(await storedGrant(backing));
+    expect(grant.epoch).not.toBe(replaced);
+    expect(grant.body).toBeUndefined();
   });
 
   it("invalidates only the client and tokens this flow saw, and nothing in a newer epoch", async () => {
@@ -650,6 +763,34 @@ describe("KvOAuthProvider sealed state", () => {
     await expect(reader.claimCodeExchange()).rejects.toThrow(/already used/);
   });
 
+  it("sends no code exchange when the grant changes while its record is being opened", async () => {
+    const { backing, reader, sending } = await claimedCodeExchange();
+    const send = vi.fn(async () => new Response(JSON.stringify(tokens)));
+    sending.onRecheckRead = () => provider(backing).saveTokens(tokens, ctxA);
+    expectSuperseded(await rejection(reader.dispatchCodeExchange(send)));
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("sends a code exchange in the same reaction that rechecked its grant, before any other task runs", async () => {
+    const { reader, sending } = await claimedCodeExchange();
+    let otherTaskRan = false;
+    const sentAfterOtherTask: boolean[] = [];
+    sending.onRecheckRead = () => {
+      setTimeout(() => {
+        otherTaskRan = true;
+      }, 0);
+      setImmediate(() => {
+        otherTaskRan = true;
+      });
+    };
+    const send = vi.fn(async () => {
+      sentAfterOtherTask.push(otherTaskRan);
+      return new Response(JSON.stringify(tokens));
+    });
+    await reader.dispatchCodeExchange(send);
+    expect(sentAfterOtherTask).toEqual([false]);
+  });
+
   it("does not open a sealed verifier moved into the record slot, or a record into the verifier slot", async () => {
     const storage = memoryStorage();
     const { state } = await publish(provider(storage, { sealer: sealerFor() }), "secret-verifier");
@@ -899,5 +1040,156 @@ describe("grant revision observations", () => {
     });
     await b.recordTokenOutcome(snapshot, "refused");
     expect(JSON.parse((await inner.get(GRANT))!).observation.outcome).toBe("refused");
+  });
+
+  it("a reset for a refused grant rechecks the refusal on every write attempt, so a recovery between them survives", async () => {
+    const inner = memoryStorage();
+    const a = provider(inner);
+    await a.saveTokens(tokens, ctxA);
+    await a.tokens(ctxA);
+    const refused = { epoch: a.observed!.epoch, revision: a.observed!.revision };
+    await a.recordTokenOutcome(refused, "refused");
+    const recovered = { ...tokens, access_token: "recovered-access", refresh_token: "recovered-refresh" };
+    let raced = false;
+    const storage: KVStorage = {
+      ...inner,
+      compareAndSet: async (key, expected, value, options) => {
+        if (!raced && key === GRANT) {
+          raced = true;
+          await provider(inner).saveTokens(recovered, ctxA);
+        }
+        return inner.compareAndSet!(key, expected, value, options);
+      },
+    };
+    await provider(storage).resetAuthorization(false, true, refused);
+    const grant = required(await storedGrant(inner));
+    expect(grant.epoch).toBe(refused.epoch);
+    expect(grant.body?.tokens).toEqual(recovered);
+  });
+});
+
+describe("stored grant shape", () => {
+  it.each([
+    ["drops a legacy client named by the client metadata URL", undefined, false],
+    ["keeps a recorded dynamic registration whose client ID equals that URL", "dcr", true],
+  ] as const)("a forced restart %s", async (_name, registrationPath, carried) => {
+    const storage = memoryStorage();
+    const metadataUrl = `${BASE}/oauth/client-metadata.json`;
+    await storage.set(
+      GRANT,
+      JSON.stringify({
+        connectaOAuth: 3,
+        epoch: "v3:seeded",
+        body: {
+          issuer: ISSUER,
+          client: {
+            value: { client_id: metadataUrl, redirect_uris: [REDIRECT] },
+            binding: BINDING,
+            ...(registrationPath ? { registrationPath } : {}),
+          },
+          tokens,
+        },
+      }),
+    );
+    const flow = new KvOAuthProvider(
+      "svc",
+      storage,
+      REDIRECT,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      BINDING,
+      undefined,
+      metadataUrl,
+    );
+    await flow.resetAuthorization(false, true);
+    const grant = required(await storedGrant(storage));
+    expect(grant.epoch).not.toBe("v3:seeded");
+    if (carried) expect(grant.body?.client?.value).toMatchObject({ client_id: metadataUrl });
+    else expect(grant.body?.client).toBeUndefined();
+  });
+
+  it.each([
+    ["resolved", true],
+    ["outstanding", false],
+    ["ambiguous", false],
+  ] as const)(
+    "INV-9: a code exchange lets a spent refresh token start again only when its send is %s",
+    async (state, eligible) => {
+      const storage = memoryStorage();
+      const spent = oauthRefreshSpentKeys.spent(await oauthStateDigest("secret-refresh"));
+      const record = JSON.stringify({
+        connectaOAuthRefreshSpent: 1,
+        epoch: "v3:earlier",
+        holder: "elsewhere",
+        activeKey: "oauth:refresh-active:v3:earlier:elsewhere",
+        state,
+        ...(state === "resolved" ? { resolvedAt: 1 } : {}),
+      });
+      await storage.set(spent, record);
+      const exchange = provider(storage);
+      await exchange.recordCodeExchangeTokens(tokens);
+      await exchange.saveTokens(tokens, ctxA);
+      const consent = JSON.parse(required((await storage.get(GRANT)) ?? undefined)).body.refreshConsent;
+      if (eligible) expect(consent).toEqual({ digest: await oauthStateDigest("secret-refresh"), resolution: record });
+      else expect(consent).toBeUndefined();
+    },
+  );
+
+  it("labels a grant with the account its code exchange states, and a refresh keeps that label", async () => {
+    const storage = memoryStorage();
+    const exchange = provider(storage);
+    exchange.exchangeAccount = "alice@example.com";
+    await exchange.saveTokens(tokens, ctxA);
+    expect(required(await storedGrant(storage)).body).toMatchObject({ account: "alice@example.com" });
+    await provider(storage).saveTokens({ ...tokens, access_token: "renewed-access" }, ctxA);
+    expect(required(await storedGrant(storage)).body).toMatchObject({ account: "alice@example.com" });
+    const unlabeled = provider(storage);
+    unlabeled.exchangeAccount = null;
+    await unlabeled.saveTokens({ ...tokens, access_token: "unlabeled-access" }, ctxA);
+    expect(required(await storedGrant(storage)).body).not.toHaveProperty("account");
+  });
+
+  it("names the authorize route in a refusal, and answers one raised after its caller left with the caller's own reason", () => {
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    const flow = provider(memoryStorage(), { signal: controller.signal });
+    expect(flow.authorizationRefused().message).toContain(META_ROUTES.authorize);
+    controller.abort(reason);
+    expect(() => flow.authorizationRefused()).toThrow(reason);
+  });
+
+  it.each([
+    ["no tokens", undefined],
+    ["tokens without an access token", { token_type: "Bearer", refresh_token: "stale-refresh" }],
+  ])("drops an expiry and account stored beside %s", async (_name, stored) => {
+    const storage = memoryStorage();
+    await storage.set(
+      GRANT,
+      JSON.stringify({
+        connectaOAuth: 3,
+        epoch: "v3:seeded",
+        body: { issuer: ISSUER, expiresAt: Date.now() + 60_000, account: "alice@example.com", tokens: stored },
+      }),
+    );
+    const flow = provider(storage);
+    await expect(flow.tokens(ctxA)).resolves.toBeUndefined();
+    await flow.saveDiscoveryState(discovery);
+    expect(required(await storedGrant(storage)).body).toEqual({ issuer: ISSUER, discovery });
+  });
+
+  it("refuses a grant write the store rejects without quoting the store's error", async () => {
+    const inner = memoryStorage();
+    const storage: KVStorage = {
+      ...inner,
+      compareAndSet: async () => {
+        throw new Error("refused value secret-access");
+      },
+    };
+    const error = await rejection(provider(storage).saveTokens(tokens, ctxA));
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).not.toContain("secret-access");
+    expect(JSON.stringify(classifyCallError(error))).not.toContain("secret-access");
   });
 });
