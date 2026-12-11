@@ -3130,6 +3130,195 @@ describe("api() oauth reset and disconnect", () => {
   });
 });
 
+describe("api() oauth account-checked reconnect", () => {
+  const ACCOUNT: NonNullable<ApiOAuthConfig["account"]> = {
+    identify: async ({ accessToken }) => ({ address: `${accessToken.split("-")[1]}@example.com` }),
+    allow: "alice@example.com",
+  };
+  const checked = (oauth: Partial<ApiOAuthConfig> = {}) => ccb({ oauth: { ...OAUTH, account: ACCOUNT, ...oauth } });
+  const HEALTHY = { state: "ok", message: "Already authorized — connection is healthy." };
+  const grantIn = (storage: KVStorage) => storedGrant(storage, scopes.connector("ccb"));
+  const isolate = (connector: Connector, storage: KVStorage) => {
+    const registry = makeRegistry([connector], { storage });
+    return (requestScope?: object) => registry.contextFor("ccb", BASE, requestScope);
+  };
+  async function connected(storage: KVStorage = memoryStorage()) {
+    const provider = fakeProvider();
+    install(provider);
+    const connector = checked();
+    const ctx = isolate(connector, storage);
+    await authorize(connector, () => ctx(), provider);
+    const grant = await grantIn(storage);
+    expect(grant?.body).toMatchObject({ tokens: { access_token: "access-alice-1" }, account: "alice@example.com" });
+    return { provider, connector, ctx, storage, grant: grant! };
+  }
+  const consent = async (
+    connector: Connector,
+    started: { authorizationUrl?: string },
+    callback: ConnectorContext,
+    code: string,
+  ) => {
+    const state = new URL(started.authorizationUrl!).searchParams.get("state")!;
+    expect(await connector.verifyState!(state, callback)).toBe(true);
+    return connector.finishAuth!(code, callback, new URLSearchParams({ code, state }));
+  };
+
+  it("reports a healthy grant from a start that is not forced, beginning no consent", async () => {
+    const { connector, ctx, storage, grant } = await connected();
+    expect(await connector.startAuth!(ctx())).toEqual(HEALTHY);
+    expect(await grantIn(storage)).toEqual(grant);
+  });
+
+  it("keeps the working grant through a forced reconnect until an admitted exchange replaces it under a new epoch", async () => {
+    const { provider, connector, ctx, storage, grant } = await connected();
+    const started = await connector.startAuth!(ctx(), { force: true });
+    expect(started).toMatchObject({ state: "auth_required", authorizationUrl: expect.stringContaining(AUTHORIZE) });
+    expect((await grantIn(storage))?.epoch).toBe(grant.epoch);
+    expect((await grantIn(storage))?.body).toEqual(grant.body);
+    expect(await connector.callTool("whoami", {}, ctx())).toEqual({ status: 200, body: { owner: "alice" } });
+    await consent(connector, started, ctx(), provider.consent(started.authorizationUrl!));
+    const replaced = await grantIn(storage);
+    expect(replaced?.epoch).toMatch(/^v3:/);
+    expect(replaced?.epoch).not.toBe(grant.epoch);
+    expect(replaced?.body).toMatchObject({ tokens: { access_token: "access-alice-2" }, account: "alice@example.com" });
+    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+  });
+
+  it.each([
+    ["a code the token endpoint refuses", "code-alice-99", "The authorization server refused the grant."],
+    [
+      "an account the restriction refuses",
+      undefined,
+      "The signed-in downstream account is not allowed; nothing was stored.",
+    ],
+  ])("leaves the working grant as it was after a forced reconnect fails on %s", async (_case, refusedCode, message) => {
+    const { provider, connector, ctx, storage, grant } = await connected();
+    const started = await connector.startAuth!(ctx(), { force: true });
+    const before = await grantIn(storage);
+    const code = refusedCode ?? provider.consent(started.authorizationUrl!, "bob");
+    const { error } = await failure(consent(connector, started, ctx(), code));
+    expect((error as Error).message).toBe(message);
+    expect(await grantIn(storage)).toEqual(before);
+    expect((await grantIn(storage))?.body).toEqual(grant.body);
+    expect(await connector.callTool("whoami", {}, ctx())).toEqual({ status: 200, body: { owner: "alice" } });
+    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+  });
+
+  it("starts over on a forced start that finds no tokens, retiring the consent begun before it", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const storage = memoryStorage();
+    const connector = checked();
+    const ctx = isolate(connector, storage);
+    const first = await connector.startAuth!(ctx());
+    expect(await grantIn(storage)).toMatchObject({ epoch: "initial", body: { issuer: TOKEN } });
+    const second = await connector.startAuth!(ctx(), { force: true });
+    expect((await grantIn(storage))?.epoch).toMatch(/^v3:/);
+    const stale = new URL(first.authorizationUrl!).searchParams.get("state");
+    expect(await connector.verifyState!(stale, ctx())).toBe(false);
+    await consent(connector, second, ctx(), provider.consent(second.authorizationUrl!));
+    expect(await connector.status!(ctx())).toEqual({ state: "ok", account: "alice@example.com" });
+  });
+
+  it("starts over on a forced start that finds another token endpoint's grant", async () => {
+    const { storage } = await connected();
+    const repointed = checked({ tokenEndpoint: `${API}/oauth/v2/token` });
+    const ctx = isolate(repointed, storage);
+    const before = await grantIn(storage);
+    const started = await repointed.startAuth!(ctx(), { force: true });
+    expect(started.state).toBe("auth_required");
+    const after = await grantIn(storage);
+    expect(after?.epoch).toMatch(/^v3:/);
+    expect(after?.epoch).not.toBe(before?.epoch);
+    expect(after?.body).toEqual({ issuer: `${API}/oauth/v2/token` });
+  });
+
+  it("starts over on a forced start after the downstream refused the grant", async () => {
+    const { provider, connector, ctx, storage } = await connected();
+    provider.control.apiRejects = true;
+    expect((await failure(connector.callTool("whoami", {}, ctx()))).classified.code).toBe("downstream_oauth_required");
+    const refused = await grantIn(storage);
+    expect(refused).toMatchObject({
+      observation: { outcome: "refused" },
+      body: { tokens: { access_token: "access-alice-2" } },
+    });
+    provider.control.apiRejects = false;
+    await connector.startAuth!(ctx(), { force: true });
+    const after = await grantIn(storage);
+    expect(after?.epoch).toMatch(/^v3:/);
+    expect(after?.epoch).not.toBe(refused?.epoch);
+    expect(after?.body).toEqual({ issuer: TOKEN });
+    expect(after).not.toHaveProperty("observation");
+  });
+
+  it("starts over on a forced start from a request scope whose renewal met a dead grant, though another isolate reconnected", async () => {
+    const { provider, connector, ctx, storage } = await connected();
+    const latched = {};
+    provider.expireAccess();
+    provider.control.refresh = "dead";
+    expect((await failure(connector.callTool("whoami", {}, ctx(latched)))).classified.code).toBe(
+      "downstream_oauth_required",
+    );
+    provider.control.refresh = "rotate";
+    const elsewhere = checked();
+    const elsewhereCtx = isolate(elsewhere, storage);
+    await authorize(elsewhere, () => elsewhereCtx(), provider);
+    const reconnected = await grantIn(storage);
+    expect(reconnected?.body).toMatchObject({ tokens: { access_token: "access-alice-2" } });
+    expect(reconnected).not.toHaveProperty("observation");
+    await connector.startAuth!(ctx(latched), { force: true });
+    const after = await grantIn(storage);
+    expect(after?.epoch).not.toBe(reconnected?.epoch);
+    expect(after?.body).toEqual({ issuer: TOKEN });
+  });
+
+  it("starts a reconnect after a disconnect in a new live epoch, from a disconnect that keeps nothing", async () => {
+    const { provider, connector, ctx, storage } = await connected();
+    await connector.disconnectAuth!(ctx());
+    expect(await grantIn(storage)).toEqual({ connectaOAuth: 3, epoch: expect.stringMatching(/^disconnected:/) });
+    const started = await connector.startAuth!(ctx(), { force: true });
+    expect((await grantIn(storage))?.epoch).toMatch(/^v3:/);
+    await consent(connector, started, ctx(), provider.consent(started.authorizationUrl!));
+    expect(await connector.status!(ctx())).toEqual({ state: "ok", account: "alice@example.com" });
+  });
+
+  it("fails a forced reconnect whose grant a disconnect replaced after the start read it, beginning no consent", async () => {
+    const { connector, ctx, storage } = await connected();
+    const key = `${scopes.connector("ccb")}${oauthGrantKeys.grant}`;
+    let reads = 0;
+    const get = storage.get.bind(storage);
+    const elsewhere = checked();
+    const elsewhereCtx = isolate(elsewhere, storage);
+    const racing = Object.assign(Object.create(storage) as KVStorage, {
+      async get(name: string) {
+        const value = await get(name);
+        if (name === key && ++reads === 1) await elsewhere.disconnectAuth!(elsewhereCtx());
+        return value;
+      },
+    });
+    const racedCtx = isolate(connector, racing);
+    const result = await connector.startAuth!(racedCtx(), { force: true });
+    expect(result).toEqual({
+      state: "error",
+      message: 'Connector "ccb" authorization changed while this request was in flight; try again.',
+    });
+    expect(reads).toBe(2);
+    expect(await grantIn(storage)).toEqual({ connectaOAuth: 3, epoch: expect.stringMatching(/^disconnected:/) });
+  });
+
+  it("states no account for an exchange on a connector that checks none, though its consent began beside a labelled grant", async () => {
+    const { provider, connector, ctx, storage, grant } = await connected();
+    const started = await connector.startAuth!(ctx(), { force: true });
+    const unchecked = ccb();
+    const uncheckedCtx = isolate(unchecked, storage);
+    await consent(unchecked, started, uncheckedCtx(), provider.consent(started.authorizationUrl!, "bob"));
+    const after = await grantIn(storage);
+    expect(after?.epoch).toBe(grant.epoch);
+    expect(after?.body).toMatchObject({ tokens: { access_token: "access-bob-2" } });
+    expect(after?.body).not.toHaveProperty("account");
+  });
+});
+
 describe("API OAuth outcome status", () => {
   it.each(["retry", "connect"])("recovers a persisted refusal through %s", async (recovery) => {
     const provider = fakeProvider();
