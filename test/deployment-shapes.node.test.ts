@@ -1,5 +1,5 @@
 // Node-only: walks the template and example trees and runs the Node template's
-import { TEST_VAULT_KEY } from "./helpers.js";
+import { required, TEST_VAULT_KEY } from "./helpers.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -9,6 +9,15 @@ import workerConfig from "../examples/worker/src/connecta.config.js";
 import { AccessTokenManager } from "../src/access-tokens.js";
 import { createConnecta, customExecutor } from "../src/index.js";
 import nodeConfig from "../templates/node/src/connecta.config.js";
+
+vi.mock("@cloudflare/vitest-plugin", () => ({
+  cloudflareTest: (options: unknown) => ({ name: "@cloudflare/vitest-plugin", options }),
+}));
+
+vi.mock("esbuild", async (importOriginal) => {
+  const esbuild = await importOriginal<typeof import("esbuild")>();
+  return { ...esbuild, build: vi.fn(esbuild.build), buildSync: vi.fn(esbuild.buildSync) };
+});
 
 vi.mock("../src/worker.js", () => ({
   workerExecutor: () => customExecutor({ execute: async () => ({ result: null }) }, { lifecycle: "self-managed" }),
@@ -298,5 +307,131 @@ describe("deployment shapes", () => {
     expect(read(".env.example")).toMatch(/^CONNECTA_TOKEN=\s*$/m);
     expect(read("docker-compose.yml")).not.toMatch(/^\s+CONNECTA_TOKEN:/m);
     expect(read("src", "connecta.config.ts")).not.toContain("CONNECTA_TOKEN");
+  });
+});
+
+interface MiniflareWorker {
+  name: string;
+  compatibilityDate: string;
+  compatibilityFlags: string[];
+  serviceBindings?: Record<string, string | { name: string; entrypoint?: string }>;
+}
+interface WorkersProjectOptions {
+  miniflare: Omit<MiniflareWorker, "name"> & { workers: MiniflareWorker[] };
+}
+type ResolveWorkersOptions = (context: { inject(key: string): string }) => Promise<WorkersProjectOptions>;
+interface VitestProject {
+  test: { name: string };
+  resolve?: { alias?: unknown };
+  plugins?: { name?: string; options?: ResolveWorkersOptions }[];
+}
+
+interface WorkersHarness {
+  config: { test: { fsModuleCache?: boolean; projects: VitestProject[] } };
+  v8Flags: string[];
+  resolveOptions: () => Promise<WorkersProjectOptions>;
+}
+async function loadWorkersHarness(): Promise<WorkersHarness> {
+  const before = process.env.MINIFLARE_WORKERD_V8_FLAGS;
+  let v8Flags: string[] = [];
+  const configModule = new URL("../vitest.config.ts", import.meta.url).href;
+  const { default: config } = (await import(/* @vite-ignore */ configModule).finally(() => {
+    v8Flags = process.env.MINIFLARE_WORKERD_V8_FLAGS?.split(" ") ?? [];
+    if (before === undefined) delete process.env.MINIFLARE_WORKERD_V8_FLAGS;
+    else process.env.MINIFLARE_WORKERD_V8_FLAGS = before;
+  })) as { default: WorkersHarness["config"] };
+  const plugin = config.test.projects
+    .find((project) => project.test.name === "workers")
+    ?.plugins?.find((candidate) => candidate.name === "@cloudflare/vitest-plugin");
+  if (!plugin?.options) throw new Error("The Workers project has no Cloudflare test plugin options");
+  const resolveWorkersOptions = plugin.options;
+  const inject = (key: string) =>
+    ({ clerkBackendServer: "127.0.0.1:9", authAdmissionServer: "http://127.0.0.1:9" })[key] ?? "";
+  return { config, v8Flags, resolveOptions: () => resolveWorkersOptions({ inject }) };
+}
+let harness: Promise<WorkersHarness> | undefined;
+const workersHarness = () => (harness ??= loadWorkersHarness());
+
+function exampleCompatibility(): { date: string; flags: string[] } {
+  const wrangler = readWorker("wrangler.jsonc");
+  return {
+    date: required(wrangler.match(/"compatibility_date":\s*"([^"]+)"/)?.[1]),
+    flags: [...required(wrangler.match(/"compatibility_flags":\s*\[([^\]]*)\]/)?.[1]).matchAll(/"([^"]+)"/g)].map(
+      ([, flag]) => required(flag),
+    ),
+  };
+}
+
+describe("the Workers test project", { timeout: 60_000 }, () => {
+  const workerNamed = (options: WorkersProjectOptions, name: string) =>
+    required(options.miniflare.workers.find((worker) => worker.name === name));
+
+  it("bundles each fixture Worker once per run, with esbuild's asynchronous build and never its event-loop-blocking buildSync", async () => {
+    vi.resetModules();
+    const { resolveOptions } = await loadWorkersHarness();
+    const { build, buildSync } = await import("esbuild");
+    const first = await resolveOptions();
+    const entries = vi.mocked(build).mock.calls.map(([options]) => options.entryPoints);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(new Set(entries.map(String)).size).toBe(entries.length);
+    const second = await resolveOptions();
+    expect(vi.mocked(build)).toHaveBeenCalledTimes(entries.length);
+    expect(vi.mocked(buildSync)).not.toHaveBeenCalled();
+    expect(second.miniflare.workers.map((worker) => worker.name)).toEqual(
+      first.miniflare.workers.map((worker) => worker.name),
+    );
+  });
+
+  it("runs the Workers project under the Worker example's compatibility date, rejection reporting and weak references", async () => {
+    const example = exampleCompatibility();
+    const { miniflare } = await (await workersHarness()).resolveOptions();
+    expect(miniflare.compatibilityDate).toBe(example.date);
+    for (const flag of ["unhandled_rejection_after_microtask_checkpoint", "enable_weak_ref"])
+      expect(miniflare.compatibilityFlags.includes(flag), flag).toBe(example.flags.includes(flag));
+  });
+
+  it("runs the organization-mode clerkAuth Worker on the Worker example's compatibility date and flags", async () => {
+    const example = exampleCompatibility();
+    const clerk = workerNamed(await (await workersHarness()).resolveOptions(), "clerk-organization");
+    expect(clerk.compatibilityDate).toBe(example.date);
+    for (const flag of clerk.compatibilityFlags) expect(example.flags, flag).toContain(flag);
+  });
+
+  it("gives the native admission Workers the Worker example's weak references, so a charge whose work workerd cancelled can be collected", async () => {
+    const example = exampleCompatibility();
+    const options = await (await workersHarness()).resolveOptions();
+    for (const name of ["auth-admission", "auth-admission-sdk"])
+      expect(workerNamed(options, name).compatibilityFlags.includes("enable_weak_ref"), name).toBe(
+        example.flags.includes("enable_weak_ref"),
+      );
+  });
+
+  it("runs the executor request Worker on a compatibility date from 2025-06-16, where workerd binds async context to its request", async () => {
+    const { compatibilityDate } = workerNamed(await (await workersHarness()).resolveOptions(), "executor-requests");
+    expect(compatibilityDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(compatibilityDate >= "2025-06-16", compatibilityDate).toBe(true);
+  });
+
+  it("starts workerd with --expose-gc, so a collection scenario can force a full collection", async () => {
+    expect((await workersHarness()).v8Flags).toContain("--expose-gc");
+  });
+
+  it("transforms every module afresh in each run, with no persistent module cache", async () => {
+    expect((await workersHarness()).config.test.fsModuleCache).toBe(false);
+  });
+
+  it("resolves every published subpath to the source module its dist entry is built from", async () => {
+    const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      exports: Record<string, string | { import?: string; node?: string }>;
+    };
+    const subpaths = Object.entries(manifest.exports).filter(([subpath]) => subpath !== "./package.json");
+    expect(subpaths.length).toBeGreaterThan(30);
+    for (const [subpath, target] of subpaths) {
+      const dist = required(typeof target === "string" ? target : (target.import ?? target.node));
+      const source = join(ROOT, dist.replace(/^\.\/dist\//, "src/").replace(/\.js$/, ".ts"));
+      const specifier = `@zackbart/connecta${subpath.slice(1)}`;
+      const resolved = await import(/* @vite-ignore */ specifier).catch((error: unknown) => error);
+      expect(resolved, specifier).toBe(await import(/* @vite-ignore */ source));
+    }
   });
 });

@@ -239,3 +239,35 @@ it.skipIf(!worker)(
   },
   60_000,
 );
+
+it.skipIf(!worker)(
+  "INV-7: runs each collection scenario in an isolate of its own, where its control entrypoint can force a full collection",
+  async () => {
+    const isolates: string[] = [];
+    for (const key of ["middleware", "ended"]) {
+      const fixture = entryFixture(key);
+      const isolate = (JSON.parse(await fixture.control("/isolate")) as { isolate: string }).isolate;
+      expect((JSON.parse(await fixture.control("/isolate")) as { isolate: string }).isolate, key).toBe(isolate);
+      isolates.push(isolate);
+      const name = `AUTH_ADMISSION_ENTRY_${key.toUpperCase()}_CONTROL`;
+      const collected = await bindings![name]!.fetch("https://connecta.test/collect");
+      expect(collected.status, key).toBe(200);
+      expect(await collected.json(), key).toEqual({ finalized: expect.any(Array) });
+    }
+    expect(new Set(isolates).size).toBe(2);
+  },
+  30_000,
+);
+
+it("runs the admission and collection scenarios against their Worker bindings whenever it runs in workerd, never skipping them silently", () => {
+  const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  const names = [
+    "AUTH_ADMISSION",
+    ...["MIDDLEWARE", "ENDED"].flatMap((key) => [
+      `AUTH_ADMISSION_ENTRY_${key}`,
+      `AUTH_ADMISSION_ENTRY_${key}_CONTROL`,
+      `AUTH_ADMISSION_ENTRY_${key}_MIDDLEWARE`,
+    ]),
+  ];
+  expect(inWorkerd ? names.filter((name) => !bindings?.[name]) : []).toEqual([]);
+});

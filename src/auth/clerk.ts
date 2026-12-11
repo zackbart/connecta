@@ -555,14 +555,21 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   const memberships = verdictCache();
   let activeOrganizationLookups = 0;
   const organizationLookupsByIdentity = new Map<string, number>();
-  let organizationRetryUntil = 0;
+  let organizationRetryUntil: ClockReading | undefined;
+  const organizationRetryMs = (): number => {
+    if (organizationRetryUntil === undefined) return 0;
+    const now = readClocks();
+    const remaining = Math.min(
+      organizationRetryUntil.wall - now.wall,
+      organizationRetryUntil.monotonic - now.monotonic,
+    );
+    return remaining > 0 ? remaining : 0;
+  };
 
   const organizationLookup = authMethod(<T>(userId: string, signal: AbortSignal, lookup: () => Promise<T>) => {
     return authFlow<T>(function* () {
-      const now = Date.now();
-      if (now < organizationRetryUntil) {
-        throw new OrganizationLookupBusy(Math.ceil((organizationRetryUntil - now) / 1000));
-      }
+      const retryMs = organizationRetryMs();
+      if (retryMs > 0) throw new OrganizationLookupBusy(Math.ceil(retryMs / 1000));
       const activeForIdentity = organizationLookupsByIdentity.get(userId) ?? 0;
       if (
         activeOrganizationLookups >= ORGANIZATION_MAX_BACKEND_LOOKUPS ||
@@ -587,8 +594,16 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
         return (yield authCall(lookup, [])) as Awaited<T>;
       } catch (error) {
         if (error instanceof BackendRateLimited) {
-          organizationRetryUntil = Math.max(organizationRetryUntil, Date.now() + error.retryMs);
-          throw new OrganizationLookupBusy(Math.ceil((organizationRetryUntil - Date.now()) / 1000));
+          const now = readClocks();
+          const until = { wall: now.wall + error.retryMs, monotonic: now.monotonic + error.retryMs };
+          organizationRetryUntil =
+            organizationRetryUntil === undefined
+              ? until
+              : {
+                  wall: Math.max(organizationRetryUntil.wall, until.wall),
+                  monotonic: Math.max(organizationRetryUntil.monotonic, until.monotonic),
+                };
+          throw new OrganizationLookupBusy(Math.ceil(Math.max(organizationRetryMs(), error.retryMs) / 1000));
         }
         throw error;
       } finally {

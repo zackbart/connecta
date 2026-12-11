@@ -9,6 +9,7 @@ import { configureGuardedTransport } from "./guarded-transport.js";
 import { createNodeGuardedTransport } from "./http/node-transport.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
 import { ConfigError } from "./config-schema.js";
+import { closeRequestAdmission } from "./request-admission-close.js";
 
 const DEFAULT_MAX_BODY_BYTES = CONFIG_DEFAULTS.admission.requests.maxBodyBytes;
 const DEFAULT_MAX_IN_FLIGHT_BODY_BYTES = 64 * 1024 * 1024;
@@ -107,7 +108,10 @@ async function toRequest(
 
 async function writeResponse(res: ServerResponse, response: Response, onBodyError: () => void): Promise<void> {
   res.statusCode = response.status;
-  response.headers.forEach((value, key) => res.setHeader(key, value));
+  response.headers.forEach((value, key) => {
+    if (key !== "set-cookie") res.setHeader(key, value);
+    else res.setHeader(key, response.headers.getSetCookie());
+  });
   if (!response.body) {
     res.end();
     return;
@@ -313,12 +317,15 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
         process.exit(1);
       }, shutdownTimeoutMs);
       forced.unref?.();
-      const executorClose = connecta.close();
+      const exitDrained = (): void => {
+        clearTimeout(forced);
+        process.exit(0);
+      };
+      closeRequestAdmission(connecta);
       server.close(() => {
-        void Promise.allSettled([...pending, executorClose]).then(() => {
-          clearTimeout(forced);
-          process.exit(0);
-        });
+        void Promise.allSettled(pending)
+          .then(() => connecta.close())
+          .then(exitDrained, exitDrained);
       });
     };
     process.on("SIGTERM", () => shutdown("SIGTERM"));

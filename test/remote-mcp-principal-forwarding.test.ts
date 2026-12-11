@@ -2014,3 +2014,16 @@ it(
     ).toBeUndefined();
   },
 );
+
+it(
+  "runs the service-binding cases against their bindings whenever it runs in workerd, never skipping them silently",
+  WORKERS,
+  () => {
+    const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+    expect(
+      inWorkerd
+        ? ["NOTES_MCP", "NOTES_PUBLIC", "NOTES_RPC", "ACCESS_FORWARDING"].filter((name) => !bindings?.[name])
+        : [],
+    ).toEqual([]);
+  },
+);
