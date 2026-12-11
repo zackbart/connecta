@@ -110,5 +110,7 @@ publishes for any Worker or Node service (on npm from 0.2.0). Its
 | [Operator documentation](./documentation/README.md) | Setup, feature availability, upgrades, and exact contracts.              |
 
 Upgrading? Follow the [upgrade guide](./documentation/upgrading.md).
-Breaking changes are expected before 1.0. See the [changelog](./CHANGELOG.md)
-and [security policy](./SECURITY.md).
+1.0.0 is at its release-candidate stage. A plain install still gets 0.63.0; to
+try the candidate, add the `rc` tag: `npx @zackbart/connecta@rc init my-connecta`
+or `npm install @zackbart/connecta@rc`. The [changelog](./CHANGELOG.md) lists
+what breaks. See also the [security policy](./SECURITY.md).
