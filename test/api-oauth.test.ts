@@ -2688,6 +2688,37 @@ describe("api() oauth access boundaries", () => {
     expect(provider.apiAuthorizations).toEqual([]);
   });
 
+  it("reads no token and sends nothing through ctx.oauth.fetch once its call has ended", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const storage = memoryStorage();
+    let kept: ((input: string) => Promise<Response>) | undefined;
+    const connector = api("ccb", {
+      oauth: OAUTH,
+      tools: [
+        {
+          name: "keep",
+          description: "Keep the grant's fetch past the call",
+          annotations: { readOnlyHint: true },
+          handler: async (_args, ctx) => {
+            kept = ctx.oauth!.fetch;
+            return (await ctx.oauth!.fetch(`${API}/me`)).status;
+          },
+        },
+      ],
+    });
+    const registry = makeRegistry([connector], { storage });
+    const ctx = registry.contextFor("ccb", BASE);
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    expect(await connector.callTool("keep", {}, ctx)).toBe(200);
+    const reads = vi.spyOn(storage, "get");
+    await expect(kept!(`${API}/me`)).rejects.toThrow(
+      "This ccb request belongs to a call that has already ended, so it was not sent.",
+    );
+    expect(reads).not.toHaveBeenCalled();
+    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+  });
+
   it("INV-3 INV-5: plain ctx.fetch carries no grant, even to an API origin, and its sent credentials are redacted", async () => {
     const provider = fakeProvider();
     const elsewhere: Array<string | null> = [];
