@@ -670,6 +670,14 @@ describe("operator store action notices", () => {
       tone: "error",
       message: "Not saved. A value is empty or in the wrong format.",
     });
+    expect(await refused(save, 400, { error: SECRET, problem: SECRET })).toEqual({
+      tone: "error",
+      message: "Not saved. A value is empty or in the wrong format.",
+    });
+    expect(await refused(() => store.removeCredential("svc"), 400, { error: SECRET, problem: SECRET })).toEqual({
+      tone: "error",
+      message: "Not removed. Refresh and try again.",
+    });
     expect(await refused(save, 500, { error: SECRET, problem: SECRET })).toEqual({
       tone: "error",
       message: "Not saved. Try again, or check the deployment log.",
@@ -701,8 +709,9 @@ describe("operator admission gate", () => {
     configMock.mockImplementation(async () => Response.json({ error: "Not found" }, { status: 404 }));
     await store.boot();
     expect(store.getState()).toMatchObject({ session: "denied", role: null, contract: null, data: null });
+    vi.useFakeTimers();
     windowListeners.get("focus")?.();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(paths).toEqual([CONFIG]);
   });
@@ -1370,8 +1379,9 @@ describe("operator role changes", () => {
   }
 
   async function tryPrivilegedReads(loaded: Awaited<ReturnType<typeof loadStore>>) {
+    vi.useFakeTimers();
     loaded.windowListeners.get("focus")?.();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await vi.advanceTimersByTimeAsync(60_000);
     await loaded.store.refreshConnector("github");
     await loaded.store.loadActivity(true);
     await loaded.store.loadAccessTokens();

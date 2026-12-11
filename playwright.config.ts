@@ -1,6 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const visual = "operator-visual.spec.ts";
+const pixelMismatchesRepeatOnRetry = { retries: 0 };
+const traceTheOnlyAttempt = { trace: "retain-on-failure" } as const;
 
 export default defineConfig({
   testDir: "test/browser",
@@ -22,6 +24,6 @@ export default defineConfig({
   },
   projects: [
     { name: "behavior", testIgnore: visual },
-    { name: "visual", testMatch: visual, retries: 0, use: { trace: "retain-on-failure" } },
+    { name: "visual", testMatch: visual, ...pixelMismatchesRepeatOnRetry, use: traceTheOnlyAttempt },
   ],
 });

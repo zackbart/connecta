@@ -548,6 +548,36 @@ describe("overview page", () => {
       }),
     ));
 
+  it("keeps config order for attention rows even when it is neither alphabetical nor by severity", () => {
+    const config = fixture.contract.config!;
+    const byId = (id: string) => config.connectors.find((connector) => connector.id === id)!;
+    const statuses: Record<string, Partial<OperatorUiContractV2["live"]["connectors"][number]>> = {
+      github: { status: "auth_required", problem: "oauth_required" },
+      slot: { status: "error" },
+      slack: { status: "credential_required", problem: "credential_required" },
+    };
+    const contract: OperatorUiContractV2 = {
+      ...fixture.contract,
+      config: { ...config, connectors: ["github", "slot", "slack", "broken"].map(byId) },
+      live: {
+        ...fixture.contract.live,
+        connectors: fixture.contract.live.connectors.map((row) => {
+          const { problem: _problem, ...healthy } = row;
+          return { ...healthy, status: "ok", ...statuses[row.id] };
+        }),
+      },
+    };
+    expect(
+      attentionItems(contract)
+        .filter(({ kind }) => kind === "connector")
+        .map(({ key, tone }) => [key, tone]),
+    ).toEqual([
+      ["connector:github", "warn"],
+      ["connector:slot", "danger"],
+      ["connector:slack", "warn"],
+    ]);
+  });
+
   it("lists connectors needing attention in config order, keeping the server's problem beside a failed read", () => {
     const live = fixture.contract.live;
     const contract: OperatorUiContractV2 = {
@@ -1145,6 +1175,25 @@ describe("endpoints page", () => {
       ["claude", `claude mcp add --transport http 'ada'"'"'s $HOME' https://connecta.example/agent/ada`],
       ["codex", `codex mcp add 'ada'"'"'s $HOME' --url https://connecta.example/agent/ada`],
     ]);
+    const claudeName = (name: string) =>
+      clientSetupCommands(name, "https://connecta.example/mcp")[0]!.text.slice(
+        "claude mcp add --transport http ".length,
+        -" https://connecta.example/mcp".length,
+      );
+    expect(
+      ["a`id`b", "$(id)", "a;id", "a&id", "a|id", "a b", "a\tb", "a\nid", "", "it's ada's"].map(claudeName),
+    ).toEqual([
+      "'a`id`b'",
+      "'$(id)'",
+      "'a;id'",
+      "'a&id'",
+      "'a|id'",
+      "'a b'",
+      "'a\tb'",
+      "'a\nid'",
+      "''",
+      `'it'"'"'s ada'"'"'s'`,
+    ]);
   });
 });
 
@@ -1479,6 +1528,21 @@ describe("activity and settings pages", () => {
     expect(varied.defaults.flatMap(({ tiles }) => tiles.map(({ id }) => id))).not.toContain(
       "config.limits.discovery.probeTimeoutMs",
     );
+    const mapped = configSummary(config, {
+      "config.limits.requests.maxQueueSize": "config",
+      "config.limits.calls.maxResultBytes": "default",
+    });
+    expect(mapped.limits.map(({ id, set }) => [id, set])).toEqual([
+      ["config.limits.calls.defaultTimeoutMs", false],
+      ["config.limits.calls.maxResultBytes", false],
+      ["config.limits.execute.watchdogMs", true],
+      ["config.limits.discovery.catalogTtlSeconds", true],
+      ["config.modules.activity.store.retentionDays", false],
+      ["config.limits.execute.maxHostCalls", false],
+      ["config.limits.execute.maxWrites", false],
+      ["config.limits.requests.concurrency", false],
+      ["config.limits.requests.maxQueueSize", true],
+    ]);
   });
 
   it("warns about unconfigured memory storage and draws every module but the UI's own", () => {
@@ -1676,6 +1740,12 @@ describe("member page", () => {
     expect(memberPageModel(memberWithNotes(["save"])).shared).toEqual([
       { id: "github", title: "GitHub", toolCount: 1 },
     ]);
+    const sharedWithState = memberWithNotes(["save"]);
+    sharedWithState.connectors.find(({ id }) => id === "github")!.connection = {
+      state: "error",
+      problem: "connector_unavailable",
+    };
+    expect(memberPageModel(sharedWithState).shared).toEqual([{ id: "github", title: "GitHub", toolCount: 1 }]);
   });
 });
 
