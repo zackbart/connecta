@@ -363,7 +363,7 @@ const CHECKS = {
       ...(utf8Length(guide.summary ?? "") > GUIDE_SUMMARY_BYTES
         ? [`guide summary is ${utf8Length(guide.summary ?? "")} bytes`]
         : []),
-      ...(guide.content.includes("undefined") ? ["guide content renders undefined"] : []),
+      ...(String(guide.content).includes("undefined") ? ["guide content renders undefined"] : []),
     ];
   },
 } satisfies Partial<Record<HandWrittenId, (provider: Audited) => string[]>>;
