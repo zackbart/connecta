@@ -383,11 +383,11 @@ describe("connector call admission queue", () => {
   });
 
   it.each([
-    ["x".repeat(128), true],
-    ["x".repeat(129), false],
-    ["€".repeat(42) + "xx", true],
-    ["€".repeat(43), false],
-  ])("bounds a partition key at 128 UTF-8 bytes (%s admitted: %s)", async (key, admitted) => {
+    ["admits a 128-byte ASCII", "x".repeat(128), true],
+    ["refuses a 129-byte ASCII", "x".repeat(129), false],
+    ["admits a 128-byte multibyte", "€".repeat(42) + "xx", true],
+    ["refuses a 129-byte multibyte", "€".repeat(43), false],
+  ])("%s partition key, bounding keys at 128 UTF-8 bytes", async (_case, key, admitted) => {
     const admission = new ConnectorCallAdmissionController(
       "limited",
       policy({ maxConcurrency: 1, partitionKey: () => key }),
