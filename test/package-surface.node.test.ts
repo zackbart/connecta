@@ -471,6 +471,8 @@ describe("npm dist-tags for a release", () => {
     expect(distTag("1.0.0-rc.1.2")).toBe("rc");
     expect(distTag("1.0.0-rc.1+sha")).toBe("rc");
     expect(distTag("1.0.0-rc.1+sha.2")).toBe("rc");
+    expect(distTag("1.0.0-vex.1")).toBe("vex");
+    expect(distTag("1.0.0-xv.1")).toBe("xv");
   });
 
   it("refuses a prerelease whose first identifier is not a plain lowercase word", () => {
@@ -482,8 +484,12 @@ describe("npm dist-tags for a release", () => {
       "1.0.0-rc1",
       "1.0.0-next-1",
       "1.0.0-x.1",
+      "1.0.0-vx.1",
+      "1.0.0-vvx",
     ]) {
-      expect(() => distTag(version), version).toThrow(/must start its prerelease with a lowercase word other than x/);
+      expect(() => distTag(version), version).toThrow(
+        /must start its prerelease with a lowercase word that is not a semver range/,
+      );
     }
   });
 
@@ -533,7 +539,7 @@ describe("npm dist-tags for a release", () => {
       expect(refused.status).toBe(1);
       expect(refused.stdout).toBe("");
       expect(refused.stderr).toBe(
-        "@scope/numeric: 1.0.0-0 must start its prerelease with a lowercase word other than x, such as rc in 1.0.0-rc.1, which names its npm dist-tag\n",
+        "@scope/numeric: 1.0.0-0 must start its prerelease with a lowercase word that is not a semver range such as x or vx, like rc in 1.0.0-rc.1, which names its npm dist-tag\n",
       );
 
       for (const args of [[], [stable], [`=${stable}`], ["core="]]) {
@@ -552,19 +558,40 @@ describe("npm dist-tags for a release", () => {
     const publishLines = source.split("\n").filter((line) => /\bnpm\s+publish\b/.test(line));
     expect(publishLines.length).toBeGreaterThan(0);
     for (const line of publishLines) {
-      expect(line.trim()).toBe('npm publish --ignore-scripts --provenance --tag "$DIST_TAG"');
+      expect([
+        "npm publish --ignore-scripts --provenance",
+        'npm publish --ignore-scripts --provenance --tag "$DIST_TAG"',
+      ]).toContain(line.trim());
     }
+    const publishByDistTag = [
+      'elif [ "$DIST_TAG" = latest ]; then',
+      "  npm publish --ignore-scripts --provenance",
+      "else",
+      '  npm publish --ignore-scripts --provenance --tag "$DIST_TAG"',
+      "fi",
+    ].join("\n");
 
     const steps = (
       parseYaml(source) as {
         jobs: Record<
           string,
-          { steps: { id?: string; run?: string; env?: Record<string, string>; "working-directory"?: string }[] }
+          {
+            steps: {
+              id?: string;
+              uses?: string;
+              run?: string;
+              env?: Record<string, string>;
+              "working-directory"?: string;
+            }[];
+          }
         >;
       }
     ).jobs.npm!.steps;
     const deriveIndex = steps.findIndex((step) => step.id === "dist-tags");
-    expect(deriveIndex).toBeGreaterThanOrEqual(0);
+    const checkoutIndex = steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+    expect(checkoutIndex).toBeGreaterThanOrEqual(0);
+    expect(deriveIndex, "dist-tags are derived from the checked-out release tag").toBeGreaterThan(checkoutIndex);
+    expect(Object.keys(steps[deriveIndex]!).sort(), "a failed derivation fails the job").toEqual(["id", "name", "run"]);
     const derive = /^node scripts\/npm-dist-tag\.mjs((?: [a-z][a-z-]*=\S+)+) >> "\$GITHUB_OUTPUT"$/.exec(
       steps[deriveIndex]!.run?.trim() ?? "",
     );
@@ -584,6 +611,10 @@ describe("npm dist-tags for a release", () => {
     ).toBe(publishLines.length);
     const published = publishing.map(({ step, index }) => {
       expect(index, "dist-tags are derived before any package is published").toBeGreaterThan(deriveIndex);
+      expect(step.run, "a stable version publishes without --tag so npm still refuses to move latest down").toContain(
+        publishByDistTag,
+      );
+      expect(step.run!.match(/\bnpm\s+publish\b/g)).toHaveLength(2);
       const output = /^\$\{\{ steps\.dist-tags\.outputs\.([a-z][a-z-]*) \}\}$/.exec(step.env?.DIST_TAG ?? "")?.[1];
       expect(output, `${step.run} must take DIST_TAG from steps.dist-tags.outputs`).toBeDefined();
       expect(derived.get(output!), `dist-tags output ${output} must read the package this step publishes`).toBe(

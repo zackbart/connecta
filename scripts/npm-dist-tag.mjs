@@ -15,9 +15,9 @@ export function distTag(version) {
   if (word === "latest") {
     throw new Error(`${version} would publish to latest; a prerelease never moves latest`);
   }
-  if (!/^[a-z]+$/.test(word) || word === "x") {
+  if (!/^[a-z]+$/.test(word) || /^v*x$/.test(word)) {
     throw new Error(
-      `${version} must start its prerelease with a lowercase word other than x, such as rc in 1.0.0-rc.1, which names its npm dist-tag`,
+      `${version} must start its prerelease with a lowercase word that is not a semver range such as x or vx, like rc in 1.0.0-rc.1, which names its npm dist-tag`,
     );
   }
   return word;
