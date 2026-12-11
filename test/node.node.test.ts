@@ -9,6 +9,7 @@ import { fileURLToPath, URL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
 import { listen } from "../src/node.js";
+import type { Connecta } from "../src/index.js";
 import type { Executor } from "../src/types.js";
 import { createTestConnecta, required } from "./helpers.js";
 
@@ -231,6 +232,46 @@ describe("Node listen adapter", () => {
         await core.close();
       }
     });
+
+    it("answers 413 to a client still uploading once its body passes maxBodyBytes, and closes the connection", async () => {
+      await withServer(async (port) => {
+        const upload = partial(port, 4096, 1025);
+        await vi.waitFor(() => expect(upload.received()).toMatch(/^HTTP\/1\.1 413 /), { timeout: 10_000 });
+        expect(upload.received()).toMatch(/connection: close\r\n/i);
+        upload.socket.destroy();
+      });
+    });
+
+    it("defaults the aggregate cap to 64 MiB when maxBodyBytes is smaller", async () => {
+      const core = createTestConnecta({ connectors: [] });
+      const app = {
+        ...core,
+        fetch: async (request: Request) => new Response(String((await request.arrayBuffer()).byteLength)),
+      };
+      const server = listen(app, {
+        port: 0,
+        host: "127.0.0.1",
+        gracefulShutdown: false,
+        maxBodyBytes: 40 * 1024 * 1024,
+      });
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected TCP address");
+      const held = partial(address.port, 40 * 1024 * 1024, 40 * 1024 * 1024 - 1);
+      const room = 67_108_864 - (40 * 1024 * 1024 - 1);
+      try {
+        await vi.waitFor(async () => expect((await post(address.port, room + 1024)).status).toBe(503), {
+          timeout: 30_000,
+        });
+        expect((await post(address.port, room)).status).toBe(200);
+        expect((await post(address.port, room + 1)).status).toBe(503);
+      } finally {
+        held.socket.destroy();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await core.close();
+      }
+    }, 60_000);
 
     it("keeps the per-request 413 ahead of the aggregate cap", async () => {
       await withServer(async (port) => {
@@ -536,6 +577,15 @@ describe("Node listen adapter", () => {
       }
     });
 
+    it("accepts a keepAliveTimeoutMs of exactly one day", async () => {
+      const { server, stop } = await serve(86_400_000);
+      try {
+        expect(server.keepAliveTimeout).toBe(86_400_000);
+      } finally {
+        await stop();
+      }
+    });
+
     it.each([0, -1, 1.5, Number.NaN, 24 * 60 * 60 * 1000 + 1])(
       "refuses keepAliveTimeoutMs %s",
       (keepAliveTimeoutMs) => {
@@ -727,6 +777,85 @@ describe("Node listen adapter", () => {
     },
     25_000,
   );
+
+  it("logs an application failure before its response starts and answers 500 without its message", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = {
+      fetch: async () => {
+        throw new Error("PRIVATE_APPLICATION_FAILURE");
+      },
+      close: async () => {},
+    } as unknown as Connecta;
+    const server = listen(app, { port: 0, host: "127.0.0.1", gracefulShutdown: false });
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`);
+      expect(response.status).toBe(500);
+      expect(await response.text()).toBe("Internal Server Error");
+      expect(error.mock.calls.map(([message]) => message)).toEqual(["[connecta] request failed"]);
+      expect(JSON.stringify(error.mock.calls)).not.toContain("PRIVATE_APPLICATION_FAILURE");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  describe("graceful shutdown by default", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it.each(["SIGTERM", "SIGINT"] as const)(
+      "INV-7: on %s exits 0 only once deferred work settles, and otherwise forces exit at the 10 s default",
+      async (signal) => {
+        const handlers = new Map<string, () => void>();
+        vi.spyOn(process, "on").mockImplementation(((event: string, handler: () => void) => {
+          handlers.set(event, handler);
+          return process;
+        }) as typeof process.on);
+        const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as typeof process.exit);
+        vi.spyOn(console, "info").mockImplementation(() => {});
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const shutDown = async (settle: boolean) => {
+          let settleDeferred!: () => void;
+          const app = {
+            fetch: async (_request: Request, _env: unknown, ctx: { waitUntil(promise: Promise<unknown>): void }) => {
+              ctx.waitUntil(new Promise<void>((resolve) => (settleDeferred = resolve)));
+              return new Response("ok");
+            },
+            close: async () => {},
+          } as unknown as Connecta;
+          handlers.clear();
+          exit.mockClear();
+          const server = listen(app, { port: 0, host: "127.0.0.1" });
+          await once(server, "listening");
+          const { port } = server.address() as { port: number };
+          const status = await new Promise<number | undefined>((resolve, reject) => {
+            httpRequest({ host: "127.0.0.1", port, path: "/", agent: false }, (res) => {
+              res.resume();
+              res.on("end", () => resolve(res.statusCode));
+            })
+              .on("error", reject)
+              .end();
+          });
+          expect(status).toBe(200);
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const closed = once(server, "close");
+          required(handlers.get(signal))();
+          await closed;
+          await vi.advanceTimersByTimeAsync(9_999);
+          expect(exit).not.toHaveBeenCalled();
+          if (settle) settleDeferred();
+          await vi.advanceTimersByTimeAsync(settle ? 0 : 1);
+          expect(exit.mock.calls).toEqual([[settle ? 0 : 1]]);
+          await vi.advanceTimersByTimeAsync(20_000);
+          expect(exit.mock.calls).toEqual([[settle ? 0 : 1]]);
+          vi.useRealTimers();
+        };
+        await shutDown(true);
+        await shutDown(false);
+      },
+    );
+  });
 
   describe("the response ceiling on Node", () => {
     const stalled = () => {

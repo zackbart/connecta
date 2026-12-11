@@ -26,7 +26,14 @@ socket.on("data", (chunk) => {
     process.send!("ready");
   }
 });
+const cutMidStream = () =>
+  assert.doesNotMatch(
+    output.slice(output.indexOf("data: opened")),
+    /\r\n0\r\n\r\n|Internal Server Error/,
+    "a failed stream is cut, never completed",
+  );
 socket.on("end", () => {
+  if (mode === "error") cutMidStream();
   if (mode === "sse") assert.match(output, /data: finished/, "complete SSE bytes arrive");
   else if (["short", "long", "pipeline"].includes(mode)) assert.match(output, /finished/, "complete response bytes arrive");
   if (mode === "pipeline") assert.match(output, /after-pipeline/, "the queued pipelined response arrives");
@@ -34,6 +41,7 @@ socket.on("end", () => {
   process.exit(0);
 });
 socket.on("error", (error) => {
+  if (mode === "error") cutMidStream();
   if (["partial", "unused", "error", "deadline"].includes(mode)) {
     console.log(`peer verified ${mode}`);
     process.exit(0);
