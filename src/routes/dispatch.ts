@@ -13,7 +13,6 @@ import { routeOAuthCallback } from "./oauth.js";
 import { routeOAuthClientMetadata } from "./oauth-client-metadata.js";
 import type { RouteContext } from "./shared.js";
 
-// Only execution provides this service. Registration never sees request state.
 class CurrentRoute extends Context.Service<
   CurrentRoute,
   {
@@ -50,10 +49,6 @@ export function createRouteDispatcher(
     (context) =>
       Effect.gen(function* () {
         const ui = context.opts.config.ui;
-        // The operator surface is a Promise edge that owns the request's
-        // signal: when the caller leaves, its routes stop on their own. Wait
-        // for it to settle rather than abandoning it, so writes it has
-        // already started end inside this request (INV-7).
         const response = ui ? yield* Effect.uninterruptible(Effect.promise(() => ui.handle(context))) : null;
         if (response?.status === 401) {
           const authorizationHeader = authorizationCredential(context.request).kind;
@@ -86,9 +81,6 @@ export function createRouteDispatcher(
       );
     });
 
-  // make/addAll/asHttpEffect are entirely synchronous for these fixed tables.
-  // Bound only their registration/publication so concurrent first edges cannot
-  // yield halfway through and build duplicate tables. No callbacks or I/O here.
   const initialize = Effect.suspend(() => {
     if (tables) return Effect.succeed(tables);
     return Effect.gen(function* () {
@@ -136,9 +128,7 @@ export function createRouteDispatcher(
         ),
         HttpRouter.route("*", "/mcp/*", wrap(afterUi(fallback))),
       ];
-      // addAll's Request markers describe execution dependencies, not services
-      // used during registration. CurrentRoute is supplied below on every call;
-      // the error marker is handled by the existing edge, never by registration.
+      // Upstream: https://github.com/Effect-TS/effect/blob/effect@4.1.7/packages/effect/src/http/HttpRouter.ts#L142-L148 HttpRouter.addAll types each route's request services and error marker as requirements of registration itself
       yield* human.addAll(humanRoutes) as Effect.Effect<void>;
       yield* agent.addAll([HttpRouter.route("*", "*", wrap(agentProgram))]) as Effect.Effect<void>;
       tables = { human: human.asHttpEffect(), agent: agent.asHttpEffect() };
@@ -159,11 +149,8 @@ export function createRouteDispatcher(
       const routers = yield* initialize;
       const current = { context, entered: false };
       const agent = isAgentPath(context.path);
-      // Dispatch only selects paths. Methods, body and headers belong to the
-      // original request in CurrentRoute; a GET projection also covers arbitrary
-      // extension methods outside FindMyWay's finite wildcard-method list.
-      // Escape '%' once so the matcher cannot decode raw prefixes or reject an
-      // invalid escape in an otherwise owned suffix; ';' is its query delimiter.
+      // Upstream: https://github.com/Effect-TS/effect/blob/effect@4.1.7/packages/effect/src/http/FindMyWay/internal/router.ts#L988-L1029 FindMyWay decodes '%' escapes before matching, so the raw path's '%' is escaped
+      // Upstream: https://github.com/Effect-TS/effect/blob/effect@4.1.7/packages/effect/src/http/FindMyWay/internal/router.ts#L1067 a '*' route matches only this finite method list, so routing sees a GET projection of the request
       const request = HttpServerRequest.fromWeb(new Request(context.url)).modify({
         url: context.path.replaceAll("%", "%25").replaceAll(";", "%3B"),
       });

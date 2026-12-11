@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ConfigError } from "../src/config-schema.js";
 import { accessTokens } from "../src/access-tokens.js";
 import { api } from "../src/connectors/api.js";
+import { callerOf } from "../src/connector-caller.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { googleAccount } from "../src/google-account.js";
@@ -456,6 +457,30 @@ describe("maintainers and plain /mcp", () => {
     await moved.close();
   });
 
+  it("INV-4: a connector sees an open deployment's anonymous caller as unauthenticated, and a provider-admitted one as authenticated", async () => {
+    const seen: Array<boolean | undefined> = [];
+    const probe: Connector = {
+      id: "probe",
+      async listTools() {
+        return [{ name: "whoami", description: "Who is calling", annotations: { readOnlyHint: true } }];
+      },
+      async callTool(_name, _args, ctx) {
+        seen.push(callerOf(ctx)?.authenticated);
+        return { content: [{ type: "text", text: "ok" }] };
+      },
+    };
+    const open = createTestConnecta({ connectors: [probe], storage: memoryStorage(), logger: silentLogger });
+    const anonymous = await readJsonRpc(
+      await open.fetch(mcpRpc("tools/call", { name: "call_tool", arguments: { address: "probe.whoami" } }, { id: 1 })),
+    );
+    expect((anonymous as any).result.isError).toBeFalsy();
+    await open.close();
+    const admitted = deployment({ connectors: [probe], maintainers: ["alice"] });
+    expect((await rpc(admitted, "/mcp", "alice", "call_tool", { address: "probe.whoami" })).result.isError).toBeFalsy();
+    await admitted.close();
+    expect(seen).toEqual([false, true]);
+  });
+
   it("INV-4: an open deployment keeps anonymous /mcp and answers every pool path with the 404", async () => {
     const c = createTestConnecta({
       connectors: teamConnectors(),
@@ -540,6 +565,106 @@ describe("maintainers and plain /mcp", () => {
     expect(shared.status).toBe(403);
     expect(await shared.text()).not.toContain("secret-value-1234");
     expect((await storage.list("")).filter((key) => key.includes("credential:v1"))).toEqual([]);
+    await c.close();
+  });
+
+  it("INV-4: every page re-admits the same person, so another identity on the credential or a later revocation reads no more", async () => {
+    let resultId = "";
+    let next: string[] = [];
+    let program: (fns: Record<string, (...args: unknown[]) => Promise<unknown>>) => Promise<unknown> = async () => null;
+    const auth: InboundAuth = {
+      ...users(),
+      authorize(request) {
+        const user = next.shift() ?? /^Bearer (bob)$/u.exec(request.headers.get("authorization") ?? "")?.[1];
+        return user && user !== "nobody"
+          ? { ok: true, userId: user, subjectId: user }
+          : { ok: false, response: Response.json({ error: "unauthorized" }, { status: 401 }) };
+      },
+    };
+    const c = createTestConnecta({
+      connectors: [
+        api("docs", {
+          tools: [
+            {
+              name: "read",
+              description: "Read docs",
+              annotations: { readOnlyHint: true },
+              handler: () => "x".repeat(500),
+            },
+          ],
+        }),
+      ],
+      auth,
+      maintainers: ["alice"],
+      pools: { team: { tools: ["docs"], members: ["bob", "carol"] } },
+      storage: memoryStorage(),
+      calls: { maxResultBytes: 100 },
+      logger: silentLogger,
+      executor: scriptedExecutor((fns) => program(fns)),
+    });
+    const first = (await rpc(c, "/mcp", "bob", "call_tool", { address: "docs.read" })).result;
+    resultId = JSON.parse(first.content[0].text.split("\n")[0]).resultId;
+    const page = (fns: Record<string, (...args: unknown[]) => Promise<unknown>>) =>
+      fns.result!(resultId, { maxBytes: 100 });
+    const paged = async (firstAs: string, secondAs: string) => {
+      program = async (fns) => {
+        next = [firstAs];
+        const opened = (await page(fns)) as { isError?: boolean } | undefined;
+        if (opened?.isError) return opened;
+        next = [secondAs];
+        return page(fns);
+      };
+      next = [];
+      return (await rpc(c, "/mcp", "bob", "execute_code", { code: "return await connecta.result(id)" })).result;
+    };
+    expect((await paged("bob", "bob")).isError).toBeFalsy();
+    expect((await paged("carol", "bob")).isError).toBe(true);
+    expect((await paged("bob", "carol")).isError).toBe(true);
+    expect((await paged("bob", "nobody")).isError).toBe(true);
+    await c.close();
+  });
+
+  it("INV-7: a page's access recheck closes every connector scope it opened, its failed catalog loads included", async () => {
+    let resultId = "";
+    let failLoads = false;
+    const opened = new Set<object>();
+    const closed = new Set<object>();
+    const docs: Connector = {
+      id: "docs",
+      kind: "mcp",
+      async listTools(ctx) {
+        opened.add(ctx.requestScope ?? ctx);
+        if (failLoads) throw new Error("catalog unavailable");
+        return [{ name: "read", description: "Read docs", annotations: { readOnlyHint: true } }];
+      },
+      async callTool() {
+        return { content: [{ type: "text", text: "x".repeat(500) }] };
+      },
+      async closeScope(ctx) {
+        closed.add(ctx.requestScope ?? ctx);
+      },
+    };
+    const c = createTestConnecta({
+      connectors: [docs],
+      auth: users(),
+      maintainers: ["alice"],
+      pools: { team: { tools: ["docs"], members: ["bob"] } },
+      storage: memoryStorage(),
+      calls: { maxResultBytes: 100 },
+      logger: silentLogger,
+      executor: scriptedExecutor(async (fns) => fns.result!(resultId, { maxBytes: 100 })),
+    });
+    const first = (await rpc(c, "/mcp", "bob", "call_tool", { address: "docs.read" })).result;
+    resultId = JSON.parse(first.content[0].text.split("\n")[0]).resultId;
+    for (const failing of [false, true]) {
+      failLoads = failing;
+      opened.clear();
+      closed.clear();
+      const paged = (await rpc(c, "/mcp", "bob", "execute_code", { code: "return await connecta.result(id)" })).result;
+      expect(Boolean(paged.isError), String(failing)).toBe(failing);
+      expect(opened.size, String(failing)).toBeGreaterThan(0);
+      for (const scope of opened) expect(closed.has(scope), String(failing)).toBe(true);
+    }
     await c.close();
   });
 
@@ -1228,6 +1353,49 @@ describe("skill sources at construction", () => {
       expect(pool(skills)).toThrow(message);
     }
     expect(pool(["team"])).not.toThrow();
+  });
+
+  it("INV-4: pages a retained resource read only while the pool grants its whole connector", async () => {
+    const storage = memoryStorage();
+    const manual = "Step. ".repeat(20_000);
+    const docs: Connector = {
+      id: "docs",
+      async listTools() {
+        return [{ name: "lookup", description: "Look up docs", annotations: { readOnlyHint: true } }];
+      },
+      async callTool() {
+        return { content: [{ type: "text", text: "found" }] };
+      },
+      async readResource(uri) {
+        return { contents: [{ uri, mimeType: "text/plain", text: manual }] };
+      },
+    };
+    let page = false;
+    let resultId = "";
+    const build = (tools: string[]) =>
+      deployment({
+        connectors: [docs],
+        storage,
+        pools: { team: { tools, members: ["bob"] } },
+        executor: scriptedExecutor(async (fns) =>
+          page
+            ? fns.result!(resultId, { maxBytes: 200 })
+            : fns.read!(`resource://docs/${encodeURIComponent("docs://manual")}`),
+        ),
+      });
+    const granted = build(["docs"]);
+    const first = (await rpc(granted, "/mcp", "bob", "execute_code", { code: "async () => null" })).result;
+    resultId = first.structuredContent.result.resultId;
+    expect(resultId).toEqual(expect.any(String));
+    page = true;
+    const kept = (await rpc(granted, "/mcp", "bob", "execute_code", { code: "async () => null" })).result;
+    expect(kept.structuredContent.result.text).toContain("Step.");
+    await granted.close();
+    const narrowed = build(["docs.lookup"]);
+    const refused = (await rpc(narrowed, "/mcp", "bob", "execute_code", { code: "async () => null" })).result;
+    expect(refused.structuredContent.error).toMatchObject({ code: "not_found" });
+    expect(JSON.stringify(refused)).not.toContain("Step.");
+    await narrowed.close();
   });
 
   it("INV-4: pages a retained source skill only while the pool still sees its source", async () => {

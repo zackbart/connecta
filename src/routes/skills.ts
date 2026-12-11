@@ -18,8 +18,6 @@ export function registerSkills(
   baseUrl: string,
   options: SkillsRegistryOptions,
 ): void {
-  // McpServer's resource constructor installs its static registry and turns
-  // listChanged on. Declare the capability on the low-level server instead.
   server.server.registerCapabilities({ resources: {} });
   const registry = new SkillsRegistry(view, baseUrl, options);
   const safely = authMethod((read: () => Promise<Record<string, unknown>>) =>
@@ -30,7 +28,6 @@ export function registerSkills(
         if (error instanceof ConnectorCallError && (error.code === "not_found" || error.code === "invalid_args")) {
           throw new ProtocolError(-32602, "Unknown skill/file or invalid skills cursor.");
         }
-        // No raw downstream cause can become an SDK/operator diagnostic.
         throw new ProtocolError(-32603, "Skills are unavailable.");
       }
     }),

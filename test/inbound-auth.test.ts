@@ -173,6 +173,71 @@ describe("inbound credential ownership", () => {
   });
 });
 
+describe("human-route admission", () => {
+  it("INV-6: refuses a recognition hook that answers with a promise, absorbing its rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const verify = vi.fn(() => ({ ok: true as const }));
+      const result = await authorize(request("/mcp", "token"), BASE, [
+        {
+          kind: "custom",
+          recognizesCredential: () => Promise.reject(new Error("SECRET_TOKEN")) as unknown as boolean,
+          authorize: verify,
+        },
+      ]);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.response.status).toBe(403);
+      expect(verify).not.toHaveBeenCalled();
+      for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("INV-4: a deployment whose only provider is the agent adapter refuses human routes without consulting it", async () => {
+    const tokens = accessTokens(memoryStorage()).auth;
+    const consulted = vi.spyOn(tokens, "authorize");
+    const result = await authorize(request(), BASE, [tokens]);
+    expect(result.ok).toBe(false);
+    expect(consulted).not.toHaveBeenCalled();
+  });
+
+  it("INV-4: gives each principal-only caller its own typed actor", async () => {
+    const as = (id: string): InboundAuth => ({
+      kind: "custom",
+      authorize: () => ({ ok: true as const, principal: { namespace: "https://idp.example", id } }),
+    });
+    for (const id of ["alice", "bob"]) {
+      const result = await authorize(request(), BASE, [as(id)]);
+      expect(result.ok && result.actor).toEqual({ kind: "custom", id, namespace: "https://idp.example" });
+    }
+  });
+
+  it("INV-7: cancels the metadata owner's response body once the challenge is built", async () => {
+    let cancelled = false;
+    const owner: InboundAuth = {
+      kind: "custom",
+      handleMetadata: () =>
+        new Response(
+          new ReadableStream({
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+      challenge: () => 'Bearer resource_metadata="owned"',
+      authorize: () => ({ ok: false, response: new Response(null, { status: 401 }) }),
+    };
+    const result = await authorize(request(), BASE, [owner]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.response.headers.get("WWW-Authenticate")).toBe('Bearer resource_metadata="owned"');
+    expect(cancelled).toBe(true);
+  });
+});
+
 describe("metadata-owned challenges", () => {
   it("INV-4: an unrelated metadata hook cannot override Clerk's 401 challenge", async () => {
     const providers = [unrelated(), clerk()];

@@ -132,6 +132,9 @@ const BYPASSED_REFUSED = [
   "//agent/x",
   "/agent/%2f/mcp",
   "/agent/x%2f..%2f..%2fmcp",
+  "/%5cagent/x",
+  "/%5C%5Cagent/x",
+  `/%${"25".repeat(8)}61gent/x`,
 ];
 const BYPASSED_ADMITTED = ["/agent/x", "/agent/assistant-alice", "/agent/x?y", "/mcp/../agent/x"];
 

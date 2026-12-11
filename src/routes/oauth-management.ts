@@ -6,7 +6,6 @@ import { authorizedPerson, refuse, serveOperator, managementRegistry, Answer } f
 import { failureRecord, logFailure } from "../operator-record.js";
 import { mayManageConnector, isSameOrigin, privateJson, type RouteContext } from "./shared.js";
 
-/** A UI action signs its requested mode; the verified /connect visit applies it. */
 function startMode(url: URL): "continue" | "restart" | null {
   const modes = url.searchParams.getAll("mode");
   if (modes.length === 0) return "restart";
@@ -25,9 +24,6 @@ function oauthManagementRequest(context: RouteContext, connectorId: string): Eff
 
     const connector = registry.getConnector(connectorId);
     const disconnectAuth = connector?.disconnectAuth?.bind(connector);
-    // Each verb needs only its own hooks: connecting needs the whole
-    // flow, through the callback's state check; disconnecting needs only
-    // disconnectAuth, so a grant provisioned out of band can still be dropped.
     const connects = Boolean(connector?.startAuth && connector.finishAuth && connector.verifyState);
     if (!connector || (!connects && !disconnectAuth)) {
       return yield* refuse("unknown OAuth connector", 404);
@@ -57,19 +53,14 @@ function oauthManagementRequest(context: RouteContext, connectorId: string): Eff
         try: () => oauthConnectUrl(opts, baseUrl, connectorId, authz.principalKey, mode === "restart"),
         catch: () => new Answer(privateJson({ error: "OAuth connection link could not be created" }, { status: 502 })),
       });
-      // This POST is already an explicit connect action; the browser visit
-      // verifies the signed initiator and applies it without another UI hand-off.
       const target = new URL(authorizationUrl);
       if (opts.config.ui) target.searchParams.set("start", "1");
       return privateJson({ state: "auth_required", authorizationUrl: target.href });
     }
 
     let ctx: ReturnType<typeof registry.contextFor> | undefined;
-    // The connector scope this request opened ends with it, however it ends.
     yield* Effect.addFinalizer(() => (ctx ? closeScope(connector, ctx, defer) : Effect.void));
 
-    // A disconnect commits through invalidation even if its hook rejects or
-    // the browser leaves. It has no start deadline or request signal.
     ctx = registry.contextFor(connectorId, baseUrl);
     const operation = yield* Effect.result(
       Effect.tryPromise({
@@ -110,6 +101,5 @@ export async function routeOAuthManagement(context: RouteContext): Promise<Respo
   if (context.request.method === "OPTIONS") {
     return privateJson({ error: "method not allowed" }, { status: 405 });
   }
-  // No signal: a disconnect that has started runs through to its invalidation.
   return serveOperator(oauthManagementRequest(context, connectorId));
 }

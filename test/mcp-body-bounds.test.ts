@@ -530,3 +530,22 @@ describe("authenticated MCP body limits", () => {
     }
   });
 });
+
+it("leaves an admitted body that is not JSON to the SDK's own parse error", async () => {
+  const c = createTestConnecta({ connectors: [calcConnector], logger: silentLogger });
+  try {
+    for (const body of ["{not json", "\u0000"]) {
+      const response = await c.fetch(
+        new Request(`${BASE}/mcp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body,
+        }),
+      );
+      expect(response.status, body).toBe(400);
+      expect(((await response.json()) as { error: { code: number } }).error.code, body).toBe(-32700);
+    }
+  } finally {
+    await c.close();
+  }
+});

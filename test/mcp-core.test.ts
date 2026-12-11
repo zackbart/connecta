@@ -227,50 +227,60 @@ describe("2026-07-28 core", () => {
     }
   });
 
-  it("INV-7: cancels an adapter stream returned by the request deadline abort", async () => {
-    let cancelled = false;
-    const c = createTestConnecta({
-      connectors: [],
-      logger: silentLogger,
-      admission: { requests: { maxDurationMs: 25 } },
-      maintainers: [{ namespace: "connecta:test", id: "operator" }],
-      auth: {
-        kind: "abort-aware",
-        authorize: (request) =>
-          new Promise((resolve) => {
-            request.signal.addEventListener(
-              "abort",
-              () =>
-                resolve({
-                  ok: false,
-                  response: new Response(
-                    new ReadableStream<Uint8Array>({
-                      pull(controller) {
-                        controller.enqueue(new TextEncoder().encode("adapter"));
-                      },
-                      cancel() {
-                        cancelled = true;
-                      },
-                    }),
-                    { status: 403, headers: { "Content-Type": "text/plain" } },
-                  ),
-                }),
-              { once: true },
-            );
-          }),
-      },
-    });
-    try {
-      const response = await c.fetch(modern("tools/list"));
-      expect(response.status).toBe(403);
-      expect(await response.text()).toBe("");
-      expect(cancelled).toBe(true);
-      const health = await c.fetch(new Request(`${BASE}/health`));
-      expect(await health.json()).toMatchObject({ admission: { requests: { active: 0 } } });
-    } finally {
-      await c.close();
-    }
-  });
+  it.each([
+    ["", 403, "adapter"],
+    [
+      ", a 504 carrying the deadline refusal included",
+      504,
+      '{"jsonrpc":"2.0","error":{"code":-33003,"message":"MCP request lifetime exceeded."}}',
+    ],
+  ] as const)(
+    "INV-7: cancels an adapter stream returned by the request deadline abort%s",
+    async (_case, status, chunk) => {
+      let cancelled = false;
+      const c = createTestConnecta({
+        connectors: [],
+        logger: silentLogger,
+        admission: { requests: { maxDurationMs: 25 } },
+        maintainers: [{ namespace: "connecta:test", id: "operator" }],
+        auth: {
+          kind: "abort-aware",
+          authorize: (request) =>
+            new Promise((resolve) => {
+              request.signal.addEventListener(
+                "abort",
+                () =>
+                  resolve({
+                    ok: false,
+                    response: new Response(
+                      new ReadableStream<Uint8Array>({
+                        pull(controller) {
+                          controller.enqueue(new TextEncoder().encode(chunk));
+                        },
+                        cancel() {
+                          cancelled = true;
+                        },
+                      }),
+                      { status, headers: { "Content-Type": "text/plain" } },
+                    ),
+                  }),
+                { once: true },
+              );
+            }),
+        },
+      });
+      try {
+        const response = await c.fetch(modern("tools/list"));
+        expect(response.status).toBe(status);
+        expect(cancelled).toBe(true);
+        expect(await response.text()).toBe("");
+        const health = await c.fetch(new Request(`${BASE}/health`));
+        expect(await health.json()).toMatchObject({ admission: { requests: { active: 0 } } });
+      } finally {
+        await c.close();
+      }
+    },
+  );
 
   it("INV-6: returns a request id and downstream text carrying DEL or route-like bytes unchanged", async () => {
     const odd = ["\u007frandom", `\u007fr${"\u007f".repeat(7)}`, "\u007fw\u007f call_tool"];
