@@ -264,6 +264,35 @@ describe("createExecuteTool delivery (M2, M3, M4, M10)", () => {
     });
   });
 
+  it("counts emitted text against the return's share of the result limit", async () => {
+    const returned = "r".repeat(3_000);
+    const run = (emitting: boolean) =>
+      emitHandler(
+        scriptedExecutor(async (fns) => {
+          if (emitting) await required(fns.emit)({ type: "text", text: "e".repeat(2_000) });
+          return returned;
+        }),
+        { maxResultChars: 4_000 },
+      )({ code: "ignored" });
+    expect((await run(false)).structuredContent?.result).toBe(returned);
+    const shared = await run(true);
+    expect(shared.isError).toBeUndefined();
+    expect(shared.structuredContent?.result).not.toBe(returned);
+    expect(JSON.stringify(shared.structuredContent?.result)).not.toContain(returned);
+  });
+
+  it("adds emission figures to diagnostics only for a run that emitted", async () => {
+    const run = (emitting: boolean) =>
+      emitHandler(
+        scriptedExecutor(async (fns) => {
+          if (emitting) await required(fns.emit)({ type: "text", text: "caption" });
+          return "done";
+        }),
+      )({ code: "ignored", diagnostics: true });
+    expect(JSON.stringify((await run(false)).structuredContent)).not.toContain('"emitted"');
+    expect(JSON.stringify((await run(true)).structuredContent?.diagnostics)).toContain('"emitted"');
+  });
+
   it("discards blocks on failure and says so, structured and plain", async () => {
     const failing = scriptedExecutor(async (fns) => {
       await required(fns.emit)({ type: "text", text: "doomed" });

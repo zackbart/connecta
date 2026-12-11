@@ -83,8 +83,6 @@ interface TextContent {
   text: string;
 }
 export interface ToolResult {
-  // See documentation/meta-tools.md#result-representation for why both forms
-  // travel together and when text may differ from structuredContent.
   content: TextContent[];
   isError?: boolean;
   structuredContent?: Record<string, unknown>;
@@ -92,7 +90,6 @@ export interface ToolResult {
 }
 
 const enc = new TextEncoder();
-// Each page is a slice of payload bytes, so a leading U+FEFF is data.
 const dec = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
 
 export function jsonResult(obj: unknown, text = JSON.stringify(obj)): ToolResult {
@@ -137,56 +134,34 @@ const discoveryResult = function (operation: () => unknown | Promise<unknown>, h
   });
 };
 
-/** True if `b` is a UTF-8 continuation byte (0b10xxxxxx). */
 function isContinuationByte(b: number | undefined): boolean {
   return b !== undefined && (b & 0xc0) === 0x80;
 }
 
-/** Smallest accepted `connecta.result` byte offset. */
 const MIN_RESULT_OFFSET = 0;
 
-/** Whole-byte offset accepted by the result representation documented in
- * documentation/meta-tools.md#result-representation. */
 function isValidResultOffset(value: number): boolean {
   return Number.isInteger(value) && value >= MIN_RESULT_OFFSET;
 }
 
-/**
- * Move a byte `offset` back to the nearest UTF-8 codepoint boundary in
- * `[0, offset]`, so decoding from it never starts mid-character (which emits
- * U+FFFD for the severed tail).
- *
- * Backwards, never forwards: re-serving a few bytes the caller already has is
- * recoverable, silently skipping the rest of a character is not. Offsets the
- * server itself produced (`nextOffset`) are already boundaries and come back
- * unchanged, so this only moves an offset a client computed on its own.
- * An offset at or past `bytes.length` is left alone — there is no
- * character there to split.
- */
 function alignStartToCharBoundary(bytes: Uint8Array, offset: number): number {
   let o = offset;
   while (o > 0 && isContinuationByte(bytes[o])) o--;
   return o;
 }
 
-/** End boundary for UTF-8-safe, forward-progressing result pages. See
- * documentation/meta-tools.md#result-representation. */
 function alignEndToCharBoundary(bytes: Uint8Array, offset: number, end: number, total: number): number {
   if (end >= total) return total;
-  // A window that reaches no further than `offset` yields no bytes and no
-  // progress; widen it to one byte and let the codepoint walk below finish it.
   const wanted = Math.max(end, offset + 1);
   let e = wanted;
   while (e > offset && isContinuationByte(bytes[e])) e--;
   if (e === offset) {
-    // Window is narrower than the codepoint at `offset`; take the whole thing.
     e = wanted;
     while (e < total && isContinuationByte(bytes[e])) e++;
   }
   return e;
 }
 
-/** Every readable stash carries host-admitted bindings; older entries fail closed. */
 const RESULT_ENVELOPE_V4_HEADER = /^connecta-result-v4:([A-Za-z0-9+/=]+):(\d+):(\d+):(\d+):/;
 const RESULT_REFUSED_V4_HEADER = /^connecta-result-refused-v4:([A-Za-z0-9+/=]+):$/;
 
@@ -206,20 +181,8 @@ interface ResultBinding {
 const BASE64_GROUP_BYTES = 3;
 const BASE64_GROUP_CHARS = 4;
 
-/**
- * Smallest chunk of result text stored under one key, in whole base64 groups,
- * and about twice the 24,000-byte default page so a default page reads one or
- * two chunks rather than dozens.
- */
 const RESULT_CHUNK_BYTES = BASE64_GROUP_BYTES * 16_384;
 
-/**
- * Keys one stashed result may occupy. Chunking trades write count for read
- * count, and both are real: every chunk is a storage write at stash time, and
- * a SQL store commits one row per write. Above roughly 1.5 MB the
- * chunks widen instead of multiplying, so a result costs a bounded number of
- * writes and a page still reads a small fraction of it.
- */
 const RESULT_MAX_CHUNKS = 32;
 
 function resultChunkBytes(totalBytes: number): number {
@@ -231,11 +194,6 @@ function resultChunkBytes(totalBytes: number): number {
 
 const isBinary = (item: unknown) => ArrayBuffer.isView(item) || item instanceof ArrayBuffer;
 
-/**
- * JSON text, and whether a binary value went into it: as written (the holder's value, before
- * any toJSON) or as a toJSON returned it. Whatever JSON makes of one, redaction checks its bytes
- * only while they are binary. Text results have no binary values to lose.
- */
 function serializedWithBinary(value: unknown): { text: string; binary: boolean } {
   let binary = false;
   const text = JSON.stringify(value, function (this: Record<string, unknown>, key: string, item: unknown) {
@@ -268,11 +226,6 @@ export function releaseStashedResult(
   );
 }
 
-/**
- * Base64 of `bytes`, in three-byte-aligned batches so the argument list of one
- * spread never grows with the result. Alignment matters: an unaligned batch
- * would pad mid-stream and the concatenation would no longer decode.
- */
 function base64Of(bytes: Uint8Array): string {
   let out = "";
   for (let offset = 0; offset < bytes.length; offset += 12_288) {
@@ -281,101 +234,46 @@ function base64Of(bytes: Uint8Array): string {
   return out;
 }
 
-// --- result-size guard + connecta.result (feature 1) ---------------------------
-
-/**
- * The one serialization every result guard measures, stashes, and pages: JSON
- * text for whatever JSON can represent, and `String(value)` for the returns
- * JSON renders as `undefined` — a handler that returns nothing, a function, or
- * a Symbol. `null` needs no special case; JSON renders it as `"null"`.
- *
- * Shared by `guardText`, `guardValue`, and execute_code's `guardResultValue` so
- * the three give one answer to the same question. A value JSON cannot serialize
- * at all (a BigInt) still throws, as before, and is reported as a failure.
- */
 interface ResultStash {
   secrets?: SentSecrets;
-  /** Route names the notice's text uses: the request's surface. */
   routes: AgentRouteNames;
   set: RegistryView["stashResult"];
   binding: ResultBinding;
   warn: () => void;
-  /**
-   * The call was not explicitly read-only, so it may have changed something
-   * downstream. Its notice says the call already ran: an agent that cannot see
-   * a write's result must page it, never repeat the write to look again.
-   */
   write: boolean;
-  /** The call's effective inline cap; recorded so its pages obey it too. */
   cap: number;
-  /**
-   * A native endpoint without execute_code pages through its `read_result`
-   * tool; everywhere else paging is `connecta.result` inside execute_code.
-   */
   pagingTool?: "read_result";
-  /** `execute.maxResultChars` of the program that runs nextAction. Default 24_000. */
   programChars?: number;
-  /** `execute.maxHostCalls` of a program that loops over this result. Default 20. */
   programHostCalls?: number;
-  /**
-   * A program's result: the run seals it at its end, so its header waits in `results`.
-   * `passed` is the secret set's revision from before the bytes were checked.
-   */
   held?: { results: HeldResults; passed: number; format: "json" | "text"; binary: boolean };
-  /** A program return no larger than this is offered whole, to reduce, in nextAction. */
   readBytes?: number;
-  /**
-   * The tool that runs a preview's program on this surface; without one a read
-   * past its cap keeps its first bytes. A paging tool does not stand in: the rows
-   * a preview leaves out could only be read a page at a time, the route that lost
-   * the answer in documentation/meta-tools.md#result-representation.
-   */
   programTool?: string;
 }
 
-/** Calls a whole-result loop leaves the program, so it can also act on what it finds. */
 const LOOP_SPARE_HOST_CALLS = 2;
 
-/** A running program's `execute.maxHostCalls`, and how many of them remain. */
 interface ProgramHostCalls {
   max: number;
   left: number;
 }
 
-/**
- * Host calls to read every page of a retained result at the default page size.
- * A page can stop up to three bytes short to keep a character whole, so the
- * count assumes every one does.
- */
 const resultPages = (cap: number, totalBytes: number) =>
   Math.ceil(totalBytes / Math.max(1, Math.min(cap, PROGRAM_RESULT_PAGE_BYTES) - 3));
 
-/** Whether a program with this many calls left can walk every page of a retained result. */
 const loopFits = (cap: number, totalBytes: number, calls: number) =>
   resultPages(cap, totalBytes) + LOOP_SPARE_HOST_CALLS <= calls;
 
-/**
- * A read handle's advice, sized to the calls its program has left. Overrunning
- * them ends the run and discards everything it read, so a result that can't fit
- * pages across programs, which carry the offset and reduction between them.
- */
 function readHandleHint(id: string, cap: number, totalBytes: number, calls: ProgramHostCalls): string {
   if (loopFits(cap, totalBytes, calls.left))
     return "Loop connecta.result(handle, { offset }) until !hasMore, setting offset to nextOffset.";
   return `Needs up to ${resultPages(cap, totalBytes)} host calls; this program has ${calls.left} left, and overrunning returns nothing. Call connecta.result(${JSON.stringify(id)}, { offset }) at most ${Math.max(0, calls.left - LOOP_SPARE_HOST_CALLS)} times here and ${Math.max(1, calls.max - LOOP_SPARE_HOST_CALLS)} per new program, return your reduction and nextOffset, and continue from both within ${RESULT_TTL_SECONDS / 60} minutes.`;
 }
 
-/**
- * The page a notice's nextAction asks a program to read: it fits the program's
- * return even if every byte escapes to six JSON characters, with room for the
- * page envelope, and never asks for more than the stash or bridge will serve.
- */
 function programPageBytes(results: ResultStash): number {
   const fits = Math.floor(((results.programChars ?? MAX_EXECUTE_RESULT_CHARS) - 1024) / 6);
   return Math.max(4, Math.min(fits, results.cap, PROGRAM_RESULT_PAGE_BYTES));
 }
 
-/** A retained result its run could not seal: a typed answer, and repeating this page cannot help. */
 function resultNotRetained(write: boolean, id: string): CallErrorDetails {
   const label = `"${boundedEchoText(id, 96)}"`;
   return write
@@ -396,14 +294,11 @@ function resultNotRetained(write: boolean, id: string): CallErrorDetails {
       };
 }
 
-/** nextAction for a whole read: runs as written, and is meant to be edited first. */
 const reduceWhole = (id: string, results: ResultStash) =>
   `async () => { const { data } = await connecta.result(${JSON.stringify(id)}, { all: true }); return /* reduce data to what you need */ JSON.stringify(data).slice(0, ${programPageBytes(results)}); }`;
 
-/** Opens a write's notice, ahead of any paging instruction. */
 const WRITE_ALREADY_RAN = "This write already ran: do not call it again to see its result.";
 
-/** UTF-8 cannot represent lone UTF-16 surrogates without changing them. */
 function isWellFormedText(text: string): boolean {
   const native = (String.prototype as { isWellFormed?: (this: string) => boolean }).isWellFormed;
   if (native) return native.call(text);
@@ -417,22 +312,8 @@ function isWellFormedText(text: string): boolean {
   return true;
 }
 
-/**
- * How the inline preview relates to what `connecta.result` pages: a byte prefix of
- * it, so paging continues where the preview stops; a readable rendering of a
- * different stashed text (several text blocks, whose envelope pages from 0);
- * or no preview at all.
- */
 type PreviewShape = { kind: "prefix"; bytes: number } | { kind: "text-of-envelope" } | { kind: "none" };
 
-/**
- * Offers a read the route meta-tools.md prefers for finding something in it:
- * repeat the call inside a program and reduce it there. Paging comes second,
- * for reading the whole thing. Led by paging alone, the eval's weakest model
- * read a 185 KB log in eight pages, skipped the range holding the answer, and
- * reported the decoy near the top instead. A write never gets this: repeating
- * it is the one thing its notice forbids.
- */
 const readReduceFirst = (routes: AgentRouteNames) =>
   `To find something specific, repeat this read inside ${routes.program} with connecta.call and filter or search the result there, returning only what matters`;
 
@@ -457,9 +338,6 @@ function pagingHint(results: ResultStash, id: string, totalBytes: number, previe
         : preview.kind === "text-of-envelope"
           ? ["Its text follows.", `to read the full ${totalBytes}-byte content array as JSON, page it`]
           : [`The result is ${totalBytes} bytes.`, "to read it in full, page it"];
-    // Stop fetching again when one program can reach every retained byte: the reduction
-    // still sees the whole value, and the downstream is asked only once. Beyond that the
-    // loop would end in budget_exceeded with nothing returned, so a program repeats the read.
     if (loopFits(results.cap, totalBytes, results.programHostCalls ?? CONFIG_DEFAULTS.execute.maxHostCalls))
       return `${shown} The full result is retained for ${RESULT_TTL_SECONDS / 60} minutes. To find something in it, loop connecta.result(${JSON.stringify(id)}, { offset }) from offset 0 until !hasMore, setting offset to nextOffset, in one ${results.routes.program} program; filter there and return the matches. To read on, run nextAction.`;
     return `${shown} ${readReduceFirst(results.routes)}; ${full} with connecta.result using nextAction.`;
@@ -472,17 +350,6 @@ function pagingHint(results: ResultStash, id: string, totalBytes: number, previe
         : `Page all ${totalBytes} bytes with connecta.result using nextAction.`;
   return `${WRITE_ALREADY_RAN} ${body}`;
 }
-
-/**
- * Stash a completed result and describe it with a notice that leads whatever
- * the caller returns, or a notice without a paging route when stashing fails.
- *
- * The notice goes first because clients cut oversized results from the end:
- * Claude Code keeps the first 2,000 characters of a result it spills to disk,
- * and a notice at the tail never reached the agent (see
- * documentation/meta-tools.md#result-representation). It is one compact JSON
- * line with no raw newline, so the preview starts after the first `\n`.
- */
 
 const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: PreviewShape, rawText?: string) {
   return authFlow<
@@ -506,9 +373,6 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
       }
   >(function* () {
     const totalBytes = bytes.length;
-    // Direct pages promise offsets into the original UTF-8 text. JSON-escaping
-    // raw text would change that contract; never stash the encoder's replacement
-    // characters as if they were the completed call's output.
     if (rawText !== undefined && !isWellFormedText(rawText))
       return {
         truncated: true,
@@ -517,10 +381,6 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
       };
     const id = crypto.randomUUID();
     try {
-      // Base64 permits byte-range decoding, and splitting the envelope across
-      // keys keeps a page's storage read proportional to the page instead of to
-      // the whole result. Chunk 0 carries the header; the connecta.result
-      // reader below maps a byte offset back to chunk index and base64 quad.
       const chunkBytes = resultChunkBytes(totalBytes);
       const binding = base64Of(enc.encode(JSON.stringify(results.binding)));
       const head = `${RESULT_ENVELOPE_V4}${binding}:${totalBytes}:${chunkBytes}:${results.cap}:`;
@@ -531,7 +391,6 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
         else chunks.push(chunk);
       }
       const held = results.held;
-      // Taken before the booking, so a held header can never outlive the chunks it describes.
       const expiresAtMs = Date.now() + RESULT_TTL_SECONDS * 1000;
       if (held && !held.results.accepts()) throw new Error("The run already sealed its results");
       const stashed = yield* upwardStep(
@@ -557,8 +416,6 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
       )
         throw new Error("The run already sealed its results");
     } catch {
-      // Paging is advisory after a completed call, including an approved write.
-      // Neither backend prose nor a retry hint belongs in this successful result.
       bestEffort(() => results.warn());
       return {
         truncated: true,
@@ -584,8 +441,6 @@ const stashResult = function (bytes: Uint8Array, results: ResultStash, preview: 
             }
           : {
               tool: results.routes.program,
-              // A byte may cost six JSON characters when escaped. Leave room for the
-              // result id, page counters, and continuation metadata in the returned page.
               arguments: {
                 code:
                   results.readBytes !== undefined && totalBytes <= results.readBytes
@@ -658,7 +513,6 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
       const passed = held?.secrets.revision ?? 0;
       const data = secrets.redact(value);
       const wire = JSON.stringify({ data, format, ...connectorAccount(resolved.connector) });
-      // Count, never encode: an oversized result would be copied whole just to measure it.
       if (utf8Length(wire, wireBytes) <= wireBytes) return Object.freeze({ data, format });
       const serialized = format === "text" ? { text: String(data), binary: false } : serializedWithBinary(data);
       const text = secrets.text(serialized.text);
@@ -672,7 +526,6 @@ const pageProgramResultNative = /* @__PURE__ */ registerAuth(
         stashResult(
           bytes,
           {
-            // Pages name the program route the run is on, listed wherever it runs.
             routes,
             binding: {
               identity: registry.resultIdentity(),
@@ -765,7 +618,6 @@ const guardProgramReturnNative = /* @__PURE__ */ registerAuth(
     completedWrite: boolean,
     programChars?: number,
     held?: HeldResults,
-    // Stalled storage costs the paging, never the answer.
     storeBy?: number,
     readBytes?: number,
     routes: AgentRouteNames = META_ROUTES,
@@ -791,7 +643,6 @@ const guardProgramReturnNative = /* @__PURE__ */ registerAuth(
       );
       const results: ResultStash = {
         secrets,
-        // A return names the program route the run is on, listed wherever it runs.
         routes,
         binding: {
           identity: registry.resultIdentity(),
@@ -815,8 +666,6 @@ const guardProgramReturnNative = /* @__PURE__ */ registerAuth(
         warn: () => logFailure(logger, "result paging unavailable", failureRecord({})),
       };
       const notice = yield* upwardStep(stashResult(bytes, results, { kind: "none" }, text));
-      // Put the entire recovery route ahead of the preview in both response forms.
-      // A client retaining only the first 2,000 characters still sees the action.
       if (notice.resultId) {
         const base = { ...notice, totalChars: text.length, preview: "" };
         const budget = Math.max(0, maxChars - JSON.stringify(base).length);
@@ -838,35 +687,23 @@ interface GuardedResult<T> {
   truncated: boolean;
 }
 
-/** The first `cap` bytes of `bytes`, ending on a character boundary. */
 function headOf(bytes: Uint8Array, cap: number): Uint8Array {
   return bytes.subarray(0, alignEndToCharBoundary(bytes, 0, cap, bytes.length));
 }
 
-/** One text block: the notice line, then the preview. */
 function noticeFirst(notice: object, preview: string): ToolResult {
   return {
     content: [{ type: "text", text: `${JSON.stringify(notice)}\n${preview}` }],
   };
 }
 
-/**
- * The view of a read past its cap, or undefined for its first bytes. A call that
- * may have written is never reshaped, whatever a deployment override calls it: its
- * result is its only copy, and repeating it to look again is forbidden (INV-9).
- */
 function previewOf(text: string, bytes: Uint8Array, results: ResultStash, format: "json" | "text") {
   if (!results.programTool || results.write) return undefined;
-  // The program this offers has to reach every byte within the run's host calls.
   if (!loopFits(results.cap, bytes.length, results.programHostCalls ?? CONFIG_DEFAULTS.execute.maxHostCalls))
     return undefined;
   return previewResult(text, format, results.cap);
 }
 
-/**
- * A preview's notice. It says what the body holds and what it leaves out, and
- * since a host may prompt for or refuse the program, what to do without it.
- */
 function previewNotice(view: ResultPreview, id: string, totalBytes: number, tool: string) {
   return {
     truncated: true,
@@ -883,15 +720,6 @@ function previewNotice(view: ResultPreview, id: string, totalBytes: number, tool
     },
   };
 }
-
-/**
- * Return `text` as a single content block; if it exceeds `cap` bytes, stash the
- * full text and return a JSON truncation notice pointing at connecta.result,
- * followed by the first `cap` bytes. The preview is a byte prefix of what
- * pages, so the notice's next action continues where it stops. `bytes` is
- * `text` already encoded, so a caller that had to measure it to make this
- * decision doesn't encode it twice.
- */
 
 const guardEncoded = function (
   text: string,
@@ -918,7 +746,6 @@ const guardEncoded = function (
         bytes: head.length,
       }),
     );
-    // A preview needs the retained copy its program reads, so a failed stash keeps the first bytes.
     const view = notice.resultId === undefined ? undefined : previewOf(text, bytes, results, format);
     if (view && notice.resultId !== undefined) {
       const shown = previewNotice(view, notice.resultId, bytes.length, results.programTool!);
@@ -928,22 +755,13 @@ const guardEncoded = function (
   });
 };
 
-/** {@link guardEncoded} over a string that has not been measured yet. */
-
 const guardText = function (text: string, results: ResultStash, cap: number, format: "json" | "text") {
   return authFlow<GuardedResult<ToolResult>>(function* () {
-    // `JSON.stringify`'s type says `string` where its behavior says `string |
-    // undefined`, so TypeScript alone does not keep a non-string out of here.
-    // Normalizing at the door means the size check below always measures exactly
-    // the text that is emitted, and no future caller can launder a non-string
-    // through it the way issue #42 describes.
     const serialized: string = typeof text === "string" ? text : serializeResultText(text);
     const body = results.secrets?.text(serialized) ?? serialized;
     return yield* upwardStep(guardEncoded(body, enc.encode(body), results, cap, format));
   });
 };
-
-/** Store an oversized JSON value and replace it with a page handle. */
 
 const guardValue = function (value: unknown, results: ResultStash, cap: number) {
   return authFlow<GuardedResult<unknown>>(function* () {
@@ -964,12 +782,6 @@ const guardValue = function (value: unknown, results: ResultStash, cap: number) 
   });
 };
 
-/**
- * The longest head of `bytes` whose JSON string form fits `cap` bytes. Value
- * mode carries an unpageable preview inside its JSON envelope, where escaping
- * could double a quote-heavy head cut at `cap` bytes; a response that only
- * exists because paging failed must not be the one that breaks the cap.
- */
 function escapedHeadOf(bytes: Uint8Array, cap: number): string {
   let limit = cap;
   for (;;) {
@@ -980,31 +792,12 @@ function escapedHeadOf(bytes: Uint8Array, cap: number): string {
   }
 }
 
-/**
- * Bound a downstream MCP `content` array by `cap`.
- *
- * A lone text block is measured, stashed, previewed, and paged as its text:
- * its envelope adds nothing but a wrapper and a second layer of JSON escaping.
- *
- * Anything else is measured as the serialized envelope — the same string that
- * gets stashed and paged, and the one that counts every block rather than only
- * the text ones. Measure the same representation that gets truncated and paged.
- *
- * Over the cap, what a client gets depends on whether a preview is usable.
- * Several text blocks preview as their text joined by newlines, while
- * connecta.result pages the envelope from offset 0, where the block boundaries
- * live. An envelope carrying non-text blocks is replaced by the notice alone:
- * the head of a half-written base64 image is of no use to anyone. Either way
- * the full envelope is stashed and pages through `connecta.result`.
- */
-
 const guardContent = function (content: TextContent[], results: ResultStash, cap: number, format: "json" | "text") {
   return authFlow<GuardedResult<ToolResult>>(function* () {
     content = results.secrets?.redact({ content }).content ?? content;
     const only = content.length === 1 ? content[0] : undefined;
     if (only?.type === "text" && typeof only.text === "string") {
       const bytes = enc.encode(only.text);
-      // Under the cap the block passes through untouched, annotations included.
       if (bytes.length <= cap) return { result: { content }, truncated: false };
       return yield* upwardStep(guardEncoded(only.text, bytes, results, cap, format));
     }
@@ -1013,15 +806,9 @@ const guardContent = function (content: TextContent[], results: ResultStash, cap
       const serialized = JSON.stringify(content);
       text = results.secrets?.text(serialized) ?? serialized;
     } catch {
-      // A block carrying a BigInt or a cycle cannot be serialized, so it cannot
-      // be measured, stashed, or paged either — there is nothing this guard could
-      // do with it. Pass it through as the old text-only measure did, rather than
-      // turning a call that used to succeed into result_processing_failed.
       return { result: { content }, truncated: false };
     }
     const bytes = enc.encode(text);
-    // Under the cap the downstream blocks pass through untouched, non-text ones
-    // included, in their original order.
     if (bytes.length <= cap) {
       return { result: { content }, truncated: false };
     }
@@ -1041,10 +828,6 @@ const guardContent = function (content: TextContent[], results: ResultStash, cap
   });
 };
 
-// --- compact schema rendering (feature 3a) --------------------------------
-
-// --- argument shapes -------------------------------------------------------
-
 interface SearchArgs {
   query?: string;
   connector?: string;
@@ -1060,23 +843,15 @@ interface CallArgs {
   args?: Record<string, unknown>;
   resultMode?: ResultMode;
   timeoutMs?: number;
-  /** Include connector/catalog/result-processing timing segments. */
   diagnostics?: boolean;
 }
 interface DestructiveCallArgs extends CallArgs {
-  /** Short model-authored context for the host's approval UI; never downstream input. */
   reason?: string;
 }
 interface GetResultArgs {
   id: string;
-  /** Zero-based fixed-width page; mutually exclusive with offset. */
   page?: number;
-  /**
-   * Byte offset to page from; a whole number >= 0, aligned back to the nearest
-   * character boundary and reported as the response's `offset`. Defaults to 0.
-   */
   offset?: number;
-  /** Page size in bytes; a whole number >= 1. Defaults to the deployment cap. */
   maxBytes?: number;
 }
 interface AuthorizeArgs {
@@ -1118,17 +893,11 @@ function metaToolsForRequest(
   registry: RegistryView,
   baseUrl: string,
   opts: {
-    /** Deadline applied when a call passes no `timeoutMs`. Off when unset. */
     defaultToolTimeoutMs?: number | undefined;
-    /** `execute.watchdogMs`: no call's deadline runs past this, counted from `requestStartedAt`. */
     responseCeilingMs?: number | undefined;
-    /** When the inbound request arrived. Otherwise the ceiling counts from each call. */
     requestStartedAt?: number | undefined;
-    /** The endpoint refuses every write call and write page; search and describe list writes with `callable: false`. */
     readOnly?: boolean | undefined;
-    /** Per-connector deadline for the search/describe probe fan-out. Default 30_000. */
     probeTimeoutMs?: number | undefined;
-    /** Maximum simultaneous connector discovery operations. Default 4. */
     discoveryConcurrency?: number | undefined;
     activity?: ActivityRequestContext | undefined;
     client?: McpClientContext | undefined;
@@ -1136,39 +905,26 @@ function metaToolsForRequest(
     credentialHandoffUrl?: string | undefined;
     oauthConnectUrl?: ((id: string, force?: boolean) => Promise<string>) | undefined;
     oauthConnectUnavailable?: string | undefined;
-    /** Inbound request cancellation shared by every call this request makes. */
     requestSignal?: AbortSignal | undefined;
-    /** Runtime-owned tail for stale catalog refreshes. */
     defer?: DeferredWork | undefined;
-    /** Request identity shared by credential redaction, paging, and downstream invocation. */
     requestScope?: object | undefined;
-    /** The running program's unsealed results, which only its own pages may read. */
     heldResults?: HeldResults | undefined;
     onResultRead?: (dependencies: ProgramResultDependency[]) => void;
     downstreamInput?: boolean;
-    /** A native endpoint without execute_code: truncation notices page with read_result. */
     pagingTool?: "read_result" | undefined;
-    /** The tool on this request's surface that runs programs, which a read past its cap may offer. */
     programTool?: string | undefined;
-    /** Route names this request's text uses; meta by default. */
     routes?: AgentRouteNames | undefined;
-    /** `execute.maxResultChars`, which sizes the pages truncation notices ask programs to read. */
     maxProgramResultChars?: number | undefined;
-    /** `execute.maxHostCalls`, which decides whether a notice can offer a whole-result loop. */
     maxProgramHostCalls?: number | undefined;
     activitySource?: "native" | undefined;
   } = {},
 ) {
-  // Already normalized and warned about at registry construction.
   const globalCap = registry.maxResultBytes;
   const defaultToolTimeoutMs =
     normalizeTimeoutMs(opts.defaultToolTimeoutMs) ?? CONFIG_DEFAULTS.execute.hostCallTimeoutMs;
   const responseCeilingMs = normalizeTimeoutMs(opts.responseCeilingMs) ?? CONFIG_DEFAULTS.execute.watchdogMs;
   const probeTimeoutMs = normalizeTimeoutMs(opts.probeTimeoutMs) ?? DEFAULT_PROBE_TIMEOUT_MS;
   const discoveryConcurrency = resolveDiscoveryConcurrency(opts.discoveryConcurrency);
-  // createMetaTools() is called once per inbound MCP request. Sharing this
-  // identity lets remote connectors reuse one downstream client inside that
-  // request without leaking request-bound I/O into the next one.
   const requestScope = opts.requestScope ?? {};
   const routes = opts.routes ?? META_ROUTES;
   if (opts.canManageAuth || opts.oauthConnectUrl || opts.credentialHandoffUrl || opts.oauthConnectUnavailable) {
@@ -1200,8 +956,6 @@ function metaToolsForRequest(
     concurrency: discoveryConcurrency,
     defer: opts.defer,
     requestSignal: opts.requestSignal,
-    // searchRoute keeps its top-level default. In-program callers use a
-    // separate CatalogService configured for connecta.search.
     routes,
   });
   const invocation = new InvocationService(registry, catalog, opts.activity);
@@ -1218,26 +972,18 @@ function metaToolsForRequest(
   interface ProcessedCallResult {
     toolResult: ToolResult;
     value?: unknown;
-    /**
-     * Friction on a call that *succeeded*. It travels as a friction class, not
-     * as an `errorCode`, so persistence keyed on "this row has an error code"
-     * keeps counting failures rather than truncations.
-     */
     friction?: "result_too_large";
   }
 
-  /** MCP adapter: shared invocation semantics plus MCP-only result shaping. */
   function runCall(call: CallArgs, source: ActivityCallSource): Promise<RunCallOutcome> {
     return runEdge(runCallNative(call, source));
   }
   const runCallNative = /* @__PURE__ */ registerAuth(runCall, function (call: CallArgs, source: ActivityCallSource) {
     return authFlow<RunCallOutcome>(function* () {
-      // A deadline past the client's would trade a typed result for its transport timeout.
       const now = Date.now();
       const ceilingAt = (opts.requestStartedAt ?? now) + responseCeilingMs;
       const remainingMs = ceilingAt - now;
       const timeoutMs = Math.min(normalizeTimeoutMs(call.timeoutMs) ?? defaultToolTimeoutMs, Math.max(1, remainingMs));
-      // No more than this left could not cover one round trip (L3).
       const floorMs = Math.max(1, dispatchFloorMs(responseCeilingMs));
       const pastCeiling = (): CallErrorDetails => ({
         code: "timeout",
@@ -1261,8 +1007,6 @@ function metaToolsForRequest(
             readOnly: opts.readOnly,
             routes,
             timeoutMs,
-            // Auth or queueing spent the time, and a 1 ms deadline could still lose
-            // to a dispatch. A known "not sent" beats an answer the client won't hear.
             ...(remainingMs <= floorMs ? { refusal: pastCeiling() } : {}),
             dispatchDeadline: { at: ceilingAt - floorMs, refusal: pastCeiling },
             ...(opts.requestSignal !== undefined ? { requestSignal: opts.requestSignal } : {}),
@@ -1290,12 +1034,6 @@ function metaToolsForRequest(
             processResult: authMethod(
               (result: unknown, resolved: ResolvedCatalogTool, secrets: SentSecrets, format: "text" | "json") =>
                 authFlow<ProcessedCallResult>(function* () {
-                  // Result-size cap for THIS call: the connector's own override wins,
-                  // then the deployment-wide value, then the built-in default (already
-                  // folded into `globalCap`). Resolved per call so one request can
-                  // mix a tight-capped connector with siblings on the global cap. An
-                  // override the registry already warned about at startup is dropped
-                  // here, so the connector simply inherits `globalCap`.
                   const cap = resolveMaxResultBytes(resolved.connector.maxResultBytes, globalCap);
                   const results: ResultStash = {
                     secrets,
@@ -1316,8 +1054,6 @@ function metaToolsForRequest(
                     set: authMethod((id: string, value: string[], ttlSeconds: number) =>
                       registryProgram(registry, "stashResult", id, value, ttlSeconds),
                     ),
-                    // The catalog entry, never `toolName`: a record names a tool
-                    // only through the grammar check (src/operator-record.ts).
                     warn: () =>
                       logFailure(
                         registry.contextFor(resolved.connector.id, baseUrl, requestScope).logger,
@@ -1363,8 +1099,6 @@ function metaToolsForRequest(
                       ];
                     }
                     const guarded = yield* upwardStep(guardContent(content, results, cap, format));
-                    // Native blocks and bounded previews are the result. A format-only
-                    // structuredContent hides them in clients that prefer that field.
                     guarded.result._meta = meta;
                     return processed(guarded.result, guarded.truncated);
                   }
@@ -1382,13 +1116,9 @@ function metaToolsForRequest(
         const structuredRecovery = outcome.error.nextAction !== undefined;
         const recoveryRequired =
           structuredRecovery ||
-          // Sanitized `unavailable` diagnostics ride the structured shape too;
-          // the plain-text path would drop them.
           outcome.error.details !== undefined ||
-          // So does a conflict's `current`: where things stand is the retry.
           outcome.error.current !== undefined ||
           ["auth_required", "invalid_args", "input_required_unsupported"].includes(outcome.error.code);
-        // Every mode carries the complete repair envelope in both MCP forms.
         const makeFailedResult = (account?: ConnectorAccount) =>
           jsonResult({
             ok: false,
@@ -1411,8 +1141,6 @@ function metaToolsForRequest(
           ].find((result) => !overCap({ ...result, isError: true }));
         };
         let failedResult = withAccount() ?? makeFailedResult();
-        // Errors repeat in text and structuredContent. Account for
-        // both copies and JSON escaping when the bounded provider reason is large.
         if (!recoveryRequired) {
           const { message } = outcome.error;
           let budget = 2 * MAX_TOOL_ERROR_BYTES;
@@ -1476,7 +1204,6 @@ function metaToolsForRequest(
             };
           }
           const text = yield* upwardStep(authInvoke<string>(skills, "text", [args.name, args.file]));
-          // Guidance is text-only: a structured copy would double every fetch on the wire (result-representation).
           return { content: [{ type: "text", text }] };
         } catch (error) {
           if (error instanceof SkillLookupError) return toolError(skillLookupRecovery(error.message));
@@ -1532,8 +1259,6 @@ function metaToolsForRequest(
 
     callDestructiveTool: authMethod((args: DestructiveCallArgs) =>
       authFlow<ToolResult>(function* () {
-        // `reason` is read by the host's approval view and stops there — runCall
-        // forwards only the call arguments, so it never reaches the connector.
         return (yield* upwardStep(authCall<RunCallOutcome>(runCall, [args, "call_destructive_tool"]))).toolResult;
       }),
     ),
@@ -1544,8 +1269,6 @@ function metaToolsForRequest(
         options: { signal?: AbortSignal | undefined; onStage?: (stage: ResultReadStage) => void } = {},
       ) =>
         authFlow<ToolResult>(function* () {
-          // Defense for in-process callers too: guest paging validates these domains
-          // before calling here, while internal consumers may call readResult directly.
           if (args.maxBytes !== undefined && !isValidMaxResultBytes(args.maxBytes)) {
             return resultError(
               `Invalid maxBytes ${args.maxBytes}: must be a whole number of bytes ` +
@@ -1571,9 +1294,6 @@ function metaToolsForRequest(
             }),
             isError: true,
           });
-          // `false` is a storage failure — retryable, and distinct from an id that
-          // is simply gone. Every key a page touches answers the same way, so a
-          // backend that dies halfway through a multi-chunk page says so.
           const read = authMethod((key: string) =>
             authFlow<string | false | null>(function* () {
               options.onStage?.("result storage");
@@ -1584,8 +1304,6 @@ function metaToolsForRequest(
               } catch {
                 value = false;
               }
-              // A storage driver may finish its pending read after cancellation. No
-              // subsequent chunk read or decode may start when that happens (INV-7).
               options.signal?.throwIfAborted();
               return value;
             }),
@@ -1729,8 +1447,6 @@ function metaToolsForRequest(
             )
               return denied();
             if (args.page !== undefined) {
-              // At least one complete UTF-8 codepoint per nominal window. Adjacent
-              // pages align both edges backwards, so no character repeats or vanishes.
               const width = Math.max(4, maxBytes);
               requestedOffset = Math.min(total, Math.min(args.page, Math.ceil(total / width)) * width);
             }
@@ -1746,14 +1462,11 @@ function metaToolsForRequest(
                   : yield* upwardStep(authCall<string | false | null>(read, [resultKeys.chunk(args.id, index)]));
               if (encoded === false) return unavailableResult();
               if (encoded === null) {
-                // A chunk expired or was evicted under its own header; the id can no
-                // longer serve this range, and inventing U+0000 filler would be worse.
                 return toolError(
                   utilityRecovery("not_found", `Unknown or expired result id "${boundedEchoText(args.id, 96)}"`),
                 );
               }
               const chunkStart = index * chunkBytes;
-              // Both bounds are chunk-local.
               const from = Math.max(start, chunkStart) - chunkStart;
               const to = Math.min(end, chunkStart + chunkBytes, total) - chunkStart;
               const binary = atob(
@@ -1767,18 +1480,7 @@ function metaToolsForRequest(
               }
             }
           }
-          // Validated above, so no coercion is needed here — only alignment. A
-          // client that computes its own offsets can land inside a multi-byte
-          // character, which would decode as U+FFFD; the offset actually served is
-          // the boundary at or before it, and it is what the response reports back
-          // as `offset`.
           const offset = start + alignStartToCharBoundary(bytes, requestedOffset - start);
-          // Both sides of `maxBytes` are validated by now — the argument above, the
-          // cap at intake — so `offset + maxBytes` always reaches past `offset`.
-          // Align the slice end to a codepoint boundary so a multi-byte char is
-          // never split across pages (which would emit U+FFFD on both sides).
-          // `nextOffset` is this aligned end, so it is a valid boundary for the
-          // next call and paging reassembles the original byte-for-byte.
           const end =
             args.page === undefined
               ? start + alignEndToCharBoundary(bytes, offset - start, offset - start + maxBytes, total - start)
@@ -1789,10 +1491,6 @@ function metaToolsForRequest(
                 );
           const slice = dec.decode(bytes.subarray(offset - start, end - start));
           const hasMore = end < total;
-          // The same notice-first shape as a truncated call: one line of header,
-          // then the page as raw text. A JSON `text` field escaped every quote and
-          // newline in the page — a second layer over JSON payloads — which
-          // inflated pages past the size clients accept and made them hard to read.
           const pageHeader = {
             resultId: args.id,
             offset,
@@ -1836,8 +1534,7 @@ function metaToolsForRequest(
   };
 }
 
-// opencode's code mode shows only a description's first line, cut at 120
-// characters (https://github.com/anomalyco/opencode/issues/63603).
+// Upstream: https://github.com/anomalyco/opencode/issues/63603 opencode's code mode shows only a description's first line, cut at 120 characters
 const SEARCH_DESC = (readOnly: boolean, program: string) =>
   `${readOnly ? `Find an address and schema in this read-only catalog; search reads inside ${program}.` : `Find a tool's address and schema in the catalog, mainly a write for ${META_ROUTES.write}; read work: ${program}.`}
 ${readOnly ? "Writes show callable: false; this endpoint refuses them. " : ""}Use 2–4 action/object terms and includeSchemas="compact"; set connector when known. Empty query browses. safety filters classification. Read catalogErrors and any absence before choosing a tool. While hasMore is true, repeat with the same filters and offset: nextOffset.`;
@@ -1846,13 +1543,11 @@ const CALL_DESC = (readOnly: boolean, program: string) =>
 Use the catalog classification. call_tool accepts reads. Unclassified tools default to writes unless reviewed by the deployment.${readOnly ? " Writes are refused here." : ""} Retained output may have nextAction.`;
 const CALL_DESTRUCTIVE_DESC = `Run one permitted write at a known connector.tool address.
 Check the tool's schema and consequences, then optionally include a short reason for the human reviewer; it grants nothing and is not sent downstream. Never resend a write to see its output.`;
-/** A read-only endpoint keeps the six-tool surface, so this tool says why it never writes here. */
 const CALL_DESTRUCTIVE_READ_ONLY_DESC = `This read-only endpoint refuses every write sent here; run reads with ${META_ROUTES.read} or ${META_ROUTES.program} instead.
 Search and describe list writes with callable: false; a read sent here still runs.`;
 const AUTHORIZE_DESC = `Request a connector's sign-in or credential handoff.
 Use after auth_required or downstream_oauth_required when the error carries no link, or for a fresh link; an error's authorizationUrl or operatorUrl needs no call. Returns an OAuth or credential handoff, or required configuration. A configured credential reports presence only: if a call just failed on authentication or configuration, give the retained handoff to the operator; otherwise proceed with the call. force=true restarts OAuth when the verified user opens the /connect URL. Never accepts credentials.`;
 const NATIVE_GRANTED_MAX_BYTES = 1_024;
-/** Source ids and descriptions in the `skills` description; configuration only. */
 const SKILL_SOURCES_MAX_BYTES = 600;
 const SKILLS_DESC = (connectorGuides: boolean, sources: readonly { id: string; description: string | undefined }[]) =>
   (connectorGuides
@@ -1865,37 +1560,21 @@ const SKILLS_DESC = (connectorGuides: boolean, sources: readonly { id: string; d
         SKILL_SOURCES_MAX_BYTES,
       )}.`);
 
-/**
- * Sentences appended to a meta-tool description only when this connection
- * actually has connector guides. Tool descriptions are always-loaded context,
- * so a deployment with no guides gets every base description unchanged rather
- * than paying for text about a feature it does not use.
- *
- * Registration is per connection and reads the configured connector set.
- */
 const GUIDE_NOTES = {
   search: " guideRequired: true is advisory: fetch its named guide first.",
   destructive: " Fetch any connector guide discovery names first.",
 } as const;
 
-/** `base`, plus its guide note when any VISIBLE connector carries a guide. */
 function describedFor(registry: RegistryView, base: string, note: keyof typeof GUIDE_NOTES): string {
   return hasConnectorGuides(registry.listConnectors()) ? base + GUIDE_NOTES[note] : base;
 }
 
-/**
- * Connecta refuses downstream tools that are not explicitly annotated
- * read-only, so its own meta-tools must carry the same hints — otherwise a
- * host that gates on annotations prompts for every search, and a connecta
- * aggregated behind another connecta would be refused by its own policy.
- */
 const READ_ONLY_REMOTE = {
   readOnlyHint: true,
   destructiveHint: false,
   openWorldHint: true,
 } as const;
 
-/** Read-only and served entirely from connecta's own storage. */
 const READ_ONLY_LOCAL = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -1904,7 +1583,6 @@ const READ_ONLY_LOCAL = {
 } as const;
 
 const CALL_INPUT_SCHEMA = {
-  // Error text only: neither message reaches the advertised schema or widens what is accepted.
   address: z
     .string({ error: 'expected a string such as "connector.tool". Send { address, args }.' })
     .meta({ "x-mcp-header": "Address" }),
@@ -1914,10 +1592,6 @@ const CALL_INPUT_SCHEMA = {
   diagnostics: z.boolean().optional(),
 };
 
-// The six input schemas, built once at module scope so their JSON Schema is
-// derived once per process (see advertisedSchema). Nothing here may read
-// deployment configuration or the request's identity: anything that varies
-// belongs in the per-registration description instead.
 const SKILLS_INPUT = advertisedInputSchema(z.object({ name: z.string().optional(), file: z.string().optional() }));
 
 const SEARCH_INPUT = advertisedInputSchema(
@@ -1932,7 +1606,6 @@ const SEARCH_INPUT = advertisedInputSchema(
   }),
 );
 
-/** MCP's own `tools/call` spells these `name` and `arguments`; say so at the point of failure. */
 const CALL_SHAPE = {
   error: (issue: { code?: string | undefined; keys?: readonly string[] | undefined }) =>
     issue.code === "unrecognized_keys"
@@ -1946,10 +1619,6 @@ const CALL_DESTRUCTIVE_INPUT = advertisedInputSchema(
   z.strictObject(
     {
       ...CALL_INPUT_SCHEMA,
-      // Bounded above, but with no lower bound: a model that sends `""` or
-      // whitespace has written no reason, and failing an entire consequential
-      // call over a cosmetic field the host merely displays is the wrong
-      // trade. It is normalized to absent in the handler instead.
       reason: z.string().max(500).optional(),
     },
     CALL_SHAPE,
@@ -2080,8 +1749,6 @@ export function registerMetaTools(
         : AUTHORIZE_DESC,
       inputSchema: AUTHORIZE_INPUT,
       outputSchema: AUTHORIZE_OUTPUT,
-      // Starts (or with force, resets) a downstream OAuth flow — it changes
-      // stored connector auth state, so it is deliberately not read-only.
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -2133,8 +1800,6 @@ export function registerMetaTools(
         ),
       );
     }
-    // A native call is the call_tool or call_destructive_tool call it names,
-    // run exactly as those two tools run it below.
     return authMethod((route, call, request) => {
       bindRequest(request);
       const run = authMethod(() =>
@@ -2183,9 +1848,6 @@ export function registerMetaTools(
       description: CALL_DESC(ctx.readOnly === true, routeProgram),
       inputSchema: CALL_INPUT,
       ...directResultMeta,
-      // Default mode returns native content, so no structured result is promised.
-      // call_tool admits only tools that are themselves explicitly read-only;
-      // anything else is refused and routed to call_destructive_tool.
       annotations: READ_ONLY_REMOTE,
     },
     authMethod(
@@ -2244,11 +1906,6 @@ export function registerMetaTools(
       ) =>
         authFlow<InputRequiredResult | ToolResult>(function* () {
           bindRequest(request);
-          // `reason` is the host's to display and connecta's to keep out of the
-          // downstream call, so this destructuring is the whole of its handling:
-          // nothing below reads it. Dropping it is also what makes an empty or
-          // whitespace-only one "absent" rather than a validation failure — there
-          // is no field left for it to be absent from.
           const { reason: _hostContext, ...call } = args as DestructiveCallArgs;
           return yield* upwardStep(
             ctx.authElicitation

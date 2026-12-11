@@ -470,6 +470,12 @@ describe("execute_read_code across endpoints", () => {
     const readers = await names("/agent/readers", bot);
     expect(readers).toHaveLength(6);
     expect(readers).not.toContain("execute_read_code");
+    expect(
+      (await tools("/agent/readers", bot)).find((tool) => tool.name === "execute_code")?.annotations,
+    ).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
     expect(await facts("/agent/readers", bot)).toMatchObject({ executeReadCode: false, readOnly: true });
     expect(await names("/agent/lean", bot)).not.toContain("execute_read_code");
     expect(await facts("/agent/lean", bot)).toMatchObject({ surface: "native", executeReadCode: false });

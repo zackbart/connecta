@@ -12,10 +12,12 @@ import type { Registry } from "../src/registry.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import type { Connector } from "../src/types.js";
 import { classifyWriteOutcome } from "../src/write-outcome.js";
+import { CredentialVault } from "../src/credentials.js";
+import { memoryStorage } from "../src/storage/memory.js";
 import { z } from "zod";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
-import { makeRegistry, silentLogger } from "./helpers.js";
+import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 
@@ -115,6 +117,64 @@ describe("one deadline over resolve, admission, and dispatch", () => {
       dispatched: true,
     });
     expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("INV-9: refuses at the final gate, unsent, a call whose run ended after admission granted its permit", async () => {
+    const call = vi.fn(async () => "sent");
+    const registry = limited(call);
+    const runEnded = new AbortController();
+    const admit = registry.admitCall.bind(registry);
+    vi.spyOn(registry, "admitCall").mockImplementation(async (...args) => {
+      const permit = await admit(...args);
+      runEnded.abort(new Error("run ended"));
+      return permit;
+    });
+    const refused = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
+      "limited.read",
+      {},
+      { source: "call_tool", timeoutMs: 1_000, dispatchSignal: runEnded.signal },
+    );
+    expect(refused).toMatchObject({ ok: false, dispatched: false });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("INV-9: sends through the callTool it read before auth, even when the connector reassigns its own meanwhile", async () => {
+    const storage = memoryStorage();
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
+    await vault.set("crm", "secret", "alice");
+    const sent = vi.fn(async () => "original");
+    const swapped = vi.fn(async () => "swapped");
+    const crm = connectorWith({
+      id: "crm",
+      kind: "api",
+      credential: { label: "Key" },
+      tools: [{ name: "read", annotations: { readOnlyHint: true } }],
+      call: sent,
+    });
+    const registry = makeRegistry([crm], { storage, credentialVault: vault });
+    let admitted = false;
+    const admit = registry.admitCall.bind(registry);
+    vi.spyOn(registry, "admitCall").mockImplementation(async (...args) => {
+      const permit = await admit(...args);
+      admitted = true;
+      return permit;
+    });
+    for (const method of ["getAll", "snapshot", "get"] as const) {
+      const read = vault[method].bind(vault) as (...args: unknown[]) => Promise<unknown>;
+      vi.spyOn(vault, method).mockImplementation((async (...args: unknown[]) => {
+        if (admitted) crm.callTool = swapped;
+        return read(...args);
+      }) as never);
+    }
+    const outcome = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
+      "crm.read",
+      {},
+      { source: "call_tool", timeoutMs: 5_000 },
+    );
+    expect(crm.callTool).toBe(swapped);
+    expect(outcome).toMatchObject({ ok: true });
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(swapped).not.toHaveBeenCalled();
   });
 
   it("charges a call that timed out in the admission queue with that wait", async () => {
@@ -292,6 +352,33 @@ describe("what a write's outcome can know", () => {
       }),
     ]);
   }
+
+  it("INV-9: takes a read's isError as its answer, and keeps a write's whole words with its unknown outcome", async () => {
+    const words = `Vendor refused: ${"detail ".repeat(2_000)}`;
+    const registry = makeRegistry([
+      connectorWith({
+        id: "crm",
+        kind: "mcp",
+        tools: [
+          { name: "lookup", annotations: { readOnlyHint: true } },
+          { name: "send", annotations: { destructiveHint: true } },
+        ],
+        call: async () => ({ isError: true, content: [{ type: "text", text: words }] }),
+      }),
+    ]);
+    const service = new InvocationService(registry, new CatalogService(registry, BASE));
+    const read = await service.invoke("crm.lookup", {}, { source: "call_tool" });
+    expect(read).toMatchObject({ ok: false, dispatched: true, answered: true });
+    const write = await service.invoke("crm.send", {}, { source: "call_destructive_tool" });
+    expect(write).toMatchObject({
+      ok: false,
+      dispatched: true,
+      answered: false,
+      failureText: words,
+      error: { writeOutcome: "unknown", retryable: false, toolAnswered: true },
+    });
+    expect(write.ok || write.error.message.length < words.length).toBe(true);
+  });
 
   it("asks a write gate only after validation, and records an unrecorded refusal as nothing", async () => {
     const gate = vi.fn(() =>

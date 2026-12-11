@@ -505,3 +505,24 @@ it.each([[Array.from({ length: 500 }, (_, i) => `x:{value}/literal${i}!`), "reso
     expect(JSON.stringify(status)).not.toContain(templates[0]);
   },
 );
+
+it("reads a resource diagnostics cannot measure, counting its bytes as zero instead of failing the read", async () => {
+  const { connector } = fixture({
+    readResource: vi.fn(async (uri: string) => ({
+      contents: [{ uri, mimeType: "text/plain", text: "manual", _meta: { revision: 1n } }],
+    })),
+  });
+  const output = await createExecuteTool(
+    makeRegistry([connector]),
+    BASE,
+    scriptedExecutor(async (fns) => {
+      await required(fns.read)(qualified("docs"));
+      return "read";
+    }),
+    silentLogger,
+  )({ code: "async () => null", diagnostics: true });
+  expect(output.structuredContent).toMatchObject({
+    result: "read",
+    diagnostics: { operations: [{ operation: "read", count: 1, failures: 0, resultBytes: 0 }] },
+  });
+});

@@ -128,6 +128,73 @@ describe("meta-tool input schemas", () => {
     }
   });
 
+  it("hints discovery and call_tool read-only, and authorize_connector neither read-only nor destructive", async () => {
+    const app = makeDeployment({ executor: stubExecutor, readOnly: false });
+    try {
+      const body = await readJsonRpc(await mcpRpc(app, "tools/list", {}, { token: TOKEN }));
+      const annotations = Object.fromEntries(
+        (body.result.tools as Array<{ name: string; annotations?: object }>).map((tool) => [
+          tool.name,
+          tool.annotations,
+        ]),
+      );
+      for (const name of ["search_tools", "call_tool"])
+        expect(annotations[name], name).toMatchObject({
+          readOnlyHint: true,
+          destructiveHint: false,
+          openWorldHint: true,
+        });
+      expect(annotations.authorize_connector).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("names connector guides in discovery and write descriptions only while a visible connector has one", async () => {
+    const reader = (usageGuide?: { content: string; required: boolean }) =>
+      api("crm", {
+        description: "Customer records",
+        ...(usageGuide ? { usageGuide } : {}),
+        tools: [
+          { name: "read", description: "Read one record", annotations: { readOnlyHint: true }, handler: () => 1 },
+        ],
+      });
+    for (const guided of [false, true]) {
+      const app = makeDeployment({
+        executor: stubExecutor,
+        readOnly: false,
+        connectors: [reader(guided ? { content: "# Guide\n\nRead first.", required: true } : undefined)],
+      });
+      try {
+        const body = await readJsonRpc(await mcpRpc(app, "tools/list", {}, { token: TOKEN }));
+        const description = (name: string) =>
+          (body.result.tools as Array<{ name: string; description: string }>).find((tool) => tool.name === name)!
+            .description;
+        expect(description("search_tools").includes("guideRequired: true is advisory"), String(guided)).toBe(guided);
+        expect(description("call_destructive_tool").includes("Fetch any connector guide"), String(guided)).toBe(guided);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
+  it("advertises in execute_code the emit budgets the deployment configured", async () => {
+    const app = makeDeployment({
+      executor: stubExecutor,
+      readOnly: false,
+      execute: { maxEmittedBytes: 123_456, maxEmittedBlocks: 7 },
+    });
+    try {
+      const body = await readJsonRpc(await mcpRpc(app, "tools/list", {}, { token: TOKEN }));
+      const described = (body.result.tools as Array<{ name: string; description: string }>).find(
+        (tool) => tool.name === "execute_code",
+      )!.description;
+      expect(described).toContain("7 blocks/123456 bytes");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("drops a host's wait_for_previous from every call and still refuses unknown keys", async () => {
     const app = makeDeployment({ executor: stubExecutor, readOnly: false, connectors: [calcApi()] });
     const cases: Record<string, Record<string, unknown>> = {
