@@ -2129,28 +2129,35 @@ describe("the token operation window", () => {
   };
 
   it.each(Object.keys(stalledRemovals))(
-    "%s starts no storage call and reports no success once its window's timer fires, even after the clock steps back",
+    "%s starts no storage call and reports no success once its window's timer fires, whatever either clock reads",
     async (name) => {
       const removal = stalledRemovals[name]!;
       const [index, call] = removal.stall;
       const base = await removal.base();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
-      const drive = removal.drive(base);
-      const { calls, storage } = intercepted(base, (storageCall, proceed) => {
-        if (storageCall.index !== index) return drive(storageCall, proceed);
-        vi.setSystemTime(Date.now() - 1_000);
-        return never();
-      });
-      const outcome = track(removal.start(storage));
-      await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
-      expect(calls[index]!.startsWith(call), calls.join("\n")).toBe(true);
-      await vi.advanceTimersByTimeAsync(1_999);
-      expect(outcome.settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
-      expect(calls, calls.join("\n")).toHaveLength(index + 1);
-      expect(Object.hasOwn(outcome, "value")).toBe(false);
-      expect(codeOf(outcome.error)).toBe(removal.code);
+      const elapsed = performance.now.bind(performance);
+      let lagging: { mockRestore: () => void } | undefined;
+      try {
+        const drive = removal.drive(base);
+        const { calls, storage } = intercepted(base, (storageCall, proceed) => {
+          if (storageCall.index !== index) return drive(storageCall, proceed);
+          vi.setSystemTime(Date.now() - 1_000);
+          lagging = vi.spyOn(performance, "now").mockImplementation(() => elapsed() - 1);
+          return never();
+        });
+        const outcome = track(removal.start(storage));
+        await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
+        expect(calls[index]!.startsWith(call), calls.join("\n")).toBe(true);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(outcome.settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
+        expect(calls, calls.join("\n")).toHaveLength(index + 1);
+        expect(Object.hasOwn(outcome, "value")).toBe(false);
+        expect(codeOf(outcome.error)).toBe(removal.code);
+      } finally {
+        lagging?.mockRestore();
+      }
     },
   );
 
