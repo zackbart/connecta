@@ -588,7 +588,6 @@ export const PENDING = [
   "src/github-skills.ts",
   "src/guest-functions.ts",
   "src/inbound-credential.ts",
-  "src/index.ts",
   "src/node.ts",
   "src/operator-ui/app/components/credential-form.ts",
   "src/operator-ui/app/pages/connector-auth.ts",

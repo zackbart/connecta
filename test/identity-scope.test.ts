@@ -1291,6 +1291,67 @@ describe("pools serve exactly their tools", () => {
     await c.close();
   });
 
+  it("INV-11: refuses a pool whose name, tools, connectors, static tools or members cannot serve, and admits remote addresses until their catalog loads", async () => {
+    const remote: Connector = {
+      id: "remote",
+      listTools: async () => [{ name: "read", annotations: { readOnlyHint: true } }],
+      callTool: async () => ({ ok: true }),
+    };
+    const build = (pools: Record<string, unknown>) => () =>
+      deployment({ connectors: [...teamConnectors(), remote], pools: pools as never });
+    const refusals: Array<[Record<string, unknown>, string]> = [
+      [{ team: "wiki" }, "ConnectaConfig.pools.team must be an object."],
+      [
+        { team: { tools: "wiki", members: ["bob"] } },
+        "ConnectaConfig.pools.team.tools must be an array of connector ids or connector.tool addresses.",
+      ],
+      [{ team: { tools: ["wiki"] } }, "ConnectaConfig.pools.team.members is required"],
+      [{ team: { tools: ["wiki"], members: "bob" } }, "ConnectaConfig.pools.team.members must be an array"],
+      [
+        { team: { tools: ["wiki"], members: ["bob"], memebers: [] } },
+        "Unknown Connecta configuration option:\n- ConnectaConfig.pools.team.memebers",
+      ],
+      [
+        { Team: { tools: ["wiki"], members: ["bob"] } },
+        'ConnectaConfig.pools: pool name "Team" must match [a-z0-9_-]+',
+      ],
+      [
+        { team: { tools: ["Wiki"], members: ["bob"] } },
+        "ConnectaConfig.pools.team: tools must be connector ids or connector.tool addresses",
+      ],
+      [{ team: { tools: ["ghost"], members: ["bob"] } }, 'ConnectaConfig.pools.team: unknown connector "ghost"'],
+      [{ team: { tools: ["ghost.read"], members: ["bob"] } }, 'ConnectaConfig.pools.team: unknown connector "ghost"'],
+      [
+        { team: { tools: ["wiki.nope"], members: ["bob"] } },
+        'ConnectaConfig.pools.team: connector "wiki" has no tool "nope"',
+      ],
+      [
+        { team: { tools: [], members: ["bob"] } },
+        "ConnectaConfig.pools.team: a pool must name at least one connector or tool",
+      ],
+      [{ team: { tools: ["wiki"], members: [] } }, "ConnectaConfig.pools.team.members is empty"],
+      [
+        { team: { tools: ["wiki"], members: ["bob", "bob"] } },
+        "ConnectaConfig.pools.team.members[1] repeats an earlier member.",
+      ],
+      [
+        { team: { tools: ["wiki"], members: ["agent:ghost"] } },
+        'ConnectaConfig.pools.team.members[0] names agent "ghost", which ConnectaConfig.agents does not declare.',
+      ],
+    ];
+    for (const [pools, message] of refusals) expect(build(pools), message).toThrow(message);
+    const admitted = build({ team: { tools: ["remote.anything"], members: ["bob"] } })();
+    expect(admitted.describeConfig().pools[0]).toMatchObject({ name: "team" });
+    for (const address of ["remote.anything", "remote.read"]) {
+      const call = await rpc(admitted, "/mcp", "bob", "call_tool", { address, args: {} });
+      expect(call.result.isError, address).toBe(true);
+    }
+    const matched = build({ team: { tools: ["remote.read"], members: ["bob"] } })();
+    const read = await rpc(matched, "/mcp", "bob", "call_tool", { address: "remote.read", args: {} });
+    expect(read.result.isError).toBeFalsy();
+    expect(read.result.content).toEqual([{ type: "text", text: JSON.stringify({ ok: true }) }]);
+  });
+
   it("INV-11: refuses write grants that name a whole connector, a missing tool, or a writable pool, and unlisted ids outside the pool (#1409)", () => {
     const pool = (fields: Record<string, unknown>) => () =>
       deployment({ pools: { team: { tools: ["wiki"], readOnly: true, members: ["bob"], ...fields } } });
@@ -1600,6 +1661,11 @@ describe("member references at construction", () => {
       'Connector("shared").members lists no maintainer and ui is unset, so no one can connect it.',
     );
     await restricted(["alice", "bob"], false)().close();
+    for (const connector of [
+      { ...personalOAuth("diary"), members: ["bob"] },
+      { ...teamConnectors()[1]!, members: ["bob"] },
+    ])
+      await build({ auth: users(), maintainers: ["alice"], connectors: [connector as Connector] })().close();
     const storage = memoryStorage();
     const c = createTestConnecta({
       connectors: [{ ...sharedOAuth(), members: ["bob"] }],
