@@ -971,6 +971,58 @@ describe("the QuickJS runtime inside the child", () => {
     expect(outcome.result).toEqual({ console: true, bridge: [], log: "undefined", call: "undefined" });
   });
 
+  it("gives the guest no network, process, timer or module access", async () => {
+    const outcome = await finished(`async () => {
+      const names = ["console", "fetch", "XMLHttpRequest", "WebSocket", "require", "process", "std", "os", "Deno", "Bun",
+        "setTimeout", "setInterval", "setImmediate", "scriptArgs"];
+      let imported;
+      try { await import("node:fs"); imported = "loaded"; } catch (error) { imported = String(error); }
+      return { present: names.filter((name) => typeof globalThis[name] !== "undefined"), imported };
+    }`);
+    expect(outcome.result).toEqual({
+      present: ["console"],
+      imported: "ReferenceError: could not load module 'node:fs'",
+    });
+  });
+
+  it("gives each provider one frozen lazy namespace whose members fail closed at the host unless the provider owns them", async () => {
+    const outcome = await finished(
+      `async () => {
+        const outcomes = [];
+        for (const name of ["get", "nope", "constructor", "toString", "hasOwnProperty"]) {
+          try { outcomes.push([name, typeof host[name], await host[name](1)]); }
+          catch (error) { outcomes.push([name, typeof host[name], error.message]); }
+        }
+        return { keys: Reflect.ownKeys(host), frozen: Object.isFrozen(host), outcomes };
+      }`,
+      [{ name: "host", fns: { get: async (value: unknown) => ({ got: value }) } }],
+    );
+    expect(outcome.result).toEqual({
+      keys: [],
+      frozen: true,
+      outcomes: [
+        ["get", "function", { got: 1 }],
+        ["nope", "function", "Unknown function host.nope"],
+        ["constructor", "function", "Unknown function host.constructor"],
+        ["toString", "function", "Unknown function host.toString"],
+        ["hasOwnProperty", "function", "Unknown function host.hasOwnProperty"],
+      ],
+    });
+  });
+
+  it("evaluates a prelude whose size does not grow with a provider's tool count", async () => {
+    const evalCode = vi.spyOn(QuickJSContext.prototype, "evalCode");
+    const preludeLength = async (tools: number) => {
+      evalCode.mockClear();
+      const fns = Object.fromEntries(Array.from({ length: tools }, (_, index) => [`tool${index}`, async () => index]));
+      expect(await finished(`async () => host.tool0()`, [{ name: "host", fns }])).toEqual({ result: 0 });
+      const scripts = evalCode.mock.calls.map(([code]) => code).filter((code) => code.includes("globalThis.__call"));
+      expect(scripts).toHaveLength(1);
+      return scripts[0]!.length;
+    };
+    expect(await preludeLength(1_000)).toBe(await preludeLength(1));
+  });
+
   it("rejects a guest's host call with a native guest Error and keeps its typed failure whatever the guest edits", async () => {
     const failure = new InvocationFailure({ code: "invalid_args", message: "Refused by the host.", retryable: false });
     const outcome = await finished(
