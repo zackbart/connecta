@@ -1771,6 +1771,224 @@ describe("the token operation window", () => {
     expect(codeOf(outcome.error)).toBe("outcome_unknown");
   });
 
+  it("with a request deadline of Infinity, ends at the two-second bound", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { calls, storage } = intercepted(memoryStorage(), ({ method, key }, proceed) =>
+      method === "compareAndSet" && key === SIMON_SLOT ? never() : proceed(),
+    );
+    const outcome = track(
+      new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon", "operator", {
+        deadline: Number.POSITIVE_INFINITY,
+      }),
+    );
+    await vi.waitFor(() => expect(calls.at(-1)).toBe(`compareAndSet ${SIMON_SLOT}`), { interval: 0 });
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(outcome.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
+    expect(codeOf(outcome.error)).toBe("outcome_unknown");
+  });
+
+  const deadlineOperations: Record<
+    string,
+    {
+      message: string;
+      setup: () => Promise<{ base: KVStorage; keeps: (base: KVStorage) => Promise<void> }>;
+      start: (storage: KVStorage, deadline: number) => Promise<unknown>;
+      success: Record<string, unknown>;
+    }
+  > = {
+    rotate: {
+      message: "Rotation outcome unknown: no secret was returned, so rotate again for a replacement",
+      setup: async () => {
+        const base = memoryStorage();
+        const { token } = await new AccessTokenManager(base, { agents: ["simon"] }).rotate("simon");
+        return {
+          base,
+          keeps: async (after) =>
+            expect(await admits(new AccessTokenManager(after, { agents: ["simon"] }), token)).toBe(true),
+        };
+      },
+      start: (storage, deadline) =>
+        new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon", "operator", { deadline }),
+      success: { token: expect.stringMatching(/^cta_/u), agent: { state: "issued" } },
+    },
+    revoke: {
+      message: "Revocation outcome unknown; revoke again",
+      setup: async () => {
+        const base = memoryStorage();
+        const { token } = await new AccessTokenManager(base, { agents: ["simon"] }).rotate("simon");
+        return {
+          base,
+          keeps: async (after) =>
+            expect(await admits(new AccessTokenManager(after, { agents: ["simon"] }), token)).toBe(true),
+        };
+      },
+      start: (storage, deadline) =>
+        new AccessTokenManager(storage, { agents: ["simon"] }).revoke("simon", { deadline }),
+      success: { state: "revoked" },
+    },
+    adopt: {
+      message: "Adoption outcome unknown; run the same adoption again",
+      setup: async () => ({
+        base: await legacyStorage(),
+        keeps: async (after) => {
+          const manager = new AccessTokenManager(after, { agents: ["legacy"] });
+          expect((await manager.unboundTokens()).map(({ id }) => id)).toContain(fixture.unbound.accessToken.id);
+          await expect(manager.adopt(fixture.unbound.accessToken.id, "legacy")).resolves.toMatchObject({
+            state: "issued",
+          });
+          expect(await admits(manager, fixture.unbound.token)).toBe(true);
+        },
+      }),
+      start: (storage, deadline) =>
+        new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy", {
+          deadline,
+        }),
+      success: { state: "issued" },
+    },
+  };
+  const unusableDeadlines: Array<[kind: string, deadline: () => unknown]> = [
+    ["NaN", () => Number.NaN],
+    ["a string", () => "tomorrow"],
+    ["a numeric string", () => String(Date.now() + 60_000)],
+    ["null", () => null],
+    ["a Date", () => new Date(Date.now() + 60_000)],
+    ["a bigint", () => BigInt(Date.now() + 60_000)],
+  ];
+  const attempt = async (name: string, deadline: unknown) => {
+    const operation = deadlineOperations[name]!;
+    const { base, keeps } = await operation.setup();
+    const before = await snapshot(base);
+    const { calls, storage } = intercepted(base, (_call, proceed) => proceed());
+    const error = await operation.start(storage, deadline as number).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    return { base, before, calls, error, keeps, message: operation.message };
+  };
+
+  it.each(
+    Object.keys(deadlineOperations).flatMap((name) =>
+      unusableDeadlines.map(([kind, deadline]) => ({ name, kind, deadline })),
+    ),
+  )(
+    "$name: a deadline that is $kind is refused with a TypeError before any storage call, and the current token keeps its standing",
+    async ({ name, deadline }) => {
+      const { base, before, calls, error, keeps } = await attempt(name, deadline());
+      expect(calls).toEqual([]);
+      expect(await snapshot(base)).toEqual(before);
+      expect(error).toBeInstanceOf(ConfigError);
+      expect(error).toMatchObject({ message: "deadline must be a time in epoch milliseconds" });
+      await keeps(base);
+    },
+  );
+
+  it.each(
+    Object.keys(deadlineOperations).flatMap((name) => [
+      { name, kind: "a millisecond ago", deadline: () => Date.now() - 1 },
+      { name, kind: "-Infinity", deadline: () => Number.NEGATIVE_INFINITY },
+    ]),
+  )(
+    "$name: a deadline that passed ($kind) reports outcome_unknown before any storage call, and the current token keeps its standing",
+    async ({ name, deadline }) => {
+      const { base, before, calls, error, keeps, message } = await attempt(name, deadline());
+      expect(calls).toEqual([]);
+      expect(await snapshot(base)).toEqual(before);
+      expect(error).toBeInstanceOf(AccessTokenError);
+      expect(error).toMatchObject({ code: "outcome_unknown", message });
+      await keeps(base);
+    },
+  );
+
+  it.each(
+    Object.keys(deadlineOperations).flatMap((name) => [
+      { name, kind: "a minute away", deadline: () => Date.now() + 60_000 },
+      { name, kind: "Infinity", deadline: () => Number.POSITIVE_INFINITY },
+    ]),
+  )("$name: a deadline $kind leaves the operation to complete", async ({ name, deadline }) => {
+    const operation = deadlineOperations[name]!;
+    const { base } = await operation.setup();
+    await expect(operation.start(base, deadline())).resolves.toMatchObject(operation.success);
+  });
+
+  const stalledRemovals: Record<
+    string,
+    {
+      base: () => Promise<KVStorage>;
+      drive: (base: KVStorage) => Drive;
+      start: (storage: KVStorage) => Promise<unknown>;
+      stall: [index: number, call: string];
+      code: string;
+    }
+  > = {
+    "rotate removing its own lookup after its lookup write stalls": {
+      base: async () => memoryStorage(),
+      drive: () => (_call, proceed) => proceed(),
+      start: (storage) => new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon"),
+      stall: [3, "set access-token:v1:lookup:"],
+      code: "outcome_unknown",
+    },
+    "rotate removing its own record after its lookup removal stalls": {
+      base: async () => memoryStorage(),
+      drive: (base) => async (call, proceed) => {
+        const value = await proceed();
+        if (call.index === 3) await new AccessTokenManager(base, { agents: ["simon"] }).rotate("simon");
+        return value;
+      },
+      start: (storage) => new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon"),
+      stall: [5, "compareAndSet access-token:v1:lookup:"],
+      code: "conflict",
+    },
+    "adopt removing its own record after its record write stalls": {
+      base: legacyStorage,
+      drive: () => (_call, proceed) => proceed(),
+      start: (storage) =>
+        new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy"),
+      stall: [6, "set access-token:v1:record:"],
+      code: "outcome_unknown",
+    },
+    "adopt reading its slot after the removal of its lost commit's record stalls": {
+      base: legacyStorage,
+      drive: (base) => async (call, proceed) => {
+        const value = await proceed();
+        if (call.index === 6)
+          await new AccessTokenManager(base, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy");
+        return value;
+      },
+      start: (storage) =>
+        new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy"),
+      stall: [8, "compareAndSet access-token:v1:record:"],
+      code: "outcome_unknown",
+    },
+  };
+
+  it.each(Object.keys(stalledRemovals))(
+    "%s starts no storage call and reports no success once its window's timer fires, even after the clock steps back",
+    async (name) => {
+      const removal = stalledRemovals[name]!;
+      const [index, call] = removal.stall;
+      const base = await removal.base();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const drive = removal.drive(base);
+      const { calls, storage } = intercepted(base, (storageCall, proceed) => {
+        if (storageCall.index !== index) return drive(storageCall, proceed);
+        vi.setSystemTime(Date.now() - 1_000);
+        return never();
+      });
+      const outcome = track(removal.start(storage));
+      await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
+      expect(calls[index]!.startsWith(call), calls.join("\n")).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(outcome.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
+      expect(calls, calls.join("\n")).toHaveLength(index + 1);
+      expect(Object.hasOwn(outcome, "value")).toBe(false);
+      expect(codeOf(outcome.error)).toBe(removal.code);
+    },
+  );
+
   it.each([
     ["rotate", "Rotation outcome unknown: no secret was returned, so rotate again for a replacement"],
     ["revoke", "Revocation outcome unknown; revoke again"],
