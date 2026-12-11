@@ -227,21 +227,35 @@ export function workerExecutor(options: WorkerExecutorOptions): AdmittingExecuto
         while (end > 0 && !tokenEnd(charCodeAt(text, end))) end--;
         return slice(text, 0, end);
       };
-      let name = "Error", message = "Program threw a value.", stack = "";
-      try {
-        if (typeof err === "string") message = prefix(err, 1000);
-        else if (err) {
-          if (typeof err.name === "string") name = prefix(err.name, 64);
-          if (typeof err.message === "string") message = prefix(err.message, 1000);
-          if (typeof err.stack === "string") stack = slice(err.stack, 0, 1000);
-        }
-      } catch {}
+      let name = "Error", message = "Program threw a value.", stack = "", frameLine;
+      if (typeof err === "string") message = prefix(err, 1000);
+      else if (isError(err)) {
+        name = nativeErrorName(prototypeOf(err));
+        const ownName = ownText(err, "name");
+        if (ownName !== undefined) name = prefix(ownName, 64);
+        const ownMessage = descriptor(err, "message");
+        if (!ownMessage) message = "";
+        else if (hasOwn(ownMessage, "value") && typeof ownMessage.value === "string") message = prefix(ownMessage.value, 1000);
+        try {
+          const ownStack = descriptor(err, "stack");
+          if (ownStack && hasOwn(ownStack, "value")) {
+            if (typeof ownStack.value === "string") stack = slice(ownStack.value, 0, 1000);
+          } else if (ownStack && hasOwn(ownStack, "get") && ownStack.get === stackGetter) {
+            const text = withPrepareStackTrace((_, sites) => { frameLine = guestFrameLine(sites); return ""; }, () => readStack(err));
+            if (frameLine === undefined && typeof text === "string") stack = slice(text, 0, 1000);
+          }
+        } catch {}
+      }
       const location = exec(/connecta-guest\\.js:(\\d+):\\d+/, stack);
-      return { result: undefined, error: message, logs: __logs, failure: {
-        name, ...(failureId ? { failureId } : {}), ...(location ? { line: toNumber(location[1]) - 1 } : {}),
+      const guestLine = typeof frameLine === "number" ? frameLine : location ? toNumber(location[1]) : undefined;
+      return settled({ result: undefined, error: message, logs: __logs, failure: {
+        name, ...(failureId ? { failureId } : {}), ...(guestLine !== undefined ? { line: guestLine - 1 } : {}),
         ...(err === timeoutError ? { timeout: { elapsedMs: ${timeoutMs}, deadlineMs: ${timeoutMs} } } : {})
-      } };`,
+      } });`,
               );
+              const completion = "return { result, logs: __logs };";
+              if (!isolated.includes(completion)) throw new Error("Worker completion contract changed.");
+              isolated = isolated.replace(completion, "return settled({ result, logs: __logs });");
               const preludes: string[] = [];
               let firstInitializer: string | undefined;
               for (const provider of hostProviders) {
@@ -301,6 +315,49 @@ const {
   race: Promise.race.bind(Promise), jsonParse: JSON.parse, jsonStringify: JSON.stringify,
   nativeConsole: console
 });
+const isError = Error.isError, descriptor = Object.getOwnPropertyDescriptor, prototypeOf = Object.getPrototypeOf;
+const defineProperty = Object.defineProperty, deleteProperty = Reflect.deleteProperty;
+const invoke = Function.prototype.call.bind(Function.prototype.call);
+const stackGetter = descriptor(new NativeError(), "stack").get;
+const readStack = (error) => invoke(stackGetter, error);
+const withPrepareStackTrace = (prepare, read) => {
+  const prior = descriptor(NativeError, "prepareStackTrace");
+  if (prior && (!hasOwn(prior, "value") || !prior.configurable)) return undefined;
+  defineProperty(NativeError, "prepareStackTrace", { __proto__: null, value: prepare, writable: true, configurable: true });
+  try {
+    return read();
+  } finally {
+    if (prior) defineProperty(NativeError, "prepareStackTrace", { __proto__: null, value: prior.value,
+      writable: prior.writable, enumerable: prior.enumerable, configurable: true });
+    else deleteProperty(NativeError, "prepareStackTrace");
+  }
+};
+const callSite = prototypeOf(withPrepareStackTrace((_, sites) => sites[0], () => new NativeError().stack));
+const fileName = Function.prototype.call.bind(callSite.getFileName);
+const lineNumber = Function.prototype.call.bind(callSite.getLineNumber);
+const guestFrameLine = (sites) => {
+  for (let i = 0; i < sites.length; i++) if (fileName(sites[i]) === "connecta-guest.js") return lineNumber(sites[i]);
+  return undefined;
+};
+const nativeErrors = freeze([
+  freeze([Error.prototype, "Error"]), freeze([TypeError.prototype, "TypeError"]),
+  freeze([SyntaxError.prototype, "SyntaxError"]), freeze([ReferenceError.prototype, "ReferenceError"]),
+  freeze([RangeError.prototype, "RangeError"]), freeze([EvalError.prototype, "EvalError"]),
+  freeze([URIError.prototype, "URIError"]), freeze([AggregateError.prototype, "AggregateError"])
+]);
+const nativeErrorName = (prototype) => {
+  for (let i = 0; i < nativeErrors.length; i++) if (prototype === nativeErrors[i][0]) return nativeErrors[i][1];
+  return "Error";
+};
+const ownText = (value, key) => {
+  const own = descriptor(value, key);
+  return own && hasOwn(own, "value") && typeof own.value === "string" ? own.value : undefined;
+};
+const inertResult = freeze({ __proto__: null,
+  then: freeze({ __proto__: null, value: undefined }),
+  [Symbol.dispose]: freeze({ __proto__: null, value: undefined })
+});
+const settled = (outcome) => defineProperties(outcome, inertResult);
 `;
               const binaryTagCheck = "(__CODEMODE_BINARY_TAG in value)";
               const binaryDataCheck = 'typeof value.data !== "string"';
