@@ -535,6 +535,11 @@ describe("operator log lines quote deployment names", () => {
   });
 
   const quoting = [
+    { code: 0x0a, escape: "\\n", control: true },
+    { code: 0x1f, escape: "\\u001f", control: true },
+    { code: 0x20 },
+    { code: 0x22, escape: '\\"' },
+    { code: 0x5c, escape: "\\\\" },
     { code: 0x7e },
     { code: 0x7f, escape: "\\u007f", control: true },
     { code: 0x85, escape: "\\u0085", control: true },
