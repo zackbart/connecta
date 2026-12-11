@@ -9,6 +9,7 @@ import { configureGuardedTransport } from "./guarded-transport.js";
 import { createNodeGuardedTransport } from "./http/node-transport.js";
 import { CONFIG_DEFAULTS } from "./config-defaults.js";
 import { ConfigError } from "./config-schema.js";
+import { closeRequestAdmission } from "./request-admission-close.js";
 
 const DEFAULT_MAX_BODY_BYTES = CONFIG_DEFAULTS.admission.requests.maxBodyBytes;
 const DEFAULT_MAX_IN_FLIGHT_BODY_BYTES = 64 * 1024 * 1024;
@@ -301,12 +302,15 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
         process.exit(1);
       }, timeoutMs);
       forced.unref?.();
-      const executorClose = connecta.close();
+      const exitDrained = (): void => {
+        clearTimeout(forced);
+        process.exit(0);
+      };
+      closeRequestAdmission(connecta);
       server.close(() => {
-        void Promise.allSettled([...pending, executorClose]).then(() => {
-          clearTimeout(forced);
-          process.exit(0);
-        });
+        void Promise.allSettled(pending)
+          .then(() => connecta.close())
+          .then(exitDrained, exitDrained);
       });
     };
     process.on("SIGTERM", () => shutdown("SIGTERM"));
