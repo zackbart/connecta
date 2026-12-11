@@ -2048,6 +2048,103 @@ describe("discovery on one clock", () => {
   });
 });
 
+describe("address recovery and the description budget", () => {
+  const BASE = "https://connecta.test";
+  const prose = (bytes: number) => `Lists notes. ${"word ".repeat(bytes)}`.slice(0, bytes);
+  const described = async (tools: ToolDef[], args: Parameters<CatalogService["describe"]>[0]) =>
+    new CatalogService(makeRegistry([connectorWith({ id: "crm", kind: "api", tools })]), BASE).describe(args);
+  const named = (name: string, description = "Reads one record"): ToolDef => ({
+    name,
+    description,
+    annotations: { readOnlyHint: true },
+  });
+  const failureOf = (entry: Awaited<ReturnType<typeof described>>[number]) =>
+    (entry as { errorDetails?: { suggestions?: string[]; nextAction?: { arguments: { query: string } } } })
+      .errorDetails;
+
+  it("suggests near names only, never a tool whose description repeats the attempted name", async () => {
+    const tools = [named("archive_note", "Use for widgetize workflows"), named("widgetiz")];
+    const [miss] = await described(tools, { address: "crm.widgetize" });
+    expect(failureOf(miss!)?.suggestions).toEqual(["crm.widgetiz"]);
+  });
+
+  it("breaks a suggestion tie by catalog order", async () => {
+    const [miss] = await described([named("note_b"), named("note_a")], { address: "crm.note_c" });
+    expect(failureOf(miss!)?.suggestions).toEqual(["crm.note_b", "crm.note_a"]);
+  });
+
+  it("omits a suggestion whose address would be clipped, then keeps three", async () => {
+    const attempted = "y".repeat(520);
+    const tools = [named("y".repeat(521)), named("yyy"), named("yyyy"), named("yyyyy")];
+    const [miss] = await described(tools, { address: `crm.${attempted}` });
+    expect(failureOf(miss!)?.suggestions).toEqual(["crm.yyyyy", "crm.yyyy", "crm.yyy"]);
+  });
+
+  it("bounds the recovery query an invented tool name becomes", async () => {
+    const [miss] = await described([named("list_notes")], { address: `crm.${"ab_".repeat(200)}` });
+    expect(failureOf(miss!)?.nextAction?.arguments.query).toBe(`${"ab ".repeat(170)}ab…`);
+  });
+
+  it.each([
+    { bytes: 32_768, full: true },
+    { bytes: 32_769, full: false },
+  ])("renders a description in full while it fits the 32,768-byte budget: $bytes", async ({ bytes, full }) => {
+    const [entry] = await described([named("list_notes", prose(bytes))], { address: "crm.list_notes" });
+    const description = (entry as { description?: string }).description!;
+    if (full) expect(description).toBe(prose(bytes));
+    else {
+      expect(description.startsWith("Lists notes.")).toBe(true);
+      expect(new TextEncoder().encode(description).length).toBeLessThanOrEqual(480);
+      expect(entry).toMatchObject({ descriptionTruncated: true });
+    }
+  });
+
+  it("spends one description budget across a batch in address order, and a fallback summary spends none of it", async () => {
+    const tools = [named("first", prose(20_000)), named("second", prose(20_000)), named("huge", prose(40_000))];
+    const fullness = async (addresses: string[]) =>
+      (await described(tools, { addresses })).map(
+        (entry) => (entry as { descriptionTruncated?: true }).descriptionTruncated ?? false,
+      );
+    expect(await fullness(["crm.first", "crm.second"])).toEqual([false, true]);
+    expect(await fullness(["crm.second", "crm.first"])).toEqual([false, true]);
+    expect(await fullness(["crm.huge", "crm.first"])).toEqual([true, false]);
+  });
+
+  it("names the describe route in a describe probe's timeout", async () => {
+    const hung = connectorWith({ id: "hung", tools: () => new Promise<ToolDef[]>(() => {}) });
+    const service = new CatalogService(makeRegistry([hung]), BASE, { probeTimeoutMs: 50 });
+    const [entry] = await service.describe({ address: "hung.read" });
+    expect(entry).toMatchObject({
+      error: 'connecta.describe probe of "hung" timed out after 50ms',
+      errorDetails: { code: "timeout", retryable: true },
+    });
+  });
+
+  it("lists a describe batch's connectors at most its concurrency at a time", async () => {
+    let inFlight = 0;
+    let most = 0;
+    const slow = (id: string) =>
+      connectorWith({
+        id,
+        tools: async () => {
+          most = Math.max(most, ++inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          inFlight--;
+          return [named("read")];
+        },
+      });
+    const service = new CatalogService(makeRegistry(["a", "b", "c"].map(slow)), BASE, { concurrency: 2 });
+    const described = await service.describe({ addresses: ["a.read", "b.read", "c.read"] });
+    expect(described.map((entry) => (entry as { name?: string }).name)).toEqual(["read", "read", "read"]);
+    expect(most).toBe(2);
+  });
+
+  it("renders every description in full when asked, whatever its size", async () => {
+    const [entry] = await described([named("huge", prose(40_000))], { address: "crm.huge", fullDescriptions: true });
+    expect((entry as { description?: string }).description).toBe(prose(40_000));
+  });
+});
+
 describe("stale listing from a connector's own cache", () => {
   const BASE = "https://connecta.test";
   const cached = (listing: () => Promise<ToolDef[]>) => ({
