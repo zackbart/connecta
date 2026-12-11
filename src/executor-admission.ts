@@ -51,13 +51,6 @@ export interface AdmissionLease {
   release(): void;
 }
 
-/**
- * One queued caller. Its outcome is settled by exactly one party: release()
- * with a lease, close() with a shutdown error, or the waiting fiber itself on
- * timeout or abort. remove() arbitrates, as it always has — only the party
- * that takes the waiter out of the queue may settle it. Whichever request
- * settles it, the waiter resumes in its own (src/runtime/settlement.ts).
- */
 interface Waiter {
   readonly queuedAt: number;
   readonly outcome: Settlement<AdmissionLease, ExecutorAdmissionError>;
@@ -72,6 +65,8 @@ export interface AdmissionControllerOptions {
   /** Hard admitted-request lifetime; omitted for executor admission. */
   maxDurationMs?: number;
 }
+
+const EMPTY_LEASE_MAP_RECHECK_MS = 250;
 
 function positiveWhole(value: number, name: string): number {
   if (!Number.isFinite(value) || !Number.isInteger(value) || value < 1) {
@@ -247,9 +242,7 @@ export class AdmissionController {
     for (const lease of this.leases.values()) {
       if (lease.expiresAt !== undefined) next = Math.min(next, lease.expiresAt);
     }
-    // A queued request's own timer reaps the earliest admitted lease. A
-    // fallback check covers a briefly empty lease map after a handoff.
-    return Number.isFinite(next) ? Math.max(1, next - Date.now()) : 250;
+    return Number.isFinite(next) ? Math.max(1, next - Date.now()) : EMPTY_LEASE_MAP_RECHECK_MS;
   }
 
   private remove(waiter: Waiter): boolean {
@@ -259,11 +252,6 @@ export class AdmissionController {
     return true;
   }
 
-  // The waiting fiber was interrupted — an Effect caller's scope closed, not a
-  // signal. Withdraw the waiter if it is still queued; if release() handed it
-  // a slot in the same breath, give the slot back, because nobody is left to
-  // receive the lease. (A line comment, not JSDoc: TypeScript copies a private
-  // member's JSDoc into the published declaration.)
   private cleanup(waiter: Waiter): Effect.Effect<void> {
     if (this.remove(waiter)) {
       this.cancelledTotal++;
@@ -275,11 +263,6 @@ export class AdmissionController {
     });
   }
 
-  // The admission program, handed to src/runtime/admission.ts. It lives in a
-  // static block because the class declaration ships, private member names
-  // and all: a new method or field would change the published `.d.ts`, and a
-  // static block is the one place outside an instance method that may read
-  // this bookkeeping while emitting nothing there.
   static {
     provideAdmissionProgram((controller, signal, wait) =>
       Effect.suspend(() => {
@@ -319,9 +302,6 @@ export class AdmissionController {
         controller.waiters.push(waiter);
         controller.queuedTotal++;
 
-        // A timeout or abort settles the waiter only if it takes it out of the
-        // queue first. Otherwise release() or close() got there first, and the
-        // outcome they recorded is the answer, rechecked once heard.
         const giveUp = (
           count: () => void,
           error: () => ExecutorAdmissionError,
@@ -332,7 +312,6 @@ export class AdmissionController {
             return Effect.fail(error());
           });
 
-        // One flat race; each contender is a forked fiber.
         const contenders = [
           waiter.outcome.wait(),
           Effect.sleep(Duration.millis(controller.queueTimeoutMs)).pipe(
@@ -365,10 +344,6 @@ export class AdmissionController {
             ),
           );
         }
-        // A grant is recorded in the releasing request and heard here a turn
-        // later. A shutdown in that gap wins, so nothing granted before
-        // close() starts after it: give the slot back. A grant that beat the
-        // caller's abort stays the caller's to release, as it always has.
         const received = (lease: AdmissionLease): Effect.Effect<AdmissionLease, ExecutorAdmissionError> =>
           Effect.suspend(() => {
             if (!controller.closed) return Effect.succeed(lease);
@@ -390,7 +365,6 @@ export function isAdmittingExecutor(executor: Executor): executor is AdmittingEx
   return "acquire" in executor && typeof (executor as { acquire?: unknown }).acquire === "function";
 }
 
-/** Terminal- and JSON-safe upper bound for an executor's self-reported name. */
 const MAX_EXECUTOR_NAME_LENGTH = 40;
 
 /**
