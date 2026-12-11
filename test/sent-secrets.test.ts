@@ -2092,3 +2092,96 @@ describe("INV-5: the whole-form matcher's bounds", () => {
     expect(credential.redact(`${dots}.`)).toBe(`${dots}.`);
   }, 60_000);
 });
+
+describe("INV-5: the output walk's fixed words", () => {
+  const FRAMING_KEYS = (
+    "content structuredContent isError _meta resultType dev.connecta/format dev.connecta/account type text data mimeType resource uri " +
+    "blob annotations ok format valueFormat error code message stack name cause details retryable retryAfterMs " +
+    "nextAction uncertainCall result logs failure inputRequests requestState method params mode requestedSchema url " +
+    "jsonrpc id tools resources resourceTemplates uriTemplate contents prompts messages role arguments nextCursor " +
+    "title description inputSchema outputSchema size writeOutcome"
+  ).split(" ");
+  const TAGS = [
+    ["type", "text"],
+    ["type", "image"],
+    ["type", "audio"],
+    ["type", "resource"],
+    ["type", "resource_link"],
+    ["format", "json"],
+    ["format", "text"],
+    ["format", "paged"],
+    ["valueFormat", "json"],
+    ["valueFormat", "text"],
+    ["dev.connecta/format", "json"],
+    ["dev.connecta/format", "text"],
+    ["resultType", "complete"],
+    ["resultType", "input_required"],
+    ["mode", "form"],
+    ["mode", "url"],
+    ["method", "elicitation/create"],
+    ["jsonrpc", "2.0"],
+    ["writeOutcome", "unknown"],
+  ] as const;
+  const FACTS = ["isError", "ok", "retryable", "truncated", "hasMore", "toolAnswered"];
+  const submitted = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    secrets.arguments(
+      Object.fromEntries(values.map((value, index) => [`p${index}`, value])),
+      { type: "object", properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])) },
+    );
+    return secrets;
+  };
+
+  it("keeps every framing name as a key whatever was submitted, and checks it anywhere else", () => {
+    const secrets = submitted(...FRAMING_KEYS);
+    const keyed = Object.fromEntries(FRAMING_KEYS.map((key) => [key, 0]));
+    for (const mode of ["payload", "envelope"] as const) expect(secrets.redact(keyed, mode), mode).toEqual(keyed);
+    expect(secrets.redact(FRAMING_KEYS)).toEqual(FRAMING_KEYS.map(() => "[redacted]"));
+    expect(secrets.redact({ textual: 0, "my-resource": 0 })).toEqual({ "[redacted]ual": 0, "my-[redacted]": 0 });
+  });
+
+  it("keeps each fixed tag value under its own name only", () => {
+    const secrets = submitted(...new Set(TAGS.map(([, value]) => value)));
+    for (const [key, value] of TAGS) {
+      expect(secrets.redact({ [key]: value }), `${key}:${value}`).toEqual({ [key]: value });
+      const elsewhere = TAGS.find(([other]) => !TAGS.some(([tag, word]) => tag === other && word === value))![0];
+      expect(secrets.redact({ note: value, [elsewhere]: value }), `${key}:${value}`).toEqual({
+        note: "[redacted]",
+        [elsewhere]: "[redacted]",
+      });
+    }
+  });
+
+  it("keeps a boolean under an outcome name, and matches a string or number there like any other", () => {
+    const secrets = submitted("true", "false", "7");
+    for (const fact of FACTS) {
+      expect(secrets.redact({ [fact]: true, other: true }), fact).toEqual({ [fact]: true, other: "[redacted]" });
+      expect(secrets.redact({ [fact]: false, other: false }), fact).toEqual({ [fact]: false, other: "[redacted]" });
+      expect(secrets.redact({ [fact]: "true", count: 7 }), fact).toEqual({ [fact]: "[redacted]", count: "[redacted]" });
+      expect(secrets.redact({ [fact]: 7 }), fact).toEqual({ [fact]: "[redacted]" });
+    }
+  });
+
+  it("keeps an error's classification code, and checks any other code or a code on plain data", () => {
+    const secrets = submitted("invalid_args", "vendor_code_value");
+    const kept = secrets.redact(new ConnectorCallError("invalid_args", "refused"));
+    expect(kept).toBeInstanceOf(ConnectorCallError);
+    expect(kept.code).toBe("invalid_args");
+    const vendor = Object.assign(new Error("refused"), { code: "vendor_code_value" });
+    expect((secrets.redact(vendor) as { code: unknown }).code).toBe("[redacted]");
+    expect(secrets.redact({ code: "invalid_args" })).toEqual({ code: "[redacted]" });
+  });
+
+  it("keeps an error's name only as its class gives it, and withholds any other name whole once any part changes", () => {
+    const secrets = submitted("Error", "TypeError", "RangeError", "Custom");
+    expect(secrets.redact(new TypeError("refused")).name).toBe("TypeError");
+    expect(secrets.redact(new Error("refused")).name).toBe("Error");
+    const named = (name: string) => Object.assign(new TypeError("refused"), { name });
+    for (const name of ["CustomError", "RangeError", JSON.stringify({ kind: "Custom", detail: "public" })]) {
+      const redacted = secrets.redact(named(name));
+      expect(redacted, name).toBeInstanceOf(TypeError);
+      expect(redacted.name, name).toBe("[redacted]");
+    }
+    expect(secrets.redact(named("PublicName")).name).toBe("PublicName");
+  });
+});
