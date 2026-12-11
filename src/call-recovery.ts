@@ -1,16 +1,9 @@
-// Recovery facts a connector records before it dispatches a write, such as an
-// idempotency key it will send. When the invocation deadline interrupts the
-// call, the connector's own failure never arrives, so the invocation reads
-// these facts from its own record and returns them with
-// `write_outcome_unknown` (`uncertainCall.recovery`). They are agent-only,
-// like the rest of `uncertainCall`, and never reach an operator record.
 import { Context, Effect } from "effect";
 import { Recovery, serviceFor, setViewService } from "./runtime/call.js";
 import type { ConnectorContext } from "./types.js";
 
 const MAX_FACTS = 4;
 const MAX_TEXT = 128;
-// Shared with the REST write schema so every accepted key survives recovery.
 export const IDEMPOTENCY_KEY_MAX_LENGTH = 255;
 const NAME = /^[A-Za-z][A-Za-z0-9]*$/;
 

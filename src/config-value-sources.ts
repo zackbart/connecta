@@ -19,27 +19,19 @@ export function configValuePaths(value: unknown, path = "config"): string[] {
   });
 }
 
-/** Read only provenance literals; custom describe hooks may throw or return unknown data. */
-function factorySources(factory: { describe?(): unknown } | undefined): Readonly<Record<string, ConfigValueSource>> {
+function factorySources(factory: { describe?(): unknown } | undefined): Readonly<Record<string, unknown>> {
   try {
     const description = factory?.describe?.();
     if (!description || typeof description !== "object" || !("optionSources" in description)) return {};
     const sources = description.optionSources;
     if (!sources || typeof sources !== "object") return {};
-    return Object.fromEntries(
-      Object.entries(sources).filter(
-        (entry): entry is [string, ConfigValueSource] => entry[1] === "default" || entry[1] === "config",
-      ),
-    );
+    return Object.fromEntries(Object.entries(sources));
   } catch {
     return {};
   }
 }
 
-function factorySource(
-  sources: Readonly<Record<string, ConfigValueSource>>,
-  parts: string[],
-): ConfigValueSource | undefined {
+function factorySource(sources: Readonly<Record<string, unknown>>, parts: string[]): ConfigValueSource | undefined {
   for (let length = parts.length; length > 0; length--) {
     const source = sources[parts.slice(0, length).join(".")];
     if (source === "default" || source === "config") return source;
@@ -71,7 +63,6 @@ export function describeConfigSources(
     else if (group === "deploymentInfo") source = provided(raw.deploymentInfo);
     else if (group === "classification") source = provided(raw.classification);
     else if (group === "pools")
-      // An inherited value comes from wherever the deployment's came from.
       source =
         field === "readOnly"
           ? provided(raw.pools?.[key!]?.readOnly ?? raw.readOnly)
@@ -83,7 +74,6 @@ export function describeConfigSources(
                 ? provided(raw.pools?.[key!]?.[field])
                 : provided(raw.pools);
     else if (group === "modules" && key === "activity" && field === "store" && parts[3] !== "kind")
-      // A store option such as retentionDays is set only when the store says so.
       source = factorySource(factorySources(raw.activity?.store), parts.slice(3)) ?? "default";
     else if (group === "modules") {
       source = provided(

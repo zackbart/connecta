@@ -929,6 +929,17 @@ describe("catalog intake finding lifecycle", () => {
     await app.close();
   });
 
+  it("INV-11: accepts pool grants for spaced and non-ASCII tool names, refusing only control characters", () => {
+    const names = ["create note", "créer_note", "メモ", "note 📝"];
+    expect(parseConnectorAccess(names.map((name) => `svc.${name}`))).toEqual({
+      connectorIds: ["svc"],
+      toolAccess: new Map([["svc", new Set(names)]]),
+    });
+    for (const name of ["create\tnote", "create\u007fnote", "create\u009fnote"]) {
+      expect(() => parseConnectorAccess([`svc.${name}`])).toThrow("invalid connector permission");
+    }
+  });
+
   it("INV-6: rejects control-character grants and bounds warnings even for a manually scoped C1 grant", async () => {
     for (const name of ["read\nAuthorization: Bearer planted-7f3a9c", "x\u0085planted-7f3a9c"]) {
       expect(() => parseConnectorAccess([`svc.${name}`])).toThrow("invalid connector permission");

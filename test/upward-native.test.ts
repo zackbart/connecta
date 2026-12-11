@@ -2,7 +2,7 @@ import { observeAgentAdmission, readAgentAdmission } from "../src/agent-observat
 import { accessTokens } from "../src/access-tokens.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
-import { Cause, Deferred, Effect, Exit } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { authCall, authFlow, authInvoke, authMethod, registerAuth } from "../src/auth/native.js";
 import {
@@ -17,6 +17,7 @@ import { InvocationService } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { Caller, Credentials, Budget } from "../src/runtime/call.js";
 import { RequestScope, requestOwner } from "../src/runtime/request-scope.js";
+import { observeStorageWrites } from "../src/runtime/request-reads.js";
 import { runEdge } from "../src/runtime/run.js";
 import { agentOutputOperations, sentSecretsForRequest } from "../src/sent-secrets.js";
 import { upwardStep } from "../src/upward.js";
@@ -352,6 +353,9 @@ it("INV-4 INV-7: frozen agent observation follows scope admission and precedes b
     await response.text();
     expect(observedBeforeRead).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(await runEdge(readAgentAdmission(storage, "assistant"))).toBe(observedBeforeRead);
+    const afterObservation = await app.fetch(request("/agent/trusted", "cta_invalid"));
+    expect(afterObservation.status).toBe(401);
+    await afterObservation.text();
   } finally {
     await app.close();
   }
@@ -408,4 +412,81 @@ it("bounds observation entries and trusts only valid recent stored timestamps", 
   expect(cas).toHaveBeenCalledTimes(257);
   await runEdge(observeAgentAdmission(storage, "assistant", "2026-11-02T23:59:59.000Z", 500));
   expect(cas).toHaveBeenCalledTimes(257);
+});
+
+it("writes over a stored observation only once it is 60 s old, never over a recent or future one", async () => {
+  const at = "2026-11-03T00:01:00.000Z";
+  for (const [stored, written] of [
+    ["2026-11-03T00:00:00.001Z", false],
+    ["2026-11-03T00:05:00.000Z", false],
+    ["2026-11-03T00:00:00.000Z", true],
+  ] as const) {
+    const storage = memoryStorage();
+    await storage.set("agent-observation:v1:assistant", stored);
+    const cas = vi.spyOn(storage, "compareAndSet");
+    await runEdge(observeAgentAdmission(storage, "assistant", at, 500));
+    expect(cas, stored).toHaveBeenCalledTimes(written ? 1 : 0);
+    expect(await runEdge(readAgentAdmission(storage, "assistant")), stored).toBe(written ? at : stored);
+  }
+});
+
+it("remembers 256 observed agents per store and evicts the oldest for the 257th", async () => {
+  const storage = memoryStorage();
+  const get = vi.spyOn(storage, "get");
+  const at = "2026-11-03T00:00:00.000Z";
+  await runEdge(observeAgentAdmission(storage, "assistant", at, 500));
+  for (let i = 0; i < 255; i++) await runEdge(observeAgentAdmission(storage, `agent${i}`, at, 500));
+  get.mockClear();
+  await runEdge(observeAgentAdmission(storage, "assistant", at, 500));
+  expect(get).not.toHaveBeenCalled();
+  await runEdge(observeAgentAdmission(storage, "agent255", at, 500));
+  get.mockClear();
+  await runEdge(observeAgentAdmission(storage, "assistant", at, 500));
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it("an observation interrupted with its request fiber ends interrupted and writes nothing", async () => {
+  const storage = memoryStorage();
+  const entered = deferred<void>();
+  const gate = deferred<void>();
+  const read = storage.get.bind(storage);
+  vi.spyOn(storage, "get").mockImplementation(async (key) => {
+    entered.resolve();
+    await gate.promise;
+    return read(key);
+  });
+  const cas = vi.spyOn(storage, "compareAndSet");
+  const fiber = Effect.runFork(observeAgentAdmission(storage, "assistant", "2026-11-03T00:00:00.000Z", 500));
+  await entered.promise;
+  const interrupted = Effect.runPromise(Fiber.interrupt(fiber));
+  gate.resolve();
+  await interrupted;
+  const exit = await Effect.runPromise(Fiber.await(fiber));
+  expect(Exit.hasInterrupts(exit)).toBe(true);
+  expect(cas).not.toHaveBeenCalled();
+});
+
+it("shares one observation memo across views of the same physical store", async () => {
+  const base = memoryStorage();
+  let reads = 0;
+  const view = () =>
+    observeStorageWrites(
+      {
+        capabilities: base.capabilities,
+        get: (key: string) => {
+          reads++;
+          return base.get(key);
+        },
+        set: (key: string, value: string) => base.set(key, value),
+        delete: (key: string) => base.delete(key),
+        list: (prefix: string) => base.list(prefix),
+        compareAndSet: (key: string, expected: string | null, next: string) => base.compareAndSet(key, expected, next),
+      },
+      { storage: base, prefix: "" },
+    );
+  const at = "2026-11-03T00:00:00.000Z";
+  await runEdge(observeAgentAdmission(view(), "assistant", at, 500));
+  expect(reads).toBe(1);
+  await runEdge(observeAgentAdmission(view(), "assistant", at, 500));
+  expect(reads).toBe(1);
 });

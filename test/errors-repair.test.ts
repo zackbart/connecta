@@ -4,6 +4,7 @@ import { CatalogService } from "../src/catalog-service.js";
 import { boundedEchoText, clipSerialized, clipText, ConnectorCallError, tokenPrefix } from "../src/errors.js";
 import { InvocationService } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import { recordRecovery } from "../src/call-recovery.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { activitySink, createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
@@ -270,6 +271,38 @@ describe("repairing error envelopes", () => {
       expect(records).not.toContain("acceptedKeys");
       expect(records).not.toContain("uncertainCall");
     });
+  });
+
+  it("INV-6 INV-9: hands recovery facts to the agent and to no activity or log record", async () => {
+    const KEY = "recovery-key-sentinel-7f3a";
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const target = activitySink();
+    const registry = makeRegistry(
+      [
+        connectorWith({
+          id: "notes",
+          kind: "api",
+          tools: [{ name: "create", annotations: { readOnlyHint: false } }],
+          call: async (_name, _args, ctx) => {
+            recordRecovery(ctx, { idempotencyKey: KEY });
+            throw new ConnectorCallError("timeout", "Lost the reply.");
+          },
+        }),
+      ],
+      { logger },
+    );
+    const result = await createMetaTools(registry, BASE, { activity: target.activity }).callDestructiveTool({
+      address: "notes.create",
+    });
+    expect(result.structuredContent).toMatchObject({
+      error: { code: "write_outcome_unknown", uncertainCall: { recovery: { idempotencyKey: KEY } } },
+    });
+    expect(target.events.length).toBeGreaterThan(0);
+    const logged = Object.values(logger).flatMap((level) => level.mock.calls);
+    expect(logged.length).toBeGreaterThan(0);
+    const records = JSON.stringify([logged, target.events]);
+    expect(records).not.toContain(KEY);
+    expect(records).not.toContain("recovery");
   });
 
   it("INV-5 INV-6: a connector refusal's example comes only from the published schema", async () => {

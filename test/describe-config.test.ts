@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { activityHistory } from "../src/activity.js";
+import { describeConfigSources } from "../src/config-value-sources.js";
 import { d1ActivityStore, d1Storage } from "../src/d1.js";
 import { createConnecta, customExecutor, remoteMcp, type Connector } from "../src/index.js";
 import { memoryStorage } from "../src/storage/memory.js";
@@ -76,6 +77,79 @@ describe("describeConfig", () => {
     expect(custom.describeConfig().storage).toEqual({ configured: true, kind: "custom" });
     expect(JSON.stringify(custom.describeConfig())).not.toContain("SENTINEL");
     await custom.close();
+  });
+
+  it("reports provenance from what code set, never from a store's or connector's unchecked claims", async () => {
+    const db = { prepare: () => ({ bind: () => ({}) }), batch: async () => [] } as never;
+    const claims = {
+      id: "claims",
+      listTools: async () => [],
+      callTool: async () => null,
+      describe: () =>
+        ({ source: { kind: "custom" }, optionSources: { "source.kind": "LEAK", source: "default" } }) as never,
+    };
+    const throwing = {
+      id: "throwing",
+      listTools: async () => [],
+      callTool: async () => null,
+      describe: (): never => {
+        throw new Error("describe failed");
+      },
+    };
+    const getter = {
+      id: "getter",
+      listTools: async () => [],
+      callTool: async () => null,
+      describe: () =>
+        ({
+          source: { kind: "custom" },
+          optionSources: {
+            get source() {
+              throw new Error("optionSources getter failed");
+            },
+          },
+        }) as never,
+    };
+    const silentStore = {
+      record() {},
+      list: async () => ({ events: [] }),
+      describe: () => ({ kind: "d1", retentionDays: 7 }),
+    };
+    const input = {
+      readOnly: true,
+      connectors: [claims, throwing, getter],
+      executor,
+      logger: "silent" as const,
+      pools: {
+        team: { tools: ["claims"], members: [{ namespace: "clerk", id: "bob" }] },
+        open: { tools: ["claims"], members: [{ namespace: "clerk", id: "carol" }], readOnly: false },
+      },
+      activity: activityHistory({ store: silentStore }),
+    };
+    const sourcesOf = async (config: typeof input) => {
+      const app = createConnecta(config);
+      try {
+        return describeConfigSources(app.describeConfig(), config);
+      } finally {
+        await app.close();
+      }
+    };
+    const sources = await sourcesOf(input);
+    expect(sources["config.pools.team.readOnly"]).toBe("config");
+    expect(sources["config.pools.open.readOnly"]).toBe("config");
+    expect(sources["config.modules.activity.store.retentionDays"]).toBe("default");
+    expect(sources["config.connectors.claims.source.kind"]).toBe("default");
+    expect(sources["config.connectors.throwing.source.kind"]).toBe("config");
+    expect(sources["config.connectors.getter.source.kind"]).toBe("config");
+    expect(new Set(Object.values(sources))).toEqual(new Set(["default", "config"]));
+
+    const coded = await sourcesOf({
+      ...input,
+      activity: activityHistory({ store: d1ActivityStore(db, { retentionDays: 30 }) }),
+    });
+    expect(coded["config.modules.activity.store.retentionDays"]).toBe("config");
+    const defaulted = await sourcesOf({ ...input, activity: activityHistory({ store: d1ActivityStore(db) }) });
+    expect(defaulted["config.modules.activity.store.retentionDays"]).toBe("default");
   });
 });
 

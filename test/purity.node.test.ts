@@ -1,6 +1,6 @@
 // Node-only: walks the source import graph with Node filesystem APIs.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -189,6 +189,17 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       expect(file.startsWith(join(SRC, "auth")), file).toBe(false);
       const source = readFileSync(file, "utf8");
       expect(source, file).not.toMatch(/\bfrom\s+["'](?:effect|@modelcontextprotocol\/)/);
+    }
+  });
+
+  it("keeps agent identity free of credential, auth, runtime and storage modules, so core reads it without them", () => {
+    const reached = importGraph(join(SRC, "agent-identity.ts"));
+    expect(reached.has(join(SRC, "config-schema.ts"))).toBe(true);
+    for (const file of reached) {
+      for (const dir of ["auth", "connectors", "runtime", "storage"])
+        expect(file.startsWith(join(SRC, dir)), file).toBe(false);
+      expect(basename(file), file).not.toMatch(/^(?:access-tokens|credential|inbound-credential|secret)/);
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/\b(?:from|import)\s*\(?\s*["']effect["'/]/);
     }
   });
 
