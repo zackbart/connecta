@@ -1328,11 +1328,10 @@ describe("token operation commit points", () => {
         await late!();
         return proceed();
       });
-      const revoked = await new AccessTokenManager(storage, { agents: ["simon"] }).revoke("simon", {
-        expect: revision,
-      });
+      const revoking = new AccessTokenManager(storage, { agents: ["simon"] }).revoke("simon", { expect: revision });
+      await expect(revoking).resolves.toMatchObject({ state: "revoked" });
+      const revoked = await revoking;
       expect(revoked).toEqual((await other.list())[0]);
-      expect(revoked.state).toBe("revoked");
       expect(commits).toBe(2);
       expect(await admits(other, token)).toBe(false);
     });
@@ -1791,6 +1790,22 @@ describe("the token operation window", () => {
     });
   });
 
+  it.each([
+    ["rotate", { token: expect.stringMatching(/^cta_/u), agent: { state: "issued" } }],
+    ["revoke", { state: "revoked" }],
+    ["adopt", { state: "issued" }],
+  ])("reports a %s whose commit is acknowledged a millisecond before the window closes", async (name, result) => {
+    const base = await operations[name]!.base();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const slot = name === "adopt" ? LEGACY_SLOT : SIMON_SLOT;
+    const { storage } = intercepted(base, async ({ method, key }, proceed) => {
+      const value = await proceed();
+      if (method === "compareAndSet" && key === slot) vi.setSystemTime(Date.now() + 1_999);
+      return value;
+    });
+    await expect(operations[name]!.start(storage, new AbortController().signal)).resolves.toMatchObject(result);
+  });
+
   type Late = (call: StorageCall, proceed: () => Promise<unknown>, jump: () => void) => Promise<unknown>;
   const ADOPT = "Adoption outcome unknown; run the same adoption again";
   const REVOKE = "Revocation outcome unknown; revoke again";
@@ -1922,6 +1937,70 @@ describe("the token operation window", () => {
     });
     expect(jumped).toBe(true);
   });
+
+  const loops: Record<
+    string,
+    {
+      message: string;
+      base: () => Promise<KVStorage>;
+      drive: Drive;
+      start: (storage: KVStorage, base: KVStorage) => Promise<unknown>;
+      stall: [index: number, call: string];
+    }
+  > = {
+    "reading back a rotation commit that landed unanswered": {
+      message: "Rotation outcome unknown: no secret was returned, so rotate again for a replacement",
+      base: async () => memoryStorage(),
+      drive: (call, proceed) => (call.index === 4 ? proceed().then(reset) : proceed()),
+      start: (storage) => new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon"),
+      stall: [5, `get ${SIMON_SLOT}`],
+    },
+    "retrying an unanswered revocation without expect": {
+      message: REVOKE,
+      base: issued,
+      drive: throwAt(1),
+      start: revokeUnder(false),
+      stall: [2, `get ${SIMON_SLOT}`],
+    },
+    "settling an unanswered revocation under expect": {
+      message: REVOKE,
+      base: issued,
+      drive: throwAt(1),
+      start: revokeUnder(true),
+      stall: [2, `get ${SIMON_SLOT}`],
+    },
+    "moving an adoption's lookup": {
+      message: ADOPT,
+      base: legacyStorage,
+      drive: (_call, proceed) => proceed(),
+      start: adoptLegacy,
+      stall: [8, `get ${LEGACY_LOOKUP}`],
+    },
+  };
+
+  it.each(Object.keys(loops))(
+    "ends %s when its window's timer fires, even after the clock steps back",
+    async (name) => {
+      const loop = loops[name]!;
+      const [index, call] = loop.stall;
+      const base = await loop.base();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const { calls, storage } = intercepted(base, (storageCall, proceed) => {
+        if (storageCall.index !== index) return loop.drive(storageCall, proceed);
+        vi.setSystemTime(Date.now() - 1_000);
+        return never();
+      });
+      const outcome = track(loop.start(storage, base));
+      await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
+      expect(calls[index]).toBe(call);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(outcome.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
+      expect(outcome).toMatchObject({ error: { code: "outcome_unknown", message: loop.message } });
+      expect(calls).toHaveLength(index + 1);
+    },
+  );
 });
 
 describe("adoption claims and completion", () => {
