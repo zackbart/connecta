@@ -516,7 +516,7 @@ export function wrapViewCredentials(view: ConnectorContext): void {
   // A read outlives a caller that stopped waiting and registers when it lands, so the
   // request counts it until then: a sealing run must not publish ahead of that.
   const read = async <A>(value: () => Promise<A>, values: (result: A) => ConnectorCredentialValues | null) => {
-    const done = requestOf(entry.request).registering.begin();
+    const done = requestOf(entry.request).credentialReads.begin();
     try {
       const result = await value();
       registerCredentialValues(viewSecrets(view), values(result));

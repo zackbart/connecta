@@ -1,6 +1,6 @@
 import { Duration, Effect } from "effect";
 import { authStorage } from "./auth/native.js";
-import { PendingWork } from "./runtime/request-scope.js";
+import { PendingWork, type RequestOwner } from "./runtime/request-scope.js";
 import { withDeadlineEffect } from "./runtime/run.js";
 import type { SentSecrets } from "./sent-secrets.js";
 import { resultKeys } from "./storage/keys.js";
@@ -45,7 +45,7 @@ export class HeldResults {
   private closed = false;
   constructor(
     readonly secrets: SentSecrets,
-    private readonly registering: PendingWork,
+    private readonly request: Pick<RequestOwner, "credentialReads" | "teardown">,
   ) {}
 
   /** False once sealing began: a late entry would never become readable, and a late host call never starts. */
@@ -79,12 +79,21 @@ export class HeldResults {
     this.entries.clear();
     return entries;
   }
-  /** Succeeds once the run's guest host calls have settled, and so has every piece of its request's
-   * work that can still register a secret after the request closed: credential reads and connector
-   * scope teardown. */
-  readonly settled = Effect.suspend(() => this.hostCalls.idle).pipe(
-    Effect.andThen(Effect.suspend(() => this.registering.idle)),
-    Effect.repeat({ until: () => !this.hostCalls.pending && !this.registering.pending }),
+  /** Succeeds once the run's guest host calls and its request's credential reads have settled.
+   * It does not wait for connector scope teardown. */
+  readonly settled = quiet(() => [this.hostCalls, this.request.credentialReads]);
+  /** Succeeds once host calls, credential reads and connector scope teardown have all settled, the
+   * run's own and those of requests nested in it. Teardown is counted only until its bound. */
+  readonly drained = quiet(() => [this.hostCalls, this.request.credentialReads, this.request.teardown]);
+  /** True once a connector scope teardown of the run's request, or of one nested in it, outlasted its bound. */
+  get teardownLapsed(): boolean {
+    return this.request.teardown.lapsed;
+  }
+}
+
+function quiet(work: () => readonly PendingWork[]): Effect.Effect<void> {
+  return Effect.suspend(() => Effect.forEach(work(), (pending) => pending.idle, { discard: true })).pipe(
+    Effect.repeat({ until: () => work().every((pending) => !pending.pending) }),
     Effect.asVoid,
   );
 }
@@ -116,12 +125,14 @@ export interface SealOutcome {
 const SEALED: SealOutcome = { refused: 0, refusedWrite: false, published: new Set() };
 
 /**
- * Publish what can be published. Never fails. Nothing is published until {@link HeldResults.settled},
- * and anything still pending when the budget ends leaves every entry unpublished, which is the
- * refusal. The set's revision is taken then and an entry is written only while it holds. If the
- * set still grows before sealing ends, from work nothing waits for, every entry is refused and a
- * header already written is withdrawn only by its marker. Otherwise a marker only improves what a
- * later page is told, so a failed marker, a timeout or a cancellation changes nothing a reader can get.
+ * Publish what can be published. Never fails. Nothing is published until {@link HeldResults.drained}.
+ * Work still pending at the deadline, or a teardown that outlasted its bound, leaves every entry
+ * unpublished, which is the refusal. The set's revision is taken then and an entry is written only
+ * while it holds. If the set grows before sealing ends every entry is refused, and a marker is
+ * attempted by the deadline over each header already written, even when the caller cancels. Such a
+ * header stays readable until its marker is stored, and stays so if the marker fails. Growth after
+ * sealing ends, from work it does not wait for, withdraws nothing. For an entry never written a
+ * marker only improves what a later page is told.
  */
 export function sealHeldResults(
   held: HeldResults,
@@ -135,6 +146,7 @@ export function sealHeldResults(
     const entries = held.close();
     if (entries.length === 0) return Effect.succeed(SEALED);
     const published = new Set<HeldResult>();
+    const written = new Set<HeldResult>();
     const key = (entry: HeldResult, index: number) => resultKeys.chunk(entry.id, index);
 
     const passes = (entry: HeldResult) =>
@@ -151,7 +163,8 @@ export function sealHeldResults(
 
     let stable: number | undefined;
     const seal = Effect.gen(function* () {
-      yield* held.settled;
+      yield* held.drained;
+      if (held.teardownLapsed) return;
       stable = secrets.revision;
       yield* Effect.forEach(
         entries,
@@ -159,6 +172,7 @@ export function sealHeldResults(
           Effect.gen(function* () {
             if (entry.passed !== stable && (entry.binary || !(yield* passes(entry)))) return;
             if (secrets.revision !== stable) return;
+            written.add(entry);
             yield* authStorage(storage, "set", [key(entry, 0), envelope(entry), { expiresAtMs: entry.expiresAtMs }]);
             published.add(entry);
           }).pipe(Effect.ignore),
@@ -187,15 +201,16 @@ export function sealHeldResults(
     }).pipe(
       Effect.ignore,
       Effect.flatMap(() => {
-        if (secrets.revision !== stable) published.clear();
+        if (secrets.revision !== stable || held.teardownLapsed) published.clear();
         const refused = entries.filter((entry) => !published.has(entry));
         const outcome: SealOutcome = {
           refused: refused.length,
           refusedWrite: refused.some((entry) => entry.write),
           published: new Set([...published].map((entry) => entry.id)),
         };
-        if (refused.length === 0 || signal?.aborted) return Effect.succeed(outcome);
-        return Effect.forEach(refused, refuse, { concurrency: SEAL_CONCURRENCY, discard: true }).pipe(
+        const withdrawn = signal?.aborted ? refused.filter((entry) => written.has(entry)) : refused;
+        if (withdrawn.length === 0) return Effect.succeed(outcome);
+        return Effect.forEach(withdrawn, refuse, { concurrency: SEAL_CONCURRENCY, discard: true }).pipe(
           Effect.timeoutOrElse({
             duration: Duration.millis(Math.max(1, answerBy - Date.now())),
             orElse: () => Effect.void,

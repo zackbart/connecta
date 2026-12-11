@@ -8,9 +8,10 @@ import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools, releaseStashedResult } from "../src/meta-tools.js";
 import { PROGRAM_RESULT_INLINE_BYTES } from "../src/program-result.js";
 import { routeNames } from "../src/route-names.js";
-import { HeldResults, sealHeldResults, type HeldResult } from "../src/result-seal.js";
-import { PendingWork } from "../src/runtime/request-scope.js";
-import { SentSecrets, sentSecretsFor, sentSecretsForRequest } from "../src/sent-secrets.js";
+import { HeldResults, sealHeldResults, type HeldResult, type SealOutcome } from "../src/result-seal.js";
+import { closeScope } from "../src/runtime/connector-scope.js";
+import { requestOwner } from "../src/runtime/request-scope.js";
+import { nestedRequest, SentSecrets, sentSecretsFor, sentSecretsForRequest } from "../src/sent-secrets.js";
 import { Registry, type RegistryView } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { resultKeys, scopes } from "../src/storage/keys.js";
@@ -693,9 +694,13 @@ interface RetainedOptions {
   credentialRead?: () => Promise<void>;
   onLand?: () => void;
   teardown?: (state: RetainedState) => Promise<void>;
+  skillsTeardown?: (ctx: ConnectorContext) => Promise<void>;
 }
 
-function retainedRegistry(storage: KVStorage, { echoed, onUse, credentialRead, onLand, teardown }: RetainedOptions) {
+function retainedRegistry(
+  storage: KVStorage,
+  { echoed, onUse, credentialRead, onLand, teardown, skillsTeardown }: RetainedOptions,
+) {
   const state: RetainedState = { writes: 0, ctx: undefined };
   let reading = () => {};
   const readBegan = new Promise<void>((resolve) => (reading = resolve));
@@ -741,13 +746,36 @@ function retainedRegistry(storage: KVStorage, { echoed, onUse, credentialRead, o
       return "unused";
     },
   };
+  const operations = new Set<object>();
+  const skilled: Connector = {
+    id: "skilled",
+    kind: "api",
+    async listTools() {
+      return [];
+    },
+    async callTool() {
+      return null;
+    },
+    downstreamSkills: {
+      async list(ctx) {
+        if (ctx.requestScope) operations.add(ctx.requestScope);
+        return [];
+      },
+      async read() {
+        return [];
+      },
+    },
+    async closeScope(ctx) {
+      if (ctx.requestScope && operations.has(ctx.requestScope)) await skillsTeardown?.(ctx);
+    },
+  };
   const vaultStore = new CredentialVault(memoryStorage(), TEST_VAULT_KEY);
   vaultStore.getAll = async () => {
     reading();
     await credentialRead?.();
     return { value: LATE_SECRET };
   };
-  const registry = new Registry(credentialRead ? [vault, slow] : [vault], {
+  const registry = new Registry([vault, ...(credentialRead ? [slow] : []), ...(skillsTeardown ? [skilled] : [])], {
     storage,
     logger: silentLogger,
     ...(credentialRead ? { credentialVault: vaultStore } : {}),
@@ -938,6 +966,7 @@ function sealingHarness(
     credentialRead?: () => Promise<void>;
     onLand?: () => void;
     teardown?: (state: RetainedState) => Promise<void>;
+    skillsTeardown?: (ctx: ConnectorContext) => Promise<void>;
   } = {},
 ) {
   const inner = memoryStorage();
@@ -961,6 +990,7 @@ function sealingHarness(
     ...(options.credentialRead ? { credentialRead: options.credentialRead } : {}),
     ...(options.onLand ? { onLand: options.onLand } : {}),
     ...(options.teardown ? { teardown: options.teardown } : {}),
+    ...(options.skillsTeardown ? { skillsTeardown: options.skillsTeardown } : {}),
   });
   const run = async () => {
     const outcome = await createExecuteTool(built.registry, BASE, executor(), silentLogger, undefined, {
@@ -1005,22 +1035,13 @@ const expectNothingReadable = async (built: ReturnType<typeof sealingHarness>, i
   }
 };
 
+const INLINE_READ = { keep: "kept-clean", PAD: "x".repeat(200_000) };
 const LATE_ONLY = () => ({ forms: allForms(LATE_SECRET), keep: "kept", PAD });
 const SINGLE_READ = `async () => (await connecta.call("vault.read")).resultId`;
-const TEARDOWN_LANDS_MS = 300;
-
-function teardownRegistering(events: string[]) {
-  let land = () => {};
-  const landed = new Promise<void>((resolve) => (land = resolve));
-  return {
-    land,
-    teardown: async (state: RetainedState) => {
-      setTimeout(land, TEARDOWN_LANDS_MS);
-      await landed;
-      sentSecretsFor(state.ctx!).add(LATE_SECRET);
-      events.push("registered");
-    },
-  };
+function deferredLanding() {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, opened };
 }
 
 const recordHeaders = (events: string[], then?: () => void): StorageHooks => ({
@@ -1382,58 +1403,57 @@ export const retainedSealingCases: Record<string, (executor: Executor) => Promis
     expect(resumedStale.isError).toBe(true);
     expect(resumedStale.structuredContent?.error).toMatchObject({ code: "result_not_retained", retryable: false });
   },
-  "a secret connector scope teardown registers during a header write is never published readable": async (executor) => {
-    const events: string[] = [];
-    const late = teardownRegistering(events);
-    const built = sealingHarness(recordHeaders(events, late.land), {
-      armed: true,
-      code: SINGLE_READ,
-      echoed: LATE_ONLY,
-      teardown: late.teardown,
-    });
-    const outcome = await built.run(executor);
-    expect(events).toContain("registered");
-    expect(events).not.toContain("header");
-    await expectNothingReadable(built, [outcome.structuredContent!.result as string], "result_not_retained");
-  },
-  "connector scope teardown still running when the program returns is waited for, and what it registers counts": async (
-    executor,
-  ) => {
-    const events: string[] = [];
-    const late = teardownRegistering(events);
-    const built = sealingHarness(recordHeaders(events), {
-      armed: true,
-      code: SINGLE_READ,
-      echoed: LATE_ONLY,
-      teardown: late.teardown,
-    });
-    const outcome = await built.run(executor);
-    expect(events[0]).toBe("registered");
-    expect(outcome.structuredContent?.note).toContain("Rerun the read");
-    await expectNothingReadable(built, [outcome.structuredContent!.result as string], "result_not_retained");
-  },
-  "what connector scope teardown registers does not touch a result with no match in it": async (executor) => {
-    const events: string[] = [];
-    const late = teardownRegistering(events);
-    const built = sealingHarness(recordHeaders(events), {
-      armed: true,
-      code: SINGLE_READ,
-      echoed: () => CLEAN,
-      teardown: late.teardown,
-    });
-    const outcome = await built.run(executor);
-    expect(events).toEqual(["registered", "header"]);
-    expect(outcome.structuredContent).not.toHaveProperty("note");
-    expect(JSON.parse(await pageFromLaterRun(built.registry, outcome.structuredContent!.result as string))).toEqual(
-      CLEAN,
-    );
-  },
-  "connector scope teardown still pending at the deadline leaves every entry unpublished, and the run answers in time":
+  "a downstream skills operation's teardown still running when the run seals is waited for: no header is written before it ends":
+    async (executor) => {
+      const events: string[] = [];
+      const landing = deferredLanding();
+      const built = sealingHarness(recordHeaders(events, landing.open), {
+        armed: true,
+        echoed: LATE_ONLY,
+        code: `async () => {
+          const handle = await connecta.call("vault.read");
+          await connecta.skill("skill://downstream/absent").catch(() => {});
+          return handle.resultId;
+        }`,
+        skillsTeardown: async (ctx) => {
+          events.push("operation closing");
+          await landing.opened;
+          sentSecretsFor(ctx).add(LATE_SECRET);
+          events.push("registered");
+        },
+      });
+      const outcome = await built.run(executor);
+      expect(events[0]).toBe("operation closing");
+      expect(events).not.toContain("header");
+      expect(outcome.structuredContent?.note).toContain("Rerun the read");
+      await expectNothingReadable(built, [outcome.structuredContent!.result as string], "result_not_retained");
+    },
+  "what connector scope teardown registers after the program returns does not touch a result with no match in it":
     async (executor) => {
       const events: string[] = [];
       const built = sealingHarness(recordHeaders(events), {
         armed: true,
-        watchdogMs: 3000,
+        code: SINGLE_READ,
+        echoed: () => CLEAN,
+        teardown: async (state) => {
+          await Promise.resolve();
+          sentSecretsFor(state.ctx!).add(LATE_SECRET);
+          events.push("registered");
+        },
+      });
+      const outcome = await built.run(executor);
+      expect(events).toEqual(["registered", "header"]);
+      expect(outcome.structuredContent).not.toHaveProperty("note");
+      expect(JSON.parse(await pageFromLaterRun(built.registry, outcome.structuredContent!.result as string))).toEqual(
+        CLEAN,
+      );
+    },
+  "connector scope teardown that never settles leaves every entry unpublished once its bound passes, and the run answers":
+    async (executor) => {
+      const events: string[] = [];
+      const built = sealingHarness(recordHeaders(events), {
+        armed: true,
+        watchdogMs: 30_000,
         echoed: () => CLEAN,
         code: `async () => [(await connecta.call("vault.read")).resultId, (await connecta.call("vault.clean")).resultId]`,
         teardown: () => new Promise(() => {}),
@@ -1445,6 +1465,33 @@ export const retainedSealingCases: Record<string, (executor: Executor) => Promis
       expect(outcome.structuredContent?.note).toContain("Rerun the read");
       await expectNothingReadable(built, outcome.structuredContent!.result as string[], "result_not_retained");
     },
+  "a failed run's completed read is still retained while connector scope teardown runs past the read's stash": async (
+    executor,
+  ) => {
+    const landing = deferredLanding();
+    let closing = false;
+    const built = sealingHarness(
+      {
+        set(key) {
+          if (closing && key.includes("#")) landing.open();
+        },
+      },
+      {
+        armed: true,
+        echoed: () => INLINE_READ,
+        code: `async () => { await connecta.call("vault.read"); throw new Error("after the read"); }`,
+        teardown: async () => {
+          closing = true;
+          await landing.opened;
+        },
+      },
+    );
+    const failed = await built.run(executor);
+    expect(failed.isError).toBe(true);
+    const [{ resultId: id }] = failed.structuredContent!.calls as [{ resultId?: string }];
+    expect(id, JSON.stringify(failed.structuredContent)).toEqual(expect.any(String));
+    expect(JSON.parse(await pageFromLaterRun(built.registry, id!))).toEqual(INLINE_READ);
+  },
   "connector scope teardown that settles at once leaves publication as it was": async (executor) => {
     let closed = 0;
     const built = sealingHarness(
@@ -2300,7 +2347,7 @@ export async function checkReclaimAfterSealingBegan(): Promise<void> {
     write: false,
     expiresAtMs: Date.now() + 60_000,
   });
-  const held = new HeldResults(secrets, new PendingWork());
+  const held = new HeldResults(secrets, requestOwner({}));
   const releaseResult = vi.fn(async () => {});
   const registry = { releaseResult } as unknown as RegistryView;
   held.add(entry("given-back"));
@@ -2317,7 +2364,7 @@ export async function checkReclaimAfterSealingBegan(): Promise<void> {
 
 export async function checkLateRegistrationStopsSealing(): Promise<void> {
   const secrets = sentSecretsForRequest({});
-  const held = new HeldResults(secrets, new PendingWork());
+  const held = new HeldResults(secrets, requestOwner({}));
   const ids = Array.from({ length: 9 }, (_, index) => `entry-${index}`);
   for (const id of ids) {
     const text = id === ids.at(-1) ? `kept ${LATE_SECRET}` : "kept-clean";
@@ -2360,7 +2407,7 @@ export async function checkLateRegistrationStopsSealing(): Promise<void> {
 
 export async function checkRegistrationDuringOwnHeaderWrite(): Promise<void> {
   const secrets = sentSecretsForRequest({});
-  const held = new HeldResults(secrets, new PendingWork());
+  const held = new HeldResults(secrets, requestOwner({}));
   held.add(heldText("echoed", [`kept ${LATE_SECRET}`], secrets.revision, "text"));
   const inner = memoryStorage();
   const headers: string[] = [];
@@ -2378,6 +2425,145 @@ export async function checkRegistrationDuringOwnHeaderWrite(): Promise<void> {
   expect(outcome).toMatchObject({ refused: 1, published: new Set() });
   expect(headers.at(-1)).toMatch(/^connecta-result-refused-v4:/);
   expect(await inner.get(resultKeys.chunk("echoed", 0))).toMatch(/^connecta-result-refused-v4:/);
+}
+
+export async function checkRegistrationOnLastHeaderWrite(): Promise<void> {
+  const secrets = sentSecretsForRequest({});
+  const held = new HeldResults(secrets, requestOwner({}));
+  const ids = Array.from({ length: 9 }, (_, index) => `entry-${index}`);
+  for (const id of ids) held.add(heldText(id, ["kept-clean"], secrets.revision, "text"));
+  const inner = memoryStorage();
+  const last = resultKeys.chunk(ids.at(-1)!, 0);
+  const written = new Map<string, string[]>();
+  const storage: KVStorage = {
+    ...inner,
+    async set(key, value, options) {
+      written.set(key, [...(written.get(key) ?? []), value]);
+      if (key === last && !isMarker(value)) secrets.add(LATE_SECRET);
+      return inner.set(key, value, options);
+    },
+  };
+  const outcome = await Effect.runPromise(sealHeldResults(held, storage, Date.now() + 10_000));
+  expect(outcome).toMatchObject({ refused: ids.length, published: new Set() });
+  for (const id of ids) {
+    const values = written.get(resultKeys.chunk(id, 0)) ?? [];
+    expect(
+      values.some((value) => !isMarker(value)),
+      id,
+    ).toBe(true);
+    expect(await inner.get(resultKeys.chunk(id, 0))).toMatch(/^connecta-result-refused-v4:/);
+  }
+}
+
+export async function checkCancelledSealingWithdrawsWrittenHeaders(): Promise<void> {
+  const secrets = sentSecretsForRequest({});
+  const held = new HeldResults(secrets, requestOwner({}));
+  const ids = Array.from({ length: 3 }, (_, index) => `cancelled-${index}`);
+  for (const id of ids) held.add(heldText(id, ["kept-clean"], secrets.revision, "text"));
+  const inner = memoryStorage();
+  const caller = new AbortController();
+  const written = new Map<string, string[]>();
+  const storage: KVStorage = {
+    ...inner,
+    async set(key, value, options) {
+      written.set(key, [...(written.get(key) ?? []), value]);
+      if (!caller.signal.aborted) {
+        secrets.add(LATE_SECRET);
+        caller.abort(new Error("The caller stopped waiting."));
+      }
+      return inner.set(key, value, options);
+    },
+  };
+  const outcome = await Effect.runPromise(sealHeldResults(held, storage, Date.now() + 10_000, caller.signal));
+  expect(caller.signal.aborted).toBe(true);
+  expect(outcome).toMatchObject({ refused: ids.length, published: new Set() });
+  const headers = [...written].filter(([, values]) => values.some((value) => !isMarker(value)));
+  expect(headers.length).toBeGreaterThan(0);
+  for (const [key] of headers) expect(await inner.get(key)).toMatch(/^connecta-result-refused-v4:/);
+}
+
+const CLOSE_WINDOW_MS = 100;
+
+function teardownSealing(text: string, nested = false) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const scope = {};
+  const closing = nested ? nestedRequest(scope) : scope;
+  const secrets = sentSecretsForRequest(scope);
+  const held = new HeldResults(secrets, requestOwner(scope));
+  held.add(heldText("held", [text], secrets.revision, "text"));
+  const landing = deferredLanding();
+  const connector: Connector = {
+    id: "closing",
+    kind: "api",
+    async listTools() {
+      return [];
+    },
+    async callTool() {
+      return null;
+    },
+    async closeScope() {
+      await landing.opened;
+      sentSecretsForRequest(closing).add(LATE_SECRET);
+    },
+  };
+  const inner = memoryStorage();
+  const values: string[] = [];
+  const storage: KVStorage = {
+    ...inner,
+    async set(key, value, options) {
+      values.push(value);
+      return inner.set(key, value, options);
+    },
+  };
+  const closed = Effect.runPromise(closeScope(connector, { requestScope: closing } as ConnectorContext));
+  let sealed: SealOutcome | undefined;
+  return {
+    landing,
+    values,
+    inner,
+    sealed: () => sealed,
+    seal: async () => {
+      await vi.advanceTimersByTimeAsync(CLOSE_WINDOW_MS);
+      await closed;
+      void Effect.runPromise(sealHeldResults(held, storage, Date.now() + 30_000)).then((outcome) => {
+        sealed = outcome;
+      });
+    },
+  };
+}
+
+export async function checkTeardownPastCloseWindowCounts(nested: boolean): Promise<void> {
+  const run = teardownSealing(`kept ${LATE_SECRET}`, nested);
+  await run.seal();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(run.values).toEqual([]);
+  expect(run.sealed()).toBeUndefined();
+  run.landing.open();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(run.sealed()).toMatchObject({ refused: 1, published: new Set() });
+  expect(run.values.filter((value) => !isMarker(value))).toEqual([]);
+}
+
+export async function checkTeardownWithinBudgetPublishes(): Promise<void> {
+  const run = teardownSealing("kept-clean");
+  await run.seal();
+  await vi.advanceTimersByTimeAsync(1_999 - CLOSE_WINDOW_MS);
+  expect(run.sealed()).toBeUndefined();
+  run.landing.open();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(run.sealed()).toMatchObject({ refused: 0, published: new Set(["held"]) });
+  expect(await run.inner.get(resultKeys.chunk("held", 0))).toMatch(/^connecta-result-v4:/);
+}
+
+export async function checkTeardownPastBoundRefuses(nested: boolean): Promise<void> {
+  const run = teardownSealing("kept-clean", nested);
+  await run.seal();
+  await vi.advanceTimersByTimeAsync(2_499 - CLOSE_WINDOW_MS);
+  expect(run.sealed()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(11);
+  expect(run.sealed()).toMatchObject({ refused: 1, published: new Set() });
+  expect(run.values.filter((value) => !isMarker(value))).toEqual([]);
+  expect(await run.inner.get(resultKeys.chunk("held", 0))).toMatch(/^connecta-result-refused-v4:/);
 }
 
 const heldText = (id: string, chunks: readonly string[], passed: number, format: "json" | "text"): HeldResult => {
@@ -2400,7 +2586,7 @@ const heldText = (id: string, chunks: readonly string[], passed: number, format:
 
 export async function checkGrownSetRefusesMissingChunk(): Promise<void> {
   const secrets = sentSecretsForRequest({});
-  const held = new HeldResults(secrets, new PendingWork());
+  const held = new HeldResults(secrets, requestOwner({}));
   held.add(heldText("evicted", ["kept-", "tail"], secrets.revision, "text"));
   secrets.add(LATE_SECRET);
   const storage = memoryStorage();
@@ -2417,7 +2603,7 @@ export async function checkGrownSetRefusesStructuredChange(): Promise<void> {
     }
   }
   const secrets = new StructuredOnly();
-  const held = new HeldResults(secrets, new PendingWork());
+  const held = new HeldResults(secrets, requestOwner({}));
   held.add(heldText("structured", ['{"part":"split"}'], secrets.revision, "json"));
   held.add(heldText("plain", ['{"part":"whole"}'], secrets.revision, "json"));
   secrets.add(LATE_SECRET);

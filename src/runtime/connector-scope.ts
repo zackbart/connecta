@@ -10,6 +10,8 @@ const CONNECTOR_SCOPE_CLOSE_BUDGET_MS = 100;
 
 const CONNECTOR_SCOPE_DEFER_BUDGET_MS = 2_000;
 
+const CONNECTOR_SCOPE_SEALING_WAIT_MS = CONNECTOR_SCOPE_DEFER_BUDGET_MS + 500;
+
 function waitAtMost(work: Promise<void>, budgetMs: number): Effect.Effect<void> {
   return Effect.raceAllFirst([Effect.promise(() => work), Effect.sleep(Duration.millis(budgetMs))]);
 }
@@ -35,7 +37,7 @@ export function closeScope(connector: Connector, ctx: ConnectorContext, defer?: 
     } catch {
       return Effect.void;
     }
-    void settled.then(requestOwner(request).registering.begin());
+    requestOwner(request).teardown.within(settled, CONNECTOR_SCOPE_SEALING_WAIT_MS);
     if (defer) {
       bestEffort(() => detach(waitAtMost(settled, CONNECTOR_SCOPE_DEFER_BUDGET_MS), { waitUntil: defer }));
     }

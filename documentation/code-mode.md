@@ -604,17 +604,25 @@ An entry stays unreadable when it matched the final set, its check or write
 failed, its JSON came from binary data (a typed array, `Buffer`, `DataView` or
 `ArrayBuffer`, also through `toJSON`) and the set grew, or work was still
 pending at the answer-by time (`execute.watchdogMs` plus at most 2 s). The
-final set includes what a credential read or a connector's `closeScope` still
-registers after the program returns; sealing waits for both. Nothing is
-published and later withdrawn unless the set grows while sealing writes: then
-every entry is refused, and one already written gets its refusal marker. The
-response then carries a `note` that
+final set includes what credential reads and connectors' `closeScope` register
+after the program returns, the run's own and those of requests nested in it,
+such as downstream skills operations. Sealing waits for credential reads, and
+for each `closeScope` for at most 2.5 s after it began; one still running then
+leaves every entry unreadable. A `remoteMcp()` request issued after its
+transport closed is refused before it is registered or sent. If the set grows
+while sealing writes, every entry is refused and one already written gets its
+refusal marker, attempted by the answer-by time even when the caller cancels.
+That entry stays readable until its marker is stored, and stays so if the
+marker cannot be stored. Nothing else is waited for: a secret deployment code
+registers after sealing's final check does not withdraw an entry already
+published. The response then carries a `note` that
 paging may fail and to rerun the read; with write output among them, it says
 to verify the write at its target and repeat only confirmed reads. A later
 request gets `result_not_retained` (`retryable: false`; a read's message says
-rerun, a write's that its output is gone and not to repeat it), or `not_found`
-if the refusal marker could not be stored. Cancellation starts no marker or
-cleanup; storage expiry reclaims the chunks. A direct call's stash passes its own
+rerun, a write's that its output is gone and not to repeat it) once the marker
+is stored, and `not_found` for an entry never written whose marker was not.
+Cancellation writes markers only over headers already written; storage expiry
+reclaims the other chunks. A direct call's stash passes its own
 request's set when stored and is not sealed.
 
 **R5.** `console.log`, `console.warn` and `console.error` return as one `logs`
