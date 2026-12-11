@@ -1,14 +1,5 @@
 import { utf8Length } from "../bytes.js";
 import type { CallErrorDetails } from "../errors.js";
-// QuickJS-in-WebAssembly runtime used inside the disposable child process.
-//
-// Model-written code runs inside a QuickJS interpreter compiled to WASM:
-// memory-safe, no ambient authority — the guest has no fetch, filesystem,
-// env, timers, or imports. The only bridge to the host is `__call`, which
-// returns a QuickJS promise that the host resolves with a JSON payload after
-// running the provider function; `executePendingJobs` drives guest
-// continuations from a host-side loop. Values cross the boundary as JSON, so
-// provider args/results must be JSON-serializable.
 
 import { getQuickJS, type QuickJSContext, type QuickJSDeferredPromise, type QuickJSHandle } from "quickjs-emscripten";
 import type { ExecuteResult, ExecutorProvider } from "../types.js";
@@ -30,11 +21,6 @@ export async function prepareQuickJs(): Promise<void> {
 }
 
 const MAX_LOG_ENTRIES = 200;
-// Cap each entry AND the cumulative buffer at capture time so untrusted guest
-// code can't retain unbounded host memory: a single `console.log("x".repeat(N))`
-// otherwise copies the whole N-char guest string into a host array we hold for
-// the entire execution. The separate transport-byte budget below accounts for
-// JSON escaping and is what keeps the result envelope below its IPC ceiling.
 const MAX_LOG_ENTRY_CHARS = 8_000;
 const MAX_LOG_TOTAL_CHARS = 256_000;
 const LOG_ENTRY_LIMIT_MARKER = `[log truncated after ${MAX_LOG_ENTRIES} entries]`;
@@ -43,14 +29,10 @@ const MAX_LOG_MARKER_TRANSPORT_BYTES = Math.max(
   logTransportBytes(LOG_ENTRY_LIMIT_MARKER),
   logTransportBytes(LOG_SIZE_LIMIT_MARKER),
 );
-// Bounds what one host result puts in the guest. This still lets guest code
-// reduce data more than ten times larger than connecta's final response budget.
 const MAX_HOST_RESULT_BYTES = 256 * 1024;
 const TEXT_CHUNK_CHARS = 16_384;
 
 function logTransportBytes(entry: string): number {
-  // The log is encoded into ExecutionPayload, then that payloadJson string is
-  // encoded into ChildToParentMessage. Measure the units the IPC cap sees.
   return serializedBytes(JSON.stringify(JSON.stringify(entry)));
 }
 
@@ -60,9 +42,6 @@ export function normalizeCode(code: string): string {
   const fence = /^```[\w-]*\s*\n([\s\S]*?)\n?```$/.exec(c);
   const fencedCode = fence?.[1];
   if (fencedCode !== undefined) c = fencedCode.trim();
-  // Sniff for an existing function expression past any leading comments/blank
-  // lines — models routinely prefix their code with a `//` or `/* */` note,
-  // which would otherwise defeat the detection and wrap the whole thing.
   const head = c.replace(/^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+/, "");
   if (/^async\b/.test(head) || head.startsWith("(")) {
     return withoutProgramTerminator(c);
@@ -70,14 +49,7 @@ export function normalizeCode(code: string): string {
   return `async () => {\n${c}\n}`;
 }
 
-/**
- * Constant-size guest prelude: one lazy namespace Proxy per provider, never one
- * generated closure per visible tool. Unknown properties cross the host bridge
- * and fail closed there.
- */
 function setupScript(providers: ExecutorProvider[]): string {
-  // Capture the host bridge and codec before guest code runs.
-  // Rejections are native guest Errors created and retained by the host.
   const lines: string[] = [
     `(() => {
   const call = globalThis.__call;
@@ -169,9 +141,6 @@ function installBridge(
   };
   armWake(bridge);
 
-  // Keep both the in-memory character budget and the twice-JSON-encoded
-  // transport budget. Reserve enough byte budget for whichever truncation
-  // marker ends the stream.
   const captureLog = (entry: string) => {
     logs.push(entry);
     onLog?.(entry);
@@ -187,8 +156,6 @@ function installBridge(
       return;
     }
     if (logBudgetSpent) return;
-    // Cap the entry before retaining it: decoding yields a transient copy,
-    // but slicing here keeps only a bounded string alive in `logs`.
     let entry = JSON.parse(ctx.getString(h)) as string;
     if (entry.length > MAX_LOG_ENTRY_CHARS) {
       entry = `${tokenPrefix(entry, MAX_LOG_ENTRY_CHARS)}…[entry truncated]`;
@@ -216,8 +183,6 @@ function installBridge(
       const f = provider && Object.hasOwn(provider.fns, fn) ? provider.fns[fn] : undefined;
       if (!f) throw new Error(`Unknown function ${ns}.${fn}`);
       const args = JSON.parse(argsJson) as unknown[];
-      // Name the address the program called, never the internal dispatcher the
-      // lazy connector namespaces share.
       const label = hostCallLabel({ namespace: ns, functionName: fn, args });
       const value = await f(...args);
       let json: string;
@@ -244,7 +209,6 @@ function installBridge(
     void invoke(ns, fn, argsJson).then((reply) => {
       bridge.pending--;
       if (bridge.aborted) {
-        // Context is (about to be) torn down — settle nothing, free our handles.
         deferred.dispose();
       } else {
         if ("json" in reply) {
@@ -258,8 +222,6 @@ function installBridge(
           message.dispose();
           if (reply.error instanceof InvocationFailure) {
             const call = reply.error.details;
-            // The error identity and typed facts stay in host state. A guest
-            // may edit public fields without changing the retained failure.
             bridge.failures.push({ error: error.dup(), call });
             for (const [key, value] of Object.entries({
               code: call.code,
@@ -311,12 +273,7 @@ export async function executeQuickJs(
   const { timeoutMs, cpuTimeMs, memoryLimitBytes, maxStackSizeBytes } = options;
   const QuickJS = await getQuickJS();
   const ctx = QuickJS.newContext();
-  // quickjs-emscripten-core 0.32.0's executePendingJobs reads its context out-pointer through a
-  // typed array, which detaches when WASM memory grows during the job pass. It then reads
-  // undefined and calls newContext({ contextPointer: undefined }), which creates a context
-  // nothing frees, and freeing the runtime aborts. A run has this one context, and that lookup
-  // is the only thing here that reaches newContext, so it always means this one.
-  // Remove once a release fixes it: justjake/quickjs-emscripten#240, fix in PR #248.
+  // Upstream: https://github.com/justjake/quickjs-emscripten/issues/240 memory growth during executePendingJobs detaches its context out-pointer view, so its context lookup falls back to newContext and makes a context nothing can dispose
   ctx.runtime.newContext = () => ctx;
   const deadline = Date.now() + timeoutMs;
   const timeoutError = `Execution timed out after ${timeoutMs}ms.`;
@@ -349,7 +306,6 @@ export async function executeQuickJs(
   let encodeTextChunk: QuickJSHandle | undefined;
   const logs: string[] = [];
   const bridge = installBridge(ctx, providers, logs, onLog);
-  // A failed free leaves this child's WASM module unusable, but the answer is already in host memory.
   const dispose = (): boolean => {
     try {
       ctx.dispose();
@@ -364,14 +320,6 @@ export async function executeQuickJs(
     encodeTextChunk?.dispose();
     for (const failure of bridge.failures) failure.error.dispose();
     bridge.failures.length = 0;
-    // Outstanding host calls still hold deferred-promise handles; their
-    // callbacks free them and wake the drain, which disposes the context
-    // once the last straggler settles. Re-arm before every wait so the
-    // deferred never resolves-and-stays-resolved between settles — that
-    // would spin the microtask queue and starve the very timers the
-    // stragglers are waiting on. Arming before the pending check (and
-    // synchronously, before the first await) closes the settle-before-arm
-    // window: any settle after this point resolves the promise we await.
     const tornDown =
       bridge.pending === 0
         ? Promise.resolve(dispose())
@@ -386,8 +334,6 @@ export async function executeQuickJs(
     return { ...r, ...(logs.length > 0 ? { logs } : {}), tornDown };
   };
   const rejected = (error: QuickJSHandle): QuickJsExecutionResult => {
-    // Interrupt/deadline facts are host state, never inferred by inspecting
-    // the thrown value. Do not reenter a guest whose budget has ended.
     if (wallInterrupted || Date.now() >= deadline) return timedOut();
     if (cpuInterrupted || cpuUsedMs >= cpuTimeMs) return { result: undefined, error: cpuTimeoutError };
     const call = bridge.failures.find((failure) => ctx.eq(failure.error, error))?.call;
@@ -440,10 +386,6 @@ export async function executeQuickJs(
     timedOut: true,
   });
 
-  // Keep this diagnostic function in a host-owned handle. Error.isError
-  // checks the native brand without Proxy traps. Own data descriptors of
-  // native Errors are safe to read; accessors and arbitrary thrown objects
-  // get a fixed description instead of dump's guest serialization/getters.
   const described = runGuest(() =>
     ctx.evalCode(`(() => {
         const isError = Error.isError;
@@ -470,7 +412,6 @@ export async function executeQuickJs(
           for (let i = 0; i < prototypes.length; i++) {
             if (prototype === prototypes[i][0]) { name = prototypes[i][1]; break; }
           }
-          // One unit past the host's cuts, which read it to tell a finished token from an open one.
           return stringify({ __proto__: null, name: text("name", name, 65),
             message: text("message", "Program threw a value.", 4001), stack: text("stack", "", 1000) });
         };
@@ -532,9 +473,6 @@ export async function executeQuickJs(
   }
   const promiseHandle = evaluated.value;
 
-  // Drive the guest: run microtask jobs, inspect the result promise,
-  // sleep until a host call settles (or the budget runs out), repeat.
-  // Returns without touching the context lifecycle; disposal happens below.
   const drive = async (): Promise<QuickJsExecutionResult> => {
     for (;;) {
       if (Date.now() >= deadline) {
