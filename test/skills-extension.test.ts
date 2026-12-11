@@ -4129,25 +4129,6 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
     return collected;
   };
 
-  it("serves nothing holding the current token from a tokenIdentity snapshot synced under an earlier one", async () => {
-    let current = TOKEN;
-    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
-    await t.fixture.commit(holding(ROTATED));
-    expect(await t.names()).toEqual(TEAM);
-    expect((await outputs(t, t.root)).join("\n")).toContain(ROTATED);
-    current = ROTATED;
-    t.advance(301);
-    for (const [process, registry] of [
-      ["resolved", t.root],
-      ["fresh isolate", t.isolate()],
-    ] as const) {
-      const collected = await outputs(t, registry);
-      for (const [index, output] of collected.entries())
-        expect(output, `${process} output ${index}`).not.toContain(ROTATED);
-    }
-    expect((await t.stored()).values.join("\n")).not.toContain(ROTATED);
-  });
-
   const snapshotOf = async (t: Awaited<ReturnType<typeof githubDeployment>>) => {
     const key = (await t.storage.list("skill-source:v1:team:")).find((candidate) => candidate.endsWith(":snapshot"))!;
     return { key, record: JSON.parse((await t.storage.get(key))!) as Record<string, unknown> };
@@ -4159,6 +4140,27 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
     };
     return reads;
   };
+  it("serves nothing holding the current token from a tokenIdentity snapshot synced under an earlier one", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(holding(ROTATED));
+    expect(await t.names()).toEqual(TEAM);
+    expect((await outputs(t, t.root)).join("\n")).toContain(ROTATED);
+    const { record } = await snapshotOf(t);
+    current = ROTATED;
+    t.advance(301);
+    for (const [process, registry] of [
+      ["resolved", t.root],
+      ["fresh isolate", t.isolate()],
+    ] as const) {
+      const collected = await outputs(t, registry);
+      for (const [index, output] of collected.entries())
+        expect(output, `${process} output ${index}`).not.toContain(ROTATED);
+    }
+    expect((await t.stored()).values.join("\n")).not.toContain(ROTATED);
+    expect((await snapshotOf(t)).record).toMatchObject({ checkedAt: record.checkedAt, repair: { chunks: true } });
+  });
+
   const hexSha256 = async (text: string) =>
     [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))]
       .map((byte) => byte.toString(16).padStart(2, "0"))
