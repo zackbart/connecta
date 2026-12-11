@@ -266,7 +266,7 @@
   },
   "peerDependencies": {
     "@clerk/backend": "^3.12.0",
-    "@cloudflare/codemode": "^0.4.4 || ^0.5.0",
+    "@cloudflare/codemode": "^0.5.5",
     "quickjs-emscripten": "^0.32.0",
     "undici": "6.29.1",
     "yaml": "^2.9.0"
@@ -291,7 +291,7 @@
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
     "@clerk/backend": "3.12.0",
-    "@cloudflare/codemode": "^0.5.0",
+    "@cloudflare/codemode": "^0.5.5",
     "@cloudflare/vitest-plugin": "^1.10.2",
     "@cloudflare/workers-types": "5.20260804.1",
     "@effect/platform-node": "4.1.7",

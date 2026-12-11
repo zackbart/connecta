@@ -315,6 +315,9 @@ describe("public package boundary", () => {
     });
     const published = packageJson.peerDependencies?.["@cloudflare/codemode"];
     expect(published).toBeTruthy();
+    expect(satisfiesCaretRange("0.5.5", published ?? "")).toBe(true);
+    expect(satisfiesCaretRange("0.5.4", published ?? "")).toBe(false);
+    expect(satisfiesCaretRange("0.4.4", published ?? "")).toBe(false);
     const arms = (published ?? "").split("||").map((arm) => arm.trim());
     expect(arms).toContain(packageJson.devDependencies?.["@cloudflare/codemode"]);
     const { resolved } = lockedVersions("@cloudflare/codemode");
