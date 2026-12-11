@@ -1169,6 +1169,105 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     expect(f.listings()).toBe(3);
   });
 
+  const owner = {
+    principalKey: "a",
+    subjectKey: "subject-a",
+    caller: {
+      identity: { actor: { kind: "human" as const, id: "a", namespace: "test" }, interactive: true },
+      authenticated: true,
+      pool: "one",
+    },
+  };
+  it.each([
+    ["principal", { principalKey: "b" }],
+    ["subject", { subjectKey: "subject-b" }],
+    [
+      "caller identity",
+      {
+        caller: {
+          ...owner.caller,
+          identity: { ...owner.caller.identity, actor: { ...owner.caller.identity.actor, id: "b" } },
+        },
+      },
+    ],
+    ["authentication", { caller: { ...owner.caller, authenticated: false } }],
+    ["pool", { caller: { ...owner.caller, pool: "two" } }],
+  ])(
+    "INV-4 INV-5: a private catalog is served to its owner and never to a caller that differs only in %s",
+    async (_field, change) => {
+      const f = await fixture({ ttl: 60_000, scope: "private", sharedCredential: true });
+      const root = f.registry();
+      const list = async (scope: Omit<Parameters<Registry["scoped"]>[0], "connectorIds">) => {
+        const view = root.scoped({ connectorIds: [f.id], ...scope });
+        const requestScope = {};
+        try {
+          return await view.getTools(f.id, BASE, requestScope);
+        } finally {
+          await f.connector.closeScope?.(view.contextFor(f.id, BASE, requestScope));
+        }
+      };
+      await list(owner);
+      f.mode("error");
+      await expect(list(owner)).resolves.toMatchObject([{ name: "read" }]);
+      await expect(list({ ...owner, ...change })).rejects.toMatchObject({ code: "provider_permission_denied" });
+      expect(f.listings()).toBe(2);
+    },
+  );
+
+  it("INV-4 INV-5: partitions a private catalog read through an operator route by that operator caller's identity", async () => {
+    const f = await fixture({ ttl: 60_000, scope: "private", sharedCredential: true });
+    const root = f.registry();
+    const list = async (operatorCaller: typeof owner.caller) => {
+      const view = root.scoped({
+        connectorIds: [f.id],
+        principalKey: owner.principalKey,
+        subjectKey: owner.subjectKey,
+        operatorCaller,
+      });
+      const requestScope = {};
+      try {
+        return await view.getTools(f.id, BASE, requestScope);
+      } finally {
+        await f.connector.closeScope?.(view.contextFor(f.id, BASE, requestScope));
+      }
+    };
+    const other = {
+      ...owner.caller,
+      identity: { ...owner.caller.identity, actor: { ...owner.caller.identity.actor, id: "b" } },
+    };
+    await list(owner.caller);
+    f.mode("error");
+    await expect(list(owner.caller)).resolves.toMatchObject([{ name: "read" }]);
+    await expect(list(other)).rejects.toMatchObject({ code: "provider_permission_denied" });
+    expect(f.listings()).toBe(2);
+  });
+
+  it.each([
+    ["request origin", { baseUrl: "https://other-connecta.test", publicUrl: BASE }],
+    ["public URL", { baseUrl: BASE, publicUrl: "https://elsewhere.test" }],
+  ])(
+    "INV-4 INV-5: an operator-shared public catalog is reused within its pool and never across a different %s",
+    async (_field, other) => {
+      const f = await fixture({ ttl: 60_000, scope: "public", operatorShared: true });
+      const registry = (publicUrl: string) =>
+        new Registry([f.connector], {
+          storage: f.store,
+          logger: silentLogger,
+          publicUrl,
+          toolCacheTtlSeconds: 300,
+          catalogMinTtlSeconds: 0,
+          catalogMaxTtlSeconds: 86_400,
+        });
+      await f.read(registry(BASE), "a", "P");
+      f.mode("error");
+      await expect(f.read(registry(BASE), "b", "P")).resolves.toMatchObject([{ name: "read" }]);
+      await expect(f.read(registry(other.publicUrl), "b", "P", {}, other.baseUrl)).rejects.toMatchObject({
+        code: "provider_permission_denied",
+      });
+      expect(f.listings()).toBe(2);
+    },
+  );
+
   it("INV-4 INV-10: B.1 operation services partition negotiation and private fallback for alice on crm and bob on tickets", async () => {
     const f = await fixture({ ttl: 60_000, scope: "private", sharedCredential: true });
     const root = f.registry();

@@ -83,6 +83,40 @@ describe("Registry construction", () => {
   });
 });
 
+it("serves no tool whose name holds a control character", async () => {
+  const registry = makeRegistry([
+    connectorWith({
+      id: "svc",
+      kind: "mcp",
+      tools: [{ name: "read" }, { name: "bad\u0007name" }, { name: "next\u0085line" }, { name: "tab\tname" }],
+      call: async () => null,
+    }),
+  ]);
+  expect((await registry.getTools("svc", BASE)).map(({ name }) => name)).toEqual(["read"]);
+});
+
+it("lists and peeks a catalog only while its x-mcp-header declarations are valid", async () => {
+  const declaring = (id: string, type: string) => {
+    const tools: ToolDef[] = [
+      { name: "read", inputSchema: { type: "object", properties: { region: { type, "x-mcp-header": "Region" } } } },
+    ];
+    return connectorWith({
+      id,
+      kind: "mcp",
+      tools,
+      peekCatalog: async () => ({ tools, fetchedAt: Date.now(), expiresAt: Date.now() + 60_000 }),
+      call: async () => null,
+    });
+  };
+  const registry = makeRegistry([declaring("valid", "string"), declaring("invalid", "object")]);
+  expect((await registry.getTools("valid", BASE)).map(({ name }) => name)).toEqual(["read"]);
+  expect((await registry.peekCatalog("valid", BASE))?.tools()?.map(({ name }) => name)).toEqual(["read"]);
+  await expect(registry.getTools("invalid", BASE)).rejects.toMatchObject({ code: "connector_call_failed" });
+  const peeked = await registry.peekCatalog("invalid", BASE);
+  expect(peeked?.expiresAt).toBeGreaterThan(Date.now());
+  expect(peeked?.tools()).toBeUndefined();
+});
+
 describe("personal OAuth handoffs", () => {
   it("consumes only the expected principal once", async () => {
     const storage = memoryStorage();
