@@ -1,19 +1,6 @@
 import { isRecord } from "./json-record.js";
 import type { ClassificationOverride } from "./tool-safety.js";
 import { registerAgentDescriptions } from "./agent-description.js";
-// ConnectaConfig as one schema.
-//
-// The schema below is the canonical record of the configuration surface. It
-// produces the TypeScript type a deployment writes (`ConnectaConfig`), the
-// unknown-key rejection createConnecta runs before reading anything, every
-// default (src/config-defaults.ts), and one validation policy: a present value
-// that is wrong throws with its path at construction (INV-11). Each field's
-// default and operator-facing meaning belongs in its doc comment here, where a
-// deployment author reads it from the editor.
-//
-// `resolveConfig` turns an accepted config into the `ResolvedConfig` core
-// reads, with defaults applied once, so no later layer re-derives a value or
-// re-plumbs a field.
 
 import type { CredentialVault } from "./credential-contract.js";
 import { offersReferences } from "./credential-reads.js";
@@ -50,7 +37,6 @@ const STORAGE_METHODS = ["get", "set", "delete", "list", "compareAndSet"] as con
 const hasMethods = (value: unknown, methods: readonly string[]): boolean =>
   isRecord(value) && methods.every((method) => typeof value[method] === "function");
 
-/** An absolute http(s) URL without credentials; a request's Host never substitutes for it. */
 function httpUrl(value: unknown, path: string): void {
   let url: URL | undefined;
   try {
@@ -73,7 +59,6 @@ function isExactOrigin(value: unknown): value is string {
   }
 }
 
-/** Explicit machine credentials take precedence over ambient browser identity. */
 function normalizeAuth(auth: readonly InboundAuth[]): readonly InboundAuth[] {
   const rank = (provider: InboundAuth) => (provider.kind === "access_token" ? 0 : 1);
   return Object.freeze([...auth].sort((a, b) => rank(a) - rank(b)));
@@ -81,18 +66,10 @@ function normalizeAuth(auth: readonly InboundAuth[]): readonly InboundAuth[] {
 
 const LOG_PREFIX = "[connecta]";
 
-/**
- * Prefix one console line with `[connecta]` exactly once. Many lines already
- * carry it so that a deployment's own logger shows their origin too.
- */
 function prefixed(args: unknown[]): unknown[] {
   return typeof args[0] === "string" && args[0].startsWith(LOG_PREFIX) ? args : [LOG_PREFIX, ...args];
 }
 
-/**
- * Resolve `logger`. `"silent"` discards every line; an omitted logger writes
- * to the console with one `[connecta]` prefix.
- */
 function resolveLogger(logger: Logger | "silent" | undefined): Logger {
   if (logger === "silent") {
     return { debug() {}, info() {}, warn() {}, error() {} };
@@ -274,7 +251,6 @@ const admission = {
   code: object(codeAdmission),
 };
 
-/** The choice every deployment makes explicitly while `trust` migrates (#820). */
 const READ_ONLY_REQUIRED = (path: string) =>
   `${path} is required. Choose readOnly: true to refuse every write on /mcp, or readOnly: false to let ` +
   "call_destructive_tool and programs write with MCP client approval. Pools inherit it unless they set their own.";
@@ -283,15 +259,8 @@ function assertFlag(value: unknown, path: string): void {
   if (typeof value !== "boolean") throw new ConfigError(`${path} must be true or false.`);
 }
 
-/** Longest pool `description`, in UTF-16 code units, after trimming. */
 const MAX_POOL_DESCRIPTION_LENGTH = 500;
 
-/**
- * A pool description is one line of prose for the model. C0 and C1 controls
- * (including NEL), plus Unicode line and paragraph separators, are refused.
- * A scan, as in remote-mcp.ts,
- * because a character class over the control range trips `no-control-regex`.
- */
 function hasLineBreakOrControlCharacter(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
@@ -314,7 +283,6 @@ function assertPoolDescription(value: unknown, path: string): void {
   }
 }
 
-/** Shape only; each reference resolves against auth and agents in createConnecta. */
 function assertMemberList(value: unknown, path: string): void {
   if (!Array.isArray(value)) {
     throw new ConfigError(`${path} must be an array of principal ids, { namespace, id }, or "agent:<name>".`);
@@ -569,10 +537,6 @@ const connectaConfig = {
    * `expiresAtMs` on set and compareAndSet; older adapters fail construction.
    */
   storage: opaque<KVStorage, KVStorage>({
-    // Every subsystem relies on the atomic claim and enumeration, so storage
-    // without them is refused here rather than at the first OAuth callback.
-    // The likeliest cause is a 0.28 deployment still passing its Workers KV
-    // adapter, which could never offer either guarantee.
     check: (value, path) => {
       const missing = STORAGE_METHODS.filter((method) => !hasMethods(value, [method]));
       if (missing.length > 0)
@@ -813,7 +777,6 @@ function rejectUnknownOptions(paths: string[]): void {
   );
 }
 
-/** Checks that span fields; each value is already individually valid. */
 function assertCoherent(config: Parsed): void {
   if (
     config.discovery.catalogMinTtlSeconds > config.discovery.catalogMaxTtlSeconds ||
@@ -891,7 +854,6 @@ export function readConfig(config: ConnectaConfig): { input: ConnectaConfig; res
     name: parsed.serverInfo.name ?? "connecta",
     version: parsed.serverInfo.version ?? CONNECTA_VERSION,
   } as ResolvedConfig["serverInfo"];
-  // The token module admits exactly the agents this configuration declares.
   const agents = Object.freeze(parsed.agents.map((agent) => agent.name));
   const accessTokens = parsed.accessTokens?.forAgents(agents);
   const vercel = vercelAgentAuth(parsed.agents);
@@ -899,7 +861,6 @@ export function readConfig(config: ConnectaConfig): { input: ConnectaConfig; res
     ...parsed,
     agents,
     accessTokens,
-    // A managed-token module contributes one more provider, ordered with the rest.
     auth: normalizeAuth([...(accessTokens ? [accessTokens.auth] : []), ...(vercel ? [vercel] : []), ...parsed.auth]),
     serverInfo: Object.freeze(info),
   });

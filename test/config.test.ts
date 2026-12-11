@@ -2,10 +2,12 @@ import { TEST_VAULT_KEY } from "./helpers.js";
 import { describe, expect, it, vi } from "vitest";
 import { ConfigError } from "../src/config-schema.js";
 import type { CredentialVault } from "../src/credential-contract.js";
+import { accessTokens } from "../src/access-tokens.js";
+import { resolveConfig } from "../src/config.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { createConnecta, customExecutor } from "../src/index.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { Connector } from "../src/types.js";
+import type { Connector, InboundAuth } from "../src/types.js";
 import { operatorUi } from "../src/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
@@ -334,6 +336,118 @@ describe("ConnectaConfig accessors and keyed maps", () => {
     expect(resolved.pools?.["constructor"]).toBeUndefined();
     expect(resolved.pools?.["toString"]).toBeUndefined();
   });
+
+  it("INV-11: reports an unknown option before refusing an accessor, and runs neither", () => {
+    const calls = { count: 0 };
+    const config = {
+      connectors: [],
+      executor,
+      readOnly: false,
+      discovery: { typo: 1 },
+      calls: trap({}, "maxResultBytes", calls),
+    };
+    expect(() => unsafeCreateConnecta(config)).toThrow(
+      "Unknown Connecta configuration option:\n- ConnectaConfig.discovery.typo",
+    );
+    expect(calls.count).toBe(0);
+  });
+
+  it("INV-11: reads only the indices of a configured array, never another key on it", async () => {
+    const calls = { count: 0 };
+    const connectors = trap([], "label", calls) as Connector[];
+    const app = createConnecta({ readOnly: false, connectors, executor, logger: "silent" });
+    await app.close();
+    expect(calls.count).toBe(0);
+  });
+
+  it("INV-11: refuses an opaque value whose array check throws, by path and without the runtime's text", () => {
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expect(() => unsafeCreateConnecta({ connectors: [], executor, readOnly: false, logger: revocable.proxy })).toThrow(
+      "ConnectaConfig.logger could not be read as plain configuration.",
+    );
+  });
+
+  it("INV-11: accepts a plain object from another realm, whose prototype has a null prototype", () => {
+    const discovery = Object.assign(Object.create(Object.create(null) as object) as object, { concurrency: 2 });
+    expect(resolveConfig({ readOnly: false, connectors: [], executor, discovery }).discovery.concurrency).toBe(2);
+  });
+
+  it("treats an explicitly undefined pool entry as an omitted one", () => {
+    const resolved = resolveConfig({
+      readOnly: false,
+      connectors: [],
+      executor,
+      pools: { unused: undefined, support: { tools: ["notes"], members: ["alice"] } } as never,
+    });
+    expect(Object.keys(resolved.pools ?? {})).toEqual(["support"]);
+  });
+
+  it("leaves an unset field without a default out of the resolved config", () => {
+    const resolved = resolveConfig({ readOnly: false, connectors: [], executor });
+    expect(Object.hasOwn(resolved, "publicUrl")).toBe(false);
+    expect(Object.hasOwn(resolved.calls, "defaultTimeoutMs")).toBe(false);
+  });
+});
+
+describe("ConnectaConfig resolution", () => {
+  const adapter = (kind: string): InboundAuth => ({ kind, authorize: async () => null }) as unknown as InboundAuth;
+
+  it("orders explicit machine credentials ahead of browser identity", () => {
+    const resolved = resolveConfig({
+      readOnly: false,
+      connectors: [],
+      executor,
+      auth: [adapter("clerk"), adapter("access_token")],
+    });
+    expect(resolved.auth.map((provider) => provider.kind)).toEqual(["access_token", "clerk"]);
+  });
+
+  it("binds the token module to exactly the declared agents", async () => {
+    const resolved = resolveConfig({
+      readOnly: false,
+      connectors: [],
+      executor,
+      agents: ["assistant"],
+      accessTokens: accessTokens(memoryStorage()),
+    });
+    expect((await resolved.accessTokens!.slots()).map((slot) => slot.name)).toEqual(["assistant"]);
+  });
+
+  it.each(["https://operator:secret@connecta.example", "https://operator@connecta.example"])(
+    "INV-11: refuses a publicUrl with credentials (%s)",
+    (publicUrl) => {
+      expect(() => resolveConfig({ readOnly: false, connectors: [], executor, publicUrl })).toThrow(
+        "ConnectaConfig.publicUrl must be an absolute http(s) URL without credentials.",
+      );
+    },
+  );
+
+  it("INV-11: refuses a pool description that is not one line of 1 to 500 UTF-16 code units after trimming", () => {
+    const withDescription = (description: string) => () =>
+      resolveConfig({
+        readOnly: false,
+        connectors: [],
+        executor,
+        pools: { team: { tools: ["notes"], members: ["alice"], description } },
+      });
+    const refusal = "ConnectaConfig.pools.team.description must be text of 1 to 500 UTF-16 code units after trimming";
+    for (const description of [
+      "",
+      "   ",
+      "x".repeat(501),
+      "first\nsecond",
+      "bell\u0007",
+      "delete\u007f",
+      "next\u0085line",
+      "c1\u009f",
+      "line\u2028separator",
+      "paragraph\u2029separator",
+    ])
+      expect(withDescription(description), JSON.stringify(description)).toThrow(refusal);
+    for (const description of ["Support desk.", "x".repeat(500), `  ${"x".repeat(500)}  `])
+      expect(withDescription(description), JSON.stringify(description)).not.toThrow();
+  });
 });
 
 describe("default logger", () => {
@@ -353,6 +467,25 @@ describe("default logger", () => {
       for (const line of lines) expect(line).not.toContain("[connecta] [connecta]");
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it("writes nothing to the console when the logger is silent", async () => {
+    const spies = (["debug", "info", "warn", "error", "log"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    try {
+      const notes: Connector = {
+        id: "notes",
+        usageGuide: { content: "# Notes", summary: "Token is configured." },
+        listTools: async () => [],
+        callTool: async () => null,
+      };
+      const app = createConnecta({ readOnly: false, connectors: [notes], executor, logger: "silent" });
+      await app.close();
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
     }
   });
 });

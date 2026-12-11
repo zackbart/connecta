@@ -58,7 +58,7 @@ describe("sensitive argument echoes", () => {
 });
 
 describe("echo budget", () => {
-  it("caller text and caller arguments share one 512-byte echo budget", () => {
+  it("caller text and caller arguments each echo at most 512 bytes", () => {
     const fits = "a".repeat(512);
     expect(boundedEchoText(fits)).toBe(fits);
     expect(boundedEchoText(`${fits} b`)).toBe(`${fits}…`);
@@ -271,5 +271,19 @@ describe("ConnectorCallError bounds", () => {
       },
     }).validation;
     expect(validation).toEqual({ issues, example: { a: "x", b: 1 }, truncated: true });
+  });
+
+  it("drops trailing findings whole once the optional detail is gone and the envelope still exceeds 4 KiB", () => {
+    const issues = Array.from({ length: 8 }, (_, index) => ({
+      path: `/${index}`.padEnd(256, "p"),
+      expected: "e".repeat(256),
+      received: "r".repeat(64),
+    }));
+    const validation = new ConnectorCallError("invalid_args", "Bad arguments", { validation: { issues } }).validation!;
+    expect(validation.truncated).toBe(true);
+    expect(validation.issues.length).toBeGreaterThan(0);
+    expect(validation.issues.length).toBeLessThan(issues.length);
+    expect(validation.issues).toEqual(issues.slice(0, validation.issues.length));
+    expect(new TextEncoder().encode(JSON.stringify(validation)).length).toBeLessThanOrEqual(4_096);
   });
 });

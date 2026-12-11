@@ -6,6 +6,7 @@ import {
   allowedForm,
   codeAfter,
   exemptFile,
+  jsdocAnchors,
   message,
   suppressesRule,
   suppressionMessage,
@@ -15,68 +16,6 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const POLICY = "scripts/comment-policy.mjs";
 const SOURCE = /\.(ts|mts|cts|js|mjs|cjs)$/;
 const pending = new Set(PENDING);
-const DECLARATION_NAMES = {
-  FunctionDeclaration: (node) => [node.id?.name],
-  TSDeclareFunction: (node) => [node.id?.name],
-  ClassDeclaration: (node) => [node.id?.name],
-  TSInterfaceDeclaration: (node) => [node.id.name],
-  TSTypeAliasDeclaration: (node) => [node.id.name],
-  TSEnumDeclaration: (node) => [node.id.name],
-  VariableDeclaration: (node) => node.declarations.map((declarator) => declarator.id.name),
-};
-const MEMBER_LISTS = {
-  TSInterfaceBody: (node) => node.body,
-  TSTypeLiteral: (node) => node.members,
-  ClassBody: (node) => node.body,
-  TSEnumBody: (node) => node.members,
-  TSEnumDeclaration: (node) => node.members ?? [],
-};
-const SKIPPED_KEYS = new Set(["init", "value", "decorators"]);
-const FUNCTION_LIKE = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-  "TSDeclareFunction",
-  "TSMethodSignature",
-  "TSFunctionType",
-  "TSConstructorType",
-  "TSCallSignatureDeclaration",
-  "TSConstructSignatureDeclaration",
-]);
-
-function exportedAnchors(program, visitorKeys) {
-  const anchors = new Set();
-  const localExports = new Set(
-    program.body
-      .filter((node) => node.type === "ExportNamedDeclaration" && !node.declaration && !node.source)
-      .flatMap((node) => node.specifiers.map((specifier) => specifier.local.name)),
-  );
-  const visitTypes = (node) => {
-    if (!node || typeof node.type !== "string") return;
-    for (const member of MEMBER_LISTS[node.type]?.(node) ?? []) anchors.add(member.range[0]);
-    if (FUNCTION_LIKE.has(node.type)) for (const param of node.params) anchors.add(param.range[0]);
-    for (const key of visitorKeys[node.type] ?? []) {
-      if (SKIPPED_KEYS.has(key)) continue;
-      const value = node[key];
-      for (const child of Array.isArray(value) ? value : [value]) {
-        if (child && typeof child === "object" && child.type !== "BlockStatement") visitTypes(child);
-      }
-    }
-  };
-  for (const statement of program.body) {
-    if (statement.type === "ExportNamedDeclaration" && statement.declaration) {
-      anchors.add(statement.range[0]);
-      visitTypes(statement.declaration);
-    } else if (statement.type === "ExportDefaultDeclaration" || statement.type === "TSExportAssignment") {
-      anchors.add(statement.range[0]);
-      visitTypes(statement.declaration ?? statement.expression);
-    } else if (DECLARATION_NAMES[statement.type]?.(statement).some((name) => localExports.has(name))) {
-      anchors.add(statement.range[0]);
-      visitTypes(statement);
-    }
-  }
-  return anchors;
-}
 
 function reportStalePending(context) {
   const { text } = context.sourceCode;
@@ -108,7 +47,11 @@ export default {
           const text = sourceCode.text.slice(comment.range[0], comment.range[1]);
           if (suppressesRule(text)) throw new Error(`${file}:${comment.loc.start.line}: ${suppressionMessage}`);
           const jsdoc = text.startsWith("/**");
-          if (jsdoc) anchors ??= exportedAnchors(sourceCode.ast, sourceCode.visitorKeys);
+          if (jsdoc)
+            anchors ??= jsdocAnchors(file, sourceCode.text, {
+              program: sourceCode.ast,
+              visitorKeys: sourceCode.visitorKeys,
+            });
           const anchored = jsdoc && anchors.has(codeAfter(sourceCode.text, comment.range[1], ranges));
           if (allowedForm(file, text, comment.loc.start.line, anchored)) continue;
           found.push(comment.loc);
