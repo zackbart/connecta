@@ -170,6 +170,21 @@ describe("CredentialVault", () => {
     await expect(vault.get("two")).rejects.toThrow("Stored credential could not be decrypted");
   });
 
+  it("INV-5: binds a personal credential's ciphertext to its owner and its connector id", async () => {
+    const storage = memoryStorage();
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
+    const [alice, bob] = await Promise.all(
+      ["alice", "bob"].map((id) => identityStorageKey({ namespace: "https://clerk.example.test", id })),
+    );
+    await vault.set("svc", "alice-secret-value", "alice", alice);
+    expect(await vault.get("svc", "value", alice)).toBe("alice-secret-value");
+    const ciphertext = (await storage.get(`principal:${alice}:conn:svc:credential:v1`))!;
+    await storage.set(`principal:${bob}:conn:svc:credential:v1`, ciphertext);
+    await storage.set(`principal:${alice}:conn:other:credential:v1`, ciphertext);
+    await expect(vault.get("svc", "value", bob)).rejects.toThrow("Stored credential could not be decrypted");
+    await expect(vault.get("other", "value", alice)).rejects.toThrow("Stored credential could not be decrypted");
+  });
+
   it("cannot decrypt with a different key", async () => {
     const storage = memoryStorage();
     await new CredentialVault(storage, TEST_VAULT_KEY).set("service", "top-secret", "user_123");
