@@ -85,6 +85,35 @@ describe("sqliteStorage in a file", () => {
   });
 });
 
+describe("sqliteStorage text encodings", () => {
+  it.each(["UTF-8", "UTF-16le", "UTF-16be"])("lists every key under a prefix in a %s database", async (encoding) => {
+    const db = track(new DatabaseSync(":memory:"));
+    db.exec(`PRAGMA encoding = '${encoding}'`);
+    const storage = sqliteStorage(db);
+    const ends = [
+      "a",
+      "\x7f",
+      "\u00fe",
+      "\u00ff",
+      "\u0100",
+      "\u01ff",
+      "\ud7ff",
+      "\ue000",
+      "\uffff",
+      "\u{10000}",
+      "\u{1f6ff}",
+      "\u{1f700}",
+      "\u{10ffff}",
+    ];
+    const keys = ends.flatMap((end) => ends.flatMap((next) => [`k${end}`, `k${end}${next}`, `k${end}${next}z`]));
+    for (const key of new Set(keys)) await storage.set(key, "v");
+    const stored = [...new Set(keys)];
+    for (const end of ends)
+      for (const prefix of [`k${end}`, `k${end}\u{10ffff}`])
+        expect(await storage.list(prefix)).toEqual(stored.filter((key) => key.startsWith(prefix)).sort());
+  });
+});
+
 describe("sqliteStorage statements", () => {
   function driverOf(db: DatabaseSync): sqlStores.SqlDriver {
     const factory = vi.spyOn(sqlStores, "sqlStorage");
@@ -136,5 +165,14 @@ describe("sqliteStorage statements", () => {
     expect(() => statements[0]!.all()).toThrow(/finalized/);
     expect(statements[1]!.all()).toEqual([{ n: 1 }]);
     expect(statements[256]!.all()).toEqual([{ n: 256 }]);
+  });
+
+  it("answers a new statement after the database is closed and opened again with a full cache", async () => {
+    const db = track(openSqlite(":memory:"));
+    const driver = driverOf(db);
+    for (let n = 0; n < 256; n++) await driver.all({ sql: `SELECT ${n} AS n`, params: [] });
+    db.close();
+    db.open();
+    await expect(driver.all({ sql: "SELECT 256 AS n", params: [] })).resolves.toEqual([{ n: 256 }]);
   });
 });

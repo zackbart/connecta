@@ -46,12 +46,12 @@ function schemaOnce(
     });
 }
 const GET_MANY_KEYS = 64;
-function firstKeyAfterPrefix(prefix: string): string | undefined {
+function keyAbovePrefix(prefix: string): string | undefined {
   const points = Array.from(prefix);
   while (points.length > 0) {
     const last = points.pop()!.codePointAt(0)!;
     if (last >= 0xd800 && last <= 0xdfff) return undefined;
-    if (last < 0x10ffff) return points.join("") + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1);
+    if ((last & 0xff) !== 0xff) return points.join("") + String.fromCodePoint(last + 1);
   }
   return undefined;
 }
@@ -246,7 +246,7 @@ export function nativeSqlStorage(driver: NativeSqlDriver): NativeStorage {
       return Effect.gen(function* () {
         validateStorageKey(prefix);
         yield* ensure();
-        const end = firstKeyAfterPrefix(prefix);
+        const end = keyAbovePrefix(prefix);
         const rows = yield* driver.all<{
           key: string;
         }>(

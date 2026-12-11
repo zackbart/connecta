@@ -65,7 +65,7 @@ function sqliteDriver(database: SqliteDatabase): SqlDriver {
     for (const [sql, oldest] of statements) {
       if (statements.size <= PREPARED_STATEMENTS) break;
       statements.delete(sql);
-      oldest.close?.();
+      bestEffort(() => oldest.close?.());
     }
     return prepared;
   };

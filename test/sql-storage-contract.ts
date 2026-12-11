@@ -520,7 +520,7 @@ export function sqlListContract(open: () => Promise<SqlFixture>): void {
     expect(await storage.list("h\ud7ff")).toEqual(["h\ud7ff", "h\ud7ffa"]);
   });
 
-  it("lists a prefix by searching the primary key between the prefix and the first key after it", async () => {
+  it("lists a prefix by searching the primary key between the prefix and a key above it", async () => {
     const db = await open();
     const factory = vi.spyOn(sqlStores, "sqlStorage");
     let storage: KVStorage;
@@ -551,20 +551,23 @@ export function sqlListContract(open: () => Promise<SqlFixture>): void {
     expect(await plan()).toEqual(bounded);
   });
 
-  it("lists the keys whose stored bytes start with a prefix that ends in a lone surrogate", async () => {
-    const db = await open();
-    const storage = db.storage();
-    await storage.set("s\ud800x", "v");
-    await storage.set("s\ufffdy", "v");
-    await storage.set("s\ufffe", "v");
-    const stored = await db.rows<{ key: string }>(
-      "SELECT key FROM connecta_kv WHERE substr(CAST(key AS BLOB), 1, length(CAST(? AS BLOB))) = CAST(? AS BLOB)",
-      "s\ud800",
-      "s\ud800",
-    );
-    expect(stored.length).toBeGreaterThanOrEqual(1);
-    expect(await storage.list("s\ud800")).toEqual(stored.map((row) => row.key).sort());
-  });
+  it.each(["\ud800", "\udbff", "\udc00", "\udfff"])(
+    "lists the keys whose stored bytes start with a prefix that ends in the lone surrogate %j",
+    async (surrogate) => {
+      const db = await open();
+      const storage = db.storage();
+      await storage.set(`s${surrogate}x`, "v");
+      await storage.set("s\ufffdy", "v");
+      await storage.set("s\ufffe", "v");
+      const stored = await db.rows<{ key: string }>(
+        "SELECT key FROM connecta_kv WHERE substr(CAST(key AS BLOB), 1, length(CAST(? AS BLOB))) = CAST(? AS BLOB)",
+        `s${surrogate}`,
+        `s${surrogate}`,
+      );
+      expect(stored.length).toBeGreaterThanOrEqual(1);
+      expect(await storage.list(`s${surrogate}`)).toEqual(stored.map((row) => row.key).sort());
+    },
+  );
 
   it("reads activity pages of 1 to 100 rows, and 50 for a limit that is not a finite number", async () => {
     const activity = (await open()).activity();
@@ -583,9 +586,10 @@ export function sqlListContract(open: () => Promise<SqlFixture>): void {
       [Number.NEGATIVE_INFINITY, 50],
       [undefined, 50],
     ] as const) {
-      const page = await activity.list!({ limit: limit as number });
-      expect(page.events.map((entry) => entry.id)).toEqual(newest(rows));
-      expect(page.nextCursor).toEqual(expect.any(String));
+      await expect(activity.list!({ limit: limit as number })).resolves.toEqual({
+        events: newest(rows).map((eventId) => expect.objectContaining({ id: eventId })),
+        nextCursor: expect.any(String),
+      });
     }
   });
 }
