@@ -3709,15 +3709,19 @@ describe("GitHub skill source leases, record expiry and intake", () => {
     );
     t.advance(301);
     t.fixture.reset();
-    expect(await t.names()).toEqual(TEAM);
+    await expect(t.names()).rejects.toMatchObject({ code: "unavailable" });
     expect(t.fixture.exchanges.every((exchange) => exchange.headers.get("authorization") === `Bearer ${rotated}`)).toBe(
       true,
     );
-    expect(t.blobs()).toBe(1);
     expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "credential_in_file" }]]);
     const after = await t.stored();
-    expect(after.keys.filter((key) => key.includes(":manifest:"))).toEqual(manifests);
-    expect(await t.storage.get(snapshotKey)).toBe(before.values[before.keys.indexOf(snapshotKey)]);
+    expect(manifests).toHaveLength(1);
+    expect(after.keys.filter((key) => key.includes(":manifest:"))).toEqual([]);
+    expect(after.values.join("\n")).not.toContain(rotated);
+    expect(JSON.parse((await t.storage.get(snapshotKey))!)).toMatchObject({
+      digest: JSON.parse(before.values[before.keys.indexOf(snapshotKey)]!).digest,
+      repair: { chunks: true },
+    });
   });
 
   it("refuses a GitHub publish once the request's budget has ended, before the deadline or the lease's margin", async () => {
@@ -4087,6 +4091,233 @@ describe("GitHub skill source leases, record expiry and intake", () => {
     t.fixture.reset();
     expect(await t.names(t.isolate())).toEqual(TEAM);
     expect(t.fixture.paths()).toEqual([]);
+  });
+});
+
+describe("GitHub skill source tokenIdentity snapshots checked against the current token", () => {
+  afterEach(endGithubDeployment);
+
+  const IDENTITY = "app-installation/skills";
+  const ROTATED = "Rq7mVx2Lp9Wd4Hs8Kc1Nb6Tf3Gj5Zy0E";
+  const holding = (token: string) =>
+    monorepo({
+      [`${SKILLS_PATH}/release/SKILL.md`]: skillDocument("release", `Publishes with ${token}.`, `Uses ${token}.\n`),
+    });
+  const RELEASE_URI = "skill://connecta/skills/team/release/SKILL.md";
+  const OTHER = "Hd3kWq8Zp1Lr6Vn9Bt4Xc7Mf2Js5Ga0Y";
+  const settled = async (output: Promise<unknown>) => {
+    try {
+      return JSON.stringify(await output);
+    } catch (error) {
+      return JSON.stringify({ code: (error as { code?: unknown }).code, message: String(error) });
+    }
+  };
+  const outputs = async (t: Awaited<ReturnType<typeof githubDeployment>>, registry: ReturnType<typeof makeRegistry>) => {
+    const reader = t.read(registry);
+    const page = await reader.list().catch(() => undefined);
+    const uris = new Set([RELEASE_URI]);
+    for (const skill of page?.skills ?? [])
+      for (const file of skill.resources === "dynamic" ? [] : skill.resources) uris.add(file.uri);
+    const collected = [await settled(reader.list()), await settled(reader.summaries())];
+    for (const uri of uris) collected.push(await settled(reader.read(uri)));
+    const tools = createMetaTools(registry, BASE);
+    collected.push(await settled(tools.skills({ name: "team:release" })));
+    collected.push(await settled(tools.skills({})));
+    return collected;
+  };
+
+  it("serves nothing holding the current token from a tokenIdentity snapshot synced under an earlier one", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(holding(ROTATED));
+    expect(await t.names()).toEqual(TEAM);
+    expect((await outputs(t, t.root)).join("\n")).toContain(ROTATED);
+    current = ROTATED;
+    t.advance(301);
+    for (const [process, registry] of [
+      ["resolved", t.root],
+      ["fresh isolate", t.isolate()],
+    ] as const) {
+      const collected = await outputs(t, registry);
+      for (const [index, output] of collected.entries()) expect(output, `${process} output ${index}`).not.toContain(ROTATED);
+    }
+    expect((await t.stored()).values.join("\n")).not.toContain(ROTATED);
+  });
+
+  const snapshotOf = async (t: Awaited<ReturnType<typeof githubDeployment>>) => {
+    const key = (await t.storage.list("skill-source:v1:team:")).find((candidate) => candidate.endsWith(":snapshot"))!;
+    return { key, record: JSON.parse((await t.storage.get(key))!) as Record<string, unknown> };
+  };
+  const countReads = (t: Awaited<ReturnType<typeof githubDeployment>>) => {
+    const reads: string[] = [];
+    t.hooks.get = async (key) => {
+      if (key.includes(":file:")) reads.push(key);
+    };
+    return reads;
+  };
+  const hexSha256 = async (text: string) =>
+    [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+
+  it("keeps in a tokenIdentity snapshot record only keyed digests of the tokens it was checked against", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    current = OTHER;
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    const { record } = await snapshotOf(t);
+    const checked = record.checked as string[];
+    expect(checked).toHaveLength(2);
+    for (const mark of checked) expect(mark).toMatch(/^[0-9a-f]{32}$/);
+    for (const token of [TOKEN, OTHER]) {
+      const unkeyed = await hexSha256(token);
+      for (const mark of checked) expect(unkeyed).not.toContain(mark);
+      expect((await t.stored()).values.join("\n")).not.toContain(token);
+    }
+  });
+
+  it("serves a tokenIdentity snapshot holding no current token after rotation from one commit check and no file fetch", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(holding(OTHER));
+    const before = await outputs(t, t.root);
+    expect(before.join("\n")).toContain(OTHER);
+    current = ROTATED;
+    t.advance(301);
+    t.fixture.reset();
+    const reads = countReads(t);
+    expect(await outputs(t, t.root)).toEqual(before);
+    expect(new Set(reads).size).toBe(5);
+    expect(await outputs(t, t.isolate())).toEqual(before);
+    expect(t.fixture.paths()).toEqual(["commits/main"]);
+    expect(t.warnings).toEqual([]);
+  });
+
+  it("checks a tokenIdentity snapshot's files again only when the resolved token has not been checked against it", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    const reads = countReads(t);
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    expect(await t.names(t.isolate())).toEqual(TEAM);
+    expect(reads).toEqual([]);
+
+    await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/review/references/checklist.md`]: "# Checklist v2\n" }));
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    expect(new Set(reads).size).toBe(2);
+
+    current = OTHER;
+    reads.length = 0;
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    expect(new Set(reads).size).toBe(5);
+    reads.length = 0;
+    expect(await t.names(t.isolate())).toEqual(TEAM);
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    expect(reads).toEqual([]);
+
+    current = TOKEN;
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    expect(await t.names(t.isolate({ token: () => TOKEN, tokenIdentity: IDENTITY }))).toEqual(TEAM);
+    expect(reads).toEqual([]);
+  });
+
+  it("checks a tokenIdentity snapshot record stored without token digests before serving it", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(holding(ROTATED));
+    expect(await t.names()).toEqual(TEAM);
+    const { key, record } = await snapshotOf(t);
+    const { checked: _checked, ...legacy } = record;
+    await t.storage.set(key, JSON.stringify(legacy));
+    current = ROTATED;
+    for (const [process, registry] of [
+      ["fresh isolate", t.isolate()],
+      ["resolved", t.root],
+    ] as const) {
+      const collected = await outputs(t, registry);
+      for (const [index, output] of collected.entries())
+        expect(output, `${process} output ${index}`).not.toContain(ROTATED);
+    }
+    expect((await t.stored()).values.join("\n")).not.toContain(ROTATED);
+  });
+
+  it("records the current token's digest on a clean tokenIdentity snapshot stored without one, once", async () => {
+    const t = await githubDeployment({ token: () => TOKEN, tokenIdentity: IDENTITY });
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    const { key, record } = await snapshotOf(t);
+    const { checked, ...legacy } = record;
+    await t.storage.set(key, JSON.stringify(legacy));
+    const reads = countReads(t);
+    t.fixture.reset();
+    expect(await t.names(t.isolate())).toEqual(TEAM);
+    expect(new Set(reads).size).toBe(5);
+    expect((await snapshotOf(t)).record).toEqual({ ...legacy, checked });
+    reads.length = 0;
+    expect(await t.names(t.isolate())).toEqual(TEAM);
+    expect(reads).toEqual([]);
+    expect(t.fixture.paths()).toEqual([]);
+  });
+
+  it("serves a tokenIdentity source again under an earlier token after a later one was found in its files", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(holding(ROTATED));
+    const before = await outputs(t, t.root);
+    current = ROTATED;
+    t.advance(301);
+    await expect(t.names()).rejects.toMatchObject({ code: "unavailable" });
+    current = TOKEN;
+    t.advance(301);
+    const after = await outputs(t, t.root);
+    expect(after.slice(0, 2)).toEqual(before.slice(0, 2));
+    expect(await t.read().text("release", "SKILL.md")).toMatch(/^---\nname: release\n/);
+  });
+
+  it("refuses a tokenIdentity revision reusing a stored file that holds the current token, keeping the checked snapshot", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    const notes = { [`${SKILLS_PATH}/review/references/notes.md`]: `Ask ${ROTATED}.\n` };
+    await t.fixture.commit(monorepo(notes));
+    expect(await t.names()).toEqual(TEAM);
+    await t.fixture.commit(monorepo());
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    current = ROTATED;
+    await t.fixture.commit(monorepo({ ...notes, [`${SKILLS_PATH}/review/references/checklist.md`]: "# v2\n" }));
+    t.advance(301);
+    expect(await t.names()).toEqual(TEAM);
+    await expect(t.read().text("review", "references/notes.md")).rejects.toMatchObject({ code: "not_found" });
+    expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "credential_in_file" }]]);
+    expect((await t.stored()).values.join("\n")).not.toContain(ROTATED);
+  });
+
+  it("keeps a token function without tokenIdentity partitioned by token, with no token digests in its records", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current });
+    await t.fixture.commit(holding(ROTATED));
+    expect(await t.names()).toEqual(TEAM);
+    const { key, record } = await snapshotOf(t);
+    expect(record).not.toHaveProperty("checked");
+    const raw = await t.storage.get(key);
+    current = ROTATED;
+    t.advance(301);
+    t.fixture.reset();
+    await expect(t.names()).rejects.toMatchObject({ code: "unavailable" });
+    expect(t.warnings).toEqual([["[connecta] skill source warning", { source: "team", code: "credential_in_file" }]]);
+    expect(t.fixture.paths()).toContain("commits/main");
+    expect(await t.storage.get(key)).toBe(raw);
+    const snapshots = (await t.stored()).keys.filter((candidate) => candidate.endsWith(":snapshot"));
+    expect(snapshots).toEqual([key]);
   });
 });
 

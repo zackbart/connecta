@@ -746,8 +746,9 @@ serves the snapshot of the partition it last resolved, if any. Use a long-lived 
 a new value each time downloads the directory again. For a rotating token, such
 as a GitHub App installation token, set `tokenIdentity`; every token the
 function returns then shares one snapshot, a new token revalidates it with one
-request, and a process that has not resolved a token yet serves it when the
-function fails. Name the identity for the access,
+request once every stored file is checked for that token, and a process that has
+not resolved a token yet serves it when the function fails. A stored file or
+manifest holding the token is deleted, never served. Name the identity for the access,
 and use it only when every token reads the same contents. A failed check keeps
 serving the stored snapshot even on 403 or 404: when access narrows, switch to
 a new identity; when it is revoked, remove the source. Removing only
