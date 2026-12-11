@@ -4016,3 +4016,610 @@ describe("the sent-secret set and what registers in it", () => {
     });
   });
 });
+
+describe("the sent-secret output walk", () => {
+  const KEY = "kx7Qm2vRt9LpZw4N";
+  const OTHER = "Hj3Wn8Ys5Fc2Vb6D";
+  const credentials = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    for (const value of values.length ? values : [KEY]) secrets.add(value);
+    return secrets;
+  };
+  const submitted = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    secrets.arguments(Object.fromEntries(values.map((value, index) => [`p${index}`, value])), {
+      type: "object",
+      properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])),
+    });
+    return secrets;
+  };
+  const counter = () => {
+    const counts = { reads: 0 };
+    return counts;
+  };
+  const outcome = (run: () => unknown) => {
+    try {
+      return run();
+    } catch (error) {
+      return error;
+    }
+  };
+
+  it("reads an error's own diagnostic accessors once each into data fields of its copy, and invokes no other own accessor", () => {
+    const secrets = credentials();
+    for (const [name, enumerable] of [
+      ["stack", false],
+      ["message", true],
+      ["cause", false],
+      ["code", true],
+      ["name", false],
+    ] as const) {
+      const error = new Error("refused");
+      void error.stack;
+      const diagnostic = counter();
+      const other = counter();
+      Object.defineProperty(error, name, {
+        get: () => (diagnostic.reads++, `${name} ${KEY} detail`),
+        configurable: true,
+        enumerable,
+      });
+      Object.defineProperty(error, "status", { get: () => (other.reads++, KEY), configurable: true, enumerable: true });
+      const copy = secrets.redact(error) as unknown as Record<string, unknown>;
+      expect(copy, name).toBeInstanceOf(Error);
+      expect(copy, name).not.toBe(error);
+      expect(Object.getOwnPropertyDescriptor(copy, name), name).toEqual({
+        value: name === "name" ? "[redacted]" : `${name} [redacted] detail`,
+        writable: true,
+        enumerable,
+        configurable: true,
+      });
+      expect(Object.hasOwn(copy, "status"), name).toBe(false);
+      void copy[name];
+      void copy["status"];
+      expect([diagnostic.reads, other.reads], name).toEqual([1, 0]);
+    }
+  });
+
+  it("reads what an error's chain answers for a diagnostic name, and each accessor its class chain defines, once into its copy", () => {
+    const secrets = credentials();
+    const status = counter();
+    class VendorError extends Error {
+      get status() {
+        status.reads++;
+        return 401;
+      }
+      get detail() {
+        return `detail ${KEY}`;
+      }
+    }
+    Object.defineProperty(VendorError.prototype, "code", { value: `vendor ${KEY}` });
+    Object.defineProperty(VendorError.prototype, "cause", { value: "public words" });
+    const copy = secrets.redact(new VendorError("refused")) as unknown as Record<string, unknown>;
+    expect(copy).toBeInstanceOf(VendorError);
+    for (const [name, value] of [
+      ["status", 401],
+      ["detail", "detail [redacted]"],
+      ["code", "vendor [redacted]"],
+      ["cause", "public words"],
+      ["name", "Error"],
+    ] as const)
+      expect(Object.getOwnPropertyDescriptor(copy, name), name).toEqual({
+        value,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+    void copy["status"];
+    void copy["status"];
+    expect(status.reads).toBe(1);
+    expect(Object.hasOwn(copy, "__proto__")).toBe(false);
+    const dom = secrets.redact(new DOMException(`aborted ${KEY}`, "AbortError")) as unknown as Record<string, unknown>;
+    expect(dom).toBeInstanceOf(DOMException);
+    expect(Object.getOwnPropertyDescriptor(dom, "name")?.value).toBe("AbortError");
+    expect(Object.getOwnPropertyDescriptor(dom, "message")?.value).toBe("aborted [redacted]");
+  });
+
+  it("shadows a diagnostic accessor that throws, own or inherited, and keeps the rest of the error", () => {
+    const secrets = credentials();
+    const error = new Error("refused");
+    Object.defineProperty(error, "stack", {
+      get: () => {
+        throw new Error(KEY);
+      },
+      configurable: true,
+    });
+    class VendorError extends Error {
+      get status(): number {
+        throw new Error(KEY);
+      }
+    }
+    const own = secrets.redact(error) as unknown as Record<string, unknown>;
+    expect(Object.getOwnPropertyDescriptor(own, "stack")).toEqual({
+      value: undefined,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    expect(own["message"]).toBe("refused");
+    const chain = secrets.redact(new VendorError("refused")) as unknown as Record<string, unknown>;
+    expect(Object.getOwnPropertyDescriptor(chain, "status")).toEqual({
+      value: undefined,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    expect(chain["message"]).toBe("refused");
+  });
+
+  it("never reads an error's toJSON, own or inherited, data or accessor, and shadows it on the copy under its own name", () => {
+    const calls = counter();
+    const serializer = () => (calls.reads++, `serialized ${KEY}`);
+    class DataJson extends Error {
+      toJSON() {
+        return serializer();
+      }
+    }
+    class AccessorJson extends Error {
+      get toJSON() {
+        calls.reads++;
+        return serializer;
+      }
+    }
+    const own = Object.assign(new Error("refused"), { toJSON: serializer });
+    for (const secrets of [credentials(), submitted("toJSON")])
+      for (const error of [own, new DataJson("refused"), new AccessorJson("refused")]) {
+        const copy = secrets.redact(error) as unknown as Record<string, unknown>;
+        expect(copy).toBeInstanceOf(error.constructor);
+        expect(Object.hasOwn(copy, "toJSON")).toBe(true);
+        expect(copy["toJSON"]).toBeUndefined();
+        expect(JSON.stringify(copy)).not.toContain("serialized");
+        expect(calls.reads).toBe(0);
+      }
+  });
+
+  it("copies any other object as plain data without invoking an accessor, and holds the placeholder for an array index accessor", () => {
+    const secrets = credentials();
+    const getter = counter();
+    const hidden = () => (getter.reads++, KEY);
+    const plain = Object.defineProperty({ text: "public words" }, "hidden", { get: hidden, enumerable: true });
+    class Box {
+      text = "public words";
+      get hidden() {
+        return hidden();
+      }
+    }
+    const bare = Object.defineProperty(
+      Object.assign(Object.create(null) as object, { text: "public words" }),
+      "hidden",
+      {
+        get: hidden,
+        enumerable: true,
+      },
+    );
+    const list = Object.defineProperty(["public words", "public too"], 1, { get: hidden, enumerable: true });
+    for (const [value, prototype] of [
+      [plain, Object.prototype],
+      [new Box(), Object.prototype],
+      [bare, null],
+    ] as const) {
+      const copy = secrets.redact(value);
+      expect(copy === value).toBe(false);
+      expect(Object.getPrototypeOf(copy)).toBe(prototype);
+      expect(Object.getOwnPropertyNames(copy)).toEqual(["text"]);
+      expect((copy as { text: string }).text).toBe("public words");
+    }
+    const copied = secrets.redact(list);
+    expect(copied === list).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(copied, 1)).toEqual({
+      value: "[redacted]",
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    expect(copied[0]).toBe("public words");
+    expect(getter.reads).toBe(0);
+    expect(Object.getOwnPropertyDescriptor(plain, "hidden")?.get).toBe(hidden);
+  });
+
+  it("calls a toJSON once with its key, checks its result in place, and withholds a toJSON that throws or an inherited toJSON accessor unread", () => {
+    const secrets = credentials();
+    const keys: string[] = [];
+    const serializable = { toJSON: (key: string) => (keys.push(key), `${key} ${KEY}`) };
+    expect(secrets.redact({ field: serializable, list: [serializable] })).toEqual({
+      field: "field [redacted]",
+      list: ["0 [redacted]"],
+    });
+    expect(keys).toEqual(["field", "0"]);
+    const getter = counter();
+    const accessor = Object.create(
+      Object.defineProperty({}, "toJSON", { get: () => (getter.reads++, () => "public words") }),
+    ) as object;
+    const throwing = {
+      toJSON: () => {
+        throw new Error(KEY);
+      },
+    };
+    expect(outcome(() => secrets.redact({ accessor, throwing, kept: "public words" }))).toEqual({
+      accessor: "[redacted]",
+      throwing: "[redacted]",
+      kept: "public words",
+    });
+    expect(getter.reads).toBe(0);
+  });
+
+  it("puts in a slot the copy a toJSON result got there, never the result itself", () => {
+    const secrets = credentials();
+    const result = { method: () => KEY, text: "public words" };
+    const copy = secrets.redact({ field: { toJSON: () => result } });
+    expect(copy).toEqual({ field: { method: "[redacted]", text: "public words" } });
+    expect(copy.field).not.toBe(result);
+    expect(typeof result.method).toBe("function");
+  });
+
+  it("withholds functions, symbols and a container met again on its own path, and walks a repeated reference each time", () => {
+    const secrets = credentials();
+    const serialized = counter();
+    const method = Object.assign(() => KEY, { toJSON: () => (serialized.reads++, "public words") });
+    expect(secrets.redact({ method, symbol: Symbol("public"), count: 1 })).toEqual({
+      method: "[redacted]",
+      symbol: "[redacted]",
+      count: 1,
+    });
+    expect(secrets.redact([method, Symbol("public")])).toEqual(["[redacted]", "[redacted]"]);
+    expect(serialized.reads).toBe(0);
+    const keyed = { text: "public words", [Symbol("hidden")]: KEY };
+    const keyedCopy = secrets.redact(keyed);
+    expect(keyedCopy).not.toBe(keyed);
+    expect(Reflect.ownKeys(keyedCopy)).toEqual(["text"]);
+    const cyclic: Record<string, unknown> = { text: "public words" };
+    cyclic["self"] = { inner: cyclic };
+    expect(secrets.redact(cyclic)).toEqual({ text: "public words", self: { inner: "[redacted]" } });
+    const looped: unknown[] = ["public words"];
+    looped.push(looped);
+    expect(secrets.redact(looped)).toEqual(["public words", "[redacted]"]);
+    const shared = { text: "public words" };
+    const repeated = { first: shared, second: [shared, shared] };
+    expect(secrets.redact(repeated)).toBe(repeated);
+  });
+
+  it("withholds a container whose proxy trap throws, and keeps its neighbours", () => {
+    const secrets = credentials();
+    const trapped = new Proxy(
+      {},
+      {
+        ownKeys: () => {
+          throw new Error(KEY);
+        },
+      },
+    );
+    expect(outcome(() => secrets.redact({ trapped, text: "public words" }))).toEqual({
+      trapped: "[redacted]",
+      text: "public words",
+    });
+  });
+
+  it("reads a String, Number or Boolean wrapper's primitive from the engine, and walks a wrapper's bare prototype as an object", () => {
+    const secrets = credentials();
+    expect(
+      secrets.redact({ text: new String("public words"), count: new Number(42), flag: new Boolean(false) }),
+    ).toEqual({
+      text: "public words",
+      count: 42,
+      flag: false,
+    });
+    const answers = (wrapper: object, answer: unknown) =>
+      Object.assign(wrapper, { valueOf: () => answer, toString: () => answer, toJSON: undefined });
+    expect(
+      secrets.redact({
+        posing: answers(new String("public words"), KEY),
+        hiding: answers(new String(`x ${KEY}`), "public words"),
+        count: answers(new Number(42), KEY),
+      }),
+    ).toEqual({ posing: "public words", hiding: "x [redacted]", count: 42 });
+    expect(submitted("42").redact({ count: new Number(42), flag: new Boolean(true) })).toEqual({
+      count: "[redacted]",
+      flag: true,
+    });
+    for (const prototype of [String.prototype, Number.prototype, Boolean.prototype]) {
+      const copy = secrets.redact({ bare: Object.create(prototype) as object }).bare;
+      expect(copy).toEqual({});
+      expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+    }
+  });
+
+  it("reads a typed array, DataView or ArrayBuffer through the engine's own getters into a fresh Uint8Array of its bytes", () => {
+    const secrets = submitted("4660");
+    class Posing extends Uint8Array {
+      override get buffer() {
+        return new ArrayBuffer(8);
+      }
+      override get byteOffset() {
+        return 0;
+      }
+      override get byteLength() {
+        return 0;
+      }
+      override get length() {
+        return 0;
+      }
+      override get [Symbol.toStringTag]() {
+        return "Uint16Array" as "Uint8Array";
+      }
+    }
+    const posingView = (buffer: ArrayBuffer, offset: number, length: number) =>
+      Object.setPrototypeOf(
+        new DataView(buffer, offset, length),
+        Object.create(DataView.prototype, {
+          buffer: { get: () => new ArrayBuffer(8) },
+          byteOffset: { get: () => 0 },
+          byteLength: { get: () => 0 },
+        }) as object,
+      ) as DataView;
+    const source = Uint8Array.of(9, 0x34, 0x12, 9).buffer;
+    for (const value of [
+      new Posing(source, 1, 2),
+      posingView(source, 1, 2),
+      new Uint8Array(source).subarray(1, 3),
+      new DataView(source, 1, 2),
+      source.slice(1, 3),
+    ]) {
+      const copy = secrets.redact({ bytes: value }).bytes as unknown;
+      expect(copy, value.constructor.name).toEqual(Uint8Array.of(0x34, 0x12));
+      expect(Object.getPrototypeOf(copy), value.constructor.name).toBe(Uint8Array.prototype);
+      expect((copy as Uint8Array).buffer, value.constructor.name).not.toBe(source);
+    }
+    const original = Uint8Array.of(1, 2);
+    const copy = secrets.redact({ bytes: original }).bytes as unknown as Uint8Array;
+    original[0] = 7;
+    expect(copy).toEqual(Uint8Array.of(1, 2));
+    expect(secrets.redact({ bytes: Uint16Array.of(0x1234) })).toEqual({ bytes: "[redacted]" });
+    expect(submitted("333").redact({ typed: Uint16Array.of(1000, 333) })).toEqual({ typed: "[redacted]" });
+    expect(submitted("333").redact({ bytes: Uint8Array.of(232, 3, 77, 1) })).toEqual({
+      bytes: Uint8Array.of(232, 3, 77, 1),
+    });
+    expect(submitted("77").redact({ bytes: Uint8Array.of(1, 77) })).toEqual({ bytes: "[redacted]" });
+    expect(submitted("77").redact({ bytes: Uint8Array.of(7, 7) })).toEqual({ bytes: Uint8Array.of(7, 7) });
+    expect(credentials().redact({ bytes: new TextEncoder().encode(`x ${KEY}`) })).toEqual({ bytes: "[redacted]" });
+    const bare = secrets.redact({ bare: Object.create(ArrayBuffer.prototype) as object }).bare;
+    expect(bare).toEqual({});
+    expect(Object.getPrototypeOf(bare)).toBe(Object.prototype);
+  });
+
+  it("checks the elements of each typed array whose elements are not its bytes, joined with its neighbours in its slot", () => {
+    const decimal = (values: ArrayLike<number | bigint>) => Array.from(values, String).join("");
+    const runs = (text: string) => Array.from({ length: text.length - 7 }, (_, index) => text.slice(index, index + 8));
+    const float16 = (globalThis as { Float16Array?: new (values: number[]) => ArrayLike<number> & ArrayBufferView })
+      .Float16Array;
+    const cases: [string, ArrayBufferView & ArrayLike<number | bigint>][] = [
+      ["Int8Array", Int8Array.of(-1, -2, -3, -4, -5)],
+      ["Int16Array", Int16Array.of(-1234, -5678)],
+      ["Uint16Array", Uint16Array.of(1234, 5678)],
+      ["Int32Array", Int32Array.of(-12345678)],
+      ["Uint32Array", Uint32Array.of(123456789)],
+      ["Float32Array", Float32Array.of(1.5, 2.5, 3.5, 4.5)],
+      ["Float64Array", Float64Array.of(1234.5678)],
+      ["BigInt64Array", BigInt64Array.of(-123456789n)],
+      ["BigUint64Array", BigUint64Array.of(123456789n)],
+      ...(float16 ? [["Float16Array", new float16([1.5, 2.5, 3.5, 4.5])] as [string, never]] : []),
+    ];
+    for (const [name, typed] of cases) {
+      const elements = decimal(typed);
+      const bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
+      const byteText = [decimal(bytes), String.fromCharCode(...bytes)];
+      expect(
+        runs(elements).some((run) => byteText.some((text) => text.includes(run))),
+        name,
+      ).toBe(false);
+      expect(credentials(elements).redact({ typed }), name).toEqual({ typed: "[redacted]" });
+      expect(credentials(elements).redact({ bytes: bytes.slice() }), name).toEqual({ bytes: bytes.slice() });
+      expect(credentials(`note:${elements}`).redact(["public note:", typed]), name).toEqual([
+        "public [redacted]",
+        "[redacted]",
+      ]);
+      expect(credentials(`note:${decimal(bytes)}`).redact(["public note:", typed]), name).toEqual([
+        "public [redacted]",
+        "[redacted]",
+      ]);
+      expect(credentials(`${elements}:tail`).redact([typed, ":tail public"]), name).toEqual([
+        "[redacted]",
+        "[redacted] public",
+      ]);
+    }
+  });
+
+  it("charges a typed array its bytes and its elements against the node budget, and withholds one past it whole", () => {
+    const secrets = credentials();
+    expect(secrets.redact(new Uint8Array(1_048_575))).toEqual(new Uint8Array(1_048_575));
+    expect(secrets.redact(new Uint8Array(1_048_576))).toBe("[redacted]");
+    expect(secrets.redact(new Uint16Array(349_525))).toEqual(new Uint8Array(699_050));
+    expect(secrets.redact(new Uint16Array(349_526))).toBe("[redacted]");
+  });
+
+  it("drops a changed number on an error rather than turning it into text, and withholds it on plain data", () => {
+    const secrets = submitted("401");
+    const copy = secrets.redact(Object.assign(new Error("refused"), { status: 401 })) as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(Object.hasOwn(copy, "status")).toBe(true);
+    expect(copy["status"]).toBeUndefined();
+    expect(secrets.redact({ status: 401 })).toEqual({ status: "[redacted]" });
+  });
+
+  it("checks a key like any text, keeps the first of two keys renamed alike, and writes the second's leaves nowhere", () => {
+    const secrets = credentials(KEY, OTHER);
+    expect(secrets.redact({ [`key ${KEY}`]: "public words" })).toEqual({ "key [redacted]": "public words" });
+    const renamed = secrets.redact({ [KEY]: "first words", [OTHER]: { nested: "second words" } });
+    expect(renamed).toEqual({ "[redacted]": "first words" });
+    expect(JSON.stringify(renamed)).not.toContain("second");
+    const tiny = submitted("ab");
+    expect(tiny.redact({ ab: "public words", abc: "public words" })).toEqual({
+      "[redacted]": "public words",
+      abc: "public words",
+    });
+  });
+
+  it("keeps the walked value's own keys under values rules, never those of JSON inside a string or of an error", () => {
+    const secrets = credentials();
+    const value = {
+      [`outer ${KEY}`]: { [`inner ${KEY}`]: `value ${KEY}` },
+      text: JSON.stringify({ [`parsed ${KEY}`]: 1 }),
+      error: Object.assign(new Error("refused"), { [`field ${KEY}`]: 1 }),
+    };
+    const kept = secrets.redact(value, "values");
+    expect(Object.keys(kept)).toEqual([`outer ${KEY}`, "text", "error"]);
+    expect(kept[`outer ${KEY}`]).toEqual({ [`inner ${KEY}`]: "value [redacted]" });
+    expect(JSON.parse(kept.text)).toEqual({ "parsed [redacted]": 1 });
+    expect(Object.hasOwn(kept.error, "field [redacted]")).toBe(true);
+    expect(Object.hasOwn(kept.error, `field ${KEY}`)).toBe(false);
+    const checked = secrets.redact(value) as Record<string, unknown>;
+    expect(Object.keys(checked)).toEqual(["outer [redacted]", "text", "error"]);
+    expect(checked["outer [redacted]"]).toEqual({ "inner [redacted]": "value [redacted]" });
+  });
+
+  it("copies an array that is not plain data as a plain array of its indices, and never reads an array's other fields", () => {
+    const secrets = credentials();
+    class List<T> extends Array<T> {}
+    const custom = List.from(["public words"]) as List<string> & { extra?: string };
+    custom.extra = "public too";
+    const symbolic = Object.assign(["public words"], { [Symbol("hidden")]: "public too" });
+    for (const value of [custom, symbolic]) {
+      const copy = secrets.redact(value);
+      expect(copy).not.toBe(value);
+      expect(Object.getPrototypeOf(copy)).toBe(Array.prototype);
+      expect(Reflect.ownKeys(copy)).toEqual(["0", "length"]);
+      expect(copy[0]).toBe("public words");
+    }
+    const getter = counter();
+    const extra = Object.defineProperty(["public words"], "extra", {
+      get: () => (getter.reads++, KEY),
+      enumerable: true,
+    });
+    expect(secrets.redact(extra)).toBe(extra);
+    expect(getter.reads).toBe(0);
+  });
+
+  it("fills a hole from its prototypes: a data field checked and copied in, an accessor withheld unread, nothing leaving it a hole", () => {
+    const secrets = credentials();
+    const getter = counter();
+    const withHole = () => {
+      const list: unknown[] = ["public words", "", "public too"];
+      delete list[1];
+      return list;
+    };
+    const holed = (prototype: PropertyDescriptorMap) => {
+      const list = withHole();
+      Object.setPrototypeOf(list, Object.create(Array.prototype, prototype));
+      return list;
+    };
+    const filled = (list: unknown[]) => {
+      const copy = secrets.redact(list);
+      expect(copy === list).toBe(false);
+      expect(Object.getPrototypeOf(copy)).toBe(Array.prototype);
+      return [Object.hasOwn(copy, 1), copy[1], copy.length];
+    };
+    expect(filled(holed({ 1: { value: `x ${KEY}` } }))).toEqual([true, "x [redacted]", 3]);
+    expect(filled(holed({ 1: { value: "public middle" } }))).toEqual([true, "public middle", 3]);
+    expect(filled(holed({ 1: { get: () => (getter.reads++, "public middle") } }))).toEqual([true, "[redacted]", 3]);
+    expect(filled(holed({}))).toEqual([false, undefined, 3]);
+    expect(getter.reads).toBe(0);
+    const plain = withHole();
+    const kept = secrets.redact(plain);
+    expect(kept).toBe(plain);
+    expect(1 in kept).toBe(false);
+  });
+
+  it("writes copies as writable, configurable data properties, enumerable as they were, without throwing on a frozen original or running an inherited setter", () => {
+    const secrets = credentials();
+    const frozen = Object.freeze(
+      Object.defineProperty({ text: `x ${KEY}`, kept: "public words" }, "quiet", {
+        value: `y ${KEY}`,
+        enumerable: false,
+      }),
+    );
+    const copy = secrets.redact(frozen);
+    expect(Object.getOwnPropertyDescriptors(copy)).toEqual({
+      text: { value: "x [redacted]", writable: true, enumerable: true, configurable: true },
+      kept: { value: "public words", writable: true, enumerable: true, configurable: true },
+      quiet: { value: "y [redacted]", writable: true, enumerable: false, configurable: true },
+    });
+    expect(frozen.text).toBe(`x ${KEY}`);
+    const list = Object.freeze(["public words", `x ${KEY}`]);
+    expect(Object.getOwnPropertyDescriptor(secrets.redact(list), 1)).toEqual({
+      value: "x [redacted]",
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    const setter = counter();
+    class VendorError extends Error {
+      get detail() {
+        return "public words";
+      }
+      set detail(_value: string) {
+        setter.reads++;
+      }
+    }
+    const error = Object.defineProperty(new VendorError("refused"), "detail", {
+      value: `x ${KEY}`,
+      writable: false,
+      enumerable: true,
+      configurable: true,
+    });
+    const errorCopy = secrets.redact(error);
+    expect(Object.getOwnPropertyDescriptor(errorCopy, "detail")).toEqual({
+      value: "x [redacted]",
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    expect(setter.reads).toBe(0);
+  });
+
+  it("writes nested JSON back from the innermost string out", () => {
+    const secrets = credentials();
+    const inner = JSON.stringify({ text: `x ${KEY}`, kept: "public words" });
+    const value = { outer: JSON.stringify({ inner, other: `y ${KEY}` }) };
+    const outer = JSON.parse(secrets.redact(value).outer) as { inner: string; other: string };
+    expect(outer.other).toBe("y [redacted]");
+    expect(JSON.parse(outer.inner)).toEqual({ text: "x [redacted]", kept: "public words" });
+    expect(value.outer).toContain(KEY);
+  });
+
+  it("withholds an error name holding JSON as one placeholder once any part of it changes", () => {
+    const secrets = credentials();
+    const named = (name: string) => Object.assign(new TypeError("refused"), { name });
+    for (const name of [
+      JSON.stringify({ kind: "public words", detail: `x ${KEY}` }),
+      JSON.stringify([`x ${KEY}`, "public words", 7]),
+      JSON.stringify({ kind: { deeper: JSON.stringify({ detail: `x ${KEY}` }) }, kept: "public words" }),
+    ]) {
+      const copy = secrets.redact(named(name));
+      expect(copy, name).toBeInstanceOf(TypeError);
+      expect(Object.getOwnPropertyDescriptor(copy, "name")?.value, name).toBe("[redacted]");
+      expect(copy.message, name).toBe("refused");
+    }
+    const kept = JSON.stringify({ kind: "public words", count: 7 });
+    expect(secrets.redact(named(kept)).name).toBe(kept);
+    const flagged = submitted("true").redact(named(JSON.stringify({ flag: true, kind: "public words" })));
+    expect(Object.getOwnPropertyDescriptor(flagged, "name")?.value).toBe("[redacted]");
+  });
+
+  it("checks the field beside an error name holding JSON against the one placeholder that name returns", () => {
+    const secrets = credentials(KEY, "ail:[red");
+    const named = (name: string) => {
+      const error = new TypeError("refused detail:");
+      error.stack = "public trace";
+      return Object.assign(error, { name });
+    };
+    const fields = (error: Error) =>
+      ["stack", "message", "name"].map((field) => Object.getOwnPropertyDescriptor(error, field)?.value);
+    for (const name of [
+      JSON.stringify({ kind: "public words", detail: `x ${KEY}` }),
+      JSON.stringify({ [`key ${KEY}`]: null }),
+    ])
+      expect(fields(secrets.redact(named(name))), name).toEqual(["public trace", "[redacted]", "[redacted]"]);
+    const kept = JSON.stringify({ kind: "public words", detail: "public too" });
+    expect(fields(secrets.redact(named(kept)))).toEqual(["public trace", "refused detail:", kept]);
+  });
+});
