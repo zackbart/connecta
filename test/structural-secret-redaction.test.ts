@@ -646,6 +646,17 @@ it("INV-5: URL matching decodes at most eight nested percent layers", () => {
   expect(() => secrets.containsUrl(nested(9))).toThrow(
     expect.objectContaining({ code: "connector_call_failed", retryable: false }),
   );
+  const lettered = (layers: number, escape: string) => {
+    let encoded = escape;
+    for (let layer = 1; layer < layers; layer++) encoded = encodeURIComponent(encoded);
+    return `${ISSUER}/authorize/${encoded}${TOKEN.slice(4, 11)}`;
+  };
+  for (const escape of ["%2D", "%2d"]) {
+    for (const layers of [1, 8]) expect(secrets.containsUrl(lettered(layers, escape)), escape).toBe(true);
+    expect(() => secrets.containsUrl(lettered(9, escape)), escape).toThrow(
+      expect.objectContaining({ code: "connector_call_failed", retryable: false }),
+    );
+  }
 });
 
 it("INV-5: a malformed percent byte keeps the valid UTF-8 escaped beside it matchable", () => {
@@ -670,11 +681,24 @@ it("INV-5: a punycode host label is matched in its Unicode form, and a label no 
   expect(secrets.containsUrl("https://xn--bcherbcher-9dbf.test/")).toBe(true);
   expect(secrets.containsUrl("https://xn--a-b-c-d-n2accc.test/")).toBe(true);
   expect(secrets.containsUrl("https://xn--r8j2c517jfpk3pac942plu1b7f0cba.test/")).toBe(true);
-  expect(secrets.containsUrl("https://xn--bcherbcher-kvaa.test/")).toBe(false);
+  expect(secrets.containsUrl("custom://xn--bcherbcher-kvaa/")).toBe(false);
   expect(secrets.containsUrl("https://xn--bcher-kva.test/")).toBe(false);
   for (const label of ["xn--ib9b", "xn--qs9bbbbbbbbb", "xn--a07wpx709s", "xn--a_b", "xn--9", `xn--${"9".repeat(400)}a`])
     expect(() => secrets.containsUrl(`custom://${label}/`), label).toThrow(
       expect.objectContaining({ code: "connector_call_failed", retryable: false }),
     );
   expect(secrets.containsUrl("custom://xn--bcher-kva/")).toBe(false);
+});
+
+it("INV-5: URL matching joins a credential split across path and query, and matches a punycode host whatever its case", () => {
+  const secrets = new SentSecrets();
+  secrets.secret("Ab3dE5gH7jK9mN");
+  secrets.secret("bücherbücher");
+  expect(secrets.containsUrl(`${ISSUER}/authorize/Ab3dE5g?x=H7jK9mN`)).toBe(true);
+  expect(secrets.containsUrl(`${ISSUER}/authorize/Ab3dE5g?H7jK9mN`)).toBe(true);
+  expect(secrets.containsUrl(`${ISSUER}/authorize/H7jK9mN?x=Ab3dE5g`)).toBe(false);
+  expect(secrets.containsUrl(`${ISSUER}/authorize/Ab3dE5g/x?y=H7jK9mN`)).toBe(false);
+  expect(secrets.containsUrl("custom://XN--BCHERBCHER-9DBF/")).toBe(true);
+  expect(secrets.containsUrl("custom://xn--bcherbcher-72af/")).toBe(true);
+  expect(secrets.containsUrl("custom://XN--BCHER-KVA/")).toBe(false);
 });
