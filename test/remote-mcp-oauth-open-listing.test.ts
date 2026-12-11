@@ -229,6 +229,37 @@ describe("remoteMcp() OAuth when the downstream lists without authorization, as 
     },
   );
 
+  it("reports a start healthy, handing out no consent, when its unchallenged flow authorizes without one", async () => {
+    const server = openListing({ refreshTokens: ["refresh-carried"] });
+    const storage = memoryStorage();
+    const client = { value: { client_id: "client-0", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" } };
+    await seedGrant(storage, { issuer, client });
+    const c = connector();
+    const ctx = scope(storage);
+    onTestFinished(() => c.closeScope?.(ctx));
+    expect(await c.status!(ctx)).toMatchObject({ state: "auth_required" });
+    const served = globalThis.fetch;
+    let carried = false;
+    vi.stubGlobal("fetch", (async (input, init) => {
+      if (!carried && new URL(String(input)).href === resourceMetadataUrl) {
+        carried = true;
+        await seedGrant(storage, {
+          issuer,
+          client,
+          tokens: { access_token: "access-carried", token_type: "Bearer", refresh_token: "refresh-carried" },
+        });
+      }
+      return served(input, init);
+    }) satisfies FetchLike);
+
+    const started = await c.startAuth!(ctx);
+
+    expect(carried).toBe(true);
+    expect(started).toEqual({ state: "ok", message: "Already authorized \u2014 connection is healthy." });
+    expect(server.counts).toEqual({ register: 0, token: 1, refresh: 1 });
+    expect(await storage.list(oauthFlowKeys.prefix)).toEqual([]);
+  });
+
   it("keeps status passive after startAuth in the same request scope (#1120)", async () => {
     const server = openListing();
     const storage = memoryStorage();

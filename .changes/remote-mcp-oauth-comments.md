@@ -1,0 +1,5 @@
+---
+type: changed
+---
+
+The remote MCP OAuth module leaves the comment policy's pending list, with its comments gone and no change in behavior. Tests now hold the rules those comments stated, among them: a discovery or client registration answer of exactly 131,072 bytes is accepted and one byte more is refused, and a token answer of exactly 65,536 bytes is accepted and one byte more is refused; a flow whose oversized answer the SDK swallows still fails with that bound and sends nothing more; a failure names only an origin the deployment configured or discovery validated, never one carrying a credential the request sent; a refused registration states its OAuth error only when the code is a registered one; a transport whose SDK no longer offers the OAuth flow seams is refused before any request, under a class its status names; and a start whose unchallenged flow authorizes without consent reports the connection healthy and hands out no consent. `src/connectors/remote-mcp/connection.ts` stays pending.

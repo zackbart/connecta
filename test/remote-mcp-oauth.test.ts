@@ -1197,6 +1197,7 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     atMcpUrl?: boolean;
     accepted?: Step;
     serverScopes?: number;
+    sized?: { step: Step; bytes: number };
   }
 
   function downstream(oversize?: { step: Step; shape: Shape; valid?: boolean }, served: Served = {}) {
@@ -1209,7 +1210,13 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
       const status = served.accepted === step ? 202 : 200;
       if (oversize?.step !== step) {
         const response = normal();
-        return new Response(await response.text(), { status, headers: response.headers });
+        let text = await response.text();
+        if (served.sized?.step === step) {
+          const padding = served.sized.bytes - new TextEncoder().encode(text).byteLength;
+          if (padding < 0) throw new Error(`${step} answer is already longer than ${served.sized.bytes} bytes`);
+          text += " ".repeat(padding);
+        }
+        return new Response(text, { status, headers: response.headers });
       }
       const body = oversized(oversize.shape, {
         status,
@@ -1314,6 +1321,81 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     const started = await connector().startAuth!(scope(memoryStorage()), { force: true });
     expect(started.state).toBe("auth_required");
     expect(started.authorizationUrl).toBeDefined();
+  });
+
+  it.each([
+    ["resource metadata", "discovery"],
+    ["server metadata", "discovery"],
+    ["registration", "client registration"],
+  ] as const)("accepts a %s answer of exactly 131072 bytes and refuses one of 131073", async (step, named) => {
+    downstream(undefined, { sized: { step, bytes: 131_072 } });
+    const fits = await connector().startAuth!(scope(memoryStorage()), { force: true });
+    expect(fits.state).toBe("auth_required");
+    expect(fits.authorizationUrl).toBeDefined();
+
+    downstream(undefined, { sized: { step, bytes: 131_073 } });
+    const over = await connector().startAuth!(scope(memoryStorage()), { force: true });
+    expect(over.state).toBe("error");
+    expect(over.authorizationUrl).toBeUndefined();
+    expect(over.message).toContain(`Connector "svc" OAuth ${named} answered with more than 131072 bytes`);
+  });
+
+  it("exchanges a code against a token answer of exactly 65536 bytes and refuses one of 65537", async () => {
+    for (const [bytes, fits] of [
+      [65_536, true],
+      [65_537, false],
+    ] as const) {
+      const storage = memoryStorage();
+      const c = connector();
+      downstream();
+      const started = await c.startAuth!(scope(storage), { force: true });
+      downstream(undefined, { sized: { step: "code exchange", bytes } });
+      const state = stateOf(started.authorizationUrl);
+      const error = await c.finishAuth!("code", scope(storage), new URLSearchParams({ code: "code", state })).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      if (fits) {
+        expect(error).toBeUndefined();
+        expect((await storedGrant(storage))?.body?.tokens).toMatchObject({ access_token: "access-1" });
+      } else {
+        expect(error).toMatchObject({ name: "OAuthResponseTooLargeError" });
+        expect(classifyCallError(error).message).toContain(
+          `Connector "svc" OAuth token request answered with more than 65536 bytes`,
+        );
+        expect((await storedGrant(storage))?.body?.tokens).toBeUndefined();
+      }
+    }
+  });
+
+  it("fails a start whose cached discovery swallows an oversized resource metadata answer, sending nothing more", async () => {
+    const storage = memoryStorage();
+    await seedGrant(storage, {
+      issuer,
+      client: { value: { client_id: "client-0" } },
+      tokens: { access_token: "access-old", token_type: "Bearer" },
+      discovery: {
+        authorizationServerUrl: issuer,
+        authorizationServerMetadata: {
+          issuer,
+          authorization_endpoint: `${issuer}/authorize`,
+          token_endpoint: `${issuer}/token`,
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+        },
+      },
+    });
+    const server = downstream({ step: "resource metadata", shape: "streamed" });
+    const c = connector();
+    const context = scope(storage);
+    onTestFinished(() => c.closeScope?.(context));
+    const status = await c.startAuth!(context);
+
+    expect(status.state).toBe("error");
+    expect(status.authorizationUrl).toBeUndefined();
+    expect(status.message).toContain('Connector "svc" OAuth discovery answered with more than 131072 bytes');
+    expect(server.read().cancelled).toBe(true);
+    expect(server.afterOversized()).toEqual([]);
   });
 
   interface Start {
