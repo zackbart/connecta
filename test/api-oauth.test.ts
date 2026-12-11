@@ -1153,6 +1153,7 @@ describe("api() oauth callback exchange", () => {
   it.each([
     ["X-Tenant", "application/vnd.ccbchurch.v2+json", true],
     ["X-Tenant", "application/json", true],
+    ["accept", "application/json", false],
     ["accept", "application/vnd.ccbchurch.v2+json", false],
     ["ACCEPT", "application/vnd.ccbchurch.v2+json", false],
     ["Accept", "application/vnd.ccbchurch.v3+json", true],
@@ -1882,12 +1883,18 @@ describe("api() oauth early renewal", () => {
     const registry = makeRegistry([connector], { storage });
     await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
     await expiring(storage, Date.now() + 30_000);
-    const ctx = registry.contextFor("ccb", BASE, undefined, { signal: caller.signal });
+    const detached: Array<Promise<unknown>> = [];
+    const ctx = registry.contextFor("ccb", BASE, undefined, {
+      signal: caller.signal,
+      defer: (pending) => void detached.push(pending),
+    });
     const outcome = await runEdge(resolveInvocationAuthEffect(connector, connector.callTool, ctx)).then(
       () => "authorized",
       (error: unknown) => error,
     );
+    await Promise.allSettled(detached);
     expect(outcome).toBe(left);
+    expect(detached).toHaveLength(1);
     expect(refreshes(provider)).toBe(1);
     expect((await storedGrant(storage, scopes.connector("ccb")))?.body?.tokens).toMatchObject({
       access_token: "access-alice-2",
@@ -1896,65 +1903,95 @@ describe("api() oauth early renewal", () => {
     expect(provider.apiAuthorizations).toEqual([]);
   });
 
-  it("INV-9: an invocation whose caller leaves at any read of its early renewal fails with the caller's reason, resumes no work unless its claim was submitted, and hands back no token", async () => {
+  async function earlyRenewalLeftAt(at: number) {
     const left = new Error("The caller left.");
-    const leave = async (at: number) => {
-      const base = memoryStorage();
-      const caller = new AbortController();
-      let armed = false;
-      let reads = 0;
-      let claimed = false;
-      let claimedAtLeave: boolean | undefined;
-      const afterLeaving: string[] = [];
-      const storage = new Proxy(base, {
-        get(target, name, receiver) {
-          const value = Reflect.get(target, name, receiver) as unknown;
-          if (typeof value !== "function") return value;
-          return async (...args: unknown[]) => {
-            if (armed && caller.signal.aborted) afterLeaving.push(String(name));
-            const result = (await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)) as unknown;
-            if (armed && name === "compareAndSet" && String(args[0]).includes(":oauth:refresh:")) claimed = true;
-            if (armed && name === "get" && args[0] === grantKey && ++reads === at) {
-              claimedAtLeave = claimed;
-              caller.abort(left);
-            }
-            return result;
-          };
-        },
-      });
-      const provider = fakeProvider();
-      install(provider);
-      const connector = ccb({ tools });
-      const registry = makeRegistry([connector], { storage });
-      await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
-      await expiring(storage, Date.now() + 30_000);
-      const ctx = registry.contextFor("ccb", BASE, undefined, { signal: caller.signal });
-      armed = true;
-      const outcome = await runEdge(resolveInvocationAuthEffect(connector, connector.callTool, ctx)).then(
-        () => "authorized",
-        (error: unknown) => error,
-      );
-      armed = false;
-      return { outcome, left: caller.signal.aborted, claimedAtLeave, afterLeaving, provider };
+    const base = memoryStorage();
+    const caller = new AbortController();
+    let armed = false;
+    let reads = 0;
+    let claimed = false;
+    let claimedAtLeave: boolean | undefined;
+    const afterLeaving: string[] = [];
+    const storage = new Proxy(base, {
+      get(target, name, receiver) {
+        const value = Reflect.get(target, name, receiver) as unknown;
+        if (typeof value !== "function") return value;
+        return async (...args: unknown[]) => {
+          if (armed && caller.signal.aborted) afterLeaving.push(String(name));
+          const result = (await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)) as unknown;
+          if (armed && name === "compareAndSet" && String(args[0]).includes(":oauth:refresh:")) claimed = true;
+          if (armed && name === "get" && args[0] === grantKey && ++reads === at) {
+            claimedAtLeave = claimed;
+            caller.abort(left);
+          }
+          return result;
+        };
+      },
+    });
+    const provider = fakeProvider();
+    install(provider);
+    const connector = ccb({ tools });
+    const registry = makeRegistry([connector], { storage });
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    await expiring(storage, Date.now() + 30_000);
+    const detached: Array<Promise<unknown>> = [];
+    const ctx = registry.contextFor("ccb", BASE, undefined, {
+      signal: caller.signal,
+      defer: (pending) => void detached.push(pending),
+    });
+    const partition = oauthPartitionFor(ctx)!;
+    armed = true;
+    const outcome = await runEdge(resolveInvocationAuthEffect(connector, connector.callTool, ctx)).then(
+      () => "authorized",
+      (error: unknown) => error,
+    );
+    const runningWhenAnswered = !oauthPartitionIdle(partition);
+    await Promise.allSettled(detached);
+    armed = false;
+    return {
+      left,
+      outcome,
+      reads,
+      leftAtAll: caller.signal.aborted,
+      claimedAtLeave,
+      runningWhenAnswered,
+      runningAfterClaim: !oauthPartitionIdle(partition),
+      afterLeaving,
+      refreshes: refreshes(provider),
+      sent: provider.apiAuthorizations,
+      stored: (await storedGrant(base, scopes.connector("ccb")))?.body?.tokens,
     };
-    const unclaimed: number[] = [];
-    const claimed: number[] = [];
-    for (let at = 1; at <= 30; at++) {
-      const run = await leave(at);
-      if (!run.left) {
-        expect(run.outcome).toBe("authorized");
-        break;
-      }
-      expect(run.outcome).toBe(left);
-      expect(run.provider.apiAuthorizations).toEqual([]);
-      if (run.claimedAtLeave) claimed.push(at);
-      else {
-        unclaimed.push(at);
+  }
+
+  it.each([
+    ...[1, 2, 3, 4, 5, 6, 7].map((at) => ({ at, claim: "not yet submitted" })),
+    ...[8, 9, 10].map((at) => ({ at, claim: "already submitted" })),
+  ])(
+    "INV-9: an invocation whose caller leaves at grant read $at of its early renewal, its refresh claim $claim, fails with the caller's reason, hands back no token and lets only a submitted claim run on",
+    async ({ at, claim }) => {
+      const run = await earlyRenewalLeftAt(at);
+      expect(run.outcome).toBe(run.left);
+      expect(run.claimedAtLeave).toBe(claim === "already submitted");
+      expect(run.runningAfterClaim).toBe(false);
+      expect(run.sent).toEqual([]);
+      if (claim === "not yet submitted") {
+        expect(run.runningWhenAnswered).toBe(false);
         expect(run.afterLeaving).toEqual([]);
-        expect(refreshes(run.provider)).toBe(0);
+        expect(run.refreshes).toBe(0);
+        expect(run.stored).toMatchObject({ access_token: "access-alice-1", refresh_token: "refresh-alice-1" });
+      } else {
+        expect(run.refreshes).toBe(1);
+        expect(run.stored).toMatchObject({ access_token: "access-alice-2", refresh_token: "refresh-alice-2" });
       }
-    }
-    expect({ unclaimed, claimed }).toEqual({ unclaimed: [1, 2, 3, 4, 5, 6, 7], claimed: [8, 9, 10] });
+    },
+  );
+
+  it("INV-9: an early renewal its caller never leaves reads the grant ten times, so the cases above cover every read", async () => {
+    const run = await earlyRenewalLeftAt(11);
+    expect(run.leftAtAll).toBe(false);
+    expect(run.outcome).toBe("authorized");
+    expect(run.reads).toBe(10);
+    expect(run.refreshes).toBe(1);
   });
 
   it("INV-9: renews again when a renewed token expires before a handler's second fetch", async () => {
@@ -2723,9 +2760,14 @@ describe("api() oauth replay is for reads only", () => {
     },
   );
 
-  it.each(["while the refresh is in flight", "after the refresh answers"])(
-    "rejects a handler's fetch whose own signal ends %s with that signal's reason, never an authorization verdict",
-    async (when) => {
+  it.each([
+    ["read", "while the refresh is in flight"],
+    ["read", "after the refresh answers"],
+    ["write", "while the refresh is in flight"],
+    ["write", "after the refresh answers"],
+  ] as const)(
+    "rejects a handler's %s whose own signal ends %s with that signal's reason, never an authorization verdict",
+    async (kind, when) => {
       const provider = fakeProvider();
       const request = new AbortController();
       const reason = new DOMException("The handler's request left.", "AbortError");
@@ -2734,10 +2776,12 @@ describe("api() oauth replay is for reads only", () => {
         tools: [
           {
             name: "whoami",
-            description: "Read the signed-in individual, reporting how the fetch failed",
-            annotations: { readOnlyHint: true },
+            description: "Reach the signed-in individual, reporting how the fetch failed",
+            annotations: { readOnlyHint: kind === "read" },
             async handler(_args, ctx) {
-              return ctx.oauth!.fetch(`${API}/me`, { signal: request.signal }).then(
+              const init: RequestInit =
+                kind === "read" ? { signal: request.signal } : { method: "POST", body: "{}", signal: request.signal };
+              return ctx.oauth!.fetch(`${API}/me`, init).then(
                 (response) => response.status,
                 (error: unknown) => {
                   failed = error;
@@ -2761,7 +2805,21 @@ describe("api() oauth replay is for reads only", () => {
           return response;
         }),
       );
-      expect(await connector.callTool("whoami", {}, registry.contextFor("ccb", BASE))).toBe("failed");
+      const outcome = await connector.callTool("whoami", {}, registry.contextFor("ccb", BASE)).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error: classifyCallError(error) }),
+      );
+      expect(outcome).toEqual(
+        kind === "read"
+          ? { value: "failed" }
+          : {
+              error: expect.objectContaining({
+                code: "downstream_oauth_required",
+                retryable: false,
+                writeOutcome: "unknown",
+              }),
+            },
+      );
       expect(failed).toBe(reason);
       expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
       expect(refreshes(provider)).toBe(1);
