@@ -1024,6 +1024,50 @@ describe("branding", () => {
       expect(droppedThemeTokens({ accent }), accent).toEqual(["theme.accent"]);
   });
 
+  it("refuses an accent with anything before its hex digits", () => {
+    for (const accent of ["}#abc", "url(x)#abc", "x;--accent:#abc", "</style>#abc", "#abc #abc"])
+      expect(droppedThemeTokens({ accent }), accent).toEqual(["theme.accent"]);
+  });
+
+  it("escapes every branding value it renders, in text and in attributes", async () => {
+    const marker = 'x"y<z>w&v';
+    const escaped = "x&quot;y&lt;z&gt;w&amp;v";
+    const branding = {
+      productName: `P${marker}`,
+      ownerName: `O${marker}`,
+      productUrl: `https://example.com/p?q=${marker}`,
+      ownerUrl: `https://example.com/o?q=${marker}`,
+      description: `D${marker}`,
+      themeColor: `C${marker}`,
+      favicon: { href: `/icon.svg?q=${marker}` },
+    };
+    const html = page(branding, { title: `T${marker}`, skipTo: { id: `i${marker}`, label: `L${marker}` } });
+    expect(html).not.toContain(marker);
+    expect(html.split(escaped).length - 1).toBe(10);
+    expect(masthead(page({ productName: `P${marker}`, ownerName: `O${marker}` }))).toBe(
+      `<span class="brand">O${escaped}</span>\n      <span class="product">P${escaped}</span>`,
+    );
+    const notFound = await notFoundResponse(
+      new Request("https://public.example/x", { headers: { Accept: "text/html" } }),
+      {
+        ui: { branding },
+        publicUrl: "https://public.example",
+      },
+    ).text();
+    expect(notFound).not.toContain(marker);
+    expect(notFound).toContain(`Go to P${escaped}</a>`);
+    expect(notFound).toContain(`ask whoever runs P${escaped}.`);
+  });
+
+  it("answers anything but a navigation with a plain Not Found", async () => {
+    for (const accept of ["application/json, text/event-stream", "text/plain", "*/*", "application/xhtml+xml"]) {
+      const response = notFoundResponse(new Request("https://public.example/x", { headers: { Accept: accept } }), {
+        ui: { branding: {} },
+      });
+      expect(await response.text(), accept).toBe("Not Found");
+    }
+  });
+
   it("reads radius as a 0 to 999 pixel number, or one length in px, rem or em, a bare number of pixels, or 0", () => {
     const radius = (value: unknown) => /--radius:([^;}]*)/.exec(themeBlock({ radius: value }))?.[1];
     expect([0, 10, 999, 12.5].map(radius)).toEqual(["0px", "10px", "999px", "12.5px"]);

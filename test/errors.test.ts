@@ -109,6 +109,26 @@ describe("sensitive argument echoes", () => {
     });
   });
 
+  it("withholds the whole echo when it cannot place a schema's sensitivity, and reads pointer escapes in order (INV-5)", () => {
+    const secret = { type: "string", writeOnly: true };
+    const args = { first: PRIVATE_MARKER, second: PRIVATE_MARKER, label: "public" };
+    expect(
+      echoedCallArgs(args, {
+        $defs: { "a~1b": secret, "a/b": { type: "string" } },
+        properties: { first: { $ref: "#/$defs/a~01b" }, second: secret },
+      }),
+    ).toEqual({ args: { label: "public" }, argsRedacted: true });
+    for (const schema of [
+      { properties: { first: secret, second: secret, label: { $id: "urn:connecta-test:nested", type: "string" } } },
+      { properties: { first: secret, second: secret, label: { $recursiveRef: "#" } } },
+      { properties: { first: secret, second: secret, label: { prefixItems: [{}], items: [{}] } } },
+      { properties: { first: { $ref: "#/__proto__" }, second: secret } },
+      { properties: [secret] },
+      { allOf: [], properties: { first: secret } },
+    ])
+      expect(echoedCallArgs(args, schema as JsonSchema), JSON.stringify(schema)).toEqual({ argsRedacted: true });
+  });
+
   it("keeps public-only alternative and dynamic-property schemas intact (INV-5)", () => {
     const schema = {
       oneOf: [{ properties: { mode: { const: "one" } } }, { properties: { mode: { const: "two" } } }],
