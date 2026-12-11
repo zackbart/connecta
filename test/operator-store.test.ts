@@ -3,7 +3,13 @@ import { Effect, Fiber, Layer, ManagedRuntime, Scheduler } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OperatorUiContractV2 } from "../src/operator-ui/contract.js";
 import type { UiData } from "../src/operator-ui/model.js";
-import type { OperatorPage } from "../src/operator-ui/view.js";
+import {
+  credentialTestNotice,
+  initialState,
+  resetIdentity,
+  type OperatorPage,
+  type OperatorState,
+} from "../src/operator-ui/view.js";
 import {
   OperatorController,
   type CandidateHandle,
@@ -31,20 +37,12 @@ const { OpenFromPalette, ReturnFocusIfLost } = await import("../src/operator-ui/
 
 const NOW = "2026-10-15T12:00:00.000Z";
 
-/**
- * Within-document identity changes and request ordering in the operator store.
- * The visual matrix covers presentation; real-server flows cover sign-in and
- * reloads. These tests exercise Clerk listener changes while requests are in
- * flight, so stale data cannot land under another identity.
- */
-
 const stores: Array<{ forgetBearer(): Promise<void> }> = [];
 const runtimes: Array<{ dispose(): Promise<void> }> = [];
 
 const microtasks = new Scheduler.MixedScheduler("sync");
 const withMicrotasks = <A>(effect: Effect.Effect<A>) => Effect.provideService(effect, Scheduler.Scheduler, microtasks);
 
-/** The store's former Promise surface, over the controller service the shell runs. */
 function controllerHarness(controller: OperatorControllerShape) {
   const run = (effect: Effect.Effect<void>) => Effect.runPromise(withMicrotasks(effect));
   return {
@@ -89,11 +87,6 @@ const CONFIG = "/ui/api/config?live=cached";
 type ConfigConnector = { id: string; title?: string };
 type LiveConnector = { id: string; status: string; [key: string]: unknown };
 
-/**
- * A maintainer's v2 contract with these configured connectors and live rows,
- * on the frozen fixture's other facts. Live rows gain the overlay fields the
- * contract requires.
- */
 function v2(config: ConfigConnector[], live: LiveConnector[] = []): OperatorUiContractV2 {
   const base = structuredClone(OPERATOR_V2_MAINTAINER) as OperatorUiContractV2;
   return {
@@ -115,12 +108,10 @@ function v2(config: ConfigConnector[], live: LiveConnector[] = []): OperatorUiCo
   };
 }
 
-/** A v2 contract body for one role, fresh for every response. */
 function contract(role: "maintainer" | "member"): Response {
   return Response.json(role === "maintainer" ? v2([]) : (structuredClone(OPERATOR_V2_MEMBER) as OperatorUiContractV2));
 }
 
-/** The constants `renderUiHtml` writes into the page ahead of the bundle. */
 const PAGE_CONSTANTS = {
   MCP_URL: `${BASE}/mcp`,
   INITIAL_PAGE: "connections",
@@ -154,19 +145,6 @@ function uiData(identity: string): UiData {
   };
 }
 
-/**
- * A fake browser, then a fresh copy of the store module. The store reads its
- * configuration and its globals at import time, so the globals go up first and
- * the module registry is reset for every test — one store, one identity, one
- * test.
- *
- * `GET /ui/api/config`, the gate every load starts with, answers from its own
- * mock: a maintainer's v2 contract unless a test says otherwise, whose
- * connectors are the ones `declare()` names, else those of the last
- * `/ui/data` seen. The contract is read before `/ui/data`, so a test whose
- * first summary lists connectors declares them. `paths` records every request
- * in order, config included.
- */
 async function loadStore(
   session: FakeSession,
   browserAuth: Record<string, unknown> = {
@@ -215,30 +193,22 @@ async function loadStore(
     Response.json(v2((declared ?? summary?.connectors.map(({ id }) => id) ?? []).map((id) => ({ id })))),
   );
   vi.stubGlobal("fetch", async (requested: string, init: RequestInit) => {
-    // A whole-page read asks each connector for its stored observation first.
-    // These fakes answer live rows, so the browser sends no second read; the
-    // query is recorded apart and routed as the plain detail path.
     const path = requested.replace(/\?observation=stored$/, "");
     if (path !== requested) storedReads.push(path);
     paths.push(path);
     if (path.startsWith("/ui/api/config")) return configMock(path, init);
-    // Only a stored read passes the requested URL, so call assertions keep their arity.
     let response = (await (path === requested ? fetchMock(path, init) : fetchMock(path, init, requested))) as
       | Response
       | undefined;
     if (response?.ok && (path === "/ui/data" || path.startsWith("/ui/connectors/"))) {
       try {
         response = Response.json({ viewerKey: "opaque-viewer", ...((await response.clone().json()) as object) });
-      } catch {
-        /* Preserve malformed responses. */
-      }
+      } catch {}
     }
     if (path === "/ui/data" && response?.ok) {
       try {
         summary = (await response.clone().json()) as UiData;
-      } catch {
-        /* Unreadable response fixture. */
-      }
+      } catch {}
     }
     return response;
   });
@@ -276,15 +246,12 @@ async function loadStore(
     storedReads,
     windowListeners,
     window,
-    /** The connectors the default contract configures, before any `/ui/data` is seen. */
     declare(ids: string[]) {
       declared = ids;
     },
-    /** Run `hook` after a request is built and before the transport sends it. */
     beforeDispatch(hook: ((path: string) => void) | undefined) {
       beforeDispatch = hook;
     },
-    /** Hand Clerk's listener a session change, the way Clerk itself would. */
     changeSession(next: FakeSession | null) {
       clerk.session = next as FakeSession;
       clerkListener?.({ session: next });
@@ -292,7 +259,6 @@ async function loadStore(
   };
 }
 
-/** Boot as a maintainer with no connectors, then forget the boot's calls. */
 async function bootMaintainer(loaded: Awaited<ReturnType<typeof loadStore>>, identity = "operator") {
   loaded.fetchMock.mockResolvedValueOnce(Response.json(uiData(identity)));
   await loaded.store.boot();
@@ -305,7 +271,6 @@ async function bootMaintainer(loaded: Awaited<ReturnType<typeof loadStore>>, ide
   loaded.paths.length = 0;
 }
 
-/** The Authorization header the nth request carried. */
 function bearerOf(fetchMock: ReturnType<typeof vi.fn>, index: number): unknown {
   const init = fetchMock.mock.calls[index]?.[1] as { headers?: Record<string, string> } | undefined;
   return init?.headers?.Authorization;
@@ -328,14 +293,12 @@ describe("operator store identity wiring", () => {
 
     fetchMock.mockResolvedValueOnce(Response.json(uiData("identity-a")));
     await store.boot();
-    // The contract decides the role first; a maintainer's data follows.
     expect(paths).toEqual([CONFIG, "/ui/data"]);
     expect(store.getState().session).toBe("ready");
     expect(store.getState().data?.serverInfo.name).toBe("identity-a");
     expect(bearerOf(fetchMock, 0)).toBe("Bearer token-a");
     expect(bearerOf(configMock, 0)).toBe("Bearer token-a");
 
-    // Fill the rest of the identity-scoped state the way a working page does.
     fetchMock.mockResolvedValueOnce(
       Response.json({
         events: [
@@ -356,9 +319,6 @@ describe("operator store identity wiring", () => {
     store.setConnectorFilter("identity-a");
     expect(store.getState().activityEvents).toHaveLength(1);
 
-    // The replacement identity's /ui/data is held open, so the assertions below
-    // describe the window between "Clerk changed identity" and "the new
-    // identity's data arrived" — the window in which stale data would show.
     const second = deferred<Response>();
     fetchMock.mockImplementationOnce(() => second.promise);
     const before = store.getState().generation;
@@ -380,8 +340,6 @@ describe("operator store identity wiring", () => {
       expect(store.getState().session).toBe("ready");
       expect(store.getState().data?.serverInfo.name).toBe("identity-b");
     });
-    // The refetch asked as the new identity, not with the token that was
-    // current when the listener fired, and asked for the contract first.
     expect(bearerOf(fetchMock, fetchMock.mock.calls.length - 1)).toBe("Bearer token-b");
     expect(bearerOf(configMock, configMock.mock.calls.length - 1)).toBe("Bearer token-b");
     expect(paths.slice(-2)).toEqual([CONFIG, "/ui/data"]);
@@ -397,8 +355,6 @@ describe("operator store identity wiring", () => {
     fetchMock.mockResolvedValueOnce(Response.json(uiData("identity-a")));
     await store.boot();
 
-    // identity-a asks for its activity and the answer is slow. The request is
-    // on the wire, past its token lookup, before anything else happens.
     const slow = deferred<Response>();
     fetchMock.mockImplementationOnce(() => slow.promise);
     const inFlight = store.loadActivity(true);
@@ -406,15 +362,12 @@ describe("operator store identity wiring", () => {
       expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/^\/ui\/api\/activity\?/), expect.anything()),
     );
 
-    // identity-b arrives while it is in flight, and its own load never settles here.
     configMock.mockImplementationOnce(() => new Promise<Response>(() => {}));
     changeSession({ id: "sess_b", getToken: async () => "token-b" });
 
     slow.resolve(Response.json({ events: [{ connectorId: "identity-a client" }] }));
     await inFlight;
 
-    // The fence, not a race: identity-a's events never land on identity-b's
-    // screen, and the collection stays idle so the new identity refetches.
     expect(store.getState()).toMatchObject({ activityEvents: [], activityPhase: "idle", activityNotice: null });
     expect(JSON.stringify(store.getState())).not.toContain("identity-a client");
   });
@@ -469,7 +422,7 @@ describe("operator store identity wiring", () => {
         overlay: { id: "notes", status, tools: [], catalogAgeMs: null, lastCall: null },
       });
       configMock.mockImplementation(async () => Response.json(admission()));
-      const alice = deferred<Response>();
+      const aliceAnsweringDespiteAbort = deferred<Response>();
       let pending = false;
       let aliceSignal: AbortSignal | undefined;
       const probes: string[] = [];
@@ -483,7 +436,7 @@ describe("operator store identity wiring", () => {
         probes.push(viewer);
         if (viewer === "opaque-alice" && pending) {
           aliceSignal = init.signal as AbortSignal;
-          return alice.promise; // Deliberately settles even after cancellation.
+          return aliceAnsweringDespiteAbort.promise;
         }
         return Response.json(detail(viewer, viewer === "opaque-alice" ? "ok" : "auth_required"));
       });
@@ -501,7 +454,7 @@ describe("operator store identity wiring", () => {
       });
       const refresh = store[reload]();
       await vi.waitFor(() => expect(store.getState().contract?.you).toMatchObject({ viewerKey: viewer }));
-      alice.resolve(Response.json(detail("opaque-alice", "ok")));
+      aliceAnsweringDespiteAbort.resolve(Response.json(detail("opaque-alice", "ok")));
       await Promise.all([oldRead, refresh]);
       await vi.waitFor(() => expect(store.getState().data?.connectors[0]?.status).toBe("auth_required"));
       unsubscribe();
@@ -540,7 +493,6 @@ describe("operator store identity wiring", () => {
     await store.boot();
     await vi.waitFor(() => expect(store.getState().data?.connectors[0]?.status).toBe("ok"));
     const generation = store.getState().generation;
-    // The Access cookie changed after admission and before the next detail.
     viewerKey = "opaque-bob";
     await store.refreshConnector("notes");
     await vi.waitFor(() => expect(store.getState().contract?.you.viewerKey).toBe(viewerKey));
@@ -557,7 +509,6 @@ describe("operator store identity wiring", () => {
 
     expect(loaded.store.getState().session).toBe("ready");
     expect(loaded.clerk.load).not.toHaveBeenCalled();
-    // The contract decides the role first; a maintainer's data follows.
     expect(loaded.paths).toEqual([CONFIG, "/ui/data"]);
     expect(loaded.configMock.mock.calls[0]?.[1]).toMatchObject({ headers: {}, credentials: "same-origin" });
     expect(loaded.fetchMock).toHaveBeenCalledWith("/ui/data", {
@@ -566,18 +517,31 @@ describe("operator store identity wiring", () => {
       credentials: "same-origin",
     });
   });
+
+  it("INV-4: an identity change replaces every field but the route's and the focus counter, so nothing of the old identity stays on screen", () => {
+    const initial = initialState("connections");
+    const previous = Object.fromEntries(
+      Object.keys(initial).map((key) => [key, `identity-a ${key}`]),
+    ) as unknown as OperatorState;
+    const reset = resetIdentity({ ...previous, generation: 4 });
+    expect(Object.keys(reset).sort()).toEqual(Object.keys(initial).sort());
+    expect(
+      Object.entries(reset)
+        .filter(([, value]) => JSON.stringify(value).includes("identity-a"))
+        .map(([key]) => key)
+        .sort(),
+    ).toEqual(["detailConnector", "focusRequestId", "page"]);
+    expect(reset).toMatchObject({ generation: 5, session: "gated", data: null, contract: null, role: null });
+  });
 });
 
 describe("operator store action notices", () => {
   it("never puts a route's words in an OAuth or credential Test notice", async () => {
-    // Stands in for an older or hostile server: every answer below carries a
-    // downstream's words where the current routes send fixed ones or none.
     const SECRET = "sk_live_store_leak";
     const { store, fetchMock, declare } = await loadStore({
       id: "sess_a",
       getToken: async () => "token-a",
     });
-    // Writes go out only for a connector the maintainer's contract shows.
     declare(["svc"]);
     fetchMock.mockResolvedValueOnce(Response.json(uiData("identity-a")));
     await store.boot();
@@ -617,8 +581,6 @@ describe("operator store action notices", () => {
       tone: "error",
       message: expect.stringContaining("Disconnect failed."),
     });
-    // No window.open in this fake browser: the tab counts as blocked, and the
-    // notice points at the link the row now offers.
     expect(
       await land(
         () => store.startOAuth("svc", "continue"),
@@ -663,7 +625,6 @@ describe("operator store action notices", () => {
         "credentialNotice",
       ),
     ).toMatchObject({ tone: "error", fix: { kind: "credential_mismatch" } });
-    // A save the route refused says what to do next, never what the route said.
     expect(
       await land(
         () => store.saveCredential("svc", { value: "x" }),
@@ -674,8 +635,6 @@ describe("operator store action notices", () => {
       tone: "error",
       message: expect.stringContaining("Not saved."),
     });
-    // A failure the page words itself keeps its words: a 403 on a mutation is
-    // a missing permission, answered inline, and never a trip to the gate.
     expect(
       await land(
         () => store.testCredential("svc"),
@@ -690,6 +649,47 @@ describe("operator store action notices", () => {
 
     expect(JSON.stringify(store.getState())).not.toContain(SECRET);
   });
+
+  it("answers a refused credential save or removal by its status, never with the route's error or an unknown problem", async () => {
+    const SECRET = "sk_live_refusal_leak";
+    const { store, fetchMock, declare } = await loadStore({ id: "sess_a", getToken: async () => "token-a" });
+    declare(["svc"]);
+    fetchMock.mockResolvedValueOnce(Response.json(uiData("identity-a")));
+    await store.boot();
+    const refused = async (act: () => Promise<void>, status: number, body: Record<string, unknown>) => {
+      fetchMock.mockImplementation(async (path: string) =>
+        path.startsWith("/ui/connectors/")
+          ? Response.json({ error: "unknown connector" }, { status: 404 })
+          : Response.json(body, { status }),
+      );
+      await act();
+      return store.getState().credentialNotice;
+    };
+    const save = () => store.saveCredential("svc", { value: "x" });
+    expect(await refused(save, 400, { error: `vault said ${SECRET}` })).toEqual({
+      tone: "error",
+      message: "Not saved. A value is empty or in the wrong format.",
+    });
+    expect(await refused(save, 500, { error: SECRET, problem: SECRET })).toEqual({
+      tone: "error",
+      message: "Not saved. Try again, or check the deployment log.",
+    });
+    expect(await refused(() => store.removeCredential("svc"), 500, { error: SECRET, problem: SECRET })).toEqual({
+      tone: "error",
+      message: "Not removed. Try again, or check the deployment log.",
+    });
+    expect(JSON.stringify(store.getState())).not.toContain(SECRET);
+  });
+
+  it("reads a credential Test's failure class from a closed set, so an unknown one says the test failed", () => {
+    const failed = { tone: "error", message: "Credential test failed. The deployment log has the reason." };
+    for (const failure of ["exploded", "toString", "constructor", 42])
+      expect(credentialTestNotice("svc", { ok: false, failure })).toEqual({
+        ...failed,
+        fix: { kind: "credential_test_failed", connectorId: "svc" },
+      });
+    expect(credentialTestNotice("svc", { ok: false, failure: "scope" }).message).toContain("lacks a permission");
+  });
 });
 
 describe("operator admission gate", () => {
@@ -701,7 +701,6 @@ describe("operator admission gate", () => {
     configMock.mockImplementation(async () => Response.json({ error: "Not found" }, { status: 404 }));
     await store.boot();
     expect(store.getState()).toMatchObject({ session: "denied", role: null, contract: null, data: null });
-    // No passive recovery: a viewer without access has nothing to retry.
     windowListeners.get("focus")?.();
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(fetchMock).not.toHaveBeenCalled();
@@ -717,7 +716,6 @@ describe("managed token secret lifetime", () => {
     });
     fetchMock.mockResolvedValueOnce(Response.json(uiData("a")));
     await store.boot();
-    // Only a live slot is acted on: seed it, so the POST really goes out.
     fetchMock.mockResolvedValueOnce(
       Response.json({ agents: [{ name: "desktop", state: "none", revision: "desktopNoneRevision000" }] }),
     );
@@ -725,7 +723,6 @@ describe("managed token secret lifetime", () => {
     const slow = deferred<Response>();
     fetchMock.mockImplementationOnce(() => slow.promise);
     const pending = store.rotateAgentToken("desktop");
-    // The POST is in flight under the original session before identities switch.
     await vi.waitFor(() =>
       expect(fetchMock).toHaveBeenLastCalledWith(
         "/ui/access-tokens/desktop",
@@ -1225,7 +1222,6 @@ describe("operator unreadable collections", () => {
     fetchMock.mockResolvedValueOnce(new Response(body, { status: 200 }));
     await store.loadAccessTokens();
     expect(store.getState().tokenPhase).toBe("error");
-    // The page's error block says it once; the notice line stays empty.
     expect(store.getState().tokenNotice).toBeNull();
     fetchMock.mockResolvedValueOnce(Response.json({ agents: [{ name: "recovered", state: "none" }] }));
     await store.loadAccessTokens();
@@ -1353,7 +1349,6 @@ describe("operator role changes", () => {
   const PRIVILEGED = ["/ui/data", "/ui/connectors/", "/ui/api/activity", "/ui/access-tokens"];
   const privileged = (paths: string[]) => paths.filter((path) => PRIVILEGED.some((prefix) => path.startsWith(prefix)));
 
-  /** A maintainer with a connector waiting on OAuth, activity and tokens all loaded. */
   async function maintainerWithState() {
     const loaded = await loadStore({ id: "session", getToken: async () => "token" });
     loaded.declare(["github"]);
@@ -1374,9 +1369,7 @@ describe("operator role changes", () => {
     return loaded;
   }
 
-  /** Every way a member's page could still ask for maintainer data. */
   async function tryPrivilegedReads(loaded: Awaited<ReturnType<typeof loadStore>>) {
-    // A focus return re-reads connectors waiting on OAuth, after its debounce.
     loaded.windowListeners.get("focus")?.();
     await new Promise((resolve) => setTimeout(resolve, 250));
     await loaded.store.refreshConnector("github");
@@ -1395,14 +1388,11 @@ describe("operator role changes", () => {
       const { store, configMock, paths } = loaded;
       configMock.mockImplementationOnce(failure as () => Promise<Response>);
       await store.loadOperatorContract();
-      // The failure leaves no contract to read a role from, but the store remembers it.
       expect(store.getState()).toMatchObject({ contract: null, contractPhase: "error", role: "maintainer" });
 
-      // The demotion is the deployment's, so every read after it says member.
       configMock.mockImplementation(async () => contract("member"));
       const generation = store.getState().generation;
       await store.retryLoad();
-      // The reset admits the viewer again from the top; wait for that answer.
       await vi.waitFor(() => expect(store.getState()).toMatchObject({ session: "ready", role: "member" }));
       const member = store.getState();
       expect(member.generation).toBeGreaterThan(generation);
@@ -1457,10 +1447,8 @@ describe("operator connection writes", () => {
     await store.boot();
     expect(store.getState()).toMatchObject({ session: "ready", role: "member" });
     fetchMock.mockImplementation(async () => Response.json({ state: "ok" }));
-    // Personal, and the action is in `manage.actions`: sent.
     await store.startOAuth("slack", "continue");
     await store.saveCredential("notes", { values: { token: "typed" } });
-    // Calendar may only disconnect; GitHub is shared; nothing else is listed.
     await store.startOAuth("calendar", "continue");
     await store.saveCredential("github", { value: "typed" });
     await store.disconnectOAuth("drive");
@@ -1473,7 +1461,6 @@ describe("operator connection writes", () => {
 describe("actions revalidate at dispatch", () => {
   const none = (name: string) => ({ name, state: "none" as const, revision: `${name}-none` });
   const issued = (name: string) => ({ name, state: "issued" as const, issuedAt: NOW, revision: `${name}-issued` });
-  /** A session whose next token read waits until released; every other read answers at once. */
   function heldSession() {
     let armed = false;
     let taken: ReturnType<typeof deferred<string>> | null = null;
@@ -1507,7 +1494,6 @@ describe("actions revalidate at dispatch", () => {
       await bootMaintainer(loaded);
       fetchMock.mockResolvedValueOnce(Response.json({ agents: [none("triage")] }));
       await store.loadAccessTokens();
-      // A list read already in flight when the outcome went unknown proves nothing.
       const early = deferred<Response>();
       fetchMock.mockReturnValueOnce(early.promise);
       const earlyRead = store.loadAccessTokens();
@@ -1521,7 +1507,6 @@ describe("actions revalidate at dispatch", () => {
       expect(sent(fetchMock, "POST")).toEqual(["/ui/access-tokens/triage"]);
       expect(window.confirm).not.toHaveBeenCalled();
       expect(store.getState().unresolvedSlots).toEqual(["triage"]);
-      // A read that started after the failure settles it; the slot works again.
       fetchMock.mockResolvedValueOnce(Response.json({ agents: [none("triage")] }));
       await store.loadAccessTokens();
       expect(store.getState().unresolvedSlots).toEqual([]);
@@ -1531,7 +1516,6 @@ describe("actions revalidate at dispatch", () => {
     }
   });
 
-  /** A member contract with Notes's credential actions replaced. */
   function memberContract(actions: Array<"save" | "test" | "clear">): Response {
     const body = structuredClone(OPERATOR_V2_MEMBER) as typeof OPERATOR_V2_MEMBER & Record<string, unknown>;
     const notes = body.connectors.find((c) => c.id === "notes")!;
@@ -1606,7 +1590,6 @@ describe("token mutations compare and swap on the slot revision (#837)", () => {
     await store.rotateAgentToken("triage");
     expect(calls(fetchMock)).toEqual([
       ["POST", "/ui/access-tokens/simon-ada", { expect: "r1" }],
-      // The revocation was confirmed against the slot the rotation returned.
       ["DELETE", "/ui/access-tokens/simon-ada", { expect: "r2" }],
       ["POST", "/ui/access-tokens/triage", { expect: "t1" }],
     ]);
@@ -1630,7 +1613,6 @@ describe("token mutations compare and swap on the slot revision (#837)", () => {
     expect(store.getState().unresolvedSlots).toEqual(["simon-ada"]);
     await store.rotateAgentToken("simon-ada");
     await store.revokeAgentToken("simon-ada");
-    // Unresolved: neither asks again, and nothing more is sent.
     expect(store.getState().tokenConfirm).toBeNull();
     await store.confirmTokenAction();
     expect(calls(fetchMock)).toHaveLength(1);
@@ -1647,14 +1629,12 @@ describe("token mutations compare and swap on the slot revision (#837)", () => {
     await store.rotateAgentToken("simon-ada");
     await store.revokeAgentToken("simon-ada");
     await store.confirmTokenAction();
-    // No question opens and nothing is sent: there is no revision to send as `expect`.
     expect(store.getState().tokenConfirm).toBeNull();
     expect(calls(fetchMock)).toEqual([]);
   });
 });
 
 describe("one generation fence per agent slot", () => {
-  // Every slot carries a revision since P3b (#837); the defaults match the frozen contract's triage.
   const triageNone = (revision = "triageNoneRevision0000") => ({ name: "triage", state: "none", revision });
   const triageIssued = (issuedAt = NOW, revision = "triageIssuedRevision00") => ({
     name: "triage",
@@ -1675,7 +1655,6 @@ describe("one generation fence per agent slot", () => {
     fetchMock.mockReturnValueOnce(response.promise);
     const pending = store.rotateAgentToken("triage");
     await vi.waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
-    // POST committed r1, then another operator rotated r2, then this GET observed r2.
     const newer = triageIssued("2026-10-15T12:01:00.000Z", "r2");
     fetchMock.mockResolvedValueOnce(Response.json({ agents: [newer] }));
     await store.loadAccessTokens();
@@ -1732,7 +1711,6 @@ describe("stale identities and superseded secrets stay bound to the request that
     old.resolve(Response.json({ token: "cta_old_identity", agent: issued }));
     await pending;
     expect(store.getState().createdToken).toBeNull();
-    // If completion invalidates this row, the projected state must show that.
     const shownAsResolved = !store.getState().unresolvedSlots.includes("triage");
     fetchMock.mockClear();
     fetchMock.mockResolvedValueOnce(Response.json({ token: "cta_b", agent: issued }));
@@ -1741,7 +1719,6 @@ describe("stale identities and superseded secrets stay bound to the request that
       shownAsResolved: true,
       dispatched: 0,
     });
-    // Stronger: A's completion leaves B's fence alone, so B's row is resolved and its Issue goes out.
     expect(shownAsResolved).toBe(true);
     expect(writes(fetchMock)).toHaveLength(1);
   });
@@ -1807,23 +1784,19 @@ describe("token confirmations live in the row", () => {
       tokenConfirm: { name: "simon-ada", action: "revoke" },
       pendingFocus: "confirm-cancel-token-simon-ada",
     });
-    // Cancel sends nothing.
     store.cancelTokenAction("token-revoke-simon-ada");
     expect(store.getState()).toMatchObject({ tokenConfirm: null, pendingFocus: "token-revoke-simon-ada" });
-    // Recovery closes the question too, and its confirm then has nothing to send.
     await store.revokeAgentToken("simon-ada");
     await store.closeForRecovery();
     expect(store.getState().tokenConfirm).toBeNull();
     await store.confirmTokenAction();
     expect(writes(fetchMock)).toEqual([]);
-    // Asked again; a list read lands before the confirm: the slot moved, so nothing is sent.
     await store.rotateAgentToken("simon-ada");
     fetchMock.mockResolvedValueOnce(Response.json({ agents: [simon] }));
     await store.loadAccessTokens();
     await store.confirmTokenAction();
     expect(writes(fetchMock)).toEqual([]);
     expect(store.getState().tokenNotice?.message).toContain("changed, so nothing was sent");
-    // Asked and confirmed on a settled slot: one request.
     await store.rotateAgentToken("simon-ada");
     fetchMock.mockResolvedValueOnce(Response.json({ token: "cta_r", agent: { ...simon, issuedAt: NOW } }));
     await store.confirmTokenAction();
@@ -1925,16 +1898,13 @@ describe("cached admission and scoped observations (#1113)", () => {
       return Response.json(row(id));
     });
     await loaded.store.boot();
-    // Stored rows publish before any live read answers.
     await vi.waitFor(() => expect(loaded.store.getState().contract?.live.connectors).toHaveLength(ids.length));
     expect(loaded.store.getState().contract?.live.connectors.find((c) => c.id === "crm")?.observedAgeMs).toBe(4_000);
-    // The observation time is fixed once as the row lands, for both views of it.
     const observedAt = loaded.store.getState().contract?.live.connectors.find((c) => c.id === "crm")?.observedAt;
     expect(observedAt).toBeLessThanOrEqual(Date.now() - 4_000);
     expect(loaded.store.getState().data?.connectors.find((c) => c.id === "crm")?.observedAt).toBe(observedAt);
     expect(loaded.storedReads.sort()).toEqual(ids.map((id) => `/ui/connectors/${id}`).sort());
     live.resolve();
-    // One live read each, except the stored timeout, which waits for Refresh.
     await vi.waitFor(() =>
       expect(
         loaded.store.getState().contract?.live.connectors.find((c) => c.id === "crm")?.observedAgeMs,
@@ -1946,7 +1916,6 @@ describe("cached admission and scoped observations (#1113)", () => {
       problem: "connector_timeout",
       observedAgeMs: 4_000,
     });
-    // Refresh reads every connector live, the parked timeout included.
     const storedBefore = loaded.storedReads.length;
     loaded.paths.length = 0;
     await loaded.store.loadOperatorContract();
@@ -2084,7 +2053,6 @@ describe("cached admission and scoped observations (#1113)", () => {
       status: "error",
       problem: "connector_timeout",
     });
-    // No automatic retry and no focus probe: each would wait out the deadline again.
     paths.length = 0;
     await vi.advanceTimersByTimeAsync(60_000);
     windowListeners.get("focus")?.();
@@ -2094,11 +2062,9 @@ describe("cached admission and scoped observations (#1113)", () => {
     expect(paths).toEqual(["/ui/connectors/crm"]);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(paths).toEqual(["/ui/connectors/crm"]);
-    // A consent return still polls through a timeout, and stops once connected.
     paths.length = 0;
     await store.startOAuth("crm", "continue");
     await vi.advanceTimersByTimeAsync(4000);
-    // The mutation's own refresh, then a poll every two seconds.
     expect(paths.filter((p) => p === "/ui/connectors/crm")).toHaveLength(3);
     fetchMock.mockImplementation(answer((id) => row(id)));
     await vi.advanceTimersByTimeAsync(2000);
@@ -2164,7 +2130,6 @@ describe("cached admission and scoped observations (#1113)", () => {
     paths.length = 0;
     const full = store.loadOperatorContract();
     await vi.advanceTimersByTimeAsync(2000);
-    // Normal recovery timers fill all twelve slots, leaving two details queued.
     expect(details).toHaveLength(12);
     expect(paths).toEqual([CONFIG, ...connectorIds.slice(0, 12).map((id) => `/ui/connectors/${id}`)]);
     await vi.advanceTimersByTimeAsync(13_000);
@@ -2214,14 +2179,14 @@ describe("cached admission and scoped observations (#1113)", () => {
         await store.refreshConnector("crm");
       }
       const write = deferred<Response>();
-      const duringWrite = deferred<Response>();
+      const readAnsweringDespiteAbort = deferred<Response>();
       const afterWrite = deferred<Response>();
       const detailSignals: AbortSignal[] = [];
       fetchMock.mockImplementation((path: string, init: RequestInit) => {
         if (path === "/ui/credentials/crm") return write.promise;
         expect(path).toBe("/ui/connectors/crm");
         detailSignals.push(init.signal as AbortSignal);
-        return detailSignals.length === 1 ? duringWrite.promise : afterWrite.promise;
+        return detailSignals.length === 1 ? readAnsweringDespiteAbort.promise : afterWrite.promise;
       });
       paths.length = 0;
       const save = store.saveCredential("crm", { value: "secret" });
@@ -2239,8 +2204,7 @@ describe("cached admission and scoped observations (#1113)", () => {
       afterWrite.resolve(Response.json(row("crm")));
       await vi.advanceTimersByTimeAsync(0);
       expect(store.getState().data?.connectors.find((c) => c.id === "crm")?.status).toBe("ok");
-      // The mock deliberately ignores abort, proving the publication fence too.
-      duringWrite.resolve(Response.json(row("crm", "auth_required")));
+      readAnsweringDespiteAbort.resolve(Response.json(row("crm", "auth_required")));
       await refresh;
       await vi.advanceTimersByTimeAsync(0);
       expect(store.getState().data?.connectors.find((c) => c.id === "crm")?.status).toBe("ok");

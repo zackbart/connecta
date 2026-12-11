@@ -225,8 +225,6 @@ export const operatorControllerLayer = Layer.effect(
 
     const rememberNav = (data: UiData) => storage.writeNavHint({ activity: data.activityEnabled });
 
-    /* identity ------------------------------------------------------------ */
-
     function gate(notice: Notice | null = null, session: OperatorState["session"] = "gated"): void {
       cancelRecoveryRead();
       viewerKey = null;
@@ -413,8 +411,6 @@ export const operatorControllerLayer = Layer.effect(
         yield* refreshSnapshot(undefined, undefined, contract, publication, session);
       });
 
-    /* member actions ------------------------------------------------------ */
-
     const manageRevisions = new Map<string, number>();
 
     function listsAction(contract: OperatorUiContractV2 | null, connector: string, action: MemberAction): boolean {
@@ -484,8 +480,6 @@ export const operatorControllerLayer = Layer.effect(
       }
       return memberAuthorizations.size > 0;
     }
-
-    /* snapshots ----------------------------------------------------------- */
 
     let snapshotRevision = 0;
     let snapshotReadRevision = 0;
@@ -714,8 +708,6 @@ export const operatorControllerLayer = Layer.effect(
       connectorPublications.set(observationKey(id), { revision: ++snapshotReadRevision });
     }
 
-    /* mutations ----------------------------------------------------------- */
-
     const mutate = (options: {
       request: (current: () => boolean) => Effect.Effect<OperatorResponse | null, RequestFailure>;
       busy: Partial<OperatorState>;
@@ -752,8 +744,6 @@ export const operatorControllerLayer = Layer.effect(
       else if (state().role === "member") fork(loadOperatorContract);
     }
 
-    /* navigation ---------------------------------------------------------- */
-
     function setPage(page: OperatorPage, focus = false): void {
       let next = { ...withPage(state(), page), detailConnector: connectorOfPath(currentPath) };
       const unchangedView = next.session === "ready" && (next.role === "member" || displayRole(next) === "member");
@@ -789,8 +779,6 @@ export const operatorControllerLayer = Layer.effect(
       const connector = connectorOfPath(path);
       if (state().page !== page || (connector !== null && connector !== state().detailConnector)) setPage(page, true);
     }
-
-    /* oauth --------------------------------------------------------------- */
 
     const awaitingAuthorization = new Map<string, number>();
     let oauthPollTimer: Timer;
@@ -975,8 +963,6 @@ export const operatorControllerLayer = Layer.effect(
         });
       });
 
-    /* credentials --------------------------------------------------------- */
-
     let untestedCandidate: { readonly connector: string; readonly body: CredentialBody } | null = null;
 
     const credentialMutation = (
@@ -1092,8 +1078,6 @@ export const operatorControllerLayer = Layer.effect(
         );
       });
 
-    /* activity ------------------------------------------------------------ */
-
     let activityRevision = 0;
     const loadActivity = (reset: boolean) =>
       Effect.suspend(() => {
@@ -1150,8 +1134,6 @@ export const operatorControllerLayer = Layer.effect(
       return loadActivity(true);
     });
 
-    /* session ------------------------------------------------------------- */
-
     const returnTo = () => browser.href();
 
     const signIn = Effect.sync(() => {
@@ -1187,8 +1169,6 @@ export const operatorControllerLayer = Layer.effect(
       gate(null);
       set({ pendingFocus: "token" });
     });
-
-    /* recovery ------------------------------------------------------------ */
 
     let returnTimer: Timer;
     let lastReturnPass = -Infinity;
@@ -1387,8 +1367,6 @@ export const operatorControllerLayer = Layer.effect(
       yield* loadCurrent();
     });
 
-    /* connector details --------------------------------------------------- */
-
     function detailsPatch(
       outcomes: Map<string, DetailOutcome>,
       contract: OperatorUiContractV2 | null,
@@ -1454,8 +1432,6 @@ export const operatorControllerLayer = Layer.effect(
         cancelRecoveryRead();
         stopOAuthPolling(id);
       });
-
-    /* access tokens ------------------------------------------------------- */
 
     let tokenEpoch = 0;
     const slotGeneration = new Map<string, number>();

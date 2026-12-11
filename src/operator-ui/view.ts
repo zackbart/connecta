@@ -3,15 +3,6 @@ import type { OperatorPage, OperatorRole, OperatorUiContractV2 } from "./contrac
 import type { FixPromptKind } from "./fix-prompts.js";
 import type { UiConnector, UiCredentialFailure, UiData, UiProblem, UiVerification } from "./model.js";
 
-/**
- * Everything the operator app knows, and every rule for changing it, with no
- * DOM in sight. The components render this and nothing else, so the questions
- * that matter — what a page shows while it loads, what an identity change
- * erases, whether a value may become an href — are answered by functions a test
- * can call directly rather than by reading rendered markup back out of a
- * browser.
- */
-
 const REGISTRATION_LABELS: Record<NonNullable<UiConnector["registrationPath"]>, string> = {
   cimd: "Client metadata document (CIMD)",
   dcr: "Dynamic registration (DCR)",
@@ -220,14 +211,12 @@ const CREDENTIAL_FAILURES: ReadonlySet<string> = new Set<UiCredentialFailure>([
   "failed",
 ]);
 
-/** The route's failure class, checked rather than trusted; anything else is `failed`. */
 function credentialFailureOf(answer: { failure?: unknown } | null): UiCredentialFailure {
   return typeof answer?.failure === "string" && CREDENTIAL_FAILURES.has(answer.failure)
     ? (answer.failure as UiCredentialFailure)
     : "failed";
 }
 
-/** What each failure class means and what to do, in the page's own words. */
 const CREDENTIAL_FAILURE_COPY: Record<UiCredentialFailure, string> = {
   rejected:
     "The service rejected this credential. Check that the whole value was copied and that it has not expired or been revoked.",
@@ -239,7 +228,6 @@ const CREDENTIAL_FAILURE_COPY: Record<UiCredentialFailure, string> = {
   failed: "Credential test failed. The deployment log has the reason.",
 };
 
-/** A secret source's own reason it produced no value, which names the source and field. */
 function sourceFailureOf(answer: { failure?: unknown; message?: unknown } | null): string | undefined {
   return answer?.failure === "source" && typeof answer.message === "string" && answer.message
     ? answer.message
@@ -317,12 +305,6 @@ export function refusedNotice(action: DownstreamAction, connectorId: string, pro
   });
 }
 
-/**
- * A credential save or removal the route refused, by status. The route's
- * `error` can name a vault failure or echo validation detail, so none of it
- * is shown; the status is enough to say what to do next.
- */
-/** A refused secret reference, by the route's problem code. */
 const REFERENCE_REFUSAL_COPY: Readonly<Record<string, string>> = {
   secret_reference_invalid:
     "Not saved. A reference isn't in its source's format. Check that it starts with the source's scheme and names its vault.",
@@ -648,11 +630,6 @@ export function initialState(page: OperatorPage): OperatorState {
   };
 }
 
-/**
- * Every field that belongs to one operator identity. Split out because the only
- * safe way to change identity is to replace all of them at once: a field left
- * behind here is one identity's data on another identity's screen.
- */
 function identityScopedState() {
   return {
     recoveryPending: false,
@@ -754,15 +731,6 @@ export function connectorStatusTone(status: string): Tone {
   return "danger";
 }
 
-/**
- * What the page says about a connector that is not usable, one fixed sentence
- * per problem kind the server classified. This is the only account of a
- * failure the Connections page renders: a connector's status message can quote
- * a downstream error body, and a downstream error body can quote the secret
- * that was just rejected, so the raw text stays in the deployment's log and
- * never reaches the payload or the DOM. The fix prompt beside it is keyed off
- * the same kind.
- */
 const PROBLEM_COPY: Readonly<Record<UiProblem, string>> = {
   connector_unavailable:
     "Unavailable. Its status check or catalog load failed or timed out. The deployment log has the error.",
@@ -873,8 +841,6 @@ export function safeHttpHref(url: string | undefined): string | null {
 export function formatDate(value?: string): string {
   if (!value) return "";
   const date = new Date(value);
-  // Minutes, not seconds: nothing on these pages is read to the second, and
-  // the seconds were most of the noise in every row that carried a date.
   return Number.isNaN(date.valueOf())
     ? ""
     : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -889,7 +855,6 @@ const ACTOR_KINDS: Readonly<Record<string, string>> = {
   vercel_oidc: "Vercel workload",
 };
 
-/** How a caller signed in, as a person reads it. An unknown kind is shown as sent. */
 function actorKindLabel(kind: string | undefined): string {
   if (!kind) return "Unknown caller";
   return ACTOR_KINDS[kind] ?? kind;
@@ -955,16 +920,12 @@ export function activitySummary(events: UiActivityEvent[]): string {
   }${changes ? ` · ${changes} catalog change${changes === 1 ? "" : "s"}` : ""}${operations ? ` · ${operations} operation${operations === 1 ? "" : "s"}` : ""}`;
 }
 
-// A pause and an approval are neither success nor failure: each gets its own
-// class, and the stylesheet paints neither as an error. Nothing has emitted
-// either since issue #672 removed program pauses, but older rows carry them.
 const ACTIVITY_OUTCOMES = new Set(["success", "error", "timeout", "cancelled", "paused", "approved"]);
 
 export function activityOutcomeClass(outcome: string): string {
   return ACTIVITY_OUTCOMES.has(outcome) ? outcome : "error";
 }
 
-/** Each outcome as a badge: a word a person reads, and a tone that is never alone. */
 const OUTCOME_BADGE: Readonly<Record<string, { label: string; tone: Tone }>> = {
   success: { label: "Succeeded", tone: "ok" },
   error: { label: "Failed", tone: "danger" },
@@ -984,16 +945,10 @@ const SOURCE_LABELS: Readonly<Record<string, string>> = {
   execute_read_code: "In a read-only program",
   call_tool: "Direct call",
   call_destructive_tool: "Direct call, approved by the host",
-  // History only: resume_execution left with program pauses (#672).
   resume_execution: "Resumed program",
   batch_call: "Batch call",
 };
 
-/**
- * Friction classes and the error codes an operator meets most, in words. An
- * unknown code falls back to itself with the underscores taken out, which is
- * still more readable than the wire form and never a guess at its meaning.
- */
 const REASON_LABELS: Readonly<Record<string, string>> = {
   tool_not_found: "tool not found",
   unknown_address: "tool not found",
@@ -1037,8 +992,6 @@ export function activityDetail(event: UiActivityEvent): string {
   if (event.approval === "call") parts.push("approved for this call");
   if (event.attempts > 1) parts.push(`${event.attempts} attempts`);
   const reasons = [event.friction, event.errorCode].filter((code): code is string => Boolean(code)).map(reasonLabel);
-  // The friction class and the code often say the same thing in two
-  // vocabularies ("auth_required" twice); once is enough.
   for (const reason of new Set(reasons)) parts.push(reason);
   return parts.join(" · ");
 }

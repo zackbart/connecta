@@ -21,7 +21,6 @@ type FormRead =
   | { readonly _tag: "Read"; readonly body: CredentialBody }
   | { readonly _tag: "Refused"; readonly copy: string };
 
-/** The single-value slot's one field, as the route names it. */
 const SINGLE_FIELD = "value";
 
 const NO_SOURCE = "";
@@ -195,7 +194,6 @@ export const initialReferences = (credential: CredentialFormSlot): Record<string
   return Object.fromEntries(fields.flatMap((field) => (field.binding ? [[field.name, pick(field.binding)]] : [])));
 };
 
-/** The source a field switched to reference mode starts on. */
 const defaultSource = (credential: CredentialFormSlot, field: string): string | null => {
   const sources = credential.secretSources ?? [];
   const binding =

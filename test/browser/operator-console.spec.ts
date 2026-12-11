@@ -16,10 +16,6 @@ import {
 import { createTestConnecta } from "../helpers.js";
 import { machineAuth } from "../helpers/machine-auth.js";
 
-// UI-3 of #834 in the browser: who can use each endpoint, agent token slots,
-// and the member page. API reads are intercepted with the v2 fixtures; HTML
-// and assets come from a real deployment, so its production CSP applies.
-
 let app: ReturnType<typeof createTestConnecta>;
 let data: UiData;
 
@@ -34,7 +30,6 @@ test.beforeAll(async () => {
     accessTokens: accessTokens(storage),
     activity: activityHistory({ store: { record() {}, list: async () => ({ events: [] }) } }),
   });
-  // `/ui/data` for the frozen maintainer: the same connectors, tokens available.
   data = operatorVisualVariant(await createOperatorVisualFixture()).data;
 });
 test.afterAll(async () => {
@@ -50,14 +45,9 @@ interface Sent {
   body: string | null;
 }
 
-/** A JSON answer, or `body` for raw bytes such as a truncated response. */
 type Answer = { status?: number; json?: unknown; body?: string } | undefined;
 type Handler = (request: Sent) => Answer | Promise<Answer>;
 
-/**
- * Serve one contract and record every operator request. `handle` answers
- * mutations; anything it leaves alone falls through to the fixtures.
- */
 async function install(
   page: Page,
   contract: unknown,
@@ -66,9 +56,7 @@ async function install(
     clock = "fixed",
     signedIn = true,
   }: {
-    /** "installed" lets a test move time forward with `page.clock.fastForward`. */
     clock?: "fixed" | "installed";
-    /** false opens at the sign-in gate with no stored bearer. */
     signedIn?: boolean;
   } = {},
 ) {
@@ -121,7 +109,6 @@ async function install(
 
 const mutations = (sent: Sent[]) => sent.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`);
 
-/** Records the id (or tag) of every element that takes focus, from page load on. */
 async function recordFocus(page: Page) {
   await page.addInitScript(`window.__focusins = [];
     document.addEventListener("focusin", (event) => window.__focusins.push(event.target.id || event.target.tagName), true);`);
@@ -130,25 +117,22 @@ async function recordFocus(page: Page) {
 const focusRecord = (page: Page) => page.evaluate("window.__focusins") as Promise<string[]>;
 const clearFocusRecord = (page: Page) => page.evaluate("window.__focusins.length = 0");
 
-/**
- * Runs the timers a committed render queued. A focus command waits one timer
- * after its render commits, and is scheduled by tasks the fake clock does not
- * hold, so each round lets those tasks run and then advances the clock.
- */
+const runTasksTheFakeClockDoesNotHold = (page: Page) =>
+  page.evaluate(
+    "new Promise((resolve) => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(); channel.port2.postMessage(0); })",
+  );
+
 async function runFocusCallbacks(page: Page) {
   for (let round = 0; round < 5; round++) {
-    await page.evaluate(
-      "new Promise((resolve) => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(); channel.port2.postMessage(0); })",
-    );
+    await runTasksTheFakeClockDoesNotHold(page);
     await page.clock.runFor(50);
   }
 }
 
-/** Chromium keeps reporting the test tab visible, so these stand in for leaving and returning to it. */
-const leaveTab = (page: Page) =>
+const simulateLeavingTab = (page: Page) =>
   page.evaluate(`Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     document.dispatchEvent(new Event("visibilitychange"));`);
-const returnToTab = (page: Page) =>
+const simulateReturningToTab = (page: Page) =>
   page.evaluate(`delete document.visibilityState;
     document.dispatchEvent(new Event("visibilitychange"));`);
 
@@ -157,7 +141,6 @@ async function noCsp(page: Page) {
 }
 
 test.describe("agent tokens", () => {
-  /** Answers issue, rotate and revoke the way P3's routes do. */
   const slots: Handler = ({ method, path }) => {
     const match = /^\/ui\/access-tokens\/([a-z0-9_-]+)$/.exec(path);
     if (!match) return undefined;
@@ -183,16 +166,13 @@ test.describe("agent tokens", () => {
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("You won't see this token again.");
     await expect(dialog.locator("#createdToken")).toHaveText(SECRET);
-    // Focus starts inside the dialog, on its first control.
     await expect(dialog.getByRole("button", { name: "Copy token", exact: true })).toBeFocused();
     await expect(page.locator('tr[data-agent="triage"] .badge')).toHaveText("Issued");
     await dialog.getByRole("button", { name: "I stored it", exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(await page.content()).not.toContain(SECRET);
-    // Back on the row, whose primary action is now Rotate.
     const rotate = page.getByRole("button", { name: "Rotate triage's token", exact: true });
     await expect(rotate).toBeFocused();
-    // Rotate asks first, in the row, with focus on Cancel; Escape on the dialog also drops the secret.
     await rotate.click();
     const rotateQuestion = page.getByRole("group", { name: /^Rotate triage's token\?/ });
     await expect(rotateQuestion).toBeVisible();
@@ -203,7 +183,6 @@ test.describe("agent tokens", () => {
     await expect(page.locator("#createdToken")).toHaveCount(0);
     expect(await page.content()).not.toContain(SECRET);
     await expect(rotate).toBeFocused();
-    // A cancelled question sends nothing and hands focus back; Escape cancels too.
     const revoke = page.getByRole("button", { name: "Revoke simon-ada's token", exact: true });
     await revoke.click();
     const revokeQuestion = page.getByRole("group", { name: /^Revoke simon-ada's token\?/ });
@@ -229,7 +208,6 @@ test.describe("agent tokens", () => {
 });
 
 test.describe("agent tokens across navigation", () => {
-  /** Holds one request until `release` runs, then answers it. */
   async function hold(page: Page, method: string, path: string, answer: () => unknown) {
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
@@ -381,7 +359,6 @@ const SOURCES = [
 ];
 const LOCKED = 'Secret source "Ops store" is locked, so credential field "token" could not be read.';
 
-/** A connector's detail row with a credential card, as a maintainer's `/ui/connectors/<id>` answers it. */
 function withCredential(id: string, credential: Record<string, unknown>, permissions: Record<string, boolean>) {
   const contract = crowdedMaintainer();
   return {
@@ -977,14 +954,14 @@ test.describe("focus after sign-in and Retry", () => {
     await runFocusCallbacks(page);
     await page.mouse.click(2, 400);
     expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
-    await leaveTab(page);
+    await simulateLeavingTab(page);
     dataUp = true;
     await page.clock.fastForward(120_000);
     await clearFocusRecord(page);
     const returned = page.waitForResponse(
       (response) => new URL(response.url()).pathname === "/ui/data" && response.ok(),
     );
-    await returnToTab(page);
+    await simulateReturningToTab(page);
     await page.clock.fastForward(200);
     await returned;
     await expect(page.locator("[data-endpoint]")).toHaveCount(4);
@@ -1117,14 +1094,14 @@ test.describe("focus after sign-in and Retry", () => {
       await expect.poll(() => server.failedReads).toBeGreaterThan(before);
     }
     await runFocusCallbacks(page);
-    await leaveTab(page);
+    await simulateLeavingTab(page);
     await page.clock.fastForward(120_000);
     server.down = false;
     await clearFocusRecord(page);
     const returned = page.waitForResponse(
       (response) => new URL(response.url()).pathname === "/ui/api/config" && response.ok(),
     );
-    await returnToTab(page);
+    await simulateReturningToTab(page);
     await page.clock.fastForward(200);
     await returned;
     await expect(page.locator("#recoveryBanner")).toHaveCount(0);
