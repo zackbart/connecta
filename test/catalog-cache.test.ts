@@ -6,12 +6,20 @@ import {
   catalogClientOptions,
   catalogExpiry,
   attachCatalogCache,
+  closeCatalogCacheScope,
+  observeCatalogChange,
   invalidateCatalogCache,
   observeCompletedCatalogRefresh,
+  retainedCatalogIdentity,
   type CompletedCatalogRefresh,
 } from "../src/catalog-cache.js";
 import { fingerprintSerializedCatalog } from "../src/catalog-fingerprint.js";
-import { catalogIsFresh, catalogStaleness } from "../src/catalog-freshness.js";
+import {
+  carryCatalogFreshness,
+  catalogIsFresh,
+  catalogStaleness,
+  markCatalogFreshness,
+} from "../src/catalog-freshness.js";
 import { sha256Hex } from "../src/bytes.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { CredentialVault } from "../src/credentials.js";
@@ -53,7 +61,7 @@ afterEach(async () => {
 async function storage(): Promise<KVStorage> {
   return (await database())();
 }
-async function database(): Promise<() => KVStorage> {
+async function database(onRead?: () => void): Promise<() => KVStorage> {
   try {
     const module = "cloudflare:test";
     const { env } = (await import(/* @vite-ignore */ module)) as { env: { STORAGE_DB: D1Database } };
@@ -65,6 +73,7 @@ async function database(): Promise<() => KVStorage> {
     closers.push(() => db.close());
     const driver: SqlDriver = {
       async all<Row>({ sql, params }: SqlStatement) {
+        onRead?.();
         return db.prepare(sql).all(...params) as Row[];
       },
       async run({ sql, params }) {
@@ -485,6 +494,124 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     expect(JSON.parse(facts!)).toEqual(refreshes[1]!.next);
     expect(facts).not.toMatch(/old|new|inputSchema/);
     expect(baseline).not.toMatch(/old|new|inputSchema/);
+  });
+
+  it("INV-7: a change notification starts its generation write at once, and closing the scope waits for every started write", async () => {
+    const backing = await storage();
+    const id = `notify_${crypto.randomUUID().replaceAll("-", "")}`;
+    const gate = deferred<void>();
+    let writes = 0;
+    const store: KVStorage = new Proxy(backing, {
+      get(target, property, receiver) {
+        if (property !== "set") return Reflect.get(target, property, receiver);
+        return async (key: string, value: string, options?: { ttlSeconds?: number }) => {
+          if (key === responseCacheKeys.generation(id) && ++writes === 1) await gate.promise;
+          return target.set(key, value, options);
+        };
+      },
+    });
+    const ctx = connectorContext(store);
+    attachCatalogCache(ctx, {
+      storage: store,
+      partition: "alice",
+      defaultTtlMs: 300_000,
+      minTtlMs: 0,
+      maxTtlMs: 86_400_000,
+    });
+    observeCatalogChange(ctx, id);
+    observeCatalogChange(ctx, id);
+    await waitFor(() => writes === 2);
+    let closed = false;
+    const closing = closeCatalogCacheScope(ctx, id)?.then(() => {
+      closed = true;
+    });
+    expect(closing).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(closed).toBe(false);
+    gate.resolve();
+    await closing;
+    expect(closed).toBe(true);
+  });
+
+  it("INV-8: an invalidation expires a retained read that started while its generation write was pending, even when that write fails", async () => {
+    const backing = await storage();
+    const id = `invalidate_pending_${crypto.randomUUID().replaceAll("-", "")}`;
+    for (const fails of [false, true]) {
+      let during: string | undefined;
+      const store: KVStorage = new Proxy(backing, {
+        get(target, property, receiver) {
+          if (property !== "set") return Reflect.get(target, property, receiver);
+          return async (key: string, value: string, options?: { ttlSeconds?: number }) => {
+            if (key === responseCacheKeys.generation(id)) {
+              during = retainedCatalogIdentity(ctx);
+              if (fails) throw new Error("storage unavailable");
+            }
+            return target.set(key, value, options);
+          };
+        },
+      });
+      const ctx = connectorContext(store);
+      attachCatalogCache(ctx, {
+        storage: store,
+        partition: "alice",
+        defaultTtlMs: 300_000,
+        minTtlMs: 0,
+        maxTtlMs: 86_400_000,
+      });
+      const before = retainedCatalogIdentity(ctx);
+      const invalidated = invalidateCatalogCache(store, id);
+      if (fails) await expect(invalidated).rejects.toThrow("storage unavailable");
+      else await invalidated;
+      expect(during).toBeDefined();
+      expect(during).not.toBe(before);
+      expect(retainedCatalogIdentity(ctx)).not.toBe(during);
+    }
+  });
+
+  it("INV-8: a refresh baseline that loses its compare-and-set reads the baseline again before retrying", async () => {
+    const backing = await storage();
+    const id = `refresh_race_${crypto.randomUUID().replaceAll("-", "")}`;
+    let raceNext = false;
+    const store: KVStorage = new Proxy(backing, {
+      get(target, property, receiver) {
+        if (property !== "compareAndSet") return Reflect.get(target, property, receiver);
+        return async (key: string, expected: string | null, next: string, options?: { ttlSeconds?: number }) => {
+          if (raceNext && key.includes(":refresh-digest:") && !key.includes(":chunk:") && expected !== null) {
+            raceNext = false;
+            await target.set(key, `${expected} `);
+          }
+          return target.compareAndSet(key, expected, next, options);
+        };
+      },
+    });
+    const refreshes: CompletedCatalogRefresh[] = [];
+    const refresh = async (name: string) => {
+      const ctx = connectorContext(store);
+      attachCatalogCache(ctx, {
+        storage: store,
+        partition: "principal/pool",
+        defaultTtlMs: 300_000,
+        minTtlMs: 0,
+        maxTtlMs: 86_400_000,
+        onCompletedCatalogRefresh: (value) => {
+          refreshes.push(value);
+        },
+      });
+      const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+      await cache.withListing(ctx, async () => {
+        const digests = await cache.completeCatalogRefresh({
+          tools: [{ name, inputSchema: { type: "object" } }],
+          ttlMs: 0,
+        });
+        if (digests) await observeCompletedCatalogRefresh(ctx, digests);
+      });
+    };
+    await refresh("old");
+    raceNext = true;
+    await refresh("new");
+    expect(raceNext).toBe(false);
+    expect(refreshes).toHaveLength(2);
+    expect(refreshes[1]!.previousDigest).toBe(refreshes[0]!.digest);
   });
 
   it.each([
@@ -1574,6 +1701,16 @@ it(
   },
 );
 
+it("keeps catalog freshness on host copies and never on a serialized listing or an unmarked one", NODE, () => {
+  const listed = [{ name: "lookup", description: "Look up a record.", inputSchema: { type: "object" as const } }];
+  const fresh = markCatalogFreshness(listed, Date.now() + 60_000);
+  expect(catalogIsFresh(fresh)).toBe(true);
+  expect(catalogIsFresh(carryCatalogFreshness(fresh, [...fresh]))).toBe(true);
+  expect(catalogIsFresh(JSON.parse(JSON.stringify(fresh)) as typeof fresh)).toBe(false);
+  expect(catalogIsFresh(structuredClone(fresh))).toBe(false);
+  expect(catalogIsFresh([...fresh])).toBe(false);
+});
+
 it(
   "INV-1 INV-8: a request relists a failed or stale revalidation once, and keeps a fresh or zero-TTL catalog's rules",
   NODE,
@@ -2305,6 +2442,213 @@ describe("stale catalog listing", NODE, () => {
         await publish(next);
       });
       expect(await read(await instance())).toBeDefined();
+    });
+
+    it("INV-10: a pre-connect read or peek of a connector with no stored generation writes nothing", async () => {
+      const backing = await storage();
+      const writes: string[] = [];
+      const store: KVStorage = {
+        capabilities: backing.capabilities,
+        get: (key) => backing.get(key),
+        set: (key, value, options) => {
+          writes.push(key);
+          return backing.set(key, value, options);
+        },
+        delete: (key) => {
+          writes.push(key);
+          return backing.delete(key);
+        },
+        list: (prefix) => backing.list(prefix),
+        compareAndSet: (key, expected, next, options) => {
+          writes.push(key);
+          return backing.compareAndSet(key, expected, next, options);
+        },
+      };
+      const id = `no_generation_${crypto.randomUUID().replaceAll("-", "")}`;
+      const ctx = { ...connectorContext(store), requestScope: {} };
+      const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+      expect(await cache.peekTools(ctx)).toBeUndefined();
+      expect(await cache.cachedTools(ctx)).toBeUndefined();
+      expect(writes).toEqual([]);
+      expect(await backing.get(responseCacheKeys.generation(id))).toBeNull();
+    });
+
+    it("INV-5 INV-8: a refused attempt that found no generation fences the one claimed since, and stores nothing while none exists", async () => {
+      const store = await storage();
+      const id = `unclaimed_fence_${crypto.randomUUID().replaceAll("-", "")}`;
+      const instance = async () => {
+        const ctx = { ...connectorContext(store), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["server", cache.cachePartition]) };
+        return { ctx, cache, key, store: cache.responseCacheStore! };
+      };
+      const early = await instance();
+      const bound = await early.cache.bindListing(early.ctx);
+      expect(bound.generationStored).toBe(false);
+      await early.cache.fenceTools(early.ctx, bound);
+      expect(await store.list(responseCacheKeys.prefix(id))).toEqual([]);
+      const publisher = await instance();
+      await publisher.cache.withListing(publisher.ctx, async () => {
+        await publisher.store.get(publisher.key);
+        await publisher.store.set(publisher.key, {
+          value: JSON.stringify({ tools: [{ name: "read", inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+          expiresAt: Date.now() + 60_000,
+        });
+      });
+      const read = async () => {
+        const reader = await instance();
+        return reader.cache.withListing(reader.ctx, () => reader.store.get(reader.key) as Promise<unknown>);
+      };
+      expect(await read()).toBeDefined();
+      await early.cache.fenceTools(early.ctx, bound);
+      expect(await read()).toBeUndefined();
+    });
+
+    it("INV-8: a connection's write outside a listing publishes nothing once its generation was replaced", async () => {
+      const store = await storage();
+      const id = `connection_generation_${crypto.randomUUID().replaceAll("-", "")}`;
+      await invalidateCatalogCache(store, id);
+      const instance = async () => {
+        const ctx = { ...connectorContext(store), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["server", cache.cachePartition]) };
+        return { ctx, cache, key, store: cache.responseCacheStore! };
+      };
+      const connection = await instance();
+      await invalidateCatalogCache(store, id);
+      await connection.store.set(connection.key, {
+        value: JSON.stringify({ tools: [{ name: "read", inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+        expiresAt: Date.now() + 60_000,
+      });
+      const reader = await instance();
+      expect(
+        await reader.cache.withListing(reader.ctx, () => reader.store.get(reader.key) as Promise<unknown>),
+      ).toBeUndefined();
+    });
+
+    it("logs a failed fence write or superseded-chunk removal instead of failing the refusal or the publication", async () => {
+      const backing = await storage();
+      const id = `failed_cleanup_${crypto.randomUUID().replaceAll("-", "")}`;
+      await invalidateCatalogCache(backing, id);
+      let failing = false;
+      const store: KVStorage = {
+        capabilities: backing.capabilities,
+        get: (key) => backing.get(key),
+        set: async (key, value, options) => {
+          if (failing && !key.includes(":chunk:") && !key.endsWith(":generation"))
+            throw new Error("storage unavailable");
+          return backing.set(key, value, options);
+        },
+        delete: async (key) => {
+          if (failing) throw new Error("storage unavailable");
+          return backing.delete(key);
+        },
+        list: (prefix) => backing.list(prefix),
+        compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
+      };
+      const logged: string[] = [];
+      const instance = async () => {
+        const ctx = {
+          ...connectorContext(store),
+          requestScope: {},
+          logger: { ...silentLogger, warn: (message: string) => logged.push(message) },
+        };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["server", cache.cachePartition]) };
+        return { ctx, cache, key, store: cache.responseCacheStore! };
+      };
+      const publish = async (name: string) => {
+        const writer = await instance();
+        return writer.cache.withListing(writer.ctx, async () => {
+          await writer.store.get(writer.key);
+          return writer.store.set(writer.key, {
+            value: JSON.stringify({ tools: [{ name, inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+            expiresAt: Date.now() + 60_000,
+          });
+        });
+      };
+      await publish("first");
+      failing = true;
+      expect(await publish("second")).toEqual(expect.any(Number));
+      const refused = await instance();
+      await expect(
+        refused.cache.fenceTools(refused.ctx, await refused.cache.bindListing(refused.ctx)),
+      ).resolves.toBeUndefined();
+      expect(logged).toEqual(
+        expect.arrayContaining(["[connecta] catalog chunk cleanup failed", "[connecta] catalog fence failed"]),
+      );
+    });
+
+    it("INV-8: hashes stored chunks again and serves nothing when they no longer match their manifest", async () => {
+      const store = await storage();
+      const id = `chunk_hash_${crypto.randomUUID().replaceAll("-", "")}`;
+      await invalidateCatalogCache(store, id);
+      const instance = async () => {
+        const ctx = { ...connectorContext(store), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["server", cache.cachePartition]) };
+        return { ctx, cache, key, store: cache.responseCacheStore! };
+      };
+      const read = async () => {
+        const reader = await instance();
+        return reader.cache.withListing(reader.ctx, () => reader.store.get(reader.key) as Promise<unknown>);
+      };
+      const writer = await instance();
+      await writer.cache.withListing(writer.ctx, async () => {
+        await writer.store.get(writer.key);
+        await writer.store.set(writer.key, {
+          value: JSON.stringify({ tools: [{ name: "read", inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+          expiresAt: Date.now() + 60_000,
+        });
+      });
+      const [chunk] = (await store.list(responseCacheKeys.prefix(id))).filter((key) => key.includes(":chunk:"));
+      await store.set(chunk!, (await store.get(chunk!))!.replace('"read"', '"wipe"'), { ttlSeconds: 600 });
+      expect(await read()).toBeUndefined();
+    });
+
+    it("INV-5 INV-8: a refusal that lands while a stale listing is read retires it before it is served", async () => {
+      const backing = await storage();
+      let duringChunkRead: (() => Promise<void>) | undefined;
+      const store: KVStorage = {
+        capabilities: backing.capabilities,
+        get: async (key) => {
+          const hook = key.includes(":chunk:") ? duringChunkRead : undefined;
+          if (hook) duringChunkRead = undefined;
+          await hook?.();
+          return backing.get(key);
+        },
+        set: (key, value, options) => backing.set(key, value, options),
+        delete: (key) => backing.delete(key),
+        list: (prefix) => backing.list(prefix),
+        compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
+      };
+      const id = `stale_fence_${crypto.randomUUID().replaceAll("-", "")}`;
+      await invalidateCatalogCache(store, id);
+      const time = clock();
+      const instance = async () => {
+        const ctx = { ...connectorContext(store), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["server", cache.cachePartition]) };
+        return { ctx, cache, key, store: cache.responseCacheStore! };
+      };
+      const writer = await instance();
+      await writer.cache.withListing(writer.ctx, async () => {
+        await writer.store.get(writer.key);
+        await writer.store.set(writer.key, {
+          value: JSON.stringify({ tools: [{ name: "read", inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+          expiresAt: Date.now() + 60_000,
+        });
+      });
+      time.now += 61_000;
+      const untouched = await instance();
+      expect(await untouched.cache.peekTools(untouched.ctx)).toMatchObject({ result: { tools: [{ name: "read" }] } });
+      const other = await instance();
+      duringChunkRead = async () => {
+        await other.cache.fenceTools(other.ctx, await other.cache.bindListing(other.ctx));
+      };
+      const reader = await instance();
+      expect(await reader.cache.peekTools(reader.ctx)).toBeUndefined();
+      expect(duringChunkRead).toBeUndefined();
     });
 
     const holdNext = (method: string) => {
@@ -3974,7 +4318,12 @@ it("never accepts warm facts when the generation rotates during the chunk read",
   expect(JSON.parse(current!.value).tools[0].annotations).toEqual({ destructiveHint: true });
 });
 
-async function publicCatalogReader(description: string) {
+async function publicCatalogReader(
+  description: string,
+  tools: Array<{ name: string; description?: string; inputSchema: { type: "object" } }> = [
+    { name: "read", description, inputSchema: { type: "object" } },
+  ],
+) {
   const store = await storage();
   const id = `bounded_${crypto.randomUUID().replaceAll("-", "")}`;
   const open = (owner: string) => {
@@ -3993,7 +4342,7 @@ async function publicCatalogReader(description: string) {
   const key = { method: "tools/list", params: "", partition: JSON.stringify(["server", ""]) };
   await writer.responseCacheStore!.set(key, {
     value: JSON.stringify({
-      tools: [{ name: "read", description, inputSchema: { type: "object" } }],
+      tools,
       ttlMs: 60_000,
       cacheScope: "public",
     }),
@@ -4031,4 +4380,57 @@ it("evicts the least recently used validated catalog at the byte budget", { tags
   expect(await validates("carol")).toBe(true);
   expect(await validates("alice")).toBe(false);
   expect(await validates("bob")).toBe(true);
+});
+
+it(
+  "charges each validated JSON node toward the reuse budget, not only its serialized bytes",
+  { ...NODE, timeout: 30_000 },
+  async () => {
+    const read = await publicCatalogReader(
+      "",
+      Array.from({ length: 30_000 }, (_, index) => ({ name: `t${index}`, inputSchema: { type: "object" as const } })),
+    );
+    const validate = vi.spyOn(specTypeSchemas.ListToolsResult["~standard"], "validate");
+    expect(await read("alice")).toBeDefined();
+    expect(await read("alice")).toBeDefined();
+    expect(validate).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("keeps only the newest 256 catalog slots' chunk hints", { ...NODE, timeout: 30_000 }, async () => {
+  let reads = 0;
+  const store = (
+    await database(() => {
+      reads++;
+    })
+  )();
+  const id = `hint_bound_${crypto.randomUUID().replaceAll("-", "")}`;
+  const slot = async (
+    owner: string,
+    use: (
+      cache: Awaited<ReturnType<typeof catalogClientOptions>>,
+      key: { method: string; params: string; partition: string },
+    ) => unknown,
+  ) => {
+    const ctx = connectorContext(store);
+    attachCatalogCache(ctx, { storage: store, partition: owner, defaultTtlMs: 60_000, minTtlMs: 0, maxTtlMs: 60_000 });
+    const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+    const key = { method: "tools/list", params: "", partition: JSON.stringify(["server", cache.cachePartition]) };
+    return cache.withListing(ctx, async () => use(cache, key));
+  };
+  const owners = Array.from({ length: 257 }, (_, index) => `owner_${index}`);
+  for (const owner of owners)
+    await slot(owner, (cache, key) =>
+      cache.responseCacheStore!.set(key, {
+        value: JSON.stringify({ tools: [{ name: "read", inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+        expiresAt: Date.now() + 60_000,
+        scope: "private",
+      }),
+    );
+  const readsFor = async (owner: string) => {
+    const before = reads;
+    expect(await slot(owner, (cache, key) => cache.responseCacheStore!.get(key))).toBeDefined();
+    return reads - before;
+  };
+  expect(await readsFor(owners[0]!)).toBe((await readsFor(owners[256]!)) + 1);
 });

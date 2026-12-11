@@ -1,8 +1,3 @@
-// The catalog cache's per-view policy: its store, owner partition and TTL
-// bounds, attached to each connector context by the registry. Kept apart from
-// the cache itself so bounded facts stored beside it (connector health, the
-// operator page's status observations) reach the partition without the MCP
-// client the cache adapter imports.
 import { Context } from "effect";
 import type { CompletedCatalogRefresh } from "./catalog-cache.js";
 import { callerOf } from "./connector-caller.js";

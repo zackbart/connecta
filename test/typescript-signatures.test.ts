@@ -66,6 +66,43 @@ describe("TypeScript signatures over pathological schemas", () => {
     expect(described).toContain('/** closes *\\/ the comment } ) ] and opens /* another */ "*/ evil"?: string;');
     expect(described).toContain("union?: ({ /** b) c) */ x?: string } | number)[];");
   });
+
+  it("reads an object with no declared properties as an open map unless it closes itself", () => {
+    const input: JsonSchema = { type: "object", properties: { a: { type: "string" } } };
+    expect(search(input, { type: "object" }).text).toBe("(args: { a?: string }) => Promise<Record<string, unknown>>");
+    expect(search(input, { type: "object", additionalProperties: false }).text).toBe(
+      "(args: { a?: string }) => Promise<{}>",
+    );
+  });
+
+  it("keeps both the shape and the null of a type list, and the null of OpenAPI nullable", () => {
+    expect(
+      search({
+        type: "object",
+        properties: { a: { type: ["object", "null"], properties: { b: { type: "integer" } } } },
+      }).text,
+    ).toBe("(args: { a?: { b?: number } | null }) => Promise<unknown>");
+    expect(search({ type: "object", properties: { a: { type: "string", nullable: true } } }).text).toBe(
+      "(args: { a?: string | null }) => Promise<unknown>",
+    );
+  });
+
+  it("degrades a recursive reference to a marked unknown instead of an undeclared type name", () => {
+    const schema: JsonSchema = {
+      $ref: "#/$defs/node",
+      $defs: { node: { type: "object", properties: { next: { $ref: "#/$defs/node" } } } },
+    };
+    const signature = search(schema);
+    expect(signature.text).toBe("(args: { next?: unknown /* recursive */ }) => Promise<unknown>");
+    expect(signature.inputTruncated).toBe(true);
+  });
+
+  it("groups a union whose string literals carry unbalanced brackets", () => {
+    const schema: JsonSchema = {
+      allOf: [{ enum: ["a)", "b"] }, { type: "object", properties: { x: { type: "string" } } }],
+    };
+    expect(search(schema).text).toBe('(args: ("a)" | "b") & { x?: string }) => Promise<unknown>');
+  });
 });
 
 const LIST_ISSUES: ToolDef = {

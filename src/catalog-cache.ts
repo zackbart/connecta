@@ -15,8 +15,6 @@ import {
   authMap,
   authAwait,
 } from "./auth/native.js";
-// The SDK owns aggregation and freshness. This adapter stores only complete,
-// intake-redacted catalog successes in the deployment's SQL-backed KV.
 import type {
   CacheKey,
   CacheEntry,
@@ -72,14 +70,8 @@ interface RefreshManifest {
   revision: string;
   chunkCount: number;
   fingerprint: string;
-  /** When this baseline was written; absent on baselines written before it was recorded. */
   writtenAt?: number;
 }
-/**
- * An unchanged refresh leaves a baseline younger than this in place instead of
- * rewriting it, so a baseline outlives every refresh by at least the baseline
- * TTL minus this interval.
- */
 const BASELINE_REWRITE_AGE_MS = 60 * 60 * 1000;
 const refreshHash = (v: unknown) => typeof v === "string" && /^sha256:[0-9]+:[0-9a-f]{64}$/.test(v);
 function refreshManifest(raw: string | null): RefreshManifest | undefined {
@@ -110,7 +102,6 @@ const observeCompletedCatalogRefreshNative = /* @__PURE__ */ registerAuth(
         | undefined;
     }),
 );
-/** Hash-only facts preserve change counts without storing tool names or schemas. */
 function catalogFingerprints(
   tools: readonly {
     name: string;
@@ -255,10 +246,6 @@ const acceptCatalogRefreshNative = /* @__PURE__ */ registerAuth(
     io: CacheOperation["io"],
   ) =>
     authFlow<CompletedCatalogRefresh | undefined>(function* () {
-      // An identical catalog cannot drift, and its baseline, written within
-      // the last hour, needs no rewrite: such a refresh writes nothing. The
-      // stored chunks always outlive their manifest, since a manifest is only
-      // ever written with fresh chunks.
       const stored = (yield authCall(io, [
         authMethod(() => authStorage(storage, "get", [key]) as Effect.Effect<string | null, unknown>),
       ])) as string | null;
@@ -296,8 +283,6 @@ const acceptCatalogRefreshNative = /* @__PURE__ */ registerAuth(
       const manifest: RefreshManifest = { digest, revision, chunkCount, fingerprint, writtenAt: Date.now() };
       for (let attempt = 0; attempt < 16; attempt++) {
         if (!((yield authCall(current, [])) as boolean)) return;
-        // The first attempt publishes against the manifest read above; a lost
-        // compare-and-set reads it again.
         const raw =
           attempt === 0
             ? stored
@@ -446,21 +431,9 @@ export function observeCatalogExpiry(
   });
   setViewService(ctx, CatalogExpiryService, methods);
 }
-// Tool facts remain available for ordinary calls after a transient listing
-// failure for five minutes. Resources never use stale inventories. A fallback
-// carries its original expired deadline and cannot authorize auth recovery.
 export const STALE_FALLBACK_MS = 300_000;
-/**
- * How long past its expiry a complete tool catalog stays listable when its
- * connector does not answer discovery in time. The listing only: a call always
- * resolves through STALE_FALLBACK_MS at most. One day matches the longest TTL a
- * deployment can configure, so this retains nothing it could not already hold.
- * A refusal retires it sooner, for that credential: see `fenceTools`.
- */
 const STALE_DISCOVERY_MS = 86_400_000;
-/** A fence outlives every entry it could be keeping from reuse. */
 const CATALOG_FENCE_TTL_SECONDS = (MAX_CACHE_TTL_MS + STALE_DISCOVERY_MS) / 1000;
-/** What a refusal's fence is keyed by, beside the catalog: one credential's slot within one generation. */
 const catalogFenceFingerprint = (
   sharing: "private" | "shared",
   partition: string,
@@ -468,7 +441,6 @@ const catalogFenceFingerprint = (
   credentialIdentity: string | undefined,
 ) =>
   authCall<{ fingerprint: string }>(fingerprintSerializedCatalog, [
-    // A shared credential gets one answer whoever asks, so one fence covers all its callers.
     JSON.stringify(["fence", sharing === "shared" ? authPartition : partition, credentialIdentity ?? null]),
   ]);
 export function attachCatalogCache(ctx: ConnectorContext, value: CatalogCacheSettings): void {
@@ -541,8 +513,7 @@ export function observeCatalogChange(
       ),
     ),
   );
-  // Start the fence in this SDK callback's request, and retain only its native
-  // settlement for teardown. Concurrent notifications still begin immediately.
+  // Upstream: https://developers.cloudflare.com/workers/observability/errors/ workerd refuses I/O on behalf of a different request, so the fence write starts in this SDK callback's request
   detach(
     Effect.all([previous ? Deferred.await(previous) : Effect.void, writing], { concurrency: "unbounded" }).pipe(
       Effect.asVoid,
@@ -562,10 +533,6 @@ export function closeCatalogCacheScope(
   return scope.invalidating ? runEdge(Deferred.await(scope.invalidating)) : undefined;
 }
 
-/**
- * Zero refuses reuse unless the deployment opted tool catalogs into
- * `catalogZeroTtlSeconds`. Positive hints use the configured bounds.
- */
 function catalogTtlMs(ctx: ConnectorContext, hint: unknown, method: CatalogMethod = "tools/list"): number {
   const policy = serviceFor(ctx, CatalogPolicy);
   const ttl =
@@ -639,7 +606,6 @@ const invalidateCatalogCacheNative = /* @__PURE__ */ registerAuth(
           },
         ])) as void;
       } finally {
-        // A read started while the durable fence was pending must also expire.
         advanceCatalogRevision(storage);
       }
     }),
@@ -654,9 +620,6 @@ interface Manifest {
   fingerprint: string;
 }
 
-// Only detached JSON facts cross requests: no context, storage, promises or
-// callbacks. Least recently used entries go first once JSON/key text (UTF-16
-// worst case) and structural slots pass the budget. No WeakRef or timers required.
 const catalogStores = new WeakMap<KVStorage, string>();
 const validatedCatalogs = new Map<string, { value: CatalogResult; bytes: number }>();
 let validatedBytes = 0;
@@ -676,8 +639,6 @@ function rememberValidated(key: string, value: CatalogResult, bytes: number): vo
     if (!item || typeof item !== "object" || Object.isFrozen(item)) continue;
     Object.freeze(item);
     for (const child of Object.values(item)) {
-      // Charge structural overhead too: tiny JSON objects/arrays can occupy
-      // much more heap than their serialized bytes alone suggest.
       bytes += 64;
       if (bytes > VALIDATED_BYTES) return;
       pending.push(child);
@@ -698,16 +659,6 @@ const storeIdentityOf = (storage: KVStorage): string => {
   return identity;
 };
 
-// The last verified revision of each catalog slot this isolate read or
-// published, so a later request's locating read can also select that
-// revision's chunks. A hint holds no catalog data and authorizes nothing:
-// chunks are used only when the manifest read with them names the same
-// revision, every one is present and their joined fingerprint matches, and
-// the fresh post-chunk fence still decides. Chunk keys carry the revision, so
-// another isolate's republication is read as a different revision and its
-// chunks are read as before. The key binds the store, connector, configuration
-// and the slot's partition digest (owner partition and credential identity),
-// so one principal's hint never addresses another's entry. FIFO-bounded.
 interface ChunkHint {
   revision: string;
   chunkCount: number;
@@ -721,7 +672,6 @@ function rememberChunkHint(key: string, hint: ChunkHint): void {
   if (chunkHints.size >= CHUNK_HINTS) chunkHints.delete(chunkHints.keys().next().value!);
   chunkHints.set(key, hint);
 }
-/** Locator suffixes of hinted chunks for slots in probe order, at most one read's worth. */
 function hintedChunkSuffixes(
   storage: KVStorage,
   connectorId: string,
@@ -736,11 +686,6 @@ function hintedChunkSuffixes(
   }
   return suffixes;
 }
-// Hinted chunks a request's locating reads put in its memo, by connector and
-// configuration, each with its listing method. A catalog read releases them
-// once its slot is decided (see `releaseHintedChunks`), so chunks of a revision
-// the manifest no longer names, or of a slot never read, are not held until
-// the request closes. Keyed by the request's own memo, so nothing outlives it.
 const hintedReads = new WeakMap<RequestReads, Map<string, Map<string, CatalogMethod>>>();
 const hintedGroup = (storage: KVStorage, connectorId: string, configHash: string) =>
   JSON.stringify([storeIdentityOf(storage), connectorId, configHash]);
@@ -752,11 +697,6 @@ function trackHintedChunks(reads: RequestReads, group: string, keys: readonly st
   if (!tracked) groups.set(group, (tracked = new Map()));
   for (const key of keys) tracked.set(key, method);
 }
-/**
- * Drop hinted chunks this read leaves unused: the slot's own after a miss,
- * refusal or early return (the chunks it served were already taken), and on
- * a hit every slot's of the same method, since the SDK reads no further slot.
- */
 function releaseHintedChunks(
   reads: RequestReads,
   storage: KVStorage,
@@ -779,10 +719,8 @@ interface Listing {
   generation: { value?: string | undefined };
   ended: boolean;
   credentialIdentity?: string | undefined;
-  /** Whether the generation was read from storage rather than newly drawn. */
   generationStored?: boolean | undefined;
   manifests?: Map<string, string | null>;
-  /** The fence read before this listing dispatched, and so the only one its success can lift. */
   fence?: string | null | undefined;
 }
 /**
@@ -861,7 +799,6 @@ export const prefetchCatalog = authMethod(
           ])).fingerprint,
         );
       const storage = serviceFor(ctx, CatalogPolicy)?.storage ?? ctx.storage;
-      // Hinted chunks join the manifests they belong to in the same snapshot.
       const hinted = hintedChunkSuffixes(storage, connectorId, configHash, digests);
       const suffixes: string[] = [
         (yield catalogFenceFingerprint(sharing, partition, authPartition, credentialIdentity)).fingerprint,
@@ -882,7 +819,6 @@ export const prefetchCatalog = authMethod(
           suffixes,
         },
       );
-      // The snapshot composed the chunk keys from the generation it read.
       const generation = reads.peek(storage, responseCacheKeys.generation(connectorId));
       if (typeof generation === "string")
         trackHintedChunks(
@@ -970,10 +906,6 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
   ) =>
     authFlow<Awaited<ReturnType<typeof catalogClientOptions>>>(function* () {
       const request = Context.get(viewServices(ctx), RequestScope);
-      // Generation reads that only locate an entry are memoized for this
-      // request; every acceptance or publication check reads it fresh. A
-      // generation is never reused once replaced, so a stale one only
-      // addresses an entry that the fresh check then refuses.
       const reads = ownerReads(request);
       const generationRead = (memoized: boolean) => {
         const key = responseCacheKeys.generation(connectorId);
@@ -984,9 +916,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           !memoized,
         );
       };
-      // SDK callbacks start at their own Promise edge. Reprovide only their
-      // canonical request owner, never the initiating call's live services.
-      const cacheMethod = <Args extends unknown[], A>(program: (...args: Args) => Effect.Effect<A, unknown>) =>
+      const requestOwnerMethod = <Args extends unknown[], A>(program: (...args: Args) => Effect.Effect<A, unknown>) =>
         authMethod((...args: Args) => program(...args).pipe(Effect.provideService(RequestScope, request)));
       const policy = serviceFor(ctx, CatalogPolicy);
       const { partition, sharedPartition, configHash } = yield authCall<{
@@ -996,7 +926,6 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       }>(catalogLocation, [ctx, config, authPartition]);
       const storage = policy?.storage ?? ctx.storage;
       const storeIdentity = storeIdentityOf(storage);
-      /** The hint slot of an entry this connection addressed under `generation`. */
       const hintKey = (root: string, generation: string) => {
         const namespace = responseCacheKeys.namespace(connectorId, configHash, generation);
         return root.startsWith(namespace)
@@ -1021,7 +950,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           credentialIdentity: listing?.credentialIdentity,
           listing,
           stopped: () => unavailable || ended(),
-          io: cacheMethod(<T>(read: () => Promise<T>) =>
+          io: requestOwnerMethod(<T>(read: () => Promise<T>) =>
             authFlow<T>(function* () {
               if (ended()) throw reason();
               return yield authAwait(authCall<T>(read, []), AbortSignal.any(signals));
@@ -1037,27 +966,25 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             manifest: Manifest;
           }
         | undefined;
-      const currentGeneration = cacheMethod(
+      const latestStaleTools = () => staleTools;
+      const currentGeneration = requestOwnerMethod(
         ({ stopped, io, generation }: CacheOperation, memoized: boolean = false, supplied?: string | null) =>
           authFlow<string | undefined>(function* () {
             const key = responseCacheKeys.generation(connectorId);
             for (let attempt = 0; attempt < 16; attempt++) {
               if (stopped()) return undefined;
-              // A retry after a lost claim always reads fresh.
               const current =
                 attempt === 0 && supplied !== undefined
                   ? supplied
-                  : ((yield authCall(io, [cacheMethod(() => generationRead(memoized && attempt === 0))])) as
+                  : ((yield authCall(io, [requestOwnerMethod(() => generationRead(memoized && attempt === 0))])) as
                       | string
                       | null);
               if (stopped()) return undefined;
               if (current) return current;
-              // A connectionless reader never claims or recreates a generation: a
-              // missing one is a miss at every check, never a reused namespace.
               if (connectionless) return undefined;
               const next = generation.value ?? crypto.randomUUID();
               const claimed = (yield authCall(io, [
-                cacheMethod(
+                requestOwnerMethod(
                   () =>
                     authStorage(storage, "compareAndSet", [
                       key,
@@ -1073,7 +1000,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             throw new Error("Catalog cache generation is busy.");
           }),
       );
-      const namespace = cacheMethod((operation: CacheOperation, memoized: boolean = false) =>
+      const namespace = requestOwnerMethod((operation: CacheOperation, memoized: boolean = false) =>
         authFlow<string | undefined>(function* () {
           const { stopped, generation, io } = operation;
           let supplied: { raw: string | null } | undefined;
@@ -1082,7 +1009,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             const source = resolveCredentialIdentity.source;
             const values = source
               ? ((yield authCall(io, [
-                  cacheMethod(() =>
+                  requestOwnerMethod(() =>
                     reads.readFresh(
                       [source, { storage, key: responseCacheKeys.generation(connectorId) }],
                       (storage, keys) => authStorageMany(storage, keys),
@@ -1095,7 +1022,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               suppliedGeneration = values[1] ?? null;
             }
             const identity = (yield authCall(io, [
-              cacheMethod(() => authCall<string>(resolveCredentialIdentity, [supplied])),
+              requestOwnerMethod(() => authCall<string>(resolveCredentialIdentity, [supplied])),
             ])) as string;
             if (identity !== operation.credentialIdentity) return undefined;
           }
@@ -1109,7 +1036,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             : undefined;
         }),
       );
-      const address = cacheMethod((key: CacheKey, operation: CacheOperation) =>
+      const address = requestOwnerMethod((key: CacheKey, operation: CacheOperation) =>
         authFlow<string | undefined>(function* () {
           const { stopped } = operation;
           if (stopped() || !isCatalogMethod(key.method) || key.params) return undefined;
@@ -1125,9 +1052,6 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             (pair[1] !== partition && (pair[1] !== "" || sharing !== "shared"))
           )
             return undefined;
-          // Locate with the listing's pinned identity and generation. Neither
-          // authorizes acceptance: get's post-chunk fence and set's publication
-          // re-read both, so rotation or disconnect during I/O refuses the entry.
           const prefix = (yield authCall(namespace, [operation, true])) as string | undefined;
           if (!prefix || stopped()) return undefined;
           const digest = (
@@ -1145,7 +1069,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           return stopped() ? undefined : responseCacheKeys.entry(prefix, digest);
         }),
       );
-      const fenceKey = cacheMethod((operation: CacheOperation, generation: string) =>
+      const fenceKey = requestOwnerMethod((operation: CacheOperation, generation: string) =>
         authFlow<string>(function* () {
           const { fingerprint } = (yield catalogFenceFingerprint(
             sharing,
@@ -1156,14 +1080,12 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           return responseCacheKeys.entry(responseCacheKeys.namespace(connectorId, configHash, generation), fingerprint);
         }),
       );
-      // Whether an expired catalog may stand in now. Read past this request's
-      // memo: a refusal or invalidation in another isolate retires it at once.
-      const staleAllowed = cacheMethod((operation: CacheOperation) =>
+      const staleAllowed = requestOwnerMethod((operation: CacheOperation) =>
         authFlow<boolean>(function* () {
           if (operation.stopped() || !((yield authCall(namespace, [operation])) as string | undefined)) return false;
           const key = (yield authCall(fenceKey, [operation, operation.generation.value!])) as string;
           const fence = (yield authCall(operation.io, [
-            cacheMethod(() =>
+            requestOwnerMethod(() =>
               reads.read(
                 storage,
                 key,
@@ -1175,37 +1097,30 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           return fence === null && !operation.stopped();
         }),
       );
-      // Read before the listing dispatches: a refusal after this point writes a
-      // value this listing never saw. An older memoized read only lifts less.
-      const readListingFence = cacheMethod((operation: CacheOperation) =>
+      const readListingFence = requestOwnerMethod((operation: CacheOperation) =>
         authFlow<void>(function* () {
           const { listing, stopped, io } = operation;
           if (!listing || listing.fence !== undefined || stopped()) return;
-          // A generation claimed later holds no fence this listing could know of.
           if (!listing.generationStored) {
             listing.fence = null;
             return;
           }
           const key = (yield authCall(fenceKey, [operation, listing.generation.value!])) as string;
           listing.fence = (yield authCall(io, [
-            cacheMethod(() =>
+            requestOwnerMethod(() =>
               reads.read(storage, key, authStorage(storage, "get", [key]) as Effect.Effect<string | null, unknown>),
             ),
           ])) as string | null;
         }),
       );
-      // A complete listing's answer lifts the fence captured before it was
-      // asked, and only that one: a refusal that landed while it ran wrote
-      // another, which stays. With nothing captured it lifts nothing, so the
-      // next listing that reads the fence first does it instead.
-      const liftFence = cacheMethod((operation: CacheOperation) =>
+      const liftFence = requestOwnerMethod((operation: CacheOperation) =>
         authFlow<void>(function* () {
           const { listing, stopped, io } = operation;
           if (!listing?.fence || stopped()) return;
           try {
             const key = (yield authCall(fenceKey, [operation, operation.generation.value!])) as string;
             const lifted = (yield authCall(io, [
-              cacheMethod(
+              requestOwnerMethod(
                 () =>
                   authStorage(storage, "compareAndSet", [key, listing.fence, null]) as Effect.Effect<boolean, unknown>,
               ),
@@ -1265,7 +1180,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           cacheScope: body.cacheScope === "public" ? ("public" as const) : ("private" as const),
         };
       };
-      const completeCatalogRefresh = cacheMethod((result: ListToolsResult) =>
+      const completeCatalogRefresh = requestOwnerMethod((result: ListToolsResult) =>
         authFlow<CompletedCatalogRefresh | undefined>(function* () {
           const listing = active;
           const operation = capture();
@@ -1297,7 +1212,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               digest,
               (clean as ListToolsResult).tools,
               clean.cacheScope !== "public",
-              cacheMethod(() =>
+              requestOwnerMethod(() =>
                 authFlow<boolean>(function* () {
                   return !stopped() && !!((yield authCall(namespace, [operation])) as string | undefined) && !stopped();
                 }),
@@ -1315,8 +1230,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
         }),
       );
       const store: ResponseCacheStore = {
-        get: cacheMethod((key: CacheKey) => {
-          // However this read ends, hinted chunks it leaves unused are released.
+        get: requestOwnerMethod((key: CacheKey) => {
           const decided: { root?: string; served?: boolean } = {};
           return authFlow<
             | {
@@ -1334,9 +1248,6 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             const root = (yield authCall(address, [key, operation])) as string | undefined;
             if (!root || stopped()) return undefined;
             decided.root = root;
-            // The SDK probes private, then public. Derive both addresses from
-            // the already-bound locating generation and identity, and fetch
-            // them in one statement. The post-chunk namespace check stays fresh.
             const listing = operation.listing;
             if (listing && !listing.manifests?.has(root)) {
               const slots = sharing === "shared" ? [partition, sharedPartition] : [partition];
@@ -1378,13 +1289,14 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               listing.manifests ??= new Map();
               roots.forEach((root, i) => listing.manifests!.set(root, values[i] ?? null));
             }
-            // A refused credential is listed anew, whatever its catalog's age.
             if (listing?.fence && key.method === "tools/list") return undefined;
             const m = manifest(
               listing?.manifests?.has(root)
                 ? listing.manifests.get(root)!
                 : ((yield authCall(io, [
-                    cacheMethod(() => authStorage(storage, "get", [root]) as Effect.Effect<string | null, unknown>),
+                    requestOwnerMethod(
+                      () => authStorage(storage, "get", [root]) as Effect.Effect<string | null, unknown>,
+                    ),
                   ])) as string | null),
             );
             if (
@@ -1394,22 +1306,19 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 (key.method !== "tools/list" || m.expiresAt + STALE_DISCOVERY_MS <= Date.now()))
             )
               return undefined;
-            // Up to CHUNKS_PER_READ chunks per round trip, so one answer stays a
-            // few megabytes; the generation fence below still decides whether
-            // what was read may be served.
             const chunks: string[] = [];
             for (let first = 0; first < m.chunkCount; first += CHUNKS_PER_READ) {
               if (stopped()) return undefined;
               const keys = Array.from({ length: Math.min(CHUNKS_PER_READ, m.chunkCount - first) }, (_, i) =>
                 responseCacheKeys.chunk(root, m.revision, first + i),
               );
-              // Chunks the locating read selected by this isolate's hint. Their
-              // keys carry the revision this manifest names, so they are its
-              // chunks; anything absent is read again rather than trusted.
               const located = keys.map((key) => reads.take(storage, key));
               const read = located.every((chunk) => typeof chunk === "string")
                 ? located
-                : ((yield authCall(io, [cacheMethod(() => authStorageMany(storage, keys))])) as (string | null)[]);
+                : ((yield authCall(io, [requestOwnerMethod(() => authStorageMany(storage, keys))])) as (
+                    | string
+                    | null
+                  )[]);
               for (const chunk of read) {
                 if (stopped() || chunk === null || new TextEncoder().encode(chunk).byteLength > MAX_CATALOG_CHUNK_BYTES)
                   return undefined;
@@ -1432,9 +1341,6 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             const hint = hintKey(root, operation.generation.value!);
             if (hint) rememberChunkHint(hint, { revision: m.revision, chunkCount: m.chunkCount });
             const method = key.method as CatalogMethod;
-            // root binds connector/config/generation/scope/credential; partition
-            // also binds the current owner/deployment even for public entries.
-            // Hash the chunks again above, never trust the manifest alone.
             const reuseKey = JSON.stringify([storeIdentity, root, partition, m.fingerprint]);
             let accepted = validatedCatalogs.get(reuseKey)?.value;
             trace?.record(accepted ? "catalog.validated.hit" : "catalog.validated.miss");
@@ -1456,7 +1362,6 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               if (stopped() || validated.issues) return undefined;
               accepted = validated.value;
             }
-            // Redaction depends on this request's sent credentials, so it runs on every read.
             const clean = intake(ctx, method, accepted, true);
             trace?.record("catalog.intake");
             trace?.record("catalog.chunks", 0, fingerprint.byteLength, 0, 0, m.chunkCount);
@@ -1495,7 +1400,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             ),
           );
         }),
-        set: cacheMethod(
+        set: requestOwnerMethod(
           (
             key: CacheKey,
             entry: {
@@ -1521,7 +1426,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               if (catalogTtlMs(ctx, result.ttlMs, method) === 0) {
                 if (!stopped() && ((yield authCall(namespace, [operation])) as string | undefined) && !stopped())
                   (yield authCall(io, [
-                    cacheMethod(() => authStorage(storage, "delete", [root]) as Effect.Effect<void, unknown>),
+                    requestOwnerMethod(() => authStorage(storage, "delete", [root]) as Effect.Effect<void, unknown>),
                   ])) as void;
                 if (method === "tools/list") (yield authCall(liftFence, [operation])) as void;
                 return refuse("zero_ttl");
@@ -1559,7 +1464,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 while (end < bytes.length && (bytes[end]! & 192) === 128) end--;
                 const chunk = responseCacheKeys.chunk(root, revision, chunkCount++);
                 (yield authCall(io, [
-                  cacheMethod(
+                  requestOwnerMethod(
                     () =>
                       authStorage(storage, "set", [
                         chunk,
@@ -1577,7 +1482,9 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 if (!((yield authCall(namespace, [operation])) as string | undefined)) return refuse("fenced");
                 if (stopped()) return refuse("ended");
                 const previous = (yield authCall(io, [
-                  cacheMethod(() => authStorage(storage, "get", [root]) as Effect.Effect<string | null, unknown>),
+                  requestOwnerMethod(
+                    () => authStorage(storage, "get", [root]) as Effect.Effect<string | null, unknown>,
+                  ),
                 ])) as string | null;
                 if (stopped()) return refuse("ended");
                 if (expiresAt <= Date.now()) return refuse("expired");
@@ -1592,7 +1499,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                   fingerprint: fingerprint.fingerprint,
                 };
                 const published = (yield authCall(io, [
-                  cacheMethod(
+                  requestOwnerMethod(
                     () =>
                       authStorage(storage, "compareAndSet", [
                         root,
@@ -1607,16 +1514,12 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                   lastStamp = stamp;
                   const hint = hintKey(root, operation.generation.value!);
                   if (hint) rememberChunkHint(hint, { revision, chunkCount });
-                  // Tool chunks outlive their manifest by the stale limit, so a
-                  // superseded revision is removed now rather than retained for
-                  // a day. A reader holding it misses and lists again; a failed
-                  // removal leaves the chunks to their TTL.
                   const superseded = manifest(previous);
                   if (superseded && superseded.revision !== revision) {
                     try {
                       for (let index = 0; index < superseded.chunkCount && !stopped(); index++)
                         (yield authCall(io, [
-                          cacheMethod(
+                          requestOwnerMethod(
                             () =>
                               authStorage(storage, "delete", [
                                 responseCacheKeys.chunk(root, superseded.revision, index),
@@ -1640,29 +1543,29 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
               throw new Error("Catalog cache publication is busy.");
             }),
         ),
-        delete: cacheMethod((key: CacheKey) =>
+        delete: requestOwnerMethod((key: CacheKey) =>
           authFlow<void>(function* () {
             const operation = capture();
             const root = (yield authCall(address, [key, operation])) as string | undefined;
             if (root && !operation.stopped()) {
               operation.listing?.manifests?.delete(root);
               (yield authInvoke(operation, "io", [
-                cacheMethod(() => authStorage(storage, "delete", [root]) as Effect.Effect<void, unknown>),
+                requestOwnerMethod(() => authStorage(storage, "delete", [root]) as Effect.Effect<void, unknown>),
               ])) as void;
             }
           }),
         ),
-        evict: cacheMethod((method: string) =>
+        evict: requestOwnerMethod((method: string) =>
           authFlow<void>(function* () {
             if (isCatalogMethod(method)) (yield authInvoke(store, "clear", [])) as void;
           }),
         ),
-        clear: cacheMethod(() =>
+        clear: requestOwnerMethod(() =>
           authFlow<void>(function* () {
             const operation = capture();
             if (!operation.stopped())
               (yield authInvoke(operation, "io", [
-                cacheMethod(
+                requestOwnerMethod(
                   () => authCall(invalidateCatalogCache, [storage, connectorId]) as Effect.Effect<void, unknown>,
                 ),
               ])) as void;
@@ -1671,22 +1574,18 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
       };
       try {
         const { stopped, io } = capture({ ctx, generation: connectionGeneration, ended: false });
-        // A connectionless reader only lists, and each listing reads its own
-        // generation; there are no connection-owned writes to fence.
         if (!connectionless && !stopped()) {
-          // Memoized: a connection's writes publish only after a fresh check.
-          const current = (yield authCall(io, [cacheMethod(() => generationRead(true))])) as string | null;
+          const current = (yield authCall(io, [requestOwnerMethod(() => generationRead(true))])) as string | null;
           if (!stopped()) connectionGeneration.value = current ?? crypto.randomUUID();
         }
       } catch (error) {
         unavailable = true;
         logFailure(ctx.logger, "catalog read failed", failureRecord({ connector: connectorId }, error));
       }
-      // The queue retains only a Promise turn. Awaiting it in this caller's
-      // request preserves workerd I/O ownership; the listing program stays native.
+      // Upstream: https://developers.cloudflare.com/workers/observability/errors/ workerd refuses I/O on behalf of a different request, so a queued listing awaits a Promise turn in its own caller's request
       let tail = Promise.resolve();
       let pinned = pinnedIdentity;
-      const withListing = cacheMethod(
+      const withListing = requestOwnerMethod(
         <T>(listingCtx: ConnectorContext, read: () => Promise<T>, bound?: Partial<ListingBinding>) =>
           authFlow<T>(function* () {
             const previous = tail;
@@ -1720,10 +1619,8 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                   listing.generation.value = bound.generation;
                 } else if (!operation.stopped()) {
                   try {
-                    // Memoized: it locates the listing's entries, which the
-                    // fresh fence in get accepts or refuses.
                     const stored = (yield authInvoke<string | null>(operation, "io", [
-                      cacheMethod(() => generationRead(true)),
+                      requestOwnerMethod(() => generationRead(true)),
                     ])) as string | null;
                     const generation = stored ?? crypto.randomUUID();
                     listing.generationStored = stored !== null;
@@ -1747,19 +1644,16 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 active = undefined;
               }
             } finally {
-              // A cancelled queued waiter cannot unlock the listing ahead of it.
               if (entered) release();
               else void previous.then(release);
             }
           }),
       );
-      // Capture what an attempt is about to run under. `pinned` names a
-      // credential the caller has already read for it.
-      const bindListing = cacheMethod(
+      const bindListing = requestOwnerMethod(
         (listingCtx: ConnectorContext, pinned?: Pick<ListingBinding, "credentialIdentity">, readFence = false) =>
           authCall<ListingBinding>(withListing, [
             listingCtx,
-            cacheMethod(() =>
+            requestOwnerMethod(() =>
               authFlow<ListingBinding>(function* () {
                 const operation = capture();
                 if (readFence) (yield authCall(readListingFence, [operation])) as void;
@@ -1775,20 +1669,11 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
             pinned,
           ]),
       );
-      // A complete, unexpired tools/list entry, read before any connection
-      // exists. This is the SDK's own two-probe read: the private slot
-      // `[serverIdentity, cachePartition]`, then a shared connector's public
-      // slot `[serverIdentity, ""]`, served only when written as public.
-      // `address` binds the configured connector rather than the self-reported
-      // identity, so the pre-connect `""` identity selects the same entries.
-      // Expired, partial, refused (`ttlMs: 0`) and invalidated entries miss,
-      // and the read writes nothing.
-      const cachedTools = cacheMethod((listingCtx: ConnectorContext) =>
+      const cachedTools = requestOwnerMethod((listingCtx: ConnectorContext) =>
         authCall<ListToolsResult | undefined>(withListing, [
           listingCtx,
-          cacheMethod(() =>
+          requestOwnerMethod(() =>
             authFlow<ListToolsResult | undefined>(function* () {
-              // No stored generation means no entry, and claiming one is a write.
               if (!active?.generationStored) return undefined;
               const read = (slot: string) =>
                 authInvoke<CacheEntry | undefined>(store, "get", [
@@ -1805,15 +1690,10 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           ),
         ]),
       );
-      // The newest complete tools/list entry this caller could be served, fresh
-      // or within STALE_DISCOVERY_MS of expiry, with its original times. Reads
-      // only, through the same address, fingerprint, generation and credential
-      // fences as a listing, so another owner's entry, an invalidated generation
-      // or a rotated credential is a miss. Never a source for call resolution.
-      const peekTools = cacheMethod((listingCtx: ConnectorContext, serverIdentity = "") =>
+      const peekTools = requestOwnerMethod((listingCtx: ConnectorContext, serverIdentity = "") =>
         authCall<CatalogPeekEntry | undefined>(withListing, [
           listingCtx,
-          cacheMethod(() =>
+          requestOwnerMethod(() =>
             authFlow<CatalogPeekEntry | undefined>(function* () {
               if (!active?.generationStored) return undefined;
               const read = (slot: string) =>
@@ -1826,8 +1706,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
                 staleTools = undefined;
                 const shared = (yield read("")) as CacheEntry | undefined;
                 entry = shared?.scope === "public" ? shared : undefined;
-                // Set by the read above, which control flow analysis cannot see.
-                const sharedStale = staleTools as { result: ListToolsResult; manifest: Manifest } | undefined;
+                const sharedStale = latestStaleTools();
                 if (
                   sharedStale?.manifest.scope === "public" &&
                   (!stale || stale.manifest.fetchedAt < sharedStale.manifest.fetchedAt)
@@ -1855,27 +1734,18 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           ),
         ]),
       );
-      // The downstream refused this credential, which says more than a TTL can:
-      // nothing cached for it may stand in again until a listing succeeds. One
-      // key beside the catalog, durable across requests and isolates, in the
-      // namespace of the generation the refused attempt ran under, so a change
-      // of credential or a disconnect discards it with the entries it guards. An
-      // attempt that found no generation fences the one claimed since, if any:
-      // that is where a listing beside it published. Nothing is stored while no
-      // generation is, since then nothing is cached to retire. A failed write is
-      // logged and never masks the refusal.
-      const writeFence = cacheMethod((operation: CacheOperation) =>
+      const writeFence = requestOwnerMethod((operation: CacheOperation) =>
         authFlow<void>(function* () {
           const { listing, stopped, io } = operation;
           if (!listing || stopped()) return;
           try {
             const generation = listing.generationStored
               ? listing.generation.value
-              : ((yield authCall(io, [cacheMethod(() => generationRead(false))])) as string | null);
+              : ((yield authCall(io, [requestOwnerMethod(() => generationRead(false))])) as string | null);
             if (!generation || stopped()) return;
             const key = (yield authCall(fenceKey, [operation, generation])) as string;
             (yield authCall(io, [
-              cacheMethod(
+              requestOwnerMethod(
                 () =>
                   authStorage(storage, "set", [
                     key,
@@ -1890,14 +1760,15 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           }
         }),
       );
-      // The refusal of the listing now running, as that listing was bound.
-      const fenceListing = cacheMethod(() => authCall<void>(writeFence, [capture()]));
-      // The refusal of an attempt bound earlier, outside any listing.
-      const fenceTools = cacheMethod((listingCtx: ConnectorContext, bound: ListingBinding) =>
-        authCall<void>(withListing, [listingCtx, cacheMethod(() => authCall<void>(writeFence, [capture()])), bound]),
+      const fenceListing = requestOwnerMethod(() => authCall<void>(writeFence, [capture()]));
+      const fenceTools = requestOwnerMethod((listingCtx: ConnectorContext, bound: ListingBinding) =>
+        authCall<void>(withListing, [
+          listingCtx,
+          requestOwnerMethod(() => authCall<void>(writeFence, [capture()])),
+          bound,
+        ]),
       );
-      // For a listing that never reads the cache before it dispatches.
-      const captureFence = cacheMethod(() =>
+      const captureFence = requestOwnerMethod(() =>
         authFlow<void>(function* () {
           const operation = capture();
           try {
@@ -1908,7 +1779,7 @@ const catalogClientOptionsNative = /* @__PURE__ */ registerAuth(
           }
         }),
       );
-      const fallbackTools = cacheMethod(() =>
+      const fallbackTools = requestOwnerMethod(() =>
         authFlow<ListToolsResult | undefined>(function* () {
           const operation = capture();
           if (
@@ -1971,7 +1842,6 @@ const customCatalogAuth = authMethod((ctx: ConnectorContext) =>
       | null
       | undefined;
     const forwarded = ctx.forwardedCredential;
-    // Credential values enter the stored partition only through a keyed digest.
     if (forwarded)
       return (yield authCall(secretDigest, [
         ctx,
@@ -2039,8 +1909,6 @@ const storeCustomCatalogFallbackNative = /* @__PURE__ */ registerAuth(
       observeCatalogFetch(ctx, Date.now());
       observeCatalogExpiry(ctx, "tools/list", ttlMs);
       if (!ttlMs || !listing) return;
-      // The connector read its own credential, so a change while it ran leaves
-      // this answer belonging to neither: it is retained for neither.
       if (((yield authCall(customCatalogAuth, [ctx])) as string) !== listing.auth) return;
       const { cache, key, bound } = listing;
       (yield authInvoke(cache, "withListing", [

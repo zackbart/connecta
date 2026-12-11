@@ -1,7 +1,5 @@
 import type { ToolDef } from "./types.js";
 
-// Host-only provenance follows catalog copies, never connector definitions or
-// serialized listings. Unknown provenance cannot authorize post-entry recovery.
 const deadlines = new WeakMap<readonly ToolDef[], number>();
 
 export function markCatalogFreshness(tools: ToolDef[], freshUntil: number): ToolDef[] {
@@ -57,7 +55,6 @@ export function catalogIsFresh(tools: readonly ToolDef[]): boolean {
   return (deadlines.get(tools) ?? 0) > Date.now();
 }
 
-// Primitive accepted-generation evidence lives only beside the current request.
 const generations = new WeakMap<object, Map<string, string>>();
 export function markCatalogGeneration(
   scope: object | undefined,
