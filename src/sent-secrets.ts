@@ -1,8 +1,6 @@
 import { isRecord } from "./json-record.js";
 import { authCall, authMethod } from "./auth/native.js";
 import { Effect } from "effect";
-// Credentials and submitted private argument values used by one upstream request. Memory
-// only; never part of a context's public shape, a failure record, storage, or a log. Web APIs only.
 import { classificationCode, ConnectorCallError } from "./errors.js";
 import { credentialUrlViews } from "./credential-url.js";
 import { RequestScope, requestOwner } from "./runtime/request-scope.js";
@@ -18,47 +16,20 @@ const encoder = new TextEncoder();
 const sensitiveName = /key|token|secret|password|auth|signature|session/i;
 const explicitSecretName = /secret|password/i;
 const identifierName = /(?:id|user(?:name)?|login|email)$|^public/i;
-// Continuation cursors are named tokens but are public result state, returned changed on the
-// next page; matching their fragments would corrupt the cursor the agent pages with.
 const continuationName = /^(?:next_?)?page_?token$|^(?:next|continuation|sync)_?token$/i;
 const headerLine =
   /(^|[\r\n])([\t ]*(?:cookie|set-cookie|[a-z0-9-]*(?:key|token|secret|auth|signature|session)[a-z0-9-]*)\s*:\s*)[^\r\n]*/gi;
-// Short credentials can match protocol fields or legitimate configuration.
 export const MIN_SECRET_LENGTH = 8;
-// K: every contiguous run this long of a registered form is matched wherever it appears. It
-// equals MIN_SECRET_LENGTH, so every registered credential and every private value of at least K
-// units is fragment-indexed. Eight units keeps ordinary words, dates, counts and auth framing out
-// of the index: a public run must repeat eight consecutive units of a secret's form to match.
 const FRAGMENT_LENGTH = MIN_SECRET_LENGTH;
-// A credential's public label, for the outbound argument check alone: a vendor prefix of up to
-// three short segments (`sk_test_`, `github_pat_`, `xoxb-`) or a JWT's header segment. Documents
-// name these and every credential of a kind shares them. Reading a secret's opening as a label
-// only stops runs starting inside it from matching; the rest of the value still matches.
 const PUBLIC_LABEL = /^(?:[Ee]yJ[\w-]*\.|(?:[A-Za-z][A-Za-z0-9]{1,6}[-_]){1,3})/;
-// A private value shorter than this is matched only as a whole field value: a leaf, key, number,
-// boolean or decoded view equal to one of its forms. One to three units recur inside ordinary
-// words, counts and ids, so a substring match would rewrite them everywhere.
 const SUBSTRING_LENGTH = 4;
-// Form kinds, weakest first, by the length of the value they came from. A tiny private value
-// (1-3 units) is matched whole only. A short one (4-7) is also matched as a substring of payload
-// text and decoded views. Longer private values and credentials are matched whole and by every
-// K-unit run, wherever they occur.
 const TINY = 1;
 const SHORT = 2;
 const PRIVATE = 3;
 const CREDENTIAL = 4;
-// Submitted values register at most this many form code units and argument nodes. A form
-// that does not fit withholds every string long enough to contain it.
 const MAX_PRIVATE_FORM_CHARS = 524_288;
 const MAX_ARGUMENT_NODES = 4_096;
 const MAX_ARGUMENT_DEPTH = 32;
-// The matcher indexes each form's first FORM_PREFIX units, credentials first, up to
-// MAX_MATCHER_UNITS for every registration together. A longer form is confirmed by a rolling
-// hash once its prefix matches. A form left out withholds every string long enough to contain it.
-// Forms sharing a prefix and a length share each check, and overlapping prefix occurrences in
-// self-similar text share one run of checks. A scanned view holds at most MAX_PENDING_RUNS, and
-// each check, which costs about as much as scanning two code units, is paid for from the call's
-// work budget before it is queued; a view that needs more is withheld.
 const FORM_PREFIX = 256;
 const MAX_MATCHER_UNITS = 524_288;
 const MAX_PENDING_RUNS = 16_384;
@@ -67,53 +38,26 @@ const HASH_BASE = 0x01_00_01_93;
 const POWERS = new Int32Array(FORM_PREFIX + 1);
 POWERS[0] = 1;
 for (let length = 1; length <= FORM_PREFIX; length++) POWERS[length] = Math.imul(POWERS[length - 1]!, HASH_BASE);
-// Fragments are indexed by two independent polynomial hashes, at most MAX_FRAGMENTS distinct ones
-// (8 bytes each, in a table at most half full); a larger set withholds every run of K units.
 const SECOND_BASE = 0x5b_d1_e9_95;
 const MAX_FRAGMENTS = 524_288;
-// A unit's weight in a K-unit window, first and second position, under each base.
 const [FIRST_TOP, FIRST_NEXT] = [POWERS[FRAGMENT_LENGTH - 1]!, POWERS[FRAGMENT_LENGTH - 2]!];
 let [SECOND_TOP, SECOND_NEXT] = [1, 1];
 for (let length = 1; length < FRAGMENT_LENGTH; length++) {
   SECOND_TOP = Math.imul(SECOND_TOP, SECOND_BASE);
   if (length < FRAGMENT_LENGTH - 1) SECOND_NEXT = Math.imul(SECOND_NEXT, SECOND_BASE);
 }
-// One redaction call visits at most this many structured entries, this deep. A string is
-// decoded at most MAX_DECODE_LEVELS JSON layers, counting nested JSON strings it was parsed from.
 const MAX_WALK_NODES = 1_048_576;
 const MAX_WALK_DEPTH = 512;
 const MAX_DECODE_LEVELS = 8;
-// A decoded layer is scanned only around the escapes it decoded, this far past the widest form
-// on each side: a match holding no newly decoded unit was already found a layer up. Wider forms
-// scan the whole layer.
 const MAX_WINDOW_UNITS = 4_096;
-// Leaves too large to match joined within the work budget are matched alone; a run crossing
-// two of them is matched this many units deep on each side of their seam.
 const SEAM_UNITS = 512;
-// Base64 or base64url text no declared field names is decoded and checked too: a whole view of
-// at least ENCODED_FIELD_UNITS, or a run inside one long enough to carry the smallest piece the
-// scan matches, up to MAX_ENCODED_LEVELS encodings deep. A run is a maximal span of base64 and
-// base64url units, decoded from its first. L units decode to floor(3L/4) bytes, so p bytes that
-// start a bytes into the encoding (a = 0, 1 or 2, its alignment) need L >= ceil(4(a + p)/3),
-// least at a = 0. Padding follows a run and is never counted, so a padded and an unpadded
-// encoding decode alike. The smallest piece is a short private value, four units and so at least
-// four bytes, when payload rules apply and one is registered: ceil(16/3) = 6 units. Otherwise it
-// is K units, at least eight bytes: ceil(32/3) = 11. A whole view needs no more than the first.
 const ENCODED_FIELD_UNITS = 6;
 const SHORT_RUN_UNITS = 6;
 const FRAGMENT_RUN_UNITS = 11;
 const MAX_ENCODED_LEVELS = 3;
-// Checked encoded content this long is remembered for the request, so a later pass over the
-// same bytes under the same set is not decoded and scanned again.
 const MEMO_UNITS = 4_096;
-// Work for one redaction call, across parsing and every scanned view. Credential-only sets
-// keep the multi-MiB document and skill-file reads they always allowed.
 const PRIVATE_SCAN_WORK = 64 * 1_048_576;
 const CREDENTIAL_SCAN_WORK = 1_024 * 1_048_576;
-// Connecta, MCP and JSON-RPC framing: these names and tag values are fixed words, copied
-// unchanged, so a submitted value such as "text" or one holding the word "resource" cannot
-// rename an envelope member or rewrite a content type. They carry no downstream-chosen content
-// beyond the word itself. Any other key, and every other value, is checked like text.
 const FRAMING_KEYS = new Set(
   (
     "content structuredContent isError _meta resultType dev.connecta/format dev.connecta/account type text data mimeType resource uri " +
@@ -130,45 +74,27 @@ const TAGS = new Set(
     "resultType:input_required mode:form mode:url method:elicitation/create jsonrpc:2.0 writeOutcome:unknown"
   ).split(" "),
 );
-// Outcome flags: a boolean under these names is kept, since a boolean carries one bit whatever
-// produced it. A number or string under them is matched like any other.
 const FACTS = new Set(["isError", "ok", "retryable", "truncated", "hasMore", "toolAnswered"]);
-// An error's diagnostics. Its own accessors under these names, such as V8's stack, are read once
-// into its copy, as is whatever its chain answers for them; any other own accessor is never
-// invoked. Accessors its class chain defines are read once too.
 const ERROR_ACCESSORS = new Set(["stack", "message", "cause", "code", "name"]);
-// Parts the checker reads: text; a number's canonical text, withheld whole when it changes; a
-// declared base64 field, also decoded whole and withheld as the encoded marker; and the bytes a
-// typed array or ArrayBuffer holds, as byte-valued units, withheld whole when anything matches.
 const TEXT = 0;
 const NUMBER = 1;
 const BINARY = 2;
 const BYTES = 3;
-// A typed binary's joined numbers are withheld together, including on an error.
 const NUMBERS = 4;
-// A changed numeric diagnostic is absent from the error's text projection.
 const ERROR_NUMBER = 5;
 const numeric = (kind: number | undefined) => kind === NUMBER || kind === NUMBERS || kind === ERROR_NUMBER;
 const replacement = (kind: number | undefined) => (kind === BINARY || kind === ERROR_NUMBER ? "" : REDACTED);
 
-/** Payload scans also match short private values; envelope scans leave Connecta's own
- * identifiers, counts and addresses to them. */
 type Scan = { budget: { work: number; nodes: number }; payload: boolean };
 type RedactMode = "payload" | "envelope" | "values";
 /** How a credentials-only pass uses marks: reuse them, freeze a value Connecta owns, or ignore
  * them for a value about to be stored. */
 type CredentialPass = "reuse" | "freeze" | "store";
-/** What a walk that changed nothing read: the set's revision, memo writes and minted states, and
- * the modes it ran under. */
 type WalkMark = { revision: number; memo: number; minted: number; modes: Set<RedactMode> };
 type Found = { spans: number[] };
-/** Source spans to replace. `deep` text still held escapes after MAX_DECODE_LEVELS layers. */
 type Matches = { spans: number[]; deep: boolean };
 
-/** An accessor met while looking up an inherited field: never invoked. */
 const WITHHELD_ACCESSOR = Symbol("accessor");
-/** The engine's own getters for what a typed array, DataView or ArrayBuffer holds, so no
- * subclass answers for them, and the built-in element types by the name a typed array reports. */
 const getter = (prototype: object, name: PropertyKey) =>
   Object.getOwnPropertyDescriptor(prototype, name)!.get! as (this: unknown) => unknown;
 const TYPED = Object.getPrototypeOf(Uint8Array.prototype) as object;
@@ -181,7 +107,6 @@ const VIEW_OFFSET = getter(DataView.prototype, "byteOffset");
 const VIEW_LENGTH = getter(DataView.prototype, "byteLength");
 const BUFFER_LENGTH = getter(ArrayBuffer.prototype, "byteLength");
 type Elements = new (buffer: ArrayBufferLike) => ArrayLike<number | bigint>;
-// Typed arrays whose elements are not their bytes; a Uint8Array's and a Uint8ClampedArray's are.
 const ELEMENTS = new Map(
   (
     "Int8Array Int16Array Uint16Array Int32Array Uint32Array Float16Array Float32Array Float64Array " +
@@ -192,24 +117,18 @@ const ELEMENTS = new Map(
     .filter((entry): entry is readonly [string, Elements] => typeof entry[1] === "function"),
 );
 const DECIMAL = Array.from({ length: 256 }, (_, byte) => String(byte));
-/** Wrapper objects JSON reads as their primitive, read from the engine's slot. */
 const BOXED: readonly (readonly [new (value?: unknown) => object, (this: unknown) => unknown])[] = [
   [String, String.prototype.valueOf],
   [Number, Number.prototype.valueOf],
   [Boolean, Boolean.prototype.valueOf],
 ];
 
-/** Spend work that fits the call's remaining budget. Work that does not fit is refused
- * without spending, so its field is withheld while smaller fields can still be checked. */
 function spend(scan: Scan, work: number): boolean {
   if (work > scan.budget.work) return false;
   scan.budget.work -= work;
   return true;
 }
 
-/** Base64 fields MCP and Connecta declare: resource blobs, image and audio data, content a
- * provider marks `format: "base64"`, and a REST body's `base64` beside its `contentType`. They
- * are checked as the bytes they carry. `field` reads the snapshot, never the original again. */
 function binaryField(field: (name: string) => unknown, key: string): boolean {
   return (
     (key === "blob" && typeof field("uri") === "string") ||
@@ -223,8 +142,6 @@ function parse(text: string): { json: unknown } | undefined {
   return orAbsent(() => ({ json: JSON.parse(text) as unknown }));
 }
 
-/** A data property found on `item` or its prototypes, or undefined. An accessor on the way is
- * never invoked: it reads as `accessor`. */
 function inherited(item: object, name: string, accessor: unknown): unknown {
   for (let at: object | null = item; at; at = Object.getPrototypeOf(at) as object | null) {
     const descriptor = Object.getOwnPropertyDescriptor(at, name);
@@ -233,9 +150,6 @@ function inherited(item: object, name: string, accessor: unknown): unknown {
   return undefined;
 }
 
-/** The bytes a typed array, DataView or ArrayBuffer holds, copied into a fresh built-in
- * Uint8Array through the engine's slots, with the element type of a typed array whose elements
- * are not those bytes. Undefined for any other value. */
 function binaryOf(item: object): { bytes: Uint8Array; elements: Elements | undefined } | undefined {
   let held: Uint8Array;
   let elements: Elements | undefined;
@@ -253,7 +167,7 @@ function binaryOf(item: object): { bytes: Uint8Array; elements: Elements | undef
     try {
       BUFFER_LENGTH.call(item);
     } catch {
-      return undefined; // Its prototype, not an ArrayBuffer.
+      return undefined;
     }
     held = new Uint8Array(item);
   }
@@ -262,20 +176,18 @@ function binaryOf(item: object): { bytes: Uint8Array; elements: Elements | undef
   return { bytes, elements };
 }
 
-/** A String, Number or Boolean wrapper's primitive, as JSON reads it; undefined otherwise. */
 function unboxed(item: object): { value: unknown } | undefined {
   for (const [type, valueOf] of BOXED) {
     if (!(item instanceof type)) continue;
     try {
       return { value: valueOf.call(item) };
     } catch {
-      return undefined; // Its prototype, not a wrapper.
+      return undefined;
     }
   }
   return undefined;
 }
 
-/** Bytes as a string of byte-valued code units, in bounded batches. */
 function latin1(bytes: Uint8Array): string {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 0x8000)
@@ -283,17 +195,14 @@ function latin1(bytes: Uint8Array): string {
   return chunks.join("");
 }
 
-/** The UTF-8 text a string of byte-valued code units decodes to, invalid sequences replaced. */
 function utf8(binary: string): string {
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
   return new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes);
 }
 
-/** Base64 or base64url text decoded to byte-valued code units, or undefined when it is not. */
 function decodeBase64(text: string): string | undefined {
   let standard = text.includes("-") || text.includes("_") ? text.replace(/-/g, "+").replace(/_/g, "/") : text;
-  // An unpadded encoding cut one unit past a whole quad still decodes up to that quad.
   let bare = standard.length;
   while (bare > 0 && standard.charCodeAt(bare - 1) === 0x3d) bare--;
   if (bare % 4 === 1) standard = standard.slice(0, bare - 1);
@@ -304,7 +213,6 @@ function decodeBase64(text: string): string | undefined {
   }
 }
 
-/** Base64 text without its trailing padding. */
 function unpadded(text: string): string {
   let end = text.length;
   while (end > 0 && text.charCodeAt(end - 1) === 0x3d) end--;
@@ -315,8 +223,6 @@ const BASE64_UNIT = new Uint8Array(65_536);
 for (const unit of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_")
   BASE64_UNIT[unit.charCodeAt(0)] = 1;
 
-/** Base64 or base64url runs worth decoding, padding aside: the whole text when it is one, at
- * least ENCODED_FIELD_UNITS long, or each run inside it at least `minimum` long. */
 function encodedRuns(text: string, minimum: number): string[] {
   const runs: string[] = [];
   for (let at = 0; at < text.length;) {
@@ -336,9 +242,6 @@ function encodedRuns(text: string, minimum: number): string[] {
   return runs;
 }
 
-/** Percent escapes decoded to the byte-valued units they name, or undefined when nothing
- * decodes. With `form`, a `+` is a space too, as form encoding writes one, with or without a
- * percent escape beside it. */
 function percentDecoded(text: string, form: boolean): string | undefined {
   let found = false;
   const decoded = text.replace(form ? /%([0-9A-Fa-f]{2})|\+/g : /%([0-9A-Fa-f]{2})/g, (_, digits?: string) => {
@@ -348,9 +251,6 @@ function percentDecoded(text: string, form: boolean): string | undefined {
   return found ? decoded : undefined;
 }
 
-/** One layer of JSON string escapes decoded, with where each decoded escape lies: `at` in the
- * decoded text, `from` and `width` in the text it came from. Undefined when the layer decodes
- * nothing, so it equals its source. */
 interface Layer {
   text: string;
   at: number[];
@@ -392,8 +292,6 @@ function unescapeLayer(text: string): Layer | undefined {
   return layer;
 }
 
-/** The unit a decoded layer's unit came from in the text above it: the first unit of its
- * escape, or with `last` the escape's final unit. */
 function above(layer: Layer, unit: number, last: boolean): number {
   const { at, from, width } = layer;
   let [low, high] = [0, at.length];
@@ -424,9 +322,6 @@ export function shortSecretWarning(): (value: string | undefined, logger: Logger
   };
 }
 
-/** Percent escapes compare case-insensitively: hex letters within two units after `%` fold
- * to uppercase in forms and scanned text alike. A match can begin inside that pair, so a
- * form's first one or two letters may arrive folded as well. */
 function wireForms(value: string): string[] {
   const fold = (text: string) => text.replace(/[a-f]/g, (letter) => letter.toUpperCase());
   const form = value.replace(/%[^%]?[^%]?/g, fold);
@@ -439,7 +334,6 @@ function base64(value: string): string {
   return btoa(binary);
 }
 
-/** Code units of a view, each with the source span it came from. */
 interface Units {
   start: number;
   end: number;
@@ -459,14 +353,11 @@ class Source implements Units {
 
 const shortEscape: Record<number, number> = { 34: 34, 47: 47, 92: 92, 98: 8, 102: 12, 110: 10, 114: 13, 116: 9 };
 
-/** A hex digit's value, or -1. */
 function hex(code: number): number {
   const lower = code | 0x20;
   return code >= 0x30 && code <= 0x39 ? code - 0x30 : lower >= 0x61 && lower <= 0x66 ? lower - 0x57 : -1;
 }
 
-/** One layer of JSON string escapes decoded. It counts the escapes it decoded and the
- * backslashes it produced, which tell whether another layer could decode more. */
 class Unescaped implements Units {
   start = 0;
   end = 0;
@@ -520,9 +411,6 @@ class Unescaped implements Units {
   }
 }
 
-/** A view that sets aside an incomplete JSON escape its text ends with, keeping source
- * offsets, and records where it began. Wrapped around every decoded layer, so an escape that
- * only a later layer reveals is set aside there too. Only the final six units can be one. */
 class ClosedView implements Units {
   start = 0;
   end = 0;
@@ -556,22 +444,12 @@ function hexLetter(code: number): boolean {
   return lower >= 0x61 && lower <= 0x66;
 }
 
-/** Every K-unit run of every form of a value at least K long, as two independent 32-bit
- * polynomial hashes in an open-addressed table: a match needs both to agree, so a false one is
- * vanishingly rare and only ever redacts more. Index and scan are linear in the forms and the
- * scanned text, whatever the number of values. A form's leading auth framing (`Bearer `,
- * `token `) is public, so runs that start inside it are not indexed: a run holding K units of
- * the value is indexed from the value's own forms. A run may start inside a percent escape
- * whose `%` was cut away, or right after a `%` that is not the value's, so both cases of its
- * first two hex letters are indexed. */
 class Fragments {
   complete = true;
   size = 0;
   private firsts = new Int32Array(1_024);
   private seconds = new Int32Array(1_024);
   private shift = 22;
-  /** One bit per first hash's top 16 mixed bits: a clear bit rules a run out in one load, so
-   * only a run that might match computes its second hash and probes the table. */
   private readonly filter = new Int32Array(2_048);
 
   constructor(forms: readonly (readonly [form: string, frame: number])[]) {
@@ -592,7 +470,6 @@ class Fragments {
               (first + Math.imul(a, FIRST_TOP) + Math.imul(b, FIRST_NEXT)) | 0,
               (second + Math.imul(a, SECOND_TOP) + Math.imul(b, SECOND_NEXT)) | 0,
             );
-        // Past capacity, every run of K units is withheld instead.
         if (this.size > MAX_FRAGMENTS) {
           [this.complete, this.size, this.firsts, this.seconds] = [false, 0, new Int32Array(1), new Int32Array(1)];
           return;
@@ -601,7 +478,6 @@ class Fragments {
     }
   }
 
-  /** Add one fragment; repeated runs, as in a self-similar credential, are stored once. */
   private insert(first: number, second: number): void {
     const mixed = Math.imul(first, 0x9e_37_79_b1);
     this.filter[mixed >>> 21]! |= 1 << ((mixed >>> 16) & 31);
@@ -611,7 +487,6 @@ class Fragments {
       if (!this.seconds[slot]) {
         this.firsts[slot] = first;
         this.seconds[slot] = key;
-        // At most half full, so a probe ends quickly; past capacity the index is abandoned.
         if (++this.size * 2 > this.firsts.length && this.size <= MAX_FRAGMENTS) this.grow();
         return;
       }
@@ -638,7 +513,6 @@ class Fragments {
     return false;
   }
 
-  /** Scan text from `from` to `to`, percent hex folded as forms are, reporting each run's span. */
   scan(text: string, from: number, to: number, spans: number[], marks: number[] | undefined): void {
     if (!this.size) return;
     const codes = new Uint16Array(FRAGMENT_LENGTH);
@@ -657,7 +531,6 @@ class Fragments {
       slot = (slot + 1) & (FRAGMENT_LENGTH - 1);
       const mixed = Math.imul(first, 0x9e_37_79_b1);
       if ((filter[mixed >>> 21]! & (1 << ((mixed >>> 16) & 31))) === 0 || at + 1 - from < FRAGMENT_LENGTH) continue;
-      // The window's units, oldest first, are the ring from the next slot round.
       let second = 0;
       for (let unit = 0; unit < FRAGMENT_LENGTH; unit++)
         second = (Math.imul(second, SECOND_BASE) + codes[(slot + unit) & (FRAGMENT_LENGTH - 1)]!) | 0;
@@ -666,8 +539,6 @@ class Fragments {
   }
 }
 
-/** Merge one view's spans as they arrive, ends ascending. A span wholly inside an emitted
- * placeholder is that placeholder; a private value containing its text spans more. */
 function push(spans: number[], base: number, start: number, end: number, marks: number[] | undefined): void {
   if (marks) {
     let low = 0;
@@ -694,7 +565,6 @@ function markers(text: string): number[] | undefined {
   return marks;
 }
 
-/** Spans from every view and scanner, ordered and merged. */
 function merged(spans: number[]): number[] {
   const order = Array.from({ length: spans.length / 2 }, (_, index) => index * 2).sort((a, b) => spans[a]! - spans[b]!);
   const out: number[] = [];
@@ -706,8 +576,6 @@ function merged(spans: number[]): number[] {
   return out;
 }
 
-/** Replace each merged span once, from the original text: no replacement can split another
- * view's match. Header-line scrubbing belongs to an actual echo. */
 function replace(text: string, spans: number[]): string {
   const ranges = merged(headerValues(text, spans));
   const parts: string[] = [];
@@ -720,25 +588,16 @@ function replace(text: string, spans: number[]): string {
   return parts.join("").replace(headerLine, `$1$2${REDACTED}`);
 }
 
-/** A unit of a header line's name, as `headerLine` reads one. */
 function headerNameUnit(code: number): boolean {
   return (
     (code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a) || (code >= 0x30 && code <= 0x39) || code === 0x2d
   );
 }
 
-/** Whitespace as `headerLine`'s `\s` reads it around a header's `:`. */
 function headerSpace(text: string, at: number): boolean {
   return /\s/.test(text[at]!);
 }
 
-/**
- * The echo's spans with the value of every sensitive header line (`headerLine`'s names) added,
- * read on the text before the echo is replaced. An echoed private value can take part of a
- * header's name, its `:`, or a credential prefix such as `Bearer `, so the line cannot be read
- * after replacement; read here, the whole value goes, every cookie pair and any short tail with
- * it. A line that is not a sensitive header keeps its text. One forward pass; nothing is kept.
- */
 function headerValues(text: string, spans: number[]): number[] {
   const out = [...spans];
   for (let line = 0; line < text.length;) {
@@ -768,8 +627,6 @@ function headerValues(text: string, spans: number[]): number[] {
   return out;
 }
 
-/** Spans of the joined pieces, replaced in each piece they touch: a match across pieces leaves
- * every other piece, and the structure around them, intact. */
 function replaceParts(parts: string[], spans: number[]): string[] {
   if (!spans.length) return parts;
   const ranges = merged(spans);
@@ -786,7 +643,6 @@ function replaceParts(parts: string[], spans: number[]): string[] {
   });
 }
 
-/** Spans of serialized JSON's leaf tokens, in order: each string's contents and each number. */
 function jsonTokens(text: string): number[] {
   const tokens: number[] = [];
   for (let at = 0; at < text.length; at++) {
@@ -804,8 +660,6 @@ function jsonTokens(text: string): number[] {
   return tokens;
 }
 
-/** Pieces this set cannot fully check: withhold each one at least `limit` long, and every run
- * of adjacent shorter pieces that together reach it. */
 function withholdRuns(parts: string[], safe: string[], limit: number): string[] {
   const out = [...safe];
   let [start, length] = [0, 0];
@@ -825,17 +679,12 @@ function withholdRuns(parts: string[], safe: string[], limit: number): string[] 
   return out;
 }
 
-/** Forms longer than FORM_PREFIX that share a prefix and a length, so one hash confirms any. */
 interface Group {
   length: number;
-  /** HASH_BASE raised to the length. */
   power: number;
   hashes: Set<number>;
 }
 
-/** Pending checks of one group at prefix occurrences `step` units apart, `stride` source units
- * apart: a self-similar text extends one run instead of queueing a check per occurrence. The
- * head check is due at `due`, with the rolling hash before its occurrence and its source start. */
 interface Run {
   group: Group;
   count: number;
@@ -844,18 +693,14 @@ interface Run {
   start: number;
   step: number;
   stride: number;
-  /** The hash of the prefix's first `step` units, and HASH_BASE raised to `step`. */
   stepHash: number;
   stepPower: number;
-  /** The unit count and source start of the latest occurrence. */
   last: number;
   lastStart: number;
 }
 
-/** A run of one occurrence, whose step is set by the next occurrence that extends it. */
 const UNEXTENDED = { step: 0, stride: 0, stepHash: 0, stepPower: 0 };
 
-/** Runs ordered by their head check's due count: a binary min-heap. */
 class Runs {
   readonly items: Run[] = [];
 
@@ -868,9 +713,7 @@ class Runs {
     this.items[at] = run;
   }
 
-  /** Restore the order after the earliest run's head advanced, dropping it once empty. */
   settle(): void {
-    // An empty run leaves, and the last run sifts down from the root in its place.
     const run = this.items[0]!.count ? this.items[0]! : this.items.pop()!;
     const size = this.items.length;
     if (!size) return;
@@ -885,24 +728,14 @@ class Runs {
   }
 }
 
-/** A polynomial hash of code units, modulo 2^32. Equal text always hashes equally, so a
- * collision can only redact more. */
 function hash(text: string): number {
   let value = 0;
   for (let index = 0; index < text.length; index++) value = (Math.imul(value, HASH_BASE) + text.charCodeAt(index)) | 0;
   return value;
 }
 
-/** Aho-Corasick over registered forms: amortized constant work per scanned code unit, however
- * many forms are registered, reporting the longest form ending at each unit. Only a bounded
- * prefix of each form is indexed. A longer form is confirmed where its prefix matches by the
- * view's rolling hash once the form's last unit arrives, so no text is read twice; checks are
- * budgeted, and their queue is bounded. States live in typed arrays: the root's transitions in a
- * table, each state's first child inline, and only further branches in a map. */
 class Matcher {
-  /** The shortest form left unindexed; any string this long might contain it. */
   readonly unindexed: number = Infinity;
-  /** The longest indexed form, whole: a match is never wider. */
   readonly widest: number = 0;
   private readonly root = new Int32Array(65_536);
   private readonly branches = new Map<number, number>();
@@ -910,16 +743,13 @@ class Matcher {
   private readonly unit: Uint16Array;
   private readonly depth: Uint16Array;
   private readonly kind: Uint8Array;
-  /** Forms longer than FORM_PREFIX, by the state their prefix reaches. */
   private readonly truncated = new Map<number, Group[]>();
   private readonly fail: Int32Array;
   private readonly longest: Uint16Array;
   private readonly starts: Int32Array;
   private readonly hashes: Int32Array;
 
-  /** Forms of at least `spanKind` report spans; weaker ones only steer the open-tail search. */
   constructor(forms: Iterable<readonly [string, number]>, spanKind = PRIVATE) {
-    // Credentials are indexed first; sorting is stable, so registration order is otherwise kept.
     const indexed: (readonly [string, number])[] = [];
     let units = 0;
     for (const entry of [...forms].sort((a, b) => b[1] - a[1])) {
@@ -969,8 +799,6 @@ class Matcher {
       }
       longestForm = Math.max(longestForm, length);
     }
-    // Breadth-first, by a counting sort on depth: a failure link and its outputs depend only on
-    // shallower states.
     const offsets = new Int32Array(FORM_PREFIX + 2);
     for (let state = 1; state < states; state++) offsets[this.depth[state]! + 1]!++;
     for (let depth = 1; depth < offsets.length; depth++) offsets[depth]! += offsets[depth - 1]!;
@@ -986,7 +814,6 @@ class Matcher {
     this.hashes = new Int32Array(this.starts.length);
   }
 
-  /** The child reached by one code unit, or 0. A first child is stored with its unit. */
   private next(state: number, code: number): number {
     if (!state) return this.root[code]!;
     const child = this.child[state]!;
@@ -1001,8 +828,6 @@ class Matcher {
     }
   }
 
-  /** Scan one view, mapping each match back to the source units it came from. False when its
-   * long-form checks exceed the remaining work or MAX_PENDING_RUNS, so the view is withheld. */
   scan(text: string, from: number, to: number, found: Found, budget: { work: number }, marks?: number[]): boolean {
     let state = 0;
     let count = 0;
@@ -1057,15 +882,11 @@ class Matcher {
     return true;
   }
 
-  /** The source start of the earliest suffix of a view that a form begins with but the view
-   * ends inside: any nonempty prefix of an indexed form, or a long form whose
-   * indexed prefix matched and whose length runs past the view. -1 when there is none. */
   openAt(units: Units): number {
     let state = 0;
     let count = 0;
     let percent = 0;
     const mask = this.starts.length - 1;
-    // Long-form occurrences, as source start and the count by which the form would end.
     const longs: number[] = [];
     for (let code = units.next(); code >= 0; code = units.next()) {
       if (code === 0x25) percent = 2;
@@ -1092,8 +913,6 @@ class Matcher {
     return open;
   }
 
-  /** Add an occurrence to a run when it continues the run's step and stride. The prefix has
-   * period `step`, so the text between occurrences is the prefix's first `step` units. */
   private extend(run: Run, count: number, start: number): boolean {
     const step = count - run.last;
     const stride = start - run.lastStart;
@@ -1103,7 +922,6 @@ class Matcher {
       run.step = step;
       run.stride = stride;
       run.stepPower = POWERS[step]!;
-      // The rolling hashes before both occurrences differ by the units between them.
       const previous = Math.imul(this.hashes[(run.last - FORM_PREFIX) & mask]!, run.stepPower);
       run.stepHash = (this.hashes[(count - FORM_PREFIX) & mask]! - previous) | 0;
     }
@@ -1114,9 +932,6 @@ class Matcher {
   }
 }
 
-/** A nested JSON string in a projection: the container and slot it is written back to, its
- * parsed value, the nested JSON holding it, and whether anything in it changed. Text with a
- * match spanning tokens is withheld before its leaves enter the projection. */
 interface Nested {
   frame: object;
   slot: PropertyKey;
@@ -1125,14 +940,11 @@ interface Nested {
   dirty: boolean;
 }
 
-/** Spans of a decoded layer's units, in the source text. */
 function toSource(layers: readonly Layer[], unit: number, last: boolean): number {
   for (let index = layers.length - 1; index >= 0; index--) unit = above(layers[index]!, unit, last);
   return unit;
 }
 
-/** The ranges of a decoded layer to scan: `reach` units on each side of every escape it decoded,
- * merged, or the whole layer when that is no larger. */
 function windows(layer: Layer, reach: number): number[] {
   const length = layer.text.length;
   if (reach > MAX_WINDOW_UNITS) return [0, length];
@@ -1326,8 +1138,6 @@ export class SentSecrets {
       try {
         const decoded = atob(framed[1]!.replace(/-/g, "+").replace(/_/g, "/"));
         const colon = decoded.indexOf(":");
-        // Beside a password long enough to register, the username is an identifier, such as
-        // a client ID; beside none or a placeholder, it is the credential itself.
         const paired = colon !== -1 && decoded.length - colon - 1 >= MIN_SECRET_LENGTH;
         this.add(decoded, paired ? colon + 1 : 0);
         if (colon !== -1) {
@@ -1335,9 +1145,7 @@ export class SentSecrets {
           else this.add(decoded.slice(0, colon));
           this.secret(decoded.slice(colon + 1));
         }
-      } catch {
-        /* An invalid Basic value is still registered verbatim. */
-      }
+      } catch {}
     } else this.secret(framed[1]!);
   }
 
@@ -1370,8 +1178,6 @@ export class SentSecrets {
       if (explicitSecretName.test(name)) this.secret(value);
       else if (sensitiveName.test(name) && !continuationName.test(name)) this.add(value);
     }
-    // The OAuth SDK sends token requests as form data. Do not read a body
-    // stream or clone a Request: registration must not consume its payload.
     if (
       headers.get("content-type")?.startsWith("application/x-www-form-urlencoded") &&
       (typeof init?.body === "string" || init?.body instanceof URLSearchParams)
@@ -1395,24 +1201,19 @@ export class SentSecrets {
   serializedAgentOutput(body: string, json: boolean, requestIds?: ReadonlySet<string | number>): string {
     if (this.idle()) return body;
     if (json) {
-      // Structured redaction joins text blocks, including secrets split across them.
       try {
         const sent: unknown = JSON.parse(body);
         return JSON.stringify(withRequestIds(sent, this.project(sent, this.scan(false)).value, requestIds));
-      } catch {
-        /* Non-JSON diagnostics still pass through the text boundary. */
-      }
+      } catch {}
     }
-    // A second serialized pass over parsed JSON would mistake a blob's encoding
-    // for credential bytes. Only non-JSON bodies take this text path.
     return this.project(body, this.scan(false)).value as string;
   }
 
-  /** A plain-data snapshot of `value` with every match removed: own enumerable data properties
-   * (an error's own fields, non-enumerable ones included), read once each. Accessors are never
-   * invoked, except an error's stack and the accessors its class defines, read once into the
-   * copy. The original object is never returned, so nothing read later can differ from what was
-   * checked. Payload rules apply where downstream or guest data enters; the envelope pass at the
+  /** A plain-data snapshot of `value` with every match removed: own data properties, enumerable
+   * or not, read once each. Accessors are never invoked, except an error's stack and the
+   * accessors its class defines, read once into the copy. A caller's object is returned as it
+   * stands only when it is verified plain data and nothing in it changed; any other object is a
+   * copy. Payload rules apply where downstream or guest data enters; the envelope pass at the
    * agent boundary repeats every check except short private values, which would rewrite
    * Connecta's own identifiers, counts and addresses. `values` applies payload rules to every
    * value of a parsed vendor body but keeps its object keys, which result safety and projections
@@ -1552,9 +1353,7 @@ export class SentSecrets {
         try {
           if (reached) for (const item of reached) Object.freeze(item);
           this.mark(value, mode, memo, minted);
-        } catch {
-          /* A proxy's trap refused; the value stays unmarked. */
-        }
+        } catch {}
       }
     }
     return result.value as T;
@@ -1690,7 +1489,6 @@ export class SentSecrets {
     for (let layer = 0; view !== undefined && layer <= MAX_DECODE_LEVELS; layer++) {
       if (view.length <= this.widestForm && this.forms.has(view.includes("%") ? wireForms(view)[0]! : view))
         return true;
-      // An escape is at most six units for one, so a longer text cannot decode to a form.
       view = view.length <= 6 * this.widestForm && view.includes("\\") ? unescapeLayer(view)?.text : undefined;
     }
     return false;
@@ -1717,7 +1515,6 @@ export class SentSecrets {
     const reach = Math.max(FRAGMENT_LENGTH, ...matchers.map((matcher) => matcher.widest));
     const layers: Layer[] = [];
     for (let upper = text; upper.includes("\\");) {
-      // Decoding a layer copies text past its escapes, far cheaper per unit than scanning it.
       if (!spend(scan, Math.ceil(upper.length / 8))) return undefined;
       const layer = unescapeLayer(upper);
       if (!layer) break;
@@ -1746,7 +1543,6 @@ export class SentSecrets {
         );
       upper = layer.text;
     }
-    // Auth framing is never indexed, but an echo carrying it goes whole, as a header line does.
     for (let at = 0; at < spans.length; at += 2) {
       const framing = /(?:Bearer|token)(?: |\+|%20)$/.exec(text.slice(Math.max(0, spans[at]! - 9), spans[at]));
       if (framing) spans[at]! -= framing[0].length;
@@ -1853,9 +1649,6 @@ export class SentSecrets {
    * decoded views are matched together, as one lane between unmatched separators. Each decode
    * is paid for from the call's work budget; a part the budget cannot check is withheld. */
   private encodedLeaves(parts: string[], kinds: readonly number[], safe: string[], scan: Scan): void {
-    // A run decodes to a group of views, once per call however many parts repeat it, and so do
-    // byte parts; each part's groups are recorded as (part, group) pairs. Group -1 is content
-    // the work budget could not check, which withholds every part holding it.
     const views: string[] = [];
     const viewGroups: number[] = [];
     const groups = new Map<string, number>();
@@ -1864,8 +1657,6 @@ export class SentSecrets {
     const pairGroups: number[] = [];
     let size = 0;
     const minimum = this.runUnits(scan);
-    /** Views of bytes: the bytes themselves unless the lane already matched them, their UTF-8
-     * text when a form is not ASCII, and the base64 they carry. */
     const add = (binary: string, group: number, level: number, self = true): boolean => {
       if (self) {
         views.push(binary);
@@ -1904,9 +1695,6 @@ export class SentSecrets {
       return group;
     };
     leaves: for (let index = 0; index < parts.length; index++) {
-      // The part as text matching left it: a run it replaced in place, such as a registered base64
-      // form, leaves no decodable remnant of K units; a match only decoding reveals withholds all.
-      // Binary and bytes any match changed are withheld whole already.
       const kind = kinds[index]!;
       const text = safe[index]!;
       if (numeric(kind) || text === REDACTED || this.memo.get(text) === true) continue;
@@ -1981,8 +1769,6 @@ export class SentSecrets {
     for (const index of numbers) lane[index] = parts[index]!;
     normalize?.(lane);
     while (touched.size) {
-      // Pay for round bookkeeping even when no registered matcher could scan (for
-      // example, an oversized private registration governed only by withholdRuns).
       if (!spend(scan, lane.length)) {
         const withheld = lane.map((part, index) => part && replacement(kinds?.[index]));
         normalize?.(withheld);
@@ -2002,7 +1788,6 @@ export class SentSecrets {
       for (let index = 0; index < lane.length; index++) {
         if (checked[index] === lane[index] || (lane[index] === REDACTED && checked[index] !== "")) continue;
         const withheld = replacement(kinds?.[index]);
-        // Whole-field groups project one marker and empty remaining parts.
         const value = checked[index] === "" ? "" : withheld;
         if (lane[index] === value) continue;
         lane[index] = value;
@@ -2026,7 +1811,6 @@ export class SentSecrets {
   ): string[] {
     if (!parts.length) return parts;
     const text = parts.join("");
-    // A form too large to register or index could begin anywhere in what was read.
     const matches = bounded && this.uncheckedTail() ? undefined : this.spansOf(text, scan, scan.payload);
     if (bounded && (!matches || matches.deep)) return parts.map((part) => part && REDACTED);
     if (bounded) this.openSpans(text, matches!.spans);
@@ -2039,7 +1823,6 @@ export class SentSecrets {
     const whole = new Set<number>();
     if (scan.payload && this.smallForms)
       safe = safe.map((next, index) => {
-        // Typed numeric groups checked their individual whole values while walking.
         if (kinds[index] === NUMBERS || !this.whole(parts[index]!)) return next;
         whole.add(index);
         return REDACTED;
@@ -2048,7 +1831,6 @@ export class SentSecrets {
     if (limit < Infinity) safe = withholdRuns(parts, safe, limit);
     safe = safe.map((next, index) => (next !== parts[index] && numeric(kinds[index]) ? REDACTED : next));
     this.encodedLeaves(parts, kinds, safe, scan);
-    // Declared binary leaves as the checked encoding of the marker, not its partial text.
     let marker: string | undefined;
     safe = safe.map((next, index) => {
       if (next === parts[index] || kinds[index] !== BINARY) return next;
@@ -2081,8 +1863,6 @@ export class SentSecrets {
     candidates?: number[],
   ): string[] {
     const spans = parts.map((part, index) => {
-      // Only changed parts and their seams need checking on a retry. Kept neighbours
-      // remain exactly as returned, even when their full text would not fit again.
       if (recheck && !recheck.parts.has(index)) return [];
       const matches = this.spansOf(part, scan, scan.payload);
       if (recheck && (!matches || matches.deep)) recheck.complete = false;
@@ -2110,8 +1890,6 @@ export class SentSecrets {
       pieces = [];
     };
     parts.forEach((part, index) => {
-      // A failed retry, or a marker already introduced while walking, still
-      // contains this part in the returned lane. Keep its unchecked seams.
       if (!spans[index] && !recheck && part !== REDACTED) return seam();
       if (part.length <= 2 * SEAM_UNITS) return void pieces.push({ index, start: 0, text: part });
       pieces.push({ index, start: 0, text: part.slice(0, SEAM_UNITS) });
@@ -2192,10 +1970,10 @@ export class SentSecrets {
    * primitive. A typed array, DataView or ArrayBuffer becomes a fresh Uint8Array of the bytes it
    * held, which are checked as bytes, and as numbers with any other elements it held. A function
    * or symbol is withheld. A container's own accessor is never invoked: its copy leaves it out,
-   * or holds the placeholder at an array index. A toJSON is called once, as serialization would,
-   * and replaced by its checked result. A change copies every container on its path on first
-   * write, so no caller's value is ever mutated, and a container past the node budget is
-   * withheld whole. Copies hold writable, configurable data properties and keep the identity
+   * or holds the placeholder at an array index. A toJSON is called once with its field's key, or
+   * `"value"` at the root, and replaced by its checked result. A change copies every container
+   * on its path on first write, so no caller's value is ever mutated, and a container past the
+   * node budget is withheld whole. Copies hold writable, configurable data properties and keep the identity
    * facts registered in redaction-identity. */
   private project(
     value: unknown,
@@ -2204,9 +1982,6 @@ export class SentSecrets {
     reached?: object[],
   ): { value: unknown; changed: boolean; frozen: boolean; dense: boolean } {
     type Holder = Record<PropertyKey, unknown>;
-    /** Where values are written: `target` itself when this walk made it, or for a caller's
-     * container (`shared`) a copy made on its first write and put in place of it in `parent`.
-     * `children` are the toJSON results walked in its slots. */
     interface Frame {
       target: object;
       shared: boolean;
@@ -2220,21 +1995,13 @@ export class SentSecrets {
     const frames: Frame[] = [];
     const slots: PropertyKey[] = [];
     const owners: number[] = [];
-    // Structural changes found while walking: a withheld or checked field, a copied container.
     const replaced: [frame: Frame, slot: PropertyKey, value: unknown][] = [];
-    // Caller's arrays that are not plain data: copied even where nothing in them changed.
     const copied: Frame[] = [];
     const nested: Nested[] = [];
     const active = new Set<object>();
-    // Keys and scalars repeat across rows; each is checked once per call.
     const seen = { keys: new Map<string, string>(), scalars: new Map<string, string>() };
-    // An error name may contain parsed JSON. Any change collapses all of its
-    // projected leaves to one placeholder before the surrounding lane settles.
     const named: { copy: Holder; slot: string; start: number; end: number; withheld: boolean }[] = [];
-    // Non-byte typed arrays have an alternate numeric projection, in the same slots as
-    // their returned bytes. Neither representation can interrupt the other's neighbours.
     const elements = new Map<number, string>();
-    // The accessors each prototype's chain defines, found once per call.
     const chains = new Map<object, string[]>();
     let changed = false;
     let frozen = true;
@@ -2248,7 +2015,6 @@ export class SentSecrets {
       touch(owner);
       return REDACTED;
     };
-    /** A key or scalar's text, through the one checker alone. */
     const check = (cache: Map<string, string>, text: string, kind: number): string => {
       let result = cache.get(text);
       if (result === undefined) cache.set(text, (result = this.checked([text], [kind], scan)[0]!));
@@ -2265,9 +2031,6 @@ export class SentSecrets {
       slots.push(slot);
       owners.push(owner);
     };
-    /** A field put on a copy or on parsed JSON: an array index by assignment, any other key as a
-     * writable, configurable data property, enumerable as it was. A frozen or read-only original
-     * never makes a write throw, and no inherited setter runs. */
     const put = (holder: object, slot: PropertyKey, next: unknown, enumerable = true) => {
       if (typeof slot === "number") (holder as unknown[])[slot] = next;
       else
@@ -2278,9 +2041,6 @@ export class SentSecrets {
           enumerable: Object.getOwnPropertyDescriptor(holder, slot)?.enumerable ?? enumerable,
         });
     };
-    /** A caller's container copied from its descriptors, never invoking an accessor: an array as
-     * a plain array of its indices, a hole staying one and an accessor the placeholder; a plain
-     * object as its own data fields. */
     const shallow = (frame: Frame): object => {
       const item = frame.target;
       if (Array.isArray(item)) {
@@ -2300,10 +2060,7 @@ export class SentSecrets {
       }
       return redactedCopyOf(item, out);
     };
-    // toJSON results, which replace their container in its slot and may be copied after.
     const serialized = new Set<object>();
-    /** A caller's container walked in a slot. A toJSON result is remembered there, so a copy it
-     * gets replaces it in that slot. */
     const walked = (frame: Frame, item: object, slot: PropertyKey, owned: boolean): Frame => {
       const own: Frame = { target: item, shared: !owned, parent: frame, slot };
       if (!owned && serialized.has(item)) (frame.children ??= new Map()).set(slot, own);
@@ -2317,7 +2074,6 @@ export class SentSecrets {
       }
       return frame.copy as Holder;
     };
-    /** The accessors a prototype's chain defines below Object.prototype, by name. */
     const accessorsOf = (prototype: object): string[] => {
       let names = chains.get(prototype);
       if (!names) {
@@ -2352,7 +2108,6 @@ export class SentSecrets {
             if (this.spansTokens(item, scan)) return withheld(frame, slot, owner);
             const entry: Nested = { frame, slot, json: undefined, owner, dirty: false };
             const index = nested.push(entry) - 1;
-            // Parsed JSON is this walk's own, so it is written in place.
             const holder: Frame = { target: entry, shared: false, parent: undefined, slot: "json" };
             entry.json = visit(parsed.json, holder, "json", depth + 1, level + 1, index, true);
             return item;
@@ -2367,8 +2122,6 @@ export class SentSecrets {
       }
       if (typeof item === "boolean" || item === null)
         return check(seen.scalars, String(item), NUMBER) === String(item) ? item : withheld(frame, slot, owner);
-      // A function carries no data, and every exit's serializer would call a toJSON it holds; a
-      // symbol carries none either. Both are withheld.
       if (typeof item === "function" || typeof item === "symbol") return withheld(frame, slot, owner);
       if (typeof item !== "object") return item;
       if (active.has(item) || depth > MAX_WALK_DEPTH) return withheld(frame, slot, owner);
@@ -2376,34 +2129,26 @@ export class SentSecrets {
       try {
         return container(item, frame, slot, depth, level, owner, owned);
       } catch {
-        return withheld(frame, slot, owner); // A proxy trap or a toJSON that threw.
+        return withheld(frame, slot, owner);
       } finally {
         active.delete(item);
       }
     };
-    /** A child that changed: written into parsed JSON this walk owns, or recorded as a change
-     * to a caller's container. */
     const settle = (frame: Frame, slot: PropertyKey, next: unknown, owner: number) => {
       if (frame.shared) return replace(frame, slot, next, owner);
       put(frame.target, slot, next);
       touch(owner);
     };
-    /** Entries within the node budget are walked; a container past it is withheld whole. */
     const fits = (size: number): boolean => {
       if (size > scan.budget.nodes) return false;
       scan.budget.nodes -= size;
       return true;
     };
-    /** A declared base64 field: a leaf the checker also decodes whole, unless this set already
-     * found the same content clean. */
     const declared = (text: string, frame: Frame, slot: PropertyKey, owner: number): string => {
       if (this.memo.get(text) !== true && (scan.payload || !this.memo.has(text)))
         leaf(text, BINARY, frame, slot, owner);
       return text;
     };
-    /** Typed binary is one whole-withheld numeric part: its byte numbers are adjacent to
-     * neighbours in the returned lane, and original elements substitute in a separate lane.
-     * Individual numeric whole-value matches and the raw byte view are also checked. */
     const typed = (
       { bytes, elements: constructor }: NonNullable<ReturnType<typeof binaryOf>>,
       frame: Frame,
@@ -2421,7 +2166,6 @@ export class SentSecrets {
         }
         return text.join("");
       };
-      // Refuse oversize arrays before building their numeric projection.
       if (!clean) {
         return withheld(frame, slot, owner);
       }
@@ -2458,7 +2202,6 @@ export class SentSecrets {
         if (held) return typed(held, frame, slot, owner);
         const primitive = unboxed(item);
         if (primitive) return visit(primitive.value, frame, slot, depth + 1, level, owner, false);
-        // What serialization would read: a toJSON result, checked in place of the container.
         const toJSON = inherited(item, "toJSON", WITHHELD_ACCESSOR);
         if (toJSON === WITHHELD_ACCESSOR) return withheld(frame, slot, owner);
         if (typeof toJSON === "function") {
@@ -2471,8 +2214,6 @@ export class SentSecrets {
         ? list(item as unknown[], frame, slot, depth, level, owner, owned)
         : record(item, error, frame, slot, depth, level, owner, owned);
     };
-    /** An array's indices, each read once. A caller's array stands only as verified plain data;
-     * one that is not is copied as a plain array of its indices, which drops other fields. */
     const list = (
       item: unknown[],
       frame: Frame,
@@ -2489,8 +2230,6 @@ export class SentSecrets {
         const descriptor = Object.getOwnPropertyDescriptor(item, index);
         if (!descriptor) {
           if (!owned) dense = false;
-          // A hole serializes as what its prototypes hold at its index: a data field is checked
-          // and copied in, an accessor is withheld unread, and nothing leaves the hole as it is.
           const found = owned ? undefined : inherited(item, String(index), WITHHELD_ACCESSOR);
           if (found === WITHHELD_ACCESSOR) replace(own, index, withheld(own, index, owner), owner);
           else if (found !== undefined) {
@@ -2507,9 +2246,6 @@ export class SentSecrets {
         const next = visit(descriptor.value, own, index, depth + 1, level, owner, owned);
         if (next !== descriptor.value) settle(own, index, next, owner);
       }
-      // Fields other than its indices are not read: JSON, which the MCP wire, the result stash and
-      // every executor marshal with, never serializes them, and listing them would allocate a
-      // string per index.
       if (!owned && (Object.getPrototypeOf(item) !== Array.prototype || Object.getOwnPropertySymbols(item).length > 0))
         copied.push(own);
       return item;
@@ -2532,32 +2268,26 @@ export class SentSecrets {
         (!error &&
           (prototype === Object.prototype || prototype === null) &&
           Object.getOwnPropertySymbols(item).length === 0);
-      // Every field is read once, and every decision below reads what was read.
       const keys: string[] = [];
       const values: unknown[] = [];
       const visible: boolean[] = [];
       for (const name of names) {
         const descriptor = Object.getOwnPropertyDescriptor(item, name);
         if (!descriptor) continue;
-        // An error is never replaced by its toJSON: its copy shadows one.
         if ("value" in descriptor) values.push(error && name === "toJSON" ? undefined : descriptor.value);
         else if (error && descriptor.get && ERROR_ACCESSORS.has(name)) {
-          // V8 renders Error.stack through an own accessor: it is read once into the copy.
           try {
             values.push(Reflect.apply(descriptor.get, item, []));
           } catch {
-            continue; // A getter that throws leaves its field out of the copy.
+            continue;
           }
         } else {
-          // Never invoked: the container is copied without it.
           plain = false;
           continue;
         }
         keys.push(name);
         visible.push(descriptor.enumerable === true);
       }
-      // A key is checked like any text; an error's toJSON shadow keeps its name, so it shadows.
-      // `keepKeys` leaves the walked value's own keys, never those of JSON inside a string.
       const rename = (key: string) =>
         FRAMING_KEYS.has(key) ||
         this.mintedKeys.has(key) ||
@@ -2567,11 +2297,6 @@ export class SentSecrets {
           : check(seen.keys, key, TEXT);
       const renamed = keys.map(rename);
       if (renamed.some((name, index) => name !== keys[index])) plain = false;
-      // An error's copy is of its class. Every accessor its chain defines, such as DOMException's
-      // name and message or an SDK error's status, and whatever the chain answers for the names
-      // in ERROR_ACCESSORS, is read once and held as a checked field under its checked name, so
-      // no later read of the copy invokes a getter. A toJSON, data or accessor, is never read: the
-      // copy shadows it, so no serializer can run. Any other copy is plain data.
       let extras: [string, unknown][] | undefined;
       if (error && prototype) {
         for (const name of [...ERROR_ACCESSORS, ...accessorsOf(prototype)]) {
@@ -2580,14 +2305,12 @@ export class SentSecrets {
           try {
             (extras ??= []).push([name, Reflect.get(item, name)]);
           } catch {
-            (extras ??= []).push([name, undefined]); // A getter that throws leaves its field shadowed.
+            (extras ??= []).push([name, undefined]);
           }
         }
         if (!keys.includes("toJSON") && inherited(item, "toJSON", WITHHELD_ACCESSOR) !== undefined)
           (extras ??= []).push(["toJSON", undefined]);
       }
-      // A container walked as it stands: a caller's, copied on first write, or parsed JSON this
-      // walk owns, written in place. Any other is copied now, field by field.
       const own: Frame = plain
         ? walked(frame, item, slot, owned)
         : {
@@ -2604,7 +2327,6 @@ export class SentSecrets {
         const key = extra ? extra[0] : keys[index]!;
         const value = extra ? extra[1] : values[index];
         const name = extra ? rename(key) : renamed[index]!;
-        // Two keys renamed alike keep the first; the second's leaves write nowhere.
         const target: Frame =
           !plain && Object.hasOwn(out, name) ? { target: {}, shared: false, parent: undefined, slot: name } : own;
         let next: unknown;
@@ -2614,9 +2336,6 @@ export class SentSecrets {
           (error && typeof value === "string" && key === "code" && classificationCode(value) !== undefined)
         )
           next = value;
-        // An error's name is kept only as one its registered class gives it. Any other is a field
-        // like any other, projected with its neighbours, and withheld whole once anything changes
-        // any part of it; the copy keeps its class.
         else if (error && key === "name" && typeof value === "string" && keptErrorName(prototype, value)) next = value;
         else if (typeof value === "string" && binaryField(field, key)) next = declared(value, target, name, owner);
         else {
@@ -2662,10 +2381,6 @@ export class SentSecrets {
       lane = checked.map((part, index) => (part === original[index] ? parts[index]! : part));
     }
     const safe = this.checked(lane, kinds, scan, false, normalize);
-    // Structure first, then the leaves inside it and typed binary, then nested JSON from the
-    // innermost out.
-    // A slot replaced by a toJSON result walked there takes the copy that result already got,
-    // never the original.
     for (const [frame, slot, next] of replaced) {
       const child = frame.children?.get(slot);
       put(writable(frame), slot, child && child.target === next && child.copy ? child.copy : next);
@@ -2679,7 +2394,6 @@ export class SentSecrets {
         continue;
       }
       const holder = writable(frames[index]!);
-      // A typed number on an error is dropped rather than turned into text.
       put(holder, slots[index]!, kind === ERROR_NUMBER ? undefined : next);
       touch(owners[index]!);
     }
@@ -2716,8 +2430,6 @@ export function sentSecretsFor(ctx: ConnectorContext): SentSecrets {
   return viewSecrets(ctx);
 }
 
-/** Freezes plain data and error copies a walk returned. Binary cannot be frozen and stays as it is,
- * so no later walk finds the value wholly frozen. */
 function frozenData(value: unknown): void {
   const pending = [value];
   try {
@@ -2727,9 +2439,7 @@ function frozenData(value: unknown): void {
       Object.freeze(item);
       for (const child of Object.values(item)) pending.push(child);
     }
-  } catch {
-    /* A copy that cannot be frozen stays unmarked. */
-  }
+  } catch {}
 }
 
 /** One identity per upstream request, including all discovery and call work. */
