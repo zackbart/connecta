@@ -32,7 +32,12 @@ export interface HealthSlot {
 export interface HealthVerdict {
   readonly slot?: HealthSlot;
   /** `refresh`: no failure was seen; another request leased the record to refresh an expired catalog. */
-  readonly skip?: { readonly code: ClassificationCode; readonly retryAt: number; readonly refresh?: true };
+  readonly skip?: {
+    readonly code: ClassificationCode;
+    readonly retryAt: number;
+    readonly refresh?: true;
+    readonly downstreamWait?: true;
+  };
   /** This request's settlement wrote the record it describes, so only it may follow up with a refresh. */
   readonly recorded?: boolean;
 }
@@ -44,6 +49,7 @@ interface HealthFact {
   retryAt: number;
   generation: string | null;
   refresh?: true;
+  downstreamWait?: true;
 }
 
 function parseFact(raw: string | null): HealthFact | undefined {
@@ -66,6 +72,7 @@ function parseFact(raw: string | null): HealthFact | undefined {
       retryAt: value.retryAt!,
       generation: value.generation,
       ...(value.refresh === true ? { refresh: true as const } : {}),
+      ...(value.downstreamWait === true ? { downstreamWait: true as const } : {}),
     };
   } catch {
     return undefined;
@@ -140,7 +147,16 @@ export function readDiscoveryHealth(
             ? { slot }
             : {
                 slot,
-                skip: { code: fact.code, retryAt: fact.retryAt, ...(fact.refresh ? { refresh: true as const } : {}) },
+                skip: {
+                  code: fact.code,
+                  retryAt: fact.retryAt,
+                  ...(fact.refresh ? { refresh: true as const } : {}),
+                  ...(fact.downstreamWait &&
+                  fact.retryAt - fact.observedAt <= DISCOVERY_RETRY_MS &&
+                  fact.retryAt - Date.now() <= DISCOVERY_RETRY_MS
+                    ? { downstreamWait: true as const }
+                    : {}),
+                },
               };
       }
     }
@@ -169,7 +185,14 @@ export function claimDiscoveryProbe(
     if (slot.raw !== null && !held) return Effect.succeed(false);
     const fact: HealthFact =
       held && held.generation === slot.generation
-        ? { ...held, ...(options.refresh ? { refresh: true as const } : {}) }
+        ? {
+            v: 1,
+            code: held.code,
+            observedAt: held.observedAt,
+            retryAt: held.retryAt,
+            generation: held.generation,
+            ...(held.refresh || options.refresh ? { refresh: true as const } : {}),
+          }
         : {
             v: 1,
             code: "timeout",
@@ -225,7 +248,14 @@ export function settleDiscoveryHealth(
           classified?.retryAfterMs !== undefined
             ? Math.min(DISCOVERY_RETRY_MS, Math.max(1_000, classified.retryAfterMs))
             : DISCOVERY_RETRY_MS;
-        fact = { v: 1, code, observedAt: now, retryAt: now + window, generation: slot.generation };
+        fact = {
+          v: 1,
+          code,
+          observedAt: now,
+          retryAt: now + window,
+          generation: slot.generation,
+          ...(classified?.retryAfterMs !== undefined ? { downstreamWait: true as const } : {}),
+        };
       } else {
         return Effect.succeed({ slot });
       }
@@ -247,7 +277,11 @@ export function settleDiscoveryHealth(
       );
     }
     const encoded = encodeFact(fact);
-    const skip = { code: fact.code, retryAt: fact.retryAt };
+    const skip = {
+      code: fact.code,
+      retryAt: fact.retryAt,
+      ...(fact.downstreamWait ? { downstreamWait: true as const } : {}),
+    };
     return storageCompareAndSet(slot.key, slot.raw, encoded.raw, { expiresAtMs: encoded.expiresAtMs }).pipe(
       Effect.provideService(Storage, slot.storage),
       Effect.map((recorded) => {
