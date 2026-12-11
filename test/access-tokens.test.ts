@@ -973,6 +973,27 @@ describe("token operation commit points", () => {
       expect(await admits(other, winner)).toBe(false);
     });
 
+    it("keeps, without expect, a revocation that lands between its retry's read and its write", async () => {
+      const base = memoryStorage();
+      const other = new AccessTokenManager(base, { agents: ["simon"] });
+      await other.rotate("simon");
+      let commits = 0;
+      let landed: string | null = null;
+      const { storage } = intercepted(base, async ({ method, key }, proceed) => {
+        if (method === "compareAndSet" && key === SIMON_SLOT && ++commits === 1) throw new Error("connection reset");
+        const value = await proceed();
+        if (method === "get" && key === SIMON_SLOT && commits === 1 && landed === null) {
+          await other.revoke("simon");
+          landed = await base.get(SIMON_SLOT);
+        }
+        return value;
+      });
+      const revoked = await new AccessTokenManager(storage, { agents: ["simon"] }).revoke("simon");
+      expect(landed).not.toBeNull();
+      expect(await base.get(SIMON_SLOT)).toBe(landed);
+      expect(revoked).toEqual((await other.list())[0]);
+    });
+
     it("refuses an adoption with slot_changed under expect and a conflict without, removing its own record", async () => {
       for (const conditional of [true, false]) {
         const base = await legacyStorage();
@@ -1293,6 +1314,28 @@ describe("token operation commit points", () => {
       ).rejects.toMatchObject({ code: "slot_changed" });
       expect(await admits(other, winner)).toBe(true);
     });
+
+    it("succeeds when its unanswered commit lands just before its retry from the slot as read", async () => {
+      const { base, other, token, revision } = await seeded();
+      let late: (() => Promise<unknown>) | undefined;
+      let commits = 0;
+      const { storage } = intercepted(base, async ({ method, key }, proceed) => {
+        if (method !== "compareAndSet" || key !== SIMON_SLOT) return proceed();
+        if (++commits === 1) {
+          late = proceed;
+          throw new Error("connection reset");
+        }
+        await late!();
+        return proceed();
+      });
+      const revoked = await new AccessTokenManager(storage, { agents: ["simon"] }).revoke("simon", {
+        expect: revision,
+      });
+      expect(revoked).toEqual((await other.list())[0]);
+      expect(revoked.state).toBe("revoked");
+      expect(commits).toBe(2);
+      expect(await admits(other, token)).toBe(false);
+    });
   });
 
   it("revokes nothing, and leaves record and lookup in place, beyond the one slot write", async () => {
@@ -1355,6 +1398,25 @@ describe("token operation commit points", () => {
       await expect(
         new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon", "operator", { signal: left.signal }),
       ).rejects.toMatchObject({ code: "aborted" });
+      expect(await admits(other, winner)).toBe(true);
+    });
+
+    it("after a rotation's commit leaves a slot another rotation takes between its read and its revocation", async () => {
+      const base = memoryStorage();
+      const other = new AccessTokenManager(base, { agents: ["simon"] });
+      const left = new AbortController();
+      let winner = "";
+      const { storage } = intercepted(base, async ({ method, key }, proceed) => {
+        const value = await proceed();
+        if (method === "compareAndSet" && key === SIMON_SLOT && !left.signal.aborted) left.abort();
+        else if (method === "get" && key === SIMON_SLOT && left.signal.aborted && winner === "")
+          winner = (await other.rotate("simon")).token;
+        return value;
+      });
+      await expect(
+        new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon", "operator", { signal: left.signal }),
+      ).rejects.toMatchObject({ code: "aborted" });
+      expect(winner).not.toBe("");
       expect(await admits(other, winner)).toBe(true);
     });
 
@@ -1499,6 +1561,178 @@ describe("the token operation window", () => {
     },
   );
 
+  type Drive = (call: StorageCall, proceed: () => Promise<unknown>) => Promise<unknown>;
+  const reset = () => Promise.reject(new Error("connection reset"));
+  const throwAt =
+    (index: number): Drive =>
+    (call, proceed) =>
+      call.index === index ? reset() : proceed();
+  const issuedSimon = async () => {
+    const base = memoryStorage();
+    await new AccessTokenManager(base, { agents: ["simon"] }).rotate("simon");
+    return base;
+  };
+  const reconciliations: Record<
+    string,
+    {
+      base: () => Promise<KVStorage>;
+      drive: (base: KVStorage, leave: () => void) => Drive;
+      start: (storage: KVStorage, base: KVStorage, signal: AbortSignal) => Promise<unknown>;
+      stalls: Array<[index: number, call: string]>;
+    }
+  > = {
+    "rotate reading back its unanswered commit": {
+      base: async () => memoryStorage(),
+      drive: () => throwAt(4),
+      start: (storage) => new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon"),
+      stalls: [[5, `get ${SIMON_SLOT}`]],
+    },
+    "rotate revoking the slot its departed caller cannot receive": {
+      base: async () => memoryStorage(),
+      drive: (_base, leave) => async (call, proceed) => {
+        const value = await proceed();
+        if (call.index === 4) leave();
+        return value;
+      },
+      start: (storage, _base, signal) =>
+        new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon", "operator", { signal }),
+      stalls: [
+        [5, `get ${SIMON_SLOT}`],
+        [6, `compareAndSet ${SIMON_SLOT}`],
+      ],
+    },
+    "revoke retrying its unanswered commit": {
+      base: issuedSimon,
+      drive: () => throwAt(1),
+      start: (storage) => new AccessTokenManager(storage, { agents: ["simon"] }).revoke("simon"),
+      stalls: [
+        [2, `get ${SIMON_SLOT}`],
+        [3, `compareAndSet ${SIMON_SLOT}`],
+      ],
+    },
+    "revoke settling its unanswered commit under expect": {
+      base: issuedSimon,
+      drive: () => throwAt(1),
+      start: async (storage, base) =>
+        new AccessTokenManager(storage, { agents: ["simon"] }).revoke("simon", {
+          expect: await expectedRevision("simon", await base.get(SIMON_SLOT)),
+        }),
+      stalls: [
+        [2, `get ${SIMON_SLOT}`],
+        [3, `compareAndSet ${SIMON_SLOT}`],
+      ],
+    },
+    "adopt re-reading a claim its compare-and-set lost": {
+      base: legacyStorage,
+      drive: (base) => async (call, proceed) => {
+        if (call.method === "compareAndSet" && call.key === CLAIM)
+          await base.set(CLAIM, JSON.stringify({ version: 1, agent: "legacy" }));
+        return proceed();
+      },
+      start: (storage) =>
+        new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy"),
+      stalls: [[6, `get ${CLAIM}`]],
+    },
+    "adopt checking the record another agent's slot names": {
+      base: async () => {
+        const base = await legacyStorage();
+        await new AccessTokenManager(base, { agents: ["legacy", "other"] }).rotate("other");
+        return base;
+      },
+      drive: () => (_call, proceed) => proceed(),
+      start: (storage) =>
+        new AccessTokenManager(storage, { agents: ["legacy", "other"] }).adopt(
+          fixture.unbound.accessToken.id,
+          "legacy",
+        ),
+      stalls: [[6, "get access-token:v1:record:"]],
+    },
+    "adopt losing its commit to the same agent's adoption": {
+      base: legacyStorage,
+      drive: (base) => async (call, proceed) => {
+        const value = await proceed();
+        if (call.index === 6)
+          await new AccessTokenManager(base, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy");
+        return value;
+      },
+      start: (storage) =>
+        new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy"),
+      stalls: [
+        [8, "compareAndSet access-token:v1:record:"],
+        [9, `get ${LEGACY_SLOT}`],
+        [10, "get access-token:v1:record:"],
+        [11, `get ${LEGACY_LOOKUP}`],
+      ],
+    },
+    "adopt retrying an adoption whose slot already names it": {
+      base: async () => {
+        const base = await legacyStorage();
+        const { storage } = intercepted(base, (call, proceed) =>
+          call.method === "compareAndSet" && call.key === LEGACY_LOOKUP ? reset() : proceed(),
+        );
+        await expect(
+          new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy"),
+        ).rejects.toMatchObject({ code: "outcome_unknown" });
+        return base;
+      },
+      drive: () => (_call, proceed) => proceed(),
+      start: (storage) =>
+        new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy"),
+      stalls: [[3, "get access-token:v1:record:"]],
+    },
+  };
+  const reconciliationCases = Object.entries(reconciliations).flatMap(([name, operation]) =>
+    operation.stalls.map(([index, call]) => ({ name, index, call })),
+  );
+
+  it.each(reconciliationCases)(
+    "$name: a stall at storage call $index ($call) ends at two seconds as outcome_unknown",
+    async ({ name, index, call }) => {
+      const operation = reconciliations[name]!;
+      const base = await operation.base();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const caller = new AbortController();
+      const drive = operation.drive(base, () => caller.abort());
+      const { calls, storage } = intercepted(base, (storageCall, proceed) =>
+        storageCall.index === index ? never() : drive(storageCall, proceed),
+      );
+      const outcome = track(operation.start(storage, base, caller.signal));
+      await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
+      expect(calls[index]!.startsWith(call), calls.join("\n")).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(outcome.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
+      expect(codeOf(outcome.error)).toBe("outcome_unknown");
+      expect(calls).toHaveLength(index + 1);
+    },
+  );
+
+  it("ends revoking an undeliverable rotation when its window's timer fires, even after the clock steps back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const left = new AbortController();
+    const { calls, storage } = intercepted(memoryStorage(), async ({ method, key, index }, proceed) => {
+      if (index === 5) {
+        vi.setSystemTime(Date.now() - 1_000);
+        return never();
+      }
+      const value = await proceed();
+      if (method === "compareAndSet" && key === SIMON_SLOT) left.abort();
+      return value;
+    });
+    const outcome = track(
+      new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon", "operator", { signal: left.signal }),
+    );
+    await vi.waitFor(() => expect(calls).toHaveLength(6), { interval: 0 });
+    expect(calls[5]).toBe(`get ${SIMON_SLOT}`);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(outcome.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
+    expect(codeOf(outcome.error)).toBe("outcome_unknown");
+    expect(calls).toHaveLength(6);
+  });
+
   it("counts the window from the operation's entry, not from its commit", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { calls, storage } = intercepted(memoryStorage(), ({ method, key }, proceed) => {
@@ -1556,6 +1790,138 @@ describe("the token operation window", () => {
       message,
     });
   });
+
+  type Late = (call: StorageCall, proceed: () => Promise<unknown>, jump: () => void) => Promise<unknown>;
+  const ADOPT = "Adoption outcome unknown; run the same adoption again";
+  const REVOKE = "Revocation outcome unknown; revoke again";
+  const isCommit = (call: StorageCall) => call.method === "compareAndSet" && call.key === SIMON_SLOT;
+  const adoptLookupMove: () => Late = () => async (call, proceed, jump) => {
+    const value = await proceed();
+    if (call.method === "compareAndSet" && call.key === LEGACY_LOOKUP) jump();
+    return value;
+  };
+  const unansweredCommitThen = (landed: boolean, late: (call: StorageCall) => boolean): Late => {
+    let commits = 0;
+    return async (call, proceed, jump) => {
+      if (isCommit(call) && ++commits === 1) {
+        if (landed) await proceed();
+        throw new Error("connection reset");
+      }
+      const value = await proceed();
+      if (commits > 0 && late(call)) jump();
+      return value;
+    };
+  };
+  const issued = async () => {
+    const base = memoryStorage();
+    await new AccessTokenManager(base, { agents: ["simon"] }).rotate("simon");
+    return base;
+  };
+  const revokeUnder = (expectation: boolean) => async (storage: KVStorage, base: KVStorage) =>
+    new AccessTokenManager(storage, { agents: ["simon"] }).revoke(
+      "simon",
+      expectation ? { expect: await expectedRevision("simon", await base.get(SIMON_SLOT)) } : {},
+    );
+  const adoptLegacy = (storage: KVStorage) =>
+    new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy");
+  const lateSuccesses: Record<
+    string,
+    {
+      message: string;
+      base: () => Promise<KVStorage>;
+      late: (base: KVStorage) => Late;
+      start: (storage: KVStorage, base: KVStorage) => Promise<unknown>;
+    }
+  > = {
+    "an adoption's lookup move": { message: ADOPT, base: legacyStorage, late: adoptLookupMove, start: adoptLegacy },
+    "a retried adoption's lookup move": {
+      message: ADOPT,
+      base: async () => {
+        const base = await legacyStorage();
+        const { storage } = intercepted(base, async (call, proceed) => {
+          if (call.method === "compareAndSet" && call.key === LEGACY_LOOKUP) throw new Error("connection reset");
+          return proceed();
+        });
+        await expect(adoptLegacy(storage)).rejects.toMatchObject({ code: "outcome_unknown" });
+        return base;
+      },
+      late: adoptLookupMove,
+      start: adoptLegacy,
+    },
+    "an adoption that a concurrent adoption by the same agent committed first": {
+      message: ADOPT,
+      base: legacyStorage,
+      late: (base) => {
+        let raced = false;
+        let lost = false;
+        return async (call, proceed, jump) => {
+          const value = await proceed();
+          if (call.method === "set" && call.key.startsWith("access-token:v1:record:") && !raced) {
+            raced = true;
+            await adoptLegacy(base);
+          }
+          if (call.method === "compareAndSet" && call.key === LEGACY_SLOT) lost = value === false;
+          if (lost && call.method === "get" && call.key === LEGACY_LOOKUP) jump();
+          return value;
+        };
+      },
+      start: adoptLegacy,
+    },
+    "a revocation of a slot that names no token": {
+      message: REVOKE,
+      base: async () => memoryStorage(),
+      late: () => async (call, proceed, jump) => {
+        const value = await proceed();
+        if (call.method === "get" && call.key === SIMON_SLOT) jump();
+        return value;
+      },
+      start: revokeUnder(false),
+    },
+    "an unconditional revocation's retried commit": {
+      message: REVOKE,
+      base: issued,
+      late: () => unansweredCommitThen(false, isCommit),
+      start: revokeUnder(false),
+    },
+    "an unconditional revocation's read-back of its landed commit": {
+      message: REVOKE,
+      base: issued,
+      late: () => unansweredCommitThen(true, (call) => call.method === "get" && call.key === SIMON_SLOT),
+      start: revokeUnder(false),
+    },
+    "a conditional revocation's retried commit": {
+      message: REVOKE,
+      base: issued,
+      late: () => unansweredCommitThen(false, isCommit),
+      start: revokeUnder(true),
+    },
+    "a conditional revocation's read-back of its landed commit": {
+      message: REVOKE,
+      base: issued,
+      late: () => unansweredCommitThen(true, (call) => call.method === "get" && call.key === SIMON_SLOT),
+      start: revokeUnder(true),
+    },
+  };
+
+  it.each(Object.keys(lateSuccesses))("does not report %s acknowledged after the window closed", async (name) => {
+    const operation = lateSuccesses[name]!;
+    const base = await operation.base();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    let jumped = false;
+    const late = operation.late(base);
+    const { storage } = intercepted(base, (call, proceed) =>
+      late(call, proceed, () => {
+        if (jumped) return;
+        jumped = true;
+        vi.setSystemTime(Date.now() + 2_000);
+      }),
+    );
+    await expect(operation.start(storage, base)).rejects.toMatchObject({
+      code: "outcome_unknown",
+      message: operation.message,
+    });
+    expect(jumped).toBe(true);
+  });
 });
 
 describe("adoption claims and completion", () => {
@@ -1572,7 +1938,7 @@ describe("adoption claims and completion", () => {
       const manager = new AccessTokenManager(storage, { agents: ["legacy"] });
       await expect(manager.adopt(fixture.unbound.accessToken.id, "legacy"), claim).rejects.toMatchObject({
         code: "not_adoptable",
-        message: expect.stringMatching(/^That access token was already adopted by /u),
+        message: 'That access token was already adopted by "<unreadable claim>"',
       });
       expect(await snapshot(storage)).toEqual(before);
     }
@@ -1680,6 +2046,23 @@ describe("adoption claims and completion", () => {
     expect(await storage.get(CLAIM)).toBeNull();
   });
 
+  it.each([
+    ["removed", null],
+    ["moved to another record", JSON.stringify({ version: 1, id: fixture.bound.accessToken.id })],
+  ])("refuses to adopt, claiming nothing, a legacy token whose lookup was %s", async (_case, lookup) => {
+    const storage = await legacyStorage();
+    if (lookup === null) await storage.delete(LEGACY_LOOKUP);
+    else await storage.set(LEGACY_LOOKUP, lookup);
+    const before = await snapshot(storage);
+    await expect(
+      new AccessTokenManager(storage, { agents: ["legacy"] }).adopt(fixture.unbound.accessToken.id, "legacy"),
+    ).rejects.toMatchObject({
+      code: "not_adoptable",
+      message: "That access token is already adopted or no longer authenticates",
+    });
+    expect(await snapshot(storage)).toEqual(before);
+  });
+
   it("refuses to adopt a record an agent's rotation wrote", async () => {
     const storage = memoryStorage();
     const manager = new AccessTokenManager(storage, { agents: ["simon", "other"] });
@@ -1723,6 +2106,7 @@ describe("adoption claims and completion", () => {
     });
     await storage.set("access-token:v1:record:00000000-0000-4000-8000-00000000000e", "not json");
     const manager = new AccessTokenManager(storage, { agents: ["legacy", "simon"] });
+    await manager.rotate("simon");
     await manager.rotate("simon");
     expect(await manager.unboundTokens()).toEqual([
       { id: "ffffffff-0000-4000-8000-00000000000b", name: "n-b", createdAt: "2026-09-01T00:00:00.000Z" },

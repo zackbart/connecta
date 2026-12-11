@@ -385,8 +385,9 @@ export class AccessTokenManager {
    *    with `slot_changed` when they named `expect`, a conflict otherwise.
    * 5. If the request has ended once the commit is decided, the secret cannot
    *    be delivered, so the slot moves forward to `revoked`. Everything after
-   *    the commit runs inside one `OperationWindow`; if it cannot settle in
-   *    time this rejects with `outcome_unknown` ("rotate again"), never success.
+   *    the commit runs inside the operation's window (see `deadline`); if it
+   *    cannot settle in time this rejects with `outcome_unknown` ("rotate
+   *    again"), never success.
    *
    * Nothing is ever deleted except this call's own record and lookup, while
    * they are known to be uncommitted. The previous record and lookup stay
@@ -583,12 +584,12 @@ export class AccessTokenManager {
    * Trusted provisioning: let a declared agent keep using a machine token
    * issued before agents. The legacy record is never changed.
    *
-   * 1. A write-once claim, `access-token:v1:adopted:<legacy id>`, is set from
-   *    absent to the agent's name. It is never deleted: once any adoption has
-   *    started, the legacy token belongs to that agent forever, even after it
-   *    is revoked or rotated away, so a retired secret can never be adopted
-   *    again. It is inert to admission; an abort after it leaves the token
-   *    adoptable only by the same agent.
+   * 1. A write-once claim on the legacy record is set from absent to the
+   *    agent's name. It is never deleted: once any adoption has started, the
+   *    legacy token belongs to that agent forever, even after it is revoked or
+   *    rotated away, so a retired secret can never be adopted again. It is
+   *    inert to admission; an abort after it leaves the token adoptable only
+   *    by the same agent.
    * 2. A new record carrying `agent` and the legacy digest is written; it is
    *    inert until the slot names it.
    * 3. `signal` is checked.
@@ -598,7 +599,8 @@ export class AccessTokenManager {
    * 5. The digest's lookup is moved from the legacy record to the new one by
    *    compare-and-set; from then the existing secret admits as the agent.
    *
-   * The commit and everything after it run inside one `OperationWindow`.
+   * The commit and everything after it run inside the operation's window (see
+   * `deadline`).
    * Retrying an adoption whose slot already names a record with this digest
    * completes step 5 and succeeds. With `expect`, a slot whose revision
    * differs refuses with `slot_changed` before the claim, and so does a
