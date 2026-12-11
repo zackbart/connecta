@@ -644,6 +644,9 @@ function replaceParts(parts: string[], spans: number[]): string[] {
   });
 }
 
+const NUMBER_UNIT = new Uint8Array(65_536);
+for (const unit of "-+.0123456789eE") NUMBER_UNIT[unit.charCodeAt(0)] = 1;
+
 function jsonTokens(text: string): number[] {
   const tokens: number[] = [];
   for (let at = 0; at < text.length; at++) {
@@ -654,7 +657,7 @@ function jsonTokens(text: string): number[] {
       tokens.push(start, at);
     } else if (code === 0x2d || (code >= 0x30 && code <= 0x39)) {
       const start = at;
-      while (at + 1 < text.length && /[-+.0-9eE]/.test(text[at + 1]!)) at++;
+      while (at + 1 < text.length && NUMBER_UNIT[text.charCodeAt(at + 1)]) at++;
       tokens.push(start, at + 1);
     }
   }
@@ -2006,6 +2009,7 @@ export class SentSecrets {
       copy?: object;
       children?: Map<PropertyKey, Frame>;
       read?: unknown[] | Fields;
+      walked?: true;
     }
     interface Fields {
       prototype: object | null;
@@ -2094,7 +2098,7 @@ export class SentSecrets {
       if (!frame.shared) return frame.target as Holder;
       if (!frame.copy) {
         frame.copy = shallow(frame);
-        put(writable(frame.parent!), frame.slot, frame.copy);
+        if (frame.walked) put(writable(frame.parent!), frame.slot, frame.copy);
       }
       return frame.copy as Holder;
     };
@@ -2276,6 +2280,7 @@ export class SentSecrets {
       }
       if (!owned && (Object.getPrototypeOf(item) !== Array.prototype || Object.getOwnPropertySymbols(item).length > 0))
         copied.push(own);
+      own.walked = true;
       return item;
     };
     const record = (
@@ -2388,6 +2393,7 @@ export class SentSecrets {
         if (!plain) put(out, name, next, extra ? false : visible[index]);
         else if (next !== value) settle(own, name, next, owner);
       }
+      own.walked = true;
       if (plain) return item;
       touch(owner);
       return redactedCopyOf(item, out);

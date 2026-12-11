@@ -5435,4 +5435,70 @@ describe("INV-5: what the checker returns is what it read and matched, in copies
     ]);
     expect(result).toEqual([`${fill}[redacted]`, `[redacted]${fill}`, "[redacted]"]);
   }, 120_000);
+
+  it("withholds a container whose walk a trap stopped, whatever it matched before the stop or caller code ran after it", () => {
+    const stopped = (items: unknown[]) =>
+      new Proxy(items, {
+        getOwnPropertyDescriptor: (source, key) => {
+          if (key === "1") throw new Error("stopped");
+          return Reflect.getOwnPropertyDescriptor(source, key);
+        },
+      });
+    const after = { toJSON: () => 1 };
+    expect(credential().redact({ list: stopped(["public words", "more words"]) })).toEqual({ list: "[redacted]" });
+    expect(credential().redact({ list: stopped([`x ${KEY}`, "more words"]) })).toEqual({ list: "[redacted]" });
+    expect(credential().redact({ list: stopped(["public words", "more words"]), after })).toEqual({
+      list: "[redacted]",
+      after: 1,
+    });
+    expect(credential().redact({ list: stopped([`x ${KEY}`, "more words"]), after })).toEqual({
+      list: "[redacted]",
+      after: 1,
+    });
+  });
+
+  it("returns a copy of every container read before an error's own accessor ran, and before an accessor its class defines ran, each alone", () => {
+    const holder = { a: "public words" };
+    const late = () => {
+      holder.a = `late ${KEY}`;
+      return "public words";
+    };
+    const data = (value: string) => ({ value, writable: true, enumerable: false, configurable: true });
+    const own = Object.defineProperties(new Error("public words"), {
+      name: data("Error"),
+      stack: data("public stack"),
+      message: { get: late, enumerable: false, configurable: true },
+    });
+    class Detailed extends Error {
+      get detail() {
+        return late();
+      }
+    }
+    const inherited = new Detailed("public words");
+    Reflect.deleteProperty(inherited, "stack");
+    const accessors = (failure: Error) =>
+      Object.getOwnPropertyNames(failure).filter(
+        (name) => !("value" in Object.getOwnPropertyDescriptor(failure, name)!),
+      );
+    expect([accessors(own), accessors(inherited)]).toEqual([["message"], []]);
+    for (const failure of [own, inherited]) {
+      holder.a = "public words";
+      const copy = credential().redact({ holder, failure }) as Record<string, unknown>;
+      expect(shown(copy), failure.constructor.name).not.toContain(KEY);
+      expect(copy["holder"]).toEqual({ a: "public words" });
+      expect(copy["holder"]).not.toBe(holder);
+    }
+  });
+
+  it("keeps a null prototype in the copy of a caller's object, whether a match or caller code made it", () => {
+    const bare = () =>
+      Object.assign(Object.create(null) as Record<string, unknown>, { a: "public words", b: `x ${KEY}` });
+    const matched = credential().redact(bare());
+    const after = credential().redact({
+      bare: Object.assign(Object.create(null), { a: "public words" }),
+      late: { toJSON: () => 1 },
+    }) as Record<string, unknown>;
+    expect([Object.getPrototypeOf(matched), Object.getPrototypeOf(after["bare"])]).toEqual([null, null]);
+    expect(shown(matched)).toBe('{"a":"public words","b":"x [redacted]"}');
+  });
 });
