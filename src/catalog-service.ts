@@ -120,6 +120,7 @@ class DiscoverySkipped extends Error {
   constructor(
     readonly code: string,
     readonly retryAfterMs: number,
+    readonly downstreamWait = false,
   ) {
     super("Connector discovery skipped after a recent failure");
   }
@@ -618,6 +619,16 @@ function staleCatalogFailure(connector: string, stale: CatalogStaleness): Catalo
     stale: true,
     ageMs: stale.ageMs,
   };
+}
+
+function catalogFailureText(connector: string, code: string): string {
+  return code === "downstream_oauth_required"
+    ? `Connector "${connector}" requires downstream OAuth authorization. When an auth error includes a handoff, give it to the user or operator.`
+    : code === "auth_required"
+      ? `Connector "${connector}" requires operator-managed credentials or configuration. When an auth error includes a handoff, give it to the user or operator.`
+      : code === "provider_permission_denied"
+        ? `Connector "${connector}" requires permission from the provider's resource owner or administrator. Reconnecting alone will not grant access.`
+        : `Connector "${connector}" catalog lookup failed (${code}).`;
 }
 
 const staleListedText = (count: number) =>
@@ -1371,17 +1382,19 @@ export class CatalogService {
   private discoveryCatalogs(
     ids: readonly string[],
     route: SearchRoute | "connecta.describe" | "tools/list",
+    probeTimeouts = new Map<string, Error>(),
   ): Effect.Effect<Array<Result.Result<ToolDef[], unknown>>> {
     return Effect.forEach(
       ids,
       (id) =>
-        Effect.result(
-          this.probe(
-            id,
-            this.probeTimeoutMs,
-            new ConnectorCallError("timeout", `${route} probe of "${id}" timed out after ${this.probeTimeoutMs}ms`),
-          ),
-        ),
+        Effect.suspend(() => {
+          const timeoutError = new ConnectorCallError(
+            "timeout",
+            `${route} probe of "${id}" timed out after ${this.probeTimeoutMs}ms`,
+          );
+          probeTimeouts.set(id, timeoutError);
+          return Effect.result(this.probe(id, this.probeTimeoutMs, timeoutError));
+        }),
       { concurrency: this.concurrency },
     );
   }
@@ -1441,7 +1454,7 @@ export class CatalogService {
       const probeOne = (id: string): Effect.Effect<SearchProbe> =>
         Effect.gen({ self: this }, function* () {
           const connector = this.registry.getConnector(id);
-          if (!scoped && connector?.staticTools)
+          if (!scoped && (connector?.staticTools || this.holdsCatalog(id)))
             return {
               id,
               result: yield* Effect.result(
@@ -1473,7 +1486,16 @@ export class CatalogService {
           if (skip && skip.retryAt > Date.now() && !peek?.fresh && !leasedForRefresh) {
             const retryAfterMs = Math.ceil(skip.retryAt - Date.now());
             if (staleListingAllowed(skip.code, true)) {
-              const stale = yield* staleAnswer({ code: skip.refresh ? NOT_ASKED : skip.code, retryAfterMs }, false);
+              const stale = yield* staleAnswer(
+                skip.refresh
+                  ? { code: NOT_ASKED, retryAfterMs }
+                  : {
+                      code: skip.code,
+                      retryAfterMs,
+                      ...(skip.downstreamWait ? { downstreamWait: true as const } : {}),
+                    },
+                false,
+              );
               if (stale) return { id, result: Result.succeed(stale) };
             }
             if (mode !== "native")
@@ -1482,7 +1504,7 @@ export class CatalogService {
                 result: Result.fail(
                   skip.refresh
                     ? new DiscoveryNotAsked("refreshing", retryAfterMs)
-                    : new DiscoverySkipped(skip.code, retryAfterMs),
+                    : new DiscoverySkipped(skip.code, retryAfterMs, skip.downstreamWait === true),
                 ),
               };
           }
@@ -1612,6 +1634,14 @@ export class CatalogService {
       yield* Effect.forEach(probed, settleOne, { concurrency: "unbounded" });
       return probed.map((outcome) => outcome.result);
     });
+  }
+
+  private holdsCatalog(id: string): boolean {
+    const held = this.catalogs.get(id);
+    return (
+      held?.settled === true &&
+      held.identity === retainedCatalogIdentity(this.registry.contextFor(id, this.baseUrl, this.requestScope))
+    );
   }
 
   private probe(id: string, timeoutMs: number, timeoutError: Error): Effect.Effect<ToolDef[], unknown> {
@@ -1786,7 +1816,11 @@ export class CatalogService {
         return {
           connector: connector.id,
           code: failure.code,
-          message: `Connector "${connector.id}" was skipped because its catalog lookup failed recently (${failure.code}). Search with connector "${connector.id}" to try it now.`,
+          message: `Connector "${connector.id}" was skipped because its catalog lookup failed recently (${failure.code}). ${
+            failure.downstreamWait
+              ? `Wait ${failure.retryAfterMs} ms before searching with connector "${connector.id}".`
+              : `Search with connector "${connector.id}" to try it now.`
+          }`,
           retryable: true,
           retryAfterMs: failure.retryAfterMs,
           ...(["unavailable", "catalog_lookup_failed", "unsupported_capability"].includes(failure.code)
@@ -1798,14 +1832,7 @@ export class CatalogService {
       const error: CatalogSearchFailure = {
         connector: connector.id,
         code: classified.code,
-        message:
-          classified.code === "downstream_oauth_required"
-            ? `Connector "${connector.id}" requires downstream OAuth authorization. When an auth error includes a handoff, give it to the user or operator.`
-            : classified.code === "auth_required"
-              ? `Connector "${connector.id}" requires operator-managed credentials or configuration. When an auth error includes a handoff, give it to the user or operator.`
-              : classified.code === "provider_permission_denied"
-                ? `Connector "${connector.id}" requires permission from the provider's resource owner or administrator. Reconnecting alone will not grant access.`
-                : `Connector "${connector.id}" catalog lookup failed (${classified.code}).`,
+        message: catalogFailureText(connector.id, classified.code),
         retryable: classified.retryable,
         ...(classified.retryAfterMs === undefined ? {} : { retryAfterMs: classified.retryAfterMs }),
       };
@@ -2595,7 +2622,8 @@ export class CatalogService {
       const connectorIds = [
         ...new Set(resolved.map((entry) => entry.resolved?.connector.id).filter((id): id is string => Boolean(id))),
       ];
-      const loaded = yield* this.discoveryCatalogs(connectorIds, "connecta.describe");
+      const probeTimeouts = new Map<string, Error>();
+      const loaded = yield* this.discoveryCatalogs(connectorIds, "connecta.describe", probeTimeouts);
       const catalogs = new Map(connectorIds.map((id, index) => [id, loaded[index]]));
       const authFailures = new Map(
         yield* Effect.forEach(
@@ -2640,7 +2668,12 @@ export class CatalogService {
             return { address: boundedEchoText(address), error: authFailure.message, errorDetails: authFailure };
 
           const classified = classifyCallError(catalog.failure, "catalog_lookup_failed");
-          const message = boundedEchoText(classified.message);
+          const connectorId = addressResolution.connector.id;
+          const probeTimeout = probeTimeouts.get(connectorId);
+          const message =
+            probeTimeout !== undefined && catalog.failure === probeTimeout
+              ? probeTimeout.message
+              : catalogFailureText(connectorId, classified.code);
           return {
             address: boundedEchoText(address),
             error: message,
