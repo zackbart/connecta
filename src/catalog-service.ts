@@ -945,7 +945,7 @@ export class CatalogService {
   private readonly readOnly: boolean;
   private readonly markUncallableWrites: boolean;
   private readonly discoveryOutputRules: AgentOutputRules;
-  private readonly namesShown = new WeakMap<ToolDef[], { revision: number; shown: boolean }>();
+  private readonly namesShown = new WeakMap<ToolDef[], { secrets: SentSecrets; revision: number; shown: boolean }>();
   private readonly catalogs = new Map<string, RetainedCatalog>();
   private readonly revalidations = new Map<
     string,
@@ -1410,9 +1410,9 @@ export class CatalogService {
   private listedNamesShown(secrets: SentSecrets, tools: ToolDef[]): boolean {
     if (!secrets.holdsPrivate()) return true;
     const known = this.namesShown.get(tools);
-    if (known?.revision === secrets.revision) return known.shown;
+    if (known?.secrets === secrets && known.revision === secrets.revision) return known.shown;
     const shown = namesShownWhole(secrets, tools, this.discoveryOutputRules);
-    this.namesShown.set(tools, { revision: secrets.revision, shown });
+    this.namesShown.set(tools, { secrets, revision: secrets.revision, shown });
     return shown;
   }
 
