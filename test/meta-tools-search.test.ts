@@ -1,6 +1,7 @@
 import { Validator } from "@cfworker/json-schema";
 import { describe, expect, it } from "vitest";
 import {
+  boundedDiscoveryText,
   CATALOG_SEARCH_RESULT_SCHEMA,
   CatalogService,
   MAX_DESCRIBE_DESCRIPTION_BYTES,
@@ -2422,6 +2423,23 @@ describe("search bounds and recovery text", () => {
       (error: unknown) => (error as Error).message,
     );
     expect(outcome).toBe(100);
+  });
+
+  it.each([
+    { bytes: 256_000, refused: false },
+    { bytes: 256_001, refused: true },
+  ])("answers with a discovery result of up to 256,000 UTF-8 bytes: $bytes", ({ bytes, refused }) => {
+    const value = "é".repeat(100) + "x".repeat(bytes - 202);
+    const outcome = (() => {
+      try {
+        return new TextEncoder().encode(boundedDiscoveryText(value, "Narrow the query.")).length;
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })();
+    expect(outcome).toBe(
+      refused ? `Discovery result is ${bytes} UTF-8 bytes, over the 256000-byte ceiling. Narrow the query.` : bytes,
+    );
   });
 });
 
