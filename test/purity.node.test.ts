@@ -1,6 +1,6 @@
 // Node-only: walks the source import graph with Node filesystem APIs.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -192,12 +192,27 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
     }
   });
 
+  it("keeps agent identity free of credential, auth, runtime and storage modules, so core reads it without them", () => {
+    const reached = importGraph(join(SRC, "agent-identity.ts"));
+    expect(reached.has(join(SRC, "config-schema.ts"))).toBe(true);
+    for (const file of reached) {
+      for (const dir of ["auth", "connectors", "runtime", "storage"])
+        expect(file.startsWith(join(SRC, dir)), file).toBe(false);
+      expect(basename(file), file).not.toMatch(/^(?:access-tokens|credential|inbound-credential|secret)/);
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/\b(?:from|import)\s*\(?\s*["']effect["'/]/);
+    }
+  });
+
   it("keeps the catalog policy free of the MCP client the catalog cache adapter imports", () => {
     const reached = importGraph(join(SRC, "catalog-policy.ts"));
     expect(reached.has(join(SRC, "catalog-cache.ts"))).toBe(false);
     for (const file of reached) {
       expect(readFileSync(file, "utf8"), file).not.toMatch(/\bfrom\s+["']@modelcontextprotocol\/client/);
     }
+  });
+
+  it("keeps the operator contract type-only, so the browser bundle and connecta/ui share it with no runtime code", () => {
+    expect(codeOnly(join(SRC, "operator-ui", "contract.ts")).trim()).toBe("export {};");
   });
 });
 

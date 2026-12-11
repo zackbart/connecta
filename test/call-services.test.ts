@@ -56,7 +56,11 @@ import { sentSecretsForRequest } from "../src/sent-secrets.js";
 import * as runner from "../src/runtime/run.js";
 import { callEntry } from "../src/runtime/call-entry.js";
 import { fromSignal, runEdge, withDeadlineEffect } from "../src/runtime/run.js";
-import { closeConnectorScope } from "../src/connector-scope.js";
+import {
+  claimConnectorScopeCleanup,
+  closeConnectorScope,
+  connectorScopeCleanupClaimed,
+} from "../src/connector-scope.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { makeRegistry, required, TEST_VAULT_KEY } from "./helpers.js";
@@ -976,6 +980,30 @@ describe("closeConnectorScope", () => {
     connectorWith({ id: "scoped", kind: "api", description: "Scoped", ...(closeScope ? { closeScope } : {}) });
 
   afterEach(() => vi.useRealTimers());
+
+  it("counts cleanup claims per request scope and connector, shared by context copies, each released once", () => {
+    const requestScope = {};
+    const claimed = { requestScope } as ConnectorContext;
+    const copy = { requestScope } as ConnectorContext;
+    const otherRequest = { requestScope: {} } as ConnectorContext;
+    expect(connectorScopeCleanupClaimed(claimed, "crm")).toBe(false);
+    const first = claimConnectorScopeCleanup(claimed, "crm");
+    expect(connectorScopeCleanupClaimed(copy, "crm")).toBe(true);
+    expect(connectorScopeCleanupClaimed(copy, "mail")).toBe(false);
+    expect(connectorScopeCleanupClaimed(otherRequest, "crm")).toBe(false);
+    const second = claimConnectorScopeCleanup(copy, "crm");
+    first();
+    first();
+    expect(connectorScopeCleanupClaimed(claimed, "crm")).toBe(true);
+    second();
+    expect(connectorScopeCleanupClaimed(claimed, "crm")).toBe(false);
+    const standalone = {} as ConnectorContext;
+    const own = claimConnectorScopeCleanup(standalone, "crm");
+    expect(connectorScopeCleanupClaimed(standalone, "crm")).toBe(true);
+    expect(connectorScopeCleanupClaimed({} as ConnectorContext, "crm")).toBe(false);
+    own();
+    expect(connectorScopeCleanupClaimed(standalone, "crm")).toBe(false);
+  });
 
   it("waits up to 100ms for a closing hook, and no longer", async () => {
     vi.useFakeTimers();

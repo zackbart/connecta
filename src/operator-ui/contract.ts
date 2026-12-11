@@ -1,5 +1,3 @@
-// Read-only facts for operator pages. Runtime implementations stay outside
-// this file so both the browser and connecta/ui can consume its types.
 import type { ActivityOutcome } from "../activity.js";
 import type { ConnectaConfigDescription } from "../describe-config.js";
 import type { ConnectorStatus, ConnectorToolDescription } from "../types.js";

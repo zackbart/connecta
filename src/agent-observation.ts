@@ -1,5 +1,3 @@
-// Successful endpoint admission is an observation, never credential authority.
-// Only scalar facts are persisted; every operation belongs to its request fiber.
 import { Duration, Effect } from "effect";
 import { isAgentName } from "./agent-identity.js";
 import { agentObservationKeys } from "./storage/keys.js";
@@ -10,8 +8,6 @@ import type { KVStorage } from "./types.js";
 
 const OBSERVATION_TIMEOUT_MS = 500;
 const OBSERVATION_FRESHNESS_MS = 60_000;
-// Only scalar telemetry deadlines survive requests. Weak physical-store ownership
-// and a bounded map prevent agent/config churn from retaining unbounded state.
 const observedUntil = new WeakMap<object, Map<string, number>>();
 const MAX_OBSERVED_AGENTS = 256;
 
@@ -56,7 +52,6 @@ export function observeAgentAdmission(
     for (let attempt = 0; attempt < 2; attempt++) {
       const previous = yield* storageGet(key);
       const seen = timestamp(previous);
-      // Future and recently sampled observations both need no write.
       if (seen && now - Date.parse(seen) < OBSERVATION_FRESHNESS_MS) {
         remember(Date.parse(seen));
         return;

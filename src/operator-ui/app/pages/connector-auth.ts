@@ -215,7 +215,6 @@ const Bound = (h: H, binding: UiCredentialBinding, updatedAt: string | undefined
 const StoredValue = (h: H, stored: { lastFour?: string; updatedAt?: string; binding?: UiCredentialBinding }) =>
   stored.binding ? Bound(h, stored.binding, stored.updatedAt) : Masked(h, stored.lastFour, stored.updatedAt);
 
-/** Which credential fields the open form binds to a secret source, and to which. */
 const FormModel = Schema.Struct({ references: Schema.Record(Schema.String, Schema.String) });
 type FormModel = typeof FormModel.Type;
 

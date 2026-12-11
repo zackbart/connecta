@@ -2,6 +2,7 @@ import { z } from "zod";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
+import { claimConnectorScopeCleanup } from "../src/connector-scope.js";
 import { CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createMetaTools } from "../src/meta-tools.js";
@@ -499,6 +500,31 @@ describe("remoteMcp() credential auth — a value a header cannot carry", () => 
 });
 
 describe("remoteMcp() credential auth — the Test action", () => {
+  it("closes its own probe scope only when no route claimed the cleanup", async () => {
+    serveDownstream();
+    const connector = remoteMcp("down", { url: URL_UNDER_TEST, auth: { type: "credential" } });
+    const close = connector.closeScope!.bind(connector);
+    const closeScope = vi.fn(close);
+    connector.closeScope = closeScope;
+    const registry = makeRegistry([connector], {
+      storage: memoryStorage(),
+      credentialVault: new CredentialVault(memoryStorage(), TEST_VAULT_KEY),
+    });
+    expect(await connector.testCredential!("candidate-secret", registry.contextFor("down", BASE))).toMatchObject({
+      ok: true,
+    });
+    expect(closeScope).toHaveBeenCalledTimes(1);
+    const claimed = registry.contextFor("down", BASE);
+    const release = claimConnectorScopeCleanup(claimed, "down");
+    try {
+      expect(await connector.testCredential!("candidate-secret", claimed)).toMatchObject({ ok: true });
+      expect(closeScope).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      await close(claimed);
+    }
+  });
+
   it.each([
     [true, "pending", false],
     [false, "rejected", false],

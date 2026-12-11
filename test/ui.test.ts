@@ -1,5 +1,5 @@
 import { ownStatus } from "../src/operator-record.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActivityReadPage, ToolCallActivityEvent } from "../src/activity.js";
 import { activityHistory } from "../src/activity.js";
 import { api } from "../src/connectors/api.js";
@@ -1066,6 +1066,9 @@ it("INV-6 INV-8 INV-10: answers a stored detail from the last live read at once,
 });
 
 describe("stored operator status", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   const counted = (overrides: Partial<Connector> = {}) => {
     const calls = { status: 0 };
     const connector: Connector = {
@@ -1107,6 +1110,62 @@ describe("stored operator status", () => {
       expect(stored).toMatchObject({ status: "ok", toolCount: 1 });
       expect(stored.observedAgeMs).toBeGreaterThanOrEqual(0);
       expect(await statusKeys(storage)).toHaveLength(1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-10: shows a stored status for under 120 s, only from a well-formed record of the current generation", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { connector, calls } = counted();
+    const backing = memoryStorage();
+    const expiries: unknown[] = [];
+    const storage: typeof backing = {
+      ...backing,
+      set: async (key, value, opts) => {
+        if (key.endsWith(":status")) expiries.push(opts?.expiresAtMs);
+        return backing.set(key, value, opts);
+      },
+    };
+    const app = createTestConnecta({ connectors: [connector], storage, logger: "silent" });
+    try {
+      expect((await detail(app)).observedAgeMs).toBeUndefined();
+      expect(calls.status).toBe(1);
+      expect(expiries).toEqual([now + 120_000]);
+      const [key] = await statusKeys(backing);
+      const record = JSON.parse((await backing.get(key!))!) as Record<string, unknown>;
+
+      now += 119_999;
+      expect(await detail(app)).toMatchObject({ status: "ok", toolCount: 1, observedAgeMs: 119_999 });
+      expect(calls.status).toBe(1);
+      await backing.set(key!, JSON.stringify(record));
+      now += 1;
+      expect((await detail(app)).observedAgeMs).toBeUndefined();
+      expect(calls.status).toBe(2);
+
+      const fresh = JSON.parse((await backing.get(key!))!) as Record<string, unknown>;
+      await backing.set(key!, JSON.stringify({ ...fresh, state: "error", problem: "connector_timeout" }));
+      expect(await detail(app)).toMatchObject({ status: "error", problem: "connector_timeout", observedAgeMs: 0 });
+      expect(calls.status).toBe(2);
+      const malformed = [
+        JSON.stringify({ ...fresh, v: 2 }),
+        JSON.stringify({ ...fresh, generation: "replaced" }),
+        JSON.stringify({ ...fresh, state: "great" }),
+        JSON.stringify({ ...fresh, problem: "private_problem" }),
+        JSON.stringify({ ...fresh, toolCount: -1 }),
+        JSON.stringify({ ...fresh, toolCount: 1.5 }),
+        JSON.stringify({ ...fresh, observedAt: "soon" }),
+        JSON.stringify({ ...fresh, observedAt: String(fresh.observedAt) }),
+        "not json",
+      ];
+      for (const [index, value] of malformed.entries()) {
+        await backing.set(key!, value);
+        const answer = await detail(app);
+        expect(answer.observedAgeMs, value).toBeUndefined();
+        expect(answer.problem, value).toBeUndefined();
+        expect(calls.status, value).toBe(3 + index);
+      }
     } finally {
       await app.close();
     }
@@ -1307,6 +1366,40 @@ describe("stored operator status", () => {
       expect(await statusKeys(backing)).toHaveLength(1);
     } finally {
       release();
+      await app.close();
+    }
+  });
+
+  it("INV-4 INV-5: answers each viewer of a personal connector from that viewer's own observation", async () => {
+    const states = ["ok", "credential_required"] as const;
+    let probes = 0;
+    const { connector } = counted({
+      authScope: "personal",
+      status: async () => ownStatus({ state: states[probes++]! }),
+    });
+    const app = createTestConnecta({
+      connectors: [connector],
+      storage: memoryStorage(),
+      auth: [
+        fakeClerkAuth({ token: "alice-token", userId: "user_alice" }),
+        fakeClerkAuth({ token: "bob-token", userId: "user_bob" }),
+      ],
+      logger: "silent",
+    });
+    const as = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
+    try {
+      const alice = await detail(app, as("alice-token"), "");
+      const bob = await detail(app, as("bob-token"), "");
+      expect(probes).toBe(2);
+      expect(alice.status).not.toBe(bob.status);
+      const aliceStored = await detail(app, as("alice-token"));
+      const bobStored = await detail(app, as("bob-token"));
+      expect(probes).toBe(2);
+      expect(aliceStored.observedAgeMs).toBeGreaterThanOrEqual(0);
+      expect(bobStored.observedAgeMs).toBeGreaterThanOrEqual(0);
+      expect(aliceStored.status).toBe(alice.status);
+      expect(bobStored.status).toBe(bob.status);
+    } finally {
       await app.close();
     }
   });

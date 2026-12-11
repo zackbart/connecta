@@ -19,6 +19,8 @@ const status = async (): Promise<{ calls: number; peak: number; ids: string[] }>
 it.each(["body", "oauth-jwks", "handshake"])(
   "INV-7: real Clerk SDK/TCP %s cancellation drains two waves of 16 without exceeding admission",
   async (phase) => {
+    const sharedKeyFetch = phase === "oauth-jwks";
+    const upstreamPerWave = sharedKeyFetch ? 1 : 16;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const app = worker
       ? undefined
@@ -71,17 +73,19 @@ it.each(["body", "oauth-jwks", "handshake"])(
       for (let wave = 0; wave < 2; wave++) {
         const callers = Array.from({ length: 16 }, () => new AbortController());
         controllers.push(...callers);
+        let settled = 0;
         const batch = callers.map((caller, i) =>
           start(`oat_${phase}_${wave}_${i}`, caller.signal)
             .then((res) => res.text())
-            .catch(() => undefined),
+            .catch(() => undefined)
+            .finally(() => settled++),
         );
         pending.push(...batch);
         await vi.waitFor(
           async () => {
             const upstream = await status();
-            expect(upstream.calls).toBe((wave + 1) * 16);
-            expect(upstream.ids).toHaveLength(16);
+            expect(upstream.calls).toBe((wave + 1) * upstreamPerWave);
+            expect(upstream.ids).toHaveLength(upstreamPerWave);
           },
           { timeout: 10_000 },
         );
@@ -89,11 +93,20 @@ it.each(["body", "oauth-jwks", "handshake"])(
         expect(busy.status).toBe(503);
         expect(await busy.json()).toMatchObject({ error: { code: "authentication_busy" } });
         callers.forEach((caller) => caller.abort());
+        if (sharedKeyFetch) {
+          await vi.waitFor(() => expect(settled).toBe(worker ? 16 : 15), { timeout: 5000 });
+          expect((await status()).ids).toHaveLength(1);
+          const admitted = await start("");
+          await admitted.text();
+          expect(admitted.status).toBe(401);
+          expect((await status()).ids).toHaveLength(1);
+          await (await nativeFetch(`${origin}/sdk/refuse`)).text();
+        }
         await Promise.all(batch);
         await vi.waitFor(async () => expect((await status()).ids).toHaveLength(0), { timeout: 5000 });
-        expect((await status()).peak).toBe(16);
+        expect((await status()).peak).toBe(upstreamPerWave);
       }
-      expect((await status()).calls).toBe(32);
+      expect((await status()).calls).toBe(2 * upstreamPerWave);
     } finally {
       controllers.forEach((caller) => caller.abort());
       await (await nativeFetch(`${origin}/sdk/release`)).text();

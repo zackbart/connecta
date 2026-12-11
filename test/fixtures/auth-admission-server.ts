@@ -142,6 +142,11 @@ export default async function setup(project: TestProject) {
       res.end(JSON.stringify({ calls: sdkCalls, peak: sdkPeak, ids: [...sdkHeld.keys()] }));
       return;
     }
+    if (req.url === "/sdk/refuse") {
+      sdkHeld.forEach((response) => response.writeHead(503, { "Content-Type": "application/json" }).end("{}"));
+      res.end("{}");
+      return;
+    }
     if (req.url === "/sdk/reset" || req.url === "/sdk/release") {
       sdkHeld.forEach((response) => response.destroy());
       if (req.url === "/sdk/reset") { sdkCalls = 0; sdkPeak = 0; }

@@ -1,11 +1,3 @@
-// Every configuration default, defined once.
-//
-// The schema in src/config.ts applies these when a deployment omits a value,
-// and `describeConfig()` reports them as `source: "default"`. The modules that
-// enforce each bound read the same numbers for the fallbacks their own
-// constructors keep, so a test that builds a Registry or an execute tool
-// directly sees the deployment's defaults rather than a second copy of them.
-
 export const CONFIG_DEFAULTS = {
   authElicitation: true,
   discovery: {
@@ -28,8 +20,6 @@ export const CONFIG_DEFAULTS = {
     maxEmittedBlocks: 32,
     maxHostCalls: 20,
     hostCallTimeoutMs: 15_000,
-    // Below the 60 s MCP clients give one request, leaving time to send a typed
-    // result. See documentation/code-mode.md#cancellation-and-limits.
     watchdogMs: 55_000,
     maxWrites: 10,
     maxResultChars: 24_000,

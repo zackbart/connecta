@@ -1,6 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const visual = "operator-visual.spec.ts";
+const pixelMismatchesRepeatOnRetry = { retries: 0 };
+const traceTheOnlyAttempt = { trace: "retain-on-failure" } as const;
 
 export default defineConfig({
   testDir: "test/browser",
@@ -10,7 +12,6 @@ export default defineConfig({
   snapshotPathTemplate: "{testDir}/{testFilePath}-snapshots/{arg}-{platform}{ext}",
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,
-  // CI keeps an HTML report; the browser job uploads it with test-results/.
   reporter: process.env.CI ? [["line"], ["html", { open: "never" }]] : "line",
   use: {
     ...devices["Desktop Chrome"],
@@ -23,8 +24,6 @@ export default defineConfig({
   },
   projects: [
     { name: "behavior", testIgnore: visual },
-    // A pixel comparison is deterministic: a retry repeats the same mismatch.
-    // With no retry to trace, keep the failed attempt's trace.
-    { name: "visual", testMatch: visual, retries: 0, use: { trace: "retain-on-failure" } },
+    { name: "visual", testMatch: visual, ...pixelMismatchesRepeatOnRetry, use: traceTheOnlyAttempt },
   ],
 });

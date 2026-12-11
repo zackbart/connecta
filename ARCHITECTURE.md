@@ -446,4 +446,9 @@ independent vendor state and physical write ledgers; see
   `--ignore-scripts`, at `http://127.0.0.1:39743/mcp`.
 - `scripts/build-clerk-sdk.mjs` verifies the upstream Clerk version and source
   hash and regenerates the adapter; `check:clerk-sdk` checks freshness.
-  Updating the SDK needs the real-SDK auth tests on Node and Workers.
+  Updating the SDK needs the real-SDK auth tests on Node and Workers. The
+  build replaces the SDK's remote key loader with a call to the per-request
+  `signingKey` and its PEM loader with a refusal, so the SDK's process-wide key
+  map is dropped; `src/auth/clerk-signing-keys.ts` answers from each
+  `clerkAuth` instance's own key set; the "Clerk signing keys" cases in
+  `test/clerk.test.ts` drive the bundled SDK against a fake key endpoint.

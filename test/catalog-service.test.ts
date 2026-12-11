@@ -8,7 +8,7 @@ import { openRequest } from "../src/runtime/call.js";
 import type { ToolDef } from "../src/types.js";
 import { ConnectorCallError } from "../src/errors.js";
 import type { RegistryView } from "../src/registry.js";
-import type { KVStorage } from "../src/types.js";
+import type { Connector, KVStorage } from "../src/types.js";
 import { d1Storage, type D1DatabaseBinding } from "../src/d1.js";
 import { bindDiscoveryEndpoint } from "../src/discovery-health.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
@@ -868,6 +868,84 @@ describe("discovery health across requests", () => {
     expect(state.listings).toBe(1);
     expect(redeployed.page.catalogErrors[0]?.message).toContain("was skipped");
     expect(await storage.list("connector-health:v1:hung:")).toHaveLength(1);
+  });
+
+  it("INV-5: keys health by kind, auth scope and described configuration, describing each connector object once", async () => {
+    const storage = memoryStorage();
+    const listed = async (extra: Partial<Connector>) => {
+      const state = { healthy: false, listings: 0 };
+      await searchOnce(makeRegistry([{ ...hangingConnector("hung", state), ...extra }, healthy], { storage }), {
+        query: "read",
+      });
+      return state.listings;
+    };
+    const endpoint = (path: string) => () => ({
+      source: { kind: "custom" as const },
+      endpoint: { origin: "https://crm.example", path },
+    });
+    expect(await listed({})).toBe(1);
+    expect(await listed({})).toBe(0);
+    expect(
+      await listed({
+        describe: () => {
+          throw new Error("describe failed");
+        },
+      }),
+    ).toBe(0);
+    expect(await listed({ kind: "api" })).toBe(1);
+    expect(await listed({ kind: "api" })).toBe(0);
+    expect(await listed({ authScope: "shared" })).toBe(1);
+    expect(await listed({ describe: endpoint("/one") })).toBe(1);
+    expect(await listed({ describe: endpoint("/one") })).toBe(0);
+    expect(await listed({ describe: endpoint("/two") })).toBe(1);
+    expect(await storage.list("connector-health:v1:hung:")).toHaveLength(5);
+
+    const describe = vi.fn(endpoint("/three"));
+    const state = { healthy: false, listings: 0 };
+    const registry = makeRegistry([{ ...hangingConnector("hung", state), describe }, healthy], { storage });
+    await searchOnce(registry, { query: "read" });
+    const described = describe.mock.calls.length;
+    expect(described).toBeGreaterThan(0);
+    await searchOnce(registry, { query: "read" });
+    await searchOnce(registry, { query: "read" });
+    expect(state.listings).toBe(1);
+    expect(describe).toHaveBeenCalledTimes(described);
+  });
+
+  it("INV-5: keys health by the package version, so an upgrade does not reuse an older version's record", async () => {
+    const storage = memoryStorage();
+    const listedUnder = async (version: string) => {
+      vi.resetModules();
+      vi.doMock("../src/version.js", () => ({ CONNECTA_VERSION: version }));
+      try {
+        const fresh = await import("../src/catalog-service.js");
+        const { makeRegistry: freshRegistry } = await import("./helpers.js");
+        const { openRequest: freshOpen } = await import("../src/runtime/call.js");
+        const { CredentialVault: FreshVault } = await import("../src/credentials.js");
+        const state = { healthy: false, listings: 0 };
+        const service = new fresh.CatalogService(
+          freshRegistry([hangingConnector("hung", state), healthy], {
+            storage,
+            credentialVault: new FreshVault(storage, TEST_VAULT_KEY),
+          }),
+          BASE,
+          { probeTimeoutMs: 300 },
+        );
+        try {
+          await service.search({ query: "read" });
+        } finally {
+          freshOpen(service.requestScope).close();
+        }
+        return state.listings;
+      } finally {
+        vi.doUnmock("../src/version.js");
+        vi.resetModules();
+      }
+    };
+    expect(await listedUnder("1.0.0")).toBe(1);
+    expect(await listedUnder("1.0.0")).toBe(0);
+    expect(await listedUnder("1.0.1")).toBe(1);
+    expect(await storage.list("connector-health:v1:hung:")).toHaveLength(2);
   });
 
   it("INV-4: keeps one admitted endpoint's record from skipping the connector on another", async () => {

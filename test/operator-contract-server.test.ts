@@ -831,6 +831,23 @@ describe("operator contract v2 server", () => {
     }
   });
 
+  it("INV-4: a member sees a shared connector's tools but never its connection, which a personal connector carries", async () => {
+    const { send } = await team();
+    const bob = await read(send, "bob");
+    const connector = (id: string) => bob.connectors.find((c) => c.id === id)!;
+    expect(connector("wiki")).toEqual({
+      id: "wiki",
+      title: "wiki",
+      pools: ["team"],
+      authScope: "shared",
+      tools: [{ address: "wiki.read", classification: "read" }],
+      connection: null,
+      manage: { kind: "none" },
+    });
+    expect(connector("notes")).toMatchObject({ authScope: "personal", connection: { state: "ok" } });
+    expect(connector("mail")).toMatchObject({ authScope: "personal", connection: { state: "auth_required" } });
+  });
+
   it("INV-4 INV-5: the routes accept exactly the actions manage lists, for every kind", async () => {
     const { send, vault } = await team();
     const bob = await read(send, "bob");
