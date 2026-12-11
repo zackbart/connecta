@@ -8,15 +8,6 @@ import { describe, expect, it } from "vitest";
 import { GUEST_FUNCTIONS } from "../src/guest-functions.js";
 import { required } from "./helpers.js";
 
-// Guardrail: the main entry (src/index.ts) must stay Workers-clean and free of
-// optional adapters. Node-only code and provider-specific auth integrations live
-// behind explicit package subpaths and must NOT be reachable from index.ts.
-//
-// Kept dependency-free on purpose: it statically walks the relative-import graph
-// with the TypeScript syntax tree, so imports in embedded Worker source strings
-// are not mistaken for real module edges. node:fs / node:path here in the test
-// are fine — the rule applies to src/, not to this file.
-
 const discoveryModule = new URL("../scripts/providers.mjs", import.meta.url).href;
 const { discoverProviders } = (await import(discoveryModule)) as {
   discoverProviders(root: string): Promise<{ name: string; index: string }[]>;
@@ -27,8 +18,6 @@ const ENTRY = join(SRC, "index.ts");
 
 const FORBIDDEN_NODE_IMPORT = /\bfrom\s+["']node:/;
 const FORBIDDEN_NODE_REQUIRE = /\brequire\(\s*["']node:/;
-// A dynamic import is the one way a node: builtin can reach the Workers-clean
-// entry without matching either pattern above.
 const FORBIDDEN_NODE_DYNAMIC_IMPORT = /\bimport\(\s*["']node:/;
 const FORBIDDEN_NODE_SIDE_EFFECT_IMPORT = /\bimport\s+["']node:/;
 const NODE_BUILTIN_FORMS = [
@@ -38,7 +27,6 @@ const NODE_BUILTIN_FORMS = [
   FORBIDDEN_NODE_SIDE_EFFECT_IMPORT,
 ];
 
-/** Extract relative import/export specifiers (the `"./x.js"` in `from "./x.js"`). */
 function relativeSpecifiers(source: string): string[] {
   const specs: string[] = [];
   const parsed = ts.createSourceFile("imports.js", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -56,7 +44,6 @@ function relativeSpecifiers(source: string): string[] {
   return specs;
 }
 
-/** Resolve an ESM specifier (`./x.js`) to its on-disk TypeScript source. */
 function resolveToTs(fromFile: string, spec: string): string {
   const base = resolve(dirname(fromFile), spec);
   const candidates = base.endsWith(".js") ? [base.slice(0, -3) + ".ts"] : [base + ".ts", join(base, "index.ts"), base];
@@ -68,7 +55,6 @@ function resolveToTs(fromFile: string, spec: string): string {
 
 const graphs = new Map<string, Set<string>>();
 
-/** BFS over the relative-import graph starting at `entry`, walked once per entry. */
 function importGraph(entry: string): Set<string> {
   let graph = graphs.get(entry);
   if (!graph) {
@@ -133,14 +119,11 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
     const nodeTransport = join(SRC, "http", "node-transport.ts");
     expect(graph.has(nodeTransport)).toBe(false);
     expect(importGraph(join(SRC, "worker.ts")).has(nodeTransport)).toBe(false);
-    // Storage adapters are subpaths: SQLite is Node-only, and neither the D1
-    // adapter nor the SQL core it shares rides the root entry.
     expect(graph.has(sqliteStorage)).toBe(false);
     expect(graph.has(deadboltSource)).toBe(false);
     expect(graph.has(d1Storage)).toBe(false);
     expect(graph.has(sqlStorage)).toBe(false);
     expect(graph.has(join(SRC, "storage", "sql-driver.ts"))).toBe(false);
-    // The D1 subpath must stay loadable on Workers.
     for (const file of importGraph(d1Storage)) {
       expect(/from\s+["']node:/.test(readFileSync(file, "utf8")), `${file} via /d1`).toBe(false);
     }
@@ -161,7 +144,6 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       "github-skills.ts",
     ])
       expect(graph.has(join(SRC, file)), file).toBe(false);
-    // The GitHub skill source must stay loadable on Workers.
     for (const file of importGraph(join(SRC, "github-skills.ts")))
       expect(FORBIDDEN_NODE_IMPORT.test(readFileSync(file, "utf8")), `${file} via /github-skills`).toBe(false);
     const withUi = importGraph(join(SRC, "ui.ts"));
@@ -194,9 +176,6 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
   });
 
   it("keeps defineProvider free of both transports, so api() providers carry no MCP graph", () => {
-    // Type-only imports count: the walk is deliberately coarser than the
-    // emitted JavaScript, so a type import cannot become a value import later
-    // without this test noticing.
     const reached = importGraph(join(SRC, "provider.ts"));
     expect(reached.has(join(SRC, "config-schema.ts"))).toBe(true);
     for (const file of reached) {
@@ -278,28 +257,17 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
   });
 });
 
-// Effect is the core's implementation, never its API, and never a license to
-// run fibers from anywhere. These walks hold the lines the Promise edge
-// (src/runtime/run.ts) depends on; see PRINCIPLES.md INV-13.
-
 const RUNNER = join(SRC, "runtime", "run.ts");
 const BROWSER_RUNNER = join(SRC, "operator-ui", "app", "run.ts");
 const BROWSER_ASSETS = join(SRC, "operator-ui", "generated.ts");
-// The root entry may import Effect's core module and nothing else: the
-// area modules such as `effect/http-api` are allowed behind subpaths, where
-// their bytes and any `@stability unstable` API changes are opt-in.
 const ROOT_EFFECT_ALLOWED = new Map([
   [
     "effect",
     "Effect's core module; area modules such as effect/http-api stay behind subpaths, where their bytes and any @stability unstable API are opt-in",
   ],
 ]);
-// Only the edge runner may start a fiber. Anything else that does escapes the
-// caller's signal, the microtask scheduler, and the error mapping, and on
-// Workers a daemon fiber outlives the request that owns it.
 const FIBER_STARTERS = [/\brunFork\b/, /\bforkDaemon\b/];
 
-/** Every module specifier a source file names, type-only imports included. */
 function allSpecifiers(source: string): string[] {
   const specs: string[] = [];
   for (const re of [
@@ -323,9 +291,6 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-// One read and one transpile per file for the whole suite: several walks below
-// cover the same files, and on a loaded host the repeats were the difference
-// between a walk that fits its budget and one that does not.
 const sources = new Map<string, string>();
 function sourceOf(file: string): string {
   let source = sources.get(file);
@@ -337,7 +302,6 @@ function sourceOf(file: string): string {
 }
 
 const stripped = new Map<string, string>();
-/** The source with comments removed, so prose about a rule never trips it. */
 function codeOnly(file: string): string {
   let code = stripped.get(file);
   if (code === undefined) {
@@ -354,7 +318,6 @@ function codeOnly(file: string): string {
   return code;
 }
 
-/** Relative-import closure over test and source files, type imports included. */
 function testGraph(entry: string): Set<string> {
   const visited = new Set<string>();
   const queue = [entry];
@@ -375,9 +338,6 @@ function testGraph(entry: string): Set<string> {
   return visited;
 }
 
-// These are whole-tree static walks, CPU-bound and free of timing behavior: on
-// a loaded host the transpiles alone outran vitest's 5s default. The budget
-// is a hang guard, not a speed assertion.
 describe("Effect boundaries", { timeout: 30_000 }, () => {
   const everySource = sourceFiles(SRC);
 
@@ -419,8 +379,6 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
   });
 
   it("keeps the provider kit out of the root graph", () => {
-    // Its Schema, Stream, and HTTP modules cost about 116 KB gzip, far past
-    // the root cap's headroom; a deployment pays it through a provider entry.
     const kit = join(SRC, "http") + "/";
     for (const file of importGraph(ENTRY)) expect(file.startsWith(kit), `index.ts reaches ${file}`).toBe(false);
   });
@@ -452,7 +410,6 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
   });
 });
 
-// The child runs no server orchestration: only IPC, error identity and the guest.
 describe("QuickJS child import purity", () => {
   it("keeps Effect and server orchestration out of the emitted child graph", () => {
     const graph = importGraph(join(SRC, "executors", "quickjs-child.ts"));

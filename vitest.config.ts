@@ -12,9 +12,6 @@ const EDGE_AUTH_SOURCE = {
 
 const EXCLUDE = ["**/node_modules/**", "**/dist/**", "**/.claude/**", "**/worktrees/**"];
 
-// workerd runs only suites that need real Workers bindings or isolates: D1,
-// the Worker Loader executor, and service-bound Workers. Every other
-// suite runs once, on Node.
 const WORKERS_SUITES = [
   "test/storage-sql-d1.test.ts",
   "test/catalog-cache.test.ts",
@@ -43,8 +40,6 @@ for (const suite of WORKERS_SUITES) {
   }
 }
 
-// Each fixture is a separate bundled module, not a renamed stand-in. In the
-// Worker project it executes inside workerd with the native Loader binding.
 function executorBundles() {
   const sources: Record<string, string> = {
     "virtual:connecta-minified-upstream": 'export { DynamicWorkerExecutor } from "@cloudflare/codemode";',
@@ -72,11 +67,7 @@ function executorBundles() {
   };
 }
 
-// The pool runs Miniflare 5, which cannot take an `external` socket as a
-// Worker's `outboundService` (only as a service binding). Route the Worker's
-// outbound fetches to a forwarding Worker whose binding is that TCP socket, so
-// every request still leaves workerd over TCP to `address`, after the calling
-// Worker's own Request validation and with workerd's own cancellation.
+// Upstream: https://github.com/cloudflare/workers-sdk/blob/miniflare%405.20261129.0-beta/packages/miniflare/src/config/v4-convert.ts#L593-L614 Miniflare 5 converts a Worker's outboundService only to a function, a node handler or a named Worker and throws for an external address, so outbound fetches reach the TCP address through this forwarding Worker's service binding
 function externalOutbound(name: string, address: string) {
   return {
     name,
@@ -88,13 +79,6 @@ function externalOutbound(name: string, address: string) {
   };
 }
 
-// An organization-mode clerkAuth in a Worker of its own, with the Worker
-// example's compatibility settings, so its Backend API fetches meet workerd's
-// own Request validation and each request to it is a separate Worker request
-// (test/clerk-organization-workerd.test.ts). Every outbound fetch it makes
-// goes over TCP, through its outbound Worker, to the Clerk Backend API stand-in. Built once
-// per config load; restart watch mode after editing this fixture or any
-// bundled dependency (including src/auth/clerk.ts).
 let clerkOrganizationScript: Promise<string> | undefined;
 async function clerkOrganizationWorker() {
   const transport: Plugin = {
@@ -125,11 +109,6 @@ async function clerkOrganizationWorker() {
   };
 }
 
-// cloudflareTest resolves its options on every pool worker start, once per
-// test file. Bundle each fixture once per run, off the event loop: a
-// synchronous build there stalls the host serving running tests' imports.
-// This cache lasts until config reload: restart watch mode after changing a
-// fixture entry or any of its bundled dependencies.
 const fixtureBundles = new Map<string, Promise<string>>();
 function fixtureBundle(entry: string, external?: string[]): Promise<string> {
   let text = fixtureBundles.get(entry);
@@ -148,9 +127,6 @@ function fixtureBundle(entry: string, external?: string[]): Promise<string> {
   return text;
 }
 
-// A separate native Worker: requests share no test-request I/O or promises.
-// enable_weak_ref matches the Worker example, so a charge whose work workerd
-// cancelled can be released by the collector (src/auth-admission.ts).
 async function authAdmissionWorker(backend?: string) {
   return {
     name: backend ? "auth-admission-sdk" : "auth-admission",
@@ -164,8 +140,6 @@ async function authAdmissionWorker(backend?: string) {
   };
 }
 
-// The plain Worker export plus named middleware and control entrypoints
-// sharing its isolate.
 async function authAdmissionEntryWorker(name: string, origin: string) {
   return {
     name,
@@ -178,22 +152,12 @@ async function authAdmissionEntryWorker(name: string, origin: string) {
   };
 }
 
-// Miniflare passes these V8 flags to workerd. --expose-gc gives the collection
-// scenarios a forced full collection (test/fixtures/auth-admission/entry.ts):
-// allocation pressure alone left V8 free not to collect for 20 s on CI (#1493).
 const v8Flags = new Set(process.env.MINIFLARE_WORKERD_V8_FLAGS?.split(" ").filter(Boolean));
 process.env.MINIFLARE_WORKERD_V8_FLAGS = [...v8Flags.add("--expose-gc")].join(" ");
 
-// One fresh isolate per collection scenario (test/auth-admission-binding.test.ts):
-// in this harness, objects left unreachable by an earlier scenario's cancelled
-// invocations were seen to keep later ones reachable in the same isolate.
 const AUTH_ADMISSION_ENTRY_ISOLATES = ["middleware", "ended"];
 const bindingName = (key: string) => `AUTH_ADMISSION_${key.toUpperCase().replaceAll("-", "_")}`;
 
-// Overlapping execute_code programs through the real Worker Loader executor
-// (test/executor-requests.test.ts). Each call through its binding is a separate
-// workerd request; host calls fetch the slow fixture route over TCP. The date
-// is past 2025-06-16, where workerd binds async-context frames to requests.
 async function executorRequestsWorker(origin: string) {
   return {
     name: "executor-requests",
@@ -218,17 +182,9 @@ export default defineConfig({
     },
   ],
   test: {
-    // Vitest 5 enables the persistent module cache by default. Under a full
-    // run, @cloudflare/vitest-plugin's workerd runtime exits mid-file when its
-    // modules come from that cache, so every run transforms afresh, as Vitest 4 did.
     fsModuleCache: false,
     projects: [
       {
-        // The deployment shapes are consumer projects: they import the package
-        // by name, and `dist/` does not exist yet when tests run. Point each
-        // specifier at its source module so a suite may run the template's and
-        // the example's configuration directly. The two published subpaths
-        // whose target is not `src/<subpath>.ts` come first.
         resolve: {
           alias: [
             {
@@ -273,31 +229,17 @@ export default defineConfig({
           executorBundles(),
           cloudflareTest(async ({ inject }) => ({
             miniflare: {
-              // Match the Worker example's compatibility date, rejection
-              // reporting, and weak references, plus a Worker Loader so the
-              // guest API contract suite can run against a real Dynamic
-              // Worker executor.
               compatibilityDate: "2025-01-01",
-              // Before 2026-03-03, workerd reports a rejection as unhandled even
-              // when its handler attaches later in the same microtask
-              // checkpoint: an async `then` callback that throws before its
-              // first await, or a pending read of a cancelled internal stream.
-              // Report only what is still unhandled after the checkpoint, as
-              // Node does. A rejection nothing handles still fails the run.
-              // enable_weak_ref exposes FinalizationRegistry, which releases an
-              // authentication charge whose pending work became unreachable.
               compatibilityFlags: [
                 "nodejs_compat",
                 "unhandled_rejection_after_microtask_checkpoint",
                 "enable_weak_ref",
               ],
               workerLoaders: { LOADER: {} },
-              // Native D1 for the SQL and catalog cache contracts.
               d1Databases: ["STORAGE_DB"],
               serviceBindings: {
                 CLERK_ORGANIZATION: "clerk-organization",
                 SQL_LIFETIMES: "sql-lifetimes",
-                // A first-party MCP downstream whose identity entrypoint only a binding reaches.
                 NOTES_MCP: { name: "notes-mcp", entrypoint: "connecta" },
                 NOTES_PUBLIC: "notes-mcp",
                 NOTES_RPC: { name: "notes-mcp", entrypoint: "NotesRpc" },

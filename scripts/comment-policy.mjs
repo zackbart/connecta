@@ -559,6 +559,4 @@ export const PENDING = [
   "src/sent-secrets.ts",
   "src/worker.ts",
   "test/provider-conventions.test.ts",
-  "test/purity.node.test.ts",
-  "vitest.config.ts",
 ];
