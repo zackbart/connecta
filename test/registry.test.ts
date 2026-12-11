@@ -534,6 +534,119 @@ describe("operator log lines quote deployment names", () => {
     ]);
   });
 
+  const quoting = [
+    { code: 0x7e },
+    { code: 0x7f, escape: "\\u007f", control: true },
+    { code: 0x85, escape: "\\u0085", control: true },
+    { code: 0x9f, escape: "\\u009f", control: true },
+    { code: 0xa0 },
+    { code: 0xad, escape: "\\u00ad" },
+    { code: 0xe9 },
+    { code: 0x200b, escape: "\\u200b" },
+    { code: 0x2027 },
+    { code: 0x2028, escape: "\\u2028" },
+    { code: 0x2029, escape: "\\u2029" },
+    { code: 0x202a, escape: "\\u202a" },
+    { code: 0x202e, escape: "\\u202e" },
+    { code: 0x202f },
+    { code: 0x2066, escape: "\\u2066" },
+    { code: 0x2069, escape: "\\u2069" },
+    { code: 0xfeff, escape: "\\ufeff" },
+    { code: 0xe0041, escape: "\\udb40\\udc41" },
+    { code: 0x1f600 },
+  ].map(({ code, escape, control = false }) => {
+    const character = String.fromCodePoint(code);
+    return { character, quoted: escape ?? character, control };
+  });
+  const nameWith = (character: string) => `a${character}b`;
+
+  it("escapes every control, format and separator character in a dormant classification override name", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry([service([{ name: "real" }])], {
+      classification: { svc: Object.fromEntries(quoting.map(({ character }) => [nameWith(character), "read"])) },
+      logger,
+    });
+    await registry.getTools("svc", BASE);
+    expect(lines).toEqual(
+      quoting.map(({ quoted }) => ({
+        level: "warn",
+        text: `classification override "svc.a${quoted}b" is dormant because the runtime catalog lists no such tool`,
+      })),
+    );
+  });
+
+  it("escapes every control, format and separator character in a classification override the connector's write declaration outranks", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry(
+      [service(quoting.map(({ character }) => ({ name: nameWith(character), annotations: { readOnlyHint: false } })))],
+      {
+        classification: { svc: Object.fromEntries(quoting.map(({ character }) => [nameWith(character), "read"])) },
+        logger,
+      },
+    );
+    await registry.getTools("svc", BASE);
+    expect(lines).toEqual(
+      quoting.map(({ quoted, control }) => ({
+        level: "warn",
+        text: control
+          ? `classification override "svc.a${quoted}b" is dormant because the runtime catalog lists no such tool`
+          : `classification override "svc.a${quoted}b" to "read" is not applied because the connector declares this tool a write; it stays a write. "read-repeatable" serves it as a read and accepts that hosts may repeat it`,
+      })),
+    );
+  });
+
+  it("escapes every format and separator character in an unreachable grant, and names no grant that holds a control character", async () => {
+    for (const { character, quoted, control } of quoting) {
+      const { logger, lines } = recordingLogger();
+      const registry = makeRegistry([service([{ name: "real" }])], { logger });
+      await registry
+        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([nameWith(character)])]]) })
+        .getTools("svc", BASE);
+      expect(lines, quoted).toEqual([
+        {
+          level: "warn",
+          text: control
+            ? '[connecta] pool tool grant is unreachable {"connector":"svc"}'
+            : `a pool grants "svc.a${quoted}b" but connector "svc" lists no such tool; the grant is unreachable`,
+        },
+      ]);
+    }
+  });
+
+  it("escapes every format and separator character in a static tool's convention warnings, and refuses a static tool name that holds a control character", () => {
+    for (const { character, quoted, control } of quoting) {
+      const { logger, lines } = recordingLogger();
+      const build = () =>
+        makeRegistry(
+          [
+            connectorWith({
+              id: "svc",
+              kind: "mcp",
+              description: "Service",
+              staticTools: [{ name: nameWith(character) }],
+              call: async () => null,
+            }),
+          ],
+          { logger },
+        );
+      if (control) {
+        expect(build, quoted).toThrow('Connector("svc").staticTools[0].name contains a control character.');
+        continue;
+      }
+      build();
+      expect(lines, quoted).toEqual([
+        {
+          level: "warn",
+          text: `[connecta] tool "svc.a${quoted}b" has no description — add one (convention: imperative one-liner, e.g. "Send an email via Resend")`,
+        },
+        {
+          level: "warn",
+          text: `[connecta] tool "svc.a${quoted}b" has no inputSchema — add one (convention: { type: "object" } with a description on every property)`,
+        },
+      ]);
+    }
+  });
+
   it("warns about an unreachable grant again only once 1,024 newer ones have pushed it out", async () => {
     const { logger, lines } = recordingLogger();
     const registry = makeRegistry([service([])], { logger });

@@ -7,6 +7,19 @@ export function hasControlCharacters(name: string): boolean {
   return false;
 }
 
+const CONTROL_FORMAT_OR_SEPARATOR = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+const unicodeEscapes = (text: string): string =>
+  text
+    .split("")
+    .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+    .join("");
+
+/** A name as a JSON string for a log line, with every control, format and separator character as a `\uXXXX` escape. */
+export function quotedForLogLine(name: string): string {
+  return JSON.stringify(name).replace(CONTROL_FORMAT_OR_SEPARATOR, unicodeEscapes);
+}
+
 /** Refuse static configuration before errors or warnings can render its names. */
 export function assertStaticToolNames(tools: readonly { name: string }[], path: string): void {
   for (const [index, tool] of tools.entries()) {

@@ -92,7 +92,7 @@ import {
   stashExpiryKeys,
   stashLedgerKeys,
 } from "./storage/keys.js";
-import { assertStaticToolNames, hasControlCharacters } from "./tool-name.js";
+import { assertStaticToolNames, hasControlCharacters, quotedForLogLine } from "./tool-name.js";
 import { assertListedHeaderDeclarations, hasInvalidHeaderDeclaration } from "./header-declarations.js";
 import {
   carryToolClassification,
@@ -769,9 +769,8 @@ export class Registry implements RegistryView {
       logFailure(this.opts.logger, "pool tool grant is unreachable", failureRecord({ connector: connectorId }));
       return;
     }
-    const quoted = JSON.stringify(key).replace(/[\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16)}`);
     this.opts.logger.warn(
-      `a pool grants ${quoted} but connector "${connectorId}" lists no such tool; the grant is unreachable`,
+      `a pool grants ${quotedForLogLine(key)} but connector "${connectorId}" lists no such tool; the grant is unreachable`,
     );
   }
 
@@ -833,15 +832,15 @@ export class Registry implements RegistryView {
         );
       }
       for (const t of c.staticTools ?? []) {
-        const address = `${c.id}.${t.name}`;
+        const address = quotedForLogLine(`${c.id}.${t.name}`);
         if (!t.description) {
           logger.warn(
-            `[connecta] tool "${address}" has no description — add one (convention: imperative one-liner, e.g. "Send an email via Resend")`,
+            `[connecta] tool ${address} has no description — add one (convention: imperative one-liner, e.g. "Send an email via Resend")`,
           );
         }
         if (!t.inputSchema) {
           logger.warn(
-            `[connecta] tool "${address}" has no inputSchema — add one (convention: { type: "object" } with a description on every property)`,
+            `[connecta] tool ${address} has no inputSchema — add one (convention: { type: "object" } with a description on every property)`,
           );
         }
       }
@@ -1431,10 +1430,7 @@ export class Registry implements RegistryView {
       if (!tool && staticCatalog) {
         throw new Error(`ConnectaConfig.classification: connector "${id}" has no tool "${name}"`);
       }
-      const quoted = JSON.stringify(`${id}.${name}`).replace(
-        /[\u2028\u2029]/g,
-        (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
-      );
+      const quoted = quotedForLogLine(`${id}.${name}`);
       if (tool) {
         const reports = staticCatalog ? !runtime && this.opts.constructionChecks !== false : true;
         if (override === "read" && reports && sourceDeclaresWrite(tool)) {
