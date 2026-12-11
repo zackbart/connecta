@@ -1,11 +1,12 @@
 import { Validator, type Schema } from "@cfworker/json-schema";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { callerOf } from "../src/connector-caller.js";
 import { api } from "../src/connectors/api.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { CredentialVault } from "../src/credentials.js";
 import { buildSandboxProviders } from "../src/execute.js";
+import { InvocationFailure } from "../src/invocation-failure.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { sentSecretsFor, sentSecretsForRequest } from "../src/sent-secrets.js";
 import {
@@ -40,6 +41,9 @@ const BASE = "https://connecta.test";
 const URI = "skill://vendor/review/SKILL.md";
 const TEXT = "---\nname: review\ndescription: Review changes.\n---\n\nReview bytes.\r\n";
 const DIGEST = "sha256:" + "a".repeat(64);
+afterEach(() => {
+  vi.useRealTimers();
+});
 function guided(id: string, required = false): Connector {
   return api(id, { usageGuide: { content: `# ${id}\n\nRead ${id}.\n`, required }, tools: [] });
 }
@@ -343,6 +347,28 @@ it("INV-7: cancels bounded skill work and closes its owned connector scope", asy
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("L3: bounds a guest skill lookup by hostCallTimeoutMs and names skill lookup as the stage it timed out in", async () => {
+  vi.useFakeTimers();
+  const remote = downstream("remote", { list: () => new Promise(() => {}) });
+  const guest = (
+    await buildSandboxProviders(makeRegistry([remote]), BASE, silentLogger, undefined, { hostCallTimeoutMs: 7 })
+  )[0]!.fns;
+  let failure: InvocationFailure | undefined;
+  void guest.skill!(downstreamSkillUri("remote", URI)).catch((error: InvocationFailure) => {
+    failure = error;
+  });
+  await vi.advanceTimersByTimeAsync(6);
+  expect(failure).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(failure).toBeInstanceOf(InvocationFailure);
+  expect(failure!.details).toEqual({
+    code: "timeout",
+    message: 'Operation "connecta.skill" timed out during skill lookup after 7ms (effective deadline 7ms).',
+    retryable: true,
+    details: { operation: "connecta.skill", stage: "skill lookup", elapsedMs: 7, deadlineMs: 7 },
+  });
 });
 
 it("INV-5 INV-6: preserves downstream bytes and manifests except sent credential echoes", async () => {

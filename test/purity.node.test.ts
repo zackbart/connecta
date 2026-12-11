@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { GUEST_FUNCTIONS } from "../src/guest-functions.js";
 import { required } from "./helpers.js";
 
 // Guardrail: the main entry (src/index.ts) must stay Workers-clean and free of
@@ -237,6 +238,28 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
           expect(pattern.test(source), `${file} via ${deploy}`).toBe(false);
       }
     }
+  });
+
+  it("keeps the guest function list import-free data with no implementation", () => {
+    const file = join(SRC, "guest-functions.ts");
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
+    const modules: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier)
+        modules.push(node.getText(source));
+      else if (
+        ts.isImportEqualsDeclaration(node) ||
+        ts.isImportTypeNode(node) ||
+        (ts.isCallExpression(node) &&
+          (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+            (ts.isIdentifier(node.expression) && node.expression.text === "require")))
+      )
+        modules.push(node.getText(source));
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(modules).toEqual([]);
+    expect(JSON.parse(JSON.stringify(GUEST_FUNCTIONS))).toStrictEqual(GUEST_FUNCTIONS);
   });
 });
 

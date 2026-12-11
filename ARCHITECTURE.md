@@ -357,7 +357,9 @@ provider standard's S7 check refuses a spelled-out meta-tool name in provider
 code.
 
 **Guest functions.** `GUEST_FUNCTIONS` in `src/guest-functions.ts` is the one
-list; its type documents each budget class. To add one, add the entry, the
+list; each entry's `budget` class decides how `src/execute.ts` counts it, and
+`test/execute.test.ts` refuses a class other than `hostCall` that reaches a
+connector. To add one, add the entry, the
 member in `GuestApi` (`src/guest-types.ts`), the binding in `src/execute.ts`
 and cases in `test/guest-contract-cases.ts`; typecheck and the package-surface
 declaration test fail until they agree.
