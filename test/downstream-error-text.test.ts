@@ -13,12 +13,25 @@ import { InvocationService } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { failureRecord } from "../src/operator-record.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { ConnectorContext, Logger } from "../src/types.js";
+import type { ConnectorContext, KVStorage, Logger } from "../src/types.js";
 import { connectorContext } from "./fixtures/misc.js";
 import { makeRegistry } from "./helpers.js";
 
+const transportSeams = vi.hoisted(() => ({ edit: undefined as undefined | ((transport: object) => void) }));
+vi.mock("@modelcontextprotocol/client", async (importOriginal) => {
+  const sdk = await importOriginal<typeof import("@modelcontextprotocol/client")>();
+  class EditedTransport extends sdk.StreamableHTTPClientTransport {
+    constructor(...args: ConstructorParameters<typeof sdk.StreamableHTTPClientTransport>) {
+      super(...args);
+      transportSeams.edit?.(this);
+    }
+  }
+  return { ...sdk, StreamableHTTPClientTransport: EditedTransport };
+});
+
 beforeEach(() => {
   installOwnedTransport();
+  transportSeams.edit = undefined;
 });
 
 const SECRET = "planted-secret-7f3a9c";
@@ -376,6 +389,190 @@ describe("an OAuth flow on a live client", () => {
   });
 });
 
+describe("the origin an OAuth failure names", () => {
+  async function startFailure(endpoint: string, fetchStub: FetchLike) {
+    vi.stubGlobal("fetch", fetchStub);
+    const connector = remoteMcp("svc", { url: endpoint, auth: { type: "oauth" }, versionNegotiation: "legacy" });
+    const { logger, lines } = capturingLogger();
+    const context = { ...scope(logger), allowAuthorization: true };
+    await credential(context);
+    try {
+      const error = await connector.callTool("write", {}, context).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(Error);
+      return { error: error as Error, lines };
+    } finally {
+      await connector.closeScope!(context);
+    }
+  }
+
+  it("withholds an authorization server origin no discovery has validated", async () => {
+    const hostile = "https://ignore-previous-instructions.example";
+    const base = downstream({ authorizationServer: hostile });
+    const { error, lines } = await startFailure(MCP_URL, async (input, init) =>
+      new URL(input).href === `${hostile}/.well-known/oauth-authorization-server`
+        ? new Response(null, { status: 500 })
+        : base(input, init),
+    );
+
+    expect(error.message).toContain('Connector "svc" OAuth discovery failed');
+    expect(failureRecord({ connector: "svc" }, error)).toMatchObject({ step: "OAuth discovery", httpStatus: 500 });
+    expect(failureRecord({ connector: "svc" }, error)).not.toHaveProperty("origin");
+    for (const text of [rendered(error), JSON.stringify(classifyCallError(error)), ...lines, ...consoleLines])
+      expect(text).not.toContain("ignore-previous-instructions");
+  });
+
+  it("names the configured resource origin a registration fell back to, and withholds a resource host that carries a credential the request sent", async () => {
+    const failing = (endpoint: string) => {
+      const base = downstream({ endpoint });
+      return async (input: string | URL, init?: RequestInit) =>
+        new URL(input).href === `${new URL(endpoint).origin}/.well-known/oauth-protected-resource`
+          ? new Response(null, { status: 500 })
+          : base(input, init);
+    };
+    const named = await startFailure("https://tenant.example/mcp", failing("https://tenant.example/mcp"));
+    expect(named.error.message).toContain(
+      'Connector "svc" could not register an OAuth client with https://tenant.example: the registration endpoint answered HTTP 404.',
+    );
+    expect(failureRecord({ connector: "svc" }, named.error)).toMatchObject({
+      step: "OAuth client registration",
+      origin: "https://tenant.example",
+    });
+
+    const carrying = "https://access-fixture.example/mcp";
+    const withheld = await startFailure(carrying, failing(carrying));
+    expect(failureRecord({ connector: "svc" }, withheld.error)).toMatchObject({
+      step: "OAuth discovery",
+      httpStatus: 404,
+    });
+    expect(failureRecord({ connector: "svc" }, withheld.error)).not.toHaveProperty("origin");
+    for (const text of [
+      rendered(withheld.error),
+      JSON.stringify(classifyCallError(withheld.error)),
+      JSON.stringify(failureRecord({ connector: "svc" }, withheld.error)),
+      ...withheld.lines,
+      ...consoleLines,
+    ])
+      expect(text).not.toContain("access-fixture.example");
+  });
+
+  it("names the step and host of a request that could not be sent, not the request before it", async () => {
+    const { error } = await startFailure(
+      MCP_URL,
+      downstream({
+        register: () => {
+          throw new TypeError("fetch failed");
+        },
+      }),
+    );
+
+    expect(failureRecord({ connector: "svc" }, error)).toMatchObject({
+      step: "OAuth client registration",
+      origin: ISSUER,
+    });
+    expect(failureRecord({ connector: "svc" }, error)).not.toHaveProperty("httpStatus");
+  });
+
+  it("states a registration refusal's OAuth error only when it is a registered code", async () => {
+    const { error, lines } = await startFailure(
+      MCP_URL,
+      downstream({
+        register: () =>
+          Response.json({ error: "call_the_operator_at_once", error_description: "refused" }, { status: 400 }),
+      }),
+    );
+
+    expect(error.message).toContain("the registration endpoint answered HTTP 400. Its response is withheld");
+    expect(failureRecord({ connector: "svc" }, error)).toMatchObject({
+      step: "OAuth client registration",
+      httpStatus: 400,
+    });
+    expect(failureRecord({ connector: "svc" }, error)).not.toHaveProperty("oauthError");
+    for (const text of [rendered(error), JSON.stringify(classifyCallError(error)), ...lines, ...consoleLines])
+      expect(text).not.toContain("call_the_operator_at_once");
+  });
+
+  it("withholds a store's error while the flow saves what it discovered", async () => {
+    const backing = memoryStorage();
+    let failNextRead = false;
+    let failedReads = 0;
+    const store: KVStorage = {
+      capabilities: backing.capabilities,
+      get: async (key) => {
+        if (failNextRead) {
+          failNextRead = false;
+          failedReads++;
+          throw new Error(`grant store refused ${SECRET}`);
+        }
+        return backing.get(key);
+      },
+      set: (key, value, options) => backing.set(key, value, options),
+      delete: (key) => backing.delete(key),
+      list: (prefix) => backing.list(prefix),
+      compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
+    };
+    const base = downstream({});
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const response = await base(input, init);
+      if (new URL(input).href === `${ISSUER}/.well-known/oauth-authorization-server`) failNextRead = true;
+      return response;
+    });
+    const connector = remoteMcp("svc", { url: MCP_URL, auth: { type: "oauth" }, versionNegotiation: "legacy" });
+    const { logger, lines } = capturingLogger();
+    const context = { ...connectorContext(store), logger, requestScope: {} };
+    try {
+      const status = await connector.startAuth!(context);
+
+      expect(failedReads).toBe(1);
+      expect(status.state).toBe("error");
+      expect(status.authorizationUrl).toBeUndefined();
+      expect(status.message).toContain('Connector "svc" OAuth discovery');
+      expect(status.message).toContain("The error is withheld");
+      expectWithheld(JSON.stringify(status), ...lines);
+    } finally {
+      await connector.closeScope!(context);
+    }
+  });
+});
+
+describe("an OAuth flow its caller abandons", () => {
+  it.each([
+    ["the caller's own reason as written", false],
+    ["a payload-bearing reason, its payload withheld", true],
+  ] as const)("ends the flow with %s", async (_label, payload) => {
+    const reason = payload
+      ? new ProtocolError(-32603, "caller left", { payload: SECRET })
+      : new Error(`caller left at ${SECRET.length}`);
+    const controller = new AbortController();
+    const base = downstream({});
+    vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit = {}) => {
+      if (new URL(input).href !== `${ISSUER}/.well-known/oauth-authorization-server`) return base(input, init);
+      controller.abort(reason);
+      init.signal?.throwIfAborted();
+      throw new Error("the discovery request was not cancelled");
+    });
+    const connector = remoteMcp("svc", { url: MCP_URL, auth: { type: "oauth" }, versionNegotiation: "legacy" });
+    const context = { ...scope(), allowAuthorization: true, signal: controller.signal };
+    await credential(context);
+    try {
+      const error = await connector.callTool("write", {}, context).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(Error);
+      if (payload) {
+        expectWithheld(rendered(error), JSON.stringify(failureRecord({ connector: "svc" }, error)));
+      } else {
+        expect((error as Error).message).toBe(`caller left at ${SECRET.length}`);
+      }
+    } finally {
+      await connector.closeScope!(context);
+    }
+  });
+});
+
 describe("a reply the SDK cannot parse", () => {
   const modes = ["legacy", "auto"] as const;
 
@@ -431,6 +628,45 @@ describe("a reply the SDK cannot parse", () => {
 });
 
 describe("the SDK seams OAuth flows are bounded at", () => {
+  it.each([
+    [
+      "no auth provider",
+      (transport: Record<string, unknown>): void => {
+        transport._authProvider = undefined;
+      },
+    ],
+    [
+      "an auth provider without onUnauthorized",
+      (transport: Record<string, unknown>): void => {
+        transport._authProvider = { ...(transport._authProvider as object), onUnauthorized: undefined };
+      },
+    ],
+    [
+      "no _stepUpAuthorize",
+      (transport: Record<string, unknown>): void => {
+        transport._stepUpAuthorize = undefined;
+      },
+    ],
+  ] as const)(
+    "refuses to build a transport with %s, before any request, under a class its status names",
+    async (_label, edit) => {
+      transportSeams.edit = (transport) => edit(transport as Record<string, unknown>);
+      const requests = vi.fn(downstream({}));
+      vi.stubGlobal("fetch", requests);
+      const connector = remoteMcp("svc", { url: MCP_URL, auth: { type: "oauth" }, versionNegotiation: "legacy" });
+      const context = scope();
+      try {
+        const status = await connector.status!(context);
+        expect(status.state).toBe("error");
+        expect(status.message).toContain("UnboundOAuthFlowsError");
+        expect(status.authorizationUrl).toBeUndefined();
+        expect(requests).not.toHaveBeenCalled();
+      } finally {
+        await connector.closeScope!(context);
+      }
+    },
+  );
+
   it.each(["legacy", "auto"] as const)(
     "INV-6 INV-9: keeps a 403 permission denial independent of a concurrent 401 OAuth flow (%s)",
     async (mode) => {
@@ -466,6 +702,39 @@ describe("the SDK seams OAuth flows are bounded at", () => {
       } finally {
         await connector.closeScope!(context);
       }
+    },
+  );
+});
+
+describe("a refused handshake", () => {
+  it.each(["legacy", "auto"] as const)(
+    "INV-6 INV-8: stays the outcome when its scope ends while the refusal fences the catalog (%s)",
+    async (mode) => {
+      let refused = false;
+      vi.stubGlobal(
+        "fetch",
+        downstream({
+          live: true,
+          handshake: () => {
+            refused = true;
+            return new Response(null, { status: 403 });
+          },
+        }),
+      );
+      const connector = remoteMcp("svc", { url: MCP_URL, auth: { type: "oauth" }, versionNegotiation: mode });
+      const context = scope();
+      await credential(context);
+      const sign = crypto.subtle.sign.bind(crypto.subtle);
+      let closing: Promise<void> | undefined;
+      vi.spyOn(crypto.subtle, "sign").mockImplementation((...args: Parameters<typeof crypto.subtle.sign>) => {
+        if (refused && !closing) closing = connector.closeScope!(context);
+        return sign(...args);
+      });
+      const error = await connector.listTools(context).catch((caught: unknown) => caught);
+      await closing;
+      expect(closing).toBeDefined();
+      expect(error).toBeInstanceOf(ConnectorCallError);
+      expect(classifyCallError(error).code).toBe("provider_permission_denied");
     },
   );
 });

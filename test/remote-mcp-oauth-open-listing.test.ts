@@ -229,6 +229,64 @@ describe("remoteMcp() OAuth when the downstream lists without authorization, as 
     },
   );
 
+  it("reports a start healthy, handing out no consent, when its unchallenged flow authorizes without one", async () => {
+    const server = openListing({ refreshTokens: ["refresh-carried"] });
+    const storage = memoryStorage();
+    const client = { value: { client_id: "client-0", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" } };
+    await seedGrant(storage, { issuer, client });
+    const c = connector();
+    const ctx = scope(storage);
+    onTestFinished(() => c.closeScope?.(ctx));
+    expect(await c.status!(ctx)).toMatchObject({ state: "auth_required" });
+    const served = globalThis.fetch;
+    let carried = false;
+    vi.stubGlobal("fetch", (async (input, init) => {
+      if (!carried && new URL(String(input)).href === resourceMetadataUrl) {
+        carried = true;
+        await seedGrant(storage, {
+          issuer,
+          client,
+          tokens: { access_token: "access-carried", token_type: "Bearer", refresh_token: "refresh-carried" },
+        });
+      }
+      return served(input, init);
+    }) satisfies FetchLike);
+
+    const started = await c.startAuth!(ctx);
+
+    expect(carried).toBe(true);
+    expect(started).toEqual({ state: "ok", message: "Already authorized \u2014 connection is healthy." });
+    expect(server.counts).toEqual({ register: 0, token: 1, refresh: 1 });
+    expect(await storage.list(oauthFlowKeys.prefix)).toEqual([]);
+  });
+
+  it("fails an unchallenged start whose resource metadata answer passes its bound, sending nothing more", async () => {
+    const server = openListing();
+    const storage = memoryStorage();
+    const c = connector();
+    const ctx = scope(storage);
+    onTestFinished(() => c.closeScope?.(ctx));
+    const served = globalThis.fetch;
+    const sent: string[] = [];
+    let oversizedAt: number | undefined;
+    vi.stubGlobal("fetch", (async (input, init) => {
+      const href = new URL(input instanceof Request ? input.url : String(input)).href;
+      sent.push(href);
+      if (href !== resourceMetadataUrl) return served(input, init);
+      oversizedAt = sent.length;
+      return new Response("{}", { headers: { "content-type": "application/json", "content-length": "131073" } });
+    }) satisfies FetchLike);
+
+    const started = await c.startAuth!(ctx);
+
+    expect(started.state).toBe("error");
+    expect(started.authorizationUrl).toBeUndefined();
+    expect(started.message).toContain('Connector "svc" OAuth discovery answered with more than 131072 bytes');
+    expect(sent.slice(required(oversizedAt))).toEqual([]);
+    expect(server.counts).toEqual({ register: 0, token: 0, refresh: 0 });
+    expect(await storage.list(oauthFlowKeys.prefix)).toEqual([]);
+  });
+
   it("keeps status passive after startAuth in the same request scope (#1120)", async () => {
     const server = openListing();
     const storage = memoryStorage();
@@ -662,6 +720,7 @@ describe("remoteMcp() OAuth when the downstream lists without authorization, as 
     const started = await c.startAuth!(ctx);
 
     expect(started.state).toBe("auth_required");
+    expect(typeof started.authorizationUrl).toBe("string");
     expect(started.authorizationUrl).toMatch(new RegExp(`^${issuer}/authorize\\?`));
   });
 

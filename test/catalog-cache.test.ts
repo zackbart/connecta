@@ -1117,6 +1117,24 @@ describe("SQL-backed SDK catalog cache", NODE, () => {
     },
   );
 
+  it("INV-10: a listing that takes its peeked catalog is fresh until the stored expiry, as a direct read is", async () => {
+    const f = await fixture({ ttl: 1_000 });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    await f.read(f.registry());
+    expect(f.listings()).toBe(1);
+    const fresh = f.registry();
+    const requestScope = {};
+    const peek = required(await f.viewFor(fresh).peekCatalog(f.id, BASE, requestScope));
+    now = peek.expiresAt - 1;
+    const tools = await f.read(fresh, "a", "one", requestScope);
+    expect(tools.map((tool) => tool.name)).toEqual(["read"]);
+    expect(f.listings()).toBe(1);
+    expect(catalogIsFresh(tools)).toBe(true);
+    now = peek.expiresAt;
+    expect(catalogIsFresh(tools)).toBe(false);
+  });
+
   it.each([
     { ttl: 1, min: 2, max: 4, expected: 2_000 },
     { ttl: 50_000, min: 2, max: 4, expected: 4_000 },
@@ -4352,6 +4370,93 @@ describe("pre-connect cached catalogs", NODE, () => {
     expect(downstream.requests.filter((method) => method === "server/discover")).toHaveLength(2);
   });
 
+  const oauth = (auth: Record<string, unknown> = {}) => ({ auth: { type: "oauth", ...auth } });
+  const staticClient = (client: Record<string, unknown>) =>
+    oauth({ client: { issuer: "https://crm.test", clientId: "connecta", ...client } });
+  it.each([
+    [
+      "static header value",
+      { auth: { type: "headers", headers: { Authorization: `Bearer ${TOKEN_A}` } } },
+      { auth: { type: "headers", headers: { Authorization: `Bearer ${TOKEN_B}` } } },
+    ],
+    ["resource header value", { headers: { "X-Tenant": "alpha" } }, { headers: { "X-Tenant": "beta" } }],
+    ["auth type", { auth: { type: "credential" } }, { auth: { type: "request", token: async () => TOKEN_A } }],
+    ["auth scope", { auth: { type: "credential" } }, { auth: { type: "credential" }, authScope: "personal" }],
+    ["credential header", { auth: { type: "credential" } }, { auth: { type: "credential", header: "X-Api-Key" } }],
+    ["credential scheme", { auth: { type: "credential" } }, { auth: { type: "credential", scheme: "Token" } }],
+    ["redirect policy", {}, { redirects: "same-origin" }],
+    ["version negotiation mode", {}, { versionNegotiation: "legacy" }, { negotiates: false }],
+    [
+      "client metadata document",
+      oauth({ clientMetadataUrl: "https://clients.test/crm/a.json" }),
+      oauth({ clientMetadataUrl: "https://clients.test/crm/b.json" }),
+    ],
+    ["static client issuer", staticClient({}), staticClient({ issuer: "https://crm.test/tenant" })],
+    ["static client id", staticClient({}), staticClient({ clientId: "connecta-b" })],
+    [
+      "static client secret",
+      staticClient({ clientSecret: "secret-a-0123456789abcdef" }),
+      staticClient({ clientSecret: "secret-b-0123456789abcdef" }),
+    ],
+    ["OAuth scope", oauth({ scope: "read" }), oauth({ scope: "read write" })],
+    ["stored credential", { auth: { type: "credential" } }, { auth: { type: "credential" } }, { credential: TOKEN_B }],
+    ["grant epoch", oauth(), oauth(), { epoch: "v3:reauthorized" }],
+    ["base URL", oauth(), oauth(), { base: "https://connecta-b.test" }],
+    ["OAuth client name", oauth(), oauth(), { clientName: "assistant" }],
+  ] as const)(
+    "INV-4 INV-5: a changed %s reads neither the previous catalog nor its verdict, and restoring it reuses its own",
+    async (
+      _change,
+      a,
+      b,
+      context: { base?: string; clientName?: string; negotiates?: boolean; credential?: string; epoch?: string } = {},
+    ) => {
+      const store = await storage();
+      const vault = new CredentialVault(store, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+      const downstream = legacyDownstream("crm");
+      vi.stubGlobal("fetch", downstream.fetch);
+      const id = `crm_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      const stored = async (changed: boolean) => {
+        await vault.set(id, (changed && context.credential) || TOKEN_A, "operator");
+        await seedGrant(
+          store,
+          { issuer: "https://crm.test", tokens: { access_token: TOKEN_B, token_type: "Bearer" } },
+          (changed && context.epoch) || "v3:seeded",
+          scopes.connector(id),
+        );
+      };
+      const search = async (options: object, changed = false) => {
+        await stored(changed);
+        const connector = remoteMcp(id, { url: "https://crm.test/mcp", ...options } as Parameters<typeof remoteMcp>[1]);
+        const base = (changed && context.base) || BASE;
+        const registry = new Registry([connector], {
+          storage: store,
+          logger: silentLogger,
+          credentialVault: vault,
+          ...(changed && context.clientName ? { oauthClientName: context.clientName } : {}),
+        });
+        const requestScope = {};
+        try {
+          return names(await new CatalogService(registry, base, { requestScope }).search({ query: "read" }));
+        } finally {
+          await connector.closeScope!(registry.contextFor(id, base, requestScope));
+        }
+      };
+      const counts = () => ({
+        negotiations: downstream.requests.filter((method) => method === "server/discover").length,
+        listings: downstream.listings(),
+      });
+      expect(await search(a)).toEqual(["crm_read"]);
+      expect(await search(a)).toEqual(["crm_read"]);
+      expect(counts()).toEqual({ negotiations: 1, listings: 1 });
+      const negotiations = context.negotiates === false ? 1 : 2;
+      expect(await search(b, true)).toEqual(["crm_read"]);
+      expect(counts()).toEqual({ negotiations, listings: 2 });
+      expect(await search(a)).toEqual(["crm_read"]);
+      expect(counts()).toEqual({ negotiations, listings: 2 });
+    },
+  );
+
   it("INV-8: an invalidated catalog connects and lists again", async () => {
     const d = await deployment();
     await d.search();
@@ -4407,6 +4512,51 @@ describe("pre-connect cached catalogs", NODE, () => {
     expect([downstream.handshakes(), downstream.listings()]).toEqual([0, 0]);
     expect(downstream.requests).toEqual([]);
   });
+
+  it.each(["without tokens", "disconnected by the operator"] as const)(
+    "INV-10: a grant %s serves no cached catalog and reads it as no failure",
+    async (kind) => {
+      const store = await storage();
+      const id = `calendar_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      const downstream = legacyDownstream("calendar");
+      vi.stubGlobal("fetch", downstream.fetch);
+      const connector = remoteMcp(id, {
+        url: "https://calendar.test/mcp",
+        description: "Calendar — events",
+        auth: { type: "oauth" },
+      });
+      const logged: unknown[][] = [];
+      const record = (...args: unknown[]) => void logged.push(args);
+      const logger = { debug: record, info: record, warn: record, error: record };
+      const search = async () => {
+        const registry = new Registry([connector], { storage: store, logger });
+        const requestScope = {};
+        try {
+          return names(await new CatalogService(registry, BASE, { requestScope }).search({ query: "read" }));
+        } finally {
+          await connector.closeScope!(registry.contextFor(id, BASE, requestScope));
+        }
+      };
+      await seedGrant(
+        store,
+        { issuer: "https://calendar.test", tokens: { access_token: "access-1", token_type: "Bearer" } },
+        "v3:seeded",
+        scopes.connector(id),
+      );
+      expect(await search()).toEqual(["calendar_read"]);
+      downstream.requests.length = 0;
+      logged.length = 0;
+      await seedGrant(
+        store,
+        { issuer: "https://calendar.test" },
+        kind === "without tokens" ? "v3:seeded" : "disconnected:operator",
+        scopes.connector(id),
+      );
+      expect(await search()).toEqual([]);
+      expect(downstream.requests).toEqual([]);
+      expect(logged).toEqual([]);
+    },
+  );
 
   async function oauthDeployment(
     options: { vault?: boolean; vaultKey?: number; store?: KVStorage; id?: string; clientMetadataUrl?: string } = {},
