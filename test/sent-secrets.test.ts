@@ -2903,5 +2903,25 @@ describe("the sent-secret output walk", () => {
     }
     const kept = JSON.stringify({ kind: "public words", count: 7 });
     expect(secrets.redact(named(kept)).name).toBe(kept);
+    const flagged = submitted("true").redact(named(JSON.stringify({ flag: true, kind: "public words" })));
+    expect(Object.getOwnPropertyDescriptor(flagged, "name")?.value).toBe("[redacted]");
+  });
+
+  it("checks the field beside an error name holding JSON against the one placeholder that name returns", () => {
+    const secrets = credentials(KEY, "ail:[red");
+    const named = (name: string) => {
+      const error = new TypeError("refused detail:");
+      error.stack = "public trace";
+      return Object.assign(error, { name });
+    };
+    const fields = (error: Error) =>
+      ["stack", "message", "name"].map((field) => Object.getOwnPropertyDescriptor(error, field)?.value);
+    for (const name of [
+      JSON.stringify({ kind: "public words", detail: `x ${KEY}` }),
+      JSON.stringify({ [`key ${KEY}`]: null }),
+    ])
+      expect(fields(secrets.redact(named(name))), name).toEqual(["public trace", "[redacted]", "[redacted]"]);
+    const kept = JSON.stringify({ kind: "public words", detail: "public too" });
+    expect(fields(secrets.redact(named(kept)))).toEqual(["public trace", "refused detail:", kept]);
   });
 });
