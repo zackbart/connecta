@@ -4366,6 +4366,35 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
     expect(t.fixture.paths()).toHaveLength(9);
   });
 
+  it("calls no token function for a fresh tokenIdentity snapshot a process checked under its token after the record dropped that token's digest", async () => {
+    const t = await githubDeployment({ token: () => TOKEN, tokenIdentity: IDENTITY });
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    let calls = 0;
+    const first = t.isolate({
+      token: () => {
+        calls++;
+        return OTHER;
+      },
+      tokenIdentity: IDENTITY,
+    });
+    t.advance(301);
+    expect(await t.names(first)).toEqual(TEAM);
+    const [, mark] = ((await snapshotOf(t)).record.checked as string[] | undefined) ?? [];
+    expect(mark).toMatch(/^[0-9a-f]{32}$/);
+    for (let index = 0; index < 8; index++) {
+      t.advance(301);
+      const token = `Wp${index}Hd3kWq8Zp1Lr6Vn9Bt4Xc7Mf2Js5Ga`;
+      expect(await t.names(t.isolate({ token: () => token, tokenIdentity: IDENTITY }))).toEqual(TEAM);
+    }
+    expect((await snapshotOf(t)).record.checked).not.toContain(mark);
+    calls = 0;
+    const reads = countReads(t);
+    expect(await t.names(first)).toEqual(TEAM);
+    expect(calls).toBe(0);
+    expect(reads).toEqual([]);
+  });
+
   it("checks a new tokenIdentity snapshot under a token a process checked an earlier snapshot against", async () => {
     const t = await githubDeployment({ token: () => TOKEN, tokenIdentity: IDENTITY });
     await t.fixture.commit(monorepo());
@@ -4618,6 +4647,22 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
     expect((await t.stored()).text).not.toContain(ROTATED);
   });
 
+  it("checks a tokenIdentity snapshot again when the process that checked it under one token resolves another", async () => {
+    let current = OTHER;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(holding(ROTATED));
+    expect(await t.names()).toEqual(TEAM);
+    current = TOKEN;
+    t.advance(301);
+    const reads = countReads(t);
+    expect(await t.names()).toEqual(TEAM);
+    expect(new Set(reads).size).toBe(5);
+    t.hooks.get = undefined;
+    current = ROTATED;
+    t.advance(301);
+    await cleanOutputs(t, t.root, ROTATED);
+  });
+
   it("checks each stored file a tokenIdentity sync reuses unless the snapshot it replaces passed the current token", async () => {
     let current = TOKEN;
     const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
@@ -4659,6 +4704,25 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
     await expect(t.names()).rejects.toMatchObject({ code: "unavailable" });
   });
 
+  it("counts no check of a tokenIdentity snapshot as passed while one of its stored files cannot be read", async () => {
+    let current = TOKEN;
+    const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+    await t.fixture.commit(monorepo({ [`${SKILLS_PATH}/review/references/notes.md`]: `Ask ${ROTATED}.\n` }));
+    expect(await t.names()).toEqual(TEAM);
+    const stored = await t.stored();
+    const notes = stored.keys.find(
+      (key, index) => key.includes(":file:") && atob(stored.values[index]!).includes(ROTATED),
+    )!;
+    const value = (await t.storage.get(notes))!;
+    await t.storage.delete(notes);
+    current = ROTATED;
+    t.advance(301);
+    t.fixture.intercept(() => new Response("{}", { status: 500 }));
+    await expect(t.names()).rejects.toMatchObject({ code: "unavailable" });
+    await t.storage.set(notes, value);
+    await cleanOutputs(t, t.root, ROTATED);
+  });
+
   it.each([
     { others: 63, reads: 0 },
     { others: 64, reads: 5 },
@@ -4685,6 +4749,25 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
       expect(new Set(reads).size).toBe(expected);
     },
   );
+
+  it("publishes a new commit under the lease while another process checks the stale tokenIdentity snapshot it replaces", async () => {
+    const t = await githubDeployment({ token: () => TOKEN, tokenIdentity: IDENTITY });
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    const other = t.isolate({ token: () => OTHER, tokenIdentity: IDENTITY });
+    await t.fixture.commit(
+      monorepo({ [`${SKILLS_PATH}/deploy/SKILL.md`]: skillDocument("deploy", "Deploy a service.") }),
+    );
+    t.advance(301);
+    let meanwhile: string[] | undefined;
+    t.hooks.set = async (key) => {
+      if (meanwhile || !key.includes(":file:")) return;
+      meanwhile = [];
+      meanwhile = await t.names(other);
+    };
+    expect(await t.names()).toContain("team:deploy");
+    expect(meanwhile).toEqual(TEAM);
+  });
 
   it("keeps a token function without tokenIdentity partitioned by token, with no token digests in its records", async () => {
     let current = TOKEN;
