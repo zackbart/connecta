@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as lexicalCatalog from "../src/catalog.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { MAX_CATALOG_TOOLS } from "../src/catalog-limits.js";
@@ -1110,4 +1110,875 @@ describe("discovery health across requests", () => {
     expect(state.listings).toBe(2);
     expect(second.page.catalogErrors[0]?.message).toContain("was skipped");
   }, 15_000);
+});
+
+describe("discovery on one clock", () => {
+  const T0 = Date.UTC(2026, 0, 5);
+  const healthy = connectorWith({ id: "notes", tools: [{ name: "read_note", annotations: { readOnlyHint: true } }] });
+
+  let webCryptoInFlight = 0;
+
+  function clock() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: T0 });
+    const subtle = crypto.subtle;
+    const tracked = <T>(work: Promise<T>) => {
+      webCryptoInFlight += 1;
+      return work.finally(() => {
+        webCryptoInFlight -= 1;
+      });
+    };
+    const sign = subtle.sign.bind(subtle);
+    const importKey = subtle.importKey.bind(subtle) as (...args: unknown[]) => Promise<CryptoKey>;
+    const spies = [
+      vi.spyOn(subtle, "sign").mockImplementation((...args) => tracked(sign(...args))),
+      vi
+        .spyOn(subtle, "importKey")
+        .mockImplementation(((...args: unknown[]) => tracked(importKey(...args))) as typeof subtle.importKey),
+    ];
+    onTestFinished(() => {
+      for (const spy of spies) spy.mockRestore();
+      vi.useRealTimers();
+    });
+  }
+
+  function timeline() {
+    const events: string[] = [];
+    const seen = new Map<string, number>();
+    const waiting: Array<{ label: string; count: number; resolve: () => void }> = [];
+    const note = (label: string) => {
+      events.push(`${label} @${Date.now() - T0}`);
+      seen.set(label, (seen.get(label) ?? 0) + 1);
+      for (const waiter of waiting.splice(0))
+        if ((seen.get(waiter.label) ?? 0) >= waiter.count) waiter.resolve();
+        else waiting.push(waiter);
+    };
+    const reached = (label: string, count = 1) =>
+      (seen.get(label) ?? 0) >= count
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => waiting.push({ label, count, resolve }));
+    const next = (label: string) => reached(label, (seen.get(label) ?? 0) + 1);
+    return { events, note, reached, next };
+  }
+
+  function clocked(id: string, log: ReturnType<typeof timeline>, answerMs?: () => number | undefined) {
+    return connectorWith({
+      id,
+      tools: (ctx) =>
+        new Promise<ToolDef[]>((resolve, reject) => {
+          log.note(`${id} listing`);
+          const signal = ctx.signal!;
+          const ms = answerMs?.();
+          const timer =
+            ms === undefined
+              ? undefined
+              : setTimeout(() => {
+                  log.note(`${id} answered`);
+                  resolve([{ name: `read_${id}`, annotations: { readOnlyHint: true } }]);
+                }, ms);
+          const abort = () => {
+            clearTimeout(timer);
+            log.note(`${id} aborted`);
+            reject(signal.reason);
+          };
+          if (signal.aborted) abort();
+          else signal.addEventListener("abort", abort, { once: true });
+        }),
+    });
+  }
+
+  function healthWrites(backing: KVStorage, delayMs: (write: number) => number = () => 0) {
+    const writes: Array<{ key: string; value: string | null }> = [];
+    const started = timeline();
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, opts) => {
+        if (!key.startsWith("connector-health:")) return backing.compareAndSet(key, expected, next, opts);
+        writes.push({ key, value: next });
+        started.note("health write");
+        const ms = delayMs(writes.length);
+        if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
+        return backing.compareAndSet(key, expected, next, opts);
+      },
+    };
+    return { storage, writes, started: started.reached };
+  }
+
+  const retryAt = (value: string | null | undefined) => (JSON.parse(value!) as { retryAt: number }).retryAt;
+
+  async function recordTimeout(registry: RegistryView, log: ReturnType<typeof timeline>, id: string) {
+    const service = new CatalogService(registry, BASE, { requestScope: {} });
+    try {
+      const listed = log.next(`${id} listing`);
+      const page = service.search({ query: "read" });
+      await listed;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await page).catalogErrors).toEqual([expect.objectContaining({ connector: id, code: "timeout" })]);
+    } finally {
+      openRequest(service.requestScope).close();
+    }
+  }
+
+  it.each([
+    { budgetMs: 3_000, firstAnswersAt: 2_000, secondStoppedAt: 2_700 },
+    { budgetMs: 10_000, firstAnswersAt: 4_900, secondStoppedAt: 9_500 },
+  ])(
+    "stops a late unscoped probe a tenth of its $budgetMs ms budget, at most 500 ms, before the budget ends",
+    async ({ budgetMs, firstAnswersAt, secondStoppedAt }) => {
+      clock();
+      const log = timeline();
+      const storage = memoryStorage();
+      const registry = makeRegistry([clocked("first", log, () => firstAnswersAt), clocked("second", log)], { storage });
+      const service = new CatalogService(registry, BASE, {
+        requestScope: {},
+        discoveryBudgetMs: budgetMs,
+        concurrency: 1,
+      });
+      onTestFinished(() => openRequest(service.requestScope).close());
+      const page = service.search({ query: "read" });
+      await log.reached("first listing");
+      await vi.advanceTimersByTimeAsync(firstAnswersAt);
+      await log.reached("second listing");
+      await vi.advanceTimersByTimeAsync(budgetMs - firstAnswersAt);
+      const result = await page;
+      expect(log.events).toEqual([
+        "first listing @0",
+        `first answered @${firstAnswersAt}`,
+        `second listing @${firstAnswersAt}`,
+        `second aborted @${secondStoppedAt}`,
+      ]);
+      expect(result.catalogErrors).toEqual([expect.objectContaining({ connector: "second", code: "timeout" })]);
+      expect(await storage.list("connector-health:v1:second:")).toEqual([]);
+    },
+  );
+
+  it("leases a lapsed record to the search budget's end plus 2 s however long the claim takes, and re-plans the probe after it", async () => {
+    clock();
+    const log = timeline();
+    const backing = memoryStorage();
+    const health = healthWrites(backing, (write) => (write === 2 ? 1_500 : 0));
+    const registry = makeRegistry([clocked("hung", log), healthy], { storage: health.storage });
+    await recordTimeout(registry, log, "hung");
+    const [key] = await backing.list("connector-health:v1:hung:");
+    await vi.advanceTimersByTimeAsync(60_000);
+    const searchedAt = Date.now();
+    const service = new CatalogService(registry, BASE, { requestScope: {}, discoveryBudgetMs: 3_000 });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const listed = log.next("hung listing");
+    const page = service.search({ query: "read" });
+    await health.started("health write", 2);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await listed;
+    await vi.advanceTimersByTimeAsync(1_200);
+    await drained();
+    expect(log.events.slice(-2)).toEqual([
+      `hung listing @${searchedAt + 1_500 - T0}`,
+      `hung aborted @${searchedAt + 2_700 - T0}`,
+    ]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const result = await page;
+    expect(health.writes[1]!.key).toBe(key);
+    expect(retryAt(health.writes[1]!.value)).toBe(searchedAt + 3_000 + 2_000);
+    expect(health.writes).toHaveLength(2);
+    expect(await backing.get(key!)).toBe(health.writes[1]!.value);
+    expect(result.catalogErrors).toEqual([expect.objectContaining({ connector: "hung", code: "timeout" })]);
+  });
+
+  it("reads a skip again once it lapses within the request, so a record another request cleared lets the connector answer", async () => {
+    clock();
+    const log = timeline();
+    const storage = memoryStorage();
+    let answers = false;
+    const registry = makeRegistry([clocked("hung", log, () => (answers ? 10 : undefined)), healthy], { storage });
+    await recordTimeout(registry, log, "hung");
+    const service = new CatalogService(registry, BASE, { requestScope: {} });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const skipped = await service.search({ query: "read" });
+    expect(skipped.catalogErrors[0]!.message).toContain("was skipped");
+    await vi.advanceTimersByTimeAsync(60_000);
+    answers = true;
+    const recovery = new CatalogService(registry, BASE, { requestScope: {} });
+    try {
+      const listed = log.next("hung answered");
+      const scoped = recovery.search({ connector: "hung", query: "" });
+      await log.reached("hung listing", 2);
+      await vi.advanceTimersByTimeAsync(10);
+      await listed;
+      expect((await scoped).entries.map((entry) => entry.tool.address)).toEqual(["hung.read_hung"]);
+    } finally {
+      openRequest(recovery.requestScope).close();
+    }
+    expect(await storage.list("connector-health:v1:hung:")).toEqual([]);
+    const again = service.search({ query: "read" });
+    await drained();
+    await vi.advanceTimersByTimeAsync(10);
+    const page = await again;
+    expect(log.events.filter((event) => event.startsWith("hung answered"))).toHaveLength(2);
+    expect(page.catalogErrors).toEqual([]);
+    expect(page.entries.map((entry) => entry.tool.address).sort()).toEqual(["hung.read_hung", "notes.read_note"]);
+  });
+
+  it.each([
+    { search: { connector: "hung", query: "" }, probeMs: 30_000, healthReads: 1 },
+    { search: { query: "read" }, probeMs: 5_000, healthReads: 2 },
+  ])(
+    "reads a skip that lapsed within the request again only for an unscoped search: $healthReads health reads",
+    async ({ search, probeMs, healthReads }) => {
+      clock();
+      const log = timeline();
+      const backing = memoryStorage();
+      let reads = 0;
+      const storage: KVStorage = {
+        ...backing,
+        get: async (key) => {
+          if (key.startsWith("connector-health:")) reads += 1;
+          return backing.get(key);
+        },
+      };
+      const service = new CatalogService(makeRegistry([clocked("hung", log)], { storage }), BASE, { requestScope: {} });
+      onTestFinished(() => openRequest(service.requestScope).close());
+      const first = service.search({ query: "read" });
+      await log.reached("hung listing");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await first).catalogErrors).toEqual([expect.objectContaining({ connector: "hung", code: "timeout" })]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const listed = log.next("hung listing");
+      const second = service.search(search);
+      await listed;
+      await vi.advanceTimersByTimeAsync(probeMs);
+      await second;
+      expect(log.events.filter((event) => event.startsWith("hung listing"))).toEqual([
+        "hung listing @0",
+        "hung listing @65000",
+      ]);
+      expect(reads).toBe(healthReads);
+    },
+  );
+
+  it.each([
+    { lands: true, listings: ["hung listing @0", "hung listing @5000"] },
+    { lands: false, listings: ["hung listing @0"] },
+  ])(
+    "refreshes a timed-out connector only when this request's own settlement recorded the timeout: $lands",
+    async ({ lands, listings }) => {
+      clock();
+      const log = timeline();
+      const backing = memoryStorage();
+      let healthWriteCount = 0;
+      const storage: KVStorage = {
+        ...backing,
+        compareAndSet: async (key, expected, next, opts) =>
+          key.startsWith("connector-health:") && ++healthWriteCount === 1 && !lands
+            ? false
+            : backing.compareAndSet(key, expected, next, opts),
+      };
+      const tails: Array<Promise<unknown>> = [];
+      const requestScope = {};
+      const service = new CatalogService(makeRegistry([clocked("hung", log)], { storage }), BASE, {
+        requestScope,
+        defer: (work) => void tails.push(work),
+      });
+      const page = service.search({ query: "read" });
+      await log.reached("hung listing");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await page).catalogErrors).toEqual([expect.objectContaining({ connector: "hung", code: "timeout" })]);
+      openRequest(requestScope).close();
+      await drained();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await drained();
+      await Promise.all(tails);
+      expect(log.events.filter((event) => event.startsWith("hung listing"))).toEqual(listings);
+    },
+  );
+
+  it("keeps a lost claim's lease as the request's verdict, so its next search neither reads health nor asks", async () => {
+    clock();
+    const log = timeline();
+    const backing = memoryStorage();
+    let claimLoses = false;
+    let healthReads = 0;
+    const storage: KVStorage = {
+      ...backing,
+      get: async (key) => {
+        if (key.startsWith("connector-health:")) healthReads += 1;
+        return backing.get(key);
+      },
+      compareAndSet: async (key, expected, next, opts) => {
+        if (!key.startsWith("connector-health:") || !claimLoses)
+          return backing.compareAndSet(key, expected, next, opts);
+        claimLoses = false;
+        return false;
+      },
+    };
+    const registry = makeRegistry([clocked("hung", log)], { storage });
+    await recordTimeout(registry, log, "hung");
+    await vi.advanceTimersByTimeAsync(60_000);
+    const service = new CatalogService(registry, BASE, { requestScope: {} });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    claimLoses = true;
+    const lost = await service.search({ query: "read" });
+    const again = service.search({ query: "read" });
+    await drained();
+    expect(log.events.filter((event) => event.startsWith("hung listing"))).toEqual(["hung listing @0"]);
+    expect(healthReads).toBe(2);
+    for (const page of [lost, await again])
+      expect(page.catalogErrors).toEqual([
+        expect.objectContaining({ connector: "hung", code: "timeout", retryAfterMs: 11_000 }),
+      ]);
+  });
+
+  function refreshing(log: ReturnType<typeof timeline>, delayMs: (write: number) => number = () => 0) {
+    const backing = memoryStorage();
+    const health = healthWrites(backing, delayMs);
+    const hung = {
+      ...clocked("hung", log),
+      closeScope: async (ctx: { requestScope?: object }) => log.note(`hung closed ${refreshScopes(ctx.requestScope)}`),
+    };
+    const scopes: object[] = [];
+    const refreshScopes = (scope: object | undefined) => {
+      if (!scope) return "without a scope";
+      if (!scopes.includes(scope)) scopes.push(scope);
+      return `scope ${scopes.indexOf(scope) + 1}`;
+    };
+    const tails: Array<Promise<unknown>> = [];
+    return {
+      backing,
+      health,
+      tails,
+      registry: makeRegistry([hung, healthy], { storage: health.storage }),
+      defer: (work: Promise<unknown>) => void tails.push(work),
+    };
+  }
+
+  it.each([
+    { probeTimeoutMs: undefined, listUntil: 18_000, settleUntil: 19_000, lease: 23_000 },
+    { probeTimeoutMs: 4_000, listUntil: 3_000, settleUntil: 4_000, lease: 7_000 },
+  ])(
+    "refreshes a timed-out connector on one tail of at most 20 s ($probeTimeoutMs ms probe): listing ends a settlement and a close before it, each at most a quarter",
+    async ({ probeTimeoutMs, listUntil, settleUntil, lease }) => {
+      clock();
+      const log = timeline();
+      const f = refreshing(log, (write) => (write === 3 ? 30_000 : 0));
+      const requestScope = {};
+      const service = new CatalogService(f.registry, BASE, {
+        requestScope,
+        unscopedProbeTimeoutMs: 1_000,
+        defer: f.defer,
+        ...(probeTimeoutMs ? { probeTimeoutMs } : {}),
+      });
+      const page = service.search({ query: "read" });
+      await log.reached("hung listing");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await page).catalogErrors).toEqual([expect.objectContaining({ connector: "hung", code: "timeout" })]);
+      await log.reached("hung listing", 2);
+      await vi.advanceTimersByTimeAsync(listUntil - 1_000);
+      await drained();
+      await vi.advanceTimersByTimeAsync(settleUntil - listUntil);
+      await drained();
+      expect(log.events).toEqual([
+        "hung listing @0",
+        "hung aborted @1000",
+        "hung listing @1000",
+        `hung aborted @${listUntil}`,
+        `hung closed scope 1 @${settleUntil}`,
+      ]);
+      expect(f.health.writes.map((write) => retryAt(write.value))).toEqual([
+        T0 + 1_000 + 60_000,
+        T0 + lease,
+        T0 + listUntil + 60_000,
+      ]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.all(f.tails);
+      openRequest(requestScope).close();
+    },
+  );
+
+  it.each([
+    { unscopedProbeTimeoutMs: 16_999, refreshed: true },
+    { unscopedProbeTimeoutMs: 17_000, refreshed: false },
+  ])(
+    "refreshes a probe that timed out after $unscopedProbeTimeoutMs ms only when the 20 s tail would list longer: $refreshed",
+    async ({ unscopedProbeTimeoutMs, refreshed }) => {
+      clock();
+      const log = timeline();
+      const f = refreshing(log);
+      const service = new CatalogService(f.registry, BASE, {
+        requestScope: {},
+        discoveryBudgetMs: 30_000,
+        unscopedProbeTimeoutMs,
+        defer: f.defer,
+      });
+      onTestFinished(() => openRequest(service.requestScope).close());
+      const page = service.search({ query: "read" });
+      await log.reached("hung listing");
+      await vi.advanceTimersByTimeAsync(unscopedProbeTimeoutMs);
+      await page;
+      expect(f.tails).toHaveLength(refreshed ? 1 : 0);
+      if (!refreshed) return;
+      await log.reached("hung listing", 2);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await Promise.all(f.tails);
+      expect(log.events.slice(2)).toEqual(["hung listing @16999", "hung aborted @33999", "hung closed scope 1 @33999"]);
+    },
+  );
+
+  it("dispatches nothing when the refresh's claim lands with no listing time left, leaving the lease to lapse", async () => {
+    clock();
+    const log = timeline();
+    const backing = memoryStorage();
+    const writes: Array<string | null> = [];
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, opts) => {
+        if (key.startsWith("connector-health:")) {
+          writes.push(next);
+          if (writes.length === 2) vi.setSystemTime(Date.now() + 17_000);
+        }
+        return backing.compareAndSet(key, expected, next, opts);
+      },
+    };
+    const hung = { ...clocked("hung", log), closeScope: async () => log.note("hung closed") };
+    const tails: Array<Promise<unknown>> = [];
+    const service = new CatalogService(makeRegistry([hung, healthy], { storage }), BASE, {
+      requestScope: {},
+      unscopedProbeTimeoutMs: 1_000,
+      defer: (work) => void tails.push(work),
+    });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read" });
+    await log.reached("hung listing");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await page;
+    await log.reached("hung closed");
+    await Promise.all(tails);
+    expect(log.events).toEqual(["hung listing @0", "hung aborted @1000", "hung closed @18000"]);
+    expect(writes).toHaveLength(2);
+    expect(retryAt(writes[1])).toBe(T0 + 1_000 + 20_000 + 2_000);
+    const [key] = await backing.list("connector-health:v1:hung:");
+    expect(await backing.get(key!)).toBe(writes[1]);
+  });
+
+  it("starts at most one refresh of a connector per request, however often it times out there", async () => {
+    clock();
+    const log = timeline();
+    const f = refreshing(log);
+    const service = new CatalogService(f.registry, BASE, {
+      requestScope: {},
+      unscopedProbeTimeoutMs: 1_000,
+      defer: f.defer,
+    });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const first = service.search({ query: "read" });
+    await log.reached("hung listing");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await first;
+    await log.reached("hung listing", 2);
+    await vi.advanceTimersByTimeAsync(99_000);
+    await drained();
+    const second = service.search({ query: "read" });
+    await log.reached("hung listing", 3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await second).catalogErrors).toEqual([expect.objectContaining({ connector: "hung", code: "timeout" })]);
+    await drained();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await drained();
+    await Promise.all(f.tails);
+    expect(log.events.filter((event) => !event.includes("aborted"))).toEqual([
+      "hung listing @0",
+      "hung listing @1000",
+      "hung closed scope 1 @18000",
+      "hung listing @100000",
+    ]);
+    expect(f.health.writes.map((write) => retryAt(write.value))).toEqual([
+      T0 + 1_000 + 60_000,
+      T0 + 23_000,
+      T0 + 18_000 + 60_000,
+      T0 + 100_000 + 9_000 + 2_000,
+      T0 + 101_000 + 60_000,
+    ]);
+  });
+
+  function peeked(
+    id: string,
+    log: ReturnType<typeof timeline>,
+    peek: { afterMs: number; fresh?: boolean; ageMs?: number },
+    answerMs?: () => number | undefined,
+  ) {
+    return {
+      ...clocked(id, log, answerMs),
+      peekCatalog: () =>
+        new Promise<{ tools: ToolDef[]; fetchedAt: number; expiresAt: number }>((resolve) => {
+          log.note(`${id} peek`);
+          const fetchedAt = Date.now() - (peek.ageMs ?? 2_000);
+          const answer = () =>
+            resolve({
+              tools: [{ name: `read_${id}`, annotations: { readOnlyHint: true } }],
+              fetchedAt,
+              expiresAt: peek.fresh ? Date.now() + 60_000 : fetchedAt + 1_000,
+            });
+          if (peek.afterMs === 0) answer();
+          else setTimeout(answer, peek.afterMs);
+        }),
+    };
+  }
+
+  const drained = async () => {
+    for (let quiet = 0; quiet < 20; quiet = webCryptoInFlight === 0 ? quiet + 1 : 0) {
+      await vi.advanceTimersByTimeAsync(0);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+
+  it("reads at most 16 cached catalogs at once, and asks a connector with a current one without a probe slot", async () => {
+    clock();
+    const log = timeline();
+    const ids = Array.from({ length: 17 }, (_, index) => `c${String(index + 1).padStart(2, "0")}`);
+    const registry = makeRegistry(
+      ids.map((id) => peeked(id, log, { afterMs: 1_000, fresh: true }, () => 0)),
+      { storage: memoryStorage() },
+    );
+    const service = new CatalogService(registry, BASE, { requestScope: {}, concurrency: 1 });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read" });
+    await log.reached("c01 peek");
+    await drained();
+    expect(log.events.filter((event) => event.endsWith("peek @0"))).toEqual(
+      ids.slice(0, 16).map((id) => `${id} peek @0`),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await log.reached("c17 peek");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await page).total).toBe(17);
+    expect(log.events.filter((event) => event.includes("peek"))).toEqual([
+      ...ids.slice(0, 16).map((id) => `${id} peek @0`),
+      "c17 peek @1000",
+    ]);
+    expect(log.events.filter((event) => event.includes("listing"))).toEqual([
+      ...ids.slice(0, 16).map((id) => `${id} listing @1000`),
+      "c17 listing @2000",
+    ]);
+  });
+
+  it("reads a cached catalog while another connector holds the only probe slot", async () => {
+    clock();
+    const log = timeline();
+    const registry = makeRegistry([clocked("hung", log), peeked("cached", log, { afterMs: 100 })], {
+      storage: memoryStorage(),
+    });
+    const service = new CatalogService(registry, BASE, { requestScope: {}, concurrency: 1 });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read" });
+    await log.reached("hung listing");
+    await drained();
+    expect([...log.events].sort()).toEqual(["cached peek @0", "hung listing @0"]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await drained();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await page;
+  });
+
+  it.each([
+    { reread: 999, listed: true },
+    { reread: 1_001, listed: false },
+  ])(
+    "gives a short probe's first peek 1 s and lists a re-read that lands in $reread ms: $listed",
+    async ({ reread, listed }) => {
+      clock();
+      const log = timeline();
+      let peeks = 0;
+      const connector = peeked("slow", log, { afterMs: 600 });
+      const registry = makeRegistry(
+        [
+          {
+            ...connector,
+            peekCatalog: () => {
+              peeks++;
+              return peeked("slow", log, { afterMs: peeks === 1 ? 600 : reread }).peekCatalog();
+            },
+          },
+        ],
+        { storage: memoryStorage() },
+      );
+      const service = new CatalogService(registry, BASE, { requestScope: {}, unscopedProbeTimeoutMs: 200 });
+      onTestFinished(() => openRequest(service.requestScope).close());
+      const page = service.search({ query: "read" });
+      await log.reached("slow peek");
+      await vi.advanceTimersByTimeAsync(600);
+      await log.reached("slow listing");
+      await vi.advanceTimersByTimeAsync(200);
+      await log.reached("slow peek", 2);
+      await vi.advanceTimersByTimeAsync(1_001);
+      const result = await page;
+      expect(log.events).toEqual(["slow peek @0", "slow listing @600", "slow aborted @800", "slow peek @800"]);
+      expect(result.entries.map((entry) => entry.tool.address)).toEqual(listed ? ["slow.read_slow"] : []);
+      expect(result.catalogErrors).toEqual([
+        expect.objectContaining({ connector: "slow", code: "timeout", ...(listed ? { stale: true } : {}) }),
+      ]);
+      if (!listed) expect(result.catalogErrors[0]).not.toHaveProperty("stale");
+    },
+  );
+
+  it.each([
+    { mode: "a scoped search", stoppedAt: 30_000 },
+    { mode: "an unscoped search", stoppedAt: 5_000 },
+    { mode: "a native listing with nothing cached", stoppedAt: 30_000 },
+    { mode: "a native listing with a cached catalog", stoppedAt: 5_000 },
+  ])("gives $mode a probe deadline of $stoppedAt ms by default", async ({ mode }) => {
+    clock();
+    const log = timeline();
+    const cached = mode.includes("cached catalog");
+    const hung = cached ? peeked("hung", log, { afterMs: 0 }) : clocked("hung", log);
+    const service = new CatalogService(makeRegistry([hung], { storage: memoryStorage() }), BASE, { requestScope: {} });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const run = mode.startsWith("a native")
+      ? service.listCatalogs(undefined, true)
+      : service.search({ query: "read", ...(mode === "a scoped search" ? { connector: "hung" } : {}) });
+    await log.reached("hung listing");
+    await vi.advanceTimersByTimeAsync(40_000);
+    await run;
+    expect(log.events.filter((event) => event.startsWith("hung aborted"))).toEqual([
+      `hung aborted @${mode.includes("unscoped") || cached ? 5_000 : 30_000}`,
+    ]);
+  });
+
+  it("still asks a skipped connector for a native listing, which has no search to come back through", async () => {
+    clock();
+    const log = timeline();
+    const registry = makeRegistry([clocked("hung", log), healthy], { storage: memoryStorage() });
+    await recordTimeout(registry, log, "hung");
+    const service = new CatalogService(registry, BASE, { requestScope: {} });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const skipped = await service.search({ query: "read" });
+    expect(skipped.catalogErrors).toEqual([expect.objectContaining({ connector: "hung", code: "timeout" })]);
+    expect(log.events.filter((event) => event.startsWith("hung listing"))).toHaveLength(1);
+    const listing = service.listCatalogs(undefined, true);
+    await drained();
+    expect(log.events.filter((event) => event.startsWith("hung listing"))).toEqual([
+      "hung listing @0",
+      "hung listing @5000",
+    ]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await listing).find((entry) => entry.connector.id === "hung")).toMatchObject({ error: expect.anything() });
+  });
+
+  it("neither claims nor settles a skipped connector whose current cached catalog answers", async () => {
+    clock();
+    const log = timeline();
+    let answers = false;
+    const backing = memoryStorage();
+    const health = healthWrites(backing);
+    const registry = makeRegistry(
+      [peeked("cached", log, { afterMs: 0, fresh: true }, () => (answers ? 10 : undefined))],
+      {
+        storage: health.storage,
+      },
+    );
+    const first = new CatalogService(registry, BASE, { requestScope: {} });
+    const recording = first.search({ query: "read" });
+    await log.reached("cached listing");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await drained();
+    expect((await recording).catalogErrors).toEqual([
+      expect.objectContaining({ connector: "cached", code: "timeout" }),
+    ]);
+    openRequest(first.requestScope).close();
+    const [key] = await backing.list("connector-health:v1:cached:");
+    const record = await backing.get(key!);
+    expect(health.writes).toHaveLength(1);
+    answers = true;
+    const second = new CatalogService(registry, BASE, { requestScope: {} });
+    onTestFinished(() => openRequest(second.requestScope).close());
+    const page = second.search({ query: "read" });
+    await drained();
+    await vi.advanceTimersByTimeAsync(10);
+    const result = await page;
+    expect(result.entries.map((entry) => entry.tool.address)).toEqual(["cached.read_cached"]);
+    expect(result.catalogErrors).toEqual([]);
+    expect(health.writes).toHaveLength(1);
+    expect(await backing.get(key!)).toBe(record);
+  });
+
+  it("times a probe's failure from its own dispatch, not from the search's start", async () => {
+    clock();
+    const log = timeline();
+    const backing = memoryStorage();
+    const failing = connectorWith({
+      id: "failing",
+      tools: async () => {
+        log.note("failing listing");
+        throw new ConnectorCallError("connector_call_failed", "Busy.", { retryable: true });
+      },
+    });
+    const registry = makeRegistry([clocked("first", log, () => 2_000), failing], { storage: backing });
+    const service = new CatalogService(registry, BASE, { requestScope: {}, concurrency: 1 });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read" });
+    await log.reached("first listing");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await drained();
+    const result = await page;
+    expect(log.events).toEqual(["first listing @0", "first answered @2000", "failing listing @2000"]);
+    expect(result.catalogErrors).toEqual([
+      expect.objectContaining({ connector: "failing", code: "connector_call_failed" }),
+    ]);
+    expect(await backing.list("connector-health:v1:failing:")).toEqual([]);
+  });
+
+  it("treats a failed peek as a miss and peeks once per request", async () => {
+    clock();
+    const log = timeline();
+    let peeks = 0;
+    const flaky = {
+      ...clocked("flaky", log, () => 0),
+      peekCatalog: async () => {
+        log.note("flaky peek");
+        if (++peeks === 1) throw new Error("cache read failed");
+        return undefined;
+      },
+    };
+    const steady = peeked("steady", log, { afterMs: 0, fresh: true }, () => 0);
+    const service = new CatalogService(makeRegistry([flaky, steady], { storage: memoryStorage() }), BASE, {
+      requestScope: {},
+    });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    for (const _ of [1, 2]) {
+      const page = service.search({ query: "read" });
+      await drained();
+      const result = await page;
+      expect(result.entries.map((entry) => entry.tool.address).sort()).toEqual([
+        "flaky.read_flaky",
+        "steady.read_steady",
+      ]);
+      expect(result.catalogErrors).toEqual([]);
+    }
+    expect(log.events.filter((event) => event.includes("peek"))).toEqual([
+      "flaky peek @0",
+      "steady peek @0",
+      "flaky peek @0",
+    ]);
+  });
+
+  it("finishes a health write it started before the caller left, and only then ends the search", async () => {
+    clock();
+    const log = timeline();
+    const health = healthWrites(memoryStorage(), () => 1_000);
+    const caller = new AbortController();
+    const service = new CatalogService(makeRegistry([clocked("hung", log)], { storage: health.storage }), BASE, {
+      requestScope: {},
+      requestSignal: caller.signal,
+    });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const ended = service.search({ query: "read" }).then(
+      () => log.note("search answered"),
+      (error: unknown) => log.note(`search ended: ${(error as Error).name}`),
+    );
+    await log.reached("hung listing");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await health.started("health write");
+    await vi.advanceTimersByTimeAsync(500);
+    caller.abort();
+    await drained();
+    await vi.advanceTimersByTimeAsync(500);
+    await ended;
+    expect(log.events).toEqual(["hung listing @0", "hung aborted @5000", "search ended: AbortError @6000"]);
+    expect(health.writes).toHaveLength(1);
+  });
+
+  it("starts no early cached read once a slow health read has spent the search budget, and reads it once for the stale answer", async () => {
+    clock();
+    const log = timeline();
+    const backing = memoryStorage();
+    const storage: KVStorage = {
+      ...backing,
+      get: async (key) => {
+        if (key.startsWith("connector-health:")) await new Promise((resolve) => setTimeout(resolve, 10_000));
+        return backing.get(key);
+      },
+    };
+    const service = new CatalogService(makeRegistry([peeked("late", log, { afterMs: 0 })], { storage }), BASE, {
+      requestScope: {},
+    });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read" });
+    await drained();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await drained();
+    const result = await page;
+    expect(log.events).toEqual(["late peek @10000"]);
+    expect(result.entries.map((entry) => entry.tool.address)).toEqual(["late.read_late"]);
+  });
+
+  it.each([
+    { budgetMs: 9_000, recorded: true },
+    { budgetMs: 3_000, recorded: false },
+  ])(
+    "records a current catalog's slow listing only while the $budgetMs ms search budget lasts: $recorded",
+    async ({ budgetMs, recorded }) => {
+      clock();
+      const log = timeline();
+      const backing = memoryStorage();
+      const registry = makeRegistry([peeked("slow", log, { afterMs: 0, fresh: true })], { storage: backing });
+      const service = new CatalogService(registry, BASE, { requestScope: {}, discoveryBudgetMs: budgetMs });
+      onTestFinished(() => openRequest(service.requestScope).close());
+      const page = service.search({ query: "read" });
+      await log.reached("slow listing");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await drained();
+      const result = await page;
+      expect(log.events.slice(0, 3)).toEqual(["slow peek @0", "slow listing @0", "slow aborted @5000"]);
+      expect(result.catalogErrors).toEqual([expect.objectContaining({ connector: "slow", code: "timeout" })]);
+      expect(await backing.list("connector-health:v1:slow:")).toHaveLength(recorded ? 1 : 0);
+    },
+  );
+
+  it("lists an authored catalog while another connector holds the only probe slot to the budget's end", async () => {
+    clock();
+    const log = timeline();
+    const authored = connectorWith({
+      id: "authored",
+      staticTools: [{ name: "read_authored", annotations: { readOnlyHint: true } }],
+      tools: [],
+    });
+    const registry = makeRegistry([clocked("hung", log), authored], { storage: memoryStorage() });
+    const service = new CatalogService(registry, BASE, {
+      requestScope: {},
+      concurrency: 1,
+      discoveryBudgetMs: 3_000,
+    });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read" });
+    await log.reached("hung listing");
+    await vi.advanceTimersByTimeAsync(3_000);
+    await drained();
+    const result = await page;
+    expect(result.entries.map((entry) => entry.tool.address)).toEqual(["authored.read_authored"]);
+    expect(result.catalogErrors).toEqual([expect.objectContaining({ connector: "hung", code: "timeout" })]);
+  });
+
+  it.each([
+    { mode: "scoped", listingAt: 0 },
+    { mode: "unscoped", listingAt: 1_000 },
+  ])("reads health beside a $mode probe only when scoped", async ({ mode, listingAt }) => {
+    clock();
+    const log = timeline();
+    const backing = memoryStorage();
+    const storage: KVStorage = {
+      ...backing,
+      get: async (key) => {
+        if (key.startsWith("connector-health:")) await new Promise((resolve) => setTimeout(resolve, 1_000));
+        return backing.get(key);
+      },
+    };
+    const registry = makeRegistry([clocked("hung", log, () => 10)], { storage });
+    const service = new CatalogService(registry, BASE, { requestScope: {} });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read", ...(mode === "scoped" ? { connector: "hung" } : {}) });
+    await drained();
+    if (mode === "unscoped") {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await drained();
+    }
+    expect(log.events).toEqual([`hung listing @${listingAt}`]);
+    await vi.advanceTimersByTimeAsync(2_010);
+    expect((await page).entries).toHaveLength(1);
+  });
 });
