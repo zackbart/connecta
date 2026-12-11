@@ -14,6 +14,7 @@ interface HandoffOptions {
   credentialHandoffUrl?: string | undefined;
   oauthConnectUrl?: ((id: string, force?: boolean) => Promise<string>) | undefined;
   oauthConnectUnavailable?: string | undefined;
+  /** Route names the handoff's text uses: the request's surface. */
   routes?: AgentRouteNames | undefined;
 }
 

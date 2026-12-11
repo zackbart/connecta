@@ -19,6 +19,7 @@ interface Handoff {
   expiresAt: number;
   nonce: string;
   force: boolean;
+  /** The first link of a forced flow, whose rounds share one reset. Absent on that link. */
   flow?: string;
 }
 

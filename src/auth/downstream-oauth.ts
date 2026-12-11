@@ -155,15 +155,22 @@ export class KvOAuthProvider implements OAuthClientProvider {
     private readonly redirectUri: string,
     readonly refreshCoordinator?: OAuthRefreshCoordinator,
     readonly allowAuthorization = true,
+    /** Present when the deployment's vault can seal; the grant is then ciphertext. */
     readonly sealer?: OAuthStateSealer,
+    /** SDK hook ownership; renewal ignores it after claim submission. */
     readonly signal?: AbortSignal,
+    /** Stable connector configuration bound to dynamically registered clients. */
     readonly clientBinding?: string,
+    /** Request-local observer so the operator route drains every reset it began. */
     readonly onReset?: (reset: Promise<void>) => void,
+    /** SDK uses this only when the authorization server advertises support. */
     clientMetadataUrl?: string,
     private readonly scope?: string,
+    /** Isolate-local clock, used only for claims that have never been sent. */
     readonly refreshNow: () => number = Date.now,
     readonly clientOptions?: {
       authorizationParams?: ReadonlyArray<readonly [string, string]>;
+      /** Remote MCP resource metadata may only be learned on this configured origin. */
       resourceOrigin?: string;
       name?: string | undefined;
       client?: RemoteOAuthClient | undefined;
