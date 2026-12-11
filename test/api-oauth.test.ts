@@ -22,6 +22,7 @@ import { createMetaTools } from "../src/meta-tools.js";
 import { oauthCallbackOutcome } from "../src/oauth-callback-outcome.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { classifyWriteOutcome } from "../src/write-outcome.js";
+import { redactSentSecrets } from "../src/sent-secrets.js";
 import { oauthFlowKeys, oauthGrantKeys, scopes } from "../src/storage/keys.js";
 import type { Connector, ConnectorContext, InboundAuth, KVStorage } from "../src/types.js";
 import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
@@ -425,6 +426,138 @@ describe("api() oauth construction", () => {
     }
     throw new Error("expected a refusal");
   });
+
+  it("never quotes a client secret that is not a string", () => {
+    expect(build({ clientSecret: 123456789 })).toThrow(/clientSecret must be a non-empty string when set/);
+    try {
+      build({ clientSecret: 123456789 })();
+    } catch (error) {
+      expect(String(error)).not.toContain("123456789");
+    }
+  });
+
+  it.each([
+    "response_type",
+    "client_id",
+    "redirect_uri",
+    "state",
+    "scope",
+    "code_challenge",
+    "code_challenge_method",
+    "resource",
+  ])("refuses authorizationParams that restate the grant's own %s", (name) => {
+    expect(build({ authorizationParams: { [name]: "deployment-value" } })).toThrow(
+      `authorizationParams may not set "${name}"; the authorization request owns it.`,
+    );
+  });
+
+  it("accepts authorizationParams the grant does not own", () => {
+    expect(build({ authorizationParams: { prompt: "login", Scope: "x", resources: "y" } })).not.toThrow();
+  });
+
+  it.each([
+    "authorization",
+    "Authorization",
+    "content-type",
+    "Content-Type",
+    "content-length",
+    "Content-Length",
+    "cookie",
+    "COOKIE",
+    "host",
+    "Host",
+  ])("refuses a token-request header %s, which the token request owns", (name) => {
+    expect(build({ tokenRequestHeaders: { [name]: "deployment-value" } })).toThrow(
+      `tokenRequestHeaders may not set "${name}"; the token request owns it.`,
+    );
+  });
+
+  it("accepts a token-request header name made of every RFC 9110 token character", () => {
+    expect(
+      build({ tokenRequestHeaders: { "!#$%&'*+-.^_`|~09AZaz": "x", "X-Hostname": "y", Accept: "z" } }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    "",
+    "Bad Name",
+    "Tab\tName",
+    "a:b",
+    'a"b',
+    "a(b",
+    "a)b",
+    "a,b",
+    "a/b",
+    "a;b",
+    "a<b",
+    "a=b",
+    "a>b",
+    "a?b",
+    "a@b",
+    "a[b",
+    "a\\b",
+    "a]b",
+    "a{b",
+    "a}b",
+    "Accept-Ünicode",
+  ])("refuses a token-request header name %j that is not an RFC 9110 token", (name) => {
+    expect(build({ tokenRequestHeaders: { [name]: "x" } })).toThrow("tokenRequestHeaders has an invalid header name.");
+  });
+
+  const URL_OPTIONS = [
+    ["authorizationEndpoint", (url: string) => ({ authorizationEndpoint: url })],
+    ["tokenEndpoint", (url: string) => ({ tokenEndpoint: url })],
+    ["revocationEndpoint", (url: string) => ({ revocationEndpoint: url })],
+    ["issuer", (url: string) => ({ issuer: url })],
+  ] as const;
+
+  it.each(
+    URL_OPTIONS.flatMap(([option, set]) =>
+      [
+        "http://provider.test/oauth",
+        "http://localhost.provider.test/oauth",
+        "http://127.0.0.2/oauth",
+        "ftp://provider.test/oauth",
+        "https://user@provider.test/oauth",
+        "https://:pw@provider.test/oauth",
+        "https://provider.test/oauth#fragment",
+        "/oauth/relative",
+      ].map((url) => [option, url, set(url)] as const),
+    ),
+  )("refuses oauth.%s %s", (option, _url, oauth) => {
+    expect(build(oauth)).toThrow(new RegExp(`oauth\\.${option} must be an absolute https URL`));
+  });
+
+  it.each(
+    URL_OPTIONS.flatMap(([option, set]) =>
+      [
+        "https://provider.test/oauth",
+        "http://localhost:8080/oauth",
+        "http://127.0.0.1:8080/oauth",
+        "http://[::1]:8080/oauth",
+      ].map((url) => [option, url, set(url)] as const),
+    ),
+  )("accepts oauth.%s %s", (_option, _url, oauth) => {
+    expect(build(oauth)).not.toThrow();
+  });
+
+  it.each([
+    "http://api.provider.test",
+    "ftp://api.provider.test",
+    "https://user@api.provider.test",
+    "https://:pw@api.provider.test",
+    "https://api.provider.test#fragment",
+    "api.provider.test",
+  ])("refuses an apiOrigins entry %s that is not an https or loopback origin", (origin) => {
+    expect(build({ apiOrigins: [API, origin] })).toThrow(/oauth\.apiOrigins must be an absolute https URL/);
+  });
+
+  it.each(["http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"])(
+    "accepts a loopback apiOrigins entry %s",
+    (origin) => {
+      expect(build({ apiOrigins: [API, origin] })).not.toThrow();
+    },
+  );
 
   it("exposes the OAuth hooks the callback route, operator UI, and authorize_connector key on", () => {
     const connector = ccb();
@@ -962,6 +1095,41 @@ describe("api() oauth callback exchange", () => {
       echo: `agent [redacted]; language [redacted]; media ${CCB_MEDIA_TYPE}`,
     });
   });
+
+  it.each([
+    ["X-Api-Key", "application/vnd.ccbchurch.v2+json", true],
+    ["X-Api-Key", "application/json", true],
+    ["accept", "application/vnd.ccbchurch.v2+json", false],
+    ["ACCEPT", "application/vnd.ccbchurch.v2+json", false],
+    ["Accept", "application/vnd.ccbchurch.v3+json", true],
+  ] as const)(
+    "INV-5: registers a configured token-request header %s: %s unless it is Connecta's own value for that name (%s)",
+    async (name, value, registered) => {
+      const provider = fakeProvider();
+      install(provider);
+      const connector = api("ccb", {
+        oauth: { ...OAUTH, tokenRequestHeaders: { [name]: value } },
+        tools: [
+          {
+            name: "echo",
+            description: "Echo the configured value",
+            annotations: { readOnlyHint: true },
+            async handler(_args, ctx) {
+              await ctx.oauth!.fetch(`${API}/me`);
+              return { echo: `value ${value}` };
+            },
+          },
+        ],
+      });
+      const registry = makeRegistry([connector]);
+      const ctx = () => registry.contextFor("ccb", BASE);
+      await authorize(connector, ctx, provider);
+      provider.expireAccess();
+      expect(await connector.callTool("echo", {}, ctx())).toEqual({
+        echo: registered ? "value [redacted]" : `value ${value}`,
+      });
+    },
+  );
 
   it("uses a client_secret_post client", async () => {
     const provider = fakeProvider();
@@ -2246,6 +2414,73 @@ describe("api() oauth reset and disconnect", () => {
     expect(third.searchParams.get("client_id")).toBe("church-client");
     expect((await storage.list!("")).filter((key) => key.includes("oauth:client"))).toEqual([]);
   });
+
+  it.each(["form", "json"] as const)(
+    "revokes a disconnected grant as a %s request that carries no token-request header, and registers its credentials",
+    async (format) => {
+      const REVOKE = `${API}/oauth/revoke`;
+      const provider = fakeProvider();
+      const revocations: Array<{ init: RequestInit; headers: Headers }> = [];
+      const connector = api("ccb", {
+        oauth: {
+          ...OAUTH,
+          tokenEndpointAuthMethod: "client_secret_post",
+          tokenRequestHeaders: { "X-Token-Only": "token-only-header" },
+          revocationEndpoint: REVOKE,
+          ...(format === "json" ? { revocationRequestFormat: "json" as const } : {}),
+        },
+        tools: [],
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+          if (String(input) === REVOKE) {
+            revocations.push({ init, headers: new Headers(init.headers) });
+            return new Response(null, { status: 200 });
+          }
+          if (String(input) !== TOKEN) return provider.fetchStub(input, init);
+          const params = new URLSearchParams(String(init.body));
+          params.delete("client_secret");
+          return provider.fetchStub(input, {
+            ...init,
+            body: params,
+            headers: { authorization: `Basic ${btoa("church-client:church-secret")}` },
+          });
+        }),
+      );
+      const registry = makeRegistry([connector]);
+      const ctx = () => registry.contextFor("ccb", BASE);
+      await authorize(connector, ctx, provider);
+      const disconnect = ctx();
+      await connector.disconnectAuth!(disconnect);
+
+      expect(revocations).toHaveLength(1);
+      const [{ init, headers }] = revocations as [(typeof revocations)[number]];
+      expect(init.method).toBe("POST");
+      expect(init.redirect).toBe("manual");
+      expect(headers.has("x-token-only")).toBe(false);
+      expect(headers.has("authorization")).toBe(false);
+      if (format === "json") {
+        expect(headers.get("content-type")).toBe("application/json");
+        expect(headers.get("accept")).toBe("application/json");
+        expect(JSON.parse(String(init.body))).toEqual({
+          token: "refresh-alice-1",
+          client_id: "church-client",
+          client_secret: "church-secret",
+        });
+      } else {
+        expect(headers.get("content-type")).toBe("application/x-www-form-urlencoded");
+        expect(Object.fromEntries(new URLSearchParams(String(init.body)))).toEqual({
+          token: "refresh-alice-1",
+          token_type_hint: "refresh_token",
+          client_id: "church-client",
+          client_secret: "church-secret",
+        });
+      }
+      expect(redactSentSecrets(disconnect, "<refresh-alice-1|church-secret>")).toBe("<[redacted]|[redacted]>");
+      expect((await connector.status!(ctx())).state).toBe("auth_required");
+    },
+  );
 
   it("a PKCE-less callback from a retired flow fails without redeeming its code", async () => {
     const provider = fakeProvider();
