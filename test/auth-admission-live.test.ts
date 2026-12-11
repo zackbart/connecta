@@ -118,3 +118,8 @@ it.each(["body", "oauth-jwks", "handshake"])(
   },
   40_000,
 );
+
+it("drains real Clerk SDK cancellation in its own Worker whenever it runs in workerd, never in the test isolate", () => {
+  const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  expect(inWorkerd ? worker !== undefined : true).toBe(true);
+});

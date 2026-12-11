@@ -277,7 +277,7 @@ export function createNodeGuardedTransport(
         // Upstream: https://github.com/nodejs/undici/blob/v6.29.1/lib/web/fetch/index.js#L2136-L2172 fetch decodes content codings and refuses more than five
         const encodings = (headers.get("content-encoding") ?? "")
           .split(",")
-          .map((value) => value.trim())
+          .map((value) => value.trim().toLowerCase())
           .filter(Boolean);
         const unreadable = () => {
           raw.destroy();
@@ -290,18 +290,17 @@ export function createNodeGuardedTransport(
             { status: answer.statusCode, headers },
           );
         };
-        if (encodings.length > 5) return unreadable();
-        for (const encoding of encodings.reverse()) {
-          if (encoding === "identity") continue;
-          const decode =
-            encoding === "gzip" || encoding === "x-gzip"
-              ? createGunzip()
-              : encoding === "deflate"
-                ? createInflate()
-                : encoding === "br"
-                  ? createBrotliDecompress()
-                  : undefined;
-          if (!decode) return unreadable();
+        const decoders = {
+          gzip: createGunzip,
+          "x-gzip": createGunzip,
+          deflate: createInflate,
+          br: createBrotliDecompress,
+        };
+        const codings = encodings.filter((encoding) => encoding !== "identity");
+        if (encodings.length > 5 || !codings.every((encoding) => Object.hasOwn(decoders, encoding)))
+          return unreadable();
+        for (const encoding of codings.reverse()) {
+          const decode = decoders[encoding as keyof typeof decoders]();
           const previous = body;
           previous.once("error", (error) => decode.destroy(error));
           decode.once("close", () => previous.destroy());

@@ -14,6 +14,7 @@ import {
   sqlBatchRollbackContract,
   sqlCasExpiryContract,
   sqlGetManyContract,
+  sqlListContract,
   sqlStashFixture,
   type SqlFixture,
 } from "./sql-storage-contract.js";
@@ -115,6 +116,10 @@ describe.skipIf(!bindings)("CAS expiry reclamation over native Workers D1", () =
 
 describe.skipIf(!bindings)("getMany over native Workers D1", () => {
   sqlGetManyContract(open);
+});
+
+describe.skipIf(!bindings)("prefix listing and activity pages over native Workers D1", () => {
+  sqlListContract(open);
 });
 
 describe.skipIf(!bindings)("request read memo without weak references", () => {
@@ -320,4 +325,9 @@ describe.skipIf(!bindings)("agent D1 round trips with injected latency", () => {
       }
     }
   });
+});
+
+it("runs the SQL contracts against native D1 whenever it runs in workerd, never skipping them silently", () => {
+  const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  expect(inWorkerd ? bindings !== undefined : true).toBe(true);
 });

@@ -19,6 +19,9 @@ export type SqliteActivityOptions = SqlActivityOptions;
 export type SqliteDatabase = string | DatabaseSync;
 
 const BUSY_TIMEOUT_MS = 5_000;
+const PREPARED_STATEMENTS = 256;
+
+type ClosableStatement = StatementSync & { close?(): void };
 
 /**
  * Open (creating if needed) a SQLite database for connecta. The directory is
@@ -49,12 +52,20 @@ function sqliteDriver(database: SqliteDatabase): SqlDriver {
   const db = typeof database === "string" ? openSqlite(database) : database;
   const existing = drivers.get(db);
   if (existing) return existing;
-  const statements = new Map<string, StatementSync>();
+  const statements = new Map<string, ClosableStatement>();
   const prepare = (statement: SqlStatement) => {
-    let prepared = statements.get(statement.sql);
-    if (!prepared) {
-      prepared = db.prepare(statement.sql);
-      statements.set(statement.sql, prepared);
+    const cached = statements.get(statement.sql);
+    if (cached) {
+      statements.delete(statement.sql);
+      statements.set(statement.sql, cached);
+      return cached;
+    }
+    const prepared: ClosableStatement = db.prepare(statement.sql);
+    statements.set(statement.sql, prepared);
+    for (const [sql, oldest] of statements) {
+      if (statements.size <= PREPARED_STATEMENTS) break;
+      statements.delete(sql);
+      bestEffort(() => oldest.close?.());
     }
     return prepared;
   };
