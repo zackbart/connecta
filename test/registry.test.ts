@@ -41,6 +41,64 @@ describe("Registry construction", () => {
     expect(() => makeRegistry([calcConnector, { ...calcConnector }])).toThrow(/Duplicate connector id/);
   });
 
+  it("escapes control, format and separator characters in the configured names a construction error quotes", () => {
+    const thrown = (build: () => unknown): string => {
+      try {
+        build();
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return "no error";
+    };
+    const lineSeparator = String.fromCodePoint(0x2028);
+    const override = String.fromCodePoint(0x202e);
+    const zeroWidth = String.fromCodePoint(0x200b);
+    const svc = (fields: Partial<Connector> = {}) =>
+      connectorWith({ id: "svc", kind: "mcp", description: "Service", ...fields });
+    const headerSchema = { type: "object", properties: { a: { type: "object", "x-mcp-header": "X-A" } } };
+    expect(thrown(() => makeRegistry([svc({ id: `bad\n${override}` })]))).toBe(
+      'Invalid connector id "bad\\n\\u202e": must match ^[a-z0-9_-]+$',
+    );
+    expect(
+      thrown(() => makeRegistry([svc({ id: `s${override}`, staticTools: [{ name: `a${String.fromCharCode(1)}` }] })])),
+    ).toBe('Connector("s\\u202e").staticTools[0].name contains a control character.');
+    expect(
+      thrown(() => makeRegistry([{ ...svc({ id: `s${override}` }), handleRequest: () => null } as Connector])),
+    ).toBe(
+      'Connector "s\\u202e" declares removed handleRequest. Move custom HTTP routes into the deployment\'s fetch handler.',
+    );
+    expect(
+      thrown(() => makeRegistry([svc({ staticTools: [{ name: `t${zeroWidth}`, inputSchema: headerSchema }] })])),
+    ).toBe(
+      'Connector "svc" tool "t\\u200b" has an invalid x-mcp-header declaration: use one per header name, on a string, integer or boolean property of inputSchema.',
+    );
+    expect(thrown(() => makeRegistry([svc()], { classification: { [`s${lineSeparator}c`]: { x: "read" } } }))).toBe(
+      'ConnectaConfig.classification: unknown connector "s\\u2028c"',
+    );
+    expect(
+      thrown(() => makeRegistry([svc()], { classification: { svc: { [`x\n${override}`]: "never" as never } } })),
+    ).toBe(
+      'ConnectaConfig.classification.svc["x\\n\\u202e"]: expected "read", "read-repeatable", "write", or "hidden"',
+    );
+    expect(
+      thrown(() => makeRegistry([svc()], { classification: { [`s${lineSeparator}c`]: { x: "never" as never } } })),
+    ).toBe('ConnectaConfig.classification["s\\u2028c"].x: expected "read", "read-repeatable", "write", or "hidden"');
+    expect(
+      thrown(() =>
+        makeRegistry([svc({ id: `s${override}`, staticTools: [{ name: "t", inputSchema: headerSchema }] })]),
+      ),
+    ).toBe(
+      'Connector "s\\u202e" tool "t" has an invalid x-mcp-header declaration: use one per header name, on a string, integer or boolean property of inputSchema.',
+    );
+    expect(
+      thrown(() =>
+        makeRegistry([svc({ staticTools: [{ name: "real" }] })], {
+          classification: { svc: { [`gone${zeroWidth}`]: "read" } },
+        }),
+      ),
+    ).toBe('ConnectaConfig.classification: connector "svc" has no tool "gone\\u200b"');
+  });
+
   it("INV-11: rejects a malformed account on every factory and a label repeated within its product (#1545)", () => {
     const valid = { product: "Mail", label: "Work", address: "alice@example.com" };
     const malformed: Array<[unknown, RegExp]> = [
@@ -532,6 +590,135 @@ describe("operator log lines quote deployment names", () => {
         text: 'classification override "svc.gone\\nwarn forged\\r\\t\\u0000\\u001b[2K" is dormant because the runtime catalog lists no such tool',
       },
     ]);
+  });
+
+  const quoting = [
+    { code: 0x0a, escape: "\\n", control: true },
+    { code: 0x1f, escape: "\\u001f", control: true },
+    { code: 0x20 },
+    { code: 0x22, escape: '\\"' },
+    { code: 0x5c, escape: "\\\\" },
+    { code: 0x7e },
+    { code: 0x7f, escape: "\\u007f", control: true },
+    { code: 0x85, escape: "\\u0085", control: true },
+    { code: 0x9f, escape: "\\u009f", control: true },
+    { code: 0xa0 },
+    { code: 0xad, escape: "\\u00ad" },
+    { code: 0xe9 },
+    { code: 0x200b, escape: "\\u200b" },
+    { code: 0x2027 },
+    { code: 0x2028, escape: "\\u2028" },
+    { code: 0x2029, escape: "\\u2029" },
+    { code: 0x202a, escape: "\\u202a" },
+    { code: 0x202e, escape: "\\u202e" },
+    { code: 0x202f },
+    { code: 0x2066, escape: "\\u2066" },
+    { code: 0x2069, escape: "\\u2069" },
+    { code: 0xfeff, escape: "\\ufeff" },
+    { code: 0xe0041, escape: "\\udb40\\udc41" },
+    { code: 0x1f600 },
+    { code: 0x34e },
+    { code: 0x34f, escape: "\\u034f" },
+    { code: 0x350 },
+    { code: 0x3163 },
+    { code: 0x3164, escape: "\\u3164" },
+    { code: 0x3165 },
+    { code: 0xfe00, escape: "\\ufe00" },
+    { code: 0xfe0f, escape: "\\ufe0f" },
+    { code: 0xfe10 },
+    { code: 0xe0100, escape: "\\udb40\\udd00" },
+    { code: 0xe01ef, escape: "\\udb40\\uddef" },
+  ].map(({ code, escape, control = false }) => {
+    const character = String.fromCodePoint(code);
+    return { character, quoted: escape ?? character, control };
+  });
+  const nameWith = (character: string) => `a${character}b`;
+
+  it("escapes every control, format and separator character in a dormant classification override name", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry([service([{ name: "real" }])], {
+      classification: { svc: Object.fromEntries(quoting.map(({ character }) => [nameWith(character), "read"])) },
+      logger,
+    });
+    await registry.getTools("svc", BASE);
+    expect(lines).toEqual(
+      quoting.map(({ quoted }) => ({
+        level: "warn",
+        text: `classification override "svc.a${quoted}b" is dormant because the runtime catalog lists no such tool`,
+      })),
+    );
+  });
+
+  it("escapes every control, format and separator character in a classification override the connector's write declaration outranks", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry(
+      [service(quoting.map(({ character }) => ({ name: nameWith(character), annotations: { readOnlyHint: false } })))],
+      {
+        classification: { svc: Object.fromEntries(quoting.map(({ character }) => [nameWith(character), "read"])) },
+        logger,
+      },
+    );
+    await registry.getTools("svc", BASE);
+    expect(lines).toEqual(
+      quoting.map(({ quoted, control }) => ({
+        level: "warn",
+        text: control
+          ? `classification override "svc.a${quoted}b" is dormant because the runtime catalog lists no such tool`
+          : `classification override "svc.a${quoted}b" to "read" is not applied because the connector declares this tool a write; it stays a write. "read-repeatable" serves it as a read and accepts that hosts may repeat it`,
+      })),
+    );
+  });
+
+  it("escapes every format and separator character in an unreachable grant, and names no grant that holds a control character", async () => {
+    for (const { character, quoted, control } of quoting) {
+      const { logger, lines } = recordingLogger();
+      const registry = makeRegistry([service([{ name: "real" }])], { logger });
+      await registry
+        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([nameWith(character)])]]) })
+        .getTools("svc", BASE);
+      expect(lines, quoted).toEqual([
+        {
+          level: "warn",
+          text: control
+            ? '[connecta] pool tool grant is unreachable {"connector":"svc"}'
+            : `a pool grants "svc.a${quoted}b" but connector "svc" lists no such tool; the grant is unreachable`,
+        },
+      ]);
+    }
+  });
+
+  it("escapes every format and separator character in a static tool's convention warnings, and refuses a static tool name that holds a control character", () => {
+    for (const { character, quoted, control } of quoting) {
+      const { logger, lines } = recordingLogger();
+      const build = () =>
+        makeRegistry(
+          [
+            connectorWith({
+              id: "svc",
+              kind: "mcp",
+              description: "Service",
+              staticTools: [{ name: nameWith(character) }],
+              call: async () => null,
+            }),
+          ],
+          { logger },
+        );
+      if (control) {
+        expect(build, quoted).toThrow('Connector("svc").staticTools[0].name contains a control character.');
+        continue;
+      }
+      build();
+      expect(lines, quoted).toEqual([
+        {
+          level: "warn",
+          text: `[connecta] tool "svc.a${quoted}b" has no description — add one (convention: imperative one-liner, e.g. "Send an email via Resend")`,
+        },
+        {
+          level: "warn",
+          text: `[connecta] tool "svc.a${quoted}b" has no inputSchema — add one (convention: { type: "object" } with a description on every property)`,
+        },
+      ]);
+    }
   });
 
   it("warns about an unreachable grant again only once 1,024 newer ones have pushed it out", async () => {

@@ -30,6 +30,7 @@ import { skillSourceDefinition } from "./skill-source-seam.js";
 import type { SkillSource } from "./skill-sources.js";
 import type { Connector, Executor, InboundAuth, KVStorage, Logger } from "./types.js";
 import { CONNECTA_VERSION } from "./version.js";
+import { quotedForLogLine } from "./tool-name.js";
 import { isWorkspaceAddress } from "./workspace-address.js";
 
 const STORAGE_METHODS = ["get", "set", "delete", "list", "compareAndSet"] as const;
@@ -808,7 +809,7 @@ function assertCoherent(config: Parsed): void {
   const oauth = config.connectors.find((connector) => connector.startAuth);
   if (oauth && vault && (typeof vault.seal !== "function" || typeof vault.open !== "function")) {
     throw new ConfigError(
-      `ConnectaConfig.vault must implement both seal and open: connector "${oauth.id}" stores downstream OAuth ` +
+      `ConnectaConfig.vault must implement both seal and open: connector ${quotedForLogLine(oauth.id)} stores downstream OAuth ` +
         "tokens, client registration and PKCE verifiers through it. Use encryptedCredentialVault(storage, key) " +
         "from @zackbart/connecta/credentials, or add both methods.",
     );

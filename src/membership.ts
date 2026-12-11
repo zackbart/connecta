@@ -2,6 +2,7 @@ import { isAgentName } from "./agent-identity.js";
 import { ConfigError } from "./config-schema.js";
 import type { ConnectorAccess } from "./connector-access.js";
 import { validIdentityReference } from "./identity.js";
+import { quotedForLogLine } from "./tool-name.js";
 import type { AuthenticatedIdentity, IdentityReference, InboundAuth } from "./types.js";
 
 /**
@@ -71,7 +72,9 @@ function resolveRef(value: unknown, path: string, context: MemberContext): Membe
     if (value.startsWith(AGENT_PREFIX)) {
       const name = value.slice(AGENT_PREFIX.length);
       if (!isAgentName(name) || !context.agents.includes(name)) {
-        throw new ConfigError(`${path} names agent "${name}", which ConnectaConfig.agents does not declare.`);
+        throw new ConfigError(
+          `${path} names agent ${quotedForLogLine(name)}, which ConnectaConfig.agents does not declare.`,
+        );
       }
       return { kind: "agent", name };
     }
@@ -157,7 +160,7 @@ export function resolveConnectorMembers(
   authScope: "shared" | "personal" | undefined,
   context: MemberContext,
 ): readonly Member[] {
-  const path = `Connector(${JSON.stringify(connectorId)}).members`;
+  const path = `Connector(${quotedForLogLine(connectorId)}).members`;
   if (Array.isArray(value) && value.length === 0) {
     throw new ConfigError(`${path} is empty; omit it instead.`);
   }
