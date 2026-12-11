@@ -55,8 +55,9 @@ export class RequestOwner {
   readonly calls = new Set<CallLease>();
   readonly signals = new WeakMap<AbortSignal, { readonly signal: AbortSignal; readonly refresh: () => void }>();
   readonly scope = Scope.makeUnsafe();
-  /** Credential reads whose values have yet to join this request's secret set. */
-  readonly credentialReads = new PendingWork();
+  /** Work that can still add to this request's secret set once the request has closed: credential
+   * reads and connector scope teardown. */
+  readonly registering = new PendingWork();
   readonly retained = {
     secrets: undefined as SentSecrets | undefined,
     invocations: { entered: [], authFailures: new Map(), retryReads: new Map() } as RequestInvocations,

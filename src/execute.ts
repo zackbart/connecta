@@ -1947,7 +1947,7 @@ export function createExecuteTool(
   ): Effect.Effect<ToolResult> =>
     Effect.suspend(() => {
       const sentSecrets = sentSecretsForRequest(requestScope);
-      const heldResults = new HeldResults(sentSecrets, requestOwner(requestScope).credentialReads);
+      const heldResults = new HeldResults(sentSecrets, requestOwner(requestScope).registering);
       const diagnostics = diagnosticsRequested ? new ExecuteDiagnostics() : undefined;
       const emitted = new EmitCollector(
         resolveBudget(config.maxEmittedBytes, EXECUTE_MAX_EMITTED_BYTES),
@@ -2181,7 +2181,7 @@ export function createExecuteTool(
       const retained = Effect.tap(answered, (result) => {
         if (budgetFailure || failureCode(result) === "budget_exceeded") return Effect.void;
         if (!result.isError && !programWrites.outcomeUnknown) return Effect.void;
-        const recovered = new HeldResults(sentSecrets, requestOwner(requestScope).credentialReads);
+        const recovered = new HeldResults(sentSecrets, requestOwner(requestScope).registering);
         return programCalls.retainReads({
           answerBy: ceiling.answerBy,
           signal: callerSignal,

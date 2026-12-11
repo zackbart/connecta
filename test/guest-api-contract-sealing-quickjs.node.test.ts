@@ -7,6 +7,7 @@ import {
   checkGrownSetRefusesStructuredChange,
   checkLateRegistrationStopsSealing,
   checkReclaimAfterSealingBegan,
+  checkRegistrationDuringOwnHeaderWrite,
   checkRetainedResultsPassFinalSet,
   checkRetainedResultsSameRunAndCost,
   checkRetainedResultsUnreadableWhileSealing,
@@ -37,8 +38,12 @@ describe("guest API contract (QuickJS executor)", () => {
   }
   it("[L6, R4a]: sealing owns an entry from the moment it begins", checkReclaimAfterSealingBegan);
   it(
-    "INV-5: a secret registered while sealing writes headers leaves every later entry unpublished",
+    "INV-5: a secret registered while sealing writes headers leaves every entry unpublished, and no later one is ever written",
     checkLateRegistrationStopsSealing,
+  );
+  it(
+    "INV-5: a secret registered during an entry's own header write, by work nothing waits for, leaves it unpublished",
+    checkRegistrationDuringOwnHeaderWrite,
   );
   it(
     "INV-5: an entry the set grew past is refused when a chunk it stored has expired",

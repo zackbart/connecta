@@ -603,8 +603,12 @@ stay valid.
 An entry stays unreadable when it matched the final set, its check or write
 failed, its JSON came from binary data (a typed array, `Buffer`, `DataView` or
 `ArrayBuffer`, also through `toJSON`) and the set grew, or work was still
-pending at the answer-by time (`execute.watchdogMs` plus at most 2 s). Nothing
-is published and later withdrawn. The response then carries a `note` that
+pending at the answer-by time (`execute.watchdogMs` plus at most 2 s). The
+final set includes what a credential read or a connector's `closeScope` still
+registers after the program returns; sealing waits for both. Nothing is
+published and later withdrawn unless the set grows while sealing writes: then
+every entry is refused, and one already written gets its refusal marker. The
+response then carries a `note` that
 paging may fail and to rerun the read; with write output among them, it says
 to verify the write at its target and repeat only confirmed reads. A later
 request gets `result_not_retained` (`retryable: false`; a read's message says

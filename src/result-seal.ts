@@ -45,7 +45,7 @@ export class HeldResults {
   private closed = false;
   constructor(
     readonly secrets: SentSecrets,
-    private readonly credentialReads: PendingWork,
+    private readonly registering: PendingWork,
   ) {}
 
   /** False once sealing began: a late entry would never become readable, and a late host call never starts. */
@@ -79,10 +79,12 @@ export class HeldResults {
     this.entries.clear();
     return entries;
   }
-  /** Succeeds once the run's guest host calls and credential reads have settled. */
+  /** Succeeds once the run's guest host calls have settled, and so has every piece of its request's
+   * work that can still register a secret after the request closed: credential reads and connector
+   * scope teardown. */
   readonly settled = Effect.suspend(() => this.hostCalls.idle).pipe(
-    Effect.andThen(Effect.suspend(() => this.credentialReads.idle)),
-    Effect.repeat({ until: () => !this.hostCalls.pending && !this.credentialReads.pending }),
+    Effect.andThen(Effect.suspend(() => this.registering.idle)),
+    Effect.repeat({ until: () => !this.hostCalls.pending && !this.registering.pending }),
     Effect.asVoid,
   );
 }
@@ -114,11 +116,12 @@ export interface SealOutcome {
 const SEALED: SealOutcome = { refused: 0, refusedWrite: false, published: new Set() };
 
 /**
- * Publish what can be published. Never fails. Nothing is published until the run's guest
- * host calls and credential reads have settled, and anything still pending when the budget
- * ends leaves every entry unpublished, which is the refusal. Markers only improve what a
- * later page is told, so a failed marker, a timeout or a cancellation changes nothing a
- * reader can get.
+ * Publish what can be published. Never fails. Nothing is published until {@link HeldResults.settled},
+ * and anything still pending when the budget ends leaves every entry unpublished, which is the
+ * refusal. The set's revision is taken then and an entry is written only while it holds. If the
+ * set still grows before sealing ends, from work nothing waits for, every entry is refused and a
+ * header already written is withdrawn only by its marker. Otherwise a marker only improves what a
+ * later page is told, so a failed marker, a timeout or a cancellation changes nothing a reader can get.
  */
 export function sealHeldResults(
   held: HeldResults,
@@ -146,9 +149,10 @@ export function sealHeldResults(
         return passesStashChecks(secrets, text, entry.format);
       });
 
+    let stable: number | undefined;
     const seal = Effect.gen(function* () {
       yield* held.settled;
-      const stable = secrets.revision;
+      stable = secrets.revision;
       yield* Effect.forEach(
         entries,
         (entry) =>
@@ -183,6 +187,7 @@ export function sealHeldResults(
     }).pipe(
       Effect.ignore,
       Effect.flatMap(() => {
+        if (secrets.revision !== stable) published.clear();
         const refused = entries.filter((entry) => !published.has(entry));
         const outcome: SealOutcome = {
           refused: refused.length,
