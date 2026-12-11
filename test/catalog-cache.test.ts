@@ -2162,7 +2162,10 @@ describe("tool schema names at catalog intake", NODE, () => {
       (name) => ({ type: "object", properties: { q: { type: "string" } }, dependentRequired: { q: [name] } }),
     ],
     ["a dependentSchemas key", (name) => ({ type: "object", dependentSchemas: { [name]: { required: ["q"] } } })],
-    ["a patternProperties key", (name) => ({ type: "object", patternProperties: { [`^${name}$`]: {} } })],
+    [
+      "a patternProperties key with a boolean schema",
+      (name) => ({ type: "object", patternProperties: { "^q_": { type: "string" }, [`^${name}$`]: true } }),
+    ],
     [
       "a $defs key and its $ref",
       (name) => ({
@@ -2188,18 +2191,18 @@ describe("tool schema names at catalog intake", NODE, () => {
       (name) => ({ type: "object", properties: { q: { type: "string" } }, dependencies: { q: [name] } }),
     ],
     [
-      "a property name inside a property named description",
+      "a property name inside a property named default",
       (name) => ({
         type: "object",
-        properties: { description: { type: "object", properties: { [name]: { type: "string" } } } },
+        properties: { default: { type: "object", properties: { [name]: { type: "string" } } } },
       }),
     ],
     ["a property name inside allOf", (name) => ({ allOf: [{ type: "object", properties: { [name]: {} } }] })],
     ["a $ref value", (name) => ({ type: "object", $defs: {}, properties: { q: { $ref: `#/$defs/${name}` } } })],
     ["a propertyNames value", (name) => ({ type: "object", propertyNames: { enum: ["q", name] } })],
     [
-      "an object enum value's description",
-      (name) => ({ type: "object", properties: { q: { enum: [{ description: name }] } } }),
+      "an object enum value's default field",
+      (name) => ({ type: "object", properties: { q: { enum: [{ default: name }] } } }),
     ],
     ["an enum value", (name) => ({ type: "object", properties: { q: { enum: ["a", name] } } })],
     ["a const value", (name) => ({ type: "object", properties: { q: { const: name } } })],

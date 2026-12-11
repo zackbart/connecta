@@ -162,6 +162,11 @@ describe("api() connector", () => {
       type: "object",
       properties: { found: { type: "boolean", title: "[redacted] found" } },
     });
+    let deep: Record<string, unknown> = { type: "string" };
+    for (let level = 0; level < 300; level++) deep = { type: "object", properties: { next: deep } };
+    await expect(listed(deep)).rejects.toMatchObject({ code: "connector_call_failed", retryable: false });
+    const [unsent] = await connector(deep).listTools({ ...ctx(), requestScope: {} });
+    expect(JSON.stringify(unsent!.inputSchema)).toBe(JSON.stringify(deep));
   });
 
   it("enters a custom handler synchronously within callTool", () => {

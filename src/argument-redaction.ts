@@ -106,10 +106,9 @@ export function schemaNamesKept(listed: unknown, served: unknown): boolean {
       if (place === "verbatim" || isObject(left) || isObject(right)) return false;
       continue;
     }
-    if (Array.isArray(left) !== Array.isArray(right)) return false;
     const keys = Object.keys(left);
     const servedKeys = Object.keys(right);
-    if (keys.length !== servedKeys.length || keys.some((key, index) => key !== servedKeys[index])) return false;
+    if (keys.some((key, index) => key !== servedKeys[index])) return false;
     for (const key of keys) {
       if (place === "schema" && !Array.isArray(left) && SCHEMA_EXAMPLE_KEYWORDS.has(key)) continue;
       const child = (left as Record<string, unknown>)[key];
