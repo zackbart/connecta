@@ -2396,6 +2396,37 @@ describe("stale catalog listing", NODE, () => {
       },
     );
 
+    it("INV-5 INV-8: an SDK refresh listing lifts the fence a refusal left, so the next request reads the cache", async () => {
+      const f = await fixture({ ttl: 1_000 });
+      const time = clock();
+      const root = f.registry();
+      await f.read(root);
+      time.now += 2_000;
+      f.mode("error");
+      await f.discover(f.viewFor(root), search, generous);
+      f.mode("ok");
+      vi.spyOn(Client.prototype, "callTool").mockImplementation(async function (this: Client, _params, options) {
+        await this.listTools(undefined, { ...options, cacheMode: "refresh" });
+        return { content: [] } as never;
+      });
+      const view = f.viewFor(root);
+      const requestScope = {};
+      const ctx = view.contextFor(f.id, BASE, requestScope);
+      try {
+        await f.connector.callTool!("read", {}, ctx);
+      } finally {
+        requestOwner(requestScope).close();
+        await f.connector.closeScope?.(ctx);
+      }
+      vi.mocked(Client.prototype.callTool).mockRestore();
+      const listed = f.listings();
+      f.mode("stalled");
+      const served = await f.discover(f.viewFor(root), search);
+      expect(served.entries.map((entry) => entry.tool.name)).toEqual(["read"]);
+      expect(served.catalogErrors).toEqual([]);
+      expect(f.listings()).toBe(listed);
+    });
+
     it("INV-5: fences one caller's credential, and every caller of a shared one", async () => {
       const own = await fixture({ ttl: 1_000 });
       const time = clock();
@@ -4011,6 +4042,32 @@ describe("pre-connect cached catalogs", NODE, () => {
     for (const [key, value] of await cacheRows(store)) expect(`${key}${value}`).not.toContain(digest);
   });
 
+  it("INV-4: a resource header changed by redeploy lists and negotiates again rather than reuse the other value's catalog or verdict", async () => {
+    const store = await storage();
+    const downstream = legacyDownstream("crm");
+    const id = `crm_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const search = async (tenant: string) => {
+      const connector = remoteMcp(id, {
+        url: "https://crm.test/mcp",
+        fetch: downstream.fetch,
+        headers: { "X-Tenant": tenant },
+      });
+      const registry = makeRegistry([connector], { storage: store });
+      const requestScope = {};
+      try {
+        return await new CatalogService(registry, BASE, { requestScope }).search({ query: "read" });
+      } finally {
+        await connector.closeScope?.(registry.contextFor(id, BASE, requestScope));
+      }
+    };
+    await search("alpha");
+    await search("alpha");
+    expect([downstream.handshakes(), downstream.listings()]).toEqual([1, 1]);
+    await search("beta");
+    expect([downstream.handshakes(), downstream.listings()]).toEqual([2, 2]);
+    expect(downstream.requests.filter((method) => method === "server/discover")).toHaveLength(2);
+  });
+
   it("INV-8: an invalidated catalog connects and lists again", async () => {
     const d = await deployment();
     await d.search();
@@ -4281,6 +4338,50 @@ describe("pre-connect cached catalogs", NODE, () => {
     expect(claims).not.toHaveBeenCalled();
     expect(await get(generationKey)).toBeNull();
   });
+
+  it.each(["legacy", "auto"] as const)(
+    "a credential test under %s negotiation lists live where a plain listing beside it reads the cached catalog",
+    async (versionNegotiation) => {
+      const store = await storage();
+      const vault = new CredentialVault(store, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+      const id = `probe_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      let listings = 0;
+      const downstream = httpDownstream(
+        (mcp) => mcp.registerTool("read", { annotations: { readOnlyHint: true } }, async () => ({ content: [] })),
+        {
+          catalogTtlMs: 60_000,
+          capture: async (request) => {
+            if (request.method !== "POST") return;
+            if (((await request.json()) as { method?: string }).method === "tools/list") listings++;
+          },
+        },
+      );
+      const connector = remoteMcp(id, {
+        url: downstream.url,
+        fetch: downstream.fetch,
+        auth: { type: "credential" },
+        versionNegotiation,
+      });
+      await vault.set(id, TOKEN_A, "operator");
+      const scoped = async <T>(run: (ctx: ConnectorContext) => Promise<T>) => {
+        const ctx = {
+          ...connectorContext(store),
+          requestScope: {},
+          credential: { get: () => vault.get(id), getAll: () => vault.getAll(id) },
+        } as unknown as ConnectorContext;
+        try {
+          return await run(ctx);
+        } finally {
+          await connector.closeScope!(ctx);
+        }
+      };
+      await scoped((ctx) => connector.listTools(ctx));
+      await scoped((ctx) => connector.listTools(ctx));
+      expect(listings).toBe(1);
+      expect(await scoped((ctx) => connector.testCredential!(TOKEN_A, ctx))).toMatchObject({ ok: true });
+      expect(listings).toBe(2);
+    },
+  );
 
   it("a credential test lists live against a modern server whose catalog the SDK has cached", async () => {
     const store = await storage();

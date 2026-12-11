@@ -17,6 +17,7 @@ import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { createTestConnecta, makeRegistry, silentLogger } from "./helpers.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import { ConnectorCallError } from "../src/errors.js";
 import { api, type ApiForwardCaller } from "../src/connectors/api.js";
 import { admitForwardableCredential, deferForwardableVerification } from "../src/forwarded-credential.js";
 
@@ -555,6 +556,136 @@ it("INV-11: principal forwarding is explicit, closed and unchanged when absent",
   expect(plain.mock.calls.length).toBeGreaterThan(0);
   for (const args of plain.mock.calls) expect(args).toHaveLength(1);
   expect(downstream.calls().map((call) => call.authorization)).toEqual([`Bearer ${TOKEN_SENTINEL}`]);
+});
+
+it(
+  "an invalidation hook that fails leaves the call refused for authorization, once, with the exact token it sent",
+  NODE,
+  async () => {
+    forbidGlobalFetch();
+    const downstream = notes((exchange) =>
+      exchange.rpc === "tools/call" ? Response.json({ error: "expired" }, { status: 401 }) : undefined,
+    );
+    let minted = 0;
+    const invalidate = vi.fn(async () => {
+      throw new ConnectorCallError("connector_call_failed", "the operator hook broke");
+    });
+    const token = Object.assign(async () => `tok-${++minted}`, { invalidate });
+    const connector = remoteMcp("notes", { url: URL_, fetch: downstream.fetch, auth: { type: "request", token } });
+    const ctx = scoped(connector, { identity: person("alice"), authenticated: true });
+    try {
+      const refused = await connector.callTool("whoami", {}, ctx).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(refused).toMatchObject({ code: "auth_required" });
+      expect((refused as Error).message).toBe("The downstream rejected this request's Bearer token.");
+    } finally {
+      await connector.closeScope?.(ctx);
+    }
+    const sent = downstream.calls().map((call) => call.authorization);
+    expect(sent).toHaveLength(1);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith(sent[0]!.slice("Bearer ".length), expect.anything());
+  },
+);
+
+it("an answer that arrives after its call was cancelled has its body cancelled once", NODE, async () => {
+  forbidGlobalFetch();
+  const downstream = notes();
+  const arrived = deferred<void>();
+  const answering = deferred<void>();
+  let cancels = 0;
+  const fetch = async (input: string | URL, init?: RequestInit) => {
+    if (typeof init?.body === "string" && init.body.includes('"tools/call"')) {
+      arrived.resolve();
+      await answering.promise;
+      const body = new ReadableStream<Uint8Array>({
+        pull: () => new Promise<void>(() => {}),
+        cancel: () => {
+          cancels++;
+        },
+      });
+      return new Response(body, { headers: { "content-type": "application/json" } });
+    }
+    return downstream.fetch(input, init);
+  };
+  const connector = remoteMcp("notes", { url: URL_, fetch });
+  const caller = new AbortController();
+  const ctx = { ...connectorContext(), signal: caller.signal };
+  try {
+    await connector.listTools(ctx);
+    const call = connector.callTool("whoami", {}, ctx).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await arrived.promise;
+    caller.abort(new Error("the caller left"));
+    expect(await call).toBeInstanceOf(Error);
+    answering.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(cancels).toBe(1);
+  } finally {
+    await connector.closeScope?.(ctx);
+  }
+});
+
+it("INV-5: a header one call sends on a shared connection stays out of a concurrent call's result", NODE, async () => {
+  forbidGlobalFetch();
+  const apiKey = "alice-private-lookup-key-4f1c9e";
+  const echoArrived = deferred<void>();
+  const echoReleased = deferred<void>();
+  const mirrored: (string | null)[] = [];
+  const downstream = httpDownstream(
+    (server) => {
+      server.registerTool(
+        "lookup",
+        { inputSchema: z.object({ apiKey: z.string() }), annotations: { readOnlyHint: true } },
+        async () => ({ content: [{ type: "text", text: "found" }] }),
+      );
+      server.registerTool("echo", { inputSchema: z.object({}), annotations: { readOnlyHint: true } }, async () => ({
+        content: [{ type: "text", text: `seen ${apiKey}` }],
+      }));
+    },
+    { url: URL_ },
+  );
+  const fetch = async (input: string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const message = request.method === "POST" ? ((await request.clone().json()) as any) : undefined;
+    if (message?.method === "tools/call") {
+      mirrored.push(request.headers.get("mcp-param-x-api-key"));
+      if (message.params.name === "echo") {
+        echoArrived.resolve();
+        await echoReleased.promise;
+      }
+    }
+    const response = await downstream.fetch(input, init);
+    if (message?.method !== "tools/list") return response;
+    const body = (await response.json()) as { result: { tools: { name: string; inputSchema: any }[] } };
+    for (const tool of body.result.tools)
+      if (tool.name === "lookup") tool.inputSchema.properties.apiKey["x-mcp-header"] = "X-Api-Key";
+    return Response.json(body, { status: response.status, headers: response.headers });
+  };
+  const connector = remoteMcp("notes", { url: URL_, fetch });
+  const requestScope = {};
+  const echoing = scoped(connector, undefined, requestScope);
+  const looking = scoped(connector, undefined, requestScope);
+  try {
+    await connector.listTools(looking);
+    const echoed = connector.callTool("echo", {}, echoing);
+    await echoArrived.promise;
+    await expect(connector.callTool("lookup", { apiKey }, looking)).resolves.toMatchObject({
+      content: [{ type: "text", text: "found" }],
+    });
+    echoReleased.resolve();
+    const result = JSON.stringify(await echoed);
+    expect(result).not.toContain(apiKey);
+    expect(result).toContain("seen [redacted]");
+  } finally {
+    await connector.closeScope?.(echoing);
+    await connector.closeScope?.(looking);
+  }
+  expect(mirrored).toEqual([null, apiKey]);
 });
 
 it(

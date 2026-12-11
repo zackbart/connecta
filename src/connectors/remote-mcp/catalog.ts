@@ -1,5 +1,3 @@
-// Catalog intake: every tools/resources listing page is checked before the
-// SDK can aggregate or cache it (INV-8), and listTools serves the result.
 import { authFlow, authCall, authInvoke, authMethod } from "../../auth/native.js";
 import { Client, SdkHttpError, specTypeSchemas, UnauthorizedError } from "@modelcontextprotocol/client";
 import type {
@@ -36,11 +34,6 @@ import { hasSdkPayload, ownAbortReason, requiresAuthorization } from "./errors.j
 /** SDK aggregation cap; intake also refuses loops and non-progress (INV-8). */
 export const MAX_TOOL_PAGES = 10_000;
 
-/**
- * Compatibility concession for hand-rolled servers that serialize
- * end-of-pagination as `null`. Only the cursor is widened; every tool and every
- * other result field still passes through the SDK's pinned schema.
- */
 const CompatibleListToolsResultSchema: StandardSchemaV1<unknown, ListToolsResult> = {
   "~standard": {
     version: 1,
@@ -59,26 +52,9 @@ const CompatibleListToolsResultSchema: StandardSchemaV1<unknown, ListToolsResult
   },
 };
 
-/**
- * True for a result-parse failure caused by the page's `nextCursor` itself.
- * `null` is accepted deliberately; other non-string values remain a named
- * downstream nonconformance instead of surfacing as a raw validation dump.
- * Duck-typed rather than `instanceof ZodError`: the SDK may parse with its own
- * zod instance, and cross-instance `instanceof` is a coin flip.
- */
 function isCursorShapeError(err: unknown): boolean {
-  const issues = (err as { issues?: unknown } | null)?.issues;
-  if (
-    Array.isArray(issues) &&
-    issues.some((issue) => {
-      const path = (issue as { path?: unknown }).path;
-      return Array.isArray(path) && path[0] === "nextCursor";
-    })
-  ) {
-    return true;
-  }
-  // SDK v2 wraps Standard Schema failures in a ProtocolError and preserves the
-  // failing path in the message rather than exposing the validator's issues.
+  // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/core-internal/src/shared/protocol.ts#L1570-L1574 a result that fails its schema rejects with an SdkError whose message is `Invalid result for <method>: <validator error>`
+  // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/core-internal/src/util/standardSchema.ts#L276-L291 the validator error names each issue as `path: message`
   return msg(err).startsWith("Invalid result for tools/list: nextCursor:");
 }
 
@@ -90,13 +66,8 @@ export function remoteMcpCatalog(
   "installCatalogIntake" | "listingContexts" | "liveListings" | "listToolsOperation" | "peekCatalogOperation"
 > {
   const { id } = rt;
-  // Listings that must reach the downstream: a credential test proves the
-  // stored value against the server, never against a cached catalog.
   const liveListings = new WeakSet<ConnectorContext>();
 
-  /** Wrap the public request seam, before listTools aggregates or auto-caches.
-   * SDK 2.3.1 treats an identical repeated page as completion. Refuse it here:
-   * an advertised successor is never proof of a complete catalog (INV-8). */
   const listingContexts = new WeakMap<RequestOptions, ConnectorContext>();
   const installCatalogIntake = (
     client: Client,
@@ -141,8 +112,6 @@ export function remoteMcpCatalog(
           authMethod(() =>
             authFlow<ListToolsResult>(function* () {
               const before = toolPages;
-              // The one write that follows no cache read, which is what
-              // otherwise captures the fence this listing may lift.
               if (options?.cacheMode === "refresh") (yield authInvoke(cache, "captureFence", [])) as void;
               let result: ListToolsResult;
               try {
@@ -151,7 +120,6 @@ export function remoteMcpCatalog(
                 const bounded = rt.atMcpBoundary(cache.currentContext(), error, "tools/list", client.transport, [
                   cache.currentContext().signal,
                 ]);
-                // Fenced as this listing was bound, whatever is current by now.
                 if (requiresAuthorization(bounded) || isAccessRefusal(bounded))
                   (yield authInvoke(cache, "fenceListing", [])) as void;
                 const transient =
@@ -361,6 +329,7 @@ export function remoteMcpCatalog(
           );
         }
         if (clean.nextCursor !== undefined) {
+          // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/client/src/client/client.ts#L1791 a page repeating the previous page's cursor and items ends the listing as complete
           if (walk.cursors.has(clean.nextCursor))
             throw new ConnectorCallError("connector_call_failed", "Downstream catalog pagination chain loops.", {
               retryable: false,
@@ -386,14 +355,9 @@ export function remoteMcpCatalog(
     ) as Client["request"];
   };
 
-  // The SDK walks the whole chain and writes one complete result. Intake
-  // runs on its public request seam before any page can enter that cache.
   const listToolsOperation = authMethod((ctx: ConnectorContext) =>
     authFlow<ToolDef[]>(function* () {
       const state = rt.stateFor(ctx);
-      // Without a connection in this scope, a complete cached catalog is
-      // served as it stands. A live connection reads the same cache through
-      // the SDK, and a credential test always lists live.
       const cached =
         state.client || state.connecting || state.authRequired || liveListings.has(ctx)
           ? {}
@@ -402,8 +366,6 @@ export function remoteMcpCatalog(
       if (cached.tools) clean = redactCatalog(ctx, cached.tools, "freeze");
       else {
         const client = (yield authCall(rt.ensureConnected, [ctx, state, cached])) as Client;
-        // A credential test must observe the downstream answer itself, never
-        // the SDK cache a modern connection reads without any request.
         const options: CacheableRequestOptions = {
           ...rt.requestOptions(ctx),
           ...(liveListings.has(ctx) ? { cacheMode: "bypass" as const } : {}),
@@ -428,11 +390,8 @@ export function remoteMcpCatalog(
       return toolDefinitions(clean);
     }),
   );
-  // Served by discovery only, marked by the caller; the listing above stays
-  // the only source a call resolves through.
   const peekCatalogOperation = authMethod((ctx: ConnectorContext) =>
     authFlow<ConnectorCatalogPeek | undefined>(function* () {
-      if (liveListings.has(ctx)) return undefined;
       const entry = (yield authCall(rt.peekCatalog, [ctx])) as CatalogPeekEntry | undefined;
       if (!entry) return undefined;
       return {

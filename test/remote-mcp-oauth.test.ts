@@ -1092,6 +1092,53 @@ describe("remoteMcp() token endpoint failures and the host's console, where the 
     expect((await storedGrant(storage))?.body?.tokens).toBeUndefined();
   });
 
+  it("a callback request that ends mid-answer cancels the code exchange's body read with it", async () => {
+    const server = downstream();
+    const storage = memoryStorage();
+    const c = connector();
+    const state = await consentState(c, storage);
+    const reading = deferred<void>();
+    const finished = deferred<void>();
+    let cancelled = false;
+    server.refuse.grant = "authorization_code";
+    server.refuse.answer = () => {
+      let sent = false;
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(new TextEncoder().encode('{"access_token":"late-access",'));
+            return;
+          }
+          reading.resolve();
+          await finished.promise;
+          controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, { headers: { "content-type": "application/json" } });
+    };
+    const caller = new AbortController();
+    const callback = { ...scope(storage), signal: caller.signal };
+    const finishing = c.finishAuth!("code-secret", callback, new URLSearchParams({ code: "code-secret", state })).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      await reading.promise;
+      caller.abort(new Error("callback request ended"));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(cancelled).toBe(true);
+    } finally {
+      finished.resolve();
+    }
+    expect(await finishing).toBeInstanceOf(Error);
+    await c.closeScope?.(callback);
+    expect((await storedGrant(storage))?.body?.tokens).toBeUndefined();
+  });
+
   it.each(refusals)("keeps %s out of the console on a code exchange", async (_label, answer) => {
     const server = downstream();
     const storage = memoryStorage();
@@ -2325,6 +2372,7 @@ describe("remoteMcp() early renewal before dispatch", () => {
       counts,
       answer,
       revoke: (token: string) => valid.delete(token),
+      accept: (token: string) => valid.add(token),
       hold() {
         entered = deferred<void>();
         const release = deferred<void>();
@@ -2525,6 +2573,139 @@ describe("remoteMcp() early renewal before dispatch", () => {
     expect((await renewed.tokens())?.access_token).toBe("access-new");
     expect(renewed.renewalDue(Date.now() + 3_500_000)).toBeUndefined();
     expect(renewed.renewalDue(Date.now() + 3_600_000)).toBe("access-new");
+  });
+
+  it("an early renewal adopts an access token another isolate rotated in under the same refresh token", async () => {
+    const storage = await savedGrant(30);
+    const server = downstream();
+    const served = globalThis.fetch;
+    let rotated = false;
+    server.accept("access-elsewhere");
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (!rotated && String(input).includes("/.well-known/")) {
+        rotated = true;
+        const elsewhere = new KvOAuthProvider("svc", storage, REDIRECT, undefined, true);
+        await elsewhere.saveTokens(
+          { access_token: "access-elsewhere", token_type: "Bearer", refresh_token: "refresh-old", expires_in: 3600 },
+          { issuer },
+        );
+      }
+      return served(input, init);
+    });
+    const c = connector();
+    const s = scope(storage);
+    await c.callTool("write", {}, s);
+    await c.closeScope?.(s);
+    expect(rotated).toBe(true);
+    expect(server.counts.token).toBe(0);
+    expect(server.sent).toEqual(["tools/call Bearer access-elsewhere"]);
+  });
+
+  it("a 401 renews under the signal of the call it answered, not of the call that connected", async () => {
+    const storage = await earlierGrant();
+    const server = downstream();
+    const c = connector();
+    const base = scope(storage);
+    const connecting = new AbortController();
+    await c.callTool("write", {}, { ...base, signal: connecting.signal });
+    connecting.abort(new Error("the connecting call's deadline passed"));
+    server.revoke("access-old");
+    const challenged = await c.callTool("write", {}, { ...base, signal: new AbortController().signal }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await c.closeScope?.(base);
+    expect(String(challenged)).not.toContain("the connecting call's deadline passed");
+    expect(server.counts.token).toBe(1);
+    expect(server.sent).toEqual(["tools/call Bearer access-old", "token"]);
+    expect(server.counts.rejected).toBe(1);
+    expect((await new KvOAuthProvider("svc", storage, REDIRECT, undefined, false).tokens())?.access_token).toBe(
+      "access-new",
+    );
+  });
+
+  function holdDiscovery() {
+    const served = globalThis.fetch;
+    const discovering = deferred<void>();
+    const discovered = deferred<void>();
+    const cancelled: boolean[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (String(input) === `${issuer}/.well-known/oauth-authorization-server`) {
+        discovering.resolve();
+        await discovered.promise;
+        cancelled.push(init?.signal?.aborted === true);
+      }
+      return served(input, init);
+    });
+    return { discovering: discovering.promise, release: () => discovered.resolve(), cancelled };
+  }
+
+  it.each([
+    ["an early renewal", "near expiry"],
+    ["a handshake's 401 renewal", "challenged at connect"],
+  ] as const)(
+    "%s ends with the call it runs for when that call is cancelled before a token is claimed",
+    async (_label, grant) => {
+      const storage = grant === "near expiry" ? await savedGrant(30) : await earlierGrant();
+      const server = downstream();
+      const c = connector();
+      const base = scope(storage);
+      if (grant === "near expiry") await c.listTools(base);
+      else server.revoke("access-old");
+      const discovery = holdDiscovery();
+      const cancelled = new AbortController();
+      const call = c.callTool("write", {}, { ...base, signal: cancelled.signal }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      try {
+        await discovery.discovering;
+        cancelled.abort(new Error("the call was cancelled"));
+      } finally {
+        discovery.release();
+      }
+      expect(await call).toBeInstanceOf(Error);
+      expect(discovery.cancelled).toEqual([true]);
+      await c.closeScope?.(base);
+      expect(server.counts.token).toBe(0);
+      expect(server.sent).toEqual([]);
+    },
+  );
+
+  it("a challenged call cancelled before its renewal claims a token takes the renewal with it", async () => {
+    const storage = await earlierGrant();
+    const server = downstream();
+    const served = globalThis.fetch;
+    const discovering = deferred<void>();
+    const discovered = deferred<void>();
+    const discoveryCancelled: boolean[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (String(input) === `${issuer}/.well-known/oauth-authorization-server`) {
+        discovering.resolve();
+        await discovered.promise;
+        discoveryCancelled.push(init?.signal?.aborted === true);
+      }
+      return served(input, init);
+    });
+    const c = connector();
+    const base = scope(storage);
+    await c.callTool("write", {}, base);
+    server.revoke("access-old");
+    const cancelled = new AbortController();
+    const challenged = c.callTool("write", {}, { ...base, signal: cancelled.signal }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await discovering.promise;
+    cancelled.abort(new Error("the challenged call was cancelled"));
+    discovered.resolve();
+    expect(await challenged).toMatchObject({ writeOutcome: "unknown" });
+    expect(discoveryCancelled).toEqual([true]);
+    await c.closeScope?.(base);
+    expect(server.counts.token).toBe(0);
+    expect((await new KvOAuthProvider("svc", storage, REDIRECT, undefined, false).tokens())?.access_token).toBe(
+      "access-old",
+    );
   });
 
   it("INV-10: status, listing and discovery never renew a token about to expire", async () => {
