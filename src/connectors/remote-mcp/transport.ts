@@ -466,7 +466,7 @@ export function remoteMcpTransport(
           !credentialPost && new Headers(init?.headers).get("accept")?.includes("text/event-stream") === true;
         const lastEventId = init?.method === "GET" ? new Headers(init.headers).get("last-event-id") : null;
         const resumedRequest = lastEventId === null ? undefined : byEventId.get(lastEventId);
-        // Upstream: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#listening-for-messages-from-the-server a 405 tells the client this endpoint offers no standing stream, so it stops reopening one
+        // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/client/src/client/streamableHttp.ts#L666-L677 the client takes a 405 to its standing GET as no stream, without an error and with nothing to reopen
         if (fenced && transportRequest && init?.method === "GET" && !resumedRequest)
           return new Response(null, { status: 405 });
         // OAuth discovery, registration and exchange share this fetch, but do

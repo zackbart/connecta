@@ -630,7 +630,7 @@ describe("remoteMcp() downstream OAuth — sealed at rest through the deployment
         async ({ text }) => ({ content: [{ type: "text", text }] }),
       );
     });
-    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
       if (url.href.startsWith("https://downstream.test/.well-known/oauth-protected-resource")) {
@@ -800,7 +800,7 @@ describe("remoteMcp() credential auth — test then save", () => {
     let mode = initial;
     const captured = serveDownstream();
     const downstream = globalThis.fetch;
-    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       if (mode === "ok" || headers.get("authorization") === `Bearer ${STORED}`) return downstream(input, init);
       if (mode === "rejected") return new Response("bad token " + CANDIDATE, { status: 401 });
@@ -916,7 +916,7 @@ describe("remoteMcp() credential auth — test then save", () => {
     const GOOD = "good-candidate-value";
     const captured = serveDownstream();
     const downstream = globalThis.fetch;
-    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       return headers.get("authorization") === `Bearer ${CANDIDATE}`
         ? new Response("no", { status: 401 })

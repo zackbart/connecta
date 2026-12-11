@@ -77,7 +77,7 @@ function validSkill(value: unknown): value is ConnectorSkill {
 }
 
 function completeSkillResult(value: unknown): value is Record<string, unknown> {
-  // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/core-internal/src/shared/protocol.ts#L1519-L1541 the client's codec rejects a result that is not complete and lifts resultType off it before a result schema sees it
+  // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/core-internal/src/shared/protocol.ts#L1519-L1541 the client's codec rejects an invalid result and lifts resultType off a complete one before a result schema sees it
   return (
     skillObject(value) &&
     typeof value.ttlMs === "number" &&
@@ -194,7 +194,7 @@ export async function boundedSkillResponse(
   let buffer: Uint8Array | undefined;
   let buffered = 0;
   const sse = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "text/event-stream";
-  // Upstream: https://encoding.spec.whatwg.org/#dom-textdecoder-ignorebom without ignoreBOM a decoder strips the U+FEFF that begins what it decodes
+  // Upstream: https://encoding.spec.whatwg.org/#concept-td-serialize without ignoreBOM a UTF-8 decoder drops a U+FEFF that begins what it decodes
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
   let data = new Uint8Array(0);
   let dataBytes = 0;

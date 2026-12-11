@@ -1087,7 +1087,7 @@ describe("remoteMcp() token endpoint failures and the host's console, where the 
     caller.abort(new Error("callback request ended"));
     answer();
     expect(await finishing).toBeInstanceOf(Error);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await c.closeScope?.(callback);
     expect((await storedGrant(storage))?.body?.tokens).toBeUndefined();
   });
 

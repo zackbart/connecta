@@ -533,6 +533,7 @@ describe("the MCP boundary is an allow-list", () => {
         },
       ]);
       expect(error.message).toContain(`tools/call with https://downstream.example failed (ProtocolError): ${told}`);
+      expect(error.message).not.toMatch(/Structured content does not match|has an output schema but/);
     },
   );
 
