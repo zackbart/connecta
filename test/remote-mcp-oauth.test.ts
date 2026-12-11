@@ -244,6 +244,31 @@ describe("remoteMcp() challenged resource metadata origin (#1115)", () => {
     });
   });
 
+  it("refuses a foreign resource_metadata the SDK would honor unquoted, before any metadata request", async () => {
+    const foreign = "https://foreign.example/metadata";
+    const server = authorizationServer({ metadataUrl: foreign });
+    const requests = vi.fn(async (input: Parameters<FetchLike>[0], init?: RequestInit) =>
+      new URL(String(input)).href === mcpUrl
+        ? new Response(null, {
+            status: 401,
+            headers: { "www-authenticate": `Bearer error="invalid_token", resource_metadata=${foreign}` },
+          })
+        : server.fetchStub(input, init),
+    );
+    vi.stubGlobal("fetch", requests);
+    const c = connector();
+    const context = scope(memoryStorage());
+    onTestFinished(() => c.closeScope?.(context));
+
+    const status = await c.startAuth!(context);
+
+    expect(status.state).toBe("error");
+    expect(status.authorizationUrl).toBeUndefined();
+    expect(status.message).toContain("resource metadata outside the configured resource origin");
+    expect(requests.mock.calls.filter(([url]) => new URL(String(url)).href === foreign)).toHaveLength(0);
+    expect(server.counts.register).toBe(0);
+  });
+
   describe.each(["status", "startAuth", "listTools", "finishAuth"] as const)("cached discovery on %s", (operation) => {
     it.each(["url-only", "malformed-url", "complete", "sdk-fallback"] as const)(
       "discards foreign metadata from %s before discovery",
