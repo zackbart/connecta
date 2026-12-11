@@ -1607,6 +1607,30 @@ describe("api() oauth refresh", () => {
   });
 });
 
+describe("api() oauth repointed token endpoint", () => {
+  it("reads a grant another token endpoint issued as absent: status, calls and a start all ask for consent", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const storage = memoryStorage();
+    const before = ccb();
+    const ctxBefore = () => makeRegistry([before], { storage }).contextFor("ccb", BASE);
+    await authorize(before, ctxBefore, provider);
+    expect(await before.status!(ctxBefore())).toEqual({ state: "ok" });
+
+    const after = ccb({ oauth: { ...OAUTH, tokenEndpoint: "https://api.provider.test/oauth/v2/token" } });
+    const ctx = () => makeRegistry([after], { storage }).contextFor("ccb", BASE);
+    expect(await after.status!(ctx())).toEqual({
+      state: "auth_required",
+      message: "Authorization required — open the URL to connect.",
+    });
+    expect((await failure(after.callTool("whoami", {}, ctx()))).classified.code).toBe("downstream_oauth_required");
+    const started = await after.startAuth!(ctx());
+    expect(started.state).toBe("auth_required");
+    expect(new URL(started.authorizationUrl!).searchParams.get("client_id")).toBe("church-client");
+    expect(provider.apiAuthorizations).toEqual([]);
+  });
+});
+
 describe("api() oauth 401 challenge body", () => {
   const challengeCall = async (answer: (events: string[]) => Response, method: "GET" | "HEAD" = "GET") => {
     const provider = fakeProvider();
