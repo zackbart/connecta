@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import ts from "typescript";
-import { allowedForm, codeAfter, exemptFile } from "./comment-policy.mjs";
+import { allowedForm, codeAfter, exemptFile, jsdocAnchors } from "./comment-policy.mjs";
 
 const HELP = `Usage: node scripts/strip-comments.mjs [--dry-run | --list-kept] <path or glob>...
 
@@ -91,67 +91,11 @@ function commentRanges(source) {
   return [...ranges.values()].sort((a, b) => a.pos - b.pos);
 }
 
-const METHOD_LIKE = new Set([
-  ts.SyntaxKind.MethodDeclaration,
-  ts.SyntaxKind.Constructor,
-  ts.SyntaxKind.GetAccessor,
-  ts.SyntaxKind.SetAccessor,
-]);
-
-function exportedAnchors(source) {
-  const anchors = new Set();
-  const localExports = new Set(
-    source.statements
-      .filter((node) => ts.isExportDeclaration(node) && !node.moduleSpecifier && node.exportClause)
-      .flatMap((node) =>
-        ts.isNamedExports(node.exportClause)
-          ? node.exportClause.elements.map((element) => (element.propertyName ?? element.name).text)
-          : [],
-      ),
-  );
-  const declaredNames = (node) =>
-    ts.isVariableStatement(node)
-      ? node.declarationList.declarations.map((declaration) => declaration.name.getText(source))
-      : [node.name?.getText(source)];
-  const exported = (node) =>
-    ts.isExportAssignment(node) ||
-    (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) ||
-    ((ts.isVariableStatement(node) ||
-      ts.isFunctionDeclaration(node) ||
-      ts.isClassDeclaration(node) ||
-      ts.isInterfaceDeclaration(node) ||
-      ts.isTypeAliasDeclaration(node) ||
-      ts.isEnumDeclaration(node)) &&
-      declaredNames(node).some((name) => localExports.has(name)));
-  const visitTypes = (node) => {
-    if (
-      ts.isInterfaceDeclaration(node) ||
-      ts.isTypeLiteralNode(node) ||
-      ts.isClassLike(node) ||
-      ts.isEnumDeclaration(node)
-    ) {
-      for (const member of node.members) anchors.add(member.getStart(source));
-    }
-    if (ts.isFunctionLike(node)) for (const parameter of node.parameters) anchors.add(parameter.getStart(source));
-    ts.forEachChild(node, (child) => {
-      if (ts.isBlock(child) || child === node.initializer || (ts.isClassLike(node) && METHOD_LIKE.has(child.kind)))
-        return;
-      visitTypes(child);
-    });
-  };
-  for (const statement of source.statements) {
-    if (!exported(statement)) continue;
-    anchors.add(statement.getStart(source));
-    visitTypes(statement);
-  }
-  return anchors;
-}
-
 function classify(file, text) {
   const source = parse(file, text);
   const ranges = commentRanges(source);
   const offsets = ranges.map((range) => [range.pos, range.end]);
-  const anchors = exportedAnchors(source);
+  const anchors = jsdocAnchors(file, text);
   const shebang = ts.getShebang(text);
   const head = shebang ? [{ pos: 0, end: shebang.length, line: 1, comment: shebang, form: "shebang" }] : [];
   return head.concat(

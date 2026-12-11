@@ -1,3 +1,8 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseSync, visitorKeys as defaultVisitorKeys } from "oxc-parser";
+
 const EXEMPT_FILES = [
   /\.generated\.[^/]+$/,
   /^src\/auth\/clerk-sdk\/generated\.ts$/,
@@ -32,7 +37,7 @@ const blockForms = [
 ];
 
 export const message =
-  "Delete this comment and put its meaning in a name, a type or a test; the only comments allowed are a shebang, `/// <reference>`, `@ts-expect-error <why>`, `oxlint-disable* <rule> -- <reason>` (never for this rule), `/* @__PURE__ */`, `/* @vite-ignore */`, `// Node-only: <reason>` on line 1 of a *.node.test.ts, `// Upstream: <https URL> <what it forces>` for behavior a vendor, platform, protocol or upstream bug forces, and JSDoc on an exported declaration, a member of an exported type or a parameter of an exported function under src/ or packages/*/src/ (it ships in the published .d.ts).";
+  "Delete this comment and put its meaning in a name, a type or a test; the only comments allowed are a shebang, `/// <reference>`, `@ts-expect-error <why>`, `oxlint-disable* <rule> -- <reason>` (never for this rule), `/* @__PURE__ */`, `/* @vite-ignore */`, `// Node-only: <reason>` on line 1 of a *.node.test.ts, `// Upstream: <https URL> <what it forces>` for behavior a vendor, platform, protocol or upstream bug forces, and JSDoc under src/ or packages/*/src/ that the .d.ts emit keeps: on an exported declaration or a local one an export's type names, their members, union and tuple members, and parameters (except a private method's), and on properties of an object literal whose inferred type an export publishes.";
 
 export const suppressionMessage = `Never disable ${RULE}, by name or with a bare disable directive: delete the comment instead.`;
 
@@ -72,6 +77,374 @@ export function codeAfter(source, offset, commentRanges) {
   }
 }
 
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const readRepoFile = (file) => (existsSync(join(root, file)) ? readFileSync(join(root, file), "utf8") : undefined);
+const parseProgram = (file, text) => parseSync(file, text, { range: true, preserveParens: false }).program;
+
+const FUNCTION_LIKE = new Set([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "TSDeclareFunction",
+  "TSEmptyBodyFunctionExpression",
+  "TSMethodSignature",
+  "TSFunctionType",
+  "TSConstructorType",
+  "TSCallSignatureDeclaration",
+  "TSConstructSignatureDeclaration",
+]);
+const FUNCTION_DECLARATIONS = new Set(["FunctionDeclaration", "TSDeclareFunction"]);
+const CLASS_LIKE = new Set(["ClassDeclaration", "ClassExpression"]);
+const TYPE_MEANING = new Set([
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+  "ClassDeclaration",
+  "TSEnumDeclaration",
+]);
+const VALUE_MEANING = new Set([
+  "VariableDeclarator",
+  ...FUNCTION_DECLARATIONS,
+  "ClassDeclaration",
+  "TSEnumDeclaration",
+]);
+const ANY_MEANING = new Set([...TYPE_MEANING, ...VALUE_MEANING]);
+const SKIPPED_KEYS = new Set(["init", "decorators", "right"]);
+const DECLARATION_DEFAULTS = new Set([
+  "FunctionDeclaration",
+  "TSDeclareFunction",
+  "ClassDeclaration",
+  "TSInterfaceDeclaration",
+]);
+
+const nameOf = (node) => (typeof node === "string" ? node : (node?.name ?? node?.value));
+const leftmost = (node) =>
+  node?.type === "Identifier"
+    ? node
+    : node?.type === "TSQualifiedName"
+      ? leftmost(node.left)
+      : node?.type === "MemberExpression"
+        ? leftmost(node.object)
+        : undefined;
+const annotation = (node) => node?.typeAnnotation?.typeAnnotation;
+const typeParameterNames = (node) => {
+  if (node.type === "TSMappedType") return [nameOf(node.key) ?? nameOf(node.typeParameter?.name)].filter(Boolean);
+  if (node.type === "TSInferType") return [nameOf(node.typeParameter.name)];
+  if (node.typeParameters?.type !== "TSTypeParameterDeclaration") return [];
+  return node.typeParameters.params.map((parameter) => nameOf(parameter.name));
+};
+
+function holdsDirectly(type, name) {
+  switch (type?.type) {
+    case "TSTypeReference":
+      return !type.typeArguments && type.typeName.type === "Identifier" && type.typeName.name === name;
+    case "TSParenthesizedType":
+      return holdsDirectly(type.typeAnnotation, name);
+    case "TSArrayType":
+      return holdsDirectly(type.elementType, name);
+    case "TSNamedTupleMember":
+      return holdsDirectly(type.elementType, name);
+    case "TSUnionType":
+    case "TSIntersectionType":
+      return type.types.some((member) => holdsDirectly(member, name));
+    case "TSTupleType":
+      return type.elementTypes.some((member) => holdsDirectly(member, name));
+    case "TSTypeLiteral":
+      return type.members.some(
+        (member) => member.type === "TSPropertySignature" && holdsDirectly(annotation(member), name),
+      );
+    default:
+      return false;
+  }
+}
+
+function passthroughParameters(fn) {
+  const generics = new Set(typeParameterNames(fn));
+  const returns = fn.returnType?.typeAnnotation;
+  if (generics.size === 0 || !returns) return [];
+  return fn.params.flatMap((parameter, index) => {
+    const type = parameter.type === "Identifier" ? annotation(parameter) : undefined;
+    const name = type?.type === "TSTypeReference" && !type.typeArguments ? nameOf(type.typeName) : undefined;
+    return name && generics.has(name) && holdsDirectly(returns, name) ? [index] : [];
+  });
+}
+
+function resolveCandidates(from, specifier) {
+  const base = join(dirname(from), specifier).split("\\").join("/");
+  const typed = base.replace(/\.([mc]?)js$/, ".$1ts");
+  return typed === base ? [`${base}.ts`, `${base}/index.ts`] : [typed];
+}
+
+function moduleShape(program) {
+  const locals = new Map();
+  const add = (name, node, start) => {
+    if (name) locals.set(name, [...(locals.get(name) ?? []), { node, start }]);
+  };
+  const declare = (node, start) => {
+    if (node?.type === "VariableDeclaration")
+      for (const declarator of node.declarations) add(nameOf(declarator.id), declarator, start);
+    else if (node && ANY_MEANING.has(node.type)) add(nameOf(node.id), node, start);
+  };
+  for (const statement of program.body) {
+    if (statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration")
+      declare(statement.declaration, statement.range[0]);
+    else declare(statement, statement.range[0]);
+  }
+  return locals;
+}
+
+export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitorKeys, read = readRepoFile } = {}) {
+  if (!PUBLISHED_SOURCE.test(file)) return new Set();
+  const ast = program ?? parseProgram(file, text);
+  const locals = moduleShape(ast);
+  const anchors = new Set();
+  const reached = new Set();
+  const valued = new Set();
+  const NO_SHADOW = new Set();
+  const anchor = (node) => anchors.add(node.range[0]);
+  const children = (node, visit) => {
+    for (const key of visitorKeys[node.type] ?? []) {
+      const value = node[key];
+      for (const child of Array.isArray(value) ? value : [value])
+        if (child && typeof child.type === "string") visit(child, key);
+    }
+  };
+
+  const imported = new Map();
+  for (const statement of ast.body) {
+    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue;
+    if (!String(statement.source.value).startsWith(".")) continue;
+    for (const specifier of statement.specifiers)
+      if (specifier.type === "ImportSpecifier" && specifier.importKind !== "type")
+        imported.set(specifier.local.name, { specifier: statement.source.value, name: nameOf(specifier.imported) });
+  }
+  const modules = new Map();
+  const importedFunctions = (name) => {
+    const binding = imported.get(name);
+    if (!binding) return [];
+    for (const candidate of resolveCandidates(file, binding.specifier)) {
+      if (!modules.has(candidate)) {
+        const body = read(candidate);
+        modules.set(candidate, body === undefined ? undefined : moduleShape(parseProgram(candidate, body)));
+      }
+      const shape = modules.get(candidate);
+      if (shape) return (shape.get(binding.name) ?? []).map(({ node }) => node);
+    }
+    return [];
+  };
+
+  const signatures = (declarations) => {
+    const functions = declarations.filter((node) => FUNCTION_DECLARATIONS.has(node.type));
+    const overloads = functions.filter((node) => !node.body);
+    return overloads.length > 0 ? overloads : functions;
+  };
+  const topLevelImplementation = (node) =>
+    node.type === "FunctionDeclaration" &&
+    (locals.get(nameOf(node.id)) ?? []).some(({ node: sibling }) => sibling.type === "TSDeclareFunction");
+  const memberKey = (member) => text.slice(member.key.range[0], member.key.range[1]);
+  const memberImplementation = (member, members) =>
+    member.type === "MethodDefinition" &&
+    member.value.body &&
+    members.some(
+      (sibling) =>
+        sibling.type === "MethodDefinition" &&
+        !sibling.value.body &&
+        sibling.kind === member.kind &&
+        memberKey(sibling) === memberKey(member),
+    );
+
+  const reach = (name, meaning, shadow) => {
+    const identifier = leftmost(name);
+    if (!identifier || shadow.has(identifier.name)) return;
+    for (const local of locals.get(identifier.name) ?? []) if (meaning.has(local.node.type)) declaration(local);
+  };
+
+  const operatorBefore = (member) => {
+    let index = member.range[0] - 1;
+    while (index >= 0 && /\s/.test(text[index])) index -= 1;
+    if (text[index] === "|" || text[index] === "&") anchors.add(index);
+  };
+
+  const types = (node, outer) => {
+    const names = typeParameterNames(node);
+    const shadow = names.length > 0 ? new Set([...outer, ...names]) : outer;
+    switch (node.type) {
+      case "TSTypeReference":
+        reach(node.typeName, TYPE_MEANING, shadow);
+        break;
+      case "TSTypeQuery":
+        reach(node.exprName, VALUE_MEANING, shadow);
+        break;
+      case "TSClassImplements":
+      case "TSInterfaceHeritage":
+        reach(node.expression, ANY_MEANING, shadow);
+        break;
+      case "TSInterfaceBody":
+        node.body.forEach(anchor);
+        break;
+      case "TSTypeLiteral":
+      case "TSEnumBody":
+        node.members.forEach(anchor);
+        break;
+      case "TSEnumDeclaration":
+        node.members?.forEach(anchor);
+        break;
+      case "TSUnionType":
+      case "TSIntersectionType":
+        for (const member of node.types) {
+          anchor(member);
+          operatorBefore(member);
+        }
+        break;
+      case "TSTupleType":
+        node.elementTypes.forEach(anchor);
+        break;
+    }
+    if (CLASS_LIKE.has(node.type) && node.superClass) reach(node.superClass, VALUE_MEANING, shadow);
+    if (FUNCTION_LIKE.has(node.type)) node.params.forEach(anchor);
+    if (node.type === "ClassBody") {
+      for (const member of node.body) {
+        if (member.type === "StaticBlock" || member.key?.type === "PrivateIdentifier") continue;
+        if (memberImplementation(member, node.body)) continue;
+        anchor(member);
+        if (member.accessibility !== "private") types(member, shadow);
+      }
+      return;
+    }
+    children(node, (child, key) => {
+      if (SKIPPED_KEYS.has(key) || child.type === "BlockStatement") return;
+      if (key === "value" && node.type !== "MethodDefinition" && node.type !== "TSAbstractMethodDefinition") return;
+      if (key === "body" && FUNCTION_LIKE.has(node.type)) return;
+      if (child.type === "TSParameterProperty" && child.accessibility === "private") return;
+      types(child, shadow);
+    });
+  };
+
+  const signatureTypes = (fn, outer) => {
+    const names = typeParameterNames(fn);
+    const shadow = names.length > 0 ? new Set([...outer, ...names]) : outer;
+    for (const part of [fn.typeParameters, ...fn.params, fn.returnType]) if (part) types(part, shadow);
+  };
+
+  const returned = (body) => {
+    const visit = (node) => {
+      if (node.type === "ReturnStatement" && node.argument) inferred(node.argument, false);
+      if (!FUNCTION_LIKE.has(node.type) && !CLASS_LIKE.has(node.type)) children(node, visit);
+    };
+    children(body, visit);
+  };
+
+  const value = (declarator, top) => {
+    const key = `${declarator.range[0]}:${top}`;
+    if (valued.has(key)) return;
+    valued.add(key);
+    const type = annotation(declarator.id);
+    if (type) types(type, NO_SHADOW);
+    else if (declarator.init) inferred(declarator.init, top);
+  };
+
+  const unwrap = (node) => {
+    let expression = node;
+    for (;;) {
+      const constAssertion =
+        (expression.type === "TSAsExpression" || expression.type === "TSTypeAssertion") &&
+        expression.typeAnnotation.type === "TSTypeReference" &&
+        nameOf(expression.typeAnnotation.typeName) === "const";
+      if (
+        constAssertion ||
+        expression.type === "ParenthesizedExpression" ||
+        expression.type === "TSSatisfiesExpression" ||
+        expression.type === "TSNonNullExpression"
+      )
+        expression = expression.expression;
+      else return expression;
+    }
+  };
+
+  const inferred = (node, top) => {
+    const expression = unwrap(node);
+    switch (expression.type) {
+      case "TSAsExpression":
+      case "TSTypeAssertion":
+        types(expression.typeAnnotation, NO_SHADOW);
+        return;
+      case "ObjectExpression":
+        for (const property of expression.properties) {
+          if (property.type === "SpreadElement") {
+            inferred(property.argument, false);
+            continue;
+          }
+          anchor(property);
+          if (property.method || property.kind !== "init") signatureTypes(property.value, NO_SHADOW);
+          else inferred(property.value, false);
+        }
+        return;
+      case "ArrowFunctionExpression":
+      case "FunctionExpression":
+        if (top) expression.params.forEach(anchor);
+        signatureTypes(expression, NO_SHADOW);
+        return;
+      case "CallExpression": {
+        if (expression.callee.type !== "Identifier") return;
+        const callees = (locals.get(expression.callee.name) ?? [])
+          .map(({ node: callee }) => callee)
+          .filter((callee) => FUNCTION_DECLARATIONS.has(callee.type));
+        for (const callee of signatures(callees)) {
+          if (callee.returnType) types(callee.returnType, new Set(typeParameterNames(callee)));
+          else if (callee.body) returned(callee.body);
+        }
+        const generic = callees.length > 0 ? callees : importedFunctions(expression.callee.name);
+        for (const callee of signatures(generic))
+          for (const index of passthroughParameters(callee))
+            if (expression.arguments[index]) inferred(expression.arguments[index], false);
+        return;
+      }
+      case "Identifier":
+        for (const { node: local } of locals.get(expression.name) ?? [])
+          if (local.type === "VariableDeclarator") value(local, top);
+    }
+  };
+
+  const declaration = (local) => {
+    const { node, start } = local;
+    if (reached.has(node)) return;
+    reached.add(node);
+    if (topLevelImplementation(node)) return;
+    anchors.add(start);
+    types(node, NO_SHADOW);
+    if (node.type === "VariableDeclarator") value(node, true);
+    if (node.type === "FunctionDeclaration" && !node.returnType && node.body) returned(node.body);
+  };
+
+  const localExports = new Set(
+    ast.body
+      .filter((node) => node.type === "ExportNamedDeclaration" && !node.declaration && !node.source)
+      .flatMap((node) => node.specifiers.map((specifier) => nameOf(specifier.local))),
+  );
+  const expressionExport = (statement, expression) => {
+    anchors.add(statement.range[0]);
+    if (expression.type === "Identifier") reach(expression, ANY_MEANING, NO_SHADOW);
+    else inferred(expression, true);
+  };
+  for (const statement of ast.body) {
+    if (statement.type === "TSExportAssignment") {
+      expressionExport(statement, statement.expression);
+    } else if (statement.type === "ExportDefaultDeclaration" && !DECLARATION_DEFAULTS.has(statement.declaration.type)) {
+      expressionExport(statement, statement.declaration);
+    } else if (statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration") {
+      const { declaration: exported } = statement;
+      if (!exported) continue;
+      const declarators = exported.type === "VariableDeclaration" ? exported.declarations : [exported];
+      for (const node of declarators) declaration({ node, start: statement.range[0] });
+    } else {
+      const declarators = statement.type === "VariableDeclaration" ? statement.declarations : [statement];
+      for (const node of declarators)
+        if (ANY_MEANING.has(node.type) && localExports.has(nameOf(node.id)))
+          declaration({ node, start: statement.range[0] });
+    }
+  }
+  return anchors;
+}
+
 export const PENDING = [
   "playwright.config.ts",
   "src/access-tokens.ts",
@@ -104,9 +477,7 @@ export const PENDING = [
   "src/catalog-service.ts",
   "src/catalog.ts",
   "src/config-defaults.ts",
-  "src/config-schema.ts",
   "src/config-value-sources.ts",
-  "src/config.ts",
   "src/connector-access.ts",
   "src/connector-caller.ts",
   "src/connector-health.ts",
@@ -123,13 +494,11 @@ export const PENDING = [
   "src/connectors/remote-mcp/resources.ts",
   "src/connectors/remote-mcp/runtime.ts",
   "src/connectors/remote-mcp/transport.ts",
-  "src/credential-contract.ts",
   "src/credential-reads.ts",
   "src/credential-rules.ts",
   "src/credential-url.ts",
   "src/credential-verification.ts",
   "src/credentials.ts",
-  "src/errors.ts",
   "src/execute.ts",
   "src/executor-admission.ts",
   "src/executor-result.ts",
@@ -164,7 +533,6 @@ export const PENDING = [
   "src/operator-ui/config-summary.ts",
   "src/operator-ui/contract.ts",
   "src/operator-ui/member-page.ts",
-  "src/operator-ui/model.ts",
   "src/operator-ui/overview.ts",
   "src/operator-ui/setup-commands.ts",
   "src/operator-ui/view.ts",

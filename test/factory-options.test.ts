@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError } from "../src/config-schema.js";
+import { ConfigError, keys, readPlain, variants } from "../src/config-schema.js";
 import { api, remoteMcp } from "../src/index.js";
 import { stripe } from "../src/providers/stripe/index.js";
 import { memoryStorage } from "../src/storage/memory.js";
@@ -75,6 +75,13 @@ describe("built-in factory options", () => {
 });
 
 describe("discriminated factory options", () => {
+  it("INV-11: selects the default case when the discriminant is omitted", () => {
+    const field = variants("type", { first: keys("type", "alpha"), second: keys("type", "beta") }, "first");
+    expect(readPlain({ alpha: 1 }, "options", field).unknown).toEqual([]);
+    expect(readPlain({ beta: 1 }, "options", field).unknown).toEqual(["options.beta"]);
+    expect(readPlain({ type: "second", beta: 1 }, "options", field).unknown).toEqual([]);
+  });
+
   const url = "https://mcp.example/mcp";
   const headers = { "X-Key": SECRET };
   const MCP_AUTH = '"request", "caller", "headers", "credential", "oauth"';
@@ -132,6 +139,66 @@ describe("discriminated factory options", () => {
 });
 
 describe("factory options read as plain data", () => {
+  it.each([
+    [
+      "an array",
+      () => remoteMcp("docs", loose([{ url: "https://mcp.example/mcp" }])),
+      'remoteMcp("docs") must be an object.',
+    ],
+    [
+      "a class instance",
+      () =>
+        remoteMcp(
+          "docs",
+          loose(
+            new (class {
+              url = "https://mcp.example/mcp";
+            })(),
+          ),
+        ),
+      'remoteMcp("docs") must be a plain object.',
+    ],
+  ] as const)("INV-11: refuses %s where plain options belong, by path", (_, build, message) => {
+    expect(build).toThrow(message);
+  });
+
+  it("INV-11: refuses a tool whose prototype chain cannot be inspected, by path and without the trap's text", () => {
+    const prototype = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw new Error(SECRET);
+        },
+      },
+    );
+    const instance = Object.assign(Object.create(prototype) as object, { ...tool });
+    let error: unknown;
+    try {
+      api("crm", loose({ tools: [instance] }));
+    } catch (caught) {
+      error = caught;
+    }
+    expect(String(error)).toMatch(/api\("crm"\)\.tools\[0\]\.\w+ could not be read as plain configuration\./);
+    expect(String(error)).not.toContain(SECRET);
+  });
+
+  it("INV-11: refuses an inherited accessor where a tool declares a key, without running it", () => {
+    let reads = 0;
+    class Reader {
+      readonly name = "read";
+      readonly description = "Read a thing.";
+      readonly annotations = { readOnlyHint: true };
+      get handler() {
+        reads += 1;
+        return () => null;
+      }
+    }
+    expect(() => api("crm", loose({ tools: [new Reader()] }))).toThrow(
+      'api("crm").tools[0].handler must be a plain value, not a getter or setter.',
+    );
+    expect(reads).toBe(0);
+  });
+
   it("INV-11: refuses options whose inspection throws, by path and without the trap's text", () => {
     const revocable = Proxy.revocable({ url: "https://mcp.example/mcp" }, {});
     revocable.revoke();
