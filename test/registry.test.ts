@@ -518,6 +518,21 @@ describe("operator log lines quote deployment names", () => {
     ]);
   });
 
+  it("escapes C0 control characters in a classification override name, so the warning stays one line", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry([service([{ name: "real" }])], {
+      classification: { svc: { "gone\nwarn forged\r\t\u0000\u001b[2K": "read" } },
+      logger,
+    });
+    await registry.getTools("svc", BASE);
+    expect(lines).toEqual([
+      {
+        level: "warn",
+        text: 'classification override "svc.gone\\nwarn forged\\r\\t\\u0000\\u001b[2K" is dormant because the runtime catalog lists no such tool',
+      },
+    ]);
+  });
+
   it("warns about an unreachable grant again only once 1,024 newer ones have pushed it out", async () => {
     const { logger, lines } = recordingLogger();
     const registry = makeRegistry([service([])], { logger });

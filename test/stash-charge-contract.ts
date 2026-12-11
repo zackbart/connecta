@@ -22,7 +22,10 @@ type StashFixtureFactory = () => Promise<{
   expiries?: () => Promise<(number | null)[]>;
 }>;
 
-async function clocked(open: StashFixtureFactory, { random = 0.999999, maxPauseMs = 250 } = {}) {
+async function clocked(
+  open: StashFixtureFactory,
+  { random = 0.999999, maxPauseMs = 250, timers }: { random?: number; maxPauseMs?: number; timers?: number[] } = {},
+) {
   const fixture = await open();
   let clock = Date.now();
   const start = clock;
@@ -41,7 +44,10 @@ async function clocked(open: StashFixtureFactory, { random = 0.999999, maxPauseM
     monotonicTimeNanosUnsafe: () => liveClock.monotonicTimeNanosUnsafe(),
     sleep: (duration) => {
       const ms = Duration.toMillis(duration);
-      if (ms > maxPauseMs) return liveClock.sleep(duration);
+      if (ms > maxPauseMs) {
+        if (timers && !timers.includes(ms)) return Effect.die(new Error(`unexpected ${ms} ms sleep`));
+        return liveClock.sleep(duration);
+      }
       pauses.push(ms);
       return Effect.promise(() => {
         retryMs += ms;
@@ -795,7 +801,7 @@ export function stashLedgerContract(open: StashFixtureFactory): void {
   ])(
     "INV-7: swaps the ledger at most 32 times, pausing a jittered window that doubles from 4 ms to 250 ms (random $random), then keeps the preview",
     async ({ random, pauses }) => {
-      const f = await clocked(open, { random, maxPauseMs: 1_000 });
+      const f = await clocked(open, { random, maxPauseMs: 1_000, timers: [45_000] });
       let swaps = 0;
       const storage: KVStorage = {
         ...f.storage,
