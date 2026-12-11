@@ -191,6 +191,14 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       expect(source, file).not.toMatch(/\bfrom\s+["'](?:effect|@modelcontextprotocol\/)/);
     }
   });
+
+  it("keeps the catalog policy free of the MCP client the catalog cache adapter imports", () => {
+    const reached = importGraph(join(SRC, "catalog-policy.ts"));
+    expect(reached.has(join(SRC, "catalog-cache.ts"))).toBe(false);
+    for (const file of reached) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/\bfrom\s+["']@modelcontextprotocol\/client/);
+    }
+  });
 });
 
 // Effect is the core's implementation, never its API, and never a license to

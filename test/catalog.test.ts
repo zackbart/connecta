@@ -3,6 +3,9 @@ import { CatalogService } from "../src/catalog-service.js";
 import {
   compactDiscoverySchema,
   compactSchema,
+  lexicalSearchContent,
+  lexicalSearchQuery,
+  matchesLexicalTerm,
   prepareLexicalCatalog,
   carryLexicalCatalog,
   rankTools,
@@ -44,6 +47,11 @@ describe("compactSchema const", () => {
     expect(rendered).toBe('{ type: "emoji", emoji: string } | { type: "external", external: { url: string } }');
     expect(rendered).toContain('"emoji"');
     expect(rendered).toContain('"external"');
+  });
+  it("renders an explicit `const: undefined` by its type", () => {
+    expect(compactSchema({ type: "object", properties: { kind: { type: "string", const: undefined } } })).toBe(
+      "{ kind?: string }",
+    );
   });
 });
 
@@ -219,6 +227,104 @@ describe("bounded catalog rendering", () => {
     expect(new TextEncoder().encode(expectedTuple).length).toBe(8_192);
     expect(compactSchema(tuple(value))).toBe(expectedTuple);
     expect(compactSchema(tuple(value + "x"))).toContain("/* truncated */");
+  });
+
+  it("refuses an oversized scalar by its length before encoding it", () => {
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    try {
+      const huge = "x".repeat(1_000_000);
+      const result = compactSchema({
+        type: "object",
+        properties: { [huge]: { type: "string" }, value: { type: "string", description: huge } },
+      });
+      expect(result).toContain("/* truncated */");
+      expect(encode.mock.calls.every(([text]) => (text ?? "").length <= 8_192)).toBe(true);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it("spends the work budget on every const value and unknown keyword value it serializes", () => {
+    const wide = Array.from({ length: 3_000 }, () => 0);
+    expect(compactSchema({ const: wide })).toContain("/* truncated */");
+    expect(compactSchema({ "x-values": wide })).toContain("/* truncated */");
+  });
+
+  it("charges array elements by their values, not by their implicit indexes", () => {
+    const zeros = Array.from({ length: 1_900 }, () => 0);
+    expect(compactSchema({ const: zeros })).toBe(JSON.stringify(zeros));
+  });
+
+  it("stops rendering composite members once their joined bytes pass the budget", () => {
+    let reads = 0;
+    const member = {
+      get const() {
+        reads += 1;
+        return "x".repeat(600);
+      },
+    };
+    expect(compactDiscoverySchema({ allOf: Array.from({ length: 20 }, () => member) }).truncated).toBe(true);
+    expect(reads).toBeLessThanOrEqual(20);
+  });
+
+  it("drops an oversized pattern whole instead of rendering a prefix of it", () => {
+    const pattern = "a".repeat(9_000);
+    expect(compactSchema({ type: "string", maxLength: 5, pattern })).toBe("string /* length <= 5 */");
+  });
+
+  it("keeps a format or pattern from closing its constraint comment early", () => {
+    expect(compactSchema({ type: "string", format: "a*/b", pattern: "^x*/$" })).toBe(
+      'string /* format "a*\\/b"; pattern "^x*\\/$" */',
+    );
+  });
+
+  it("keeps required keys first when a discovery shape falls back to its key names", () => {
+    const properties: Record<string, JsonSchema> = {};
+    for (let index = 0; index < 80; index += 1) {
+      properties[`optional_${index}`] = { type: "string", description: "x" };
+    }
+    properties.id = { type: "string" };
+    const result = compactDiscoverySchema({ type: "object", properties, required: ["id"] });
+    expect(result.truncated).toBe(true);
+    expect(result.text.startsWith('{ "id": unknown, "optional_0"?: unknown')).toBe(true);
+  });
+
+  it("retries an oversized discovery shape without the constraints its repeated refs rendered", () => {
+    const properties: Record<string, JsonSchema> = {};
+    for (let index = 0; index < 10; index += 1) properties[`a${index}`] = { $ref: "#/$defs/Code" };
+    const result = compactDiscoverySchema({
+      type: "object",
+      properties,
+      $defs: { Code: { type: "string", pattern: "p".repeat(100) } },
+    });
+    expect(result).toEqual({
+      text: `{ ${Object.keys(properties)
+        .map((key) => `${key}?: string`)
+        .join(", ")} }`,
+      truncated: true,
+    });
+  });
+
+  it("spends one work budget across a discovery shape and its constraint-free retry", () => {
+    const $defs: Record<string, JsonSchema> = {};
+    for (const chain of ["A", "B"]) {
+      for (let index = 0; index < 550; index += 1) {
+        $defs[`${chain}${index}`] = { $ref: `#/$defs/${chain}${index + 1}` };
+      }
+      $defs[`${chain}550`] = { type: "string" };
+    }
+    const chains = { a: { $ref: "#/$defs/A0" }, b: { $ref: "#/$defs/B0" } };
+    expect(compactDiscoverySchema({ type: "object", properties: chains, $defs }).text).toBe(
+      "{ a?: string, b?: string }",
+    );
+    const properties: Record<string, JsonSchema> = { ...chains };
+    for (let index = 0; index < 10; index += 1) {
+      properties[`p${index}`] = { type: "string", pattern: "p".repeat(100) };
+    }
+    expect(compactDiscoverySchema({ type: "object", properties, $defs })).toEqual({
+      text: "unknown /* truncated */",
+      truncated: true,
+    });
   });
 
   it("stops visiting a wide schema after the work budget", () => {
@@ -444,6 +550,15 @@ describe("request-free lexical reuse", () => {
       expect(rankTools(visible, "ticket").map((match) => match.tool)).toEqual([tools[0]]);
     }
   });
+  it("ranks a catalog whose only change is a tool title by its new title, not a reused index", () => {
+    const titled = (title: string): ToolDef[] =>
+      catalog().map((tool, position) => (position === 0 ? { ...tool, title } : tool));
+    prepareLexicalCatalog(titled("Ledger export"), "crm:alice:titles");
+    const renamed = titled("Invoice archive");
+    prepareLexicalCatalog(renamed, "crm:alice:titles");
+    expect(rankTools(renamed, "invoice").map((match) => match.tool)).toEqual([renamed[0]]);
+    expect(rankTools(renamed, "ledger")).toEqual([]);
+  });
   it("reuses more than four catalogs searched in rotation", () => {
     const partitions = Array.from({ length: 6 }, (_, i) => `rotation:${i}`);
     for (const partition of partitions) prepareLexicalCatalog(catalog(), partition);
@@ -514,5 +629,97 @@ describe("request-free lexical reuse", () => {
       tokenize.mockRestore();
       expect(rankTools(tools, "ticket", "partial")).toEqual(rankTools(structuredClone(tools), "ticket", "partial"));
     }
+  });
+});
+
+describe("lexical term matching", () => {
+  it("drops conversational framing from a query but keeps the action words that tell tools apart", () => {
+    expect(lexicalSearchContent("please show me the latest get list search find create issues")).toBe(
+      "get list search find create issues",
+    );
+    expect(lexicalSearchQuery("show me all of it")).toBe("show me all of it");
+  });
+
+  it.each([
+    ["list_tickets", "ticket", true],
+    ["tickets_updated", "update", true],
+    ["company_policies", "policy", true],
+    ["db_backup", "database", true],
+    ["repository_files", "repo", true],
+    ["enlist_member", "list", false],
+    ["recording_get", "record", false],
+    ["auth_token", "authentication", false],
+    ["auth_token", "authorization", false],
+  ] as const)(
+    "matches %s against %s only through a narrow inflection or an unambiguous abbreviation",
+    (text, term, expected) => {
+      expect(matchesLexicalTerm(text, term)).toBe(expected);
+    },
+  );
+});
+
+describe("partial lexical ranking", () => {
+  const paging =
+    "Results come back in pages, sorted by the time each row last changed, and every page carries a cursor.";
+  const tool = (name: string, description: string): ToolDef => ({ name, description, inputSchema: { type: "object" } });
+  const ranked = (tools: ToolDef[], query: string) =>
+    rankTools(tools, query, "partial")
+      .sort((a, b) => b.score - a.score)
+      .map((match) => match.tool.name);
+
+  it("ranks a tool that names a query term above one that mentions the other term only in its description's tail", () => {
+    const tools = [
+      tool("send_invoice", `send invoice. ${paging} Messages sent to a customer appear here.`),
+      tool("get_report", `get report. ${paging} Archived invoices are included.`),
+      tool("delete_message", `delete message. ${paging} Each project ledger is reconciled.`),
+    ];
+    expect(ranked(tools, "archived message")[0]).toBe("delete_message");
+  });
+
+  it("gives a head that reaches a term only through an inflection half the credit of the exact word", () => {
+    const tools = [
+      tool("search_messages", `search messages. ${paging} Archived invoices are included.`),
+      tool("get_report", `get report. ${paging} Each project ledger is reconciled.`),
+      tool("delete_message", "delete message."),
+    ];
+    expect(ranked(tools, "ledger message")).toEqual(["delete_message", "get_report", "search_messages"]);
+  });
+});
+
+describe("compact operator grouping", () => {
+  it("parenthesizes only a top-level union, never one nested in braces or written in prose", () => {
+    expect(
+      compactSchema({
+        allOf: [
+          { type: "object", properties: { a: { oneOf: [{ type: "string" }, { type: "number" }] } } },
+          { type: "object", properties: { b: { type: "string", description: "x | y" } } },
+        ],
+      }),
+    ).toBe("{ a?: string | number } & { b?: string // x | y }");
+    expect(compactSchema({ allOf: [{ oneOf: [{ type: "string" }, { type: "number" }] }, { minLength: 1 }] })).toBe(
+      "(string | number) & unknown /* length >= 1 */",
+    );
+  });
+
+  it("renders an allOf schema's own shape first and at its own nesting level", () => {
+    const nest = (levels: number): JsonSchema =>
+      levels === 0 ? { type: "string" } : { type: "object", properties: { [`l${levels}`]: nest(levels - 1) } };
+    expect(compactSchema({ ...nest(4), allOf: [{ type: "object", properties: { z: { type: "number" } } }] })).toBe(
+      "{ l4?: { l3?: { l2?: { l1?: string } } } } & { z?: number }",
+    );
+  });
+
+  it("keeps a constrained intersection grouped as an array element, and a constrained union grouped by its own parentheses", () => {
+    const element = (definition: JsonSchema) =>
+      compactSchema({ type: "array", items: { $ref: "#/$defs/item", minimum: 1 }, $defs: { item: definition } });
+    expect(
+      element({
+        allOf: [
+          { type: "object", properties: { a: { type: "string" } } },
+          { type: "object", properties: { b: { type: "string" } } },
+        ],
+      }),
+    ).toBe("({ a?: string } & { b?: string } /* >= 1 */)[]");
+    expect(element({ oneOf: [{ type: "string" }, { type: "number" }] })).toBe("(string | number) /* >= 1 */[]");
   });
 });

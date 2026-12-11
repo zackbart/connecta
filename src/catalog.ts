@@ -17,11 +17,6 @@ class SchemaWork {
   private remaining = MAX_SCHEMA_WORK;
   truncated = false;
   readonly refs = new Map<string, string>();
-  /**
-   * Renderings whose top level is a bare `|` or `&`, recorded as the walk
-   * produces them. Compact carries raw keys and `//` prose, so unlike the
-   * TypeScript dialect its text cannot be rescanned for a top-level operator.
-   */
   readonly ungrouped = new Set<string>();
 
   constructor(readonly byteLimit = MAX_COMPACT_DISCOVERY_SCHEMA_BYTES) {}
@@ -31,7 +26,6 @@ class SchemaWork {
   }
 
   text(value: string): string {
-    // Check code units first so encoding a hostile scalar is itself bounded.
     if (value.length > this.byteLimit || schemaEncoder.encode(value).length > this.byteLimit) {
       throw schemaSizeExceeded;
     }
@@ -39,8 +33,6 @@ class SchemaWork {
   }
 
   json(value: unknown): string {
-    // The raw-JSON fallback and const/enum values must spend the same work
-    // budget as schema nodes, including values nested inside unknown keywords.
     const visit = this.visit.bind(this);
     const text = this.text.bind(this);
     const ancestors: object[] = [];
@@ -57,9 +49,6 @@ class SchemaWork {
         const omitted = item === undefined || typeof item === "function" || typeof item === "symbol";
         const root = key === "" && ancestors.length === 0;
         if (!omitted) {
-          // Array indexes are implicit in JSON. Object keys and primitive values
-          // are the useful lower bound; the final text check remains authoritative
-          // for braces, commas, and values whose encoding is larger than this bound.
           if (!root && !Array.isArray(this)) addSerialized(JSON.stringify(key));
           if (typeof item !== "object" || item === null) {
             addSerialized(JSON.stringify(item));
@@ -78,9 +67,7 @@ class SchemaWork {
   }
 }
 
-/** A sentence's end, or the paragraph break `discoverySummary` marks with a newline. */
 const SENTENCE_END = /[.!?]["'`)\]]*(?= |\n|$)|\n/g;
-/** A period that follows an initial or a common abbreviation ends no sentence. */
 const ABBREVIATED = /(?:^|[\s(.])(?:e\.g|i\.e|etc|vs|cf|approx|[a-z])\.$/i;
 
 /**
@@ -138,11 +125,6 @@ export function lexicalQueryTerms(query: string): string[] {
   return [...new Set(lexicalTokens(query))];
 }
 
-/**
- * Conversational framing selected by the #188 research run before the #189
- * holdout existed. Action-bearing terms such as get/list/search/find/create
- * deliberately remain: arbitrary connector catalogs need those distinctions.
- */
 const CONVERSATIONAL_QUERY_WORDS = new Set([
   "a",
   "all",
@@ -200,11 +182,8 @@ interface SearchDocument {
   name: string;
   nameTokens: readonly string[];
   titleTokens: readonly string[];
-  /** Tokens of what search shows of the description. */
   summaryTokens: readonly string[];
-  /** The description's remaining tokens: searchable, but weak evidence. */
   tailTokens: readonly string[];
-  /** Top-level input property names and their descriptions: weaker still. */
   inputTokens: readonly string[];
 }
 
@@ -212,7 +191,6 @@ const ZONES = ["nameTokens", "titleTokens", "summaryTokens", "tailTokens", "inpu
 
 interface SearchIndex {
   documents: readonly SearchDocument[];
-  /** Token postings for each of `ZONES`, in order. */
   postings: readonly ReadonlyMap<string, readonly number[]>[];
 }
 
@@ -236,15 +214,11 @@ interface SearchView {
   tools: ReadonlyMap<number, ToolDef>;
 }
 const searchIndexes = new WeakMap<ToolDef[], SearchView>();
-// Only immutable token strings and numeric positions cross requests. The key
-// holds exactly what buildIndex reads, in order, so schemas cost nothing here;
-// it avoids hash collisions and charges its UTF-16 storage as well.
 const retainedIndexes = new Map<string, { index: SearchIndex; bytes: number }>();
 const INDEX_BYTES = 8 * 1024 * 1024;
 const EMPTY_INDEX_BYTES = 1024;
 let retainedBytes = 0;
 
-/** A tool's display title; MCP carries it on the tool or on its annotations. */
 function toolTitle(tool: ToolDef): string {
   const title = tool.title ?? tool.annotations?.title;
   return typeof title === "string" ? title : "";
@@ -303,7 +277,6 @@ function buildIndex(tools: ToolDef[], inputs = inputTexts(tools)): SearchIndex {
     return Object.freeze(doc);
   });
   for (const map of postings) for (const positions of map.values()) Object.freeze(positions);
-  // Maps remain private to this module and are never mutated after construction.
   return Object.freeze({ documents: Object.freeze(documents), postings: Object.freeze(postings) });
 }
 
@@ -362,12 +335,6 @@ function indexFor(tools: ToolDef[]): SearchView {
   return searchIndexes.get(tools) ?? bindIndex(tools, buildIndex(tools));
 }
 
-/**
- * Whole-token equality is the ordinary lexical match. A deliberately narrow
- * inflection check retains useful singular/plural and past-tense recall
- * without bringing back arbitrary substring matches (`list` must not match
- * `enlist`, and `record` must not match the noun `recording`).
- */
 function inflectionVariants(base: string): string[] {
   return [
     `${base}s`,
@@ -378,10 +345,6 @@ function inflectionVariants(base: string): string[] {
   ];
 }
 
-/**
- * Shortenings API names use for words people write out. Only unambiguous
- * pairs: `auth` could mean either authentication or authorization.
- */
 const ABBREVIATIONS = new Map(
   [
     "config configuration",
@@ -486,7 +449,6 @@ for (const group of SEARCH_SYNONYMS)
       ...new Set([...(searchSynonymGroups.get(word) ?? []), ...group.filter((other) => other !== word)]),
     ]);
 
-/** Whole-token candidates for one term: its own and its catalog's synonyms, then the shared ones. */
 function synonymCandidates(
   term: string,
   synonyms: ((word: string) => readonly string[]) | undefined,
@@ -553,7 +515,6 @@ export function lexicalCorpusStatistics(
         [shared, termSharedHeadMatches],
       ] as const)
         for (const candidate of candidates) {
-          // Name and title, summary and tail: only the tail is outside the head.
           [
             [termNameMatches, head],
             [termDescriptionMatches, head],
@@ -623,10 +584,6 @@ function scoreDocument(
   if (mode === "all" && matchedTerms.length !== terms.length) return null;
   if (matchedTerms.length === 0) return null;
 
-  // Coverage remains meaningful in partial mode, but is IDF-weighted rather
-  // than a raw term count: one rare domain term can beat several ubiquitous
-  // catalog verbs. A term met only in the description's tail is weak coverage,
-  // so a long description cannot outrank a tool that names what was asked.
   const inHead = (term: string) => statistics.headMatches.get(term)?.has(doc.tool) === true;
   let score = matchedTerms.reduce(
     (total, term) => total + (inHead(term) ? 4 : 1) * inverseDocumentFrequency(term, statistics),
@@ -645,7 +602,6 @@ function scoreDocument(
     else if (statistics.nameMatches.get(term)?.has(doc.tool)) {
       score += 8 * weight;
     }
-    // A term reaching a zone only through an inflection or synonym earns half.
     if (doc.summaryTokens.includes(term)) score += 3 * weight;
     else if (doc.titleTokens.includes(term)) score += 2 * weight;
     else if (doc.tailTokens.includes(term)) score += 0.5 * weight;
@@ -654,8 +610,6 @@ function scoreDocument(
     if (inConnector(term) && !inName(term)) score += weight;
     if (inInput(term) && !inName(term) && !inDescription(term)) score += 0.5 * weight;
   }
-  // Partial evidence earns only its squared share of the query's rarity, wherever
-  // it appears, so a common verb in a name cannot outweigh rare words in a tail.
   const covered = matchedTerms.reduce((total, term) => total + inverseDocumentFrequency(term, statistics), 0);
   score *= (covered / phraseWeight) ** 2;
   const averageWeight = phraseWeight / terms.length;
@@ -717,12 +671,6 @@ function refName(ref: string): string {
   return ref.split("/").pop() ?? ref;
 }
 
-/**
- * Whether a schema declares anything renderSchema knows how to render on its
- * own. Used to decide if the non-allOf half of a schema is worth rendering:
- * without this, a plain `{ allOf: [...] }` would render its (empty) local half
- * through the raw-JSON fallback and emit `{} & …`.
- */
 function declaresShape(s: Record<string, unknown>): boolean {
   return (
     typeof s.$ref === "string" ||
@@ -744,11 +692,6 @@ function declaresShape(s: Record<string, unknown>): boolean {
   );
 }
 
-/**
- * Parenthesize a top-level union so it doesn't read as part of a surrounding
- * `&`. Only separators outside braces count, so a nested union or a property
- * description containing a pipe doesn't trigger stray parentheses.
- */
 function grouped(part: string): string {
   let nesting = 0;
   for (let i = 0; i < part.length; i += 1) {
@@ -796,7 +739,6 @@ function renderEnum(
 
 function safeConstraintValue(value: string): string {
   if (value.length > MAX_COMPACT_DESCRIPTION_SCHEMA_BYTES) {
-    // This placeholder only participates in the byte check and is dropped whole.
     return "x".repeat(MAX_COMPACT_DESCRIPTION_SCHEMA_BYTES + 1);
   }
   return JSON.stringify(value).replaceAll("*/", "*\\/");
@@ -854,11 +796,6 @@ function renderConstraints(
   return kept.length === 0 ? base : `${grouped(base)} /* ${kept.join("; ")} */`;
 }
 
-/**
- * `grouped` for the TypeScript dialect, whose JSDoc prose and string literals
- * may carry unbalanced brackets from a downstream description: skipping both
- * keeps a stray `)` in prose from hiding a real top-level union.
- */
 function groupedType(part: string): string {
   let nesting = 0;
   for (let i = 0; i < part.length; i += 1) {
@@ -888,7 +825,6 @@ function typescriptKey(key: string): string {
   return TYPESCRIPT_IDENTIFIER.test(key) ? key : JSON.stringify(key);
 }
 
-/** One-line JSDoc body; downstream prose can never close the comment early. */
 function typescriptDoc(text: string): string {
   return text.replace(/\s+/g, " ").trim().replaceAll("*/", "*\\/");
 }
@@ -902,12 +838,6 @@ function typescriptPrimitive(type: string): string {
 
 interface RenderOptions {
   work: SchemaWork;
-  /**
-   * Render valid TypeScript types rather than the compact routing notation:
-   * `number` for `integer`, `;`-separated members, quoted non-identifier keys,
-   * JSDoc prose, index signatures, `null` from OpenAPI `nullable`, and
-   * `unknown` plus a marker wherever compact would print a name or raw JSON.
-   */
   typescript?: boolean;
   propertyDescriptions: boolean;
   requiredFirst: boolean;
@@ -924,8 +854,6 @@ function boundedParts(
   prefix: string,
   suffix: string,
 ): { add(part: string): void; finish(): string; readonly length: number } {
-  // Check each addition before joining so a rejected schema never creates a
-  // large intermediate string just to discover that the final result is over.
   const parts: string[] = [];
   let bytes = schemaEncoder.encode(prefix).length + schemaEncoder.encode(suffix).length;
   const separatorBytes = schemaEncoder.encode(separator).length;
@@ -967,8 +895,6 @@ function renderSchemaNode(
   const ts = options.typescript === true;
   const group = ts ? groupedType : grouped;
   const ungrouped = options.work.ungrouped;
-  // A `[]` suffix binds tighter than `|` and `&`, so an element rendered at
-  // operator level needs parentheses or it reads as its last member's array.
   const element = (rendered: string) =>
     ts ? groupedType(rendered) : ungrouped.has(rendered) ? `(${rendered})` : rendered;
   if (depth > 4) {
@@ -982,8 +908,6 @@ function renderSchemaNode(
   }
   const s = schema as Record<string, unknown>;
 
-  // OpenAPI 3.0's `nullable` has no JSON Schema meaning, so compact ignores
-  // it; a TypeScript reader writing `null` checks needs it in the type.
   if (ts && s.nullable === true) {
     const base: Record<string, unknown> = Object.create(null);
     for (const key of propertyNames(s, options.work)) {
@@ -996,16 +920,12 @@ function renderSchemaNode(
   const constrain = (rendered: string) => {
     if (!options.renderConstraints) return rendered;
     const result = renderConstraints(rendered, s, options.constraintByteLimit, options.onConstraintTruncated);
-    // Constraints parenthesize a union before their comment but leave an
-    // intersection bare, and a comment does not group what precedes it.
     if (ungrouped.has(rendered) && !result.startsWith(`(${rendered})`)) {
       ungrouped.add(result);
     }
     return result;
   };
 
-  // Conditions cannot be expressed by a single static shape. Preserve the
-  // base and send callers to the exact schema instead of hiding the rules.
   if (s.dependentSchemas !== undefined || s.if !== undefined || s.then !== undefined || s.else !== undefined) {
     options.work.truncated = true;
     const base: Record<string, unknown> = Object.create(null);
@@ -1018,14 +938,6 @@ function renderSchemaNode(
     return result;
   }
 
-  // allOf composes rather than replaces: it is checked before every other
-  // shape keyword, and renders the schema's own shape alongside its members instead
-  // of returning early. A schema carrying both allOf and properties (the usual
-  // OpenAPI-derived "extend this base" shape, and equally legal with $ref,
-  // enum, const, or items) would otherwise silently drop whichever half lost
-  // the branch race. The schema's own shape comes first, being the more
-  // specific half, and is rendered at the current depth because its members
-  // sit at this nesting level, not one below.
   if (Array.isArray(s.allOf)) {
     const own: Record<string, unknown> = Object.create(null);
     for (const key of propertyNames(s, options.work)) {
@@ -1054,8 +966,6 @@ function renderSchemaNode(
     const name = dynamic ? rawName.replace(/^#/, "") : rawName;
     if (seen.has(name)) {
       if (!ts) return name;
-      // A cycle has no finite TypeScript expansion, and a bare definition
-      // name would be an undeclared type: degrade and send callers to JSON.
       options.work.truncated = true;
       return "unknown /* recursive */";
     }
@@ -1090,18 +1000,12 @@ function renderSchemaNode(
     const rendered = renderEnum(s.enum, options.work, options.enumByteLimit, options.onEnumTruncated);
     return constrain(rendered);
   }
-  // Checked before type/properties so a discriminator like
-  // { type: "string", const: "emoji" } renders as "emoji" rather than string.
-  // JSON.stringify(undefined) returns undefined (not a string), so an explicit
-  // `const: undefined` must fall through to the regular type rendering.
   if (s.const !== undefined) {
     const rendered = options.work.json(s.const);
     return constrain(rendered);
   }
 
   const type = s.type;
-  // A type list renders member by member, so `["object", "null"]` beside
-  // `properties` keeps both its shape and its null rather than the object alone.
   if (ts && Array.isArray(type) && type.length > 0) {
     const members = new Set<string>();
     const parts = boundedParts(options.work, " | ", "", "");
@@ -1152,8 +1056,6 @@ function renderSchemaNode(
         ? renderSchema(additional, defs, seen, depth + 1, options)
         : undefined;
     if (keys.length === 0 && index === undefined) {
-      // In TypeScript `{}` reads as "empty"; an object with no declared
-      // properties is an open map unless it closes itself explicitly.
       return ts && additional !== false ? "Record<string, unknown>" : "{}";
     }
     const parts = boundedParts(options.work, ts ? "; " : ", ", "{ ", " }");
@@ -1232,14 +1134,6 @@ export interface CompactDiscoverySchema {
 
 const compactDiscoverySchemas = new WeakMap<JsonSchema, CompactDiscoverySchema>();
 
-/**
- * A valid, bounded replacement for a discovery shape too large to carry.
- *
- * Required object keys come first and every retained key is JSON-quoted, so
- * arbitrary downstream names remain valid TypeScript property signatures.
- * Types become `unknown`: pretending a severed nested type is exact would be
- * worse than making the existing truncation flag's recovery route explicit.
- */
 function truncatedDiscoverySchema(schema: JsonSchema, work: SchemaWork): string {
   const keys = orAbsent(() => objectKeys(schema, schema, new Set(), 0, work));
   if (!keys) return `unknown${COMPACT_DISCOVERY_TRUNCATION}`;
@@ -1282,11 +1176,6 @@ export function compactDiscoverySchema(schema: JsonSchema): CompactDiscoverySche
 const typescriptDiscoveryTypes = new WeakMap<JsonSchema, CompactDiscoverySchema>();
 const typescriptDescriptionTypes = new WeakMap<JsonSchema, CompactDiscoverySchema>();
 
-/**
- * One schema as a TypeScript type, under exactly the compact budgets: search
- * drops prose and orders required keys first within 1,024 bytes, describe
- * keeps prose as JSDoc within 8,192, and both share the 2,000-visit walk.
- */
 function typescriptType(schema: JsonSchema, description: boolean): CompactDiscoverySchema {
   const cache = description ? typescriptDescriptionTypes : typescriptDiscoveryTypes;
   const cached = cache.get(schema);
@@ -1302,7 +1191,6 @@ export interface TypeScriptSignature {
   outputTruncated: boolean;
 }
 
-/** Marks runtime evidence inside the signature itself, not only beside it. */
 const OBSERVED_OUTPUT_MARKER = "/* observed, not declared */ ";
 
 /**
@@ -1356,8 +1244,6 @@ function boundedCompactSchema(schema: JsonSchema, description: boolean, typescri
     const text = renderSchema(schema, schema, new Set(), 0, options);
     return { text, truncated: work.truncated };
   } catch (error) {
-    // A constraint-free retry shares the original work budget. Repeated refs
-    // are memoized only within each pass because their text includes constraints.
     if (error === schemaSizeExceeded && !description) {
       work.refs.clear();
       work.ungrouped.clear();
@@ -1369,9 +1255,7 @@ function boundedCompactSchema(schema: JsonSchema, description: boolean, typescri
           }),
           truncated: true,
         };
-      } catch {
-        /* Fall through to a bounded key-only shape. */
-      }
+      } catch {}
     }
     return { text: truncatedDiscoverySchema(schema, work), truncated: true };
   }
@@ -1406,7 +1290,6 @@ export function schemaObjectKeys(schema: JsonSchema | undefined): SchemaObjectKe
   }
 }
 
-/** Merge in declaration order, first occurrence winning, as renderSchema renders. */
 function mergedKeys(parts: readonly SchemaObjectKeys[]): SchemaObjectKeys | undefined {
   if (parts.length === 0) return undefined;
   return {
@@ -1438,8 +1321,6 @@ function objectKeys(
       if (!keys) return undefined;
       parts.push(keys);
     }
-    // An allOf whose members are not all object shapes renders as an
-    // intersection with a non-object half; no single key list describes it.
     return parts.every((part) => part !== undefined) ? mergedKeys(parts as SchemaObjectKeys[]) : undefined;
   }
 
