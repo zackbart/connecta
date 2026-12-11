@@ -59,6 +59,23 @@ it("keeps an empty error string as a failure through the transport", () => {
   });
 });
 
+it("passes an executor's logs through the transport whole, leaving the 4,000-character cap to the parent", () => {
+  const logs = ["a".repeat(3_000), "b".repeat(3_000), '"\\'.repeat(1_500), "c".repeat(5_000)];
+  const success = prepareExecuteResultForTransport({ result: 1, logs: [...logs] });
+  const failure = prepareExecuteResultForTransport({ result: undefined, error: "boom", logs: [...logs] });
+  expect(success).toEqual({ result: 1, logs });
+  expect(failure).toEqual({ result: undefined, error: "boom", logs });
+  expect(success.logs!.join("\n").length).toBeGreaterThan(4_000);
+});
+
+it("turns a return the transport cannot serialize into a failure that keeps the logs", () => {
+  expect(prepareExecuteResultForTransport({ result: { count: 1n }, logs: ["kept"] })).toEqual({
+    result: undefined,
+    error: expect.stringMatching(/^result is not JSON-serializable: /),
+    logs: ["kept"],
+  });
+});
+
 describe("guest API contract (executor-independent)", () => {
   it("[R2] truncates once however many hops the value takes", () => {
     const value = { blob: '{"quoted":"'.repeat(40_000) };

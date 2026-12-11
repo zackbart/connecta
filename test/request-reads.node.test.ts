@@ -1,10 +1,18 @@
 // Node-only: uses node:sqlite to verify physical D1 counters.
-import { hasTimingTraces, startTimingTrace, traceFor, type TimingFamily } from "../src/timing-trace.js";
+import {
+  hasTimingTraces,
+  startTimingTrace,
+  traceFor,
+  type TimingFamily,
+  type TimingTrace,
+} from "../src/timing-trace.js";
 import { RequestScope } from "../src/runtime/request-scope.js";
 import { getNativeStorage } from "../src/runtime/native-storage.js";
 import { withD1Latency } from "../eval/deploy/d1-latency.js";
 import { Registry } from "../src/registry.js";
 import { randomUUID } from "node:crypto";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { DatabaseSync } from "node:sqlite";
 import { WebStandardStreamableHTTPServerTransport, McpServer } from "@modelcontextprotocol/server";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +32,7 @@ import { quickJsExecutor } from "../src/executors/quickjs.js";
 import { createConnecta, type Connecta } from "../src/index.js";
 import { operatorUi } from "../src/ui.js";
 import { Effect } from "effect";
-import { RequestReads, observeStorageWrites } from "../src/runtime/request-reads.js";
+import { RequestReads, observeStorageWrites, observedWrite } from "../src/runtime/request-reads.js";
 import { SentSecrets } from "../src/sent-secrets.js";
 import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
 import { runEdge } from "../src/runtime/run.js";
@@ -392,6 +400,49 @@ describe("request read memo", () => {
     expect(loads).toHaveLength(3);
   });
 
+  it("INV-7: hears no write notice once closed", async () => {
+    const storage = memoryStorage();
+    await storage.set("k", "v1");
+    const reads = new RequestReads();
+    await reads.readPromise(storage, "k", () => storage.get("k"));
+    const changed = vi.spyOn(reads, "changed");
+    await storage.set("k", "v2");
+    expect(changed).toHaveBeenCalledWith(expect.anything(), "k");
+    reads.close();
+    changed.mockClear();
+    await storage.set("k", "v3");
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("INV-7: a closed memo answers and records nothing, however often it is read", async () => {
+    const { loads, read, storage } = counting(memoryStorage());
+    await storage.set("k", "v1");
+    const reads = new RequestReads();
+    await read(reads, storage, "k");
+    reads.close();
+    await read(reads, storage, "k");
+    await read(reads, storage, "k");
+    expect(await reads.readPromise(storage, "k", async () => (loads.push("k"), "v1"))).toBe("v1");
+    expect(loads).toEqual(["k", "k", "k", "k"]);
+    expect(reads.peek(storage, "k")).toBeUndefined();
+  });
+
+  it("traces a take as a memo hit, and a peek or a discard as nothing", async () => {
+    const storage = memoryStorage();
+    await storage.set("k", "v");
+    const record = vi.fn();
+    const reads = new RequestReads({ record } as unknown as TimingTrace);
+    const families = () => record.mock.calls.map(([family]) => family as string);
+    await reads.readPromise(storage, "k", () => storage.get("k"));
+    expect(families()).toEqual(["memo.miss"]);
+    expect(reads.peek(storage, "k")).toBe("v");
+    reads.discard(storage, "k");
+    expect(families()).toEqual(["memo.miss"]);
+    await reads.readPromise(storage, "k", () => storage.get("k"));
+    expect(reads.take(storage, "k")).toBe("v");
+    expect(families()).toEqual(["memo.miss", "memo.miss", "memo.hit"]);
+  });
+
   it("drops exactly the key any request in the isolate writes, through any view", async () => {
     const { loads, read, storage } = counting(memoryStorage());
     const a = view(storage, "conn:a:");
@@ -562,6 +613,37 @@ describe("request read memo", () => {
     expect([value, loaded]).toEqual(["new", 1]);
   });
 
+  it.each(["lands", "fails after landing"] as const)(
+    "hides a key from the memo while a write to it is in flight, and again once the write %s",
+    async (ending) => {
+      const root = {};
+      const storage = observeStorageWrites({ ...memoryStorage() }, { root });
+      await storage.set("k", "old");
+      const { loads, read } = counting(storage);
+      const reads = new RequestReads();
+      expect(await read(reads, storage, "k")).toBe("old");
+      let land!: () => void;
+      const landing = new Promise<void>((resolve) => (land = resolve));
+      const write = runEdge(
+        observedWrite(
+          root,
+          "k",
+          Effect.promise(async () => {
+            await landing;
+            await storage.set("k", "new");
+            if (ending === "fails after landing") throw new Error("connection dropped after commit");
+          }),
+        ),
+      ).catch(() => undefined);
+      expect(await read(reads, storage, "k")).toBe("old");
+      expect(loads).toEqual(["k", "k"]);
+      land();
+      await write;
+      expect(await read(reads, storage, "k")).toBe("new");
+      expect(loads).toEqual(["k", "k", "k"]);
+    },
+  );
+
   it("records fresh reads without answering them, and keeps partitions apart", async () => {
     const { loads, read, storage } = counting(memoryStorage());
     const alice = view(storage, "principal:alice:");
@@ -649,6 +731,78 @@ describe("request read memo", () => {
       }
     }
   });
+
+  describe("garbage collection", () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const collected = new Set<string>();
+    const registry = new FinalizationRegistry<string>((name) => collected.add(name));
+    const collect = async (name: string) => {
+      for (let attempt = 0; attempt < 50 && !collected.has(name); attempt++) {
+        gc();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return collected.has(name);
+    };
+
+    it("INV-7: lets a request's memo be collected though its request never closed and the store lives on", async () => {
+      const storage = memoryStorage();
+      await storage.set("k", "v");
+      await (async () => {
+        const reads = new RequestReads();
+        await reads.readPromise(storage, "k", () => storage.get("k"));
+        expect(reads.peek(storage, "k")).toBe("v");
+        registry.register(reads, "unclosed memo");
+      })();
+      expect(await collect("unclosed memo")).toBe(true);
+    });
+
+    it("INV-7: lets a store be collected once the memo that read it has closed, though the memo lives on", async () => {
+      const reads = new RequestReads();
+      await (async () => {
+        const storage = memoryStorage();
+        await storage.set("k", "v");
+        await reads.readPromise(storage, "k", () => storage.get("k"));
+        expect(reads.peek(storage, "k")).toBe("v");
+        registry.register(storage, "read store");
+      })();
+      reads.close();
+      expect(await collect("read store")).toBe(true);
+      expect(reads).toBeInstanceOf(RequestReads);
+    });
+
+    it("INV-7: forgets a collected memo that never closed once another memo reads its store", async () => {
+      const storage = memoryStorage();
+      await storage.set("k", "v");
+      await (async () => {
+        const reads = new RequestReads();
+        await reads.readPromise(storage, "k", () => storage.get("k"));
+        registry.register(reads, "collected memo");
+        registry.register((reads as unknown as { ref: object }).ref, "collected memo's registry entry");
+      })();
+      expect(await collect("collected memo")).toBe(true);
+      const next = new RequestReads();
+      await next.readPromise(storage, "k", () => storage.get("k"));
+      expect(await collect("collected memo's registry entry")).toBe(true);
+      next.close();
+    });
+  });
+
+  it.each(["get", "set", "delete", "list", "compareAndSet"] as const)(
+    "never memoizes a built-in store, or a view over it, once its %s method is replaced",
+    async (method) => {
+      const replaced = memoryStorage();
+      const own = replaced[method] as (...args: unknown[]) => unknown;
+      Object.assign(replaced, { [method]: (...args: unknown[]) => own.apply(replaced, args) });
+      const { loads, read } = counting(replaced);
+      const reads = new RequestReads();
+      for (const storage of [replaced, view(replaced, "p:")]) {
+        await read(reads, storage, "k");
+        await read(reads, storage, "k");
+      }
+      expect(loads).toHaveLength(4);
+    },
+  );
 
   it("never memoizes a store whose writes it cannot observe", async () => {
     const custom = memoryStorage();
@@ -851,6 +1005,64 @@ describe("credential reads honor vault overrides", () => {
       expect(card.credential?.configured).not.toBe(true);
     },
   );
+
+  it("sends the credential another isolate stored after this request's first call", async () => {
+    const db = new DatabaseSync(":memory:");
+    const storage = d1Storage(countingD1(db, { roundTrips: 0, statements: 0, log: [] }));
+    const otherIsolate = d1Storage(countingD1(db, { roundTrips: 0, statements: 0, log: [] }));
+    await new CredentialVault(storage, TEST_VAULT_KEY).set("crm", "first-secret-123456", "operator");
+    const sent: string[] = [];
+    const app = createTestConnecta({
+      connectors: [
+        api("crm", {
+          credential: { label: "Token" },
+          tools: [
+            {
+              name: "save",
+              description: "Save a record",
+              annotations: { readOnlyHint: false },
+              handler: async (_args, ctx) => {
+                sent.push(String(await ctx.credential?.get()));
+                return { saved: true };
+              },
+            },
+          ],
+        }),
+      ],
+      auth: machineAuth(TOKEN),
+      storage,
+      vault: new CredentialVault(storage, TEST_VAULT_KEY),
+      publicUrl: BASE,
+      logger: "silent",
+      executor: {
+        execute: async (_code, providers) => {
+          const call = providers.find((p) => p.name === "connecta")!.fns.call!;
+          await call("crm.save", {});
+          await new CredentialVault(otherIsolate, TEST_VAULT_KEY).set("crm", "rotated-secret-654321", "operator");
+          return { result: await call("crm.save", {}) };
+        },
+      },
+    });
+    const response = await app.fetch(
+      new Request(`${BASE}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2025-06-18",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: ++rpcId,
+          method: "tools/call",
+          params: { name: "execute_code", arguments: { code: "async () => 1" } },
+        }),
+      }),
+    );
+    expect(await response.text()).toMatch(SAVED);
+    expect(sent).toEqual(["first-secret-123456", "rotated-secret-654321"]);
+  });
 
   it("still memoizes the built-in vault and sends its stored credential", async () => {
     const { rpc, writes } = await overridden(CredentialVault as typeof RefusingVault);

@@ -8,30 +8,8 @@ import { failureRecord, logFailure } from "./operator-record.js";
 import { keepErrorName } from "./redaction-identity.js";
 import type { Logger } from "./types.js";
 
-/**
- * How long an identity field may be before the store stops believing it.
- *
- * `connectorId` and `toolName` are ordinarily operator- and connector-authored,
- * and 128 bytes is far past any real one. But an address that resolved to
- * nothing is recorded *as written*, which puts a caller-authored string in both
- * fields — and "payload-free by construction" has to mean the event type has
- * nowhere to put a payload, not merely that connecta declines to. A 40 KB
- * invented connector id is a payload wearing an id's clothing.
- *
- * Clamped rather than dropped: the invented id is precisely what an operator
- * needs to see, and its first 128 bytes identify the mistake as well as all
- * 40,000 would. The `…` marker keeps a clamped value from reading as a real one.
- */
 const MAX_ACTIVITY_NAME_BYTES = 128;
 
-/**
- * Client facts use bounded ASCII grammars, never truncation or escaping.
- * Names are 1 to 64 characters: alphanumeric or @ first (scoped package names
- * such as `@modelcontextprotocol/inspector`), then alphanumerics, space, dot,
- * underscore, @, /, + or -. Versions are 1 to 32 characters: alphanumeric
- * first, then alphanumerics, dot, underscore, + or -. Prototype-key names are
- * withheld too. The end assertion rejects even a final CR/LF, unlike `$`.
- */
 const CLIENT_FACT_GRAMMARS = {
   name: /^[A-Za-z0-9@][A-Za-z0-9 ._@/+-]{0,63}(?![\s\S])/,
   version: /^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}(?![\s\S])/,
@@ -54,7 +32,6 @@ export function activityPackageVersion(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Two names and the dot between them. */
 const MAX_ACTIVITY_ADDRESS_BYTES = MAX_ACTIVITY_NAME_BYTES * 2 + 1;
 
 export type ActivityCallSource =
@@ -62,30 +39,12 @@ export type ActivityCallSource =
   | "native"
   | "call_tool"
   | "call_destructive_tool"
-  // Read-only history. Nothing emits `batch_call` since issue #273 removed the
-  // tool, but activity storage is append-only: rows written by older
-  // deployments are still read back — the D1 example maps a stored row straight
-  // into this type — and an operator's timeline should not have to lie about
-  // where a call came from. Never widen this member back into a live source.
   | "batch_call"
   | "execute_code"
   | "execute_read_code"
-  // Read-only history, like `batch_call`: a resumed program's approval and
-  // the calls its replay made live, until issue #672 removed
-  // `resume_execution`. Older rows still carry it. Never emit it again.
   | "resume_execution";
 
-export type ActivityOutcome =
-  | "success"
-  | "error"
-  | "timeout"
-  | "cancelled"
-  // Read-only history since issue #672 removed program pauses: a program
-  // that stopped at a write to wait (`paused`), and the `resume_execution`
-  // that approved it (`approved`). Older rows still carry them; a reader
-  // renders them and nothing emits them.
-  | "paused"
-  | "approved";
+export type ActivityOutcome = "success" | "error" | "timeout" | "cancelled" | "paused" | "approved";
 
 /** Read-only history: how much one `resume_execution` approved (#672). */
 export type ActivityApproval = "call" | "tool";
@@ -174,8 +133,6 @@ export function activityBehaviorFacts(event: {
           changedTools: change.changedTools!,
         }
       : undefined;
-  // Pool names come from matched deployment config, whose grammar has no size
-  // ceiling. Invalid stored scope stays withheld rather than becoming root scope.
   const pool =
     event.pool === undefined || event.pool === null
       ? undefined
@@ -372,13 +329,8 @@ export type ActivityEventInput = Pick<
  */
 export function recordToolActivity(context: ActivityRequestContext | undefined, input: ActivityEventInput): void {
   if (!context) return;
-  // A caller-supplied class wins because it knows something the code table
-  // cannot: friction that belongs to a call which did not fail.
-  // Checked here as well as by type: a handler can put any string in a
-  // `ConnectorCallError`'s code, and a downstream's own code is not recorded.
   const errorCode = classificationCode(input.errorCode);
   const friction = input.kind === "operation" ? undefined : (input.friction ?? agentFrictionForCode(errorCode));
-  // Re-check client grammars at the record boundary; never spread the envelope.
   const client = context.clientInfo ?? context.userAgent;
   const clientName = activityClientFact(client?.name, "name");
   const clientVersion = activityClientFact(client?.version, "version");
@@ -460,8 +412,6 @@ export interface ActivityHistoryOptions {
   deploymentId?: string;
   readGate?: ActivityReadGate;
 }
-/** Attach payload-free history without changing tool results on store failure. */
-/** The closed options activityHistory() accepts; see `assertKnownOptions`. */
 const ACTIVITY_HISTORY_OPTIONS = optionsOf<ActivityHistoryOptions>()(
   keys("store", "deploymentId", "readGate", "operations"),
 );

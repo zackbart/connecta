@@ -606,6 +606,7 @@ describe("always-loaded agent surface budgets", () => {
       "oversized TypeError message",
       { result: undefined, error: `TypeError: ${'"'.repeat(300_000)}`, logs: ["\u0002".repeat(5_000)] },
     ],
+    ["log under the cap in characters but over it once escaped", { result: 1, logs: ['"\\'.repeat(1_500)] }],
   ] satisfies Array<[string, ExecuteResult]>)(
     "keeps a program response within its advertised result threshold: %s",
     async (_case, outcome) => {

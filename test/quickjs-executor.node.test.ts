@@ -1,5 +1,7 @@
 // Node-only: runs the Node QuickJS child-process executor.
+import { fork } from "node:child_process";
 import type { EventEmitter } from "node:events";
+import { fileURLToPath, URL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
@@ -694,5 +696,105 @@ describe("quickJsExecutor memory growth during a job pass", () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]![0])).toContain("replacing the child");
     expect(slot.child?.process).not.toBe(child);
+  });
+});
+
+describe("the QuickJS child process", () => {
+  type Message = { type: string; step?: string; jobId?: number; payloadJson?: string; [key: string]: unknown };
+  const CHILD = fileURLToPath(new URL("../src/executors/quickjs-child.ts", import.meta.url));
+  const RUNTIME = new URL("./fixtures/quickjs-child-runtime.mjs", import.meta.url).href;
+
+  const start = () => {
+    const child = fork(CHILD, [], {
+      env: { TZ: "UTC" },
+      execArgv: ["--import", "tsx", "--import", RUNTIME],
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    onTestFinished(() => {
+      child.kill("SIGKILL");
+    });
+    const messages: Message[] = [];
+    const waiting = new Set<() => void>();
+    child.on("message", (message: Message) => {
+      messages.push(message);
+      for (const check of waiting) check();
+    });
+    const until = (predicate: (message: Message) => boolean) =>
+      new Promise<Message>((resolve) => {
+        const check = () => {
+          const found = messages.find(predicate);
+          if (!found) return;
+          waiting.delete(check);
+          resolve(found);
+        };
+        waiting.add(check);
+        check();
+      });
+    const run = async (id: number, code: string) => {
+      child.send({
+        type: "run",
+        payloadJson: JSON.stringify({
+          id,
+          code,
+          providers: [{ name: "host" }],
+          options: { timeoutMs: 30_000, cpuTimeMs: 5_000, memoryLimitBytes: 1 << 24, maxStackSizeBytes: 1 << 20 },
+        }),
+      });
+      const result = await until((message) => message.type === "result" && message.jobId === id);
+      return { index: messages.indexOf(result), payload: JSON.parse(result.payloadJson!) as Record<string, unknown> };
+    };
+    return { messages, until, run };
+  };
+  const steps = (messages: Message[]) =>
+    messages.map((message) => (message.type === "fixture" ? `fixture: ${message.step}` : message.type));
+
+  it("reports ready only after the runtime module has loaded", async () => {
+    const { messages, until } = start();
+    await until((message) => message.type === "ready");
+    expect(steps(messages)).toEqual(["fixture: prepared", "ready"]);
+  });
+
+  it("rejects a host call the parent never answers before it waits for the runtime to be freed", async () => {
+    const { messages, until, run } = start();
+    await until((message) => message.type === "ready");
+    const { payload } = await run(1, "unanswered host call");
+    expect(payload).toEqual({ outcome: { result: "answer" } });
+    expect(steps(messages)).toEqual(["fixture: prepared", "ready", "host-call", "fixture: torn down", "result"]);
+    expect(messages.find((message) => message.step === "torn down")?.settled).toBe(
+      "Execution ended before the host call settled.",
+    );
+  });
+
+  it("rejects a host call still open when the runtime fails, before the next run", async () => {
+    const { until, run } = start();
+    await until((message) => message.type === "ready");
+    const failed = await run(1, "host call, then a runtime failure");
+    expect(failed.payload).toEqual({ outcome: { result: undefined, error: "QuickJS child failed: runtime failed" } });
+    const probe = await run(2, "earlier host call");
+    expect(probe.payload).toEqual({ outcome: { result: "Execution ended before the host call settled." } });
+  });
+
+  it("answers only after the runtime is freed, and asks to be retired when freeing it failed", async () => {
+    const { messages, until, run } = start();
+    await until((message) => message.type === "ready");
+    const { index, payload } = await run(1, "failed free");
+    expect(payload).toEqual({ outcome: { result: "kept" }, retire: true });
+    expect(steps(messages).slice(2)).toEqual(["fixture: free failed", "result"]);
+    expect(index).toBe(3);
+  });
+
+  it("refuses a message whose IPC envelope passes 1 MiB while its own payload is under it", async () => {
+    const { messages, until, run } = start();
+    await until((message) => message.type === "ready");
+    const { payload } = await run(1, "log over the envelope bound");
+    expect(payload).toEqual({ outcome: { result: "done" } });
+    expect(JSON.stringify('"'.repeat(400_000)).length).toBeLessThan(1024 * 1024);
+    expect(steps(messages).slice(2)).toEqual(["fixture: large log refused", "log", "result"]);
+    expect(messages.find((message) => message.step === "large log refused")?.message).toMatch(
+      /^QuickJS child IPC envelope is \d+ UTF-8 bytes, over the 1048576-byte IPC limit\.$/,
+    );
+    expect(messages.filter((message) => message.type === "log").map((message) => message.payloadJson)).toEqual([
+      JSON.stringify("small"),
+    ]);
   });
 });

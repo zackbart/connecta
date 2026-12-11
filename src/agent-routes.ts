@@ -1,31 +1,3 @@
-/**
- * Route wording: how Connecta-authored text names a route on the surface that
- * serves it. Text is built with that surface's wording when Connecta writes
- * it, never rendered afterwards: nothing scans or rewrites replies, program
- * values, downstream results, guides or caller data.
- *
- * Two tables per surface:
- * - `AgentRouteNames` (public, `ConnectorContext.routes`) names the tools. Use
- *   a name only in a sentence written for a surface that lists that tool.
- * - `RoutePhrases` holds complete phrases for sentences every surface shares,
- *   such as "for a direct call_tool only" against "when calling this tool
- *   directly". A message chooses whole phrases; it never splices a name into a
- *   sentence written for another surface, and it branches when the surface
- *   runs no programs (`program` is undefined).
- *
- * Where the wording comes from:
- * - Connector and provider code reads `routePhrases(ctx)`, or `Routes` from a
- *   call's Effect services. The registry stamps every context with the
- *   deployment's names, and a call carries the names of the request's surface.
- * - Request handlers (meta-tools, programs, native pools, authorization
- *   handoffs) receive the request's names from the MCP route.
- * - Instructions, tool descriptions and built-in guides are built per surface,
- *   or, when only one surface serves them, with the meta names.
- * - Static provider schema descriptions declare `routeDescription`. The meta
- *   text is the declared default; each request's catalog serves `api()`
- *   catalogs with the description built for its own surface.
- */
-
 import { Context } from "effect";
 import type { AgentRouteNames } from "./types.js";
 
@@ -64,9 +36,6 @@ export interface RoutePhrases {
   readonly authorizeAgain: string;
 }
 
-// Meta and code text authorize with authorize_connector, which both list. A
-// native pool lists no authorization tool: its errors carry the handoff in
-// nextAction, so the agent passes that on.
 const metaAuthorize = {
   authorizeAndOpen: (connector: string) =>
     `call authorize_connector({ connector: "${connector}" }) and open the returned URL`,
@@ -127,7 +96,6 @@ const PHRASES: Readonly<Record<RouteSurface, RoutePhrases>> = {
     writeNeedsApproval: "Invoke it through call_destructive_tool so the MCP host can request approval.",
     ...metaAuthorize,
   }),
-  // The eval code arm keeps the text its comparator protocol recorded.
   code: Object.freeze({
     program: "execute_code",
     directOnly: "for a direct connecta.call inside execute_code only",
@@ -158,7 +126,6 @@ const SURFACES = new Map<AgentRouteNames, RouteSurface>(
   ]),
 );
 
-/** The surface a names table belongs to; meta for a table Connecta did not build. */
 function routeSurface(routes: AgentRouteNames | undefined): RouteSurface {
   return (routes && SURFACES.get(routes)) ?? "meta";
 }
@@ -200,9 +167,6 @@ export function declaresRouteDescriptions(connector: object): void {
 }
 
 type Path = readonly (string | number)[];
-// Where an authored tool's declared descriptions sit, per connector and tool
-// name: api() definitions are fixed at construction, while the registry
-// publishes a fresh copy of each tool on every read.
 const descriptionPaths = new WeakMap<object, Map<string, readonly Path[]>>();
 const rendered = new Map<string, Map<RouteSurface, string>>();
 
@@ -242,7 +206,6 @@ export function routeToolInPlace(
   let byName = descriptionPaths.get(connector);
   if (!byName) descriptionPaths.set(connector, (byName = new Map()));
   let paths = byName.get(tool.name);
-  // Recompute when a path no longer holds declared meta text.
   if (!paths || !paths.every((path) => descriptions.has(at(tool, path) as string))) {
     paths = declaredPaths(tool as Record<string, unknown>);
     byName.set(tool.name, paths);

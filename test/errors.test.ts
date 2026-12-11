@@ -26,6 +26,109 @@ describe("sensitive argument echoes", () => {
     expect(echoedCallArgs({ secret: PRIVATE_MARKER }, wide)).toEqual({ argsRedacted: true });
   });
 
+  it("compiles a schema up to 32 levels deep and 2,048 subschemas, and withholds the whole echo one past either (INV-5)", () => {
+    const nested = (levels: number): JsonSchema => {
+      let schema: JsonSchema = { writeOnly: true };
+      for (let level = 0; level < levels; level++) schema = { properties: { child: schema } };
+      return schema;
+    };
+    const shallow = { child: "public", other: "kept" };
+    expect(echoedCallArgs(shallow, nested(32))).toEqual({ args: shallow });
+    expect(echoedCallArgs(shallow, nested(33))).toEqual({ argsRedacted: true });
+    const wide = (subschemas: number) => ({
+      properties: Object.fromEntries(Array.from({ length: subschemas - 1 }, (_, i) => [`p${i}`, {}])),
+    });
+    const args = { p0: "public", p1: "kept" };
+    expect(echoedCallArgs(args, wide(2048))).toEqual({ args });
+    expect(echoedCallArgs(args, wide(2049))).toEqual({ argsRedacted: true });
+  });
+
+  it("refuses the whole echo when an applicator it does not evaluate holds a private or unresolved subschema, and keeps a public one (INV-5)", () => {
+    const secret = { type: "string", writeOnly: true };
+    const unresolved = { $ref: "#/$defs/missing" };
+    const args = { label: "public", note: "kept" };
+    const applicators: [string, (inner: object) => JsonSchema][] = [
+      ["additionalProperties", (inner) => ({ additionalProperties: inner })],
+      ["unevaluatedProperties", (inner) => ({ unevaluatedProperties: inner })],
+      ["unevaluatedItems", (inner) => ({ unevaluatedItems: inner })],
+      ["contains", (inner) => ({ contains: inner })],
+      ["not", (inner) => ({ not: inner })],
+      ["if", (inner) => ({ if: inner })],
+      // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema keyword, not a promise method.
+      ["then", (inner) => ({ then: inner })],
+      ["else", (inner) => ({ else: inner })],
+      ["patternProperties", (inner) => ({ patternProperties: { "^x": inner } })],
+      ["dependentSchemas", (inner) => ({ dependentSchemas: { label: inner } })],
+      ["dependencies", (inner) => ({ dependencies: { label: inner } })],
+    ];
+    for (const [keyword, at] of applicators) {
+      expect(echoedCallArgs(args, { type: "object", ...at({ type: "string" }) }), keyword).toEqual({ args });
+      expect(echoedCallArgs(args, { type: "object", ...at(secret) }), keyword).toEqual({ argsRedacted: true });
+      expect(echoedCallArgs(args, { type: "object", ...at(unresolved) }), keyword).toEqual({ argsRedacted: true });
+      expect(
+        echoedCallArgs(args, { type: "object", ...at({ properties: { label: { $ref: "#/$defs/missing" } } }) }),
+        keyword,
+      ).toEqual({ argsRedacted: true });
+    }
+    expect(echoedCallArgs(args, { type: "object", dependencies: { label: ["note"] } })).toEqual({ args });
+  });
+
+  it("treats an alternative that spells out its public tuple prefixes as the same sensitivity (INV-5)", () => {
+    const secret = { type: "string", writeOnly: true };
+    const entry = { properties: { label: {}, password: secret } };
+    const args = { target: "t", password: PRIVATE_MARKER, entries: [{ label: "a", password: PRIVATE_MARKER }] };
+    const echo = { args: { target: "t", entries: [{ label: "a" }] }, argsRedacted: true };
+    for (const keyword of ["oneOf", "anyOf"]) {
+      const spelled = { properties: { password: secret, entries: { prefixItems: [entry, entry], items: entry } } };
+      const plain = { properties: { password: secret, entries: { items: entry } } };
+      expect(echoedCallArgs(args, { [keyword]: [plain, spelled] }), keyword).toEqual(echo);
+      const publicPrefix = { properties: { password: secret, entries: { prefixItems: [{}], items: entry } } };
+      const publicItems = { properties: { password: secret, entries: { prefixItems: [{}, {}] } } };
+      expect(echoedCallArgs(args, { [keyword]: [publicItems, { properties: { password: secret } }] }), keyword).toEqual(
+        {
+          args: { target: "t", entries: args.entries },
+          argsRedacted: true,
+        },
+      );
+      expect(echoedCallArgs(args, { [keyword]: [plain, publicPrefix] }), keyword).toEqual({ argsRedacted: true });
+    }
+  });
+
+  it("omits a whole array rather than one private element, so no later element moves into its index (INV-5)", () => {
+    const schema = {
+      properties: {
+        pair: { prefixItems: [{ type: "string" }, { type: "string", writeOnly: true }, { type: "string" }] },
+      },
+    };
+    expect(echoedCallArgs({ target: "t", pair: ["first", PRIVATE_MARKER, "third"] }, schema)).toEqual({
+      args: { target: "t" },
+      argsRedacted: true,
+    });
+    expect(echoedCallArgs({ target: "t", pair: ["first"] }, schema)).toEqual({
+      args: { target: "t", pair: ["first"] },
+    });
+  });
+
+  it("withholds the whole echo when it cannot place a schema's sensitivity, and reads pointer escapes in order (INV-5)", () => {
+    const secret = { type: "string", writeOnly: true };
+    const args = { first: PRIVATE_MARKER, second: PRIVATE_MARKER, label: "public" };
+    expect(
+      echoedCallArgs(args, {
+        $defs: { "a~1b": secret, "a/b": { type: "string" } },
+        properties: { first: { $ref: "#/$defs/a~01b" }, second: secret },
+      }),
+    ).toEqual({ args: { label: "public" }, argsRedacted: true });
+    for (const schema of [
+      { properties: { first: secret, second: secret, label: { $id: "urn:connecta-test:nested", type: "string" } } },
+      { properties: { first: secret, second: secret, label: { $recursiveRef: "#" } } },
+      { properties: { first: secret, second: secret, label: { prefixItems: [{}], items: [{}] } } },
+      { properties: { first: { $ref: "#/__proto__" }, second: secret } },
+      { properties: [secret] },
+      { allOf: [], properties: { first: secret } },
+    ])
+      expect(echoedCallArgs(args, schema as JsonSchema), JSON.stringify(schema)).toEqual({ argsRedacted: true });
+  });
+
   it("keeps public-only alternative and dynamic-property schemas intact (INV-5)", () => {
     const schema = {
       oneOf: [{ properties: { mode: { const: "one" } } }, { properties: { mode: { const: "two" } } }],
