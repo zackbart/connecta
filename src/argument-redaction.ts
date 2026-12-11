@@ -109,7 +109,7 @@ export function schemaNamesKept(listed: unknown, served: unknown): boolean {
     const servedKeys = Object.keys(right);
     if (keys.some((key, index) => key !== servedKeys[index])) return false;
     for (const key of keys) {
-      if (place === "schema" && !Array.isArray(left) && SCHEMA_EXAMPLE_KEYWORDS.has(key)) continue;
+      if (place === "schema" && SCHEMA_EXAMPLE_KEYWORDS.has(key)) continue;
       const child = (left as Record<string, unknown>)[key];
       pending.push([child, (right as Record<string, unknown>)[key], namePlace(place, key, child)]);
     }
