@@ -321,3 +321,8 @@ describe.skipIf(!bindings)("agent D1 round trips with injected latency", () => {
     }
   });
 });
+
+it("runs the SQL contracts against native D1 whenever it runs in workerd, never skipping them silently", () => {
+  const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  expect(inWorkerd ? bindings !== undefined : true).toBe(true);
+});
