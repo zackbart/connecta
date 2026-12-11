@@ -1,5 +1,5 @@
 import type { InboundAuth } from "../src/types.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccessTokenError, AccessTokenManager, accessTokens } from "../src/access-tokens.js";
 import { CredentialVault } from "../src/credentials.js";
 import { authorize, authorizeAgent } from "../src/routes/shared.js";
@@ -247,6 +247,10 @@ describe("rotation and revocation", () => {
 });
 
 describe("token slot mutations over HTTP", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const SLOT = "access-token:v1:agent:simon";
   function mutation(
     method: string,
