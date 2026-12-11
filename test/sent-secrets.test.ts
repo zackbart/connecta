@@ -2363,11 +2363,13 @@ describe("sent-secret decoding layers and thresholds", () => {
   it("decodes a whole view of six base64 units or more, padding aside, and no shorter one", () => {
     const fourBytes = privateSet("😀");
     expect(btoa(utf8Units("😀"))).toBe("8J+YgA==");
-    expect(fourBytes.redact(["8J+YgA", "8J+YgA=", "<8J+YgA>", "8J+YgA==="])).toEqual([
+    expect(atob("8J+YgB==")).toBe(atob("8J+YgA=="));
+    expect(fourBytes.redact(["8J+YgA", "8J+YgA=", "8J+YgB==", "<8J+YgA>", "8J+YgB==="])).toEqual([
+      "[redacted]",
       "[redacted]",
       "[redacted]",
       "<8J+YgA>",
-      "8J+YgA===",
+      "8J+YgB===",
     ]);
     const threeBytes = privateSet("€");
     expect(btoa(utf8Units("€"))).toBe("4oKs");
@@ -2408,8 +2410,10 @@ describe("sent-secret decoding layers and thresholds", () => {
     const secrets = credentialSet(KEY);
     const url = SHIFTED.replace(/\+/g, "-").replace(/\//g, "_");
     const mixed = SHIFTED.replace(/\//g, "_");
-    const cut = SHIFTED.slice(0, 17);
-    expect(atob(cut.slice(0, 16))).toBe("xykey>?~0~>?");
+    const cut = btoa(`z${KEY.slice(2)}`).slice(0, 13);
+    expect(atob(cut.slice(0, 12))).toBe("zy>?~0~>?");
+    for (const registered of [KEY, `Bearer ${KEY}`, `token ${KEY}`])
+      for (let at = 0; at + 8 <= cut.length; at++) expect(btoa(registered)).not.toContain(cut.slice(at, at + 8));
     expect(secrets.redact([`<${url}>`, `<${mixed}>`, `<${cut}>`])).toEqual(["[redacted]", "[redacted]", "[redacted]"]);
   });
 
