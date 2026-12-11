@@ -59,6 +59,10 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     let reject!: (error: unknown) => void;
     let dispatchers!: Record<string, { call(name: string, args: string): Promise<string> }>;
     let evaluations = 0;
+    let entered!: () => void;
+    const evaluated = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     const pending = new Promise<{ result: unknown }>((ok, fail) => {
       resolve = ok;
       reject = fail;
@@ -81,6 +85,7 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
                 evaluate(fns: typeof dispatchers) {
                   evaluations++;
                   dispatchers = fns;
+                  entered();
                   return pending;
                 },
               };
@@ -90,7 +95,15 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
       } as unknown as WorkerLoader,
       admission: { concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 1_000 },
     });
-    return { executor, events, resolve, reject, dispatchers: () => dispatchers, evaluations: () => evaluations };
+    return {
+      executor,
+      events,
+      resolve,
+      reject,
+      evaluated,
+      dispatchers: () => dispatchers,
+      evaluations: () => evaluations,
+    };
   }
 
   it("INV-7: release synchronously disposes entrypoint then loader despite a failed disposer and never-settling evaluation", async () => {
@@ -160,6 +173,107 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     expect(called).toHaveBeenCalledOnce();
     await pending;
     await h.executor.close?.();
+  });
+
+  it("INV-7: a released Worker answers a host call in flight and never runs one dispatched in the same turn", async () => {
+    const h = await harness();
+    let waiting!: () => void;
+    const inFlight = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    const wait = vi.fn(() => {
+      waiting();
+      return new Promise<never>(() => {});
+    });
+    const late = vi.fn(async () => "ran");
+    const lease = await h.executor.acquire();
+    const pending = lease.execute("async () => 1", [{ name: "host", fns: { wait, late } }]).catch(() => {});
+    await h.evaluated;
+    const dispatcher = h.dispatchers().host!;
+    let inFlightReply: string | undefined;
+    const answered = dispatcher.call("wait", "[]").then((reply) => {
+      inFlightReply = reply;
+    });
+    await inFlight;
+    lease.release();
+    const sameTurnReply = await dispatcher.call("late", "[]");
+    expect(late).not.toHaveBeenCalled();
+    for (const reply of [sameTurnReply, inFlightReply]) {
+      expect(reply).toBeTypeOf("string");
+      const value = JSON.parse(reply!) as { result?: { ok?: unknown; value?: unknown }; error?: unknown };
+      expect(value.result?.value).toBeUndefined();
+      expect(value.result?.ok === false || typeof value.error === "string").toBe(true);
+    }
+    expect(wait).toHaveBeenCalledOnce();
+    await answered;
+    await pending;
+    await h.executor.close?.();
+  });
+
+  it("INV-7: a released lease leaves its host functions collectable while upstream dispatchers outlive it", async () => {
+    const gc = (globalThis as { gc?: () => void }).gc;
+    if (typeof gc !== "function") throw new Error("workerd runs without --expose-gc");
+    const collected = new Set<string>();
+    const registry = new FinalizationRegistry<string>((name) => collected.add(name));
+    const h = await harness();
+    const lease = await h.executor.acquire();
+    const pending = (() => {
+      const fns = { read: async () => 1 };
+      registry.register(fns, "host functions");
+      return lease.execute("async () => 1", [{ name: "host", fns }]).catch(() => {});
+    })();
+    await h.evaluated;
+    lease.release();
+    h.resolve({ result: 1 });
+    await pending;
+    const dispatchers = h.dispatchers();
+    for (let attempt = 0; attempt < 50 && !collected.has("host functions"); attempt++) {
+      gc();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(collected.has("host functions")).toBe(true);
+    expect(dispatchers.host).toBeDefined();
+    await h.executor.close?.();
+  });
+
+  it("INV-7: one executor bounds its own runs at two, queues eight for up to 40 s, and ends guests at 50 s", async () => {
+    const h = await harness();
+    const executor = workerModule!.workerExecutor({ loader: {} as WorkerLoader });
+    expect(executor.deadlineMs).toBe(50_000);
+    expect(executor.admissionSnapshot?.()).toMatchObject({
+      concurrency: 2,
+      maxQueueSize: 8,
+      queueTimeoutMs: 40_000,
+      retryAfterMs: 1_000,
+    });
+    const leases = [await executor.acquire(), await executor.acquire()];
+    const queued = Array.from({ length: 8 }, () => executor.acquire());
+    const outcomes = queued.map((lease) => lease.catch((error: unknown) => error));
+    expect(executor.admissionSnapshot?.()).toMatchObject({ active: 2, queued: 8 });
+    await expect(executor.acquire()).rejects.toMatchObject({ code: "executor_overloaded", retryAfterMs: 1_000 });
+    const other = await h.executor.acquire();
+    expect(h.executor.admissionSnapshot?.()).toMatchObject({ active: 1, queued: 0 });
+    other.release();
+    await executor.close?.();
+    for (const lease of leases) lease.release();
+    for (const outcome of await Promise.all(outcomes)) expect(outcome).toMatchObject({ code: "executor_closed" });
+    await h.executor.close?.();
+  });
+
+  it("INV-6: reports the Loader's startup syntax diagnostic for the guest module only, at the guest's own line", async () => {
+    const startup = (module: string) =>
+      new Error(`Failed to start Worker:\nUncaught SyntaxError: Unexpected token '}'\n    at ${module}:5:3`);
+    const guest = await harness({ failLoad: startup("connecta-guest.js") });
+    expect(await guest.executor.execute("async () => 1", [])).toEqual({
+      result: undefined,
+      error: "Unexpected token '}'",
+      failure: { name: "SyntaxError", line: 4 },
+    });
+    await guest.executor.close?.();
+    const runnerFailure = startup("connecta-runner.js");
+    const runner = await harness({ failLoad: runnerFailure });
+    await expect(runner.executor.execute("async () => 1", [])).rejects.toBe(runnerFailure);
+    await runner.executor.close?.();
   });
 
   it("INV-7 INV-13: native acquisition preserves the original thrown value and returns its permit", async () => {
