@@ -17,6 +17,7 @@ import {
   RemoteMcpRedirectError,
 } from "../src/connectors/remote-mcp.js";
 import { createMetaTools } from "../src/meta-tools.js";
+import { sentSecretsForRequest } from "../src/sent-secrets.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { negotiationKeys, oauthGrantKeys, scopes } from "../src/storage/keys.js";
 import { withAbortableTimeout, withDeadline } from "../src/timeout.js";
@@ -149,6 +150,7 @@ function makeHttpDownstream(
     onDelete?: () => Promise<Response>;
     beforeInitialize?: () => Promise<void>;
     beforeInitialized?: () => Promise<void>;
+    wire?: boolean;
   } = {},
 ) {
   const url = "https://downstream.test/mcp";
@@ -201,10 +203,14 @@ function makeHttpDownstream(
     description: "Downstream",
     ...(opts.oauth ? { auth: { type: "oauth" as const } } : {}),
     ...(opts.credential ? { auth: { type: "credential" as const } } : {}),
-    _transportFactory: () =>
-      new StreamableHTTPClientTransport(new URL(url), {
-        fetch: fetchStub,
-      }) as unknown as Transport,
+    ...(opts.wire
+      ? { fetch: fetchStub }
+      : {
+          _transportFactory: () =>
+            new StreamableHTTPClientTransport(new URL(url), {
+              fetch: fetchStub,
+            }) as unknown as Transport,
+        }),
   });
   return { connector, requests, fetch: fetchStub, url };
 }
@@ -1020,6 +1026,36 @@ describe("downstream session termination", () => {
     await closing;
     await connector.closeScope!(context);
     expect(requests.filter((r) => r.method === "DELETE").map((r) => r.sessionId)).toEqual(["held-session"]);
+  });
+
+  it("INV-5 INV-7: a request a closed transport still issues never reaches fetch, and nothing it carries joins the sent set", async () => {
+    const lateSession = "late-session-0123456789";
+    const { promise: initializing, resolve: initialize } = deferred<void>();
+    const { promise: gate, resolve: answer } = deferred<void>();
+    const { logger, warnings } = spyLogger();
+    const { connector, requests } = makeHttpDownstream({
+      sessionId: lateSession,
+      wire: true,
+      beforeInitialize: async () => {
+        initialize();
+        await gate;
+      },
+    });
+    const context = { ...ctx(), logger, requestScope: {} };
+    const status = connector.status!(context);
+    await withAbortableTimeout(() => initializing, 1_000, "initialize");
+    const closing = connector.closeScope!(context);
+    answer();
+    await closing;
+    await status;
+    await vi.waitFor(() =>
+      expect(
+        requests.some((request) => request.method === "DELETE") ||
+          warnings().some((warning) => warning.includes("session termination")),
+      ).toBe(true),
+    );
+    expect(requests.filter((request) => request.abortedWhenIssued)).toEqual([]);
+    expect(sentSecretsForRequest(context.requestScope).text(lateSession)).toBe(lateSession);
   });
 
   it("logs a refused termination's status, not the downstream's text (#695)", async () => {

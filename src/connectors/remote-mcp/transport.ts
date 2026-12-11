@@ -297,6 +297,7 @@ export function remoteMcpTransport(
     return { ...init, headers };
   };
   const trackSentRequest = (ctx: ConnectorContext, input: RequestInfo | URL, init?: RequestInit): void => {
+    init?.signal?.throwIfAborted();
     const secrets = sentSecretsFor(ctx);
     const tracked = withoutResourceHeaders(input, init);
     if (opts.auth?.type === "oauth") trackRemoteClientRequest(secrets, input, tracked);
