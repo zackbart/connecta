@@ -551,12 +551,10 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
 }
 
 export const PENDING = [
-  "src/access-tokens.ts",
   "src/auth/static-oauth.ts",
   "src/call-admission.ts",
   "src/catalog-service.ts",
   "src/connectors/remote-mcp/connection.ts",
-  "src/connectors/remote-mcp/oauth.ts",
   "src/providers/forms/tools.ts",
   "src/sent-secrets.ts",
   "src/worker.ts",
