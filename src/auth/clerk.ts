@@ -75,9 +75,10 @@ export interface ClerkAuthOptions {
    */
   allowedDomains?: readonly string[];
   /**
-   * Optional allow-list hook using Connecta's bundled user lookup client. Its
-   * verdict, together with `allowedDomains`, is cached per user for 60 seconds
-   * from the start of the lookup (30 for a refusal).
+   * Optional allow-list hook using Connecta's bundled user lookup client. It
+   * admits only by returning or resolving to `true`; any other value refuses.
+   * Its verdict, together with `allowedDomains`, is cached per user for 60
+   * seconds from the start of the lookup (30 for a refusal).
    */
   gate?: (userId: string, clerk: ClerkGateClient) => boolean | Promise<boolean>;
   /** Advertised scopes in protected-resource metadata. */
@@ -135,12 +136,76 @@ const ACTIVITY_LABEL_MAX_IN_FLIGHT = 8;
 const GATE_CACHE_MAX_IDENTITIES = 1_024;
 const ACTIVITY_LABEL_MAX_LENGTH = 160;
 
-function withinTtl(started: number, ttl: number): boolean {
-  const age = Date.now() - started;
+interface ClockReading {
+  readonly wall: number;
+  readonly monotonic: number;
+}
+
+function readClocks(): ClockReading {
+  return { wall: Date.now(), monotonic: performance.now() };
+}
+
+function ageWithin(age: number, ttl: number): boolean {
   return age >= 0 && age < ttl;
 }
 
-function readIdentityCache<K, V extends { started: number; ttl: number }>(cache: Map<K, V>, key: K): V | undefined {
+function withinTtl(started: ClockReading, ttl: number): boolean {
+  const now = readClocks();
+  return ageWithin(now.wall - started.wall, ttl) && ageWithin(now.monotonic - started.monotonic, ttl);
+}
+
+interface VerdictLookup {
+  readonly started: ClockReading;
+  readonly sequence: number;
+}
+
+interface CachedVerdict extends VerdictLookup {
+  readonly allowed?: boolean;
+}
+
+function verdictTtl(allowed: boolean): number {
+  return allowed ? GATE_ALLOWED_TTL_MS : GATE_FORBIDDEN_TTL_MS;
+}
+
+function verdictCache() {
+  const verdicts = new Map<string, CachedVerdict>();
+  let lookupsStarted = 0;
+  let evictedSequence = 0;
+  return {
+    begin: (): VerdictLookup => ({ started: readClocks(), sequence: ++lookupsStarted }),
+    read(key: string): boolean | undefined {
+      const verdict = verdicts.get(key);
+      if (verdict?.allowed === undefined) return undefined;
+      if (!withinTtl(verdict.started, verdictTtl(verdict.allowed))) {
+        verdicts.set(key, { started: verdict.started, sequence: verdict.sequence });
+        return undefined;
+      }
+      verdicts.delete(key);
+      verdicts.set(key, verdict);
+      return verdict.allowed;
+    },
+    write(key: string, lookup: VerdictLookup, allowed: boolean): void {
+      const verdict: CachedVerdict = withinTtl(lookup.started, verdictTtl(allowed)) ? { ...lookup, allowed } : lookup;
+      const current = verdicts.get(key);
+      if (current && current.sequence > verdict.sequence) return;
+      if (verdict.sequence <= evictedSequence) {
+        if (current && current.sequence < verdict.sequence) verdicts.delete(key);
+        return;
+      }
+      verdicts.delete(key);
+      verdicts.set(key, verdict);
+      if (verdicts.size <= GATE_CACHE_MAX_IDENTITIES) return;
+      const [oldestKey, oldest] = verdicts.entries().next().value!;
+      verdicts.delete(oldestKey);
+      evictedSequence = Math.max(evictedSequence, oldest.sequence);
+    },
+  };
+}
+
+function readIdentityCache<K, V extends { started: ClockReading; ttl: number }>(
+  cache: Map<K, V>,
+  key: K,
+): V | undefined {
   const hit = cache.get(key);
   if (!hit) return undefined;
   cache.delete(key);
@@ -362,12 +427,6 @@ const boundedTextNative = /* @__PURE__ */ registerAuth(boundedText, function (re
   });
 });
 
-interface MembershipVerdict {
-  readonly member?: boolean;
-  readonly started: number;
-  readonly sequence: number;
-}
-
 function oauthBindingRejection(
   claims: Readonly<Record<string, unknown>>,
   resource: string,
@@ -482,10 +541,8 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     throw new Error("clerkAuth: `scopes` must contain OAuth scope tokens without whitespace, quotes, or backslashes.");
   }
   const scopes = [...requestedScopes];
-  const gateCache = new Map<string, { allowed: boolean; started: number; ttl: number }>();
-  const membershipCache = new Map<string, MembershipVerdict>();
-  let membershipLookupsStarted = 0;
-  let evictedMembershipSequence = 0;
+  const gateVerdicts = verdictCache();
+  const memberships = verdictCache();
   let activeOrganizationLookups = 0;
   const organizationLookupsByIdentity = new Map<string, number>();
   let organizationRetryUntil = 0;
@@ -530,7 +587,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
       }
     });
   });
-  const activityLabelCache = new Map<string, { label?: string; started: number; ttl: number }>();
+  const activityLabelCache = new Map<string, { label?: string; started: ClockReading; ttl: number }>();
   const inFlightActivityLabelIds = new Set<string>();
   let activeActivityLabelLookups = 0;
 
@@ -539,7 +596,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   const cacheActivityLabel = (userId: string, label: string | undefined): void => {
     writeIdentityCache(activityLabelCache, userId, {
       ...(label ? { label } : {}),
-      started: Date.now(),
+      started: readClocks(),
       ttl: label ? ACTIVITY_LABEL_TTL_MS : ACTIVITY_LABEL_MISS_TTL_MS,
     });
   };
@@ -658,41 +715,13 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     });
   });
 
-  const cachedMembership = (key: string): boolean | undefined => {
-    const verdict = membershipCache.get(key);
-    if (verdict?.member === undefined) return undefined;
-    if (!withinTtl(verdict.started, verdict.member ? GATE_ALLOWED_TTL_MS : GATE_FORBIDDEN_TTL_MS)) {
-      membershipCache.set(key, { started: verdict.started, sequence: verdict.sequence });
-      return undefined;
-    }
-    membershipCache.delete(key);
-    membershipCache.set(key, verdict);
-    return verdict.member;
-  };
-
-  const cacheMembership = (key: string, verdict: MembershipVerdict & { member: boolean }): void => {
-    const current = membershipCache.get(key);
-    if (current && current.sequence > verdict.sequence) return;
-    if (verdict.sequence <= evictedMembershipSequence) {
-      if (current && current.sequence < verdict.sequence) membershipCache.delete(key);
-      return;
-    }
-    membershipCache.delete(key);
-    membershipCache.set(key, verdict);
-    if (membershipCache.size <= GATE_CACHE_MAX_IDENTITIES) return;
-    const [oldestKey, oldest] = membershipCache.entries().next().value!;
-    membershipCache.delete(oldestKey);
-    evictedMembershipSequence = Math.max(evictedMembershipSequence, oldest.sequence);
-  };
-
   const checkOrganization = authMethod((userId: string, signal: AbortSignal) => {
     return authFlow<boolean | Response>(function* () {
       if (!organizationId) return true;
       const key = `${organizationId}/${userId}`;
-      const cached = cachedMembership(key);
+      const cached = memberships.read(key);
       if (cached !== undefined) return cached;
-      const started = Date.now();
-      const sequence = ++membershipLookupsStarted;
+      const lookup = memberships.begin();
       let member: boolean;
       try {
         member = (yield authCall(organizationLookup, [
@@ -710,7 +739,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
         logDenial("organization_lookup_failed");
         return false;
       }
-      cacheMembership(key, { member, started, sequence });
+      memberships.write(key, lookup, member);
       if (!member) logDenial("organization_membership_denied");
       return member;
     });
@@ -719,26 +748,23 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   const checkGate = authMethod((userId: string, clerk: ClerkGateClient, signal: AbortSignal) => {
     return authFlow<boolean>(function* () {
       if (!opts.gate && !allowedDomains) return true;
-      const hit = readIdentityCache(gateCache, userId);
-      if (hit) return hit.allowed;
-      const started = Date.now();
+      const cached = gateVerdicts.read(userId);
+      if (cached !== undefined) return cached;
+      const lookup = gateVerdicts.begin();
       let allowed: boolean;
       try {
         const domainAllowed = (yield authCall(checkDomain, [userId, clerk])) as boolean | undefined;
         if (domainAllowed === undefined) return false;
         signal.throwIfAborted();
-        allowed = domainAllowed && (opts.gate ? ((yield authInvoke(opts, "gate", [userId, clerk])) as boolean) : true);
+        allowed =
+          domainAllowed && (opts.gate ? ((yield authInvoke(opts, "gate", [userId, clerk])) as unknown) === true : true);
         signal.throwIfAborted();
         if (domainAllowed && !allowed) logDenial("gate_denied");
       } catch {
         logDenial("gate_failed");
         return false;
       }
-      writeIdentityCache(gateCache, userId, {
-        allowed,
-        started,
-        ttl: allowed ? GATE_ALLOWED_TTL_MS : GATE_FORBIDDEN_TTL_MS,
-      });
+      gateVerdicts.write(userId, lookup, allowed);
       return allowed;
     });
   });

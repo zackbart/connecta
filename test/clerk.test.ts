@@ -628,7 +628,7 @@ describe("clerkAuth inbound auth", () => {
     const HOUR = 60 * 60 * 1000;
 
     beforeEach(() => {
-      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.useFakeTimers({ toFake: ["Date", "performance"] });
       vi.setSystemTime(start);
       mocks.authenticateRequest.mockResolvedValue({ toAuth: () => browserFlowMcpAuth("alice") });
     });
@@ -636,7 +636,7 @@ describe("clerkAuth inbound auth", () => {
     function deployment(check: "gate" | "allowedDomains" = "gate") {
       let admitted = true;
       let email = "alice@example.com";
-      const gate = vi.fn((_userId: string) => admitted);
+      const gate = vi.fn((userId: string): boolean | Promise<boolean> => userId === "alice" && admitted);
       mocks.getUser.mockImplementation(async () => ({
         primaryEmailAddressId: "idn_primary",
         emailAddresses: [{ id: "idn_primary", emailAddress: email, verification: { status: "verified" } }],
@@ -649,7 +649,8 @@ describe("clerkAuth inbound auth", () => {
       });
       return {
         gate,
-        authorize: async () => {
+        authorize: async (user = "alice") => {
+          mocks.authenticateRequest.mockResolvedValueOnce({ toAuth: () => browserFlowMcpAuth(user) });
           const request = new Request(`${BASE}/mcp`, {
             method: "POST",
             headers: { Authorization: "Bearer oauth-token" },
@@ -726,6 +727,137 @@ describe("clerkAuth inbound auth", () => {
       vi.setSystemTime(next);
       expect(await alice.authorize()).toBe(403);
       expect(alice.asked()).toBe(2);
+    });
+
+    it.each(["monotonic", "wall-following"] as const)(
+      "INV-4: caches no verdict when the clock steps back during its lookup, with a %s performance clock",
+      async (model) => {
+        const performanceNow =
+          model === "wall-following" ? vi.spyOn(performance, "now").mockImplementation(() => Date.now()) : undefined;
+        try {
+          const alice = deployment();
+          alice.gate.mockImplementationOnce(() => {
+            vi.setSystemTime(start - HOUR);
+            return true;
+          });
+          expect(await alice.authorize()).toBe(200);
+          alice.setAdmitted(false);
+          vi.setSystemTime(start + 30_000);
+          expect(await alice.authorize()).toBe(403);
+          expect(alice.asked()).toBe(2);
+        } finally {
+          performanceNow?.mockRestore();
+        }
+      },
+    );
+
+    it("INV-4: asks again once a lookup is 60 seconds old on the monotonic clock, though the wall clock stepped back", async () => {
+      const alice = deployment();
+      expect(await alice.authorize()).toBe(200);
+      alice.setAdmitted(false);
+      vi.setSystemTime(start - HOUR);
+      vi.advanceTimersByTime(HOUR + 30_000);
+      expect(Date.now()).toBe(start + 30_000);
+      expect(await alice.authorize()).toBe(403);
+      expect(alice.asked()).toBe(2);
+    });
+
+    it("INV-4: an admission past its window that no request read is not revived by a step back into it", async () => {
+      const alice = deployment();
+      expect(await alice.authorize()).toBe(200);
+      alice.setAdmitted(false);
+      vi.advanceTimersByTime(61_000);
+      vi.setSystemTime(start + 30_000);
+      expect(await alice.authorize()).toBe(403);
+      expect(alice.asked()).toBe(2);
+    });
+
+    it("INV-4: ends an admission by the wall clock while the monotonic clock is paused, as across a host suspend", async () => {
+      const alice = deployment();
+      const monotonic = performance.now();
+      expect(await alice.authorize()).toBe(200);
+      alice.setAdmitted(false);
+      vi.setSystemTime(start + 61_000);
+      expect(performance.now()).toBe(monotonic);
+      expect(await alice.authorize()).toBe(403);
+      expect(alice.asked()).toBe(2);
+    });
+
+    it.each(["lookup", "cache"] as const)(
+      "INV-4: asks the gate again when the monotonic clock read at the %s is not a number",
+      async (reading) => {
+        const alice = deployment();
+        const nan = () => vi.spyOn(performance, "now").mockReturnValue(Number.NaN);
+        const atLookup = reading === "lookup" ? nan() : undefined;
+        try {
+          expect(await alice.authorize()).toBe(200);
+        } finally {
+          atLookup?.mockRestore();
+        }
+        alice.setAdmitted(false);
+        const atCache = reading === "cache" ? nan() : undefined;
+        try {
+          expect(await alice.authorize()).toBe(403);
+        } finally {
+          atCache?.mockRestore();
+        }
+        expect(alice.asked()).toBe(2);
+      },
+    );
+
+    it.each([
+      ["the newer refusal settles first", [1, 0]],
+      ["the older admission settles first", [0, 1]],
+    ])("INV-4: a newer gate refusal outlives an older admission for the same user when %s", async (_label, order) => {
+      const alice = deployment();
+      const answers: ((allowed: boolean) => void)[] = [];
+      let asked!: () => void;
+      const nextAsk = () => new Promise<void>((resolve) => (asked = resolve));
+      alice.gate.mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            answers.push(resolve);
+            asked();
+          }),
+      );
+      let ask = nextAsk();
+      const older = alice.authorize();
+      await ask;
+      ask = nextAsk();
+      const newer = alice.authorize();
+      await ask;
+      const requests = [older, newer];
+      const statuses: number[] = [];
+      for (const index of order) {
+        answers[index]!(index === 0);
+        statuses[index] = await requests[index]!;
+      }
+      expect(statuses).toEqual([200, 403]);
+      alice.gate.mockImplementation(() => true);
+      expect(await alice.authorize()).toBe(403);
+      expect(alice.asked()).toBe(2);
+    });
+
+    it.each([
+      ['the string "no"', "no"],
+      ['the string "true"', "true"],
+      ["the number 1", 1],
+      ["an object", {}],
+      ['a promise of the string "yes"', Promise.resolve("yes")],
+    ])("refuses when gate returns %s instead of true", async (_label, value) => {
+      const alice = deployment();
+      alice.gate.mockImplementation(() => value as unknown as boolean);
+      expect(await alice.authorize()).toBe(403);
+      expect(await alice.authorize()).toBe(403);
+    });
+
+    it("INV-4: caches each user's verdict apart from every other user's", async () => {
+      const users = deployment();
+      expect(await users.authorize("alice")).toBe(200);
+      expect(await users.authorize("bob")).toBe(403);
+      expect(await users.authorize("alice")).toBe(200);
+      expect(await users.authorize("bob")).toBe(403);
+      expect(users.gate.mock.calls.map(([user]) => user)).toEqual(["alice", "bob"]);
     });
 
     it("INV-4: an admission found expired stays expired when the clock steps back", async () => {

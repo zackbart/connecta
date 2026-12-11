@@ -2410,13 +2410,21 @@ supplies only the JWT decoder. `gate` receives Connecta's `ClerkGateClient`,
 which declares `users.getUser` and the identity, name, and email fields
 Connecta uses, without importing the consumer's Clerk types.
 
-`allowedDomains` and `gate` share one cached verdict per user in each
-`clerkAuth` instance (per isolate on Workers), timed from its lookup's start:
-an admission lasts 60 seconds, a refusal 30. Once `gate` refuses a user, or
-their verified primary email leaves `allowedDomains`, they are refused within
-60 seconds. A clock step forward or back out of a verdict's window, or a clock
-that reads no number, makes the next request look it up again; a step back
-that stays inside the window can extend the verdict by the step.
+`allowedDomains` and `gate` share one cached verdict per user and `clerkAuth`
+instance: an admission for 60 seconds, a refusal for 30, so a user either
+starts refusing is refused within 60 seconds, subject to the clock rules below.
+A newer verdict is never replaced by an older one, and `gate` admits only by
+returning `true`.
+
+These verdicts and Organization membership answers are timed from their
+lookup's start on the wall clock and `performance.now()`, cached only if both
+are still inside their lifetime when the lookup ends, and served only while
+both are and read finite numbers; one found expired stays expired. On Node,
+`performance.now()` is monotonic, so while the host is awake an answer is never
+served more than its lifetime after its lookup began, whatever the wall clock
+does; a suspend pauses that clock, and the wall clock ends the answer instead.
+On Cloudflare Workers it follows the wall clock, so a backward step of the
+platform clock can extend a cached answer by up to the step's size.
 
 ### Enable resource audiences in Clerk
 
@@ -2506,11 +2514,8 @@ Admission in organization mode:
   member's removal is refused, even while their day-long token is valid, and a
   non-member answer expires within 30 seconds of an addition, after which
   admission needs a successful lookup.
-- The cache reads the deployment's clock. A step forward only ends an answer
-  early, and a step back to before its lookup's start ends it too; once found
-  expired, no step revives it. A step back within the window before any
-  request saw the answer expire cannot be detected and can extend cached
-  admission past 60 seconds of elapsed time.
+- Answers follow the clock rules in
+  [Clerk OAuth tokens and operator sessions](#clerk-oauth-tokens-and-operator-sessions).
 - Token `org_id` and a session's active Organization are never read. A
   non-member gets `403`.
 - A lookup that fails, redirects (never followed), answers an error other than
