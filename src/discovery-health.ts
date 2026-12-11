@@ -151,7 +151,9 @@ export function readDiscoveryHealth(
                   code: fact.code,
                   retryAt: fact.retryAt,
                   ...(fact.refresh ? { refresh: true as const } : {}),
-                  ...(fact.downstreamWait && fact.retryAt - fact.observedAt <= DISCOVERY_RETRY_MS
+                  ...(fact.downstreamWait &&
+                  fact.retryAt - fact.observedAt <= DISCOVERY_RETRY_MS &&
+                  fact.retryAt - Date.now() <= DISCOVERY_RETRY_MS
                     ? { downstreamWait: true as const }
                     : {}),
                 },

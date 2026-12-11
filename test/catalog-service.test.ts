@@ -580,7 +580,14 @@ describe("discovery health across requests", () => {
     });
     const registry = makeRegistry([limited, healthy], { storage });
     const skipped = async () => (await searchOnce(registry, { query: "read" })).page.catalogErrors[0]!;
-    await searchOnce(registry, { query: "read" });
+    const first = new CatalogService(registry, BASE, { probeTimeoutMs: 300 });
+    onTestFinished(() => openRequest(first.requestScope).close());
+    await first.search({ query: "read" });
+    expect((await first.search({ query: "read" })).catalogErrors[0]).toMatchObject({
+      message:
+        'Connector "limited" was skipped because its catalog lookup failed recently (unavailable). Wait 5000 ms before searching with connector "limited".',
+      retryAfterMs: 5_000,
+    });
     const [key] = await storage.list("connector-health:v1:limited:");
     const record = JSON.parse((await storage.get(key!))!);
     expect(record).toMatchObject({ code: "unavailable", observedAt: now, retryAt: now + 5_000, downstreamWait: true });
@@ -595,14 +602,33 @@ describe("discovery health across requests", () => {
     expect((await skipped()).message).toContain('Wait 60000 ms before searching with connector "limited".');
     await rewrite({ retryAt: now + 60_001 });
     expect((await skipped()).message).toContain('Search with connector "limited" to try it now.');
+    await rewrite({ observedAt: now - 1, retryAt: now + 60_000 });
+    expect((await skipped()).message).toContain('Search with connector "limited" to try it now.');
     await rewrite({ downstreamWait: undefined });
     expect((await skipped()).message).toContain('Search with connector "limited" to try it now.');
+    await rewrite({ observedAt: now + 1_000, retryAt: now + 60_500 });
+    expect(await skipped()).toMatchObject({
+      message: expect.stringContaining('Search with connector "limited" to try it now.'),
+      retryAfterMs: 60_500,
+    });
     writes.length = 0;
     await rewrite({ retryAt: now - 1 });
     recovered = true;
     expect((await searchOnce(registry, { query: "read" })).page.catalogErrors).toEqual([]);
     expect(writes).toHaveLength(2);
     expect(JSON.parse(writes[0]!)).not.toHaveProperty("downstreamWait");
+    expect(writes[1]).toBeNull();
+    writes.length = 0;
+    await storage.set(
+      key!,
+      JSON.stringify({ ...record, code: "timeout", refresh: true, downstreamWait: undefined, retryAt: now - 1 }),
+      {
+        expiresAtMs: now + 600_000,
+      },
+    );
+    expect((await searchOnce(registry, { query: "read" })).page.catalogErrors).toEqual([]);
+    expect(writes).toHaveLength(2);
+    expect(JSON.parse(writes[0]!)).toMatchObject({ code: "timeout", refresh: true });
     expect(writes[1]).toBeNull();
   });
 
@@ -2106,31 +2132,55 @@ describe("discovery on one clock", () => {
   it("treats a failed peek as a miss, peeks once per request, and lists a catalog it holds without peeking", async () => {
     clock();
     const log = timeline();
-    let peeks = 0;
-    const flaky = {
-      ...clocked("flaky", log, () => 0),
-      peekCatalog: async () => {
-        log.note("flaky peek");
-        if (++peeks === 1) throw new Error("cache read failed");
-        return undefined;
-      },
+    const peekedThenListed = (id: string, firstPeekFails: boolean, failedListings: number) => {
+      let peeks = 0;
+      let listings = 0;
+      return {
+        ...connectorWith({
+          id,
+          tools: async () => {
+            if (++listings <= failedListings)
+              throw new ConnectorCallError("connector_call_failed", "Busy.", { retryable: false });
+            return [{ name: `read_${id}`, annotations: { readOnlyHint: true } }];
+          },
+        }),
+        peekCatalog: async () => {
+          log.note(`${id} peek`);
+          if (++peeks === 1 && firstPeekFails) throw new Error("cache read failed");
+          return undefined;
+        },
+      };
     };
-    const steady = peeked("steady", log, { afterMs: 0, fresh: true }, () => 0);
-    const service = new CatalogService(makeRegistry([flaky, steady], { storage: memoryStorage() }), BASE, {
-      requestScope: {},
-    });
+    const service = new CatalogService(
+      makeRegistry(
+        [peekedThenListed("held", true, 0), peekedThenListed("retried", true, 1), peekedThenListed("kept", false, 2)],
+        { storage: memoryStorage() },
+      ),
+      BASE,
+      { requestScope: {} },
+    );
     onTestFinished(() => openRequest(service.requestScope).close());
+    const pages = [];
     for (const _ of [1, 2]) {
       const page = service.search({ query: "read" });
       await drained();
-      const result = await page;
-      expect(result.entries.map((entry) => entry.tool.address).sort()).toEqual([
-        "flaky.read_flaky",
-        "steady.read_steady",
-      ]);
-      expect(result.catalogErrors).toEqual([]);
+      pages.push(await page);
     }
-    expect(log.events.filter((event) => event.includes("peek"))).toEqual(["flaky peek @0", "steady peek @0"]);
+    expect(
+      pages.map((page) => ({
+        listed: page.entries.map((entry) => entry.tool.address).sort(),
+        failed: page.catalogErrors.map((error) => error.connector),
+      })),
+    ).toEqual([
+      { listed: ["held.read_held"], failed: ["retried", "kept"] },
+      { listed: ["held.read_held", "retried.read_retried"], failed: ["kept"] },
+    ]);
+    expect(log.events.filter((event) => event.includes("peek"))).toEqual([
+      "held peek @0",
+      "retried peek @0",
+      "kept peek @0",
+      "retried peek @0",
+    ]);
   });
 
   it("answers a search whose cached read fails as though nothing were cached", async () => {
