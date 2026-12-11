@@ -3591,23 +3591,23 @@ describe("GitHub skill source leases, record expiry and intake", () => {
     const t = await githubDeployment();
     const { snapshot, lease } = await emptiedPartition(t);
     const start = Date.now();
-    await t.storage.set(lease, "another-process", { expiresAtMs: start + 10_000 });
+    await t.storage.set(lease, "another-process", { expiresAtMs: start + 8_000 });
     let claimedAt: number | undefined;
     let readsSinceClaim = 0;
     const snapshotReads: number[] = [];
     t.hooks.get = async (key) => {
       if (key !== snapshot) return;
-      if (claimedAt === undefined) vi.setSystemTime(Date.now() + 4_000);
-      else if (readsSinceClaim++ > 0) vi.setSystemTime(start + 18_000);
+      if (claimedAt === undefined) vi.setSystemTime(Date.now() + 3_000);
+      else if (readsSinceClaim++ > 0) vi.setSystemTime(start + 13_000);
       snapshotReads.push(Date.now() - start);
     };
     t.hooks.committed = (key, next) => {
       if (key === lease && next !== null && claimedAt === undefined) claimedAt = Date.now() - start;
     };
     t.fixture.reset();
-    const outcome = await readOnce(t, start + 20_000, t.isolate());
-    expect(snapshotReads).toEqual([4_000, 8_000, 12_000, 12_000]);
-    expect(claimedAt).toBe(12_000);
+    const outcome = await readOnce(t, start + 15_000, t.isolate());
+    expect(snapshotReads).toEqual([3_000, 6_000, 9_000, 9_000]);
+    expect(claimedAt).toBe(9_000);
     expect(outcome._tag).toBe("Success");
     expect(t.fixture.paths().filter((path) => path === "commits/main")).toHaveLength(1);
   });
