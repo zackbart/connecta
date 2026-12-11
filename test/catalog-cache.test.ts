@@ -2197,7 +2197,10 @@ describe("tool schema names at catalog intake", NODE, () => {
         properties: { default: { type: "object", properties: { [name]: { type: "string" } } } },
       }),
     ],
-    ["a property name inside allOf", (name) => ({ allOf: [{ type: "object", properties: { [name]: {} } }] })],
+    [
+      "a property name inside allOf",
+      (name) => ({ type: "object", allOf: [{ type: "object", properties: { [name]: {} } }] }),
+    ],
     ["a $ref value", (name) => ({ type: "object", $defs: {}, properties: { q: { $ref: `#/$defs/${name}` } } })],
     ["a propertyNames value", (name) => ({ type: "object", propertyNames: { enum: ["q", name] } })],
     [
@@ -2222,6 +2225,7 @@ describe("tool schema names at catalog intake", NODE, () => {
     expect(error).toBeInstanceOf(ConnectorCallError);
     expect(error).toMatchObject({ code: "connector_call_failed", retryable: false });
     const { message, stack, cause } = error as Error;
+    expect(message).toContain("tool schema");
     for (const text of [message, stack, String(cause)]) {
       expect(holdsSecret(text)).toBe(false);
       expect(text).not.toContain("[redacted]");

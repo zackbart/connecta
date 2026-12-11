@@ -146,6 +146,7 @@ describe("api() connector", () => {
       );
       expect(error).toBeInstanceOf(ConnectorCallError);
       expect(error).toMatchObject({ code: "connector_call_failed", retryable: false });
+      expect(error!.message).toContain("tool schema");
       for (const text of [error!.message, error!.stack, String(error!.cause)])
         expect(text).not.toContain(secret.slice(-16));
     }
