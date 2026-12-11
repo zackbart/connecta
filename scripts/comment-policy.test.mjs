@@ -265,6 +265,135 @@ export namespace Space {
   }
 }
 
+interface Generic {
+  /** drop: member of a local interface a function's type parameter hides in its body */
+  value: number;
+}
+export function castGeneric<Generic>() {
+  return {} as Generic;
+}
+export function heldGeneric<Generic>() {
+  const held = {} as Generic;
+  return held;
+}
+export function annotatedGeneric<Generic>(input: Generic) {
+  const held: Generic = input;
+  return held;
+}
+export function enclosedGeneric<Generic>() {
+  function inner() {
+    return {} as Generic;
+  }
+  return inner();
+}
+export function typedEnclosedGeneric<Generic>() {
+  function inner(): Generic {
+    return {} as Generic;
+  }
+  return inner();
+}
+export function methodGeneric<Generic>(input: Generic) {
+  return {
+    get(): Generic {
+      return input;
+    },
+    put: (next: Generic) => next,
+  };
+}
+export function passedGeneric<Generic>() {
+  return shapeOf({} as Generic);
+}
+
+export function spreadGeneric<Generic>() {
+  return { ...({} as Generic) };
+}
+
+const listed = {
+  /** drop: property of a const an array-destructured parameter shadows */
+  size: 1,
+};
+export function first([listed]: string[]) {
+  return listed;
+}
+
+const nestedParameter = {
+  /** ship: property of a const only a nested function's parameter redeclares */
+  size: 1,
+};
+export function viaNestedParameter() {
+  function helper(nestedParameter: number) {
+    return nestedParameter;
+  }
+  helper(1);
+  return nestedParameter;
+}
+
+interface NestedGeneric {
+  /** ship: member of a local interface only a nested function's type parameter redeclares */
+  value: number;
+}
+export function viaNestedGeneric() {
+  function helper<NestedGeneric>(value: NestedGeneric) {
+    return value;
+  }
+  helper(1);
+  return {} as NestedGeneric;
+}
+
+interface Hidden {
+  /** drop: member of a local interface a namespace's own interface hides */
+  value: number;
+}
+interface Exposed {
+  /** drop: member of a local interface a namespace's exported interface hides */
+  value: number;
+}
+export namespace Shadowing {
+  interface Hidden {
+    other: number;
+  }
+  export interface Exposed {
+    other: number;
+  }
+  export type FromHidden = Hidden;
+  export type FromExposed = Exposed;
+}
+
+const sized = {
+  /** drop: property of a const an exported arrow's parameter shadows */
+  count: 1,
+};
+export const size = (sized: number): typeof sized => sized;
+
+const caught = {
+  /** drop: property of a const a catch binding shadows */
+  reason: "failed",
+};
+export function recover() {
+  try {
+    return 0;
+  } catch (caught) {
+    return caught;
+  }
+}
+
+const unpacked = {
+  /** drop: property of a const a destructured parameter shadows */
+  size: 1,
+};
+export function unpack({ unpacked }: { unpacked: string }) {
+  return unpacked;
+}
+
+const fromDefault = {
+  /** ship: property of a const that only a parameter default's own scope redeclares */
+  size: 1,
+};
+export function withDefault(map = (fromDefault: number) => fromDefault) {
+  map(1);
+  return fromDefault;
+}
+
 export function build(): Widget {
   /** drop: JSDoc inside a function body */
   const widget = new Widget("assistant");

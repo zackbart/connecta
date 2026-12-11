@@ -166,11 +166,16 @@ const NAMED_DECLARATIONS = new Set([
 function declaredNames(node) {
   if (node.type === "VariableDeclarator") return bindingNames(node.id);
   if (node.type === "CatchClause") return bindingNames(node.param);
-  if (node.type === "TSTypeParameter") return [nameOf(node.name)];
-  if (!NAMED_DECLARATIONS.has(node.type)) return [];
-  return [nameOf(node.id), ...(FUNCTION_LIKE.has(node.type) ? node.params.flatMap(bindingNames) : [])].filter(
-    (name) => typeof name === "string",
-  );
+  const name = NAMED_DECLARATIONS.has(node.type) ? nameOf(node.id) : undefined;
+  return typeof name === "string" ? [name] : [];
+}
+
+function namespaceMemberNames(statement) {
+  const declaration = statement.declaration ?? statement;
+  if (declaration.type === "VariableDeclaration")
+    return declaration.declarations.flatMap((declarator) => bindingNames(declarator.id));
+  const name = nameOf(declaration.id);
+  return typeof name === "string" ? [name] : [];
 }
 
 function holdsDirectly(type, name) {
@@ -298,8 +303,8 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
       for (const name of declaredNames(node)) counts.set(name, (counts.get(name) ?? 0) + 1);
       children(node, collect);
     };
-    for (const name of fn.params.flatMap(bindingNames)) counts.set(name, (counts.get(name) ?? 0) + 1);
-    fn.params.forEach((parameter) => children(parameter, collect));
+    for (const name of [...typeParameterNames(fn), ...fn.params.flatMap(bindingNames)])
+      counts.set(name, (counts.get(name) ?? 0) + 1);
     if (fn.body) children(fn.body, collect);
     const bindings = new Map();
     for (const statement of fn.body?.type === "BlockStatement" ? fn.body.body : []) {
@@ -393,8 +398,9 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
       return;
     }
     if (node.type === "TSModuleBlock") {
+      const inner = new Set([...shadow, ...node.body.flatMap(namespaceMemberNames)]);
       for (const statement of node.body)
-        if (statement.type === "ExportNamedDeclaration" && statement.declaration) types(statement.declaration, shadow);
+        if (statement.type === "ExportNamedDeclaration" && statement.declaration) types(statement.declaration, inner);
       return;
     }
     if (node.type === "ClassBody") {
