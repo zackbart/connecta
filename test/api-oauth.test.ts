@@ -1456,6 +1456,30 @@ describe("api() oauth refresh", () => {
     expect(provider.tokenRequests.filter((r) => r.params.get("grant_type") === "refresh_token")).toHaveLength(1);
   });
 
+  it.each(["no grant", "dead grant", "refreshed token refused"] as const)(
+    "answers auth_required for a %s with the verdict alone, carrying no cause",
+    async (scenario) => {
+      const provider = fakeProvider();
+      install(provider);
+      const connector = ccb();
+      const registry = makeRegistry([connector]);
+      const ctx = () => registry.contextFor("ccb", BASE);
+      if (scenario !== "no grant") await authorize(connector, ctx, provider);
+      if (scenario === "dead grant") {
+        provider.expireAccess();
+        provider.control.refresh = "dead";
+      }
+      if (scenario === "refreshed token refused") provider.control.apiRejects = true;
+      const { error, classified } = await failure(connector.callTool("whoami", {}, ctx()));
+      expect(error).toBeInstanceOf(ConnectorCallError);
+      expect(classified.code).toBe("downstream_oauth_required");
+      expect((error as Error).message).toBe(
+        'Connector "ccb" requires authorization — call authorize_connector({ connector: "ccb" }) and open the returned URL.',
+      );
+      expect((error as Error).cause).toBeUndefined();
+    },
+  );
+
   it("drops a refused grant and answers auth_required", async () => {
     const storage = memoryStorage();
     const provider = fakeProvider();
