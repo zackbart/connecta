@@ -134,6 +134,33 @@ describe("quickJsExecutor", () => {
     expect(out.error).toBe(`Host result from ${label} exceeds the 262144-byte serialized bridge limit.`);
   });
 
+  it("names the called address when a host result cannot be serialized", async () => {
+    const out = await executor.execute(`async () => connecta.call("tickets.list")`, [
+      { name: "connecta", fns: { call: async () => 1n } },
+    ]);
+    expect(out.error).toBe(
+      "Host result from tickets.list could not be serialized: Do not know how to serialize a BigInt",
+    );
+  });
+
+  it("[X5] runs guest local time in UTC whatever zone the host process is in", async () => {
+    vi.stubEnv("TZ", "America/New_York");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    expect(new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset()).toBe(300);
+    const zoned = quickJsExecutor({ cpuTimeMs: 5_000 });
+    onTestFinished(() => zoned.close?.());
+    const out = await zoned.execute(
+      `async () => {
+        const noon = new Date(Date.UTC(2026, 0, 1, 12));
+        return [noon.getTimezoneOffset(), noon.getHours(), noon.getDate()];
+      }`,
+      [],
+    );
+    expect(out).toEqual({ result: [0, 12, 1] });
+  });
+
   it("measures the bridge limit in UTF-8 bytes, not UTF-16 code units", async () => {
     const payload = "😀".repeat(70_000);
     const ex = executor;
