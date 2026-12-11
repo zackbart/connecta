@@ -133,6 +133,46 @@ const typeParameterNames = (node) => {
   return node.typeParameters.params.map((parameter) => nameOf(parameter.name));
 };
 
+function bindingNames(pattern) {
+  switch (pattern?.type) {
+    case "Identifier":
+      return [pattern.name];
+    case "ObjectPattern":
+      return pattern.properties.flatMap((property) =>
+        bindingNames(property.type === "RestElement" ? property.argument : property.value),
+      );
+    case "ArrayPattern":
+      return pattern.elements.flatMap(bindingNames);
+    case "AssignmentPattern":
+      return bindingNames(pattern.left);
+    case "RestElement":
+      return bindingNames(pattern.argument);
+    case "TSParameterProperty":
+      return bindingNames(pattern.parameter);
+    default:
+      return [];
+  }
+}
+
+const NAMED_DECLARATIONS = new Set([
+  ...FUNCTION_LIKE,
+  ...CLASS_LIKE,
+  "TSInterfaceDeclaration",
+  "TSTypeAliasDeclaration",
+  "TSEnumDeclaration",
+  "TSModuleDeclaration",
+]);
+
+function declaredNames(node) {
+  if (node.type === "VariableDeclarator") return bindingNames(node.id);
+  if (node.type === "CatchClause") return bindingNames(node.param);
+  if (node.type === "TSTypeParameter") return [nameOf(node.name)];
+  if (!NAMED_DECLARATIONS.has(node.type)) return [];
+  return [nameOf(node.id), ...(FUNCTION_LIKE.has(node.type) ? node.params.flatMap(bindingNames) : [])].filter(
+    (name) => typeof name === "string",
+  );
+}
+
 function holdsDirectly(type, name) {
   switch (type?.type) {
     case "TSTypeReference":
@@ -252,6 +292,50 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
         memberKey(sibling) === memberKey(member),
     );
 
+  const scopeOf = (fn, parent) => {
+    const counts = new Map();
+    const collect = (node) => {
+      for (const name of declaredNames(node)) counts.set(name, (counts.get(name) ?? 0) + 1);
+      children(node, collect);
+    };
+    for (const name of fn.params.flatMap(bindingNames)) counts.set(name, (counts.get(name) ?? 0) + 1);
+    fn.params.forEach((parameter) => children(parameter, collect));
+    if (fn.body) children(fn.body, collect);
+    const bindings = new Map();
+    for (const statement of fn.body?.type === "BlockStatement" ? fn.body.body : []) {
+      const direct =
+        statement.type === "VariableDeclaration"
+          ? statement.declarations.filter((declarator) => declarator.id.type === "Identifier")
+          : FUNCTION_DECLARATIONS.has(statement.type)
+            ? [statement]
+            : [];
+      for (const node of direct)
+        if (counts.get(nameOf(node.id)) === 1) bindings.set(nameOf(node.id), [{ node, start: statement.range[0] }]);
+    }
+    return { counts, bindings, parent, shadow: new Set([...(parent?.shadow ?? []), ...counts.keys()]) };
+  };
+  const lookup = (name, scope) => {
+    for (let current = scope; current; current = current.parent) {
+      if (current.bindings.has(name)) return { entries: current.bindings.get(name), scope: current };
+      if (current.counts.has(name)) return { entries: [], scope: current };
+    }
+    return { entries: locals.get(name) ?? [], scope: undefined };
+  };
+  const inferNames = (type) => {
+    const names = [];
+    const visit = (node) => {
+      if (node.type === "TSInferType") names.push(nameOf(node.typeParameter.name));
+      children(node, visit);
+    };
+    visit(type);
+    return names;
+  };
+  const shadowOf = (scope) => scope?.shadow ?? NO_SHADOW;
+  const ownNames = (node) => [
+    ...typeParameterNames(node),
+    ...(FUNCTION_LIKE.has(node.type) ? node.params.flatMap(bindingNames) : []),
+  ];
+
   const reach = (name, meaning, shadow) => {
     const identifier = leftmost(name);
     if (!identifier || shadow.has(identifier.name)) return;
@@ -265,7 +349,7 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
   };
 
   const types = (node, outer) => {
-    const names = typeParameterNames(node);
+    const names = ownNames(node);
     const shadow = names.length > 0 ? new Set([...outer, ...names]) : outer;
     switch (node.type) {
       case "TSTypeReference":
@@ -301,6 +385,18 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
     }
     if (CLASS_LIKE.has(node.type) && node.superClass) reach(node.superClass, VALUE_MEANING, shadow);
     if (FUNCTION_LIKE.has(node.type)) node.params.forEach(anchor);
+    if (node.type === "TSConditionalType") {
+      types(node.checkType, shadow);
+      types(node.extendsType, shadow);
+      types(node.trueType, new Set([...shadow, ...inferNames(node.extendsType)]));
+      types(node.falseType, shadow);
+      return;
+    }
+    if (node.type === "TSModuleBlock") {
+      for (const statement of node.body)
+        if (statement.type === "ExportNamedDeclaration" && statement.declaration) types(statement.declaration, shadow);
+      return;
+    }
     if (node.type === "ClassBody") {
       for (const member of node.body) {
         if (member.type === "StaticBlock" || member.key?.type === "PrivateIdentifier") continue;
@@ -314,32 +410,32 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
       if (SKIPPED_KEYS.has(key) || child.type === "BlockStatement") return;
       if (key === "value" && node.type !== "MethodDefinition" && node.type !== "TSAbstractMethodDefinition") return;
       if (key === "body" && FUNCTION_LIKE.has(node.type)) return;
-      if (child.type === "TSParameterProperty" && child.accessibility === "private") return;
       types(child, shadow);
     });
   };
 
   const signatureTypes = (fn, outer) => {
-    const names = typeParameterNames(fn);
+    const names = ownNames(fn);
     const shadow = names.length > 0 ? new Set([...outer, ...names]) : outer;
     for (const part of [fn.typeParameters, ...fn.params, fn.returnType]) if (part) types(part, shadow);
   };
 
-  const returned = (body) => {
+  const returned = (fn, parent) => {
+    const scope = scopeOf(fn, parent);
     const visit = (node) => {
-      if (node.type === "ReturnStatement" && node.argument) inferred(node.argument, false);
+      if (node.type === "ReturnStatement" && node.argument) inferred(node.argument, false, scope);
       if (!FUNCTION_LIKE.has(node.type) && !CLASS_LIKE.has(node.type)) children(node, visit);
     };
-    children(body, visit);
+    children(fn.body, visit);
   };
 
-  const value = (declarator, top) => {
+  const value = (declarator, top, scope) => {
     const key = `${declarator.range[0]}:${top}`;
     if (valued.has(key)) return;
     valued.add(key);
     const type = annotation(declarator.id);
-    if (type) types(type, NO_SHADOW);
-    else if (declarator.init) inferred(declarator.init, top);
+    if (type) types(type, shadowOf(scope));
+    else if (declarator.init) inferred(declarator.init, top, scope);
   };
 
   const unwrap = (node) => {
@@ -360,47 +456,50 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
     }
   };
 
-  const inferred = (node, top) => {
+  const inferred = (node, top, scope) => {
     const expression = unwrap(node);
     switch (expression.type) {
       case "TSAsExpression":
       case "TSTypeAssertion":
-        types(expression.typeAnnotation, NO_SHADOW);
+        types(expression.typeAnnotation, shadowOf(scope));
         return;
       case "ObjectExpression":
         for (const property of expression.properties) {
           if (property.type === "SpreadElement") {
-            inferred(property.argument, false);
+            inferred(property.argument, false, scope);
             continue;
           }
           anchor(property);
-          if (property.method || property.kind !== "init") signatureTypes(property.value, NO_SHADOW);
-          else inferred(property.value, false);
+          if (property.method || property.kind !== "init") signatureTypes(property.value, shadowOf(scope));
+          else inferred(property.value, false, scope);
         }
         return;
       case "ArrowFunctionExpression":
       case "FunctionExpression":
         if (top) expression.params.forEach(anchor);
-        signatureTypes(expression, NO_SHADOW);
+        signatureTypes(expression, shadowOf(scope));
         return;
       case "CallExpression": {
         if (expression.callee.type !== "Identifier") return;
-        const callees = (locals.get(expression.callee.name) ?? [])
+        const found = lookup(expression.callee.name, scope);
+        const callees = found.entries
           .map(({ node: callee }) => callee)
           .filter((callee) => FUNCTION_DECLARATIONS.has(callee.type));
         for (const callee of signatures(callees)) {
-          if (callee.returnType) types(callee.returnType, new Set(typeParameterNames(callee)));
-          else if (callee.body) returned(callee.body);
+          if (callee.returnType) types(callee.returnType, new Set([...shadowOf(found.scope), ...ownNames(callee)]));
+          else if (callee.body) returned(callee, found.scope);
         }
-        const generic = callees.length > 0 ? callees : importedFunctions(expression.callee.name);
+        const generic = callees.length > 0 || found.scope ? callees : importedFunctions(expression.callee.name);
         for (const callee of signatures(generic))
           for (const index of passthroughParameters(callee))
-            if (expression.arguments[index]) inferred(expression.arguments[index], false);
+            if (expression.arguments[index]) inferred(expression.arguments[index], false, scope);
         return;
       }
-      case "Identifier":
-        for (const { node: local } of locals.get(expression.name) ?? [])
-          if (local.type === "VariableDeclarator") value(local, top);
+      case "Identifier": {
+        const found = lookup(expression.name, scope);
+        for (const { node: local } of found.entries)
+          if (local.type === "VariableDeclarator") value(local, top, found.scope);
+      }
     }
   };
 
@@ -412,7 +511,7 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
     anchors.add(start);
     types(node, NO_SHADOW);
     if (node.type === "VariableDeclarator") value(node, true);
-    if (node.type === "FunctionDeclaration" && !node.returnType && node.body) returned(node.body);
+    if (node.type === "FunctionDeclaration" && !node.returnType && node.body) returned(node, undefined);
   };
 
   const localExports = new Set(

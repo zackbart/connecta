@@ -150,6 +150,121 @@ export default {
   mode: "read",
 };
 
+const config = {
+  /** drop: property of a module const an inner const shadows */
+  outer: 1,
+};
+export function viaInnerConst() {
+  const config = {
+    /** ship: property of an inner const a function returns */
+    inner: 1,
+  };
+  return config;
+}
+
+function fallback() {
+  return {
+    /** drop: property of a module function an inner function shadows */
+    outer: 1,
+  };
+}
+export function viaInnerFunction() {
+  const config = {
+    /** ship: property of an enclosing function's const an inner function returns */
+    shared: 2,
+  };
+  function fallback() {
+    return {
+      /** ship: property an inner function returns */
+      inner: 1,
+      config,
+    };
+  }
+  return fallback();
+}
+
+export function viaNestedConst(flag: boolean) {
+  const settings = {
+    /** drop: property of a function's const a nested block's const hides */
+    outer: 1,
+  };
+  if (flag) {
+    const settings = "nested";
+    return settings;
+  }
+  return undefined;
+}
+
+const forwarded = {
+  /** drop: property passed to an inner function that shadows a generic import */
+  name: "assistant",
+};
+export function viaShadowedImport() {
+  const shapeOf = (value: object) => Object.keys(value).length;
+  return shapeOf(forwarded);
+}
+
+interface Inferred {
+  /** drop: member of a local interface an infer binding shadows */
+  value: string;
+}
+export type Unwrap<U> = U extends Array<infer Inferred> ? Inferred : never;
+
+const measured = {
+  /** drop: property of a const a parameter shadows */
+  size: 1,
+};
+export function measure(measured: number): typeof measured {
+  return measured;
+}
+
+const echoed = {
+  /** drop: property of a const a returning function's parameter shadows */
+  size: 1,
+};
+export function echo(echoed: number) {
+  return echoed;
+}
+
+interface Slot {
+  /** drop: member of a local interface a type parameter shadows */
+  value: string;
+}
+export type Holder<Slot> = { held: Slot };
+
+export class Formatter {
+  /** ship: method overload signature */
+  format(value: string): string;
+  format(value: number): string;
+  /** drop: method overload implementation */
+  format(value: string | number): string {
+    return String(value);
+  }
+}
+
+interface Secret {
+  /** ship: member of a type a private parameter property names */
+  value: string;
+}
+export class Vault {
+  constructor(private readonly secret: Secret) {}
+}
+
+export namespace Space {
+  function hidden(
+    /** drop: parameter of a namespace function that is not exported */
+    value: string,
+  ): string {
+    return value;
+  }
+  export function shown(
+    /** ship: parameter of an exported namespace function */
+    value: string,
+  ): string {
+    return hidden(value);
+  }
+}
+
 export function build(): Widget {
   /** drop: JSDoc inside a function body */
   const widget = new Widget("assistant");

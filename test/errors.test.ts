@@ -58,7 +58,7 @@ describe("sensitive argument echoes", () => {
 });
 
 describe("echo budget", () => {
-  it("caller text and caller arguments share one 512-byte echo budget", () => {
+  it("caller text and caller arguments each echo at most 512 bytes", () => {
     const fits = "a".repeat(512);
     expect(boundedEchoText(fits)).toBe(fits);
     expect(boundedEchoText(`${fits} b`)).toBe(`${fits}…`);
