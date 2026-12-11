@@ -165,9 +165,9 @@ describe("QuickJS pool child process", () => {
     vi.stubEnv("TZ", "America/New_York");
     vi.stubEnv("CONNECTA_VAULT_KEY", "vault-key-from-the-deployment");
     vi.stubEnv("NODE_OPTIONS", "--require ./preload.cjs");
-    process.execArgv.push("--max-old-space-size=4096");
+    process.execArgv.push("--max-old-space-size=4096", "--inspect=0", "--import", "./loader.mjs");
     onTestFinished(() => {
-      process.execArgv.pop();
+      process.execArgv.splice(-4);
     });
     scriptChildren();
     const executor = quickJsExecutor();
@@ -327,6 +327,59 @@ describe("QuickJS pool child process", () => {
     await executor.close?.();
   });
 
+  it.each(["constructor", "toString", "hasOwnProperty", "valueOf", "__proto__"])(
+    "fails a host call to %s closed at the parent, since the provider does not own it",
+    async (name) => {
+      scriptChildren();
+      behaviour = "hang";
+      const executor = quickJsExecutor();
+      const get = vi.fn(async () => 1);
+      const run = await hangingRun(executor, [{ name: "host", fns: { get } }]);
+      run.emit({ type: "host-call", callId: 1, payloadJson: hostCall(name, [1]) });
+      await settle();
+      expect(get).not.toHaveBeenCalled();
+      expect(run.child.sent.at(-1)).toEqual({
+        type: "host-result",
+        jobId: run.id,
+        callId: 1,
+        payloadJson: JSON.stringify({ ok: false, error: `Unknown function host.${name}` }),
+      });
+      run.lease.release();
+      await executor.close?.();
+    },
+  );
+
+  it.each([
+    ["dispatches", 262_144, true],
+    ["refuses", 262_145, false],
+  ])("%s a host call of %i UTF-8 bytes written in fewer UTF-16 units", async (_label, bytes, dispatched) => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const echo = vi.fn(async (text: unknown) => String(text).length);
+    const run = await hangingRun(executor, [{ name: "host", fns: { echo } }]);
+    const room = bytes - hostCall("echo", [""]).length;
+    const text = "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
+    const payloadJson = hostCall("echo", [text]);
+    expect(Buffer.byteLength(payloadJson)).toBe(bytes);
+    expect(payloadJson.length).toBeLessThan(262_144);
+    run.emit({ type: "host-call", callId: 1, payloadJson });
+    await settle();
+    expect(echo).toHaveBeenCalledTimes(dispatched ? 1 : 0);
+    expect(run.child.sent.at(-1)).toEqual({
+      type: "host-result",
+      jobId: run.id,
+      callId: 1,
+      payloadJson: JSON.stringify(
+        dispatched
+          ? { ok: true, value: text.length }
+          : { ok: false, error: "Host call arguments exceeded the IPC limit." },
+      ),
+    });
+    run.lease.release();
+    await executor.close?.();
+  });
+
   it("settles a host call whose failure overflows the 1 MiB IPC envelope with a fixed refusal", async () => {
     scriptChildren();
     behaviour = "hang";
@@ -380,6 +433,82 @@ describe("QuickJS pool child process", () => {
     await executor.close?.();
   });
 
+  it("stops a host call's work when its run ends, so a late value is never serialized", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    let answer!: (value: unknown) => void;
+    const slow = vi.fn(
+      () =>
+        new Promise<unknown>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const run = await hangingRun(executor, [{ name: "host", fns: { slow } }]);
+    run.emit({ type: "host-call", callId: 1, payloadJson: hostCall("slow") });
+    await settle();
+    expect(slow).toHaveBeenCalledOnce();
+    run.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "done" } }) });
+    expect(await run.running).toEqual({ settled: "resolved", value: { result: "done" } });
+    const toJSON = vi.fn(() => "late");
+    answer({ toJSON });
+    await settle();
+    expect(toJSON).not.toHaveBeenCalled();
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it("takes nothing from a retired child, even messages naming the run that replaced it", async () => {
+    scriptChildren({ obeys: new Set(["SIGKILL"]) });
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const get = vi.fn(async () => "host value");
+    const first = await hangingRun(executor, [{ name: "host", fns: { get } }]);
+    first.lease.release();
+    await first.running;
+    expect(first.child.kills).toEqual([undefined]);
+    expect(first.child.connected).toBe(true);
+    const second = await hangingRun(executor, [{ name: "host", fns: { get } }]);
+    expect(second.child).not.toBe(first.child);
+    const forged = (message: Record<string, unknown>) => first.child.emit("message", { jobId: second.id, ...message });
+    forged({ type: "log", payloadJson: JSON.stringify("forged") });
+    forged({ type: "host-call", callId: 1, payloadJson: hostCall("get") });
+    forged({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "forged" } }) });
+    await settle();
+    expect(get).not.toHaveBeenCalled();
+    expect(second.outcome()).toBeUndefined();
+    second.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "real" } }) });
+    expect(await second.running).toEqual({ settled: "resolved", value: { result: "real" } });
+    second.lease.release();
+    const closing = executor.close?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await closing;
+  });
+
+  it("drops a warm child's late messages that name its previous run", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const get = vi.fn(async () => "host value");
+    const first = await hangingRun(executor, [{ name: "host", fns: { get } }]);
+    first.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "first" } }) });
+    await first.running;
+    first.lease.release();
+    const second = await hangingRun(executor, [{ name: "host", fns: { get } }]);
+    expect(second.child).toBe(first.child);
+    const stale = (message: Record<string, unknown>) => first.child.emit("message", { jobId: first.id, ...message });
+    stale({ type: "log", payloadJson: JSON.stringify("stale") });
+    stale({ type: "host-call", callId: 1, payloadJson: hostCall("get") });
+    stale({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "stale" } }) });
+    await settle();
+    expect(get).not.toHaveBeenCalled();
+    expect(second.outcome()).toBeUndefined();
+    second.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "second" } }) });
+    expect(await second.running).toEqual({ settled: "resolved", value: { result: "second" } });
+    second.lease.release();
+    await executor.close?.();
+  });
+
   it("keeps the child of a run whose result arrived just before its caller aborted", async () => {
     scriptChildren();
     behaviour = "hang";
@@ -406,6 +535,125 @@ describe("QuickJS pool child process", () => {
       settled: "rejected",
       error: { code: "executor_cancelled", message: "Execution was cancelled." },
     });
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it.each([
+    ["the run's send reports a failure", "run-callback"],
+    ["the run's send throws", "run-throw"],
+    ["a host result's send reports a failure", "host-callback"],
+  ] as const)("ends a run and replaces its child when %s", async (_label, failure) => {
+    scriptChildren();
+    const created = forkMock.getMockImplementation()!;
+    forkMock.mockImplementation((...args: unknown[]) => {
+      const child = created(...args) as ScriptedChild;
+      const send = child.send.bind(child);
+      child.send = (message: unknown, callback?: (error: Error | null) => void) => {
+        const type = (message as { type: string }).type;
+        if (failure === "run-throw" && type === "run") throw new Error("channel closed");
+        if ((failure === "run-callback" && type === "run") || (failure === "host-callback" && type === "host-result")) {
+          child.sent.push(message);
+          queueMicrotask(() => callback?.(new Error("channel closed")));
+          return false;
+        }
+        return send(message, callback);
+      };
+      return child;
+    });
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const get = vi.fn(async () => 1);
+    const lease = await executor.acquire();
+    let outcome: unknown;
+    void lease.execute("async () => 1", [{ name: "host", fns: { get } }]).then(
+      (value) => (outcome = { value }),
+      (error: Error) => (outcome = { error: error.message }),
+    );
+    await settle();
+    const child = children[0]!;
+    if (failure === "host-callback") {
+      const run = child.sent.find((message) => (message as { type: string }).type === "run") as { payloadJson: string };
+      const { id } = JSON.parse(run.payloadJson) as { id: number };
+      child.emit("message", { type: "host-call", jobId: id, callId: 1, payloadJson: hostCall("get") });
+      await settle();
+    }
+    expect(outcome).toEqual({ error: "channel closed" });
+    expect(child.kills).toEqual([undefined]);
+    lease.release();
+    await executor.close?.();
+  });
+
+  it("lets a failed run send end only its own run", async () => {
+    scriptChildren();
+    const created = forkMock.getMockImplementation()!;
+    const callbacks: Array<(error: Error | null) => void> = [];
+    forkMock.mockImplementation((...args: unknown[]) => {
+      const child = created(...args) as ScriptedChild;
+      const send = child.send.bind(child);
+      child.send = (message: unknown, callback?: (error: Error | null) => void) =>
+        send(message, (error) => {
+          if ((message as { type: string }).type === "run" && callback) callbacks.push(callback);
+          else callback?.(error);
+        });
+      return child;
+    });
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const first = await hangingRun(executor);
+    first.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "first" } }) });
+    await first.running;
+    first.lease.release();
+    const second = await hangingRun(executor);
+    expect(second.child).toBe(first.child);
+    expect(callbacks).toHaveLength(2);
+    callbacks[0]!(new Error("channel closed"));
+    await settle();
+    expect(second.outcome()).toBeUndefined();
+    expect(second.child.kills).toEqual([]);
+    second.lease.release();
+    await executor.close?.();
+  });
+
+  it("lets a failed host-result send end only the run it belonged to", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const get = vi.fn(async () => "host value");
+    const first = await hangingRun(executor, [{ name: "host", fns: { get } }]);
+    const callbacks: Array<(error: Error | null) => void> = [];
+    const send = first.child.send.bind(first.child);
+    first.child.send = (message: unknown, callback?: (error: Error | null) => void) => {
+      if ((message as { type: string }).type !== "host-result") return send(message, callback);
+      first.child.sent.push(message);
+      if (callback) callbacks.push(callback);
+      return true;
+    };
+    first.emit({ type: "host-call", callId: 1, payloadJson: hostCall("get") });
+    await settle();
+    expect(callbacks).toHaveLength(1);
+    first.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "first" } }) });
+    await first.running;
+    first.lease.release();
+    const second = await hangingRun(executor);
+    expect(second.child).toBe(first.child);
+    callbacks[0]!(new Error("channel closed"));
+    await settle();
+    expect(second.outcome()).toBeUndefined();
+    expect(second.child.kills).toEqual([]);
+    second.lease.release();
+    await executor.close?.();
+  });
+
+  it("ends a run whose child reports an error after it became ready, and replaces the child", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const run = await hangingRun(executor);
+    run.child.emit("error", new Error("ipc broke"));
+    await settle();
+    expect(run.outcome()).toMatchObject({ settled: "rejected", error: { message: "ipc broke" } });
+    expect(run.child.kills).toEqual([undefined]);
     run.lease.release();
     await executor.close?.();
   });
@@ -448,7 +696,8 @@ describe("QuickJS pool child process", () => {
     await flushed("flushed at exit\n");
     run.child.stderr.end();
     run.child.emit("close", 1, null);
-    expect(await run.running).toMatchObject({
+    await settle();
+    expect(run.outcome()).toMatchObject({
       settled: "rejected",
       error: {
         message:
@@ -597,6 +846,40 @@ describe("QuickJS pool crash backoff", () => {
     expect(children).toHaveLength(2);
     children[1]!.emit("message", { type: "ready" });
     await expect(second).resolves.toMatchObject({ result: expect.any(Number) });
+    await executor.close?.();
+  });
+  it("measures the crash backoff from the crash, not from the next request", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    behaviour = "crash";
+    await expect(executor.execute("async () => 1", [])).rejects.toThrow("exited unexpectedly");
+    await vi.advanceTimersByTimeAsync(60);
+    behaviour = "succeed";
+    const next = executor.execute("async () => 1", []);
+    await settle();
+    await vi.advanceTimersByTimeAsync(39);
+    expect(children).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children).toHaveLength(2);
+    await expect(next).resolves.toMatchObject({ result: expect.any(Number) });
+    await executor.close?.();
+  });
+
+  it("backs off after a child that never reported ready", async () => {
+    scriptChildren({ ready: false });
+    const executor = quickJsExecutor();
+    const first = executor.execute("async () => 1", []).catch((error: Error) => error);
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await first).toMatchObject({ message: "QuickJS child did not become ready within 10000ms." });
+    const next = executor.execute("async () => 2", []).catch((error: Error) => error);
+    await settle();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(children).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children).toHaveLength(2);
+    children[1]!.emit("message", { type: "ready" });
+    await expect(next).resolves.toMatchObject({ result: expect.any(Number) });
     await executor.close?.();
   });
 });
