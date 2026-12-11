@@ -454,6 +454,67 @@ describe("operator config contract", () => {
     expect(reads).toBe(1);
   });
 
+  it("INV-7: scans at most ten pages of 100 rows per connector, stops at a repeated cursor, and counts only calls", async () => {
+    const at = (index: number) => new Date(Date.UTC(2026, 9, 8) + index * 1000).toISOString();
+    const row = (connectorId: string, index: number, kind?: "catalog_drift") =>
+      ({
+        schemaVersion: 1,
+        id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+        occurredAt: at(index),
+        requestId: `request-${index}`,
+        actor: { kind: "human", id: "alice", namespace: "directory" },
+        connectorId,
+        toolName: "read",
+        address: `${connectorId}.read`,
+        source: "call_tool",
+        outcome: "success",
+        durationMs: 1,
+        attempts: 1,
+        serverName: "connecta",
+        serverVersion: "1.0.0",
+        ...(kind ? { kind, drift: { kind: "catalog_changed", addedTools: 1, removedTools: 0, changedTools: 0 } } : {}),
+      }) as ToolCallActivityEvent;
+    const reads: ActivityListOptions[] = [];
+    const app = deployment({
+      readOnly: false,
+      connectors: [connector("endless"), connector("looping"), connector("wide")],
+      executor,
+      auth: human,
+      maintainers,
+      ui: operatorUi(),
+      logger: "silent",
+      activity: activityHistory({
+        store: {
+          record() {},
+          list: async (options) => {
+            reads.push(options);
+            const page = Number(options.cursor ?? 0) || 0;
+            if (options.connectorId === "endless")
+              return { events: [row("endless", page, "catalog_drift")], nextCursor: String(page + 1) };
+            if (options.connectorId === "looping")
+              return { events: [row("looping", page, "catalog_drift")], nextCursor: "again" };
+            return {
+              events: [
+                ...Array.from({ length: 100 }, (_, index) => row("wide", index, "catalog_drift")),
+                row("wide", 100),
+              ],
+            };
+          },
+        },
+      }),
+    });
+    const data = await read(app);
+    expect(data.live.activity).toBe("available");
+    expect(data.live.connectors.map((entry) => [entry.id, entry.lastCall])).toEqual([
+      ["endless", null],
+      ["looping", null],
+      ["wide", null],
+    ]);
+    const count = (id: string) => reads.filter((options) => options.connectorId === id).length;
+    expect([count("endless"), count("looping"), count("wide")]).toEqual([10, 2, 1]);
+    expect(reads.every((options) => options.limit === 100)).toBe(true);
+  });
+
   it("keeps the fallback's last calls when a redundant filtered read fails afterwards", async () => {
     const at = (index: number) => new Date(Date.UTC(2026, 9, 8) + index * 1000).toISOString();
     const event = (connectorId: string, index: number) =>

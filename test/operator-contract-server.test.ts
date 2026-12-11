@@ -21,7 +21,7 @@ import type {
 import { endpointRows, matrixCell } from "../src/operator-ui/endpoints.js";
 import { drive } from "../src/providers/drive/index.js";
 import { gmail } from "../src/providers/gmail/index.js";
-import { accessTokenKeys } from "../src/storage/keys.js";
+import { accessTokenKeys, agentObservationKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, InboundAuth, KVStorage } from "../src/types.js";
 import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
@@ -565,6 +565,81 @@ describe("operator contract v2 server", () => {
       expect(body).not.toContain(secret);
   });
 
+  it("INV-4: an agent pool's personal cells count no people, since agents are never members of a personal connection", async () => {
+    const { send } = await team();
+    const view = await read(send, "alice");
+    const cell = (pool: string | null) =>
+      view.matrix.find((entry) => entry.connectorId === "notes" && entry.pool === pool)?.runsAs;
+    expect(cell("team")).toEqual({ kind: "personal", connectedMembers: 1, members: 2 });
+    expect(cell("team-agents")).toEqual({ kind: "personal", connectedMembers: 0, members: 0 });
+  });
+
+  it("INV-4: a connector-filtered read discloses only that connector in the config snapshot, overlay and matrix", async () => {
+    const { send } = await team();
+    const response = await send("alice", "/ui/api/config?connector=mail");
+    expect(response.status).toBe(200);
+    const view = (await response.json()) as OperatorUiContractV2;
+    expect(view.config!.connectors.map((c) => c.id)).toEqual(["mail"]);
+    expect(Object.keys(view.config!.classification)).toEqual(["mail"]);
+    expect(view.config!.pools.map((pool) => [pool.name, pool.tools])).toEqual([
+      ["team", ["mail"]],
+      ["team-agents", ["mail"]],
+      ["ops", []],
+      ["ops-agents", []],
+    ]);
+    expect(view.live.connectors.map((c) => c.id)).toEqual(["mail"]);
+    expect([...new Set(view.matrix.map((cell) => cell.connectorId))]).toEqual(["mail"]);
+    const missing = await send("alice", "/ui/api/config?connector=ghost");
+    expect({ status: missing.status, body: await missing.json() }).toEqual({
+      status: 404,
+      body: { error: "unknown connector" },
+    });
+  });
+
+  it("INV-4 INV-5: a cell counts only the people its connector's members admit, connected only by a whole credential", async () => {
+    const storage = memoryStorage();
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
+    const failing: Connector = { ...oauthConnector("failing", "shared"), status: async () => ({ state: "error" }) };
+    const app = deploy({
+      connectors: [{ ...notes(), members: ["bob", "lin", "alice"] }, failing],
+      auth: people(),
+      maintainers: ["alice"],
+      pools: { owned: { tools: ["notes", "failing"], members: ["bob", "lin", "carol"] } },
+      storage,
+      vault,
+    });
+    await vault.setAll("notes", { workspace: "acme", token: "secret-notes-token" }, "bob", await principalKey("bob"));
+    await vault.setAll("notes", { workspace: "acme" }, "lin", await principalKey("lin"));
+    const view = await read(sender(app), "alice");
+    const cell = (id: string, pool: string | null = null) =>
+      view.matrix.find((entry) => entry.connectorId === id && entry.pool === pool)?.runsAs;
+    expect(cell("notes", "owned")).toEqual({ kind: "personal", connectedMembers: 1, members: 2 });
+    expect(cell("failing")).toEqual({ kind: "shared", source: "oauth", savedAt: null });
+  });
+
+  it("INV-4: a configured activity read gate still withholds agent admissions when the history store cannot list", async () => {
+    const seen = "2026-07-23T12:00:00.000Z";
+    for (const passes of [false, true]) {
+      const storage = memoryStorage();
+      await storage.set(agentObservationKeys.agent("assistant"), seen);
+      const app = deploy({
+        connectors: [],
+        auth: people(),
+        maintainers: ["alice"],
+        agents: ["assistant"],
+        accessTokens: accessTokens(storage),
+        activity: activityHistory({ store: { record() {} }, readGate: () => passes }),
+        storage,
+      });
+      const view = await read(sender(app), "alice");
+      expect(view.live.activity).toBe("unconfigured");
+      expect(
+        view.agents.map((agent) => agent.lastSeenAt),
+        String(passes),
+      ).toEqual([passes ? seen : null]);
+    }
+  });
+
   it("INV-2: a matrix cell refuses exactly the writes its endpoint refuses, exact write grants included", async () => {
     const tool = (name: string, readOnlyHint: boolean) => ({
       name,
@@ -693,6 +768,78 @@ describe("operator contract v2 server", () => {
     expect((await send("bob", "/ui/oauth/wiki?mode=continue", { method: "POST" })).status).toBe(404);
     expect((await send("bob", "/ui/oauth/wiki", { method: "DELETE" })).status).toBe(404);
   });
+
+  it("INV-7: a member's credential card offers only save while their own vault partition cannot be read", async () => {
+    for (const mode of ["fails", "stalls"] as const) {
+      const storage = memoryStorage();
+      const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
+      const app = deploy({
+        discovery: { probeTimeoutMs: 100 },
+        connectors: [notes()],
+        auth: [people()],
+        maintainers: ["alice"],
+        pools: { team: { tools: ["notes"], members: ["bob"] } },
+        storage,
+        vault: withMetadata(vault, () => (mode === "fails" ? Promise.reject(new Error("SENTINEL-vault")) : stalled())),
+      });
+      await vault.setAll("notes", { workspace: "acme", token: "secret-notes-token" }, "bob", await principalKey("bob"));
+      const view = await read(sender(app), "bob");
+      expect(
+        view.connectors.map((connector) => connector.manage),
+        mode,
+      ).toEqual([{ kind: "credential", label: NOTES_SLOT.label, fields: NOTES_SLOT.fields, actions: ["save"] }]);
+    }
+  });
+
+  it("INV-4: a member's tool list withholds a name outside the record grammar entirely and never reads a shared connector's status", async () => {
+    let statusReads = 0;
+    const crm: Connector = {
+      id: "crm",
+      listTools: async () => [
+        { name: "search", ...READ },
+        { name: "bad name", ...READ },
+      ],
+      callTool: async () => null,
+      status: async () => {
+        statusReads++;
+        throw new Error("SENTINEL-status");
+      },
+    };
+    const app = deploy({
+      connectors: [crm],
+      auth: [people()],
+      maintainers: ["alice"],
+      pools: { team: { tools: ["crm"], members: ["bob"] } },
+    });
+    const view = await read(sender(app), "bob");
+    expect(view.connectors.map((connector) => [connector.id, connector.tools])).toEqual([
+      ["crm", [{ address: "crm.search", classification: "read" }]],
+    ]);
+    expect(JSON.stringify(view)).not.toContain("bad name");
+    expect(statusReads).toBe(0);
+  });
+
+  it("INV-4: a token slot list that misses a declared agent answers the maintainer 503, never a partial agents list", async () => {
+    const storage = memoryStorage();
+    const tokens = accessTokens(storage);
+    const app = deploy({
+      connectors: [],
+      auth: [people()],
+      maintainers: ["alice"],
+      agents: ["assistant", "reviewer"],
+      accessTokens: {
+        ...tokens,
+        forAgents: (declared) => {
+          const bound = tokens.forAgents(declared);
+          return { ...bound, slots: async () => (await bound.slots()).filter((slot) => slot.name !== "reviewer") };
+        },
+      },
+      storage,
+    });
+    const response = await sender(app)("alice", "/ui/api/config");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "agent token slots could not be read" });
+  });
 });
 
 describe("cached maintainer admission", () => {
@@ -761,6 +908,25 @@ describe("cached maintainer admission", () => {
     expect((await sender(app)("alice", "/ui/api/config?live=cached")).status).toBe(503);
     expect(Date.now() - before).toBeLessThan(3000);
   });
+
+  it("INV-7: answers 503 once the whole build passes five seconds, though each read stays inside its own bound", async () => {
+    const storage = memoryStorage();
+    const members = Array.from({ length: 14 }, (_, index) => `member${index}`);
+    const app = deploy({
+      discovery: { concurrency: 1 },
+      connectors: [notes()],
+      auth: [people()],
+      maintainers: ["alice"],
+      pools: { team: { tools: ["notes"], members } },
+      storage,
+      vault: withMetadata(encryptedCredentialVault(storage, TEST_VAULT_KEY), stalled),
+    });
+    const before = Date.now();
+    const response = await sender(app)("alice", "/ui/api/config?live=cached");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "operator metadata could not be read" });
+    expect(Date.now() - before).toBeGreaterThanOrEqual(5_000);
+  }, 30_000);
 });
 
 it("INV-7 INV-8: one legacy session and complete listing per connector per browser load", async () => {

@@ -1,26 +1,4 @@
 import { bytesToHex } from "../bytes.js";
-// The Effect plumbing the operator and activity data routes share.
-//
-// Each JSON route under /ui/* is one Effect program, run at its Promise edge
-// by serveOperator. A route that settles its answer early — a refusal, or an
-// auth provider's own challenge — fails with an Answer carrying that exact
-// Response, and the edge serves it. That is the whole error model: every
-// status, body, and header is still built by privateJson or by the provider,
-// so the wire format cannot drift from what these routes have always sent.
-// Anything else that goes wrong is a defect and rejects the edge, as a throw
-// from the async handlers did.
-//
-// Effect's HttpApi was measured for this and not used (P1-S18). Declaring
-// these seven endpoints added about 101 KB gzip to ./ui and 131 KB to
-// ./activity, most of it Schema, and matching the wire format would have
-// meant opting out of nearly everything it does: unowned paths fall through
-// to the next module rather than 404, a wrong method is a JSON 405, the
-// Content-Type and size checks run before a body is read, and a credential
-// field error names the field in words the page already shows. Plain routing
-// over one error channel keeps the behavior and costs nothing, because ./ui
-// already carries Effect through its deadlines.
-//
-// Imported by the /ui and /activity graphs only; never from the root entry.
 
 import { Effect } from "effect";
 import { operatorViewerKeys } from "../storage/keys.js";
@@ -79,7 +57,6 @@ export function authorizedPerson(
   );
 }
 
-// Cache resolved keys only; request promises and identities never outlive a read.
 const viewerSigningKeys = new WeakMap<KVStorage, CryptoKey>();
 
 /** Stable across isolates, opaque even for guessable Access email identities. */
@@ -158,7 +135,6 @@ export function scopeFor(
  * private 404 plain `/mcp` gives them.
  */
 export function visibleRegistry({ opts }: RouteContext, authz: Authorized): Effect.Effect<RegistryView, Answer> {
-  // Operator catalogs describe the default endpoint's view, never a pool view.
   if (!admitsMaintainer(opts, authz)) return refuse("not found", 404);
   return Effect.succeed(
     opts.registry.scoped(scopeFor(authz, opts.config.auth.length > 0, "all", undefined, operatorViewer(opts, authz))),
@@ -175,8 +151,6 @@ export function operatorViewer(opts: RouteContext["opts"], authz: Authorized): N
  * private 404 for anyone else. mayManageConnector still decides each action.
  */
 export function managementRegistry({ opts }: RouteContext, authz: Authorized): Effect.Effect<RegistryView, Answer> {
-  // Shared auth is administered deployment-wide; mayManageConnector applies
-  // connector members to each personal action.
   if (isMaintainer(opts.maintainers, authz.identity))
     return Effect.succeed(
       opts.registry.scoped(scopeFor(authz, opts.config.auth.length > 0, "all", undefined, "management")),
