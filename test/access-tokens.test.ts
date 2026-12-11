@@ -1824,6 +1824,30 @@ describe("the token operation window", () => {
     },
   );
 
+  it.each(commits)(
+    "%s: a stalled storage call ends at whichever end, wall-clock or elapsed, is nearer as it starts",
+    async (name, index, call) => {
+      const operation = operations[name]!;
+      const base = await operation.base();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      const { calls, storage } = intercepted(base, async (storageCall, proceed) => {
+        if (storageCall.index === index) return never();
+        const value = await proceed();
+        if (storageCall.index === 0) vi.setSystemTime(Date.now() + 1_500);
+        return value;
+      });
+      const pending = operation.start(storage, new AbortController().signal);
+      const outcome = track(pending);
+      const settled = settledAfter(pending);
+      await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
+      expect(calls[index]).toBe(call);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await settled).toBe(500);
+      expect(codeOf(outcome.error)).toBe("outcome_unknown");
+      expect(calls).toHaveLength(index + 1);
+    },
+  );
+
   it("rotate: starts no storage call after two seconds of elapsed time, whatever the wall clock does", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const base = memoryStorage();
@@ -2076,6 +2100,28 @@ describe("the token operation window", () => {
     const { base } = await operation.setup();
     await expect(operation.start(base, deadline())).resolves.toMatchObject(operation.success);
   });
+
+  it.each(Object.keys(deadlineOperations))(
+    "%s: with a request deadline 500 ms away, ends 500 ms of elapsed time after it starts, whatever the wall clock does",
+    async (name) => {
+      const operation = deadlineOperations[name]!;
+      const { base } = await operation.setup();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      const { calls, storage } = intercepted(base, ({ method, key, index }, proceed) => {
+        if (index === 0) vi.setSystemTime(Date.now() - 10_000);
+        return method === "compareAndSet" && key.startsWith("access-token:v1:agent:") ? never() : proceed();
+      });
+      const pending = operation.start(storage, Date.now() + 500);
+      const outcome = track(pending);
+      const settled = settledAfter(pending);
+      await vi.waitFor(() => expect(calls.at(-1)).toMatch(/^compareAndSet access-token:v1:agent:/u), { interval: 0 });
+      const started = calls.length;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await settled).toBe(500);
+      expect(codeOf(outcome.error)).toBe("outcome_unknown");
+      expect(calls).toHaveLength(started);
+    },
+  );
 
   const stalledRemovals: Record<
     string,
