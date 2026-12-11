@@ -664,7 +664,6 @@ describe("auth recovery invocation eligibility", () => {
   it.each([true, false])(
     "INV-5: a program's own text beside the connect link stays redacted (URL elicitation %s)",
     async (urlElicitation) => {
-      predictableLinkIds();
       const secret = "nnecta.test/conn";
       const flow = apiFlow({
         accessToken: secret,
@@ -673,6 +672,7 @@ describe("auth recovery invocation eligibility", () => {
         logs: [`sent ${secret}`, `https://connecta.test/connect/service?h=${"a".repeat(25)}e`, `${BASE}/co${secret}`],
       });
       await flow.connect();
+      predictableLinkIds();
       const result = await flow.rpc("execute_code");
       await expectWorkingLink(flow.app, result);
       expect(result.structuredContent.error.authorizationUrl).toBe(
@@ -686,6 +686,32 @@ describe("auth recovery invocation eligibility", () => {
       );
     },
   );
+
+  it("INV-5: a program's value that extends or shortens the connect link stays redacted", async () => {
+    const secret = "nnecta.test/conn";
+    const link = `${BASE}/connect/service?h=${"a".repeat(25)}e`;
+    const checked = `https://co[redacted]ect/service?h=${"a".repeat(25)}`;
+    const flow = apiFlow({
+      accessToken: secret,
+      urlElicitation: false,
+      program: async (call) => {
+        const failure = await call("service.read", {}).catch((error) => guestFailureFacts(error).call);
+        return [failure, link, `${link}&next=${secret}`, `${secret} ${link}`, link.slice(0, -1), link.slice(1)];
+      },
+    });
+    await flow.connect();
+    predictableLinkIds();
+    const result = await flow.rpc("execute_code");
+    const [failure, ...values] = result.structuredContent.result;
+    expect(failure.authorizationUrl).toBe(link);
+    expect(values).toEqual([
+      link,
+      `${checked}e&next=[redacted]`,
+      `[redacted] ${checked}e`,
+      checked,
+      `ttps://co[redacted]ect/service?h=${"a".repeat(25)}e`,
+    ]);
+  });
 
   it("INV-5: a connect link whose origin came from the request is checked like any other text", async () => {
     predictableLinkIds();

@@ -1994,14 +1994,14 @@ errors, `DOMException`, `AbortError`, `TimeoutError`, Connecta's and the pinned
 MCP SDK's classes). Any other error `name`, field, or accessor answer is checked
 joined with its neighbours and replaced whole on a match, and a matching typed
 number on an error is dropped. Relay states, and connect links Connecta minted
-when `publicUrl` is set, are kept whole. An input key Connecta puts in a prompt it returns, such as
-`connecta_auth` or `downstream/crm/0`, stays a key in that response, so a client
-answers under the key it was shown. The same text anywhere else, as a value,
-in a string, or in a longer key, is still checked, and a response
-without that prompt exempts nothing. The agent-facing pass over Connecta's own
-envelopes repeats every check except short private values. A JSON-RPC response's
-own `id`, in a batch too, keeps the caller's value; an `id` anywhere else is
-checked.
+when `publicUrl` is set, are kept whole. An input key Connecta puts in a prompt
+it returns, such as `connecta_auth` or `downstream/crm/0`, stays a key in that
+response, so a client answers under the key it was shown. The same text anywhere
+else, as a value, in a string, or in a longer key, is still checked, and a
+response without that prompt exempts nothing. The agent-facing pass over
+Connecta's own envelopes repeats every check except short private values. A
+JSON-RPC response's own `id`, in a batch too, keeps the caller's value; an `id`
+anywhere else is checked.
 
 Every base64 encoding and page cursor Connecta returns is checked first. A
 vendor page token or page id inside a cursor is redacted, so one echoing a sent
