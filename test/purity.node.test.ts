@@ -199,7 +199,7 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       for (const dir of ["auth", "connectors", "runtime", "storage"])
         expect(file.startsWith(join(SRC, dir)), file).toBe(false);
       expect(basename(file), file).not.toMatch(/^(?:access-tokens|credential|inbound-credential|secret)/);
-      expect(readFileSync(file, "utf8"), file).not.toMatch(/\bfrom\s+["']effect/);
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/\b(?:from|import)\s*\(?\s*["']effect["'/]/);
     }
   });
 

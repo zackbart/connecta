@@ -275,8 +275,7 @@ describe("repairing error envelopes", () => {
 
   it("INV-6 INV-9: hands recovery facts to the agent and to no activity or log record", async () => {
     const KEY = "recovery-key-sentinel-7f3a";
-    const warn = vi.fn();
-    const info = vi.fn();
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const target = activitySink();
     const registry = makeRegistry(
       [
@@ -290,7 +289,7 @@ describe("repairing error envelopes", () => {
           },
         }),
       ],
-      { logger: { ...silentLogger, warn, info } },
+      { logger },
     );
     const result = await createMetaTools(registry, BASE, { activity: target.activity }).callDestructiveTool({
       address: "notes.create",
@@ -299,7 +298,9 @@ describe("repairing error envelopes", () => {
       error: { code: "write_outcome_unknown", uncertainCall: { recovery: { idempotencyKey: KEY } } },
     });
     expect(target.events.length).toBeGreaterThan(0);
-    const records = JSON.stringify([warn.mock.calls, info.mock.calls, target.events]);
+    const logged = Object.values(logger).flatMap((level) => level.mock.calls);
+    expect(logged.length).toBeGreaterThan(0);
+    const records = JSON.stringify([logged, target.events]);
     expect(records).not.toContain(KEY);
     expect(records).not.toContain("recovery");
   });

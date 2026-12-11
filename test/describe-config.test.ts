@@ -126,15 +126,15 @@ describe("describeConfig", () => {
       },
       activity: activityHistory({ store: silentStore }),
     };
-    const sourcesOf = (config: typeof input) => {
+    const sourcesOf = async (config: typeof input) => {
       const app = createConnecta(config);
       try {
         return describeConfigSources(app.describeConfig(), config);
       } finally {
-        void app.close();
+        await app.close();
       }
     };
-    const sources = sourcesOf(input);
+    const sources = await sourcesOf(input);
     expect(sources["config.pools.team.readOnly"]).toBe("config");
     expect(sources["config.pools.open.readOnly"]).toBe("config");
     expect(sources["config.modules.activity.store.retentionDays"]).toBe("default");
@@ -143,12 +143,12 @@ describe("describeConfig", () => {
     expect(sources["config.connectors.getter.source.kind"]).toBe("config");
     expect(new Set(Object.values(sources))).toEqual(new Set(["default", "config"]));
 
-    const coded = sourcesOf({
+    const coded = await sourcesOf({
       ...input,
       activity: activityHistory({ store: d1ActivityStore(db, { retentionDays: 30 }) }),
     });
     expect(coded["config.modules.activity.store.retentionDays"]).toBe("config");
-    const defaulted = sourcesOf({ ...input, activity: activityHistory({ store: d1ActivityStore(db) }) });
+    const defaulted = await sourcesOf({ ...input, activity: activityHistory({ store: d1ActivityStore(db) }) });
     expect(defaulted["config.modules.activity.store.retentionDays"]).toBe("default");
   });
 });
