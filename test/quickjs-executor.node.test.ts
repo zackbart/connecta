@@ -1127,6 +1127,137 @@ describe("the QuickJS runtime inside the child", () => {
     expect(outcome).toMatchObject(expected);
   });
 
+  const budgetEnds = [
+    ["CPU budget", 10_000, { result: undefined, error: "Execution exceeded the 5000ms guest CPU budget." }],
+    [
+      "wall deadline",
+      60_000,
+      {
+        result: undefined,
+        error: "Execution timed out after 30000ms.",
+        failure: { name: "TimeoutError", timeout: { elapsedMs: expect.any(Number), deadlineMs: 30_000 } },
+        timedOut: true,
+      },
+    ],
+  ] as const;
+  const skippingAtEachLog = async (
+    code: string,
+    jump: number,
+    providers: ExecutorProvider[] = [],
+    options: Partial<typeof OPTIONS> = {},
+  ) => {
+    const frozen = Date.now();
+    let skipped = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => frozen + skipped);
+    const { tornDown, ...outcome } = await executeQuickJs(code, providers, { ...OPTIONS, ...options }, () => {
+      skipped += jump;
+    });
+    expect(await tornDown).toBe(true);
+    return outcome;
+  };
+
+  it.each(
+    budgetEnds.flatMap(([budget, jump, expected]) =>
+      [
+        ["toJSON", `({ toJSON() { console.log("read"); for (;;) {} } })`],
+        ["getter", `({ get a() { console.log("read"); for (;;) {} } })`],
+        [
+          "toString",
+          `({ toJSON() { throw new Error("unreadable"); }, toString() { console.log("read"); for (;;) {} } })`,
+        ],
+      ].map(([where, value]) => [budget, where, jump, value, expected] as const),
+    ),
+  )("reports the %s when it runs out in the returned value's %s while the value is read", async (...row) => {
+    const [, , jump, value, expected] = row;
+    const outcome = await skippingAtEachLog(`async () => ${value}`, jump);
+    expect(outcome).toEqual({ ...expected, logs: ["read"] });
+  });
+
+  it.each([
+    ["CPU budget", 5_000, { result: undefined, error: "Execution exceeded the 5000ms guest CPU budget." }],
+    [
+      "wall deadline",
+      30_000,
+      {
+        result: undefined,
+        error: "Execution timed out after 30000ms.",
+        failure: { name: "TimeoutError", timeout: { elapsedMs: 30_000, deadlineMs: 30_000 } },
+        timedOut: true,
+      },
+    ],
+  ] as const)(
+    "returns the value read one millisecond before the %s ends and reports it when reading reaches it",
+    async (_label, limit, expected) => {
+      const read = (jump: number) =>
+        skippingAtEachLog(`async () => ({ toJSON() { console.log("read"); return 1; } })`, jump, [], {
+          cpuTimeMs: limit === 5_000 ? 5_000 : 60_000,
+        });
+      expect(await read(limit - 1)).toEqual({ result: 1, logs: ["read"] });
+      vi.restoreAllMocks();
+      expect(await read(limit)).toEqual({ ...expected, logs: ["read"] });
+    },
+  );
+
+  it.each([
+    ["an ordinary value as itself", `({ a: 1, b: [2, "x"], c: null })`, { a: 1, b: [2, "x"], c: null }],
+    [
+      "a value whose toJSON throws as its string form",
+      `({ toJSON() { throw new Error("unreadable"); } })`,
+      "[object Object]",
+    ],
+  ])("returns %s", async (_label, value, result) => {
+    expect(await finished(`async () => ${value}`)).toEqual({ result });
+  });
+
+  it.each(budgetEnds)(
+    "reports the %s when it runs out while a returned string is read",
+    async (_label, jump, expected) => {
+      const now = Date.now.bind(Date);
+      let skipped = 0;
+      vi.spyOn(Date, "now").mockImplementation(() => now() + skipped);
+      const callFunction = QuickJSContext.prototype.callFunction;
+      vi.spyOn(QuickJSContext.prototype, "callFunction").mockImplementation(function (
+        this: QuickJSContext,
+        ...args: Parameters<QuickJSContext["callFunction"]>
+      ) {
+        skipped += jump;
+        return callFunction.apply(this, args);
+      });
+      expect(await finished(`async () => "x".repeat(40000)`)).toEqual(expected);
+    },
+  );
+
+  it.each(
+    budgetEnds.flatMap(([budget, jump, expected]) =>
+      [
+        ["a plain failure", "message", new Error("refused")],
+        [
+          "a typed failure",
+          "details",
+          new InvocationFailure({ code: "invalid_args", message: "refused", retryable: false }),
+        ],
+      ].map(
+        ([label, property, failure]) =>
+          [budget, label as string, property as string, jump, failure as Error, expected] as const,
+      ),
+    ),
+  )("reports the %s when it runs out while %s of a host call is delivered", async (...row) => {
+    const [, , property, jump, failure, expected] = row;
+    const outcome = await skippingAtEachLog(
+      `async () => {
+          Object.defineProperty(Error.prototype, ${JSON.stringify(property)}, {
+            configurable: true,
+            set(value) { console.log("set"); for (let i = 0; i < 1e6; i++) {} },
+          });
+          try { await host.fail(); } catch {}
+          await new Promise(() => {});
+        }`,
+      jump,
+      [{ name: "host", fns: { fail: async () => Promise.reject(failure) } }],
+    );
+    expect(outcome).toEqual({ ...expected, logs: ["set"] });
+  });
+
   it("reports a runtime it could not free, keeping the answer", async () => {
     const dispose = QuickJSContext.prototype.dispose;
     vi.spyOn(QuickJSContext.prototype, "dispose").mockImplementationOnce(function (this: QuickJSContext) {
