@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
 import { STORED_CREDENTIAL_SHAPE_MISMATCH_ERROR } from "../src/credential-rules.js";
+import { readVerification } from "../src/credential-verification.js";
 import { CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError, unavailableCallError } from "../src/errors.js";
 import { responseCacheKeys } from "../src/storage/keys.js";
@@ -620,6 +621,15 @@ describe("test then save", () => {
     ["scope", async () => Promise.reject(new ConnectorCallError("provider_permission_denied", `scope ${CANDIDATE}`))],
     ["unreachable", async () => Promise.reject(unavailableCallError(new Error(CANDIDATE)))],
     ["unreachable", async () => Promise.reject(new ConnectorCallError("rate_limited", "slow down"))],
+    [
+      "rejected",
+      async () => Promise.reject(new ConnectorCallError("downstream_oauth_required", `relink ${CANDIDATE}`)),
+    ],
+    [
+      "failed",
+      async () => Promise.reject(new ConnectorCallError("invalid_args", `refused: access denied for ${CANDIDATE}`)),
+    ],
+    ["failed", async () => Promise.reject(new ConnectorCallError("not_found", `missing ${CANDIDATE}`))],
     ["timeout", async () => Promise.reject(new ConnectorCallError("timeout", "slow"))],
     ["timeout", (_value: string, ctx: ConnectorContext) => new Promise<never>(() => void ctx)],
     [
@@ -642,6 +652,63 @@ describe("test then save", () => {
     await expect(stored()).resolves.toEqual({ value: STORED });
     expect(await everything()).not.toContain(CANDIDATE);
     expect((await detailRow(connecta.registry, "key", vault())).verification).toBeUndefined();
+  });
+
+  it("INV-10: shows a connector's verification record only when well formed and about the current save, as outcome and time alone, and reading it writes nothing", async () => {
+    const { connecta, storage, put, vault } = await bearer(async () => ({ ok: true }));
+    const everything = async () =>
+      JSON.stringify(await Promise.all((await storage.list("")).map(async (name) => [name, await storage.get(name)])));
+    const unrecorded = await everything();
+    expect((await detailRow(connecta.registry, "key", vault())).verification).toBeUndefined();
+    expect(await everything()).toBe(unrecorded);
+    expect((await put({ value: "passing-secret-value-0000", verify: "test" })).body).toMatchObject({
+      saved: true,
+      verification: { outcome: "ok" },
+    });
+    const key = "conn:key:verification:v1";
+    expect((await storage.list("")).filter((name) => name.includes("verification"))).toEqual([key]);
+    const record = JSON.parse((await storage.get(key))!) as { outcome: string; observedAt: string; credential: string };
+    expect(Object.keys(record).sort()).toEqual(["credential", "observedAt", "outcome"]);
+    const before = await everything();
+    expect((await detailRow(connecta.registry, "key", vault())).verification).toEqual({
+      outcome: "ok",
+      observedAt: record.observedAt,
+    });
+    expect(await everything()).toBe(before);
+
+    const shown = async (stored: unknown) => {
+      await storage.set(key, typeof stored === "string" ? stored : JSON.stringify(stored));
+      return (await detailRow(connecta.registry, "key", vault())).verification;
+    };
+    const dated = (length: number) => `Fri Dec 11 2026 00:00:00 GMT+0000 (${"x".repeat(length - 36)})`;
+    expect([dated(63).length, dated(64).length]).toEqual([63, 64]);
+    expect(await shown({ ...record, message: "vendor said hello", raw: { token: "abc" } })).toEqual({
+      outcome: "ok",
+      observedAt: record.observedAt,
+    });
+    for (const outcome of ["unverified", "rejected", "scope", "unreachable", "timeout", "failed"])
+      expect(await shown({ ...record, outcome })).toEqual({ outcome, observedAt: record.observedAt });
+    expect(await shown({ ...record, observedAt: dated(63) })).toEqual({ outcome: "ok", observedAt: dated(63) });
+    for (const malformed of [
+      "not json",
+      "null",
+      "[]",
+      { ...record, outcome: "passed" },
+      { ...record, outcome: undefined },
+      { ...record, observedAt: [record.observedAt] },
+      { ...record, observedAt: Date.parse(record.observedAt) },
+      { ...record, observedAt: "yesterday" },
+      { ...record, observedAt: dated(64) },
+      { ...record, credential: "another-save" },
+      { outcome: record.outcome, observedAt: record.observedAt },
+    ])
+      expect(await shown(malformed), JSON.stringify(malformed)).toBeUndefined();
+    const connectorStorage = connecta.registry.contextFor("key", BASE).storage;
+    await storage.set(key, "not json");
+    await expect(readVerification(connectorStorage, record.credential)).resolves.toBeUndefined();
+    await expect(readVerification(connectorStorage)).resolves.toBeUndefined();
+    vi.spyOn(storage, "get").mockRejectedValue(new Error("storage offline"));
+    await expect(readVerification(connectorStorage, record.credential)).resolves.toBeUndefined();
   });
 
   it("saves anyway unverified, and a passing candidate verified", async () => {

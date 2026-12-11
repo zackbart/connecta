@@ -1,7 +1,3 @@
-// The last verification of a connector's operator-managed credential: a typed,
-// payload-free observation stored per connector and owner (the connector's
-// `ctx.storage` is already partitioned by both). Credential tests and saves
-// write it; the operator page only reads it (INV-10).
 import { classifyCallError } from "./errors.js";
 import { verificationKeys } from "./storage/keys.js";
 import type { CredentialFailureClass, CredentialTestResult, KVStorage } from "./types.js";
@@ -27,7 +23,6 @@ const OUTCOMES: ReadonlySet<unknown> = new Set([
   "timeout",
   "failed",
 ]);
-/** Each typed code that names a class; every other code is `failed`. */
 const CLASS_OF: Partial<Record<string, CredentialFailureClass>> = {
   auth_required: "rejected",
   downstream_oauth_required: "rejected",
@@ -45,7 +40,6 @@ export const credentialFailureClass = (error: unknown): CredentialFailureClass =
 export const credentialTestOutcome = (result: CredentialTestResult | undefined): "ok" | CredentialFailureClass =>
   result?.ok === true ? "ok" : FAILURES.has(result?.failure) ? result!.failure! : "failed";
 
-/** A checked copy, or undefined: nothing here trusts stored bytes. */
 function checkedVerification(value: unknown): CredentialVerification | undefined {
   const { outcome, observedAt } = (value ?? {}) as Partial<CredentialVerification>;
   return OUTCOMES.has(outcome) &&
