@@ -2586,6 +2586,21 @@ describe("sent-secret match spans and replacement", () => {
     expect(secrets.text(block.repeat(16_385))).toBe("[redacted]");
   }, 60_000);
 
+  it("confirms a long form at whichever occurrence of its self-similar prefix it follows", () => {
+    const secrets = identifier(`${"ab".repeat(128)}-tail-0001`);
+    expect(secrets.text(`<${"ab".repeat(200)}-tail-0001>`)).toBe(`<${"ab".repeat(72)}[redacted]>`);
+    expect(secrets.text(`<${"ab".repeat(200)}-tail-0002>`)).toBe(`<${"ab".repeat(200)}-tail-0002>`);
+  });
+
+  it("withholds serialized JSON whole when the work left cannot pay for its token check", () => {
+    const secrets = credential("1234,5678");
+    secrets.arguments({ v: "qq" }, { type: "object", properties: { v: { writeOnly: true } } });
+    expect(secrets.redact({ a: `[${".".repeat(67_108_831)}`, b: "[1234,5678]" })).toEqual({
+      a: "[redacted]",
+      b: "[redacted]",
+    });
+  }, 60_000);
+
   it("extends one run of checks over prefix occurrences exactly 256 units apart", () => {
     const prefix = noise(256, 17);
     const text = prefix.repeat(16_385);
