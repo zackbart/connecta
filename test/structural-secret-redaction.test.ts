@@ -410,6 +410,21 @@ it("INV-5: consent preserves the bound client_id while refusing echoes elsewhere
   await expect(provider.redirectToAuthorization(echoedSecret)).rejects.toMatchObject({ code: "connector_call_failed" });
 });
 
+it("INV-5: consent exempts a lone client_id only when it is the bound client", async () => {
+  const storage = memoryStorage();
+  const secret = "confidential-secret";
+  await seedGrant(storage, {
+    issuer: ISSUER,
+    client: { value: { client_id: "crm-client", client_secret: secret } },
+    discovery: { ...discovery },
+  });
+  const url = new URL(`${ISSUER}/authorize?state=client-identity`);
+  url.searchParams.set("client_id", secret);
+  await expect(sealedProvider(storage).redirectToAuthorization(url)).rejects.toMatchObject({
+    code: "connector_call_failed",
+  });
+});
+
 it.each(encodedUrls)(
   "INV-5: refuses %s discovery echoes after invalid_grant before persistence or later consent",
   async (_kind, token, endpoint) => {

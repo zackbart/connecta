@@ -7,8 +7,6 @@ import { oauthConnectKeys } from "./storage/keys.js";
 import type { KVStorage } from "./types.js";
 
 const HANDOFF_TTL_MS = 15 * 60_000;
-// A flow can issue a link until its ten-minute retry state ends, and that link lives
-// fifteen more, so a reset's record outlives every link that could repeat it.
 const FLOW_RESET_EXPIRY = { ttlSeconds: 30 * 60 };
 const INTERACTIVE_OAUTH_REQUIRED =
   "An interactive provider (Clerk or Cloudflare Access) is required to connect OAuth connectors.";
@@ -25,8 +23,6 @@ interface Handoff {
   flow?: string;
 }
 
-// Length-prefixed fields avoid JSON keys and escaping without reserving any
-// character in an identity. This is an opaque wire encoding, not encryption.
 function encodeHandoff(h: Handoff): string {
   return [
     h.connector,
@@ -210,8 +206,6 @@ const oauthConnectLinkNative = /* @__PURE__ */ registerAuth(
       const payload = opaque
         ? `v4.${encodeSegment(yield* upwardStep(authInvoke<string>(vault, "seal", [connectorId, "connecta:connect-link:v4", compact])))}`
         : `v3.${encodeSegment(compact)}`;
-      // Preserve the vault's entire signature and its representation, including
-      // custom vaults, while keeping every URL segment unpadded base64url.
       const signature = encodeSegment(yield* upwardStep(authInvoke<string>(vault, "signOAuthHandoff", [payload])));
       const token = `${payload}.${signature}`;
       const url = new URL(`/connect/${connectorId}`, baseUrl);
@@ -339,8 +333,6 @@ function* signedHandoff(opts: ServerOptions, baseUrl: string, connectorId: strin
           : decoded,
       );
     } else {
-      // Keep pre-upgrade JSON and sealed v2 links until their original expiry.
-      // Authenticate their exact original text; never normalize before verifying.
       const [payload, signature, ...rest] = parts;
       if (!payload || !signature || rest.length) return null;
       if (
@@ -360,7 +352,6 @@ function* signedHandoff(opts: ServerOptions, baseUrl: string, connectorId: strin
             )
           : atob(payload),
       );
-      // A retired predecessor binding: nothing here can honor it, so it must not be ignored.
       if ("after" in h) return null;
     }
     const connector = opts.registry.getConnector(connectorId);
@@ -444,8 +435,6 @@ const finishOAuthConnectStartNative = /* @__PURE__ */ registerAuth(
   function (opts: ServerOptions, handoff: Handoff, outcome: "started" | "failed") {
     return authFlow<boolean>(function* () {
       const storage = opts.registry.contextFor(handoff.connector, handoff.origin).storage;
-      // Settled first, and whatever the link's expiry: a finished link proves its flow's
-      // reset finished, and only the visitor who claimed a reset can find it still claimed.
       if (handoff.force)
         yield* upwardStep(
           authStorage<boolean>(storage, "compareAndSet", [

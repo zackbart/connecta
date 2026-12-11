@@ -1,6 +1,3 @@
-// Consent flow records for KvOAuthProvider: the consent's state and verifier,
-// its flow record and binding, the authorization URL it hands out, and the
-// callback's single code exchange.
 import { bytesToHex, sha256Hex } from "../../bytes.js";
 import type { OAuthClientInformationMixed, OAuthDiscoveryState, OAuthTokens } from "@modelcontextprotocol/client";
 import { Effect } from "effect";
@@ -106,15 +103,6 @@ export async function oauthStateDigest(state: string): Promise<string> {
   return sha256Hex(state);
 }
 const FLOW_VERSION = 1;
-/**
- * How long a pending authorization URL may be handed out again instead of
- * starting a fresh flow. The authorization server's half of it expires: a
- * pushed request URI lives seconds to minutes (RFC 9126), and login
- * transactions are commonly held for minutes. Past this age a reissued URL
- * more likely lands on an expired session than on consent, and a fresh start
- * costs one authorization request, not a registration. It sits inside the
- * flow record's fifteen minutes.
- */
 const PENDING_AUTHORIZATION_MAX_AGE_MS = 10 * 60 * 1000;
 
 export interface FlowBinding {
@@ -188,15 +176,11 @@ interface StoredFlow {
   connectaOAuthFlow: typeof FLOW_VERSION;
   epoch: string;
   at: number;
-  /** Ciphertext of the consent's binding, URL and verifier. */
   record?: string;
-  /** Without a sealer: the binding minus URL secrets, and the verifier. */
   binding?: FlowBinding;
   verifier?: string;
   consumed?: true;
-  /** A record written before `record`: the plaintext consent URL. */
   url?: string;
-  /** A record written before `record`: the verifier is ciphertext. */
   sealed?: true;
 }
 
@@ -217,9 +201,6 @@ export const consentMethods = {
             }),
           ])) as string;
         } else {
-          // No key to protect it with: keep only what the callback must read.
-          // The consent URL is the first thing to go, so a repeated start mints
-          // a fresh consent rather than handing this one back.
           if (binding) stored.binding = withoutUrlSecrets(binding);
           if (verifier !== undefined) stored.verifier = verifier;
         }
@@ -347,9 +328,6 @@ export const consentMethods = {
         const configured = this.configuredAuthorizationBinding();
         if (configured?.issuer !== undefined) {
           const issuer = configured.issuer;
-          // Static adapters do not save discovery or client configuration. Publish
-          // their server identity before consent so a changed endpoint fences the
-          // old grant before any code exchange can leave.
           (yield authInvoke(this, "updateGrant", [
             (grant: Grant) => (grant.body.issuer === issuer ? undefined : this.withIssuer(grant, { issuer })),
           ])) as boolean;
@@ -604,8 +582,6 @@ export const consentMethods = {
         ) {
           throw this.flowSuperseded();
         }
-        // Opening ciphertext may yield. Re-read the exact record after opening,
-        // then check and send in the same reaction, without another await.
         return (yield authInvoke(this, "wait", [
           authMethod(() => {
             return authThen(
@@ -647,9 +623,6 @@ export const consentMethods = {
             }),
           ])) as string | null;
           const spent = storedRefreshSpent(resolution);
-          // Observing the exact resolved storage write before consent completion
-          // proves their order without comparing isolate clocks. A consent that
-          // saw outstanding/ambiguous cannot become eligible on a delayed save.
           if (spent?.state === "resolved") this.exchangeConsent = { digest, resolution: resolution! };
         } catch {
           if (this.signal?.aborted) throw aborted(this.signal);
@@ -673,9 +646,7 @@ export const consentMethods = {
             if (plainObject(flow) && flow.epoch === live) continue;
             (yield authStorage(this.storage, "compareAndSet", [key, raw, null])) as boolean;
           }
-        } catch {
-          // Hygiene only: the epoch, not this, fences a stale consent.
-        }
+        } catch {}
       }.bind(this),
     );
   },

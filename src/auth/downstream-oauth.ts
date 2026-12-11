@@ -50,7 +50,6 @@ export {
 } from "./downstream-oauth/refresh-coordinator.js";
 export { codeExchangeResponse, OAuthCallbackClaimedError, oauthStateDigest } from "./downstream-oauth/consent.js";
 
-/** RFC 6749 section 3.3: one or more scope tokens, separated by single spaces. */
 const OAUTH_SCOPE = /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/;
 
 /** Refuse, at construction, a configured scope no authorization server could parse. */
@@ -71,7 +70,6 @@ export function authorizingContext(ctx: ConnectorContext): ConnectorContext {
   return deriveContext(ctx, { allowAuthorization: true });
 }
 
-/** A local destination guard proved that no OAuth HTTP request left. */
 export { OAuthRequestNotSentError } from "./oauth-request-not-sent.js";
 
 /**
@@ -250,8 +248,6 @@ export class KvOAuthProvider implements OAuthClientProvider {
    * null explicitly selects coordinator/reset ownership, never the caller. */
   declare private wait: <T>(work: () => Promise<T>, signal?: AbortSignal | null | undefined) => Promise<T>;
 
-  // --- the grant record ---------------------------------------------------
-
   /** The grant's additional authenticated data: record and epoch. */
   grantLabel(epoch: string): string {
     return `${GRANT}:${epoch}`;
@@ -354,8 +350,6 @@ export class KvOAuthProvider implements OAuthClientProvider {
     return issuer === null ? binding?.issRequired !== true : this.flowValue(issuer) === this.flowValue(binding?.issuer);
   }
 
-  // --- flow records ---------------------------------------------------------
-
   flowLabel(key: string, epoch: string): string {
     return `${key}:${epoch}`;
   }
@@ -382,8 +376,6 @@ export class KvOAuthProvider implements OAuthClientProvider {
       })
     | undefined
   >;
-
-  // --- flows and epochs -----------------------------------------------------
 
   /** The live epoch; an owner with no grant yet has the initial one. */
   declare liveEpoch: () => Promise<string>;
@@ -461,17 +453,11 @@ export class KvOAuthProvider implements OAuthClientProvider {
    * any dispatched failure requires consent because its token is spent.
    */
   authorizationRefused(): Error {
-    // The SDK catches a refresh cancellation and falls back to consent. Keep
-    // the ended caller's own reason instead of turning it into an auth verdict.
     if (this.signal?.aborted) throw aborted(this.signal);
     const failure = this.refreshFailure;
     if (failure?.kind === "contended") return this.refreshContended();
-    // Only the class reaches callers: remoteMcp replaces this error with its own
-    // typed auth error, so this text keeps the meta name.
     return new UnauthorizedError(`Authorization required. Use ${META_ROUTES.authorize} or Connect to start consent.`);
   }
-
-  // --- the SDK's hooks --------------------------------------------------------
 
   declare clientInformation: (ctx?: OAuthClientInformationContext) => Promise<OAuthClientInformationMixed | undefined>;
 
@@ -485,10 +471,6 @@ export class KvOAuthProvider implements OAuthClientProvider {
   /** Intake and saved URLs share a guard. Include the current grant's secrets
    * so a fresh request can reject an older cache before sending credentials. */
   assertCredentialFree(value: unknown, body: GrantBody, consentUrl = false): void {
-    // OAuth intentionally puts its public client identity in consent. Exempt
-    // only that parameter when it equals the bound/configured client, leaving
-    // every other occurrence subject to the credential check. The URL itself
-    // is never changed, only this matching view.
     if (consentUrl && typeof value === "string") {
       const url = new URL(value);
       const clientId =
@@ -646,8 +628,6 @@ export class KvOAuthProvider implements OAuthClientProvider {
    */
   declare invalidateCredentials: (scope: "all" | "client" | "tokens" | "verifier" | "discovery") => Promise<void>;
 
-  // --- refresh, for the coordinator ---------------------------------------------
-
   /**
    * @internal How the refresh this provider owned or joined failed; undefined
    * clears it. The hooks the SDK calls next (`state`, `saveCodeVerifier`,
@@ -735,8 +715,6 @@ export class KvOAuthProvider implements OAuthClientProvider {
     signal?: AbortSignal,
   ) => Promise<void>;
 
-  // --- restart and disconnect ---------------------------------------------------
-
   /**
    * Replace the epoch, by one compare-and-set: the grant goes with it, and
    * every flow bound to the old epoch fails at its next read or write. A
@@ -805,8 +783,6 @@ export class KvOAuthProvider implements OAuthClientProvider {
       typeof clientId !== "string" ||
       client.registrationPath === "cimd" ||
       client.registrationPath === "static" ||
-      // Legacy records have no mechanism field: retain their conservative
-      // URL-client refusal, but never reinterpret a recorded DCR identity.
       (client.registrationPath === undefined && clientId === this.clientMetadataUrl) ||
       this.clientOptions?.client !== undefined ||
       (typeof expiresAt === "number" && expiresAt > 0 && expiresAt * 1000 <= Date.now()) ||
