@@ -1949,3 +1949,52 @@ describe("INV-5: private values match by length tier", () => {
       ]);
   });
 });
+
+describe("INV-5: a private value the set cannot register withholds what could hold it", () => {
+  const submitted = (values: unknown[]) => {
+    const secrets = new SentSecrets();
+    secrets.arguments(
+      Object.fromEntries(values.map((value, index) => [`p${index}`, value])),
+      { type: "object", properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])) },
+    );
+    return secrets;
+  };
+  const LEAVES = ["", "x", "zy", "ab-", "1234567", "ordinary"];
+  const each = (secrets: SentSecrets, mode?: "envelope") => LEAVES.map((leaf) => secrets.redact(leaf, mode));
+
+  it("registers forms up to 524,288 units in all, and refuses the first form past them", () => {
+    const fits = submitted(["g".repeat(224_691), "gg"]);
+    expect(each(fits)).toEqual(LEAVES);
+    const over = submitted(["g".repeat(224_682), "gggggggg"]);
+    expect(each(over)).toEqual(["", "x", "zy", "ab-", "1234567", "[redacted]"]);
+    expect(each(over, "envelope")).toEqual(LEAVES);
+    const tiny = submitted(["g".repeat(224_688), "gggggg", "gh"]);
+    expect(each(tiny)).toEqual(["", "x", "zy", "[redacted]", "[redacted]", "[redacted]"]);
+  });
+
+  it("registers up to 4,096 argument nodes and withholds every payload text once a call submits more", () => {
+    const strings = (count: number) => Array.from({ length: count }, () => "qq");
+    expect(each(submitted([strings(4_095)]))).toEqual(LEAVES);
+    expect(each(submitted([strings(4_096)]))).toEqual(["", ...LEAVES.slice(1).map(() => "[redacted]")]);
+    expect(each(submitted([strings(4_096)]), "envelope")).toEqual(LEAVES);
+  });
+
+  it("registers arguments nested 32 deep and withholds every payload text once they nest deeper", () => {
+    const nest = (depth: number): unknown => (depth ? [nest(depth - 1)] : "qq");
+    expect(each(submitted([nest(32)]))).toEqual(LEAVES);
+    expect(each(submitted([nest(33)]))).toEqual(["", ...LEAVES.slice(1).map(() => "[redacted]")]);
+  });
+
+  it("withholds adjacent short leaves that together reach the limit, and a leaf at the limit alone", () => {
+    const over = submitted(["g".repeat(224_682), "gggggggg"]);
+    expect(over.redact({ a: "abc", b: "def", c: "gh" })).toEqual({ a: "[redacted]", b: "[redacted]", c: "[redacted]" });
+    expect(over.redact({ a: "abc", b: "defg" })).toEqual({ a: "abc", b: "defg" });
+    expect(over.redact({ a: "ordinary", b: "x" })).toEqual({ a: "[redacted]", b: "x" });
+    expect(over.redact({ a: "x", b: "ordinary", c: "yz", d: "abcdef" })).toEqual({
+      a: "x",
+      b: "[redacted]",
+      c: "[redacted]",
+      d: "[redacted]",
+    });
+  });
+});
