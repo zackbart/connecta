@@ -1863,6 +1863,32 @@ describe("api() oauth early renewal", () => {
     expect(refreshes(provider)).toBe(2);
   });
 
+  it("INV-9: each invocation renews a due token, even one an earlier invocation of its program renewed", async () => {
+    const storage = memoryStorage();
+    const provider = fakeProvider();
+    install(provider);
+    const connector = ccb({ tools });
+    const registry = makeRegistry([connector], { storage });
+    provider.control.lifetime = 30;
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    const execute = createExecuteTool(
+      registry,
+      BASE,
+      scriptedExecutor(async (fns) => {
+        await fns.call!("ccb.post_note", {});
+        await fns.call!("ccb.post_note", {});
+        return "done";
+      }),
+      silentLogger,
+      undefined,
+      { readOnly: false },
+    );
+    const result = (await execute({ code: "async () => null" })).structuredContent as Record<string, unknown>;
+    expect(result.error).toBeUndefined();
+    expect(refreshes(provider)).toBe(2);
+    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-2", "Bearer access-alice-3"]);
+  });
+
   it("INV-9: a long handler renews another isolate's later rotation once it comes due", async () => {
     const clock = shiftedClock();
     const storage = memoryStorage();
