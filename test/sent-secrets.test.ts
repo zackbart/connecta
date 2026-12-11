@@ -2469,6 +2469,10 @@ describe("sent-secret match spans and replacement", () => {
       "x-api-key: [redacted]\r\nbody [redacted]\r\nnext",
     );
     expect(secrets.text("x-api-key:\nordinary words\nZq7Lm5Np3Rt8")).toBe("x-api-key:\n[redacted]\n[redacted]");
+    expect(credential("Zq7Lm5\nNp3Rt8").text("x-api-key: Zq7Lm5\nNp3Rt8 tail\nnext")).toBe(
+      "x-api-key: [redacted]\nnext",
+    );
+    expect(credential("Zq7Lm5\nNp3Rt8").text("note: Zq7Lm5\nNp3Rt8 tail\nnext")).toBe("note: [redacted] tail\nnext");
   });
 
   it("replaces a match across joined pieces in each piece it touches, keeping every other piece", () => {
@@ -2493,7 +2497,7 @@ describe("sent-secret match spans and replacement", () => {
     expect(credential('ab":"cdefgh').redact({ v: '{"ab":"cdefgh"}' })).toEqual({ v: "[redacted]" });
     expect(credential("Zq7Lm5Np3").redact({ v: '["x\\" Zq7Lm5Np3 y"]' })).toEqual({ v: '["x\\" [redacted] y"]' });
     expect(credential("14159265358").redact({ v: "[3.14159265358]" })).toEqual({ v: '["[redacted]"]' });
-    expect(credential("1.5e+300").redact({ v: "[-1.5e+300]" })).toEqual({ v: '["[redacted]"]' });
+    expect(credential("-1.5e+300").redact({ v: "[-1.5e+300]" })).toEqual({ v: '["[redacted]"]' });
   });
 
   it("keeps an empty piece empty among short pieces withheld together", () => {
