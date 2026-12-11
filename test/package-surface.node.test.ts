@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -193,6 +194,112 @@ describe("public package boundary", () => {
     }
   });
 
+  it.each([
+    ["node16", { module: ts.ModuleKind.Node16, moduleResolution: ts.ModuleResolutionKind.Node16 }, true],
+    ["nodenext", { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext }, true],
+    ["bundler", { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler }, true],
+    [
+      "bundler with workerd and worker",
+      {
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        customConditions: ["workerd", "worker"],
+      },
+      false,
+    ],
+    [
+      "bundler with workerd",
+      { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, customConditions: ["workerd"] },
+      false,
+    ],
+    [
+      "bundler with worker",
+      { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, customConditions: ["worker"] },
+      false,
+    ],
+  ] as const)("gives the deadbolt subpath types under %s resolution only when Node can load it", (_, options, resolves) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "connecta-deadbolt-types-")));
+    try {
+      const installed = join(dir, "node_modules", "@zackbart", "connecta");
+      mkdirSync(join(installed, "dist"), { recursive: true });
+      writeFileSync(
+        join(installed, "package.json"),
+        JSON.stringify({
+          name: "@zackbart/connecta",
+          type: "module",
+          exports: { "./deadbolt": packageJson.exports?.["./deadbolt"] },
+        }),
+      );
+      writeFileSync(join(installed, "dist", "deadbolt.d.ts"), "export declare function deadboltSource(): void;\n");
+      writeFileSync(join(installed, "dist", "deadbolt.js"), "export function deadboltSource() {}\n");
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+      const resolved = ts.resolveModuleName(
+        "@zackbart/connecta/deadbolt",
+        join(dir, "index.ts"),
+        { ...options, strict: true, noEmit: true, types: [] },
+        ts.sys,
+      ).resolvedModule?.resolvedFileName;
+      if (resolves) expect(resolved).toBe(join(installed, "dist", "deadbolt.d.ts"));
+      else expect(resolved).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("exports ConfigError from the root as the class every subpath throws for invalid options", async () => {
+    expect(Object.keys(await import("../src/index.js"))).toContain("ConfigError");
+    const { ConfigError, memoryStorage } = await import("../src/index.js");
+    const { AccessTokenManager } = await import("../src/access-tokens.js");
+    const { googleServiceAccountToken } = await import("../src/google.js");
+    expect(new ConfigError("bad")).toBeInstanceOf(TypeError);
+    const throwers: Array<[string, () => unknown]> = [
+      ["deadbolt", () => deadbolt.deadboltSource(undefined as never)],
+      ["sqlite", () => sqlite.sqliteActivityStore(sqlite.openSqlite(":memory:"), { retentionDays: 0 })],
+      ["github-skills", () => githubSkillsModule.githubSkills("docs", undefined as never)],
+      ["google", () => googleServiceAccountToken({ scopes: [] } as never)],
+      ["auth/access-tokens", () => new AccessTokenManager(memoryStorage(), { agents: [{} as never] })],
+    ];
+    for (const [entry, run] of throwers) {
+      let caught: unknown;
+      try {
+        run();
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, entry).toBeInstanceOf(ConfigError);
+      expect((caught as Error).name, entry).toBe("ConfigError");
+    }
+  });
+
+  it("exports the option and helper types its public signatures use from the same entry", () => {
+    const expected: Record<string, string[]> = {
+      ".": ["RetryVerdict", "UnavailableDetails", "CredentialSnapshot", "ConnectorCallError", "CredentialVault"],
+      "./credentials": ["CredentialSnapshot", "CredentialVault"],
+      "./worker": ["WorkerExecutorOptions", "workerExecutor"],
+      "./d1": ["D1StatementBinding", "D1DatabaseBinding"],
+      "./auth/access-tokens": ["AccessTokensOptions", "accessTokens"],
+    };
+    const files = Object.keys(expected).map((entry) => {
+      const target = /"\.\/dist\/([^"]+)\.js"/.exec(JSON.stringify(packageJson.exports?.[entry]))?.[1];
+      expect(target, entry).toBeDefined();
+      return join(ROOT, "src", `${target}.ts`);
+    });
+    const program = ts.createProgram(files, {
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      target: ts.ScriptTarget.ES2022,
+      noEmit: true,
+      skipLibCheck: true,
+      types: [],
+    });
+    const checker = program.getTypeChecker();
+    for (const [index, [entry, names]] of Object.entries(expected).entries()) {
+      const module = checker.getSymbolAtLocation(program.getSourceFile(files[index]!)!)!;
+      const exported = checker.getExportsOfModule(module).map((symbol) => symbol.name);
+      expect(names.filter((name) => !exported.includes(name)), entry).toEqual([]);
+    }
+  }, 120_000);
+
   it("publishes githubSkills only from its own subpath", async () => {
     expect(Object.keys(githubSkillsModule).sort()).toEqual(["MAX_GITHUB_SKILL_FILE_BYTES", "githubSkills"]);
     expect(packageJson.exports).toHaveProperty("./github-skills");
@@ -278,7 +385,10 @@ describe("public package boundary", () => {
     expect(packageJson.files).toContain("examples/worker");
     const targets = Object.entries(packageJson.exports ?? {})
       .filter(([subpath]) => subpath !== "./package.json")
-      .flatMap(([, entry]) => (typeof entry === "string" ? [entry] : Object.values(entry as Record<string, string>)));
+      .flatMap(([, entry]) =>
+        typeof entry === "string" ? [entry] : Object.values(entry as Record<string, string | null>),
+      )
+      .filter((target) => target !== null);
     expect(targets.length).toBeGreaterThan(0);
     for (const target of targets) {
       expect(target, `${target} resolves outside dist/`).toMatch(/^\.\/dist\//);
