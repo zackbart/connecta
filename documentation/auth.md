@@ -295,7 +295,7 @@ Rules:
   names a source the deployment no longer configures, a reference its source
   no longer admits, or sits on a personal credential. A status
   probe or catalog read that sends the credential does resolve it, so a
-  locked store fails that connector's discovery as well as its calls, and a
+  locked store fails that connector's discovery and its calls, and a
   rotated value moves the connector to a fresh catalog partition.
 - The operator page shows a bound field as its source title and reference,
   never a masked value. A last verification of a bound credential is shown
@@ -1993,11 +1993,11 @@ result `format`, outcome booleans (`isError`, `ok`, `retryable`, `truncated`,
 errors, `DOMException`, `AbortError`, `TimeoutError`, Connecta's and the pinned
 MCP SDK's classes). Any other error `name`, field, or accessor answer is checked
 joined with its neighbours and replaced whole on a match, and a matching typed
-number on an error is dropped. Relay states and connect links Connecta minted
-are kept whole. An input key Connecta puts in a prompt it returns, such as
+number on an error is dropped. Relay states, and connect links Connecta minted
+when `publicUrl` is set, are kept whole. An input key Connecta puts in a prompt it returns, such as
 `connecta_auth` or `downstream/crm/0`, stays a key in that response, so a client
 answers under the key it was shown. The same text anywhere else, as a value,
-inside a string, or as part of a longer key, is still checked, and a response
+in a string, or in a longer key, is still checked, and a response
 without that prompt exempts nothing. The agent-facing pass over Connecta's own
 envelopes repeats every check except short private values. A JSON-RPC response's
 own `id`, in a batch too, keeps the caller's value; an `id` anywhere else is
@@ -3083,7 +3083,7 @@ address suffix.
 | No entry for this person | Nothing; nothing revoked                          | 403 `account_not_listed`, asking for an operator               |
 | `identify` threw         | Nothing; nothing revoked                          | 502 `account_unverified`                                       |
 
-The page never names the account actually used, and the log names neither.
+The page never names the account used, and the log names neither.
 The label lives in the sealed grant, survives refresh, is removed with the
 tokens, and is replaced at every code exchange, so each reconnect is checked again. Status reports it as
 `ConnectorStatus.account` while `ok`, and the member page and Connection tab

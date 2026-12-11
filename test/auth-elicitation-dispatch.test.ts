@@ -34,6 +34,8 @@ function setup(
     program?: (call: (address: string, args: unknown) => Promise<unknown>) => Promise<unknown>;
     urlElicitation?: boolean;
     logs?: string[];
+    publicUrl?: null;
+    requestOrigin?: string;
   } = {},
 ) {
   const storage = memoryStorage();
@@ -43,7 +45,7 @@ function setup(
     connectors,
     storage,
     vault,
-    publicUrl: BASE,
+    ...(options.publicUrl === null ? {} : { publicUrl: BASE }),
     logger: "silent",
     auth: [fakeClerkAuth({ token: "alice", userId: "alice" })],
     ...(options.catalogTtlSeconds === undefined ? {} : { discovery: { catalogTtlSeconds: options.catalogTtlSeconds } }),
@@ -81,16 +83,20 @@ function setup(
           : name === "authorize_connector"
             ? { connector: "service" }
             : { address, args: {}, ...extra };
-    const request = mcpRpc("tools/call", {
-      name,
-      arguments: args,
-      ...(state ? { requestState: state, inputResponses } : {}),
-      _meta: {
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities":
-          options.urlElicitation === false ? {} : { elicitation: { url: {} } },
+    const request = mcpRpc(
+      "tools/call",
+      {
+        name,
+        arguments: args,
+        ...(state ? { requestState: state, inputResponses } : {}),
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities":
+            options.urlElicitation === false ? {} : { elicitation: { url: {} } },
+        },
       },
-    });
+      { baseUrl: options.requestOrigin ?? BASE },
+    );
     request.headers.set("MCP-Protocol-Version", "2026-07-28");
     request.headers.set("Mcp-Method", "tools/call");
     request.headers.set("Mcp-Name", name);
@@ -124,6 +130,8 @@ function apiFlow(
     extraReads?: string[];
     program?: (call: (address: string, args: unknown) => Promise<unknown>) => Promise<unknown>;
     logs?: string[];
+    urlElicitation?: boolean;
+    origin?: string;
   } = {},
 ) {
   let items = 0;
@@ -186,6 +194,8 @@ function apiFlow(
     ...setup(connector, {
       ...(options.program ? { program: options.program } : {}),
       ...(options.logs ? { logs: options.logs } : {}),
+      ...(options.urlElicitation === undefined ? {} : { urlElicitation: options.urlElicitation }),
+      ...(options.origin ? { publicUrl: null, requestOrigin: options.origin } : {}),
     }),
     sends,
     items: () => items,
@@ -239,7 +249,7 @@ function caughtOr(caught: boolean, run: () => Promise<unknown>): Promise<unknown
   });
 }
 
-function remoteReadFlow(program: boolean, urlElicitation = true, caught = false) {
+function remoteReadFlow(program: boolean, urlElicitation = true, caught = false, token?: string) {
   let readOnly = true;
   let listingFails = false;
   let authFails = true;
@@ -281,7 +291,11 @@ function remoteReadFlow(program: boolean, urlElicitation = true, caught = false)
           : { content: [{ type: "text", text: "{}" }] };
     return Response.json({ jsonrpc: "2.0", id: message.id, result });
   });
-  const connector = remoteMcp("service", { url: `${API}/mcp`, versionNegotiation: "legacy" });
+  const connector = remoteMcp("service", {
+    url: `${API}/mcp`,
+    versionNegotiation: "legacy",
+    ...(token ? { auth: { type: "request" as const, token: async () => token } } : {}),
+  });
   connector.startAuth = async () => ({
     state: "auth_required",
     authorizationUrl: "https://auth.service.test/authorize",
@@ -583,6 +597,106 @@ describe("auth recovery invocation eligibility", () => {
     expect(first.inputRequests.connecta_auth.params.url).toMatch(
       /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/,
     );
+  });
+
+  const MINTED_LINK = /^https:\/\/connecta\.test\/connect\/service\?h=a{25}[a-z2-7]$/;
+  const LINK_TEXT = [
+    ["a path segment", "/connect/service"],
+    ["a substring", "nnecta.test/conn"],
+    ["the state parameter", "ice?h=aaaaaa"],
+    ["the state value", "aaaaaaaaaaaa"],
+  ] as const;
+  const LINK_EXITS = {
+    "a write that entered before the auth failure": async (secret: string) => {
+      const flow = apiFlow({ accessToken: secret });
+      await flow.connect();
+      return { flow, result: await flow.rpc() };
+    },
+    "the authorization handoff on an auth error": async (secret: string) => {
+      const flow = apiFlow({ accessToken: secret, urlElicitation: false });
+      await flow.connect();
+      return { flow, result: await flow.rpc("call_tool", undefined, "service.read") };
+    },
+    "an entered read whose classification changed": async (secret: string) => {
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const flow = remoteReadFlow(false, true, false, secret);
+      const first = await flow.request();
+      expect(first.resultType).toBe("input_required");
+      now += 1100;
+      flow.change({ authFails: false, readOnly: false });
+      const result = await flow.request(first.requestState);
+      expect(result.structuredContent.error.code).toBe("auth_replay_refused");
+      return { flow, result };
+    },
+  };
+
+  function predictableLinkIds() {
+    const random = crypto.getRandomValues.bind(crypto);
+    let minted = 0;
+    vi.spyOn(crypto, "getRandomValues").mockImplementation(((array: Uint8Array) => {
+      if (!(array instanceof Uint8Array) || array.length !== 16) return random(array);
+      array.fill(0);
+      array[15] = ++minted;
+      return array;
+    }) as typeof crypto.getRandomValues);
+  }
+
+  async function expectWorkingLink(app: ReturnType<typeof setup>["app"], result: any) {
+    const error = result.structuredContent.error;
+    expect(error.authorizationUrl).toMatch(MINTED_LINK);
+    expect(JSON.parse(result.content[0].text).error.authorizationUrl).toBe(error.authorizationUrl);
+    if (error.nextAction?.url !== undefined) expect(error.nextAction.url).toBe(error.authorizationUrl);
+    const opened = await app.fetch(new Request(error.authorizationUrl, { headers: { Cookie: "__session=alice" } }));
+    expect(opened.status).toBe(302);
+    expect(new URL(opened.headers.get("Location")!).pathname).toBe("/connectors/service");
+  }
+
+  describe.each(Object.entries(LINK_EXITS))("INV-5: the connect link on %s", (_exit, run) => {
+    it.each(LINK_TEXT)("arrives as minted when a credential the request sent is %s of it", async (_part, secret) => {
+      predictableLinkIds();
+      const { flow, result } = await run(secret);
+      await expectWorkingLink(flow.app, result);
+      expect(JSON.stringify(result)).not.toContain("[redacted]");
+    });
+  });
+
+  it.each([true, false])(
+    "INV-5: a program's own text beside the connect link stays redacted (URL elicitation %s)",
+    async (urlElicitation) => {
+      predictableLinkIds();
+      const secret = "nnecta.test/conn";
+      const flow = apiFlow({
+        accessToken: secret,
+        urlElicitation,
+        ...(urlElicitation ? {} : { program: (call) => call("service.read", {}) }),
+        logs: [`sent ${secret}`, `https://connecta.test/connect/service?h=${"a".repeat(25)}e`, `${BASE}/co${secret}`],
+      });
+      await flow.connect();
+      const result = await flow.rpc("execute_code");
+      await expectWorkingLink(flow.app, result);
+      expect(result.structuredContent.error.authorizationUrl).toBe(
+        `https://connecta.test/connect/service?h=${"a".repeat(25)}e`,
+      );
+      expect(result.structuredContent.logs).toBe(
+        "sent [redacted]\nhttps://co[redacted]ect/service?h=aaaaaaaaaaaaaaaaaaaaaaaaae\nhttps://co[redacted]",
+      );
+      expect(JSON.stringify(result).replaceAll(result.structuredContent.error.authorizationUrl, "")).not.toContain(
+        secret,
+      );
+    },
+  );
+
+  it("INV-5: a connect link whose origin came from the request is checked like any other text", async () => {
+    predictableLinkIds();
+    const secret = "tenant-0123.example";
+    const flow = apiFlow({ accessToken: secret, urlElicitation: false, origin: `https://${secret}` });
+    await flow.connect();
+    const result = await flow.rpc("call_tool", undefined, "service.read");
+    expect(result.structuredContent.error.authorizationUrl).toMatch(
+      /^https:\/\/\[redacted\]\/connect\/service\?h=a{25}[a-z2-7]$/,
+    );
+    expect(JSON.stringify(result)).not.toContain(secret);
   });
 
   it.each(["connecta.test/0123456789abcdef", "eyJhbGciOi.connecta.c2lnbmF0dXJlLXBhcnQ", "connecta", "connecta_auth"])(
