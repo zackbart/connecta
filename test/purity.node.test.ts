@@ -419,3 +419,79 @@ describe("QuickJS child import purity", () => {
     }
   });
 });
+
+describe("request read memo consumers", { timeout: 30_000 }, () => {
+  const MEMO_HANDLES: Readonly<Record<string, readonly string[]>> = {
+    "runtime/request-reads.ts": ["RequestReads"],
+    "runtime/request-scope.ts": ["ownerReads", "requestReads"],
+    "runtime/call.ts": ["viewReads"],
+    "credential-reads.ts": ["credentialReads", "readStoredCredential", "registerCredentialReads"],
+  };
+  const REVIEWED_CONSUMERS: Readonly<Record<string, readonly string[]>> = {
+    "catalog-cache.ts": ["RequestReads", "ownerReads"],
+    "catalog-service.ts": ["requestReads"],
+    "connector-status.ts": ["requestReads"],
+    "connectors/negotiation-cache.ts": ["viewReads"],
+    "credential-reads.ts": ["RequestReads"],
+    "credentials.ts": ["RequestReads", "registerCredentialReads"],
+    "registry.ts": ["readStoredCredential", "requestReads"],
+    "routes/ui-data.ts": ["credentialReads", "requestReads"],
+    "runtime/call.ts": ["RequestReads", "requestReads"],
+    "runtime/request-scope.ts": ["RequestReads", "retained.reads"],
+  };
+  const fromSrc = (file: string) => file.slice(SRC.length + 1);
+  const NAMES_A_HOME = /["'][^"']*\b(?:request-reads|request-scope|call|credential-reads)\.js["']/;
+  const RETAINED_READS = /\bretained\s*\??\.\s*reads\b/;
+
+  const leftmost = (name: ts.EntityName): string => (ts.isIdentifier(name) ? name.text : leftmost(name.left));
+
+  function memoHandlesTaken(file: string): string[] {
+    const taken: string[] = [];
+    if (RETAINED_READS.test(sourceOf(file)) && RETAINED_READS.test(codeOnly(file))) taken.push("retained.reads");
+    if (!NAMES_A_HOME.test(sourceOf(file))) return taken;
+    const handlesOf = (spec: string) =>
+      spec.startsWith(".") ? MEMO_HANDLES[fromSrc(resolve(dirname(file), spec).replace(/\.js$/, ".ts"))] : undefined;
+    const take = (handles: readonly string[], names: readonly string[] | "every") => {
+      for (const name of names === "every" ? handles : names) if (handles.includes(name)) taken.push(name);
+    };
+    const parsed = ts.createSourceFile(file, sourceOf(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const visit = (node: ts.Node) => {
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+        const handles = ts.isStringLiteral(node.moduleSpecifier) ? handlesOf(node.moduleSpecifier.text) : undefined;
+        const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
+        if (handles)
+          take(
+            handles,
+            bindings && (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))
+              ? bindings.elements.map((element) => (element.propertyName ?? element.name).text)
+              : "every",
+          );
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal)
+      ) {
+        const handles = handlesOf(node.argument.literal.text);
+        if (handles) take(handles, node.qualifier ? [leftmost(node.qualifier)] : "every");
+      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const [specifier] = node.arguments;
+        const handles = specifier && ts.isStringLiteral(specifier) ? handlesOf(specifier.text) : undefined;
+        if (handles) take(handles, "every");
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(parsed);
+    return [...new Set(taken)].sort();
+  }
+
+  it("names every module that reaches a request's read memo, so a new memoized read that gates authority or decides a write is a reviewed change", () => {
+    const consumers: Record<string, string[]> = {};
+    for (const file of sourceFiles(SRC)) {
+      const taken = memoHandlesTaken(file);
+      if (taken.length) consumers[fromSrc(file)] = taken;
+    }
+    expect(consumers).toEqual(
+      Object.fromEntries(Object.entries(REVIEWED_CONSUMERS).map(([file, names]) => [file, [...names].sort()])),
+    );
+  });
+});

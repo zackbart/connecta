@@ -14,17 +14,6 @@ export function serializeResultText(value: unknown): string {
 
 const truncationHint = (program: string) => `filter/map/slice data inside ${program} and return only what you need`;
 
-/**
- * Shape the over-cap notice so the **serialized envelope** fits the same cap
- * the raw value missed. Escaping matters: a preview sliced to the cap is JSON
- * text whose quotes and newlines re-escape to well over it, so a fixed slice
- * would leave the envelope over-cap and a second pass through this guard would
- * truncate the truncation — reporting the envelope's length as `totalChars` and
- * burying the real size. Shrinking proportionally until it fits keeps the guard
- * idempotent by construction: `totalChars` is always the true serialized size
- * of what the program returned, and truncation happens exactly once no matter
- * how many hops the value takes.
- */
 function truncationEnvelope(
   text: string,
   maxChars: number,
@@ -47,8 +36,6 @@ function truncationEnvelope(
     const candidate = { ...base, preview: text.slice(0, budget) };
     const size = JSON.stringify(candidate).length;
     if (size <= maxChars) return candidate;
-    // Every character costs at least one serialized character, so scaling by
-    // the overshoot ratio (minus a step) strictly shrinks the budget.
     budget = Math.max(0, Math.floor(budget * (maxChars / size)) - 8);
   }
   return { ...base, preview: text.slice(0, budget) };
@@ -64,8 +51,6 @@ export function guardExecuteResultValue(
   const hint = hintPrefix ? `${hintPrefix} ${ownHint}` : ownHint;
   const text = serializeResultText(value);
   if (text.length <= maxChars) return value;
-  // A custom executor may already have guarded this value at a larger cap.
-  // Shrink its preview once more without nesting notices or losing original size.
   if (value !== null && typeof value === "object") {
     const prior = value as { truncated?: unknown; preview?: unknown; totalChars?: unknown; hint?: unknown };
     if (
@@ -102,12 +87,7 @@ export function truncateExecuteText(text: string, max: number): string {
  * The host applies the presentation cap after it can stash the full value.
  */
 export function prepareExecuteResultForTransport(outcome: ExecuteResult): ExecuteResult {
-  // QuickJS already bounds captured logs at source (entries + cumulative
-  // characters). Preserve that Executor-level shape; createExecuteTool applies
-  // the smaller model-facing 4k presentation cap in the parent.
   const logs = outcome.logs && outcome.logs.length > 0 ? outcome.logs : undefined;
-  // An empty string is still a failure (E5): the parent renders a fixed
-  // message for it, but this transport must not turn it into a success.
   if (outcome.error !== undefined) {
     return {
       result: undefined,

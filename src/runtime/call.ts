@@ -1,5 +1,3 @@
-// Operation and call services. Only the Promise view bridge is keyed on a
-// context object; authority lives in Context values, shared by derived views.
 import { Routes, routesOf } from "../agent-routes.js";
 import { Context, Effect } from "effect";
 import type { ConnectorCaller } from "../connector-caller.js";
@@ -80,7 +78,6 @@ export class Recovery extends Context.Service<
   }
 >()("connecta/call/Recovery") {}
 
-/** The call's cancellation, handed to `fetch` as guarded-fetch handed `ctx.signal`. */
 class SourceSignal extends Context.Service<
   SourceSignal,
   {
@@ -124,10 +121,6 @@ export class Ledger extends Context.Service<
   }
 >()("connecta/call/Ledger") {}
 
-/**
- * A ledger no `api()` boundary reads: what a lease built without a context
- * (a unit test) records into. It still marks each request dispatched.
- */
 const detachedLedger: Context.Service.Shape<typeof Ledger> = {
   open: ({ auxiliary, provider, method, key }) => ({
     dispatched: false,
@@ -202,7 +195,6 @@ export interface CallInputs {
   readonly providerLedger?: ProviderCall;
 }
 
-/** Build one call's services. Invocation calls this in the scoped attempt that owns the permit (B.1). */
 function openCall(inputs: CallInputs): CallLease {
   let open = true;
   const parentSignal = inputs.parent ? Context.get(inputs.parent.services, Signal) : undefined;
@@ -219,17 +211,12 @@ function openCall(inputs: CallInputs): CallLease {
       failures.push(failure);
     }
   };
-  // Revocation never throws, including when reached by a parent's abort
-  // listener. Report detach failures at the next explicit close, once every
-  // capability and listener is revoked. Abort before touching any facade.
   const revoke = (reason: unknown) => {
     if (!open) return;
     open = false;
     attempt(() => controller.abort(reason));
     for (const detach of detachParents.splice(0)) attempt(detach);
   };
-  // Forward structurally rather than passing a caller's signal to a native
-  // brand check: adapters can supply a signal facade owned by their request.
   for (const signal of parents) {
     if (!open) break;
     const abort = () => revoke(signal.reason);
@@ -239,8 +226,6 @@ function openCall(inputs: CallInputs): CallLease {
       signal.addEventListener("abort", abort, { once: true });
     }
   }
-  // Closure settles the Effect immediately and interrupts its Promise bridge.
-  // Inputs receive that cancellation too, so their owned I/O can be aborted.
   const live = <A, E>(
     work: (signal: AbortSignal) => Effect.Effect<A, E>,
     fail: (error: unknown) => unknown,
@@ -304,7 +289,6 @@ function openCall(inputs: CallInputs): CallLease {
       ),
     }),
     Context.add(Recovery, {
-      // Late facts are dropped: invocation has already read the record.
       record: (facts) => Effect.sync(() => (open && !controller.signal.aborted ? inputs.record(facts) : undefined)),
       recordNow: (facts) => {
         if (open && !controller.signal.aborted) inputs.record(facts);
@@ -387,9 +371,6 @@ export function setViewService<I, S>(view: ConnectorContext, key: Context.Key<I,
 function ensureOperation(base: ConnectorContext, explicitOperation = false): Entry {
   const existing = views.get(base);
   if (existing) {
-    // Custom contexts can acquire an explicit requestScope after their caller
-    // was attached. Bind that initial scope before deriving any call view;
-    // call views and contexts already bound to an explicit scope never move.
     if (
       !existing.call &&
       !existing.scopeBound &&
@@ -411,9 +392,6 @@ function ensureOperation(base: ConnectorContext, explicitOperation = false): Ent
     }
     return existing;
   }
-  // A copied view has no authority. Request membership is evidence only that
-  // authority is required, never a way to recover the original call's state.
-  // Registry operations and anonymous probes are constructed explicitly.
   if (!explicitOperation && callScopeKnown(base)) throw ended();
   const request = base.requestScope ?? base;
   const secrets = new SentSecrets();
@@ -513,8 +491,6 @@ export function wrapViewCredentials(view: ConnectorContext): void {
   if (!view.credential || entry.credentialWrapped) return;
   entry.credentialWrapped = true;
   const access = view.credential;
-  // A read outlives a caller that stopped waiting and registers when it lands, so the
-  // request counts it until then: a sealing run must not publish ahead of that.
   const read = async <A>(value: () => Promise<A>, values: (result: A) => ConnectorCredentialValues | null) => {
     const done = requestOf(entry.request).credentialReads.begin();
     try {
@@ -569,15 +545,9 @@ export function callFromContext(
   const { admitted, anonymous, ...callOverrides } = overrides;
   const entry = ensureOperation(ctx);
   const scope = requestOf(entry.request);
-  // Direct api() calls on an unadmitted scope and explicit anonymous probes
-  // have no served invocation to charge. Once a permit has existed, however,
-  // no missing Budget may become a standalone call, even if an anonymous
-  // entry was registered before admission or the admitted call already ended.
   if (scope.admitted && !recordedService(ctx, Budget) && !admitted && !anonymous) throw ended();
   if (admitted) scope.admitted = true;
   if (Object.hasOwn(callOverrides, "requestSourceSignal")) {
-    // The operation's credentials also serve request-owned transports. Keep
-    // their request source separate from the attempt's expiring deadline.
     entry.services = Context.add(entry.services, SourceSignal, {
       signal: callerSignal(ctx),
       requestSignal: callOverrides.requestSourceSignal,
@@ -616,7 +586,6 @@ export function callFromContext(
   return lease;
 }
 
-// An owner can revoke a wait without granting access to any context service.
 type CloseOwner = {
   readonly requestScope?: object | undefined;
   readonly signal?: AbortSignal | undefined;
@@ -626,12 +595,8 @@ type CloseOwner = {
 export function viewSignal(ctx: CloseOwner, requestOwned = false): AbortSignal {
   const state = requestOf(views.get(ctx)?.request ?? ctx.requestScope ?? ctx);
   const request = state.controller.signal;
-  // The original caller signal is distinct from the revocable call signal:
-  // ending a call must not stop its request's session or auxiliary work.
   const source = requestOwned ? requestCallerSignal(ctx) : ctx.signal;
   const leaseSignal = requestOwned ? undefined : recordedService(ctx, Signal);
-  // A derived transport signal can add cancellation, never replace the lease
-  // that owns this wait. Both inputs here are native, even for source facades.
   const owned = (signal: AbortSignal) =>
     leaseSignal && leaseSignal !== source ? AbortSignal.any([signal, leaseSignal]) : signal;
   if (!source || source === request) return owned(request);
@@ -660,8 +625,6 @@ export function viewSignal(ctx: CloseOwner, requestOwned = false): AbortSignal {
     };
     const fromSource = () => revoke(source.reason);
     const fromRequest = () => revoke(request.reason);
-    // Read structurally, as openCall does: a request-owned facade need not
-    // pass AbortSignal.any's native brand check. Never share it across scopes.
     const refresh = () => {
       if (controller.signal.aborted) return;
       if (request.aborted) fromRequest();
@@ -680,8 +643,6 @@ export function viewSignal(ctx: CloseOwner, requestOwned = false): AbortSignal {
     binding = { signal: controller.signal, refresh };
     state.signals.set(source, binding);
   }
-  // Some adapters expose cancellation through a live getter without an abort
-  // event. Poll it at each boundary, including after an awaited operation.
   binding.refresh();
   return owned(binding.signal);
 }
@@ -725,8 +686,6 @@ export async function settleOnClose<A>(
   if (!requestOwned && lease?.closed()) throw Context.get(lease.services, Signal)?.reason ?? ended();
   const signal = viewSignal(ctx, requestOwned);
   if (signal.aborted) throw signal.reason;
-  // Enter synchronously after the guard, as the original Promise method did:
-  // shared-session waiter accounting and claim ownership precede cancellation.
   const pending = work(signal);
   void pending.catch(() => {});
   const value = await runEdge(Effect.tryPromise({ try: () => pending, catch: (error) => error }), { signal });
