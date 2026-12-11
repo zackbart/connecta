@@ -38,7 +38,9 @@ tag. The guides:
    (`npm view @zackbart/connecta@<version> dependencies.effect`) in the same
    change, then confirms `npm ls effect` shows one copy. A Node deployment
    installs the target's `undici` peer at its exact version
-   (`npm view @zackbart/connecta@<version> peerDependencies.undici`).
+   (`npm view @zackbart/connecta@<version> peerDependencies.undici`). A Worker
+   upgrades `@cloudflare/codemode` into the target's peer range
+   (`npm view @zackbart/connecta@<version> peerDependencies`).
 3. `connecta init` does not merge into an existing deployment. Compare the
    target's `templates/node/` or `examples/worker/` with the deployment and copy
    the changes it needs. On Node, keep the template's `listen` entrypoint and
