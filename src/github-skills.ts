@@ -6,7 +6,14 @@ import { REDIRECT_STATUSES } from "./http-policy.js";
 import { parseDocument } from "yaml";
 import { MAX_FRONTMATTER_BYTES, splitFrontmatter } from "./skill-frontmatter.js";
 import { Storage } from "./runtime/services.js";
-import { storageCompareAndSet, storageGet, storageGetMany, storageList, storageSet } from "./runtime/storage.js";
+import {
+  storageCompareAndSet,
+  storageDelete,
+  storageGet,
+  storageGetMany,
+  storageList,
+  storageSet,
+} from "./runtime/storage.js";
 import {
   assertSkillIndex,
   assertSourceIdentity,
@@ -30,9 +37,10 @@ export { MAX_GITHUB_SKILL_FILE_BYTES };
 
 /**
  * A GitHub token, or a function that returns one. The source calls the function on every read that finds no fresh
- * snapshot under the last token the function returned in this process, or under `tokenIdentity` when one is set,
- * including reads that then serve a stored snapshot without contacting GitHub. The function receives a signal that
- * aborts when the check's deadline passes.
+ * snapshot under the last token the function returned in this process, or under `tokenIdentity` when one is set and
+ * the snapshot was not checked against that token, and on every read before the function has returned a token in
+ * this process, including reads that then serve a stored snapshot without contacting GitHub. The function receives a
+ * signal that aborts when the check's deadline passes.
  */
 export type GitHubSkillsToken = string | ((context: { signal: AbortSignal }) => string | Promise<string>);
 
@@ -52,8 +60,9 @@ export interface GitHubSkillsOptions {
   /**
    * With a token function whose tokens rotate but always read the same contents, such as GitHub App installation
    * tokens: a stable name the snapshots are stored under instead of each token, 1 to 128 printable ASCII
-   * characters without spaces. A new token revalidates the stored snapshot rather than syncing it again, and a process that has
-   * not resolved a token yet serves it when the function fails.
+   * characters without spaces. A new token revalidates the stored snapshot rather than syncing it again, once that token has
+   * checked every stored file of it, and a process that has not resolved a token yet calls the function first and serves
+   * the snapshot, once a token has checked it, only when the function fails.
    */
   readonly tokenIdentity?: string;
   /**
@@ -96,6 +105,9 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const ROW_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RESTORE_AGE_MS = 15 * 24 * 60 * 60 * 1000;
 const MAX_REPAIR_BLOBS = 64;
+const MAX_CHECKED_TOKENS = 8;
+const MAX_PASSED_CHECKS = 64;
+const TOKEN_MARK = /^[0-9a-f]{32}$/;
 
 const WARNING_CODES = [
   "token_unavailable",
@@ -143,6 +155,12 @@ interface Pointer {
   readonly checkedAt: number;
   readonly oldestRow: number;
   readonly repair?: { readonly blobs: readonly string[]; readonly chunks: boolean; readonly all?: true };
+  readonly checked?: readonly string[];
+}
+
+interface TokenGuard {
+  readonly mark: string;
+  readonly holds: (value: unknown) => boolean;
 }
 
 interface ManifestFile {
@@ -179,6 +197,26 @@ interface PlannedSkill {
 }
 
 const encoder = new TextEncoder();
+
+function servedView(bytes: Uint8Array): { text: string } | { blob: string } {
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
+  } catch {
+    return { blob: encodeBase64(bytes) };
+  }
+}
+
+function tokenHolds(token: string): (value: unknown) => boolean {
+  const intake = new SentSecrets();
+  intake.secret(token);
+  return (value) => intake.changes(value);
+}
+
+function checkedFor(pointer: Pointer, mark: string): Pointer {
+  if (pointer.checked?.includes(mark)) return pointer;
+  return { ...pointer, checked: [...(pointer.checked ?? []), mark].slice(-MAX_CHECKED_TOKENS) };
+}
+
 function hasControlCharacter(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
@@ -491,6 +529,7 @@ function parsePointer(raw: string | null): Pointer | undefined {
   try {
     const value: unknown = JSON.parse(raw);
     const repair = isRecord(value) ? value.repair : undefined;
+    const checked = isRecord(value) ? value.checked : undefined;
     if (
       isRecord(value) &&
       value.v === 1 &&
@@ -514,7 +553,12 @@ function parsePointer(raw: string | null): Pointer | undefined {
           (repair.all === undefined || repair.all === true) &&
           Array.isArray(repair.blobs) &&
           repair.blobs.length <= MAX_REPAIR_BLOBS &&
-          repair.blobs.every((blob: unknown) => typeof blob === "string" && GIT_SHA.test(blob))))
+          repair.blobs.every((blob: unknown) => typeof blob === "string" && GIT_SHA.test(blob)))) &&
+      (checked === undefined ||
+        (Array.isArray(checked) &&
+          checked.length >= 1 &&
+          checked.length <= MAX_CHECKED_TOKENS &&
+          checked.every((mark: unknown) => typeof mark === "string" && TOKEN_MARK.test(mark))))
     )
       return value as unknown as Pointer;
   } catch {
@@ -570,9 +614,10 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
   const bindings = new WeakMap<
     SkillSourceContext["digestSecret"],
     {
-      prefixes: Map<string, string>;
-      remembered: { token: string | undefined; prefix: string } | undefined;
+      digests: Map<string, string>;
+      remembered: { token: string; prefix: string; guard: TokenGuard | undefined } | undefined;
       identityPrefix: string | undefined;
+      passed: Set<string>;
     }
   >();
   let memo: { prefix: string; digest: string; manifest: Manifest } | undefined;
@@ -592,9 +637,12 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
         if (!binding)
           bindings.set(
             ctx.digestSecret,
-            (binding = { prefixes: new Map(), remembered: undefined, identityPrefix: undefined }),
+            (binding = { digests: new Map(), remembered: undefined, identityPrefix: undefined, passed: new Set() }),
           );
-        const { prefixes } = binding;
+        const { digests, passed } = binding;
+        const passedCheck = (prefix: string, pointer: Pointer, mark: string) => `${prefix}${pointer.digest}:${mark}`;
+        const checkedUnder = (prefix: string, pointer: Pointer, mark: string) =>
+          pointer.checked?.includes(mark) === true || passed.has(passedCheck(prefix, pointer, mark));
         const io = <A>(effect: Effect.Effect<A, unknown, Storage>): Effect.Effect<A, SyncFailure> =>
           effect.pipe(
             Effect.provideService(Storage, ctx.storage),
@@ -621,20 +669,24 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               : digestHex("SHA-256", encoder.encode(`${configKey}\0none`)).pipe(
                   Effect.map((digest) => (tokenlessPrefix = skillSourceKeys.prefix(id, digest.slice(0, 32)))),
                 );
-          const known = prefixes.get(token);
+          return tokenDigest(token).pipe(Effect.map((digest) => skillSourceKeys.prefix(id, digest)));
+        };
+
+        function tokenDigest(token: string): Effect.Effect<string, SyncFailure> {
+          const known = digests.get(token);
           if (known !== undefined) return Effect.succeed(known);
           return Effect.tryPromise({
             try: () => ctx.digestSecret(`${configKey}\0${token}`),
             catch: () => failure("token_unavailable"),
           }).pipe(
-            Effect.map((digest) => {
-              const prefix = skillSourceKeys.prefix(id, digest.replace(/^hmac:/, "").slice(0, 32));
-              prefixes.clear();
-              prefixes.set(token, prefix);
-              return prefix;
+            Effect.map((hmac) => {
+              const digest = hmac.replace(/^hmac:/, "").slice(0, 32);
+              digests.clear();
+              digests.set(token, digest);
+              return digest;
             }),
           );
-        };
+        }
 
         const identityPartition = (identity: string): Effect.Effect<string, SyncFailure> => {
           const { identityPrefix } = binding;
@@ -656,7 +708,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
 
         if (typeof config.token !== "function") {
           if (config.token !== undefined) ctx.secret(config.token);
-          return yield* partition(yield* partitionFor(config.token), config.token);
+          return yield* partition(yield* partitionFor(config.token), config.token, undefined);
         }
         const tokenFunction = config.token;
         const { tokenIdentity } = config;
@@ -664,10 +716,15 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           binding.remembered ??
           (tokenIdentity === undefined
             ? undefined
-            : { token: undefined, prefix: yield* identityPartition(tokenIdentity) });
-        if (startedWith) {
+            : { token: undefined, prefix: yield* identityPartition(tokenIdentity), guard: undefined });
+        const vouches = (pointer: Pointer) =>
+          tokenIdentity === undefined ||
+          (startedWith?.guard
+            ? checkedUnder(startedWith.prefix, pointer, startedWith.guard.mark)
+            : pointer.checked !== undefined);
+        if (startedWith && (tokenIdentity === undefined || startedWith.guard)) {
           if (startedWith.token !== undefined) ctx.secret(startedWith.token);
-          const fresh = yield* freshSnapshot(startedWith.prefix);
+          const fresh = yield* freshSnapshot(startedWith.prefix, vouches);
           if (fresh) return fresh;
         }
         const resolved = yield* Effect.result(
@@ -689,31 +746,114 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
         if (Result.isFailure(resolved)) {
           ctx.warn("token_unavailable");
           if (!startedWith) return yield* Effect.fail(resolved.failure);
-          const stored = yield* storedSnapshot(startedWith.prefix);
+          const stored = yield* storedSnapshot(startedWith.prefix, startedWith.guard, vouches);
           return stored ?? (yield* Effect.fail(resolved.failure));
         }
         ctx.secret(resolved.success);
         const prefix =
           tokenIdentity === undefined ? yield* partitionFor(resolved.success) : yield* identityPartition(tokenIdentity);
-        binding.remembered = { token: resolved.success, prefix };
-        return yield* partition(prefix, resolved.success);
+        const guard =
+          tokenIdentity === undefined
+            ? undefined
+            : { mark: yield* tokenDigest(resolved.success), holds: tokenHolds(resolved.success) };
+        binding.remembered = { token: resolved.success, prefix, guard };
+        return yield* partition(prefix, resolved.success, guard);
 
-        function freshSnapshot(prefix: string) {
+        function freshSnapshot(prefix: string, vouches: (pointer: Pointer) => boolean) {
           return Effect.gen(function* () {
             const { pointer } = yield* readPointer(prefix);
-            if (!pointer || pointer.repair || Date.now() - pointer.checkedAt >= config.freshMs) return undefined;
+            if (!pointer || pointer.repair || Date.now() - pointer.checkedAt >= config.freshMs || !vouches(pointer))
+              return undefined;
             const served = yield* Effect.result(serve(prefix, pointer));
             return Result.isSuccess(served) ? served.success : undefined;
           });
         }
 
-        function storedSnapshot(prefix: string) {
+        function storedSnapshot(prefix: string, guard: TokenGuard | undefined, vouches: (pointer: Pointer) => boolean) {
           return Effect.gen(function* () {
             const { pointer } = yield* readPointer(prefix);
-            if (!pointer) return undefined;
-            const served = yield* Effect.result(serve(prefix, pointer));
+            if (!pointer || (!guard && !vouches(pointer))) return undefined;
+            const served = yield* Effect.result(serveVetted(prefix, pointer, guard));
             return Result.isSuccess(served) ? served.success : undefined;
           });
+        }
+
+        function vet(prefix: string, pointer: Pointer, guard: TokenGuard): Effect.Effect<Pointer, SyncFailure> {
+          if (checkedUnder(prefix, pointer, guard.mark)) return Effect.succeed(checkedFor(pointer, guard.mark));
+          return Effect.gen(function* () {
+            const keys = keysFor(prefix);
+            const manifest = yield* loadManifest(prefix, pointer).pipe(
+              Effect.tapError((error) =>
+                error.code === "snapshot_unreadable" ? markRepair(prefix, pointer, ctx.storage) : Effect.void,
+              ),
+            );
+            const manifestHolds = guard.holds(manifest.skills) || guard.holds(asciiJson(manifest));
+            const holding = manifestHolds
+              ? pointer.chunkTimes.map((writtenAt, index) => keys.manifest(pointer.digest, index, writtenAt))
+              : [];
+            const holdingBlobs = new Set<string>();
+            const broken = new Set<string>();
+            const rows = new Map<string, ManifestFile>();
+            for (const skill of manifest.skills)
+              for (const file of skill.files) rows.set(keys.file(file.blob, file.digest, file.writtenAt), file);
+            const entries = [...rows];
+            for (let start = 0; start < entries.length; start += STORED_BATCH) {
+              const batch = entries.slice(start, start + STORED_BATCH);
+              const values = yield* io(storageGetMany(batch.map(([key]) => key)));
+              for (const [index, [key, file]] of batch.entries()) {
+                const value = values[index];
+                const bytes =
+                  value == null
+                    ? undefined
+                    : yield* Effect.try({ try: () => decodeBase64(value), catch: () => undefined }).pipe(
+                        Effect.orElseSucceed(() => undefined),
+                      );
+                if (!bytes || `sha256:${yield* digestHex("SHA-256", bytes)}` !== file.digest) broken.add(file.blob);
+                else if (guard.holds(servedView(bytes))) {
+                  holding.push(key);
+                  holdingBlobs.add(file.blob);
+                }
+              }
+            }
+            for (const blob of [...holdingBlobs, ...broken]) yield* markRepair(prefix, pointer, ctx.storage, blob);
+            if (manifestHolds) {
+              yield* markRepair(prefix, pointer, ctx.storage);
+              if (memo?.prefix === prefix && memo.digest === pointer.digest) memo = undefined;
+            }
+            if (holding.length > 0) {
+              yield* Effect.forEach(holding, (key) => io(storageDelete(key)), { discard: true });
+              return yield* Effect.fail(failure("credential_in_file"));
+            }
+            if (broken.size > 0) return yield* Effect.fail(failure("snapshot_unreadable"));
+            if (passed.size >= MAX_PASSED_CHECKS) passed.clear();
+            passed.add(passedCheck(prefix, pointer, guard.mark));
+            return checkedFor(pointer, guard.mark);
+          });
+        }
+
+        function recordChecked(prefix: string, pointer: Pointer, mark: string) {
+          return Effect.gen(function* () {
+            const key = skillSourceKeys.snapshot(prefix);
+            const raw = yield* storageGet(key);
+            const current = parsePointer(raw);
+            if (!current || current.digest !== pointer.digest || current.repair) return;
+            if (Date.now() - current.checkedAt >= config.freshMs || current.checked?.includes(mark)) return;
+            yield* storageCompareAndSet(key, raw, JSON.stringify(checkedFor(current, mark)), {
+              expiresAtMs: recordExpiry(current),
+            });
+          }).pipe(Effect.provideService(Storage, ctx.storage), Effect.ignore, Effect.uninterruptible);
+        }
+
+        function serveVetted(
+          prefix: string,
+          pointer: Pointer,
+          guard: TokenGuard | undefined,
+        ): Effect.Effect<SkillSourceSnapshot, SyncFailure> {
+          if (!guard || checkedUnder(prefix, pointer, guard.mark)) return serve(prefix, pointer);
+          return vet(prefix, pointer, guard).pipe(
+            Effect.tap(() => recordChecked(prefix, pointer, guard.mark)),
+            Effect.flatMap((checked) => serve(prefix, checked)),
+          );
         }
 
         function keysFor(prefix: string) {
@@ -819,18 +959,15 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           return Math.min(pointer.checkedAt + GITHUB_SKILL_SNAPSHOT_TTL_MS, pointer.oldestRow + ROW_TTL_MS);
         }
 
-        function partition(prefix: string, token: string | undefined): Effect.Effect<SkillSourceSnapshot, SyncFailure> {
+        function partition(
+          prefix: string,
+          token: string | undefined,
+          guard: TokenGuard | undefined,
+        ): Effect.Effect<SkillSourceSnapshot, SyncFailure> {
           const keys = keysFor(prefix);
-          const intake = token === undefined ? undefined : new SentSecrets();
-          intake?.secret(token!);
-          const holdsToken = (value: unknown) => intake !== undefined && intake.changes(value);
-          const served = (bytes: Uint8Array) => {
-            try {
-              return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
-            } catch {
-              return { blob: encodeBase64(bytes) };
-            }
-          };
+          const holdsToken = guard?.holds ?? (token === undefined ? () => false : tokenHolds(token));
+          const servable = (pointer: Pointer) => serveVetted(prefix, pointer, guard);
+          const cleared = new Set<string>();
           const pointerNow = readPointer(prefix);
 
           const get = (path: string, accept: string, limit: number) =>
@@ -933,7 +1070,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
                 Effect.gen(function* () {
                   if (bytes.length !== file.size || (yield* gitBlobSha(bytes)) !== file.blob)
                     return yield* Effect.fail(failure("invalid_response"));
-                  if (holdsToken(served(bytes))) return yield* Effect.fail(failure("credential_in_file"));
+                  if (holdsToken(servedView(bytes))) return yield* Effect.fail(failure("credential_in_file"));
                   return bytes;
                 }),
               ),
@@ -992,19 +1129,20 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
                   if (row && row.writtenAt >= reuseAfter && !broken.has(file.blob)) rows.set(file.blob, row);
                   else missing.set(file.blob, file);
                 }
-              const unread = [...wanted]
-                .filter((blob) => rows.has(blob))
-                .map((blob): [string, string] => [
-                  blob,
-                  keys.file(blob, rows.get(blob)!.digest, rows.get(blob)!.writtenAt),
-                ]);
+              const rowKey = (blob: string) => keys.file(blob, rows.get(blob)!.digest, rows.get(blob)!.writtenAt);
+              const unread = [...(guard ? rows.keys() : wanted)]
+                .filter((blob) => rows.has(blob) && (wanted.has(blob) || !cleared.has(rowKey(blob))))
+                .map((blob): [string, string] => [blob, rowKey(blob)]);
+              const holding: string[] = [];
               for (let start = 0; start < unread.length; start += STORED_BATCH) {
                 const batch = unread.slice(start, start + STORED_BATCH);
                 const read = yield* readStored(batch);
-                for (const [blob] of batch) {
+                for (const [blob, key] of batch) {
                   const bytes = read.get(blob);
-                  if (bytes) documents.set(blob, bytes);
-                  else {
+                  if (bytes) {
+                    if (guard && !cleared.has(key) && guard.holds(servedView(bytes))) holding.push(key);
+                    if (wanted.has(blob)) documents.set(blob, bytes);
+                  } else {
                     rows.delete(blob);
                     missing.set(
                       blob,
@@ -1012,6 +1150,10 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
                     );
                   }
                 }
+              }
+              if (holding.length > 0) {
+                yield* Effect.forEach(holding, (key) => io(storageDelete(key)), { discard: true });
+                return yield* Effect.fail(failure("credential_in_file"));
               }
               yield* Effect.forEach(
                 [...missing.values()],
@@ -1090,7 +1232,17 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               }
               const oldestRow = Math.min(...chunkTimes, ...[...rows.values()].map((row) => row.writtenAt));
               const manifest: Manifest = { v: 1, skills };
-              const next: Pointer = { v: 1, commit, revision, digest, chunks, chunkTimes, checkedAt: 0, oldestRow };
+              const next: Pointer = {
+                v: 1,
+                commit,
+                revision,
+                digest,
+                chunks,
+                chunkTimes,
+                checkedAt: 0,
+                oldestRow,
+                ...(guard ? { checked: [guard.mark] } : {}),
+              };
               return { manifest, next };
             });
 
@@ -1103,14 +1255,41 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               const current =
                 pointer && !pointer.repair && pointer.oldestRow >= Date.now() - RESTORE_AGE_MS ? pointer : undefined;
               const renew = (next: Pointer) => publish(raw, { ...next, commit, checkedAt: Date.now() });
-              if (current && commit === current.commit) return yield* renew(current);
+              let vetting: Result.Result<Pointer, SyncFailure> | undefined;
+              const vetted = (stored: Pointer) =>
+                Effect.gen(function* () {
+                  if (!vetting)
+                    vetting = yield* Effect.result(guard ? vet(prefix, stored, guard) : Effect.succeed(stored));
+                  return vetting;
+                });
+              const keep = (stored: Pointer) =>
+                Effect.gen(function* () {
+                  const checked = yield* vetted(stored);
+                  if (Result.isSuccess(checked)) return yield* renew(checked.success);
+                  if (checked.failure.code === "credential_in_file") return yield* Effect.fail(checked.failure);
+                  return undefined;
+                });
+              if (current && commit === current.commit) {
+                const kept = yield* keep(current);
+                if (kept) return kept;
+              }
               const revision = yield* until(checkEnd, directoryTree(commit));
-              if (current && revision === current.revision) return yield* renew(current);
+              if (current && revision === current.revision) {
+                const kept = yield* keep(current);
+                if (kept) return kept;
+              }
               if (pointer) {
-                const loaded = yield* Effect.result(serve(prefix, pointer));
-                if (Result.isSuccess(loaded)) inService = loaded.success;
-                if (revision === pointer.revision) {
-                  const renewed = yield* renew(pointer);
+                const checked = yield* vetted(pointer);
+                const carried = Result.isSuccess(checked) ? checked.success : pointer;
+                if (Result.isSuccess(checked)) {
+                  const loaded = yield* Effect.result(serve(prefix, carried));
+                  if (Result.isSuccess(loaded)) inService = loaded.success;
+                  if (guard && memo?.prefix === prefix && memo.digest === carried.digest)
+                    for (const skill of memo.manifest.skills)
+                      for (const file of skill.files) cleared.add(keys.file(file.blob, file.digest, file.writtenAt));
+                }
+                if (revision === pointer.revision && Result.isSuccess(checked)) {
+                  const renewed = yield* renew(carried);
                   raw = JSON.stringify(renewed);
                 }
               }
@@ -1137,14 +1316,12 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
                 current.pointer && !current.pointer.repair && Date.now() - current.pointer.checkedAt < config.freshMs;
               if (heldUntil > Date.now() || fresh) {
                 yield* release;
-                return current.pointer
-                  ? yield* serve(prefix, current.pointer)
-                  : yield* Effect.fail(failure("rate_limited"));
+                return current.pointer ? yield* servable(current.pointer) : yield* Effect.fail(failure("rate_limited"));
               }
               const outcome = yield* Effect.result(check(current.raw, current.pointer));
               if (Result.isSuccess(outcome)) {
                 yield* release;
-                return yield* serve(prefix, outcome.success);
+                return yield* servable(outcome.success);
               }
               const failed = outcome.failure;
               ctx.warn(failed.code);
@@ -1166,7 +1343,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               if (holdEnd > Date.now())
                 yield* io(storageSet(keys.hold, String(holdEnd), { expiresAtMs: holdEnd })).pipe(Effect.ignore);
               yield* release;
-              return latest.pointer ? yield* serve(prefix, latest.pointer) : yield* Effect.fail(failed);
+              return latest.pointer ? yield* servable(latest.pointer) : yield* Effect.fail(failed);
             });
 
           const claim = (holder: string) =>
@@ -1182,7 +1359,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               while (Date.now() + AWAIT_INTERVAL_MS < budgetEnd) {
                 yield* Effect.sleep(Duration.millis(AWAIT_INTERVAL_MS));
                 const { pointer } = yield* pointerNow;
-                if (pointer) return yield* serve(prefix, pointer);
+                if (pointer) return yield* servable(pointer);
                 const claimed = yield* claim(holder);
                 if (claimed !== undefined) return yield* checkUnderLease(holder, claimed);
               }
@@ -1193,19 +1370,19 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
             const { pointer } = yield* pointerNow;
             const now = Date.now();
             if (pointer && !pointer.repair && now - pointer.checkedAt < config.freshMs) {
-              const served = yield* Effect.result(serve(prefix, pointer));
+              const served = yield* Effect.result(servable(pointer));
               if (Result.isSuccess(served)) return served.success;
               if (served.failure.code !== "snapshot_unreadable") return yield* Effect.fail(served.failure);
             }
             const held = yield* io(storageGet(keys.hold));
             const holdUntil = held !== null && /^\d+$/.test(held) ? Number(held) : 0;
             if (holdUntil > now)
-              return pointer ? yield* serve(prefix, pointer) : yield* Effect.fail(failure("rate_limited"));
+              return pointer ? yield* servable(pointer) : yield* Effect.fail(failure("rate_limited"));
             const holder = crypto.randomUUID();
             const claimed = yield* claim(holder);
             if (claimed !== undefined) return yield* checkUnderLease(holder, claimed);
             const { pointer: latest } = yield* pointerNow;
-            return latest ? yield* serve(prefix, latest) : yield* awaitPublished(holder);
+            return latest ? yield* servable(latest) : yield* awaitPublished(holder);
           });
         }
       }),

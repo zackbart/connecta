@@ -15,6 +15,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { DatabaseSync } from "node:sqlite";
 import { WebStandardStreamableHTTPServerTransport, McpServer } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
@@ -45,6 +46,8 @@ import { oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/st
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
+import { connectorContext } from "./fixtures/misc.js";
+import { seedGrant } from "./fixtures/oauth.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { createTestConnecta } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
@@ -774,6 +777,116 @@ describe("request read memo", () => {
       expect(reads).toBeInstanceOf(RequestReads);
     });
 
+    it("INV-7: a request that never closed leaves its connection and its peeked catalog collectable while the connector lives on", async () => {
+      const downstream = httpDownstream(
+        (server) => {
+          server.registerTool(
+            "echo",
+            { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+            async ({ text }) => ({ content: [{ type: "text", text }] }),
+          );
+        },
+        { catalogTtlMs: 60_000 },
+      );
+      const storage = memoryStorage();
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      const warm = { ...connectorContext(storage), requestScope: {} };
+      await connector.listTools(warm);
+      await connector.closeScope!(warm);
+      await (async () => {
+        const connected = { ...connectorContext(storage), requestScope: {} };
+        await expect(connector.callTool("echo", { text: "x" }, connected)).resolves.toBeDefined();
+        registry.register(connected.requestScope, "unclosed connection");
+        const peeked = { ...connectorContext(storage), requestScope: {} };
+        expect(await connector.peekCatalog!(peeked)).toBeDefined();
+        registry.register(peeked.requestScope, "unclosed peek");
+      })();
+      expect(await collect("unclosed connection")).toBe(true);
+      expect(await collect("unclosed peek")).toBe(true);
+      expect(connector.id).toBe("down");
+    });
+
+    const connect = Client.prototype.connect;
+    afterEach(() => {
+      Client.prototype.connect = connect;
+    });
+
+    it("INV-7: a closed request that is still referenced keeps none of its connection", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
+        registry.register(this, "closed request's client");
+        return connect.apply(this, args);
+      };
+      const context = { ...connectorContext(), requestScope: {} };
+      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
+        content: [{ type: "text", text: "x" }],
+      });
+      await connector.closeScope!(context);
+      expect(await collect("closed request's client")).toBe(true);
+      await expect(connector.status!(context)).resolves.toMatchObject({
+        state: "error",
+        message: expect.stringContaining("(ScopeEndedError)"),
+      });
+    });
+
+    it("INV-7: a request its owner closed that is still referenced keeps none of its connection", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
+        registry.register(this, "owner-closed request's client");
+        return connect.apply(this, args);
+      };
+      const context = { ...connectorContext(), requestScope: {} };
+      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
+        content: [{ type: "text", text: "x" }],
+      });
+      requestOwner(context.requestScope).close();
+      expect(await collect("owner-closed request's client")).toBe(true);
+    });
+
+    it("INV-7: an OAuth connection its request closed and dropped is collectable while the connector lives on", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const storage = memoryStorage();
+      await seedGrant(storage, { tokens: { access_token: "tok", token_type: "Bearer" } });
+      const connector = remoteMcp("down", {
+        url: downstream.url,
+        auth: { type: "oauth" },
+        _transportFactory: downstream.transport,
+      });
+      Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
+        registry.register(this, "closed OAuth connection");
+        return connect.apply(this, args);
+      };
+      await (async () => {
+        const context = { ...connectorContext(storage), requestScope: {} };
+        await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
+          content: [{ type: "text", text: "x" }],
+        });
+        await connector.closeScope!(context);
+      })();
+      expect(await collect("closed OAuth connection")).toBe(true);
+      expect(connector.id).toBe("down");
+    });
+
     it("INV-7: forgets a collected memo that never closed once another memo reads its store", async () => {
       const storage = memoryStorage();
       await storage.set("k", "v");
@@ -1468,6 +1581,23 @@ describe("request budgets", () => {
     const text = JSON.stringify(d.traceLogs);
     for (const secret of ["modern", "echo", TOKEN, "access-1", "operator-1"]) expect(text).not.toContain(secret);
   });
+
+  it.each(["legacy", "modern"] as const)(
+    "a cold %s call's timing record counts the D1 work its connect does for the request",
+    async (kind) => {
+      const d = await production({ trace: true });
+      const app = d.build();
+      await d.call(app, `${kind}.echo`);
+      await d.settle();
+      type Operations = Record<string, { count: number }>;
+      const cold = (d.traceLogs as Array<{ operations: Operations }>).at(-1)!.operations;
+      expect({
+        read: cold["d1.read"]?.count,
+        write: cold["d1.write"]?.count,
+        batch: cold["d1.batch"]?.count,
+      }).toEqual({ read: 11, write: 1, batch: 7 });
+    },
+  );
 
   it("finalizes timing when an owned downstream response throws during disposal", async () => {
     const d = await production({ trace: true });
