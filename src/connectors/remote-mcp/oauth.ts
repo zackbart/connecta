@@ -1,5 +1,3 @@
-// The downstream OAuth surface: bounded SDK flows, early renewal before a
-// call, unchallenged consent starts, and the connector's auth operations.
 import { retainCleanup } from "./connection.js";
 import { authView } from "../../auth/native-call.js";
 import { authFlow, authCall, authInvoke, authMethod } from "../../auth/native.js";
@@ -38,53 +36,20 @@ import { RemoteMcpDestinationError, learnedUrlSafeFetch } from "./transport.js";
 import { boundedMcpBody } from "./bounded-body.js";
 import type { ConnectionState } from "./connection.js";
 
-/** An OAuth step, named by the shape the pinned SDK gives its request. */
 export type OAuthStep = "discovery" | "client registration" | "token request";
 
-/**
- * Each step's response byte bound, read as the body streams. Discovery
- * documents (protected-resource and authorization-server metadata) are a few
- * KiB even for providers listing every algorithm, yet may carry a long
- * `scopes_supported`, and a registration echoes the client metadata it was
- * sent, the scope drawn from that list included: 128 KiB holds thousands of
- * scopes. A token response carries a few tokens; its 64 KiB is the bound the
- * refresh coordinator reads every token response with.
- */
 const OAUTH_RESPONSE_BYTES: Readonly<Record<OAuthStep, number>> = {
   discovery: 131_072,
   "client registration": 131_072,
   "token request": MAX_TOKEN_RESPONSE_BYTES,
 };
 
-/**
- * Where one OAuth flow last went, kept so that a failure whose text is
- * withheld still says which step failed and against which host. Origins
- * only, as `details.host` carries them. One per flow, never shared.
- */
 interface OAuthTrail {
-  /** The flow's latest request. */
   last?: { step: OAuthStep; host: string; httpStatus?: number; retryAfterMs?: number } | undefined;
-  /** The origin a client registration was last sent to. */
   registration?: string;
-  /**
-   * The answer that passed its step's byte bound. The flow fails with it and
-   * sends nothing more: the SDK swallows some discovery failures and would
-   * otherwise go on without what it could not read.
-   */
   exceeded?: OAuthResponseTooLargeError;
 }
 
-/**
- * Record each OAuth request on `trail` before sending it, and bound its answer
- * to its step's byte limit as it streams.
- *
- * Only the SDK's `auth()` sends through this fetch, so every request is an
- * OAuth step, classified by what it does, never by where it goes: a
- * downstream may advertise its own MCP URL as resource metadata or a
- * registration endpoint. Pinned against `@modelcontextprotocol/client`
- * 2.3.1: each is a discovery GET, a token request (a form carrying
- * `grant_type`), or the JSON POST of dynamic client registration.
- */
 function tracedOAuthFetch(connectorId: string, trail: OAuthTrail, baseFetch: FetchLike): FetchLike {
   return authMethod((input: string | URL, init: RequestInit | undefined) =>
     authFlow<Response>(function* () {
@@ -104,15 +69,12 @@ function tracedOAuthFetch(connectorId: string, trail: OAuthTrail, baseFetch: Fet
       try {
         response = (yield authCall(baseFetch, [input, init])) as Response;
       } catch (error) {
-        // The refresh coordinator bounds a token response's read itself.
         if (error instanceof OAuthResponseTooLargeError) trail.exceeded = error;
         throw error;
       }
       leg.httpStatus = response.status;
       const wait = retryAfterMs(response.headers);
       if (wait !== undefined) leg.retryAfterMs = wait;
-      // An error body stays a prefix, for the SDK to discard or quote; every
-      // 2xx body, 202 included, is parsed whole, so past the bound its step fails.
       const limit = OAUTH_RESPONSE_BYTES[step];
       return byteReadResponse(
         boundedMcpBody(response, {
@@ -135,29 +97,12 @@ function registrationErrorCode(body: string): string | undefined {
   }
 }
 
-/** One connector's OAuth flows, renewals and authorization operations. */
 export function remoteMcpOAuth(
   rt: RemoteMcpRuntime,
 ): Pick<RemoteMcpShared, "boundOAuthFlows" | "renewBeforeDispatch" | "granted" | "oauthSurface" | "renewBeforeCall"> {
   const { destination, staticClient, id, opts } = rt;
-  // A connection opened earlier in the request may still hold a replaced
-  // token, and one that lives under a minute is due again at once: the
-  // invocation's check renews it, and `callTool` sends it while it is unexpired.
   const earlyRenewed = new EarlyRenewals();
 
-  /**
-   * Tell a failure of one OAuth flow in connecta's words.
-   *
-   * The SDK builds these errors from what a downstream or its authorization
-   * server sent: a refused registration quotes the response body whole, an
-   * issuer mismatch quotes the issuers, a discovery failure the URL or the
-   * metadata it could not accept. Any of them can echo what the request
-   * carried, or text the server planted for an agent to read. What survives
-   * is the step and host of the flow's last request, the classification, and
-   * for a registration the status and a registered OAuth error code.
-   * Anything not already in connecta's words is withheld, including a store's
-   * error while the flow saves what it discovered, which can quote it.
-   */
   const withoutAuthorizationServerText = authMethod(
     (ctx: ConnectorContext, err: unknown, trail: OAuthTrail, signals: readonly (AbortSignal | undefined)[]) =>
       authFlow<unknown>(function* () {
@@ -242,27 +187,9 @@ export function remoteMcpOAuth(
       }),
   );
 
-  /**
-   * Run every OAuth flow the SDK starts on `transport` inside a boundary of
-   * its own: a trail only that flow's requests write to, and
-   * `withoutAuthorizationServerText` on whatever the flow throws. Calls on
-   * one client can each start a flow at once, so no flow's failure is ever
-   * told by another flow's last request.
-   *
-   * Pinned against `@modelcontextprotocol/client` 2.3.1, whose transport
-   * offers no public seam for this. A flow starts in exactly two places, each
-   * handing `auth()` the fetch to use: the adapted provider's
-   * `onUnauthorized` (a 401, at connect or on a live client), given the fetch
-   * in its context, and `_stepUpAuthorize` (a 403 `insufficient_scope`),
-   * which reads `this._fetchWithInit`. The callback's code exchange runs
-   * outside both, and the callback route repeats nothing it throws. If an
-   * upgrade moves either seam, this refuses to build the transport rather
-   * than run flows unbounded.
-   */
   const boundOAuthFlows = (
     ctx: ConnectorContext,
     transport: StreamableHTTPClientTransport,
-    /** The request's and connection's signals: only their reasons pass as written. */
     signals: readonly (AbortSignal | undefined)[],
     renewalSignal: (response: Response) => AbortSignal | undefined,
   ): void => {
@@ -276,7 +203,6 @@ export function remoteMcpOAuth(
     const onUnauthorized = adapted?.onUnauthorized;
     const stepUp = internals._stepUpAuthorize;
     if (!adapted || typeof onUnauthorized !== "function" || typeof stepUp !== "function") {
-      // Its own class, so that a status record, which carries no message, says so.
       throw new UnboundOAuthFlowsError(
         `[connecta] connector "${id}": the MCP client's transport no longer ` +
           "has the OAuth flow seams this release is pinned against, so its " +
@@ -325,11 +251,6 @@ export function remoteMcpOAuth(
         authCall(flow, [
           authMethod((trace: (fetchFn: FetchLike) => FetchLike) =>
             authFlow<void>(function* () {
-              // This seam receives every 401, during status, starts, and live
-              // calls. Use the SDK's parser so the check covers exactly the
-              // challenged URL it would honor. The provider separately drops
-              // foreign cached resource metadata on every SDK discovery read,
-              // including callbacks and flows without a challenge.
               const { resourceMetadataUrl } = extractWWWAuthenticateParams(ctx.response);
               if (resourceMetadataUrl && resourceMetadataUrl.origin !== destination.origin) {
                 throw new RemoteMcpDestinationError(
@@ -397,25 +318,12 @@ export function remoteMcpOAuth(
       }),
   );
 
-  /**
-   * Whether the owner's grant holds tokens, read the way the invocation gate
-   * reads it. A downstream may answer its handshake and listing without
-   * credentials, so a healthy connection proves nothing about the grant.
-   * Read after connecting: connect has bound the epoch, migrated an older
-   * layout, and refused a disconnected one within the scope's lifetime.
-   */
   const granted = authMethod((provider: KvOAuthProvider) =>
     authFlow<boolean>(function* () {
       return Boolean(yield authInvoke(provider, "tokens", []));
     }),
   );
 
-  /**
-   * Renew `due`, an access token within a minute of its stored expiry,
-   * through `transport`'s bound 401 flow and the shared refresh coordinator.
-   * Nothing is sent to the MCP endpoint. Only calls come here: status,
-   * listing and discovery never renew (INV-10).
-   */
   const renewEarly = authMethod((ctx: ConnectorContext, transport: Transport, provider: KvOAuthProvider, due: string) =>
     authFlow<void>(function* () {
       const renew = rt.earlyRenewals.get(transport);
@@ -434,12 +342,6 @@ export function remoteMcpOAuth(
     }),
   );
 
-  /**
-   * The invocation's renewal, before it enters `callTool`: a failure there is
-   * the call's authorization verdict with nothing sent, so a write never
-   * draws the 401 it could not be repeated after (INV-9). The transport is
-   * built for its flow and never started, so it holds nothing to close.
-   */
   const renewBeforeCall = authMethod((ctx: ConnectorContext, due: string) =>
     authFlow<void>(function* () {
       if (opts._transportFactory) return;
@@ -449,11 +351,6 @@ export function remoteMcpOAuth(
     }),
   );
 
-  /**
-   * A connection reused later in the request renews again once its token
-   * comes due, before `callTool` sends it. The grant's last read decides
-   * (`KvOAuthProvider.renewalDue`, memory only).
-   */
   const renewBeforeDispatch = authMethod((ctx: ConnectorContext, state: ConnectionState, client: Client) =>
     authFlow<void>(function* () {
       const provider = rt.connectedProviders.get(client);
@@ -469,28 +366,16 @@ export function remoteMcpOAuth(
     }),
   );
 
-  /**
-   * Start consent for a downstream that answered without challenging. The
-   * transport's bound 401 seam runs the SDK flow exactly as a challenge
-   * without `resource_metadata` would: RFC 9728 discovery at the resource's
-   * well-known URLs, the same issuer and resource checks, consent state, and
-   * CIMD/DCR/static client order. Nothing is sent to the MCP endpoint.
-   */
   const startUnchallenged = authMethod((ctx: ConnectorContext, connectedProvider: KvOAuthProvider) =>
     authFlow<ConnectorStatus>(function* () {
       const required = {
         state: "auth_required",
         message: "Authorization required \u2014 open the URL to connect.",
       } as const;
-      // A test transport carries no OAuth flow to start.
       if (opts._transportFactory) return required;
-      // A cached connection may belong to a passive status or call. Give this
-      // explicit start its own authorization-capable provider without widening
-      // the transport's authority or adopting a Restart's replacement epoch.
       const epoch = (yield authInvoke(connectedProvider, "flowEpoch", [])) as string;
       const provider = rt.newProvider(ctx);
       (yield authInvoke(provider, "beginFlow", [epoch])) as string;
-      // Never started, this transport holds no session or stream to close.
       const transport = rt.buildTransport(ctx, provider) as StreamableHTTPClientTransport;
       const internals = transport as unknown as {
         _authProvider: {
@@ -506,7 +391,6 @@ export function remoteMcpOAuth(
             fetchFn: internals._fetchWithInit,
           },
         ])) as void;
-        // Authorized without consent: nothing is pending to hand back.
         return { state: "ok", message: "Already authorized \u2014 connection is healthy." };
       } catch (err) {
         if (!(err instanceof UnauthorizedError)) throw err;
@@ -610,8 +494,6 @@ export function remoteMcpOAuth(
         authFlow<ConnectorStatus>(function* () {
           ctx = authorizingContext(ctx);
           const state = rt.stateFor(ctx);
-          // A passive tokenless handshake was refused locally. An explicit
-          // start gets its own challenge-capable connection attempt.
           if (state.authRequired && !state.client) rt.closeHalf(state);
           state.provider = null;
           const p = rt.newProvider(ctx, state);
@@ -635,16 +517,11 @@ export function remoteMcpOAuth(
           }
           if (ctx.signal?.aborted) throw ctx.signal.reason;
           try {
-            // A passive call's refusal stays latched for status and calls. A
-            // successful connection with no tokens still permits explicit
-            // consent, bound to that connection rather than the live grant.
             if (state.authRequired && state.client) {
               const provider = rt.connectedProviders.get(state.client)!;
               if (!((yield authCall(granted, [provider])) as boolean))
                 return (yield authCall(startUnchallenged, [ctx, provider])) as ConnectorStatus;
             }
-            // The handshake runs first, so a 401 challenge's
-            // `resource_metadata` starts consent as it always has.
             const client = (yield authCall(rt.ensureConnected, [ctx, state])) as Client;
             const provider = rt.connectedProviders.get(client)!;
             if (!((yield authCall(granted, [provider])) as boolean))
