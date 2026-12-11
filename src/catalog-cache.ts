@@ -42,7 +42,7 @@ import {
   MAX_CATALOG_TOOLS,
   MAX_SERIALIZED_CATALOG_BYTES,
 } from "./catalog-limits.js";
-import { assertToolNamesKept, redactCatalog, sentSecretsForRequest } from "./sent-secrets.js";
+import { assertToolsKept, redactCatalog, sentSecretsForRequest } from "./sent-secrets.js";
 import { failureRecord, logFailure } from "./operator-record.js";
 import { secretDigest } from "./storage-digest.js";
 import { responseCacheKeys } from "./storage/keys.js";
@@ -563,7 +563,7 @@ export function catalogIntake(
     tools === result.tools ? result : { ...result, tools },
     use,
   );
-  assertToolNamesKept(tools, clean.tools);
+  assertToolsKept(tools, clean.tools);
   if (new TextEncoder().encode(JSON.stringify(clean)).byteLength > MAX_SERIALIZED_CATALOG_BYTES) throw catalogCeiling();
   assertListedHeaderDeclarations(clean.tools);
   return {
