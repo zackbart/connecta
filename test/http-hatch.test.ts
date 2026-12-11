@@ -778,7 +778,7 @@ it(
     let cursor: string | undefined;
     do {
       const page = (await call("search", { query: "reports", limit: 8, ...(cursor ? { cursor } : {}) })) as any;
-      expect(new TextEncoder().encode(JSON.stringify(page)).length).toBeLessThanOrEqual(SEARCH_BUDGET.bytes);
+      expect(new TextEncoder().encode(JSON.stringify(page)).length).toBeLessThanOrEqual(16 * 1024);
       seen.push(...page.operations.map((op: any) => op.path));
       cursor = page.page.nextCursor;
     } while (cursor);
@@ -1573,6 +1573,17 @@ it("INV-1 INV-3 INV-9: validates and admits only reviewed requests through sendP
     await expect(googleCall(args)).rejects.toMatchObject({ code: "invalid_args" });
     expect(sent).toHaveLength(before);
     expect(google.authenticate).not.toHaveBeenCalled();
+  }
+  for (const [fields, message] of [
+    ["1abc", "query.fields has invalid selectors."],
+    ["data&", "query.fields must be a Google field mask; omit it to read the full JSON response."],
+  ]) {
+    const before = sent.length;
+    await expect(googleCall({ path: "/items", query: { fields } })).rejects.toMatchObject({
+      code: "invalid_args",
+      message,
+    });
+    expect(sent).toHaveLength(before);
   }
   for (const token of [3, null, {}, "https://other.example/next", "[redacted]"]) {
     response = () => Response.json({ nextPageToken: token });
