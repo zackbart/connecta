@@ -4005,6 +4005,66 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       },
     );
 
+    it("names the account's callback in every product's consent and code exchange", NODE, async () => {
+      const connectors = workAccount({ products: ["gmail", "drive"] });
+      const registry = makeRegistry(connectors);
+      const principalKey = await identityStorageKey({ namespace: "synthetic", id: "alice" });
+      const as = (id: string) => () => registry.scoped({ connectorIds: "all", principalKey }).contextFor(id, BASE);
+      for (const [connector, id] of [
+        [connectors[1]!, "work_gmail"],
+        [connectors[2]!, "work_drive"],
+      ] as const) {
+        const url = await connect(connector, as(id), "alice");
+        expect(url.searchParams.get("redirect_uri")).toBe(`${BASE}/oauth/callback/work`);
+        expect(google.tokenRequests.at(-1)!.get("grant_type")).toBe("authorization_code");
+        expect(google.tokenRequests.at(-1)!.get("redirect_uri")).toBe(`${BASE}/oauth/callback/work`);
+        await connector.disconnectAuth!(as(id)());
+      }
+      expect(google.tokenRequests).toHaveLength(2);
+    });
+
+    it("renews once for every product that finds the token expired at the same moment", NODE, async () => {
+      const connectors = workAccount({ products: ["gmail", "drive"] });
+      const [owner, mail, files] = connectors as [Connector, Connector, Connector];
+      const registry = makeRegistry(connectors);
+      const principalKey = await identityStorageKey({ namespace: "synthetic", id: "alice" });
+      const as = (id: string) => () => registry.scoped({ connectorIds: "all", principalKey }).contextFor(id, BASE);
+      await connect(owner, as("work"), "alice");
+      google.access.clear();
+      const answered = Promise.withResolvers<void>();
+      const refreshing = Promise.withResolvers<void>();
+      const held = Promise.withResolvers<void>();
+      const answer = globalThis.fetch;
+      globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
+        if (String(input) === TOKEN_URL) {
+          refreshing.resolve();
+          await held.promise;
+          return answer(input as string, init);
+        }
+        const response = await answer(input as string, init);
+        if (google.api.length === 2) answered.resolve();
+        return response;
+      }) as unknown as typeof fetch;
+      const calls = Promise.all([
+        labels(mail, as("work_gmail")()),
+        files.callTool("get_file", { fileId: "f1" }, as("work_drive")()),
+      ]);
+      await answered.promise;
+      await refreshing.promise;
+      held.resolve();
+      await calls;
+      expect(google.tokenRequests.map((form) => form.get("grant_type"))).toEqual([
+        "authorization_code",
+        "refresh_token",
+      ]);
+      expect(google.api.map((call) => call.authorization)).toEqual([
+        "Bearer ya29.alice-1",
+        "Bearer ya29.alice-1",
+        "Bearer ya29.alice-2",
+        "Bearer ya29.alice-2",
+      ]);
+    });
+
     it("INV-4: a member connects the account through the one product their pool holds", NODE, async () => {
       installOwnedTransport();
       const storage = memoryStorage();
