@@ -2458,6 +2458,24 @@ describe("the sent-secret set and what registers in it", () => {
       },
     );
 
+    it("keeps the set off the failure an api() connector rejects with", async () => {
+      const contexts: ConnectorContext[] = [];
+      const connector = connectors(contexts)[1]!;
+      const ctx: ConnectorContext = {
+        ...connectorContext(),
+        requestScope: {},
+        credential: { get: async () => VAULTED, getAll: async () => ({ value: VAULTED }) },
+      };
+      const failure = await connector.callTool("read", { pin: PIN }, ctx).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(ConnectorCallError);
+      expect([...reachable([failure])].filter((item) => item instanceof SentSecrets)).toEqual([]);
+      const read = [...texts([failure]), (failure as Error).message, (failure as Error).stack ?? ""].join("\n");
+      for (const view of views(VAULTED)) expect(read.includes(view), view).toBe(false);
+    });
+
     it("reaches no Node-only global or module from its source", async () => {
       const ts = (await import("typescript")).default;
       const { fileURLToPath } = await import("node:url");
