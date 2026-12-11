@@ -12,6 +12,10 @@ changelog-only request, do only the preparation.
 A GitHub Release runs [publish.yml](../../../.github/workflows/publish.yml), which
 publishes `@zackbart/edge-auth`, `@zackbart/connecta-eve` and `@zackbart/connecta`.
 Core and the Eve helper share every version and tag; edge-auth keeps its own.
+Each package goes to the dist-tag its version names: `latest` when stable, else
+the first prerelease word (`1.0.0-rc.1` → `rc`); publish.yml refuses any other
+prerelease before publishing. Promote by releasing the stable version: only a
+stable version moves `latest`.
 
 ## First publish of a new package name
 
@@ -44,10 +48,9 @@ a placeholder or bump a version to work around a failed publish.
 3. When updating Eve, change its devDependency pin, supported peer range and
    `pnpm-workspace.yaml`'s `minimumReleaseAgeExclude` entry together.
 4. Sweep release-status wording in `README.md`, `guides/`, `documentation/` and
-   both package READMEs: search `pending`, `coming in`, `planned` and
-   `awaiting publication`, and check each against what this release includes.
-   Write "available from <version>" for shipped features, keep unmerged work
-   planned, and keep historical migration instructions.
+   both package READMEs for `pending`, `coming in`, `planned` and `awaiting
+   publication`. Write "available from <version>" for shipped features; keep
+   unmerged work planned and historical migration instructions.
 5. Write the narrative to a file outside the repository: paragraphs, no
    headings, saying what changes, what breaks and what deployments can ignore.
 6. Commit `CHANGELOG.md` and `.changes/`, then run
@@ -59,8 +62,9 @@ a placeholder or bump a version to work around a failed publish.
 8. After merge, confirm with the owner that every package whose new version
    publish.yml must publish exists on npm and has a trusted publisher that
    allows direct publish; a missing one fails mid-release. Then tag the merge commit
-   `v<version>`, and publish a GitHub Release with that version's `CHANGELOG.md`
-   section. To finish a partial or failed publish, rerun publish.yml with
-   `workflow_dispatch` and the existing tag; never retag.
+   `v<version>` and publish a GitHub Release (a pre-release for a
+   prerelease) with that version's `CHANGELOG.md` section. To finish a partial
+   or failed publish, rerun publish.yml with `workflow_dispatch` and the
+   existing tag; never retag.
 
 Leave released `CHANGELOG.md` sections unchanged.
