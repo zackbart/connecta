@@ -666,6 +666,17 @@ describe("call-scoped sent credentials", () => {
       expect(fallback()).toEqual(["[redacted]", "[redacted]", "title", "pin"]);
       expect([...reads.values()]).toEqual([]);
 
+      const placeable = counted({
+        type: "object",
+        properties: { title: { type: "string" }, pin: { type: "string", writeOnly: true } },
+      }) as JsonSchema;
+      reads.clear();
+      expect(registered(args, placeable)).toEqual({ title: false, pin: true });
+      expect(reads.size).toBe(4);
+      reads.clear();
+      expect(registered(args, placeable)).toEqual({ title: false, pin: true });
+      expect([...reads.values()]).toEqual([]);
+
       const pairs = (): [JsonSchema, Record<string, boolean>][] => [
         [{ properties: { title: { type: "string" }, pin: { type: "string" } } }, { title: false, pin: false }],
         [{ properties: { title: { type: "string" }, pin: secret } }, { title: false, pin: true }],
