@@ -1682,9 +1682,14 @@ describe("api() oauth repointed token endpoint", () => {
       message: "Authorization required — open the URL to connect.",
     });
     expect((await failure(after.callTool("whoami", {}, ctx()))).classified.code).toBe("downstream_oauth_required");
+    const issued = await storedGrant(storage, scopes.connector("ccb"));
     const started = await after.startAuth!(ctx());
     expect(started.state).toBe("auth_required");
     expect(new URL(started.authorizationUrl!).searchParams.get("client_id")).toBe("church-client");
+    const replaced = await storedGrant(storage, scopes.connector("ccb"));
+    expect(replaced?.epoch).toMatch(/^v3:/);
+    expect(replaced?.epoch).not.toBe(issued?.epoch);
+    expect(replaced?.body).toEqual({ issuer: "https://api.provider.test/oauth/v2/token" });
     expect(provider.apiAuthorizations).toEqual([]);
   });
 });
