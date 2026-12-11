@@ -66,7 +66,7 @@ export interface RemoteMcpShared {
   isClosed: (state: ConnectionState) => boolean;
   stateFor: (ctx: ConnectorContext) => ConnectionState;
   newProvider: (ctx: ConnectorContext, state?: ConnectionState, signal?: AbortSignal | undefined) => KvOAuthProvider;
-  reset: (state: ConnectionState) => void;
+  retire: (state: ConnectionState) => void;
   closeHalf: (state: ConnectionState) => void;
   cachedCatalog: (ctx: ConnectorContext) => Promise<Preread & { tools?: Tool[] }>;
   peekCatalog: (ctx: ConnectorContext) => Promise<CatalogPeekEntry | undefined>;

@@ -354,7 +354,9 @@ These pointers honor endpoint and tool visibility and, under
 connectors.
 
 **Request-local index.** Repeated searches in one request reuse one index for
-the same catalog and filter; returned schemas are copies. Registry
+the same catalog and filter; returned schemas are copies. Once a call or
+search in a request has listed a connector's catalog, every later search and
+native listing in that request lists that same catalog. Registry
 invalidation (refresh, OAuth connect or disconnect, built-in vault set or clear)
 takes effect before the next discovery read in that request. A custom vault's
 mutations must also invalidate the registry. Changes from another process, and
@@ -1070,7 +1072,9 @@ connector that recently timed out or failed slowly may be skipped for up to 60
 seconds. A connector the budget never reached is `not_asked` and records no
 health, so the next search asks it; one another search is refreshing is
 `not_asked` with `retryAfterMs`. All are `retryable: true` and say to search
-with `connector` set to try it now, which bypasses the skip.
+with `connector` set to try it now, which bypasses the skip, except a skip
+whose recorded failure carried the downstream's wait (`Retry-After`): that one
+says to wait the rest of it, at most 60 seconds.
 A healthy connector whose catalog always takes more than 5 seconds can stay out
 of unscoped search until a scoped search or call warms it. A cached catalog
 does not check the credential: a revoked one can still list cached tools, while

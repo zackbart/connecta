@@ -17,6 +17,7 @@ import { createMetaTools } from "../src/meta-tools.js";
 import { EXECUTE_OUTPUT } from "../src/meta-output.js";
 import { InvocationService } from "../src/invocation.js";
 import { SentSecrets, sentSecretsFor } from "../src/sent-secrets.js";
+import { followRedactedCopies } from "../src/redaction-identity.js";
 import { validateToolInput } from "../src/validate.js";
 import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
@@ -2945,6 +2946,50 @@ describe("sent-secret match spans and replacement", () => {
     const text = prefix.repeat(16_385);
     expect(identifier(`${prefix}${"x".repeat(4_211_000)}`).text(text)).toBe(text);
   }, 60_000);
+
+  it("reads an indented header line, a space before its colon, a line after a carriage return and each sensitive name before replacement", () => {
+    const secrets = credential("Zq7Lm5Np3Rt8");
+    expect(
+      [
+        "  x-Zq7Lm5Np3Rt8-token: tail-value\nnext",
+        "\tx-Zq7Lm5Np3Rt8-token: tail-value\nnext",
+        "x-Zq7Lm5Np3Rt8-token : tail-value\nnext",
+        "note\rx-Zq7Lm5Np3Rt8-token: tail-value\rnext",
+      ].map((text) => secrets.text(text)),
+    ).toEqual([
+      "  x-[redacted]-token: [redacted]\nnext",
+      "\tx-[redacted]-token: [redacted]\nnext",
+      "x-[redacted]-token : [redacted]\nnext",
+      "note\rx-[redacted]-token: [redacted]\rnext",
+    ]);
+    const names = [
+      "cookie",
+      "set-cookie",
+      "x-api-key",
+      "x-access-token",
+      "client-secret",
+      "authorization",
+      "x-signature",
+      "session-id",
+    ];
+    expect(names.map((name) => credential(`${name.at(-1)}:Zq7Lm5Np3`).text(`${name}:Zq7Lm5Np3 tail\nnext`))).toEqual(
+      names.map((name) => `${name.slice(0, -1)}[redacted]\nnext`),
+    );
+  });
+
+  it("keeps the line after a sensitive header's value when that value starts on the next line", () => {
+    expect(credential("Zq7Lm5Np3Rt8").text("x-api-key:\nx-token:\nordinary words\nbody Zq7Lm5Np3Rt8")).toBe(
+      "x-api-key:\n[redacted]\nordinary words\nbody [redacted]",
+    );
+  });
+
+  it("spends no work on a token check when no form is fragment-indexed", () => {
+    const secrets = new SentSecrets();
+    secrets.arguments({ v: "wxyz" }, { type: "object", properties: { v: { writeOnly: true } } });
+    const lane = (units: number) => ({ a: `[${".".repeat(units - 1)}`, b: '["public-words"]' });
+    expect(secrets.redact(lane(67_108_734))).toEqual({ a: "[redacted]", b: '["public-words"]' });
+    expect(secrets.redact(lane(67_108_735))).toEqual({ a: "[redacted]", b: '["[redacted]"]' });
+  }, 60_000);
 });
 
 describe("INV-5: the sent-secret string checker", () => {
@@ -3313,6 +3358,44 @@ describe("INV-5: the sent-secret string checker", () => {
       20_000_000,
       "[redacted]",
     ]);
+  }, 120_000);
+
+  it("matches whole a form that leaves fewer than eight units past its framing", () => {
+    for (const header of ["Bearer abcdefg", "token abcdefg", "Basic abcdefg"]) {
+      const secrets = new SentSecrets();
+      secrets.header(header);
+      expect(secrets.text(`<${header}>`), header).toBe("<[redacted]>");
+      expect(secrets.text("<abcdefg>"), header).toBe("<abcdefg>");
+    }
+  });
+
+  it("checks the lane again after every round that withholds a part, until a round changes nothing", () => {
+    const secrets = submitted(["acted]Zq9w"], credential(CREDENTIAL));
+    expect(secrets.redact([CREDENTIAL, "Zq9w-more", "Zq9w-tail", "public words"])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+      "public words",
+    ]);
+  });
+
+  it("leaves a changed number of an error out of its neighbours' text when no retry checks the number again", () => {
+    const secrets = submitted(["42", "acted]Zq9w"]);
+    const copy = secrets.redact(
+      Object.assign(new Error("public message"), { status: 42, detail: "Zq9w-more" }),
+    ) as Error & { status?: unknown; detail: unknown };
+    expect(copy).toBeInstanceOf(Error);
+    expect(Object.hasOwn(copy, "status")).toBe(true);
+    expect(copy.status).toBeUndefined();
+    expect(copy.detail).toBe("Zq9w-more");
+    expect(secrets.redact(["[redacted]", "Zq9w-more"])).toEqual(["[red[redacted]", "[redacted]-more"]);
+  });
+
+  it("withholds a leaf escaped deeper than eight layers away from both its seams when leaves are checked one by one", () => {
+    const huge = ".".repeat(33_554_433);
+    const padded = (layers: number) => `${"a".repeat(600)}${escaped('p"u"b"l"i"c', layers)}${"b".repeat(600)}`;
+    expect(sizes(privateBudget().redact([huge, padded(9)]))).toEqual(["[redacted]", "[redacted]"]);
+    expect(sizes(privateBudget().redact([huge, padded(8)]))).toEqual(["[redacted]", padded(8).length]);
   }, 120_000);
 });
 
@@ -3756,6 +3839,42 @@ describe("the sent-secret set and what registers in it", () => {
         const plain = utf8Base64("ab ñandú-públicó-ötrö tail");
         expect(secrets.redact({ note: `<${plain}>` }), value).toEqual({ note: `<${plain}>` });
       }
+    });
+
+    it("raises its revision for a form, for a value it cannot register, and for either in a set it receives from", () => {
+      let deep: unknown = "gg";
+      for (let depth = 0; depth < 33; depth++) deep = [deep];
+      const secrets = submit(credential(UNRELATED), { v: "gg", deep: "gg" });
+      const revisions = [secrets.revision];
+      secrets.add(CRED);
+      revisions.push(secrets.revision);
+      submit(secrets, { v: "g".repeat(524_289) });
+      revisions.push(secrets.revision);
+      submit(secrets, { deep });
+      revisions.push(secrets.revision);
+      expect(revisions.slice(1).map((revision, index) => revision > revisions[index]!)).toEqual([true, true, true]);
+
+      const recipient = credential(UNRELATED);
+      const source = submit(new SentSecrets(), { v: "gg", deep: "gg" });
+      recipient.include(source);
+      const received = [recipient.revision];
+      source.add(CRED);
+      received.push(recipient.revision);
+      submit(source, { v: "g".repeat(524_289) });
+      received.push(recipient.revision);
+      recipient.include(submit(new SentSecrets(), { deep }));
+      received.push(recipient.revision);
+      expect(received.slice(1).map((revision, index) => revision > received[index]!)).toEqual([true, true, true]);
+    });
+
+    it("checks again under payload rules encoded content it found clean only under the boundary's rules", () => {
+      const secrets = submit(credential(UNRELATED), { v: "wxyz" });
+      const encoded = utf8Base64(`ab wxyz ${"pad ".repeat(1_100)}`);
+      expect(encoded.length).toBeGreaterThanOrEqual(4_096);
+      expect(encoded).not.toContain("wxyz");
+      const blob = { uri: "file:///report", blob: encoded };
+      expect(secrets.redact(blob, "envelope")).toBe(blob);
+      expect(secrets.redact(blob)).toEqual({ uri: "file:///report", blob: MARKER });
     });
   });
 
@@ -4616,6 +4735,19 @@ describe("the sent-secret output walk", () => {
     const kept = JSON.stringify({ kind: "public words", detail: "public too" });
     expect(fields(secrets.redact(named(kept)))).toEqual(["public trace", "refused detail:", kept]);
   });
+
+  it("keeps on each copy a change makes every fact registered for the object, array or error it copies", () => {
+    const facts = followRedactedCopies(new WeakMap<object, string>());
+    const secrets = credentials();
+    const row = { text: `x ${KEY}`, kept: "public words" };
+    const list = ["public words", `y ${KEY}`];
+    const error = Object.assign(new Error("refused"), { detail: `z ${KEY}` });
+    facts.set(row, "row").set(list, "list").set(error, "error");
+    const copy = secrets.redact({ row, list, error });
+    expect([copy.row === row, copy.list === list, copy.error === error]).toEqual([false, false, false]);
+    expect([copy.row.text, copy.list[1], copy.error.detail]).toEqual(["x [redacted]", "y [redacted]", "z [redacted]"]);
+    expect([facts.get(copy.row), facts.get(copy.list), facts.get(copy.error)]).toEqual(["row", "list", "error"]);
+  });
 });
 
 describe("the sent-secret set's methods and exported functions", () => {
@@ -4798,6 +4930,12 @@ describe("the sent-secret set's methods and exported functions", () => {
     expect(secrets.encode(latin(`a ${SHORT} b`))).toBe(MARKER);
   });
 
+  it("checks content of one to three bytes as byte-valued units before encoding it", () => {
+    const secrets = credentialAnd("ä");
+    expect(secrets.encode(Uint8Array.of(0xe4))).toBe(MARKER);
+    expect(secrets.encode(Uint8Array.of(0xe5))).toBe("5Q==");
+  });
+
   it("checks a cursor's claims: each string under payload rules, its whole text and encoding under the boundary's", () => {
     const content = (value: unknown) => utf8(typeof value === "string" ? value : JSON.stringify(value));
     const kept = { [SHORT]: 41, offset: 41, cursor: "page-two" };
@@ -4954,6 +5092,20 @@ describe("the sent-secret set's methods and exported functions", () => {
     for (const value of [declared, minting]) {
       for (let pass = 0; pass < 3; pass++) expect(secrets.redact(value)).toBe(value);
       expect(walk.mock.calls.filter(([root]) => root === value)).toHaveLength(2);
+    }
+  });
+
+  it("marks a string it returned unchanged from 4,096 units, and walks a shorter one every time", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const walk = vi.spyOn(internals(secrets), "project");
+    for (const units of [4_095, 4_096]) {
+      const text = "o".repeat(units);
+      for (let pass = 0; pass < 3; pass++) expect(secrets.redact(text, "envelope")).toBe(text);
+      expect(
+        walk.mock.calls.filter(([root]) => root === text),
+        String(units),
+      ).toHaveLength(units < 4_096 ? 3 : 1);
     }
   });
 
@@ -5162,9 +5314,9 @@ describe("the sent-secret set's methods and exported functions", () => {
   });
 
   it("refuses any later pass over an accepted catalog that does not return every tool name in place", async () => {
-    const { assertToolNamesKept } = await load();
+    const { assertToolsKept } = await load();
     const tools = [{ name: "read" }, { name: "write" }];
-    expect(() => assertToolNamesKept(tools, [{ name: "read", extra: 1 }, { name: "write" }])).not.toThrow();
+    expect(() => assertToolsKept(tools, [{ name: "read", extra: 1 }, { name: "write" }])).not.toThrow();
     for (const redacted of [
       { 0: { name: "read" }, 1: { name: "write" }, length: 2 },
       [{ name: "read" }],
@@ -5173,7 +5325,7 @@ describe("the sent-secret set's methods and exported functions", () => {
       [{ name: "read" }, null],
       [{ name: "read" }, { name: "[redacted]" }],
     ])
-      expect(() => assertToolNamesKept(tools, redacted), JSON.stringify(redacted)).toThrow(ConnectorCallError);
+      expect(() => assertToolsKept(tools, redacted), JSON.stringify(redacted)).toThrow(ConnectorCallError);
   });
 
   it("registers what a transport sends before the request leaves, and sends it unchanged", async () => {
