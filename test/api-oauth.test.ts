@@ -2713,7 +2713,7 @@ describe("api() oauth access boundaries", () => {
     expect(await connector.callTool("keep", {}, ctx)).toBe(200);
     const reads = vi.spyOn(storage, "get");
     await expect(kept!(`${API}/me`)).rejects.toThrow(
-      "This ccb request belongs to a call that has already ended, so it was not sent.",
+      "This call has ended; a capability kept from it can no longer be used.",
     );
     expect(reads).not.toHaveBeenCalled();
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
