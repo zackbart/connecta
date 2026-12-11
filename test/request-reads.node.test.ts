@@ -45,6 +45,7 @@ import { oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/st
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
+import { connectorContext } from "./fixtures/misc.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { createTestConnecta } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
@@ -774,6 +775,35 @@ describe("request read memo", () => {
       expect(reads).toBeInstanceOf(RequestReads);
     });
 
+    it("INV-7: a request that never closed leaves its connection and its peeked catalog collectable while the connector lives on", async () => {
+      const downstream = httpDownstream(
+        (server) => {
+          server.registerTool(
+            "echo",
+            { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+            async ({ text }) => ({ content: [{ type: "text", text }] }),
+          );
+        },
+        { catalogTtlMs: 60_000 },
+      );
+      const storage = memoryStorage();
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      const warm = { ...connectorContext(storage), requestScope: {} };
+      await connector.listTools(warm);
+      await connector.closeScope!(warm);
+      await (async () => {
+        const connected = { ...connectorContext(storage), requestScope: {} };
+        await expect(connector.callTool("echo", { text: "x" }, connected)).resolves.toBeDefined();
+        registry.register(connected.requestScope, "unclosed connection");
+        const peeked = { ...connectorContext(storage), requestScope: {} };
+        expect(await connector.peekCatalog!(peeked)).toBeDefined();
+        registry.register(peeked.requestScope, "unclosed peek");
+      })();
+      expect(await collect("unclosed connection")).toBe(true);
+      expect(await collect("unclosed peek")).toBe(true);
+      expect(connector.id).toBe("down");
+    });
+
     it("INV-7: forgets a collected memo that never closed once another memo reads its store", async () => {
       const storage = memoryStorage();
       await storage.set("k", "v");
@@ -1468,6 +1498,23 @@ describe("request budgets", () => {
     const text = JSON.stringify(d.traceLogs);
     for (const secret of ["modern", "echo", TOKEN, "access-1", "operator-1"]) expect(text).not.toContain(secret);
   });
+
+  it.each(["legacy", "modern"] as const)(
+    "a cold %s call's timing record counts the D1 work its connect does for the request",
+    async (kind) => {
+      const d = await production({ trace: true });
+      const app = d.build();
+      await d.call(app, `${kind}.echo`);
+      await d.settle();
+      type Operations = Record<string, { count: number }>;
+      const cold = (d.traceLogs as Array<{ operations: Operations }>).at(-1)!.operations;
+      expect({
+        read: cold["d1.read"]?.count,
+        write: cold["d1.write"]?.count,
+        batch: cold["d1.batch"]?.count,
+      }).toEqual({ read: 11, write: 1, batch: 7 });
+    },
+  );
 
   it("finalizes timing when an owned downstream response throws during disposal", async () => {
     const d = await production({ trace: true });

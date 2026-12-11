@@ -470,6 +470,39 @@ describe("the SDK seams OAuth flows are bounded at", () => {
   );
 });
 
+describe("a refused handshake", () => {
+  it.each(["legacy", "auto"] as const)(
+    "INV-6 INV-8: stays the outcome when its scope ends while the refusal fences the catalog (%s)",
+    async (mode) => {
+      let refused = false;
+      vi.stubGlobal(
+        "fetch",
+        downstream({
+          live: true,
+          handshake: () => {
+            refused = true;
+            return new Response(null, { status: 403 });
+          },
+        }),
+      );
+      const connector = remoteMcp("svc", { url: MCP_URL, auth: { type: "oauth" }, versionNegotiation: mode });
+      const context = scope();
+      await credential(context);
+      const sign = crypto.subtle.sign.bind(crypto.subtle);
+      let closing: Promise<void> | undefined;
+      vi.spyOn(crypto.subtle, "sign").mockImplementation((...args: Parameters<typeof crypto.subtle.sign>) => {
+        if (refused && !closing) closing = connector.closeScope!(context);
+        return sign(...args);
+      });
+      const error = await connector.listTools(context).catch((caught: unknown) => caught);
+      await closing;
+      expect(closing).toBeDefined();
+      expect(error).toBeInstanceOf(ConnectorCallError);
+      expect(classifyCallError(error).code).toBe("provider_permission_denied");
+    },
+  );
+});
+
 describe("the MCP boundary is an allow-list", () => {
   const modes = ["legacy", "auto"] as const;
 
