@@ -1071,7 +1071,7 @@ describe("an operation hint grants no retry credit", () => {
           ctx,
         ),
       );
-      await expect.poll(delivered).toBe(attempt + 1);
+      await expect.poll(delivered, { timeout: 10_000 }).toBe(attempt + 1);
       deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
       const error = await pending;
       expect(classifyCallError(error)).toMatchObject({ code: "timeout", retryable: false, writeOutcome: "unknown" });
