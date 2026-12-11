@@ -2952,3 +2952,372 @@ describe("sent-secret match spans and replacement", () => {
     expect(identifier(`${prefix}${"x".repeat(4_211_000)}`).text(text)).toBe(text);
   }, 60_000);
 });
+
+describe("INV-5: the sent-secret string checker", () => {
+  const CREDENTIAL = "Kq7Vm2Xw9Rt4Lp6Z";
+  const SHIFTED = "cXFLcTdWbTJYdzlSdDRMcDZa";
+  const MARKER = "W3JlZGFjdGVkXQ==";
+  const credential = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    for (const value of values) secrets.add(value);
+    return secrets;
+  };
+  const submitted = (values: string[], secrets = new SentSecrets()) => {
+    secrets.arguments(Object.fromEntries(values.map((value, index) => [`p${index}`, value])), {
+      type: "object",
+      properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])),
+    });
+    return secrets;
+  };
+  const privateBudget = () => submitted(["qq"], credential(CREDENTIAL));
+  const escaped = (text: string, layers: number) => {
+    for (let layer = 0; layer < layers; layer++) text = JSON.stringify(text).slice(1, -1);
+    return text;
+  };
+  const latin1 = (text: string) => String.fromCharCode(...new TextEncoder().encode(text));
+  const sizes = (values: unknown[]) =>
+    values.map((value) => (typeof value === "string" && value.length > 64 ? value.length : value));
+
+  it("matches a value of one to three units whole as a leaf, key, number, boolean or decoded view, as it stands or under JSON escapes", () => {
+    expect(btoa(`qq${CREDENTIAL}`)).toBe(SHIFTED);
+    const tiny = submitted(["xy"]);
+    expect(tiny.redact({ a: "xy", b: "axyb", xy: 1, c: ["xy"] })).toEqual({
+      a: "[redacted]",
+      b: "axyb",
+      "[redacted]": 1,
+      c: ["[redacted]"],
+    });
+    expect(tiny.redact(["\\u0078y", "x\\u0079", "\\\\u0078y"])).toEqual(["[redacted]", "[redacted]", "[redacted]"]);
+    expect(tiny.redact(["eHk=", "ZUhrPQ==", "\\u0065\\u0048\\u006b\\u003d", "public words"])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+      "public words",
+    ]);
+    expect(submitted(["42"]).redact({ a: 42, b: 420, c: 4.2 })).toEqual({ a: "[redacted]", b: 420, c: 4.2 });
+    expect(submitted(["true"]).redact({ a: true, b: false })).toEqual({ a: "[redacted]", b: false });
+    expect(submitted(["ä"]).redact([new Uint8Array([0xc3, 0xa4]), new Uint8Array([0xc3, 0xa5])])).toEqual([
+      "[redacted]",
+      new Uint8Array([0xc3, 0xa5]),
+    ]);
+    expect(submitted(["a%b"]).redact(["a%b", "a%B", "A%b", "a%c"])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+      "a%c",
+    ]);
+  });
+
+  it("matches a tiny value under every one of eight JSON escape layers", () => {
+    const secrets = submitted(['x"y'], credential(CREDENTIAL.repeat(4)));
+    for (let layers = 1; layers <= 8; layers++)
+      expect(secrets.redact([escaped('x"y', layers), "public words"]), String(layers)).toEqual([
+        "[redacted]",
+        "public words",
+      ]);
+  });
+
+  it("withholds a number whole when its text changes, and gives a number a match only crossed into one more check", () => {
+    const secrets = credential("31415926");
+    for (const mode of ["payload", "envelope"] as const) {
+      expect(secrets.redact({ n: 99314159269, m: 31415926 }, mode), mode).toEqual({ n: "[redacted]", m: "[redacted]" });
+      expect(secrets.redact(["3141", 5926], mode), mode).toEqual(["[redacted]", 5926]);
+      expect(secrets.redact(["x3141", 59269], mode), mode).toEqual(["x[redacted]", 59269]);
+      expect(secrets.redact(["3141", 5926314159260], mode), mode).toEqual(["[redacted]", "[redacted]"]);
+      expect(secrets.redact([31415, 926, "public words"], mode), mode).toEqual([
+        "[redacted]",
+        "[redacted]",
+        "public words",
+      ]);
+    }
+  });
+
+  it("withholds a changed number without a second check when a whole private value, a deep escape or an unchecked run touched it", () => {
+    expect(submitted(["4242", "42"]).redact(["42", 42])).toEqual(["[redacted]", "[redacted]"]);
+    const deep = escaped('p"u"b"l"i"c', 9);
+    expect(credential("31415926").redact([deep, "3141", 5926, "public words"])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+      "public words",
+    ]);
+    const unchecked = new SentSecrets();
+    for (let index = 0; index < 97; index++)
+      unchecked.identifier(`${"~".repeat(250)}${String(index).padStart(8, "0")}`);
+    for (const units of [8, 11, 14, 17, 23])
+      unchecked.identifier(`q${String(units).padStart(3, "0")}${"~".repeat(units - 4)}`);
+    unchecked.add("31415926");
+    expect(unchecked.redact(".".repeat(38))).toBe(".".repeat(38));
+    expect(unchecked.redact(["3141", 5926])).toEqual(["[redacted]", "[redacted]"]);
+  });
+
+  it("checks typed binary as byte-valued units and its joined numbers, withholding it whole, also on an error", () => {
+    const secrets = credential(CREDENTIAL, "31415926");
+    const bytes = new TextEncoder().encode(`zz${CREDENTIAL}zz`);
+    expect(secrets.redact({ u: bytes, b: bytes.buffer, v: new DataView(bytes.buffer) })).toEqual({
+      u: "[redacted]",
+      b: "[redacted]",
+      v: "[redacted]",
+    });
+    expect(secrets.redact([new Uint8Array([9, 31, 41, 59, 26, 9]), new Uint8Array([31, 41, 59, 27])])).toEqual([
+      "[redacted]",
+      new Uint8Array([31, 41, 59, 27]),
+    ]);
+    const error = secrets.redact(Object.assign(new Error("public message"), { b: new Uint8Array([31, 41, 59, 26]) }));
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error & { b: unknown }).b).toBe("[redacted]");
+    expect(submitted(["12"]).redact([new Uint8Array([1, 2]), new Uint8Array([12])])).toEqual([
+      new Uint8Array([1, 2]),
+      "[redacted]",
+    ]);
+  });
+
+  it("reads typed bytes as UTF-8 when a form is not ASCII, and through the base64 they carry", () => {
+    const unicode = "äq7Vm2Xöw9Rt4Lüp6Z";
+    const secrets = credential(unicode);
+    expect(secrets.redact({ u: new TextEncoder().encode(`zz${unicode}zz`) })).toEqual({ u: "[redacted]" });
+    expect(secrets.redact(`see ${btoa(latin1(`qq${unicode}`))} end`)).toBe("[redacted]");
+    expect(credential(CREDENTIAL).redact({ u: new TextEncoder().encode(`zz ${SHIFTED} zz`) })).toEqual({
+      u: "[redacted]",
+    });
+  });
+
+  it("drops a changed number from an error's copy and leaves it out of the text its neighbours are matched in", () => {
+    const secrets = submitted(["acted]Zq9w"], credential("31415926"));
+    const copy = secrets.redact(
+      Object.assign(new Error("public message"), { status: 31415926, detail: "Zq9w-more", count: 404 }),
+    ) as Error & { status?: unknown; detail: unknown; count: unknown };
+    expect(copy).toBeInstanceOf(Error);
+    expect(Object.hasOwn(copy, "status")).toBe(true);
+    expect(copy.status).toBeUndefined();
+    expect(copy.detail).toBe("Zq9w-more");
+    expect(copy.count).toBe(404);
+    expect(copy.message).toBe("public message");
+    expect(secrets.redact(["[redacted]", "Zq9w-more"])).toEqual(["[red[redacted]", "[redacted]-more"]);
+  });
+
+  it("decodes a declared base64 field whole and withholds it as the encoded marker, or empty when the marker would match", () => {
+    expect(btoa("[redacted]")).toBe(MARKER);
+    const secrets = credential(CREDENTIAL);
+    expect(secrets.redact({ uri: "file:///a", blob: SHIFTED })).toEqual({ uri: "file:///a", blob: MARKER });
+    expect(secrets.redact({ type: "image", mimeType: "image/png", data: btoa(`${CREDENTIAL}x`) })).toEqual({
+      type: "image",
+      mimeType: "image/png",
+      data: MARKER,
+    });
+    const wrapped = SHIFTED.match(/.{1,4}/g)!.join("\n");
+    expect(secrets.redact({ uri: "file:///a", blob: wrapped })).toEqual({ uri: "file:///a", blob: MARKER });
+    expect(secrets.redact({ uri: "file:///a", blob: btoa("public words") })).toEqual({
+      uri: "file:///a",
+      blob: btoa("public words"),
+    });
+    const marked = submitted(["W3JlZGFjdGVk"], credential(CREDENTIAL));
+    expect(marked.redact({ uri: "file:///a", blob: SHIFTED })).toEqual({ uri: "file:///a", blob: "" });
+  });
+
+  it("checks a cursor's text and encoding under the boundary's rules, and every string in it, not its keys or numbers, under payload rules", () => {
+    const secrets = submitted(["wxyz", "4242"], credential(CREDENTIAL));
+    const cursor = (claims: unknown) =>
+      secrets.encode(new TextEncoder().encode(typeof claims === "string" ? claims : JSON.stringify(claims)), {
+        claims: true,
+      });
+    expect(cursor({ c: "a-wxyz-b" })).toBe(MARKER);
+    expect(cursor({ c: ["x", { d: "wxyz" }] })).toBe(MARKER);
+    expect(cursor("plain wxyz text")).toBe(MARKER);
+    expect(cursor({ [CREDENTIAL]: 1 })).toBe(MARKER);
+    expect(cursor({ wxyz: 1, n: 4242 })).toBe(btoa('{"wxyz":1,"n":4242}'));
+    expect(cursor({ c: "public" })).toBe(btoa('{"c":"public"}'));
+  });
+
+  it("decodes base64 runs of six units under payload rules with a short value registered, otherwise of eleven", () => {
+    const short = submitted(["wxyz", "xyz"]);
+    expect(short.redact(["see d3h5%65g now", "see eHl6Q now"])).toEqual(["[redacted]", "see eHl6Q now"]);
+    expect(short.redact(["see d3h5%65g now"], "envelope")).toEqual(["see d3h5%65g now"]);
+    const secrets = credential(CREDENTIAL);
+    const run = btoa(CREDENTIAL.slice(0, 8)).replace(/=+$/, "");
+    expect(run).toBe("S3E3Vm0yWHc");
+    for (const mode of ["payload", "envelope"] as const)
+      expect(secrets.redact("see S3E3%56m0yWHc now", mode), mode).toBe("[redacted]");
+    expect(submitted(["xyz"], credential(CREDENTIAL)).redact(["see eHl6Q now", "see S3E3%56m0yWHc now"])).toEqual([
+      "see eHl6Q now",
+      "[redacted]",
+    ]);
+  });
+
+  it("finds base64 in the text, its JSON escapes, its percent escapes and its form decoding, and withholds the part whole", () => {
+    const secrets = credential(CREDENTIAL);
+    const views = [
+      `see ${SHIFTED} end`,
+      "see cXFLcT\\u0064WbTJYdzlSdDRMcDZa end",
+      "see cXFLcT%64WbTJYdzlSdDRMcDZa end",
+      `v=1+${SHIFTED}`,
+    ];
+    for (const mode of ["payload", "envelope"] as const)
+      expect(
+        views.map((view) => secrets.redact({ note: view }, mode).note),
+        mode,
+      ).toEqual(views.map(() => "[redacted]"));
+    expect(secrets.redact(["public words", `a ${SHIFTED}`, `b ${SHIFTED}`])).toEqual([
+      "public words",
+      "[redacted]",
+      "[redacted]",
+    ]);
+    expect(secrets.redact(`see ${btoa(CREDENTIAL)} end`)).toBe("see [redacted] end");
+    expect(secrets.redact(`see ${btoa(CREDENTIAL)} and ${SHIFTED}`)).toBe("[redacted]");
+    expect(secrets.redact([`a ${btoa("public words here")}`, `b ${SHIFTED}`])).toEqual([
+      `a ${btoa("public words here")}`,
+      "[redacted]",
+    ]);
+  });
+
+  it("withholds every part with an escape once a decoded view is escaped deeper than eight layers", () => {
+    const secrets = credential(CREDENTIAL);
+    const eight = btoa(escaped('p"u"b"l"i"c', 8));
+    const nine = btoa(escaped('p"u"b"l"i"c', 9));
+    expect(secrets.redact([eight, "public words"])).toEqual([eight, "public words"]);
+    expect(secrets.redact([nine, btoa("public words")])).toEqual(["[redacted]", btoa("public words")]);
+    expect(secrets.redact([nine, eight])).toEqual(["[redacted]", "[redacted]"]);
+  });
+
+  it("withholds a bounded read whole once a layer of it is escaped deeper than eight layers", () => {
+    const secrets = credential("31415926");
+    expect(secrets.redactOpenTail(`public ${escaped('p"u"b"l"i"c', 9)}`)).toBe("[redacted]");
+    expect(secrets.redactOpenTail(`public ${escaped('p"u"b"l"i"c', 8)}`)).toBe(`public ${escaped('p"u"b"l"i"c', 8)}`);
+  });
+
+  it("withholds a part whose base64, or the base64 inside it, the work budget cannot decode", () => {
+    const run = btoa("public words here!");
+    const fits = submitted(["qq"]).redact([`[${".".repeat(67_108_860)}`, run]);
+    expect(sizes(fits)).toEqual([67_108_861, run]);
+    expect(sizes(submitted(["qq"]).redact([`[${".".repeat(67_108_861)}`, run]))).toEqual([67_108_862, "[redacted]"]);
+    const outer = btoa(btoa("public words here"));
+    expect(sizes(submitted(["qq"]).redact([`[${".".repeat(67_108_856)}`, outer]))).toEqual([67_108_857, outer]);
+    expect(sizes(submitted(["qq"]).redact([`[${".".repeat(67_108_857)}`, outer]))).toEqual([67_108_858, "[redacted]"]);
+  }, 120_000);
+
+  it("withholds a part whose text views the work budget cannot pay for", () => {
+    const secrets = privateBudget();
+    const fits = `+${".".repeat(31_580_640)}`;
+    expect(secrets.redact(fits)).toBe(fits);
+    expect(privateBudget().redact(`+${".".repeat(31_580_641)}`)).toBe("[redacted]");
+  }, 120_000);
+
+  it("withholds a part whose base64 the work budget cannot decode and match", () => {
+    const fits = "A".repeat(18_512_790);
+    expect(privateBudget().redact(fits)).toBe(fits);
+    expect(privateBudget().redact("A".repeat(18_512_791))).toBe("[redacted]");
+  }, 120_000);
+
+  it("checks replacements as returned, and withholds a part whole that a placeholder seam then matches", () => {
+    const secrets = submitted(["acted]Zq9w"], credential(CREDENTIAL));
+    expect(secrets.redact([CREDENTIAL, "Zq9w-more"])).toEqual(["[redacted]", "[redacted]"]);
+    expect(secrets.redact([`<${CREDENTIAL}`, "Zq9w-more", "public words"])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "public words",
+    ]);
+    expect(credential(CREDENTIAL).redact([CREDENTIAL, "Zq9w-more"])).toEqual(["[redacted]", "Zq9w-more"]);
+  });
+
+  it("keeps a declared field that already holds the placeholder when a later round matches across it", () => {
+    const secrets = submitted(["acted][red"], credential(CREDENTIAL));
+    expect(secrets.redact({ uri: "file:///a", blob: "[redacted]", note: CREDENTIAL })).toEqual({
+      uri: "file:///a",
+      blob: "[redacted]",
+      note: "[redacted]",
+    });
+  });
+
+  it("withholds short parts whose replacements lengthen a run past what the set cannot check", () => {
+    const unchecked = new SentSecrets();
+    for (let index = 0; index < 97; index++)
+      unchecked.identifier(`${"~".repeat(250)}${String(index).padStart(8, "0")}`);
+    for (const units of [8, 11, 14, 17, 23])
+      unchecked.identifier(`q${String(units).padStart(3, "0")}${"~".repeat(units - 4)}`);
+    unchecked.add("31415926");
+    const kept = ["public words", "more public text", "a few more"];
+    expect(unchecked.redact(kept)).toEqual(kept);
+    expect(unchecked.redact(["3141", 5926, "public words", "more public text"])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+    ]);
+  });
+
+  it("withholds every part a round reads once the work budget cannot pay for the round", () => {
+    const secrets = submitted(["g".repeat(524_289)]);
+    expect(sizes(secrets.redact(["ab", `[${".".repeat(67_108_861)}`]))).toEqual(["ab", "[redacted]"]);
+    expect(submitted(["g".repeat(524_289)]).redact(["ab", `[${".".repeat(67_108_862)}`])).toEqual([
+      "[redacted]",
+      "[redacted]",
+    ]);
+    const declared = (units: number) =>
+      submitted(["g".repeat(524_289)]).redact({
+        a: "ab",
+        b: { uri: "u", blob: "QUJD" },
+        c: `[${".".repeat(units - 1)}`,
+      });
+    expect(declared(67_108_859)).toEqual({ a: "ab", b: { uri: "u", blob: "QUJD" }, c: "[redacted]" });
+    expect(declared(67_108_860)).toEqual({ a: "[redacted]", b: { uri: "[redacted]", blob: "" }, c: "[redacted]" });
+  }, 120_000);
+
+  it("withholds a number a retry kept when another part of the retry could not be checked", () => {
+    const secrets = submitted(["qq"], credential("31415926"));
+    const result = secrets.redact(["3141", 5926, ".".repeat(33_529_414), `31415926${".".repeat(20_000)}`]);
+    expect(sizes(result)).toEqual(["[redacted]", "[redacted]", 33_529_414, "[redacted]"]);
+  }, 120_000);
+
+  it("matches leaves too large to check joined one by one, withholding one that does not fit without spending a smaller one's work", () => {
+    const huge = ".".repeat(33_554_433);
+    expect(sizes(privateBudget().redact([huge, `<${CREDENTIAL}>`, "public words"]))).toEqual([
+      "[redacted]",
+      "<[redacted]>",
+      "public words",
+    ]);
+    expect(
+      sizes(
+        privateBudget().redact([
+          `xx${CREDENTIAL.slice(0, 5)}`,
+          CREDENTIAL.slice(5, 11),
+          `${CREDENTIAL.slice(11)}yy`,
+          "public words",
+          huge,
+        ]),
+      ),
+    ).toEqual(["xx[redacted]", "[redacted]", "[redacted]yy", "public words", "[redacted]"]);
+    const numbers = submitted(["qq"], credential("31415926"));
+    expect(sizes(numbers.redact([huge, "3141", 5926]))).toEqual(["[redacted]", "[redacted]", 5926]);
+  }, 120_000);
+
+  it("withholds kept leaves whose seam the work budget cannot check", () => {
+    const half = ".".repeat(16_777_000);
+    expect(sizes(privateBudget().redact([half, half, ".".repeat(500)]))).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+    ]);
+  }, 120_000);
+
+  it("withholds a leaf escaped deeper than eight layers when leaves are checked one by one", () => {
+    const huge = ".".repeat(33_554_433);
+    expect(sizes(privateBudget().redact([escaped('p"u"b"l"i"c', 9), huge]))).toEqual(["[redacted]", "[redacted]"]);
+    expect(sizes(privateBudget().redact(["public words", huge]))).toEqual(["public words", "[redacted]"]);
+  }, 120_000);
+
+  it("checks a leaf's seam with a placeholder the walk put beside it, withholding the leaf when that check cannot be paid", () => {
+    const lane = (units: number) =>
+      Object.values(privateBudget().redact({ [".".repeat(units)]: ["public words", () => "public"] }))[0];
+    expect(lane(33_554_400)).toEqual(["public words", "[redacted]"]);
+    expect(lane(33_554_417)).toEqual(["[redacted]", "[redacted]"]);
+  }, 120_000);
+
+  it("rechecks only the parts a round changed and their seams, keeping a neighbour that would not fit again", () => {
+    const large = ".".repeat(20_000_000);
+    expect(sizes(privateBudget().redact([`<${CREDENTIAL}>`, large, ".".repeat(33_554_433)]))).toEqual([
+      "<[redacted]>",
+      20_000_000,
+      "[redacted]",
+    ]);
+  }, 120_000);
+});
