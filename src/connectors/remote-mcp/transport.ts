@@ -212,6 +212,10 @@ export function learnedUrlSafeFetch(connectorId: string, configured: URL, baseFe
   );
 }
 
+/** Set while a connection rests on a modern verdict; see `eraRefusals`. */
+export interface EraRefusal {
+  refused?: (() => Promise<void>) | undefined;
+}
 /**
  * One logical `tools/call` as its requests meet the wire. The pinned SDK can
  * send one call more than once: after a 401 it renews the grant and resends
@@ -220,10 +224,6 @@ export function learnedUrlSafeFetch(connectorId: string, configured: URL, baseFe
  * id. So a write is held to one send by its call, never by any one message
  * (INV-9). Reads keep the SDK's recoveries.
  */
-/** Set while a connection rests on a modern verdict; see `eraRefusals`. */
-export interface EraRefusal {
-  refused?: (() => Promise<void>) | undefined;
-}
 export interface CallDispatch {
   /** At most one request for this call may leave connecta. */
   write: boolean;
@@ -395,7 +395,7 @@ export function remoteMcpTransport(
     /** The raw value behind `credentialFramed`, under the same terms. */
     credentialValue: string | null = null,
     /** A code exchange never transfers ownership to the refresh coordinator. */
-    exchangeOnly = false,
+    codeExchangeStaysWithRequest = false,
     /** The admitted principal `credentialValue` was resolved for, under the same terms. */
     principal: RequestPrincipal | undefined = undefined,
   ): Transport => {
@@ -466,7 +466,7 @@ export function remoteMcpTransport(
           !credentialPost && new Headers(init?.headers).get("accept")?.includes("text/event-stream") === true;
         const lastEventId = init?.method === "GET" ? new Headers(init.headers).get("last-event-id") : null;
         const resumedRequest = lastEventId === null ? undefined : byEventId.get(lastEventId);
-        // 405 is the SDK's own "no stream here": it stops reopening.
+        // Upstream: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#listening-for-messages-from-the-server a 405 tells the client this endpoint offers no standing stream, so it stops reopening one
         if (fenced && transportRequest && init?.method === "GET" && !resumedRequest)
           return new Response(null, { status: 405 });
         // OAuth discovery, registration and exchange share this fetch, but do
@@ -591,8 +591,8 @@ export function remoteMcpTransport(
               flight,
             };
             request = created;
-            // Only an answer that can carry the response awaits it.
-            if (response.ok && response.status !== 202 && response.status !== 204) {
+            const answerCanCarryResponse = response.ok && response.status !== 202 && response.status !== 204;
+            if (answerCanCarryResponse) {
               pending.set(created.rpcId, created);
               if (pending.size > 1024) answered(pending.keys().next().value);
             }
@@ -740,7 +740,7 @@ export function remoteMcpTransport(
       // a shared mutable "current call" would borrow a concurrent call's lease.
       const renewalSignals = new WeakMap<Response, AbortSignal>();
       const exchangeFetch = (send: FetchLike): FetchLike =>
-        exchangeOnly
+        codeExchangeStaysWithRequest
           ? authMethod(
               (input: string | URL, init: RequestInit | undefined) =>
                 authView(
@@ -867,7 +867,7 @@ export function remoteMcpTransport(
     answered: (rpcId: unknown) => void,
   ): StreamableHTTPClientTransport => {
     eraRefusals.set(transport, era);
-    // The client chains this observer: every answer releases its request.
+    // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/core-internal/src/shared/protocol.ts#L811-L813 the client chains the transport's prior onmessage, so this observer sees every answer
     transport.onmessage = (message) => {
       if ("id" in message && ("result" in message || "error" in message)) answered(message.id);
     };

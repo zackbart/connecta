@@ -1,5 +1,3 @@
-// Error mapping at the MCP boundary: what of an SDK, runtime or downstream
-// error survives, how it is classified, and the connector's own error classes.
 import { routePhrases } from "../../agent-routes.js";
 import { authFlow, authCall, authMethod } from "../../auth/native.js";
 import {
@@ -137,8 +135,6 @@ export function downstreamCallError(
       "The provider denied this operation. Check the account's permissions and the tool's required access with the provider or an administrator.",
     );
   }
-  // Token endpoints return typed OAuth recovery codes on HTTP 400. Other
-  // OAuth steps, especially registration, keep their HTTP status verdict.
   if (
     error instanceof OAuthError &&
     OAUTH_ERROR_CODES.has(error.code) &&
@@ -163,9 +159,7 @@ export function downstreamCallError(
         const body = JSON.parse(error.data.text);
         const detail = body?.message ?? body?.error?.message ?? body?.error_description;
         if (typeof detail === "string") message = detail;
-      } catch {
-        // Non-JSON MCP refusals retain only a bounded diagnostic.
-      }
+      } catch {}
     }
     return new ConnectorCallError(
       status === 401 && !(error instanceof RegistrationRejectedError)
@@ -186,7 +180,6 @@ export function downstreamCallError(
   if (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout) {
     return new ConnectorCallError("timeout", "The downstream request timed out.");
   }
-  // ProtocolError.data is server-chosen even when its message is allowed.
   if (error instanceof ProtocolError) {
     return new ConnectorCallError(
       error.code === -32602 && !(error instanceof OutputSchemaCompileError) ? "invalid_args" : "connector_call_failed",
@@ -208,8 +201,6 @@ export class UnboundOAuthFlowsError extends Error {
 }
 labelErrorClass(UnboundOAuthFlowsError, "UnboundOAuthFlowsError");
 
-// The pinned SDK's exported errors, labelled by identity for records and
-// connecta's fixed text.
 for (const [ctor, label] of [
   [SdkError, "SdkError"],
   [SdkHttpError, "SdkHttpError"],
@@ -231,25 +222,13 @@ for (const [ctor, label] of [
   labelErrorClass(ctor, label);
 }
 
-/** The JSON-RPC error answers each transport delivered, as `code\0message`. */
 const wireErrors = new WeakMap<Transport, Set<string>>();
-/** Answers remembered per transport; one request scope rarely sees more. */
 const MAX_WIRE_ERRORS = 64;
 
 function wireErrorKey(code: unknown, message: unknown): string {
   return `${String(code)}\u0000${String(message)}`;
 }
 
-/**
- * Remember every JSON-RPC error response `transport` delivers, so that a
- * `ProtocolError` can be told apart as the downstream's own answer. The SDK
- * builds its local refusals (an output schema it cannot compile, a result
- * that fails it) from the same class, with its own text about what the
- * downstream sent; only one whose code and message arrived on the wire is
- * the answer. Installed before `Client.connect`, whose protocol calls the
- * `onmessage` it finds there ahead of its own for every message, and whose
- * version probe restores it when the probe is done.
- */
 /** The JSON-RPC error a response body is, when it is one. */
 export function jsonRpcErrorBody(text: unknown): { code: number; data?: unknown } | undefined {
   if (typeof text !== "string") return undefined;
@@ -329,14 +308,22 @@ export async function errorBodyText(
 }
 const MAX_ERROR_BODY_BYTES = 16_384;
 
+/**
+ * Remember every JSON-RPC error response `transport` delivers, so that a
+ * `ProtocolError` can be told apart as the downstream's own answer. The SDK
+ * builds its local refusals (an output schema it cannot compile, a result
+ * that fails it) from the same class, with its own text about what the
+ * downstream sent; only one whose code and message arrived on the wire is
+ * the answer. Installed before `Client.connect`, whose protocol calls the
+ * `onmessage` it finds there ahead of its own for every message, and whose
+ * version probe restores it when the probe is done.
+ */
 export function recordWireErrors(transport: Transport, catalogChanged: () => void): void {
   const seen = new Set<string>();
   wireErrors.set(transport, seen);
   const previous = transport.onmessage;
   transport.onmessage = (message, extra) => {
     previous?.(message, extra);
-    // The public transport observer runs before SDK 2.3.1's delete-based
-    // eviction. Ordinary opposite-scope cleanup never rotates this fence.
     if (
       isJSONRPCNotification(message) &&
       (message.method === "notifications/tools/list_changed" ||
@@ -349,15 +336,6 @@ export function recordWireErrors(transport: Transport, catalogChanged: () => voi
   };
 }
 
-/**
- * Whether an error leaving the SDK may keep its own text. The boundary is an
- * allow-list: a JSON-RPC error the downstream answered with, an HTTP 4xx
- * refusal from the MCP endpoint, and errors already in connecta's words (its
- * own classes, an OAuth error the token responses were rebuilt into, and
- * `UnauthorizedError`, whose class is the whole verdict and whose text is
- * never shown). The request's own abort reason is checked by identity before
- * this. Everything else is withheld.
- */
 function keepsItsText(err: unknown, transport: Transport | undefined): boolean {
   if (
     err instanceof ConnectorCallError ||
@@ -374,12 +352,6 @@ function keepsItsText(err: unknown, transport: Transport | undefined): boolean {
   return false;
 }
 
-/**
- * The SDK's own checks of a tool's output schema, recognized by how the
- * pinned SDK (2.4.0) begins their messages, and told in connecta's words.
- * Recognition reads the SDK's text only to choose connecta's: none of it, nor
- * the validator's account that follows, is repeated.
- */
 const SDK_OUTPUT_SCHEMA_CHECKS: readonly (readonly [RegExp, string])[] = [
   [
     /^Structured content does not match the tool's output schema/,
@@ -404,7 +376,6 @@ function sdkCheckFailed(err: unknown): string {
   return check ? `: ${check[1]}` : "";
 }
 
-/** The first error in `err`'s cause chain already told in connecta's words. */
 function connectaErrorWithin(err: unknown): ConnectorCallError | WithheldTextError | undefined {
   const seen = new Set<unknown>();
   for (
@@ -423,12 +394,7 @@ export function ownAbortReason(err: unknown, signals: readonly (AbortSignal | un
   return signals.some((signal) => signal?.aborted === true && err === signal.reason);
 }
 
-/**
- * The request's own abort reason as the SDK hands it back: a request it
- * cancels rejects with `new SdkError(RequestTimeout, String(reason))` unless
- * the reason already is one (pinned against client 2.4.0). Its text is the
- * caller's, so it passes as the SDK wrote it.
- */
+// Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/core-internal/src/shared/protocol.ts#L1505 a request the client cancels rejects with SdkError(RequestTimeout, String(reason)) unless the reason already is an SdkError
 function ownAbortReasonAsSdkReports(err: unknown, signals: readonly (AbortSignal | undefined)[]): boolean {
   return (
     err instanceof SdkError &&
@@ -476,25 +442,12 @@ export function remoteMcpErrors(
 > {
   const { isOauth, id, endpointOrigin, requestAuth, callerAuth } = rt;
 
-  /**
-   * Typed per-call auth signal. The `UnauthorizedError` behind it is not kept
-   * as cause: the class is the whole verdict, and a logger rendering the
-   * chain would render whatever text the error carried.
-   */
   const authRequiredError = (ctx: ConnectorContext) =>
     new ConnectorCallError(
       isOauth ? "downstream_oauth_required" : "auth_required",
       `Connector "${id}" requires authorization — ${routePhrases(ctx).authorizeAndOpen(id)}.`,
     );
 
-  /**
-   * The MCP boundary, where an error leaves the SDK at the handshake, a
-   * `tools/list` page, or a `tools/call`. The request's own abort reason
-   * passes first, by identity, then what `keepsItsText` allows. Anything else
-   * (a parser's or validator's account, a non-4xx body, a runtime's message)
-   * is told as the step, the endpoint's origin, the HTTP status if there was
-   * one, and the error's class, classified as `verdict` would have been.
-   */
   const atMcpBoundary = (
     ctx: ConnectorContext,
     err: unknown,
@@ -502,11 +455,8 @@ export function remoteMcpErrors(
     transport: Transport | undefined,
     signals: readonly (AbortSignal | undefined)[],
   ): unknown => {
-    // An OAuth flow already attached the step and origin it failed at. The
-    // outer MCP operation must not replace them with the endpoint's facts.
     if (failureRecord({}, err).step?.startsWith("OAuth ")) return downstreamCallError(err);
     const httpStatus = err instanceof SdkHttpError ? err.status : undefined;
-    // Skills operations retain the existing closed operator-record vocabulary.
     const facts = {
       ...(step === "skills/list" || step === "resources/read" ? {} : { step }),
       origin: endpointOrigin,
@@ -552,9 +502,6 @@ export function remoteMcpErrors(
         facts,
       );
     }
-    // The SDK wraps a failure of connecta's own fetch (a refused redirect, an
-    // unreachable host) in an error of its own, such as the version probe's;
-    // that failure's words are connecta's, and they say what happened.
     const ours = connectaErrorWithin(err);
     if (ours) {
       return attachFailureFacts(carryFailureFacts(ours, withheldAs(ours.message, ours)), facts);
@@ -584,41 +531,18 @@ export function remoteMcpErrors(
   }
   const operatorDisconnectedError = () => new OperatorDisconnectedError();
 
-  /**
-   * The credential slot is declared but the vault has nothing in it (or has no
-   * key to read it with). Deliberately the same `auth_required` code an absent
-   * OAuth grant produces: the agent's next move is `authorize_connector`
-   * either way, and that tool reads `connector.credential` to hand the
-   * operator the connection in the UI when available instead of a consent URL.
-   */
   class CredentialRequiredError extends ConnectorCallError {
     constructor(message: string) {
       super("auth_required", message);
     }
   }
 
-  /**
-   * A request resolver threw something untyped. Calls still fail with
-   * `auth_required`, but status reports an error: the resolver's own outage
-   * is not an authorization the operator can grant.
-   */
   class UnresolvedTokenError extends ConnectorCallError {
     constructor() {
       super("auth_required", "The request token could not be resolved.");
     }
   }
 
-  /**
-   * Replace, never edit.
-   *
-   * Any error whose message quotes the credential — the raw value or the
-   * framed header it becomes — is discarded whole and replaced with a fixed
-   * sentence. Nothing is substringed, masked, or truncated out of the original:
-   * a redaction that keeps part of a secret is still a leak, and the original
-   * error is not worth one. This is defense in depth behind the validation
-   * above, which is what keeps an unsendable value from reaching a transport
-   * at all.
-   */
   const withoutCredential = (ctx: ConnectorContext, err: unknown, ...secrets: (string | null)[]): unknown => {
     const quoted = secrets.filter((secret): secret is string => typeof secret === "string" && secret !== "");
     if (quoted.length === 0) return err;
@@ -626,8 +550,6 @@ export function remoteMcpErrors(
     let current: unknown = err;
     while (current instanceof Error && !seen.has(current)) {
       seen.add(current);
-      // Decided already, beneath the transport, and wrapped by the SDK on
-      // the way up (the version probe's error, say).
       if (current instanceof CredentialRequiredError) return current;
       if (quoted.some((secret) => current instanceof Error && current.message.includes(secret))) {
         return new CredentialRequiredError(
@@ -642,7 +564,6 @@ export function remoteMcpErrors(
     return err;
   };
 
-  // Its own class, so that a status record, which carries no message, still says so.
   const scopeEndedError = () => new ScopeEndedError(`Connector "${id}" scope ended during connection.`);
   return {
     UnresolvedTokenError,

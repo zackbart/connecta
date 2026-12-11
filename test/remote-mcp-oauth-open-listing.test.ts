@@ -643,6 +643,28 @@ describe("remoteMcp() OAuth when the downstream lists without authorization, as 
     expect(started.authorizationUrl).toMatch(new RegExp(`^${issuer}/authorize\\?`));
   });
 
+  it("a refused renewal latched on its connection still lets a start in that request scope hand out consent", async () => {
+    const server = openListing();
+    const c = connector();
+    const storage = await authorized(c);
+    server.revokeAccess();
+    server.revokeRefresh();
+    const ctx = providerCallContext(scope(storage), "read");
+    attachCallClassification(ctx, "read");
+    onTestFinished(() => c.closeScope?.(ctx));
+
+    const refused = await failureOf(
+      c.callTool("ping", {}, ctx, { definition: { name: "ping", annotations: { readOnlyHint: true } } }),
+    );
+    expect(refused.classified).toMatchObject({ code: "downstream_oauth_required" });
+    expect(await c.status!(ctx)).toMatchObject({ state: "auth_required" });
+
+    const started = await c.startAuth!(ctx);
+
+    expect(started.state).toBe("auth_required");
+    expect(started.authorizationUrl).toMatch(new RegExp(`^${issuer}/authorize\\?`));
+  });
+
   it("the operator UI reports auth_required and its Connect and Disconnect starts reach consent", async () => {
     openListing();
     const storage = memoryStorage();

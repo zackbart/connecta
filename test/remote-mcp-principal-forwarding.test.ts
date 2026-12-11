@@ -207,6 +207,9 @@ it("INV-3 INV-4: forwards each admitted person, whatever arguments, programs and
       ]),
     );
     for (const principal of principals) expect(Object.isFrozen(principal)).toBe(true);
+    const inputs = token.mock.calls.map(([, input]) => input);
+    for (const input of inputs) expect(Object.isFrozen(input)).toBe(true);
+    expect(new Set(inputs).size).toBe(inputs.length);
     const calls = downstream.calls();
     expect(calls).toHaveLength(3);
     for (const call of calls) {
@@ -385,6 +388,62 @@ it(
     }
     expect(owned.send).not.toHaveBeenCalled();
     expect(downstream.calls().filter((call) => call.args?.text === "again")).toHaveLength(1);
+  },
+);
+
+it("INV-9: a write handed to the custom fetch counts as sent even when the fetch rejects", WORKERS, async () => {
+  forbidGlobalFetch();
+  const downstream = notes((exchange) => {
+    if (exchange.rpc === "tools/call" && exchange.args?.text === "lost") throw new TypeError("fetch failed");
+    return undefined;
+  });
+  const connector = remoteMcp("notes", {
+    url: URL_,
+    fetch: downstream.fetch,
+    auth: { type: "request", token: async () => TOKEN_SENTINEL },
+  });
+  const ctx = connectorContext();
+  try {
+    await connector.listTools(ctx);
+    const failure = await connector.callTool("save_note", { text: "lost" }, ctx).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toMatchObject({ retryable: false, writeOutcome: "unknown" });
+  } finally {
+    await connector.closeScope?.(ctx);
+  }
+  expect(downstream.calls().filter((call) => call.args?.text === "lost")).toHaveLength(1);
+});
+
+it(
+  "a token resolver that throws something untyped fails calls as auth_required, while status reports its outage",
+  WORKERS,
+  async () => {
+    forbidGlobalFetch();
+    const downstream = notes();
+    const connector = remoteMcp("notes", {
+      url: URL_,
+      fetch: downstream.fetch,
+      auth: {
+        type: "request",
+        token: async () => {
+          throw new Error("vault unreachable");
+        },
+      },
+    });
+    const ctx = connectorContext();
+    try {
+      const failure = await connector.callTool("whoami", { who: "alice" }, ctx).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toMatchObject({ code: "auth_required", message: "The request token could not be resolved." });
+      expect(await connector.status!(ctx)).toMatchObject({ state: "error" });
+    } finally {
+      await connector.closeScope?.(ctx);
+    }
+    expect(downstream.wire).toEqual([]);
   },
 );
 

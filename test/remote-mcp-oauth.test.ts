@@ -3,6 +3,7 @@ import type { FetchLike, OAuthDiscoveryState, Transport } from "@modelcontextpro
 import { z } from "zod";
 import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
+import { configureGuardedTransport, sendCredentialPost } from "../src/guarded-transport.js";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
 import { attachCallClassification } from "../src/call-classification.js";
 import { api } from "../src/connectors/api.js";
@@ -27,6 +28,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { inMemoryDownstream, throwingTransport } from "./fixtures/downstream-mcp.js";
 import { connectorContext as ctx, deferred } from "./fixtures/misc.js";
+import { withAbortableTimeout } from "../src/timeout.js";
 import { bindCallback, callbackAuth, consentKey, oauthVault, seedGrant, storedGrant } from "./fixtures/oauth.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 
@@ -934,6 +936,12 @@ describe("remoteMcp() token endpoint failures and the host's console, where the 
     ],
     ["a non-JSON body echoing the form", (form) => new Response(`bad request: ${echo(form)}`, { status: 400 })],
     ["a 2xx object error carrying the form", (form) => Response.json({ error: { message: echo(form) } })],
+    [
+      "a transport failure quoting the form",
+      (form) => {
+        throw new TypeError(`connection reset while sending ${echo(form)}`);
+      },
+    ],
   ];
 
   function downstream() {
@@ -1026,6 +1034,63 @@ describe("remoteMcp() token endpoint failures and the host's console, where the 
     await c.closeScope?.(passive);
   });
 
+  it("reports a credential POST its sender failed in fixed words, without the failure as cause", async () => {
+    const send = vi.fn(async (): Promise<Response> => {
+      throw new TypeError("connection reset while sending client_secret=client-secret-xyz");
+    });
+    const previous = configureGuardedTransport({ send });
+    onTestFinished(() => void configureGuardedTransport(previous));
+    const failures = await Promise.all(
+      [
+        { method: "POST", body: "grant_type=refresh_token&client_secret=client-secret-xyz" },
+        { method: "GET", headers: { authorization: "Bearer refresh-secret" } },
+      ].map((init) =>
+        sendCredentialPost(`${issuer}/token`, init).then(
+          () => undefined,
+          (error: unknown) => error as Error,
+        ),
+      ),
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    for (const failure of failures) {
+      expect(failure).toMatchObject({
+        code: "connector_call_failed",
+        retryable: false,
+        message: "OAuth credential request did not return a confirmed response.",
+      });
+      expect(failure?.cause).toBeUndefined();
+      expect(String(failure?.stack)).not.toMatch(SECRETS);
+    }
+  });
+
+  it("INV-7: a code exchange its callback request abandons commits no tokens", async () => {
+    const server = downstream();
+    const storage = memoryStorage();
+    const c = connector();
+    const state = await consentState(c, storage);
+    const { promise: exchanging, resolve: exchange } = deferred<void>();
+    const { promise: gate, resolve: answer } = deferred<void>();
+    server.refuse.grant = "authorization_code";
+    server.refuse.answer = (() => {
+      exchange();
+      return gate.then(() =>
+        Response.json({ access_token: "late-access", token_type: "Bearer", refresh_token: "refresh-secret-late" }),
+      );
+    }) as unknown as Refusal;
+    const caller = new AbortController();
+    const callback = { ...scope(storage), signal: caller.signal };
+    const finishing = c.finishAuth!("code-secret", callback, new URLSearchParams({ code: "code-secret", state })).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await withAbortableTimeout(() => exchanging, 1_000, "code exchange");
+    caller.abort(new Error("callback request ended"));
+    answer();
+    expect(await finishing).toBeInstanceOf(Error);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await storedGrant(storage))?.body?.tokens).toBeUndefined();
+  });
+
   it.each(refusals)("keeps %s out of the console on a code exchange", async (_label, answer) => {
     const server = downstream();
     const storage = memoryStorage();
@@ -1091,6 +1156,7 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     const metadataUrl = served.atMcpUrl ? mcpUrl : resourceMetadataUrl;
     const registrationUrl = served.atMcpUrl ? mcpUrl : `${issuer}/register`;
     let read: { bytes: number; cancelled: boolean } | undefined;
+    let oversizedAt: number | undefined;
     const answer = async (step: Step, normal: () => Response) => {
       const status = served.accepted === step ? 202 : 200;
       if (oversize?.step !== step) {
@@ -1102,6 +1168,7 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
         ...(oversize.valid ? { valid: await normal().text() } : {}),
       });
       read = body.read;
+      oversizedAt = requests.length;
       return body.response;
     };
     vi.stubGlobal("fetch", (async (input, init = {}) => {
@@ -1163,7 +1230,7 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
       }
       throw new Error(`Unexpected OAuth test request: ${url.href}`);
     }) satisfies FetchLike);
-    return { requests, read: () => required(read) };
+    return { requests, read: () => required(read), afterOversized: () => requests.slice(required(oversizedAt)) };
   }
 
   it("authorizes against normal-sized answers with long scopes_supported lists", async () => {
@@ -1266,6 +1333,7 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
       const ahead = (valid ? 65_536 : 0) + 8 * 4110;
       expect(read.bytes).toBeLessThanOrEqual(shape === "declared" ? ahead : 131_072 + ahead);
       if (unsent) expect(server.requests).not.toContain(unsent);
+      expect(server.afterOversized()).toEqual([]);
       expect((await storedGrant(storage))?.body?.client).toBeUndefined();
     });
 
@@ -1371,6 +1439,48 @@ describe("remoteMcp() cross-isolate force re-auth", () => {
     expect(after.state).toBe("auth_required");
     expect(after.authorizationUrl).toBeUndefined();
     expect(aBuilds).toBe(2);
+  });
+  it("a connect in flight when another isolate force-reauthorizes is discarded, never served", async () => {
+    const storage = memoryStorage();
+    const { promise: handshaking, resolve: handshake } = deferred<void>();
+    const { promise: gate, resolve: open } = deferred<void>();
+    const sA = await connectServer();
+    const held = sA.clientTransport;
+    const send = held.send.bind(held);
+    held.send = async (message, options) => {
+      if ("method" in message && message.method === "initialize") {
+        handshake();
+        await gate;
+      }
+      return send(message, options);
+    };
+    const a = remoteMcp("svc", {
+      url: "https://unused.example/mcp",
+      auth: { type: "oauth" },
+      versionNegotiation: "legacy",
+      _transportFactory: () => held,
+    });
+    const sB = await connectServer();
+    const b = remoteMcp("svc", {
+      url: "https://unused.example/mcp",
+      auth: { type: "oauth" },
+      _transportFactory: () => sB.clientTransport,
+    });
+    closer = async () => {
+      await sA.server.close();
+      await sB.server.close();
+    };
+    await seedGrant(storage, { issuer, tokens: { access_token: "tok", token_type: "Bearer" } });
+    const ctxA = ctx(storage);
+
+    const listing = a.listTools(ctxA);
+    await withAbortableTimeout(() => handshaking, 1_000, "handshake");
+    await b.startAuth!(ctx(storage), { force: true });
+    open();
+
+    await expect(listing).rejects.toMatchObject({ code: "downstream_oauth_required" });
+    expect((await a.status!(ctxA)).state).toBe("auth_required");
+    await a.closeScope?.(ctxA);
   });
 });
 

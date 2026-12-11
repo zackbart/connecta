@@ -59,39 +59,6 @@ import { remoteMcpResources } from "./remote-mcp/resources.js";
 import { remoteMcpCall } from "./remote-mcp/call.js";
 
 /**
- * A static downstream credential supplied through the connection in the
- * operator UI rather than baked into deployment source.
- *
- * The connector, its endpoint, and the credential *slot* stay declared in
- * code; only the secret arrives through the operator route, exactly as for
- * `api()`. One reserved `value` field, deliberately: a header is assembled
- * from a name, a framing scheme, and one secret, and anything that needs two
- * secrets composed into one header is a provider integration, not a proxy
- * config ([#439](https://github.com/zackbart/connecta/issues/439)).
- */
-interface RemoteMcpCredentialAuth {
-  type: "credential";
-  /**
-   * Slot description rendered in the connection in the operator UI. Defaults
-   * to `{ label: "API key" }`; a maintained provider passes the name the provider
-   * itself uses. Named `fields` are refused — this shape reads the reserved
-   * `value` field only.
-   */
-  credential?: ConnectorCredentialConfig;
-  /** Header the credential rides. Defaults to `Authorization`. */
-  header?: string;
-  /**
-   * Framing token placed before the value. Defaults to `"Bearer"`. `null` (or
-   * an empty string) sends the stored value verbatim, for an endpoint that
-   * reads a bare key. A scheme whose last token is `Basic` declares
-   * HTTP Basic credentials: the stored `user:secret` is base64-encoded first,
-   * so `"Basic"` produces `Basic <base64>` and a nested
-   * `"Bearer Basic"` produces `Bearer Basic <base64>`.
-   */
-  scheme?: string | null;
-}
-
-/**
  * Request-local Bearer auth. With `principal`, the resolver also receives the
  * caller inbound auth admitted, for a trusted first-party downstream.
  */
@@ -150,7 +117,38 @@ export type RemoteMcpAuth =
   | RemoteMcpRequestAuth
   | RemoteMcpCallerAuth
   | { type: "headers"; headers: Record<string, string> }
-  | RemoteMcpCredentialAuth
+  | {
+      /**
+       * A static downstream credential supplied through the connection in the
+       * operator UI rather than baked into deployment source.
+       *
+       * The connector, its endpoint, and the credential *slot* stay declared in
+       * code; only the secret arrives through the operator route, exactly as for
+       * `api()`. One reserved `value` field, deliberately: a header is assembled
+       * from a name, a framing scheme, and one secret, and anything that needs two
+       * secrets composed into one header is a provider integration, not a proxy
+       * config ([#439](https://github.com/zackbart/connecta/issues/439)).
+       */
+      type: "credential";
+      /**
+       * Slot description rendered in the connection in the operator UI. Defaults
+       * to `{ label: "API key" }`; a maintained provider passes the name the provider
+       * itself uses. Named `fields` are refused — this shape reads the reserved
+       * `value` field only.
+       */
+      credential?: ConnectorCredentialConfig;
+      /** Header the credential rides. Defaults to `Authorization`. */
+      header?: string;
+      /**
+       * Framing token placed before the value. Defaults to `"Bearer"`. `null` (or
+       * an empty string) sends the stored value verbatim, for an endpoint that
+       * reads a bare key. A scheme whose last token is `Basic` declares
+       * HTTP Basic credentials: the stored `user:secret` is base64-encoded first,
+       * so `"Basic"` produces `Basic <base64>` and a nested
+       * `"Bearer Basic"` produces `Bearer Basic <base64>`.
+       */
+      scheme?: string | null;
+    }
   | {
       type: "oauth";
       /** Public HTTPS client metadata document, for servers supporting URL-based client IDs. */
@@ -382,8 +380,6 @@ export function redirectSafeFetch(
  * server or hide other connectors).
  */
 export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
-  // Each seam's factory contributes to one runtime, in this order; none calls
-  // another seam until an operation runs, after construction completes.
   const rt = remoteMcpConfig(id, opts) as RemoteMcpRuntime;
   opts = rt.opts;
   const {
@@ -439,10 +435,6 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     renewBeforeCall,
   } = rt;
 
-  // Built once from construction-time values: names, framing, and public
-  // URLs only. A static header's value and a stored credential never reach
-  // it, and a URL keeps origin and path: a CIMD document's query may carry a
-  // token even though the document itself is public.
   const describedClientMetadataUrl = describedUrl(clientMetadataUrl);
   const authDescription: ConnectorAuthDescription = callerAuth
     ? { mode: "caller", header: credentialHeader, scheme: credentialScheme, callerKind: callerAuth.kind }
@@ -520,21 +512,9 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
           },
         }
       : {}),
-    // Declaring the slot is what makes the rest of the operator surface work:
-    // the connection's credential form renders it, the shape check compares
-    // against it, and authorize_connector returns the operator handoff rather than
-    // an OAuth URL this connector has none of.
     ...(credentialAuth
       ? {
           credential: credentialConfig,
-          /**
-           * The honest test for a proxy is the catalog: connect with the
-           * given value and count what the downstream serves. Nothing else
-           * here is connecta's to verify — the credential's scope, project,
-           * and mode are the provider's answer, not ours. The value may be a
-           * candidate the operator has not saved: the probe's view sends it,
-           * never the stored one, and nothing about it is written.
-           */
           testCredential: (value: string, ctx: ConnectorContext) =>
             credentialProbe(ctx, { value }, (view) =>
               runEdge(
@@ -569,8 +549,6 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
 
     closeScope: authMethod((ctx: ConnectorContext) =>
       authFlow<void>(function* () {
-        // Revocation and all finalizers start before any caller guard. Cleanup
-        // retains its own bounded settlement even after the request has closed.
         const state = entryFor(ctx);
         const release = closeConnectionScope(state);
         const cacheClosing = closeCatalogCacheScope(ctx, id, cacheOwner);
@@ -622,8 +600,6 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
         );
         try {
           const client = (yield authCall(ensureConnected, [ctx, state])) as Client;
-          // The grant decides, as it does for a call: a downstream that
-          // answers without credentials is not connected for this owner.
           if (isOauth && !((yield authCall(granted, [connectedProviders.get(client)!])) as boolean))
             return (yield authCall(report, [
               { state: "auth_required", message: "Authorization required \u2014 open the URL to connect." },
@@ -660,7 +636,7 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
 
   if (isOauth) oauthSurface(connector);
 
-  const retainOperation = <Args extends unknown[], A>(
+  const pinOAuthPartitionBeforeFirstRead = <Args extends unknown[], A>(
     operation: (...args: Args) => Promise<A>,
     contextIndex: number,
   ): ((...args: Args) => Promise<A>) =>
@@ -795,10 +771,6 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
       }),
     );
   }
-  // Every published Promise operation owns its whole wait, including local
-  // storage, digest, registration-path and result processing seams. callTool
-  // settles inside its write decider; closeScope starts cleanup before racing
-  // the join, and finishAuth already owns its request-scoped exchange boundary.
   const settlingOperation = <Args extends unknown[], Result>(
     operation: (...args: Args) => Promise<Result>,
     contextIndex: number,
@@ -841,9 +813,7 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     connector.verifyState = settlingOperation(connector.verifyState!, 1, true);
     connector.verifyCallbackIssuer = settlingOperation(connector.verifyCallbackIssuer!, 1, true);
     connector.consumeAuthError = settlingOperation(connector.consumeAuthError!, 0, true);
-    // Pin before the first asynchronous storage/discovery read, not only once
-    // a refresh flight exists. These operations do not take call admission.
-    const retain = retainOperation;
+    const retain = pinOAuthPartitionBeforeFirstRead;
     connector.listTools = retain(connector.listTools, 0);
     connector.peekCatalog = retain(connector.peekCatalog!, 0);
     connector.callTool = retain(connector.callTool, 2);
@@ -870,16 +840,13 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
   }
   if (connector.startAuth) connector.startAuth = payloadFree(connector.startAuth);
   if (connector.finishAuth) connector.finishAuth = payloadFree(connector.finishAuth);
-  // This boundary's identity in a logical call: this object with its
-  // published, fully wrapped function, fixed now, never what the property or
-  // a copy holds by then.
   providerBoundary(connector);
   const ownCall = connector.callTool;
   registerCallEntry(connector, (name, args, ctx, options) => authCall(ownCall, [name, args, ctx, options]));
   if (isOauth)
     registerInvocationAuth(
       connector,
-      retainOperation(
+      pinOAuthPartitionBeforeFirstRead(
         settlingOperation(
           authMethod((ctx: ConnectorContext) =>
             authFlow<void>(function* () {

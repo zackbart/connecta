@@ -9,6 +9,7 @@ import { silentLogger } from "./helpers.js";
 import { attachCatalogCache } from "../src/catalog-cache.js";
 import { attachCaller } from "../src/connector-caller.js";
 import { memoryStorage } from "../src/storage/memory.js";
+import { failureRecord } from "../src/operator-record.js";
 
 beforeEach(() => {
   installOwnedTransport();
@@ -645,6 +646,8 @@ describe("remote MCP Skills transport", () => {
     const ctx = f.context({ logger: { ...silentLogger, warn: warnings } });
     const error = await f.downstream.list(ctx).catch((error: unknown) => error);
     expect(String(error)).not.toContain(SECRET);
+    expect(failureRecord({ connector: "remote" }, error)).toMatchObject({ origin: "https://skills.test" });
+    expect(failureRecord({ connector: "remote" }, error)).not.toHaveProperty("step");
     malformed = true;
     const invalid = await f.downstream.list(ctx).catch((error: unknown) => error);
     expect(String(invalid)).not.toContain(SECRET);
