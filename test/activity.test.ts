@@ -182,6 +182,51 @@ it("operation metadata never carries planted query, code, identifiers or errors 
   expect(JSON.stringify(rows)).not.toContain("planted-");
 });
 
+it("INV-9: a sent write whose failure cannot be recorded still answers as an unknown outcome", async () => {
+  const context: ActivityRequestContext = {
+    sink: { record: () => undefined },
+    recordTool: () => {
+      throw new Error("activity store down");
+    },
+    actor: { kind: "access_token", id: "assistant" },
+    requestId: "request",
+    serverInfo: { name: "connecta", version: "0.1.0" },
+    logger: silentLogger,
+  };
+  let sends = 0;
+  const registry = makeRegistry([
+    api("notes", {
+      tools: [
+        {
+          name: "save",
+          description: "Save a note",
+          annotations: { readOnlyHint: false },
+          handler: () => {
+            sends++;
+            throw new Error("connection reset");
+          },
+        },
+      ],
+    }),
+  ]);
+  const result = await createExecuteTool(
+    registry,
+    "https://connecta.test",
+    scriptedExecutor(async (fns) => {
+      await fns.call!("notes.save", { text: "hello" }).catch(() => undefined);
+      return "saved";
+    }),
+    silentLogger,
+    context,
+  )({ code: "async () => 'saved'" });
+
+  expect(sends).toBe(1);
+  expect(result.structuredContent).toMatchObject({
+    error: { code: "write_outcome_unknown", retryable: false, writes: { succeeded: 0, failed: 0, unknown: 1 } },
+  });
+  expect(JSON.stringify(result.structuredContent)).not.toContain('"result"');
+});
+
 it.each([false, true])(
   "records a terminal budget stop as one program row with route and write counts (operations %s)",
   async (operations) => {

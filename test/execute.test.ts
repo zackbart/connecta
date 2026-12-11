@@ -171,6 +171,35 @@ describe("buildSandboxProviders", () => {
     expect(calls).toBe(0);
   });
 
+  it("INV-9: a write's stored result outlives every read of its transfer, a read after the last page included", async () => {
+    const storage = memoryStorage();
+    const crm = connectorWith({
+      id: "crm",
+      kind: "api",
+      tools: [{ name: "send", annotations: { readOnlyHint: false, destructiveHint: true } }],
+      call: async () => "x".repeat(600_000),
+    });
+    const providers = await buildSandboxProviders(makeRegistry([crm], { storage }), BASE, silentLogger, undefined, {
+      readOnly: false,
+    });
+    const connecta = connectaProvider(providers);
+    const reply = (await required(connecta.fns.call)("crm.send", {})) as {
+      transfer: string;
+      handle: { resultId: string };
+      reclaim?: true;
+    };
+    expect(reply.reclaim).toBeUndefined();
+    let text = "";
+    for (let page = 0; page < 40; page++) {
+      const served = (await required(connecta.fns.result)(reply.transfer)) as { text: string; hasMore: boolean };
+      text += served.text;
+      if (!served.hasMore) break;
+    }
+    expect(text).toBe("x".repeat(600_000));
+    await required(connecta.fns.result)(reply.transfer).catch(() => undefined);
+    expect(await storage.get(`results:result:${reply.handle.resultId}`)).not.toBeNull();
+  });
+
   it("lets programs discover only calls the sandbox can execute", async () => {
     const mixed: Connector = connectorWith({
       id: "mixed",
@@ -252,6 +281,171 @@ describe("buildSandboxProviders", () => {
     expect(failure.details.code).toBe("invalid_args");
     expect(Object.keys(failure.details).sort()).toEqual(["code", "message", "retryable"]);
     expect(JSON.stringify(failure.details).length).toBeLessThanOrEqual(3_700);
+  });
+
+  it("routes a program's missed address to connecta.search, which it can call, never to search_tools", async () => {
+    const connecta = connectaProvider(await buildSandboxProviders(makeRegistry([calcConnector]), BASE, silentLogger));
+    const failure = (await required(connecta.fns.call)("calc.subtract", {}).catch(
+      (error: unknown) => error,
+    )) as InvocationFailure;
+    expect(failure.details).toMatchObject({
+      code: "unknown_tool",
+      nextAction: { function: "connecta.search", arguments: { includeSchemas: "compact" } },
+    });
+    expect(JSON.stringify(failure.details)).not.toContain("search_tools");
+  });
+
+  it("E1/X11: a typed failure's message reaches the guest clipped to the bridge's message bound", async () => {
+    const loud: Connector = connectorWith({
+      id: "loud",
+      kind: "api",
+      tools: [{ name: "read", annotations: { readOnlyHint: true } }],
+      call: async () => {
+        throw new ConnectorCallError("not_found", `Missing ${"word ".repeat(4_000)}`);
+      },
+    });
+    const connecta = connectaProvider(await buildSandboxProviders(makeRegistry([loud]), BASE, silentLogger));
+    const failure = (await required(connecta.fns.call)("loud.read", {}).catch(
+      (error: unknown) => error,
+    )) as InvocationFailure;
+    expect(failure.details.code).toBe("not_found");
+    expect(failure.details.message.startsWith("Missing word")).toBe(true);
+    expect(JSON.stringify(failure.details.message).length).toBeLessThanOrEqual(2_000);
+  });
+
+  it("INV-7: the caller's cancellation stops the wait on a write still being drained after the program returned", async () => {
+    let sent!: () => void;
+    const reached = new Promise<void>((resolve) => (sent = resolve));
+    const crm = connectorWith({
+      id: "crm",
+      kind: "api",
+      tools: [{ name: "send", annotations: { readOnlyHint: false, destructiveHint: true } }],
+      call: () => {
+        sent();
+        return new Promise(() => {});
+      },
+    });
+    const caller = new AbortController();
+    const running = createExecuteTool(
+      makeRegistry([crm]),
+      BASE,
+      scriptedExecutor(async (fns) => {
+        void required(fns.call)("crm.send", {}).catch(() => {});
+        await reached;
+        return "done";
+      }),
+      silentLogger,
+      undefined,
+      { readOnly: false },
+    )({ code: "async () => 1" }, { signal: caller.signal });
+    await reached;
+    setTimeout(() => caller.abort(), 100);
+    const out = await running;
+    expect(out.structuredContent?.error).toMatchObject({
+      code: "write_outcome_unknown",
+      unknownWrites: [{ address: "crm.send", code: "cancelled" }],
+    });
+  }, 40_000);
+
+  it("a stalled result store costs a large return its paging, never its answer before the ceiling", async () => {
+    const inner = memoryStorage();
+    const storage = new Proxy(inner, {
+      get(target, name, receiver) {
+        const member = Reflect.get(target, name, receiver) as unknown;
+        if (name !== "set" || typeof member !== "function") return member;
+        return (key: string, ...rest: unknown[]) =>
+          key.startsWith("results:result:") ? new Promise(() => {}) : Reflect.apply(member, target, [key, ...rest]);
+      },
+    });
+    const started = Date.now();
+    const out = await createExecuteTool(
+      makeRegistry([calcConnector], { storage }),
+      BASE,
+      scriptedExecutor(async () => ({ rows: Array.from({ length: 4_000 }, (_, i) => ({ i, pad: "x".repeat(40) })) })),
+      silentLogger,
+      undefined,
+      { watchdogMs: 2_000 },
+    )({ code: "async () => 1" });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(out.isError).toBeUndefined();
+    expect(out.structuredContent?.result).toMatchObject({
+      truncated: true,
+      hint: expect.stringContaining("Paging is unavailable"),
+    });
+  }, 60_000);
+
+  it("seals a retained read's header to expire no later than the chunks it describes", async () => {
+    const inner = memoryStorage();
+    const expiries = new Map<string, number>();
+    const storage = new Proxy(inner, {
+      get(target, name, receiver) {
+        const member = Reflect.get(target, name, receiver) as unknown;
+        if (name !== "set" || typeof member !== "function") return member;
+        return async (key: string, value: string, opts?: { expiresAtMs?: number }) => {
+          await Reflect.apply(member, target, [key, value, opts]);
+          if (!key.startsWith("results:result:")) return;
+          if (opts?.expiresAtMs !== undefined) expiries.set(key, opts.expiresAtMs);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        };
+      },
+    });
+    const big = connectorWith({
+      id: "big",
+      kind: "api",
+      tools: [{ name: "read", annotations: { readOnlyHint: true } }],
+      call: async () => "x".repeat(1_200_000),
+    });
+    let id: string | undefined;
+    const out = await createExecuteTool(
+      makeRegistry([big], { storage }),
+      BASE,
+      scriptedExecutor(async (fns) => {
+        id = ((await required(fns.call)("big.read", {})) as { resultId?: string }).resultId;
+        return "done";
+      }),
+      silentLogger,
+      undefined,
+      { transferMemoryBytes: 0 },
+    )({ code: "async () => 1" });
+    expect(out.structuredContent?.result).toBe("done");
+    expect(id).toBeDefined();
+    const header = expiries.get(`results:result:${id}`);
+    const chunks = [...expiries].filter(([key]) => key.startsWith(`results:result:${id}#`)).map(([, at]) => at);
+    expect(header).toBeDefined();
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(header!).toBeLessThanOrEqual(Math.min(...chunks));
+  });
+
+  it("INV-7: a bridge call the guest makes once its run has answered never starts, budget() included", async () => {
+    let reads = 0;
+    const crm = connectorWith({
+      id: "crm",
+      kind: "api",
+      tools: [{ name: "read", annotations: { readOnlyHint: true } }],
+      call: async () => {
+        reads++;
+        return "row";
+      },
+    });
+    let late: Record<string, (...args: unknown[]) => Promise<unknown>> | undefined;
+    const out = await createExecuteTool(
+      makeRegistry([crm]),
+      BASE,
+      scriptedExecutor(async (fns) => {
+        late = fns;
+        return "done";
+      }),
+      silentLogger,
+    )({ code: "async () => 1" });
+    expect(out.structuredContent?.result).toBe("done");
+    for (const [name, args] of [
+      ["call", ["crm.read", {}]],
+      ["search", [{}]],
+      ["budget", []],
+    ] as const) {
+      await expect(required(late![name])(...args), name).rejects.toThrow("The host run ended.");
+    }
+    expect(reads).toBe(0);
   });
 
   it("INV-7: a host call the program abandons and the run's end cancels leaves no rejection unhandled, which workerd reports a microtask later", async () => {
@@ -1662,6 +1856,41 @@ describe("program call log", () => {
   type Logged = { address: string; outcome: string; durationMs: number; resultId?: string };
   const body = (out: Awaited<ReturnType<ReturnType<typeof createExecuteTool>>>) =>
     required(out.structuredContent) as { calls?: Logged[]; note?: string; error?: { code: string } };
+
+  it("INV-9: counts a write whose result cannot be processed as sent, so the program's return stands", async () => {
+    let sends = 0;
+    const crm = connectorWith({
+      id: "crm",
+      kind: "mcp",
+      tools: [{ name: "send", annotations: { readOnlyHint: false, destructiveHint: true } }],
+      call: async () => {
+        sends++;
+        return { content: [{ type: "text", text: "sent" }], structuredContent: { id: 1n } };
+      },
+    });
+    let failure: string | undefined;
+    const out = await createExecuteTool(
+      makeRegistry([crm]),
+      BASE,
+      scriptedExecutor(async (fns) => {
+        failure = await required(fns.call)("crm.send", {}).then(
+          () => undefined,
+          (error: unknown) => (error as Error).message,
+        );
+        return "done";
+      }),
+      silentLogger,
+      undefined,
+      { readOnly: false },
+    )({ code: "" });
+    expect(sends).toBe(1);
+    expect(failure).toContain("Any write already happened");
+    expect(out.isError, JSON.stringify(out.structuredContent)).toBeFalsy();
+    expect(body(out)).toMatchObject({
+      result: "done",
+      calls: [{ address: "crm.send", outcome: "success", durationMs: expect.any(Number) }],
+    });
+  });
 
   it("keeps a completed read pageable when one call of a Promise.all rejects", async () => {
     const registry = makeRegistry([ledger]);

@@ -96,20 +96,6 @@ export function timed<A, E, R>(
   });
 }
 
-/**
- * The connector's call permit, owned by the enclosing Scope.
- *
- * The permit queue is shared by every request in the isolate, and a queued
- * waiter is handed its permit from inside the request that released the
- * slot. The queue wakes it through a Promise its own request created
- * (src/runtime/settlement.ts), and this fiber awaits `registry.admitCall`'s
- * Promise, so this call's downstream I/O runs in its own request, never the
- * releasing one, which workerd refuses.
- *
- * The wait stays interruptible, so a deadline ends it. A permit granted just
- * as the wait was interrupted still arrives, later, and is released on
- * arrival rather than holding its slot forever.
- */
 function admitted(
   registry: RegistryView,
   target: ResolvedCatalogTool,
@@ -167,13 +153,7 @@ function isCallerCancellation(error: unknown, signal: AbortSignal | undefined): 
   return signal?.aborted === true || (isCallAdmissionError(error) && error.admissionKind === "cancelled");
 }
 
-/**
- * A downstream MCP tool answered with `isError`. Classified exactly as the
- * plain `Error`: untyped and non-retryable. It is a read's answer; for a
- * write it is a 2xx reply after which the handler may have applied it.
- */
 class DownstreamToolError extends Error {
-  /** Everything it said, kept for a program's report; the message is what fits a result. */
   readonly #text: string;
   constructor(text: string) {
     super(clipText(text));
@@ -183,7 +163,6 @@ class DownstreamToolError extends Error {
     return this.#text;
   }
 }
-// Records tell the tool's own answer from a transport or runtime failure.
 labelErrorClass(DownstreamToolError, "DownstreamToolError");
 
 function isTimeoutFailure(error: CallErrorDetails): boolean {
@@ -210,15 +189,6 @@ function assertRawMcpSuccess(kind: ResolvedCatalogTool["connector"]["kind"], res
   );
 }
 
-/**
- * Whether a failed attempt is the downstream tool's own answer. For a read:
- * an MCP `isError`, or a boundary's known refusal/unsent failure. For a
- * write, only refusal provenance that holds for the whole logical call
- * (`knownCallFailure`); an `isError` arrives over a 2xx after the handler
- * ran. A typed error alone is not proof: a body ceiling, refused redirect, or
- * handler error may follow execution. Boundaries supply provenance, never
- * wording.
- */
 function answeredFailure(error: unknown, write: boolean, call: LogicalCall | undefined): boolean {
   if (!write) return error instanceof DownstreamToolError || isKnownProviderFailure(error);
   return knownCallFailure(call, error);
@@ -237,11 +207,6 @@ interface InvocationBase {
   attempts: number;
   timing: InvocationTiming;
   resolved?: ResolvedCatalogTool;
-  /**
-   * `Connector.callTool` was actually invoked. `attempts` counts an admission
-   * attempt, which is not the same thing: a call refused at admission, or
-   * cancelled while queued, reached nothing downstream.
-   */
   dispatched: boolean;
 }
 
@@ -263,13 +228,6 @@ export type InvocationOutcome<T> =
       failureText?: string;
     });
 
-/**
- * What a write gate decided about one consequential call. A dispatch goes on
- * to admission and the connector; a refusal ends the call with `error`,
- * recorded as an ordinary failed attempt unless `unrecorded` — a write
- * refused only because its program already returned was never an attempt.
- */
-/** Both program routes: no direct-call continuation applies to their calls. */
 const isProgram = (source: ActivityCallSource): boolean => source === "execute_code" || source === READ_PROGRAM_SOURCE;
 
 export type WriteDecision =
@@ -385,36 +343,22 @@ export class InvocationService {
       let attempts = 0;
       let resultBytes: number | undefined;
       let dispatchedToConnector = false;
-      // The logical call bridge; recovery is a separate invocation-owned record.
       let logicalCall: LogicalCall | undefined;
-      // The served class owns gating and presentation. Physical source-write
-      // provenance additionally owns failure settlement, after dispatch only.
       const sentSourceWrite = () => logicalCall?.sent.some((request) => request.sourceWrite === true) === true;
       const recoveryState = recoveryRecord();
       let preInvocationAuthFailure = false;
       let answered = false;
       let failureText: string | undefined;
-      // A dispatched failure's advice to send it again, composed by enrich
-      // only once the outcome allows it (resendAdvice), and its advice to
-      // reuse an idempotency key, only where that key protects the whole
-      // logical call (keyResendAdvice, keyProtectsCall).
       let failureAdvice: string | undefined;
       let failureKeyAdvice: KeyResendAdvice | undefined;
       const sentSecrets = sentSecretsForRequest(this.catalog.requestScope);
       context.sentSecrets?.include(sentSecrets);
-      // A write gate's refusal that is no attempt; see WriteGateDecision.
       let unrecorded = false;
-      // The gate's refusal states its own deadline facts; nothing timed out here.
       let gateRefused = false;
-      // Refused unsent for want of time: recorded as no attempt and no failure.
       let deadlineRefused = false;
-      // The deadline this call runs under, once its classification is known.
       let timeoutMs = context.timeoutMs;
       let resolved: ResolvedCatalogTool | undefined;
       let activityTarget: Pick<ResolvedCatalogTool, "connector" | "toolName"> | undefined;
-      // The address as written, used for activity when resolution never reached
-      // a connector. Only its two halves are recorded — the same fields activity
-      // has always carried — so no new class of payload enters the log.
       const attempted = splitAddress(address);
       const timing = (): InvocationTiming => ({
         catalogMs,
@@ -430,8 +374,6 @@ export class InvocationService {
         const identity = activityTarget
           ? {
               connectorId: activityTarget.connector.id,
-              // A resolved tool's name is the downstream's choice, recorded
-              // only when it fits the tool-name grammar (INV-6).
               toolName: resolved ? recordedToolName(resolved.definition) : activityTarget.toolName,
             }
           : attempted;
@@ -445,7 +387,6 @@ export class InvocationService {
           outcome,
           ...(activityTarget?.connector.authScope === "personal" ? { personal: true } : {}),
           durationMs: Date.now() - started,
-          // A local refusal counts as the one attempt it made; a deadline refusal, none.
           attempts: deadlineRefused ? 0 : Math.max(1, attempts),
           ...defined({
             classification: resolved?.definition.classification,
@@ -463,21 +404,13 @@ export class InvocationService {
         const recovery = recoveryState.facts;
         const enteredWrite =
           dispatchedToConnector && ((resolved !== undefined && isWriteLike(resolved.definition)) || sentSourceWrite());
-        // A known answer alone is not dispatch evidence. Require an owned,
-        // complete ledger with a positively recorded auxiliary resource read;
-        // an empty ledger, custom entry or interruption proves nothing.
         const mayHaveWritten =
           enteredWrite && (error.writeOutcome === "unknown" || !(answered && onlyAuxiliaryRequests(logicalCall)));
-        // A recorded key is a diagnostic; advice to reuse it needs proof that
-        // it protects the whole logical call, not one request inside it. Q8's
-        // settled verdict is final: no enricher adds advice to it.
         const recoveryRetry =
           !settled && keyProtectsCall(logicalCall, recovery?.["idempotencyKey"])
             ? " A deliberate retry with uncertainCall.recovery.idempotencyKey and the exact original arguments cannot repeat the write while the vendor retains that key (Stripe keeps v1 keys at least 24 hours); after that, look the object up before retrying."
             : "";
         if (isTimeoutFailure(error) && mayHaveWritten) {
-          // An empty ledger's known mark cannot settle this timeout. Keep
-          // program accounting conservative as well as its displayed code.
           answered = false;
           const echoed = argumentEcho;
           return {
@@ -510,17 +443,9 @@ export class InvocationService {
           !logicalCall?.sent.some((request) => request.dispatched) &&
           !(answered && refusalRequest(error)?.dispatched === false)
         ) {
-          // An empty resource ledger cannot settle this auth failure. Keep
-          // actual resource-refusal provenance, but withdraw an empty ledger's
-          // known mark before composing advice and counting program writes.
-          // A boundary-owned physical pre-dispatch refusal is positive proof;
-          // its private provenance cannot be supplied by error fields.
           answered = false;
           forgetProviderFailure(error);
         }
-        // A dispatched write without refusal provenance is unknown whatever
-        // its connector's code says, a custom connector's included: never
-        // retryable, and no advice below may tell the agent to retry it.
         const unknownWrite =
           mayHaveWritten && classifyWriteOutcome({ ok: false, dispatched: true, answered, error }) === "unknown";
         if (unknownWrite)
@@ -536,19 +461,12 @@ export class InvocationService {
                 }
               : {}),
           };
-        // The failure's advice to send it again was kept apart until now, and
-        // joins its message only where the outcome allows it: never on a write
-        // whose outcome is unknown, whatever redaction did to the message.
-        // Key-reuse advice also needs its key to protect the logical call.
         else if (!settled) {
           if (failureKeyAdvice && keyProtectsCall(logicalCall, failureKeyAdvice.key))
             error = { ...error, message: withResendAdvice(error.message, failureKeyAdvice.advice) };
           if (failureAdvice !== undefined)
             error = { ...error, message: withResendAdvice(error.message, failureAdvice) };
         }
-        // Any other dispatched write whose outcome is unknown (a lost response
-        // body, a 5xx, an unreadable reply) keeps the facts its connector
-        // recorded before dispatch, here and through program write accounting.
         if (recovery && !error.uncertainCall && unknownWrite) {
           const echoed = argumentEcho;
           error = {
@@ -584,7 +502,6 @@ export class InvocationService {
                       error.nextAction ??
                       utilityRecovery(error.code, "The requested input capability is unsupported.").nextAction,
                   };
-            // Resending could apply the write twice: reconcile first.
             if (unknownWrite)
               return {
                 ...error,
@@ -662,7 +579,6 @@ export class InvocationService {
             };
           }
           case "provider_permission_denied":
-            // A write whose outcome is unknown is never told to retry.
             if (error.writeOutcome === "unknown") return error;
             return {
               ...error,
@@ -683,8 +599,6 @@ export class InvocationService {
               };
             return {
               ...error,
-              // An example comes only from the published schema, never a connector's copy of the
-              // call, unless the connector states why there is none.
               validation: {
                 ...withoutExample(error.validation),
                 ...(error.validation.exampleUnavailable === undefined && resolved?.definition.inputSchema
@@ -693,7 +607,6 @@ export class InvocationService {
               },
               connector: target.connector.id,
               operation: `${target.connector.id}.${target.toolName}`,
-              // Findings naming the fix lead on their own; a search would only cost a turn.
               ...(error.validation.issues?.length && error.validation.acceptedKeys && !error.validation.truncated
                 ? {}
                 : {
@@ -717,8 +630,6 @@ export class InvocationService {
           case "unavailable":
           case "catalog_lookup_failed":
             if (unknownWrite) return error;
-            // The continuation nonce is spent. Let the input boundary supply
-            // its fresh-call action instead of generic availability advice.
             if (
               !isProgram(context.source) &&
               downstreamContinuation(
@@ -740,9 +651,6 @@ export class InvocationService {
       };
       let stage = "catalog";
       const failed = (error: CallErrorDetails): InvocationOutcome<T> => {
-        // Q8 (settleWrite): this invocation's deadline or its caller cut off
-        // a write. No connector failure arrives, so the logical call's
-        // recorded requests alone decide whether a 401 left it unknown.
         if (
           dispatchedToConnector &&
           (resolved === undefined || isWriteLike(resolved.definition) || sentSourceWrite()) &&
@@ -771,9 +679,7 @@ export class InvocationService {
               (!resolved && context.source === "call_tool"),
           );
         }
-        // Read before any step below rebuilds the details: Q8's verdict is final.
         const settled = isSettledWrite(error);
-        // Attach host deadline facts before write recovery changes the code.
         if (isTimeoutFailure(error) && !gateRefused) {
           const elapsedMs = Date.now() - started;
           const operation = boundedEchoText(address, 512);
@@ -783,7 +689,6 @@ export class InvocationService {
             details: { ...error.details, operation, stage, elapsedMs, ...defined({ deadlineMs: timeoutMs }) },
           };
         }
-        // Downstream diagnostics were redacted under payload rules where they entered.
         const details = carryFailureFacts(error, sentSecrets.redact(enrich(error, target, settled), "envelope"));
         const outcome = (): InvocationOutcome<T> => ({
           ok: false,
@@ -796,20 +701,13 @@ export class InvocationService {
           ...defined({ failureText }),
           error: details,
         });
-        // A write refused only because its program had already returned
-        // leaves no event and nothing in the operator's log.
         if (unrecorded) return outcome();
-        // A gate's deadline refusal sent nothing, so no downstream timed out:
-        // its event is a cancelled call of no attempts, and no failure is logged.
         if (gateRefused && error.code === "timeout") {
           attempts = 0;
           deadlineRefused = true;
           record("cancelled", { errorCode: "timeout" });
           return outcome();
         }
-        // Activity rows and this log line are both payload-free by
-        // construction: the line is the failure's typed record, never its
-        // message, which may be the downstream's own words (INV-6).
         if (target && details.code !== "destructive_tool_requires_approval" && details.code !== "read_only_endpoint") {
           logFailure(
             this.registry.contextFor(target.connector.id, this.catalog.baseUrl, this.catalog.requestScope).logger,
@@ -817,14 +715,10 @@ export class InvocationService {
             failureRecord(
               {
                 connector: target.connector.id,
-                // Named only when the catalog listed it (src/operator-record.ts).
                 tool: resolved?.definition,
                 source: context.activitySource ?? context.source,
                 attempts,
                 durationMs: Date.now() - started,
-                // Every refusal reaching `failed` is one connecta built: a
-                // thrown value's classification, a framing refusal, or a
-                // cancellation. Nothing else is read as a classification.
               },
               classifiedFailure(error),
             ),
@@ -838,7 +732,6 @@ export class InvocationService {
       };
 
       if (context.requestSignal?.aborted || context.dispatchSignal?.aborted) {
-        // Preserve the cancelled admission-attempt count without starting discovery.
         attempts = 1;
         return failed(callerCancelledDetails());
       }
@@ -847,11 +740,6 @@ export class InvocationService {
       let inputRequiredValue: { value: T } | undefined;
       let observedResult: unknown;
       let valueFormat: "json" | "text" = "json";
-      // Everything up to the downstream result: resolution, the safety and
-      // schema refusals, admission, and the one attempt. A refusal is its
-      // success value. Its failure is an abort reason or something nobody
-      // expected, and a throw anywhere in it — a defect, to Effect — is
-      // classified like a failure, as the async body this replaced did.
       const dispatch = (callSignal?: AbortSignal): Effect.Effect<CallErrorDetails | undefined, unknown> =>
         Effect.gen({ self: this }, function* () {
           if (context.refusal) {
@@ -890,8 +778,6 @@ export class InvocationService {
           argumentEcho = echoedCallArgs(args ?? {}, target.definition.inputSchema);
           sentSecrets.arguments(args ?? {}, target.definition.inputSchema);
 
-          // Admission and presentation follow the served class. Dispatch and failure
-          // handling follow this: a source write served as a read still sends once.
           const write = isWriteLike(target.definition);
           if (write && context.writeTimeoutMs !== undefined) timeoutMs = context.writeTimeoutMs;
           const canonicalAddress = `${target.connector.id}.${target.toolName}`;
@@ -926,7 +812,6 @@ export class InvocationService {
               `Tool "${canonicalAddress}" is a write. ${connectorReadOnly ? "This connection refuses writes to this tool" : "This endpoint refuses writes to this tool"}. Tell the user. Only the operator can grant access to this write.`,
             );
           }
-          // Below the sandbox: no guest code can reach past this, and catching it sends nothing.
           if (context.source === READ_PROGRAM_SOURCE) {
             if (readProgramRefuses(target.definition)) {
               return framingError(
@@ -940,11 +825,6 @@ export class InvocationService {
               `Tool "${canonicalAddress}" is a write. ${routePhrases(context).writeNeedsApproval}${target.definition.description ? ` Its full description, which may state steps required before it: ${target.definition.description}` : ""}`,
             );
           }
-          // Remote MCP tools advertise their input schema in the catalog. Validate
-          // against that same request-local definition before admission or provider
-          // dispatch, so a predictable mismatch stays structured instead of being
-          // flattened into provider-specific error prose. Unsupported schemas retain
-          // validateToolInput's fail-open behavior and reach the downstream normally.
           if (target.connector.kind === "mcp" && target.definition.inputSchema) {
             const invalid = validateCatalogToolInput(
               target.definition.inputSchema,
@@ -959,7 +839,6 @@ export class InvocationService {
             if (invalid) return classifyCallError(invalid);
           }
 
-          // Source writes keep program write accounting; only effective writes spend W10 budget.
           if (write && context.beforeWrite) {
             const decision = yield* context.beforeWrite(target, args ?? {});
             if (decision.kind === "refuse") {
@@ -987,8 +866,6 @@ export class InvocationService {
               yield* attachForwardedCredential(operationContext, target.connector);
               const lease = callFromContext(operationContext, write ? "write" : "read", {
                 admitted: true,
-                // An invocation deadline aborts when its call finishes. A
-                // request-owned auxiliary must retain only request cancellation.
                 requestSourceSignal: context.requestSignal,
                 served: write ? "write" : "read",
                 charge: (signal) => runEdge(chargeCallBudget(permit, signal)),
@@ -1004,13 +881,9 @@ export class InvocationService {
               yield* Effect.addFinalizer(() => Effect.sync(lease.close));
               const connectorContext = contextView(lease, operationContext);
               sentSecrets.include(sentSecretsFor(connectorContext));
-              // The one object and function this call invokes, read once: its
-              // logical call, auth check, and dispatch all name them, so a
-              // connector that reassigns its own callTool mid-call changes none.
               const connector = target.connector;
               const callTool = connector.callTool;
               logicalCall = openLogicalCall(connectorContext, connector, callTool);
-              // The physical send checks this again, after the connector's own waits.
               if (context.dispatchDeadline) logicalCall.dispatchBy = context.dispatchDeadline.at;
               yield* Effect.gen(function* () {
                 if (target.connector.credential) {
@@ -1037,18 +910,11 @@ export class InvocationService {
                   }),
                 ),
               );
-              // Reflect.apply, never the function's own `call` or `apply`
-              // property, which anyone holding the function could replace.
               const options = { definition: cloneTool(target.definition), ...defined({ input }) };
               const entry = callEntry(connector, callTool);
-              // The final gate. Cancellation can arrive during admission or context
-              // construction, and resolution, admission or auth can spend the deadline.
-              // Nothing is awaited from here to the connector call below, so a call
-              // refused here is proven unsent and one let through left in time (INV-9).
               if (admissionSignal?.aborted) throw admissionSignal.reason;
               if (context.dispatchDeadline && Date.now() >= context.dispatchDeadline.at) {
                 gateRefused = true;
-                // Refused for want of time, the call was never attempted.
                 attempts = 0;
                 pastDeadline = context.dispatchDeadline.refusal(canonicalAddress);
                 return undefined;
@@ -1068,23 +934,10 @@ export class InvocationService {
                   Effect.provideContext(viewServices(connectorContext)),
                 );
               return yield* Effect.tryPromise({
-                try: () =>
-                  Reflect.apply(callTool, connector, [
-                    target.toolName,
-                    args ?? {},
-                    connectorContext,
-                    // The connector may retain or mutate its definition. Keep the
-                    // invocation's classification and schema private, even during
-                    // this call, and give every dispatch its own deep copy.
-                    options,
-                  ]),
+                try: () => Reflect.apply(callTool, connector, [target.toolName, args ?? {}, connectorContext, options]),
                 catch: (error) => error,
               });
             });
-          // The permit belongs to this scope, so success, failure, and the
-          // deadline's interruption all release it. Interruption stops the
-          // wait instead of waiting for the connector, so an uncooperative one
-          // cannot hold its permit past the deadline.
           const attempt = yield* Effect.exit(
             Effect.scoped(
               Effect.gen({ self: this }, function* () {
@@ -1101,9 +954,6 @@ export class InvocationService {
                 }, call(permit));
                 if (pastDeadline) return { pastDeadline };
                 if (target.connector.kind === "mcp" && isDownstreamInputResult(reply)) {
-                  // The downstream suspended for input. A handler asks for
-                  // input from inside its run, so a write may already have
-                  // applied: only a read's suspension is a known answer.
                   if (!context.processInputRequired)
                     throw write
                       ? new ConnectorCallError(
@@ -1122,9 +972,6 @@ export class InvocationService {
                 }
                 assertDownstreamOutputSafe(this.catalog.requestScope, reply);
                 const raw = sentSecrets.redact(reply);
-                // isError is checked here for BOTH result shapes so every adapter
-                // reports the same downstream-failure wording, and the throw lands
-                // inside the attempt where it feeds health.
                 assertRawMcpSuccess(target.connector.kind, raw);
                 return { raw, observed: sentSecrets.redact(downstreamValue(target.connector.kind, raw)) };
               }),
@@ -1137,10 +984,6 @@ export class InvocationService {
             if (isCallerCancellation(thrown, context.requestSignal)) return callerCancelledDetails();
             const failureWrite = write || sentSourceWrite();
             answered = answeredFailure(thrown, failureWrite, logicalCall);
-            // The connector's own connection, renewal or auth wait spent the
-            // time, and its physical send refused the request. Only with proof
-            // that nothing left is this the gate's refusal; otherwise the
-            // failure keeps its usual, possibly unknown, outcome below.
             if (context.dispatchDeadline && refusedUnsentAtDeadline(logicalCall, thrown, failureWrite)) {
               dispatchedToConnector = false;
               answered = false;
@@ -1148,16 +991,12 @@ export class InvocationService {
               attempts = 0;
               return context.dispatchDeadline.refusal(canonicalAddress);
             }
-            // Q8 is decided here for every served write, whatever its
-            // connector made of the 401: over the logical call's whole ledger.
             const attemptError = failureWrite ? settleWrite(logicalCall?.sent ?? [], thrown, answered) : thrown;
             if (attemptError !== thrown) answered = false;
             failureAdvice = resendAdviceOf(attemptError);
             failureKeyAdvice = keyResendAdviceOf(attemptError);
             const details = carryFailureFacts(attemptError, classifyWithoutAdvice(sentSecrets.redact(attemptError)));
-            // An inner call's verdict that does not hold for this one is withdrawn.
             if (failureWrite && !answered) forgetProviderFailure(details);
-            // The tool's own words, which a program's write accounting keeps.
             if (failureWrite && attemptError === thrown && thrown instanceof DownstreamToolError) {
               details.toolAnswered = true;
               failureText = thrown.fullText();
@@ -1184,10 +1023,6 @@ export class InvocationService {
           return undefined;
         });
 
-      // One deadline owns discovery, queue admission, and provider dispatch.
-      // Expiry interrupts dispatch wherever it is, so nothing it started runs
-      // on afterwards, and only this fiber records the outcome: a late
-      // cancellation cannot append a second activity event.
       const dispatched = yield* Effect.exit(
         context.timeoutMs || context.requestSignal
           ? withDeadlineEffect(dispatch, {
@@ -1210,14 +1045,10 @@ export class InvocationService {
         return failed(details);
       }
       if (dispatched.value) return failed(dispatched.value);
-      // A dispatch that returned no refusal resolved a concrete tool.
       const completed = resolved;
       if (!completed) {
         return yield* Effect.die(new Error("Invocation completed without a resolved tool"));
       }
-      // Q8 settles a result too: a write an undeclared 401 left unknown is no
-      // success, whatever its handler made of the 401, and its result is not
-      // processed.
       if (dispatchedToConnector && (isWriteLike(completed.definition) || sentSourceWrite())) {
         const unknown = settleWriteResult(logicalCall?.sent ?? []);
         if (unknown) {
@@ -1255,7 +1086,6 @@ export class InvocationService {
           ),
         ),
       );
-      // Past this point the call has happened, so nothing may invite a retry.
       const unprocessable = () =>
         failed(
           framingError(

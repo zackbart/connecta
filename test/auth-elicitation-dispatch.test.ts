@@ -71,6 +71,7 @@ function setup(
     state?: string,
     address = "service.write",
     inputResponses: Record<string, unknown> = { connecta_auth: { action: "accept" } },
+    extra: Record<string, unknown> = {},
   ) => {
     const args =
       name === "execute_code"
@@ -79,7 +80,7 @@ function setup(
           ? { query: "", connector: "service" }
           : name === "authorize_connector"
             ? { connector: "service" }
-            : { address, args: {} };
+            : { address, args: {}, ...extra };
     const request = mcpRpc("tools/call", {
       name,
       arguments: args,
@@ -524,6 +525,19 @@ describe("auth recovery invocation eligibility", () => {
     expect((await flow.rpc(undefined, first.requestState)).isError).toBeFalsy();
     expect(flow.items()).toBe(1);
     expect(flow.entries()).toBe(1);
+  });
+
+  it("INV-9: a write's accept retry may restate its reason without voiding its requestState", async () => {
+    const flow = apiFlow();
+    const first = await flow.rpc(undefined, undefined, "service.write", undefined, { reason: "create the item" });
+    expect(first.resultType).toBe("input_required");
+    await flow.connect();
+    flow.allowAudit();
+    const retried = await flow.rpc(undefined, first.requestState, "service.write", undefined, {
+      reason: "the user approved it",
+    });
+    expect(retried.isError, JSON.stringify(retried)).toBeFalsy();
+    expect(flow.items()).toBe(1);
   });
 
   it("INV-9: an accept retry that dispatches a write and then fails auth cannot elicit another round", async () => {

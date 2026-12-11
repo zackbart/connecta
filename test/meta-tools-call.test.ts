@@ -153,6 +153,47 @@ describe("a direct call with no response time left", () => {
     });
   });
 
+  it("L3: one already within its dispatch floor is refused before its catalog is read", async () => {
+    let listed = 0;
+    const connector = connectorWith({
+      id: "tracker",
+      kind: "api",
+      tools: async () => {
+        listed++;
+        return [{ name: "get", annotations: { readOnlyHint: true } }];
+      },
+      call: async () => ({ ok: true }),
+    });
+    const tools = createMetaTools(makeRegistry([connector]), BASE, {
+      responseCeilingMs: 1_000,
+      requestStartedAt: Date.now() - 2_000,
+    });
+    const out = await tools.callTool({ address: "tracker.get", args: {} });
+    expect(out.structuredContent).toMatchObject({ error: { code: "timeout", details: { stage: "response ceiling" } } });
+    expect(listed).toBe(0);
+  });
+
+  it("L3: bounds a call's deadline by the time left before the response ceiling, never the default alone", async () => {
+    const deadlines: Array<number | undefined> = [];
+    const connector = connectorWith({
+      id: "tracker",
+      kind: "api",
+      tools: [{ name: "get", annotations: { readOnlyHint: true } }],
+      call: async (_name, _args, ctx) => {
+        deadlines.push(ctx.timeoutMs);
+        return { ok: true };
+      },
+    });
+    const tools = createMetaTools(makeRegistry([connector]), BASE, {
+      responseCeilingMs: 1_500,
+      defaultToolTimeoutMs: 60_000,
+    });
+    const out = await tools.callTool({ address: "tracker.get", args: {} });
+    expect(out.isError).toBeFalsy();
+    expect(deadlines).toHaveLength(1);
+    expect(deadlines[0]).toBeLessThanOrEqual(1_500);
+  });
+
   it("L3: one with time left still runs", async () => {
     const { calls, registry } = world();
     const tools = createMetaTools(registry, BASE, {
@@ -185,6 +226,28 @@ describe("call_tool", () => {
       expect(JSON.stringify(error)).not.toContain("call_destructive_tool");
     },
   );
+
+  it("passes through a multi-block answer it cannot serialize, rather than failing a call that succeeded", async () => {
+    const connector = connectorWith({
+      id: "crm",
+      kind: "mcp",
+      tools: [{ name: "read", annotations: { readOnlyHint: true } }],
+      call: async () => ({
+        content: [
+          { type: "text", text: "first" },
+          { type: "text", text: "second", _meta: { count: 1n } },
+        ],
+      }),
+    });
+    const result = await createMetaTools(makeRegistry([connector]), BASE).callTool({ address: "crm.read" });
+    expect(
+      result.isError,
+      JSON.stringify(result.structuredContent ?? null, (_key, value: unknown) =>
+        typeof value === "bigint" ? String(value) : value,
+      ),
+    ).toBeFalsy();
+    expect(result.content.map((block) => (block as { text?: string }).text)).toEqual(["first", "second"]);
+  });
 
   it("JSON-wraps an api connector's return value", async () => {
     const mt = createMetaTools(registry(), BASE);
@@ -652,6 +715,23 @@ describe("connecta.result offset validation and alignment", () => {
     expect(page.text).toBe('😀bb"');
     expect(page.totalBytes).toBe(byteLength(EMOJI_FULL));
   });
+
+  it("serves a whole character when maxBytes is narrower than it", async () => {
+    const { mt, resultId } = await stashEmoji();
+    const page = pageOf(await mt.readResult({ id: resultId, offset: EMOJI_START, maxBytes: 1 }));
+    expect(page).toMatchObject({ offset: EMOJI_START, text: "😀", nextOffset: EMOJI_START + 4 });
+  });
+
+  it("pages narrower than a character still reassemble the result with no character served twice", async () => {
+    const { mt, resultId } = await stashEmoji();
+    const texts: string[] = [];
+    for (let page = 0; page < 20; page++) {
+      const served = pageOf(await mt.readResult({ id: resultId, page, maxBytes: 1 }));
+      texts.push(served.text);
+      if (served.nextOffset === undefined) break;
+    }
+    expect(texts.join("")).toBe(EMOJI_FULL);
+  });
 });
 
 describe("result handling never repeats a completed call; refusal names and permits stay bounded", () => {
@@ -705,6 +785,7 @@ describe("result handling never repeats a completed call; refusal names and perm
       },
     );
     expect(outcome).toMatchObject({ ok: false, error: { code: "result_processing_failed", retryable: false } });
+    expect(JSON.stringify(outcome)).toContain("Do not repeat the call to recover its result.");
     expect(JSON.stringify(outcome)).not.toContain("secret");
   });
 
@@ -967,6 +1048,139 @@ describe("bounded result stash", () => {
     expect(large.chars).toBeLessThan(200_000);
   });
 
+  it("INV-3 INV-4: refuses a bound stash written under an older envelope version", async () => {
+    const storage = memoryStorage();
+    const conn = api("big", {
+      description: "Large reads",
+      tools: [
+        {
+          name: "get",
+          description: "Read a large value",
+          inputSchema: { type: "object" },
+          annotations: { readOnlyHint: true },
+          handler: () => "x".repeat(5_000),
+        },
+      ],
+    });
+    const bound = createMetaTools(makeRegistry([conn], { storage, maxResultBytes: 1_000 }), BASE);
+    const text = required((await bound.callTool({ address: "big.get" })).content[0]).text;
+    const { resultId } = JSON.parse(text.slice(0, text.indexOf("\n"))) as { resultId: string };
+    expect((await bound.readResult({ id: resultId, offset: 0 })).isError).toBeFalsy();
+    const key = `results:result:${resultId}`;
+    const current = required((await storage.get(key)) ?? undefined);
+    expect(current.startsWith("connecta-result-v4:")).toBe(true);
+    await storage.set(key, current.replace("connecta-result-v4:", "connecta-result-v3:"));
+    const page = await bound.readResult({ id: resultId, offset: 0 });
+    expect(page.isError).toBe(true);
+    expect(page.structuredContent).toMatchObject({ error: { code: "not_found" } });
+  });
+
+  it("answers a result store that throws as retryable unavailable, apart from an id that is gone", async () => {
+    let failing = false;
+    const inner = memoryStorage();
+    const storage = new Proxy(inner, {
+      get(target, name, receiver) {
+        const member = Reflect.get(target, name, receiver) as unknown;
+        if (name !== "get" || typeof member !== "function") return member;
+        return (key: string) => {
+          if (failing) throw new Error("store offline");
+          return Reflect.apply(member, target, [key]) as unknown;
+        };
+      },
+    });
+    const conn = api("big", {
+      description: "Large reads",
+      tools: [
+        {
+          name: "get",
+          description: "Read a large value",
+          inputSchema: { type: "object" },
+          annotations: { readOnlyHint: true },
+          handler: () => "x".repeat(5_000),
+        },
+      ],
+    });
+    const mt = createMetaTools(makeRegistry([conn], { storage, maxResultBytes: 1_000 }), BASE);
+    const text = required((await mt.callTool({ address: "big.get" })).content[0]).text;
+    const { resultId } = JSON.parse(text.slice(0, text.indexOf("\n"))) as { resultId: string };
+    failing = true;
+    const page = await mt.readResult({ id: resultId, offset: 0 });
+    expect(page.isError).toBe(true);
+    expect(page.structuredContent).toMatchObject({ error: { code: "unavailable", retryable: true } });
+    failing = false;
+    const gone = await mt.readResult({ id: "00000000-0000-4000-8000-000000000000", offset: 0 });
+    expect(gone.structuredContent).toMatchObject({ error: { code: "not_found" } });
+  });
+
+  it("INV-7: answers a page cancelled during its storage read as cancelled, even when the read then finds nothing", async () => {
+    let hold: Promise<void> | undefined;
+    let entered: (() => void) | undefined;
+    const inner = memoryStorage();
+    const storage = new Proxy(inner, {
+      get(target, name, receiver) {
+        const member = Reflect.get(target, name, receiver) as unknown;
+        if (name !== "get" || typeof member !== "function") return member;
+        return async (key: string) => {
+          const value = (await Reflect.apply(member, target, [key])) as unknown;
+          entered?.();
+          if (hold) await hold;
+          return value;
+        };
+      },
+    });
+    const conn = api("big", {
+      description: "Large reads",
+      tools: [
+        {
+          name: "get",
+          description: "Read a large value",
+          inputSchema: { type: "object" },
+          annotations: { readOnlyHint: true },
+          handler: () => "x".repeat(5_000),
+        },
+      ],
+    });
+    const mt = createMetaTools(makeRegistry([conn], { storage, maxResultBytes: 1_000 }), BASE);
+    const text = required((await mt.callTool({ address: "big.get" })).content[0]).text;
+    const { resultId } = JSON.parse(text.slice(0, text.indexOf("\n"))) as { resultId: string };
+    for (const id of [resultId, "00000000-0000-4000-8000-000000000000"]) {
+      let release!: () => void;
+      hold = new Promise((resolve) => (release = resolve));
+      const reading = new Promise<void>((resolve) => (entered = resolve));
+      const cancel = new AbortController();
+      const page = mt.readResult({ id, offset: 0 }, { signal: cancel.signal });
+      await reading;
+      cancel.abort(new Error("caller left"));
+      release();
+      await expect(page, id).rejects.toThrow("caller left");
+    }
+  });
+
+  it("refuses a range whose chunk expired under its header as not_found, with no filler bytes", async () => {
+    const storage = memoryStorage();
+    const conn = api("big", {
+      description: "Large reads",
+      tools: [
+        {
+          name: "get",
+          description: "Read a large value",
+          inputSchema: { type: "object" },
+          annotations: { readOnlyHint: true },
+          handler: () => "x".repeat(150_000),
+        },
+      ],
+    });
+    const mt = createMetaTools(makeRegistry([conn], { storage, maxResultBytes: 1_000 }), BASE);
+    const text = required((await mt.callTool({ address: "big.get" })).content[0]).text;
+    const { resultId } = JSON.parse(text.slice(0, text.indexOf("\n"))) as { resultId: string };
+    await storage.delete(`results:result:${resultId}#2`);
+    expect((await mt.readResult({ id: resultId, offset: 0, maxBytes: 100 })).isError).toBeFalsy();
+    const page = await mt.readResult({ id: resultId, offset: 100_000, maxBytes: 100 });
+    expect(page.isError).toBe(true);
+    expect(page.structuredContent).toMatchObject({ error: { code: "not_found" } });
+    expect(JSON.stringify(page)).not.toContain("\\u0000");
+  });
+
   it("INV-3 INV-4: refuses pre-binding stashes after an upgrade", async () => {
     const stashed = JSON.stringify("aé界😀".repeat(400));
     const bytes = new TextEncoder().encode(stashed);
@@ -1178,6 +1392,19 @@ describe("connecta.result pages raw text, clamped to the result's cap", () => {
       hasMore: true,
       nextOffset: 2_000,
     });
+  });
+
+  it("serves a leading U+FEFF as page data", async () => {
+    const text = `﻿${LINES}`;
+    const mt = createMetaTools(
+      makeRegistry([mcpText("down", [{ type: "text", text }])], { maxResultBytes: 1_000 }),
+      BASE,
+    );
+    const { id } = await truncatedId(mt, "down.run");
+    const { header, body } = rawPage(await mt.readResult({ id, offset: 0 }));
+    expect(body.startsWith("﻿")).toBe(true);
+    expect(body).toBe(text.slice(0, body.length));
+    expect(header).toMatchObject({ offset: 0, bytes: byteLength(body) });
   });
 
   it("reports the last page with hasMore false and no next action", async () => {
@@ -1616,6 +1843,8 @@ describe("previews of reads over the cap", () => {
         address: "crm.list",
       });
       expect(sink.events[0]?.friction).toBe(friction);
+      expect(sink.events[0]).toMatchObject({ outcome: "success" });
+      expect(sink.events[0]?.errorCode).toBeUndefined();
     }
   });
 

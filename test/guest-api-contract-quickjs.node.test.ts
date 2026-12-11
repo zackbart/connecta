@@ -34,6 +34,9 @@ import {
   checkProgramReturnWriteWarning,
   checkEndedRunReleasesHeldRead,
   checkTransferReclaim,
+  checkReclaimLimits,
+  checkProgramPageWithinBridge,
+  checkRefusedWriteReturnPages,
   memoryTransferCases,
 } from "./program-result-cases.js";
 
@@ -111,6 +114,15 @@ describe("guest API contract (QuickJS executor)", () => {
   });
   it("[L6] INV-9: reclaims finished reads and keeps a failed run's write output", async () => {
     await checkTransferReclaim(executor);
+  });
+  it("[L6] reclaims at most three reads per run, and stalled storage costs the reclaim within a second, never the answer", async () => {
+    await checkReclaimLimits(executor);
+  }, 60_000);
+  it("[L6] a program's page stays within the bridge's page size when its connector raises the result cap", async () => {
+    await checkProgramPageWithinBridge(executor);
+  });
+  it("INV-4: a read-only program's return that quotes a refused write pages back on the read-only route", async () => {
+    await checkRefusedWriteReturnPages(executor);
   });
   for (const [title, check] of Object.entries(memoryTransferCases)) {
     it(title, () => check(executor), 60_000);
