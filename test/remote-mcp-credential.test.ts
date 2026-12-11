@@ -527,6 +527,39 @@ describe("remoteMcp() credential auth — a value a header cannot carry", () => 
     },
   );
 
+  it.each([
+    ["a transport error", () => failingTransport(new TypeError("Cannot send private-header-secret"))],
+    [
+      "a transport that cannot be built",
+      () => {
+        throw new TypeError("Invalid header value: private-header-secret");
+      },
+    ],
+  ])(
+    "a connect failure that quotes the bare credential in %s keeps it out of the error and every log",
+    async (_, transport) => {
+      const secret = "private-header-secret";
+      const logged: unknown[][] = [];
+      const record = (...args: unknown[]) => void logged.push(args);
+      const logger = { debug: record, info: record, warn: record, error: record };
+      const connector = remoteMcp("down", {
+        url: URL_UNDER_TEST,
+        auth: { type: "credential" },
+        logger,
+        _transportFactory: transport,
+      });
+      const ctx = { ...credentialCtx(() => secret), logger };
+      try {
+        const err = await connector.listTools(ctx).catch((error: unknown) => error);
+        expect(err).toMatchObject(REENTER);
+        expect(exposed(err)).not.toContain(secret);
+        expect(exposed(logged)).not.toContain(secret);
+      } finally {
+        await connector.closeScope?.(ctx);
+      }
+    },
+  );
+
   it("tells a call whose header the runtime refused, quoting it, to re-enter the credential", async () => {
     const secret = "private-header-secret";
     serveDownstream();

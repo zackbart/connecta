@@ -836,6 +836,27 @@ describe("request read memo", () => {
       });
     });
 
+    it("INV-7: a request its owner closed that is still referenced keeps none of its connection", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
+        registry.register(this, "owner-closed request's client");
+        return connect.apply(this, args);
+      };
+      const context = { ...connectorContext(), requestScope: {} };
+      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
+        content: [{ type: "text", text: "x" }],
+      });
+      requestOwner(context.requestScope).close();
+      expect(await collect("owner-closed request's client")).toBe(true);
+    });
+
     it("INV-7: an OAuth connection its request closed and dropped is collectable while the connector lives on", async () => {
       const downstream = httpDownstream((server) => {
         server.registerTool(

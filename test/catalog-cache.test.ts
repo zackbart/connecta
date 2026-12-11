@@ -4216,7 +4216,7 @@ describe("pre-connect cached catalogs", NODE, () => {
     ["OAuth scope", oauth({ scope: "read" }), oauth({ scope: "read write" })],
     ["stored credential", { auth: { type: "credential" } }, { auth: { type: "credential" } }, { credential: TOKEN_B }],
     ["grant epoch", oauth(), oauth(), { epoch: "v3:reauthorized" }],
-    ["redirect URI", oauth(), oauth(), { base: "https://connecta-b.test" }],
+    ["base URL", oauth(), oauth(), { base: "https://connecta-b.test" }],
     ["OAuth client name", oauth(), oauth(), { clientName: "assistant" }],
   ] as const)(
     "INV-4 INV-5: a changed %s reads neither the previous catalog nor its verdict, and restoring it reuses its own",

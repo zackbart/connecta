@@ -1181,6 +1181,33 @@ describe("downstream session termination", () => {
     },
   );
 
+  it("INV-7: a connect that fails after its session began fails without waiting for that session's DELETE", async () => {
+    const deleting = deferred<void>();
+    const releaseDelete = deferred<Response>();
+    const storage = memoryStorage();
+    const tokens = { access_token: "tok", token_type: "Bearer" };
+    await seedGrant(storage, { tokens });
+    const { connector, requests } = makeHttpDownstream({
+      sessionId: "failed-session",
+      oauth: true,
+      beforeInitialized: () => seedGrant(storage, { tokens }, "v3:replacement"),
+      onDelete: () => {
+        deleting.resolve();
+        return releaseDelete.promise;
+      },
+    });
+    const context = { ...ctx(storage), requestScope: {} };
+    const status = connector.status!(context);
+    await deleting.promise;
+    const termination = required(requests.find((request) => request.method === "DELETE"));
+    expect(termination).toMatchObject({ sessionId: "failed-session", abortedWhenIssued: false });
+    expect(await status).toMatchObject({ state: "auth_required" });
+    expect(termination.signal?.aborted).toBe(false);
+    releaseDelete.resolve(new Response(null, { status: 200 }));
+    await connector.closeScope!(context);
+    expect(requests.filter((request) => request.method === "DELETE")).toHaveLength(1);
+  });
+
   it.each(["owner", "rotation", "owner-defer"] as const)(
     "INV-7: deferred cleanup joins an already-started %s release",
     async (path) => {
@@ -2343,6 +2370,7 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
     [403, false],
     [429, false],
     [500, false],
+    [399, false],
   ] as const)(
     "INV-8: a legacy verdict whose handshake is refused with HTTP %i renegotiates in the same connect: %s",
     async (status, renegotiates) => {
