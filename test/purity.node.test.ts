@@ -1,5 +1,6 @@
 // Node-only: walks the source import graph with Node filesystem APIs.
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -29,6 +30,13 @@ const FORBIDDEN_NODE_REQUIRE = /\brequire\(\s*["']node:/;
 // A dynamic import is the one way a node: builtin can reach the Workers-clean
 // entry without matching either pattern above.
 const FORBIDDEN_NODE_DYNAMIC_IMPORT = /\bimport\(\s*["']node:/;
+const FORBIDDEN_NODE_SIDE_EFFECT_IMPORT = /\bimport\s+["']node:/;
+const NODE_BUILTIN_FORMS = [
+  FORBIDDEN_NODE_IMPORT,
+  FORBIDDEN_NODE_REQUIRE,
+  FORBIDDEN_NODE_DYNAMIC_IMPORT,
+  FORBIDDEN_NODE_SIDE_EFFECT_IMPORT,
+];
 
 /** Extract relative import/export specifiers (the `"./x.js"` in `from "./x.js"`). */
 function relativeSpecifiers(source: string): string[] {
@@ -98,6 +106,13 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       expect(FORBIDDEN_NODE_REQUIRE.test(source), `${file} requires a node: builtin`).toBe(false);
       expect(FORBIDDEN_NODE_DYNAMIC_IMPORT.test(source), `${file} dynamically imports a node: builtin`).toBe(false);
     }
+  });
+
+  it("INV-12: the root, D1 and GitHub skill entries name no node: builtin in any import form, side-effect imports included", () => {
+    for (const entry of ["index.ts", "d1.ts", "github-skills.ts"])
+      for (const file of importGraph(join(SRC, entry)))
+        for (const form of NODE_BUILTIN_FORMS)
+          expect(form.test(readFileSync(file, "utf8")), `${file} via ${entry} matches ${form}`).toBe(false);
   });
 
   it("INV-12: never reaches node-only modules or optional auth adapters", () => {
@@ -273,7 +288,12 @@ const BROWSER_ASSETS = join(SRC, "operator-ui", "generated.ts");
 // The root entry may import Effect's core module and nothing else: the
 // area modules such as `effect/http-api` are allowed behind subpaths, where
 // their bytes and any `@stability unstable` API changes are opt-in.
-const ROOT_EFFECT_ALLOWED = new Set(["effect"]);
+const ROOT_EFFECT_ALLOWED = new Map([
+  [
+    "effect",
+    "Effect's core module; area modules such as effect/http-api stay behind subpaths, where their bytes and any @stability unstable API are opt-in",
+  ],
+]);
 // Only the edge runner may start a fiber. Anything else that does escapes the
 // caller's signal, the microtask scheduler, and the error mapping, and on
 // Workers a daemon fiber outlives the request that owns it.
@@ -376,6 +396,11 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
         ).toBe(true);
       }
     }
+  });
+
+  it("still uses every root Effect allowance, so an allowance outlives no import", () => {
+    const named = new Set([...importGraph(ENTRY)].flatMap((file) => allSpecifiers(sourceOf(file))));
+    for (const [spec, reason] of ROOT_EFFECT_ALLOWED) expect(named.has(spec), `${spec}: ${reason}`).toBe(true);
   });
 
   it("lets only the downstream OAuth adapters open request and call Context views", () => {
@@ -541,5 +566,158 @@ describe("request read memo consumers", { timeout: 30_000 }, () => {
     expect(consumers).toEqual(
       Object.fromEntries(Object.entries(REVIEWED_CONSUMERS).map(([file, names]) => [file, [...names].sort()])),
     );
+  });
+});
+
+describe("the walks these checks rely on", () => {
+  function fixtureTree(files: Record<string, string>): { root: string; [Symbol.dispose](): void } {
+    const root = mkdtempSync(join(tmpdir(), "connecta-purity-"));
+    for (const [name, source] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      writeFileSync(join(root, name), source);
+    }
+    return { root, [Symbol.dispose]: () => rmSync(root, { recursive: true, force: true }) };
+  }
+
+  it("follows a value import and not a type-only one, so a module reached only by type stays outside an import boundary", () => {
+    const boundary = "export type Shape = { id: string };\nexport const shape = { id: 'x' };\n";
+    using tree = fixtureTree({
+      "value-entry.ts": 'import { shape } from "./boundary/value.js";\nexport const out = shape;\n',
+      "type-entry.ts": [
+        'import type { Shape } from "./boundary/typed.js";',
+        'import { shape } from "./boundary/used-as-type.js";',
+        'export type { Shape as Again } from "./boundary/re-exported.js";',
+        "export let out: Shape | typeof shape | undefined;",
+      ].join("\n"),
+      "boundary/value.ts": boundary,
+      "boundary/typed.ts": boundary,
+      "boundary/used-as-type.ts": boundary,
+      "boundary/re-exported.ts": boundary,
+    });
+    const at = (name: string) => join(tree.root, name);
+    expect([...walkImports(at("value-entry.ts"))].sort()).toEqual([at("boundary/value.ts"), at("value-entry.ts")]);
+    expect([...walkImports(at("type-entry.ts"))]).toEqual([at("type-entry.ts")]);
+    expect([...testGraph(at("type-entry.ts"))].sort()).toEqual(
+      ["boundary/re-exported.ts", "boundary/typed.ts", "boundary/used-as-type.ts", "type-entry.ts"].map(at),
+    );
+    expect(allSpecifiers('import type { Shape } from "./boundary/typed.js";')).toEqual(["./boundary/typed.js"]);
+  });
+
+  it("takes an edge from every relative import and export form, and none from module text inside a string", () => {
+    const source = [
+      'import { a } from "./a.js";',
+      'export { b } from "../b.js";',
+      'export * from "./c/index.js";',
+      'import "./side.js";',
+      'const lazy = () => import("./lazy.js");',
+      'import { pipe } from "effect";',
+      'const runner = `import { run } from "./embedded-runner.js";\nexport default run;`;',
+      "const guest = 'export * from \"./embedded-guest.js\"';",
+      "export { lazy, runner, guest, pipe };",
+    ].join("\n");
+    expect(relativeSpecifiers(source)).toEqual(["./a.js", "../b.js", "./c/index.js", "./side.js", "./lazy.js"]);
+  });
+
+  it("resolves a specifier to the TypeScript source it names and refuses one that names no file", () => {
+    using tree = fixtureTree({ "a.ts": "", "dir/index.ts": "" });
+    const from = join(tree.root, "entry.ts");
+    expect(resolveToTs(from, "./a.js")).toBe(join(tree.root, "a.ts"));
+    expect(resolveToTs(from, "./a")).toBe(join(tree.root, "a.ts"));
+    expect(resolveToTs(from, "./dir")).toBe(join(tree.root, "dir", "index.ts"));
+    expect(() => resolveToTs(from, "./missing.js")).toThrow(`Cannot resolve "./missing.js" imported from ${from}`);
+  });
+
+  it("names a node: builtin in each import form by that form's own pattern alone", () => {
+    const samples: [RegExp, string][] = [
+      [FORBIDDEN_NODE_IMPORT, 'import { readFile } from "node:fs";'],
+      [FORBIDDEN_NODE_IMPORT, "export * from 'node:path';"],
+      [FORBIDDEN_NODE_REQUIRE, 'const fs = require( "node:fs");'],
+      [FORBIDDEN_NODE_DYNAMIC_IMPORT, 'const fs = await import("node:fs");'],
+      [FORBIDDEN_NODE_DYNAMIC_IMPORT, "const fs = await import( 'node:fs');"],
+      [FORBIDDEN_NODE_SIDE_EFFECT_IMPORT, 'import "node:fs";'],
+      [FORBIDDEN_NODE_SIDE_EFFECT_IMPORT, "import 'node:fs';"],
+    ];
+    for (const [form, sample] of samples)
+      expect(
+        NODE_BUILTIN_FORMS.filter((pattern) => pattern.test(sample)),
+        sample,
+      ).toEqual([form]);
+    const clean = 'import { readFile } from "fs-extra";\nconst scheme = "node:fs";\nconst load = import("./node.js");';
+    expect(NODE_BUILTIN_FORMS.filter((pattern) => pattern.test(clean))).toEqual([]);
+  });
+
+  it("reads a fiber starter in code and never in a comment that names one", () => {
+    using tree = fixtureTree({
+      "prose.ts":
+        "/** Effect.runFork belongs to the edge runner. */\n// Effect.forkDaemon(program)\nexport const runForkless = 1;\n",
+      "fork.ts":
+        'import { Effect } from "effect";\nexport const start = (program: Effect.Effect<void>) => Effect.runFork(program);\n',
+      "daemon.ts":
+        'import { Effect } from "effect";\nexport const start = (program: Effect.Effect<void>) => Effect.forkDaemon(program);\n',
+    });
+    const starters = (name: string) =>
+      FIBER_STARTERS.filter((pattern) => pattern.test(codeOnly(join(tree.root, name)))).map(String);
+    expect(FIBER_STARTERS.filter((pattern) => pattern.test(sourceOf(join(tree.root, "prose.ts"))))).toHaveLength(2);
+    expect(starters("prose.ts")).toEqual([]);
+    expect(starters("fork.ts")).toEqual([String(/\brunFork\b/)]);
+    expect(starters("daemon.ts")).toEqual([String(/\bforkDaemon\b/)]);
+  });
+
+  it("walks each entry once, and reads and transpiles each file once for the whole suite", () => {
+    expect(importGraph(ENTRY)).toBe(importGraph(ENTRY));
+    using tree = fixtureTree({ "memo.ts": "export const first = 1;\n" });
+    const file = join(tree.root, "memo.ts");
+    const read = sourceOf(file);
+    const code = codeOnly(file);
+    writeFileSync(file, "export const second = 2;\n");
+    expect(sourceOf(file)).toBe(read);
+    expect(codeOnly(file)).toBe(code);
+    expect(code).toContain("first");
+  });
+});
+
+describe("Workers project membership", { timeout: 30_000 }, () => {
+  const ROOT = resolve(SRC, "..");
+  const WORKERS_ONLY_MODULE = /["'](?:cloudflare:(?:test|workers)|virtual:connecta-[\w-]+)["']/;
+  const WORKERD_RUNTIME_SUITES = new Map([
+    [
+      "test/unhandled-rejections.test.ts",
+      "checks workerd's own unhandled-rejection reporting, which needs its isolate and no binding",
+    ],
+  ]);
+  const suites = ["test", "src/providers", "packages/edge-auth/test"].flatMap((dir) =>
+    readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".test.ts") && !file.endsWith(".node.test.ts") && !file.includes("node_modules"))
+      .map((file) => `${dir}/${file}`),
+  );
+  const reachesWorkersOnlyModule = (suite: string) =>
+    [...testGraph(join(ROOT, suite))].some((file) => WORKERS_ONLY_MODULE.test(codeOnly(file)));
+
+  it("runs on workerd exactly the suites that reach a Workers binding or bundle, and each that needs workerd's own runtime for a named reason", async () => {
+    const v8Flags = process.env.MINIFLARE_WORKERD_V8_FLAGS;
+    const configModule = new URL("../vitest.config.ts", import.meta.url).href;
+    const { default: config } = (await import(configModule).finally(() => {
+      if (v8Flags === undefined) delete process.env.MINIFLARE_WORKERD_V8_FLAGS;
+      else process.env.MINIFLARE_WORKERD_V8_FLAGS = v8Flags;
+    })) as { default: { test: { projects: { test: { name: string; include: string[] } }[] } } };
+    const listed = new Set(config.test.projects.find((project) => project.test.name === "workers")?.test.include);
+    expect(listed.size).toBeGreaterThan(0);
+    for (const suite of suites)
+      if (reachesWorkersOnlyModule(suite))
+        expect(listed.has(suite), `${suite} reaches a Workers-only module, so the Workers project runs it`).toBe(true);
+    for (const suite of listed) {
+      expect(suites, suite).toContain(suite);
+      expect(
+        reachesWorkersOnlyModule(suite) ? "reaches a Workers-only module" : WORKERD_RUNTIME_SUITES.get(suite),
+        `${suite} runs on workerd with no reason`,
+      ).toBeDefined();
+    }
+    for (const [suite, reason] of WORKERD_RUNTIME_SUITES) {
+      expect(listed.has(suite), `${suite}: ${reason}`).toBe(true);
+      expect(
+        reachesWorkersOnlyModule(suite),
+        `${suite} reaches a Workers-only module, so its reason is no longer needed`,
+      ).toBe(false);
+    }
   });
 });
