@@ -7,6 +7,11 @@ const vitest = await createVitest({ config: "vitest.config.node.ts", watch: fals
 try {
   const files = await vitest.globTestSpecifications();
   assert(files.length > 0, "Node test discovery must not be empty");
+  assert.deepEqual(
+    [...new Set(files.map((file) => file.project.name))],
+    ["node"],
+    "vitest.config.node.ts runs only the Node project",
+  );
   const key = (file) => `${file.project.name}:${file.moduleId}`;
   const expected = new Set(files.map(key));
   assert.equal(expected.size, files.length, "Duplicate discovered Node files");

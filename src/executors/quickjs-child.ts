@@ -28,7 +28,6 @@ const pending = new Map<
   }
 >();
 
-/** Host calls still open will never hear back; settling them lets their handles go. */
 function settlePending(): void {
   for (const request of pending.values()) {
     request.reject(new Error("Execution ended before the host call settled."));
@@ -38,9 +37,6 @@ function settlePending(): void {
 
 function send(message: ChildToParentMessage): void {
   if (!process.send) throw new Error("QuickJS child IPC channel is unavailable.");
-  // Bound the actual process.send envelope, not only its nested payloadJson.
-  // Guest-controlled strings must be rejected while they are still isolated
-  // in this disposable process, before Node materializes them in the parent.
   stringifyBounded(message, "QuickJS child IPC envelope");
   process.send(message);
 }
@@ -109,8 +105,6 @@ async function run(payload: RunPayload): Promise<void> {
         payloadJson: stringifyBounded(entry, "QuickJS log entry"),
       }),
     );
-    // Answer only once the runtime is freed, so the parent knows whether this child can take the
-    // next run before it could send one. Only the settled stragglers stand in the way.
     settlePending();
     const tornDown = await raw.tornDown;
     const prepared: ExecutionPayload = {
@@ -169,9 +163,5 @@ process.on("message", (message: ParentToChildMessage) => {
 
 process.on("disconnect", () => process.exit(0));
 
-// The parent does not start an execution's wall budget until the trusted WASM
-// module is loaded. This keeps cold-start latency from being misclassified as
-// guest CPU/wall failure while the parent's startup timeout still bounds a
-// child that never becomes ready.
 await prepareQuickJs();
 send({ type: "ready" });

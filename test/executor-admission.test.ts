@@ -1,7 +1,13 @@
 import { Effect } from "effect";
-import { describe, expect, it, vi } from "vitest";
-import { AdmissionController, ExecutorAdmissionError } from "../src/executor-admission.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  type AdmissionLease,
+  AdmissionController,
+  ExecutorAdmissionError,
+  executorName,
+} from "../src/executor-admission.js";
 import { admit } from "../src/runtime/admission.js";
+import { runEdge } from "../src/runtime/run.js";
 
 describe("AdmissionController", () => {
   it("reclaims an expired response lease before a new admission without releasing its successor", async () => {
@@ -144,5 +150,83 @@ describe("AdmissionController", () => {
 
     await expect(queued).rejects.toBeDefined();
     expect(admission.activeCount).toBe(0);
+  });
+
+  describe("with fake timers", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("hands the lease to a caller whose queue timeout fires after its slot is granted but before it hears the grant", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const admission = new AdmissionController({ concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 10_000 });
+      const first = await admission.acquire();
+      const queued = admission.acquire();
+      expect(admission.queuedCount).toBe(1);
+      first.release();
+      vi.advanceTimersByTime(10_000);
+
+      const lease = await queued;
+      expect(admission.activeCount).toBe(1);
+      lease.release();
+      expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0, totals: { admitted: 2, rejected: 0 } });
+    });
+
+    it("admits a queued caller when the lease ahead of it outlives its lifetime, on the queued caller's own timer", async () => {
+      vi.useFakeTimers();
+      const admission = new AdmissionController({
+        concurrency: 1,
+        maxQueueSize: 1,
+        queueTimeoutMs: 1_000,
+        maxDurationMs: 50,
+      });
+      const expired = await admission.acquire();
+      let granted: AdmissionLease | undefined;
+      const queued = admission.acquire().then((lease) => (granted = lease));
+      await vi.advanceTimersByTimeAsync(49);
+      expect(granted).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(granted).toBeDefined();
+      expect(expired.remainingMs()).toBe(0);
+      expect(admission.activeCount).toBe(1);
+      expect(admission.queuedCount).toBe(0);
+      (await queued).release();
+      expect(admission.activeCount).toBe(0);
+    });
+  });
+
+  it("withdraws a queued waiter whose fiber was interrupted before any grant, so the next release leaves no slot held", async () => {
+    const admission = new AdmissionController({ concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 1_000 });
+    const first = await admission.acquire();
+    const interrupt = new AbortController();
+    const queued = runEdge(admit(admission), { signal: interrupt.signal });
+    expect(admission.queuedCount).toBe(1);
+    interrupt.abort();
+
+    await expect(queued).rejects.toBeDefined();
+    expect(admission.queuedCount).toBe(0);
+    first.release();
+    expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0, totals: { admitted: 1, cancelled: 1 } });
+  });
+});
+
+describe("executorName", () => {
+  const execute = async () => ({ result: undefined });
+
+  it("reports a declared name as at most 40 word, space, dot, plus and hyphen characters", () => {
+    expect(executorName({ name: "  Sandbox\u001b[31m<script>\n" + "x".repeat(100), execute })).toBe(
+      "Sandbox 31m script " + "x".repeat(21),
+    );
+    expect(executorName({ name: "a".repeat(39) + " b", execute })).toBe("a".repeat(39));
+  });
+
+  it("falls back to a class name, and reports nothing for an anonymous or unprintable executor", () => {
+    class EdgeSandbox {
+      execute = execute;
+    }
+    expect(executorName(new EdgeSandbox())).toBe("EdgeSandbox");
+    expect(executorName({ name: " \u0000 ", execute })).toBeUndefined();
+    expect(executorName({ execute })).toBeUndefined();
   });
 });

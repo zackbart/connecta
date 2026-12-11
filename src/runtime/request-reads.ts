@@ -1,42 +1,5 @@
 import type { TimingTrace } from "../timing-trace.js";
 import { utf8Length } from "../bytes.js";
-// Request-scoped memo of storage reads (INV-7).
-//
-// One request often reads the same key many times: a catalog listing reads its
-// generation at each step, and status, drift and detail views each open the
-// same credential. A call site that has argued staleness
-// within one request is safe reads through `RequestReads.read`; every other
-// read stays a plain storage read. The memo belongs to one request owner,
-// holds plain strings only, and is emptied when the request closes. Nothing in
-// it crosses requests: each request owner has its own. Entries are keyed by
-// the physical key in the underlying store, through any namespaced views, so
-// one principal's partition never answers another's and two views of the same
-// partition share one entry.
-//
-// Freshness. Every write through a store connecta can observe — the SQL
-// drivers, `memoryStorage()`, and namespaced views over them — tells each open
-// memo over that store, in this isolate, that its key is changing: before the
-// write is submitted and again when it settles. The memo drops that key, and
-// a read of it already in flight is not recorded, since it may or may not
-// include the write. So a write by this request, or by any other request in
-// this isolate, is never hidden by a memoized value. A store whose writes
-// connecta cannot observe (a custom adapter, or a built-in one whose methods
-// were replaced) is never memoized. Writes in another isolate or process, and
-// expiry within the request, are invisible here: a memoized key can lag them
-// for the rest of the request. So no read that gates authority, sends a
-// credential or decides a write may be memoized; a call site that memoizes
-// must say why that staleness is safe.
-//
-// A `fresh` read bypasses the lookup and records what it saw, so a memoized
-// reader never returns a value older than this request's latest fresh read of
-// the same key. Only the latest read of a key this request started records:
-// an earlier read that settles later, possibly from before another isolate's
-// write, never replaces a newer observation.
-//
-// The registry of open memos holds weak references, so a request owner that is
-// never closed cannot pin its memo. A runtime without `WeakRef` and
-// `FinalizationRegistry` (workerd before compatibility date 2025-05-05 without
-// `enable_weak_ref`) memoizes nothing: every read goes to storage.
 import { Effect } from "effect";
 import { getNativeStorage } from "./native-storage.js";
 import type { KVStorage } from "../types.js";
@@ -48,10 +11,6 @@ type StorageMethods = Pick<KVStorage, "get" | "set" | "delete" | "list" | "compa
 type Layer = { root: StoreIdentity } | { storage: KVStorage; prefix: string };
 const roots = new WeakMap<StoreIdentity, KVStorage>();
 const observed = new WeakMap<KVStorage, { own: StorageMethods; layer: Layer }>();
-/**
- * Open memos holding or reading entries of each store. Weak, so a request
- * owner that is never closed still lets its memo be collected with it.
- */
 const open = new WeakMap<StoreIdentity, Set<WeakRef<RequestReads>>>();
 
 function eachOpen(store: StoreIdentity, visit: (memo: RequestReads) => void): void {
@@ -62,6 +21,10 @@ function eachOpen(store: StoreIdentity, visit: (memo: RequestReads) => void): vo
     if (memo) visit(memo);
     else memos.delete(ref);
   }
+}
+
+function pruneCollected(store: StoreIdentity): void {
+  eachOpen(store, () => {});
 }
 
 /** A write to `key` of `store` is about to be submitted, or has settled. */
@@ -123,9 +86,7 @@ export function physicalStorageAddress(
 
 interface StoreEntries {
   values: Map<string, string | null>;
-  /** Advanced by each write notice; a read records only if unchanged. */
   versions: Map<string, number>;
-  /** The last read of each key this memo started; only that one records. */
   started: Map<string, number>;
 }
 
@@ -151,7 +112,7 @@ export class RequestReads {
     if (!entries) {
       entries = { values: new Map(), versions: new Map(), started: new Map() };
       this.stores.set(store, entries);
-      eachOpen(store, () => {}); // prune collected memos
+      pruneCollected(store);
       let memos = open.get(store);
       if (!memos) open.set(store, (memos = new Set()));
       memos.add(this.ref!);
@@ -190,11 +151,7 @@ export class RequestReads {
     return {
       hit: false,
       record: (value) => {
-        if (
-          !this.closed &&
-          entries.started.get(address.key) === read &&
-          (entries.versions.get(address.key) ?? 0) === before
-        )
+        if (entries.started.get(address.key) === read && (entries.versions.get(address.key) ?? 0) === before)
           entries.values.set(address.key, value);
       },
     };
@@ -249,8 +206,6 @@ export class RequestReads {
       const prefix = linked && physicalStorageAddress(linked.storage, linked.prefix);
       const snapshot = getNativeStorage(storage)?.catalogSnapshot;
       if (linked && snapshot && generation?.store === root && prefix?.store === root) {
-        // Candidates only locate entries. An intervening external write can make
-        // these stale, so consumers retain the separate post-chunk primary fence.
         return Effect.map(
           snapshot(
             pending.map(({ address }) => address!.key),

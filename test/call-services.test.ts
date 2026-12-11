@@ -29,15 +29,23 @@ import {
 } from "../src/provider-call.js";
 import {
   Budget,
+  type CallLease,
   Classification,
   Credentials,
+  Ledger,
   Recovery,
   Signal,
   callFromContext,
   contextView,
+  deriveView,
+  duringViewEffect,
   openRequest,
+  requestClosed,
   serviceFor,
+  settleOnClose,
+  viewSecrets,
   viewServices,
+  viewSignal,
 } from "../src/runtime/call.js";
 import { CatalogService, DiscoveryPolicyError } from "../src/catalog-service.js";
 import { InvocationService } from "../src/invocation.js";
@@ -66,6 +74,8 @@ import { NODE, WORKERS } from "./fixtures/runtime-tags.js";
 import { makeRegistry, required, TEST_VAULT_KEY } from "./helpers.js";
 import type { Connector, ConnectorContext } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
+import { connectorContext } from "./fixtures/misc.js";
+import { credentialProbe } from "../src/runtime/credential-probe.js";
 import type { RegistryView } from "../src/registry.js";
 
 const BASE = "https://connecta.example";
@@ -147,6 +157,309 @@ describe("live call services (B.1)", () => {
       expect(seen.every((signal) => signal.aborted)).toBe(true);
     },
   );
+
+  it("INV-7: a caller's signal facade revokes its call without throwing, aborting before any detach, and a failed detach is reported once at close", () => {
+    const failure = new Error("this facade cannot remove a listener");
+    const listeners = new Set<() => void>();
+    let lease!: CallLease;
+    let abortedAtDetach: boolean | undefined;
+    const facade = {
+      aborted: false,
+      reason: undefined as unknown,
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: () => {
+        abortedAtDetach = Context.get(lease.services, Signal)?.aborted;
+        throw failure;
+      },
+      abort(reason: unknown) {
+        facade.aborted = true;
+        facade.reason = reason;
+        for (const listener of listeners) listener();
+      },
+    };
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    lease = callFromContext(registry.contextFor("crm", BASE, {}), "read", {
+      signal: facade as unknown as AbortSignal,
+    });
+    const reason = new Error("caller left");
+    expect(() => facade.abort(reason)).not.toThrow();
+    expect(Context.get(lease.services, Signal)?.reason).toBe(reason);
+    expect(abortedAtDetach).toBe(true);
+    let closing: unknown;
+    try {
+      lease.close();
+    } catch (error) {
+      closing = error;
+    }
+    expect(closing).toBeInstanceOf(AggregateError);
+    expect(closing).toMatchObject({ message: "Closing the call: signal cleanup failed.", errors: [failure] });
+    expect(() => lease.close()).not.toThrow();
+  });
+
+  it("INV-7: binds a context to the request scope it acquires after first use, so that request redacts its secrets and ends it", () => {
+    const ctx = connectorContext();
+    viewSecrets(ctx);
+    const scope = {};
+    ctx.requestScope = scope;
+    viewSecrets(ctx).secret("late-bound-secret-123");
+    expect(sentSecretsForRequest(scope).contains("late-bound-secret-123")).toBe(true);
+    expect(requestClosed(ctx)).toBe(false);
+    openRequest(scope).close();
+    expect(requestClosed(ctx)).toBe(true);
+  });
+
+  it.each([
+    [
+      "a context first used under an explicit scope",
+      () => {
+        const ctx = { ...connectorContext(), requestScope: {} };
+        viewSecrets(ctx);
+        return { moved: ctx, home: ctx.requestScope };
+      },
+    ],
+    [
+      "the origin of a derived context",
+      () => {
+        const ctx = connectorContext();
+        deriveView(ctx, {});
+        return { moved: ctx, home: ctx };
+      },
+    ],
+    [
+      "a call view",
+      () => {
+        const ctx = connectorContext();
+        return { moved: contextView(callFromContext(ctx, "read"), ctx), home: ctx };
+      },
+    ],
+  ])("INV-7: never moves %s to a requestScope assigned later", (_case, setup) => {
+    const { moved, home } = setup();
+    const later = {};
+    moved.requestScope = later;
+    viewSecrets(moved).secret("bound-secret-123456");
+    expect(sentSecretsForRequest(home).contains("bound-secret-123456")).toBe(true);
+    expect(sentSecretsForRequest(later).contains("bound-secret-123456")).toBe(false);
+    openRequest(later).close();
+    expect(requestClosed(moved)).toBe(false);
+    openRequest(home).close();
+    expect(requestClosed(moved)).toBe(true);
+  });
+
+  it("INV-7: once a request admits a call, a context opens no call without that call's budget, though an explicit anonymous probe still runs", async () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const scope = {};
+    const early = registry.contextFor("crm", BASE, scope);
+    viewSecrets(early);
+    const operation = registry.contextFor("crm", BASE, scope);
+    const view = contextView(callFromContext(operation, "read", { admitted: true }), operation);
+    expect(() => callFromContext(early, "read")).toThrow(/call has ended/);
+    expect(() => callFromContext(operation, "read")).toThrow(/call has ended/);
+    expect(() => callFromContext(view, "read")).not.toThrow();
+    await expect(
+      credentialProbe(view, { value: "probe-secret-123" }, async (probe) => probe.credential!.get()),
+    ).resolves.toBe("probe-secret-123");
+  });
+
+  it("INV-7: a spread copy of a context has no authority once its request admitted a call or closed", () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const standalone = { ...registry.contextFor("crm", BASE, {}) };
+    expect(() => viewSecrets(standalone)).not.toThrow();
+    const scope = {};
+    const operation = registry.contextFor("crm", BASE, scope);
+    const view = contextView(callFromContext(operation, "read", { admitted: true }), operation);
+    const closing = registry.contextFor("crm", BASE, {});
+    openRequest(closing.requestScope!).close();
+    for (const copy of [{ ...view }, { ...operation }, { ...closing }]) {
+      expect(() => viewSecrets(copy)).toThrow(/call has ended/);
+      expect(() => deriveView(copy, {})).toThrow(/call has ended/);
+      expect(() => viewServices(copy)).toThrow(/call has ended/);
+    }
+  });
+
+  it("INV-7: request-owned work follows the request's own signal, never the call's deadline or lease", () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const request = new AbortController();
+    const deadline = new AbortController();
+    const operation = registry.contextFor("crm", BASE, {}, { signal: deadline.signal });
+    const lease = callFromContext(operation, "read", { admitted: true, requestSourceSignal: request.signal });
+    const view = contextView(lease, operation);
+    const owned = [viewSignal(view, true), viewSignal(operation, true)];
+    const callOwned = viewSignal(view);
+    lease.close();
+    deadline.abort(new Error("the invocation deadline ended with its call"));
+    expect(callOwned.aborted).toBe(true);
+    expect(owned.map((signal) => signal.aborted)).toEqual([false, false]);
+    expect([viewSignal(view, true).aborted, viewSignal(operation, true).aborted]).toEqual([false, false]);
+    const reason = new Error("caller left");
+    request.abort(reason);
+    expect(owned.map((signal) => signal.reason)).toEqual([reason, reason]);
+  });
+
+  it.each(["call", "transport"] as const)(
+    "INV-7: a derived transport signal, native or a facade, adds to its call's wait and never replaces it: the %s ends the wait",
+    (ending) => {
+      const registry = makeRegistry([fixture(async () => ({}))]);
+      const operation = registry.contextFor("crm", BASE, {});
+      for (const kind of ["native", "facade"] as const) {
+        const lease = callFromContext(operation, "read");
+        const transport = new AbortController();
+        const listeners = new Set<() => void>();
+        const facade = {
+          get aborted() {
+            return transport.signal.aborted;
+          },
+          get reason() {
+            return transport.signal.reason as unknown;
+          },
+          addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+          removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+        };
+        transport.signal.addEventListener("abort", () => listeners.forEach((listener) => listener()));
+        const signal = kind === "native" ? transport.signal : (facade as unknown as AbortSignal);
+        const wait = viewSignal(deriveView(contextView(lease, operation), { signal }));
+        expect(wait.aborted).toBe(false);
+        if (ending === "call") lease.close();
+        else transport.abort(new Error("transport timeout"));
+        expect(wait.aborted).toBe(true);
+      }
+    },
+  );
+
+  it("INV-7: reads a caller's signal facade that never fires abort at each boundary and after awaited work, entering work synchronously", async () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const reason = new Error("caller left without an abort event");
+    const quiet = () => {
+      const state = { aborted: false };
+      const facade = {
+        get aborted() {
+          return state.aborted;
+        },
+        get reason() {
+          return state.aborted ? reason : undefined;
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      return { state, ctx: registry.contextFor("crm", BASE, {}, { signal: facade as unknown as AbortSignal }) };
+    };
+    const boundary = quiet();
+    expect(viewSignal(boundary.ctx).aborted).toBe(false);
+    boundary.state.aborted = true;
+    expect(viewSignal(boundary.ctx).reason).toBe(reason);
+    const promised = quiet();
+    let entered = false;
+    const settled = settleOnClose(promised.ctx, async () => {
+      entered = true;
+      await Promise.resolve();
+      promised.state.aborted = true;
+      return "late";
+    });
+    expect(entered).toBe(true);
+    await expect(settled).rejects.toBe(reason);
+    const native = quiet();
+    const effect = duringViewEffect(native.ctx, () =>
+      Effect.sync(() => {
+        native.state.aborted = true;
+        return "late";
+      }),
+    );
+    expect(await runEdge(Effect.flip(effect))).toBe(reason);
+  });
+
+  it("INV-7: binds a caller signal shared by two requests once per request, so closing one never ends the other's wait", () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const caller = new AbortController();
+    const [first, second] = [{}, {}].map((scope) => registry.contextFor("crm", BASE, scope, { signal: caller.signal }));
+    const waits = [viewSignal(first!), viewSignal(second!)];
+    openRequest(first!.requestScope!).close();
+    expect(waits.map((wait) => wait.aborted)).toEqual([true, false]);
+    expect(viewSignal(second!).aborted).toBe(false);
+  });
+
+  it("INV-7: a call opened from a view of a call that already ended is closed at once", () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const operation = registry.contextFor("crm", BASE, {});
+    const outer = callFromContext(operation, "read");
+    const view = contextView(outer, operation);
+    const nested = callFromContext(view, "read");
+    expect(nested.closed()).toBe(false);
+    outer.close();
+    expect(nested.closed()).toBe(true);
+    expect(callFromContext(view, "read").closed()).toBe(true);
+  });
+
+  it.each([
+    [
+      "an already-aborted caller signal",
+      (registry: RegistryView) => registry.contextFor("crm", BASE, {}, { signal: AbortSignal.abort() }),
+    ],
+    [
+      "a request that already closed",
+      (registry: RegistryView) => {
+        const ctx = registry.contextFor("crm", BASE, {});
+        openRequest(ctx.requestScope!).close();
+        return ctx;
+      },
+    ],
+  ] as const)("INV-7: a call opened under %s is closed at once", (_case, open) => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    expect(
+      callFromContext(registry.contextFor("crm", BASE, {}, { signal: new AbortController().signal }), "read").closed(),
+    ).toBe(false);
+    expect(callFromContext(open(registry), "read").closed()).toBe(true);
+  });
+
+  it("INV-7: a closed call starts no credential read and no charge", async () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const started: string[] = [];
+    const lease = callFromContext(registry.contextFor("crm", BASE, {}), "read", {
+      credentials: async () => (started.push("credentials"), null),
+      charge: async () => void started.push("charge"),
+    });
+    await runEdge(Context.get(lease.services, Credentials).values);
+    await runEdge(Context.get(lease.services, Budget).charge);
+    expect(started).toEqual(["credentials", "charge"]);
+    lease.close();
+    await expect(runEdge(Context.get(lease.services, Credentials).values)).rejects.toThrow(/call has ended/);
+    await expect(runEdge(Context.get(lease.services, Budget).charge)).rejects.toThrow(/call has ended/);
+    expect(started).toEqual(["credentials", "charge"]);
+  });
+
+  it("INV-7: refuses a credential whose read lands as its call closes, and records no recovery fact after close", async () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const recorded: Array<Readonly<Record<string, string>>> = [];
+    const lease: CallLease = callFromContext(registry.contextFor("crm", BASE, {}), "write", {
+      credentialsEffect: Effect.sync(() => {
+        lease.close();
+        return { value: "landed-as-call-closed" };
+      }),
+      record: (facts) => recorded.push(facts),
+    });
+    const recovery = Context.get(lease.services, Recovery);
+    await runEdge(recovery.record({ idempotencyKey: "open" }));
+    recovery.recordNow!({ requestId: "open" });
+    const read = await runEdge(Effect.result(Context.get(lease.services, Credentials).values));
+    expect(read).toMatchObject({ _tag: "Failure", failure: { code: "connector_call_failed" } });
+    await runEdge(recovery.record({ idempotencyKey: "late" }));
+    recovery.recordNow!({ requestId: "late" });
+    expect(recorded).toEqual([{ idempotencyKey: "open" }, { requestId: "open" }]);
+  });
+
+  it("INV-9: a lease with no ledger of its own still marks each request dispatched, once, and none after it closes", () => {
+    const registry = makeRegistry([fixture(async () => ({}))]);
+    const lease = callFromContext(registry.contextFor("crm", BASE, {}), "write");
+    const ledger = Context.get(lease.services, Ledger);
+    const request = ledger.open({ auxiliary: false, provider: "crm", method: "POST" });
+    const unsent = ledger.open({ auxiliary: false, provider: "crm", method: "POST" });
+    expect(request.dispatched).toBe(false);
+    ledger.dispatch(request);
+    expect(request.dispatched).toBe(true);
+    expect(() => ledger.dispatch(request)).toThrow("Provider request already dispatched.");
+    lease.close();
+    expect(() => ledger.open({ auxiliary: false, provider: "crm", method: "GET" })).toThrow(/call has ended/);
+    expect(() => ledger.dispatch(unsent)).toThrow(/call has ended/);
+    expect(unsent.dispatched).toBe(false);
+  });
 
   it(
     "INV-4 INV-10: discovery, status and startAuth views carry each scoped pool's caller; a spread carries none",
