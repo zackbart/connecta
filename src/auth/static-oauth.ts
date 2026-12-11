@@ -73,33 +73,10 @@ import type { OAuthGrantBody } from "./oauth-grant.js";
 import { bindRenewableGrant, OAUTH_CHALLENGE_MAX_BYTES, type RenewableGrant } from "./renewable-grant.js";
 import { orAbsent } from "../failure.js";
 
-/**
- * Token-request header values Connecta itself sends, by lowercase name: JSON
- * content negotiation and the media types maintained providers configure.
- * Registering one would redact a vendor's name wherever its fragments recur.
- * Any other configured value, under any name, may carry a credential and is
- * registered.
- */
 export const PUBLIC_TOKEN_REQUEST_HEADERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["accept", new Set(["application/json", "application/vnd.ccbchurch.v2+json"])],
 ]);
 
-/**
- * Downstream OAuth for a hand-written `api()` connector: the authorization
- * code grant against endpoints and a pre-registered client the deployment
- * declares, rather than ones a server advertises.
- *
- * Everything that makes the `remoteMcp()` grant safe is reused, not copied.
- * `StaticOAuthProvider` is a `KvOAuthProvider` — the same grant record and
- * consents, sealing, owner partitions, epoch fence, and refresh-failure
- * verdicts — whose discovery state and client are constants, and the SDK's
- * own `auth()` drives it through the same `OAuthRefreshCoordinator`. What a
- * static configuration subtracts is the network learning: no RFC 9728 or 8414
- * discovery and no dynamic registration, so no URL here was taught to
- * connecta by a downstream.
- */
-
-/** Parameters the grant itself owns; a deployment may not restate them. */
 const RESERVED_AUTHORIZATION_PARAMS: ReadonlySet<string> = new Set([
   "response_type",
   "client_id",
@@ -111,7 +88,6 @@ const RESERVED_AUTHORIZATION_PARAMS: ReadonlySet<string> = new Set([
   "resource",
 ]);
 
-/** Protocol response fields have their own validation, never static assertions. */
 const RESERVED_CALLBACK_PARAMS: ReadonlySet<string> = new Set([
   "code",
   "state",
@@ -121,7 +97,6 @@ const RESERVED_CALLBACK_PARAMS: ReadonlySet<string> = new Set([
   "error_uri",
 ]);
 
-/** Token-request headers the grant owns: client authentication and framing. */
 const RESERVED_TOKEN_HEADERS: ReadonlySet<string> = new Set([
   "authorization",
   "content-type",
@@ -130,7 +105,6 @@ const RESERVED_TOKEN_HEADERS: ReadonlySet<string> = new Set([
   "host",
 ]);
 
-/** An RFC 9110 field-name token. */
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 const CLIENT_AUTHENTICATION: ReadonlySet<string> = new Set(["client_secret_basic", "client_secret_post", "none"]);
@@ -139,7 +113,6 @@ function isLoopback(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }
 
-/** An absolute HTTPS URL (or HTTP on loopback), without credentials or fragment. */
 function configuredUrl(id: string, option: string, value: unknown): URL {
   const url = orAbsent(() => new URL(String(value)));
   if (
@@ -171,21 +144,12 @@ interface StaticOAuthSettings {
   expectedCallbackParameters: ReadonlyArray<readonly [string, string]>;
   tokenRequestHeaders: ReadonlyArray<readonly [string, string]>;
   apiOrigins: ReadonlySet<string>;
-  /** Where the SDK's `serverUrl` points: the first API origin. */
   serverUrl: URL;
-  /** Which downstream account a consent may bind; absent binds any. */
   account?: AccountRestriction;
-  /**
-   * The authorization server identity tokens are bound to. A static
-   * configuration has no advertised issuer, so the token endpoint stands in:
-   * repointing it is repointing the grant, and the issuer-bound read then
-   * leaves the old tokens unsent until a consent replaces them.
-   */
   identity: string;
   callbackIssuer?: string;
 }
 
-/** Structural mistakes throw here, where they are written. */
 function settingsFor(id: string, config: ApiOAuthConfig, authScope: "shared" | "personal"): StaticOAuthSettings {
   if (!config || typeof config !== "object") {
     throw new Error(`[connecta] connector "${id}" oauth must be an object.`);
@@ -217,7 +181,6 @@ function settingsFor(id: string, config: ApiOAuthConfig, authScope: "shared" | "
     invalid(`clientId must be a non-empty string.`);
   }
   if (config.clientSecret !== undefined && (typeof config.clientSecret !== "string" || config.clientSecret === "")) {
-    // Usually an unset environment variable read as "". Never echo it.
     invalid(`clientSecret must be a non-empty string when set.`);
   }
   const clientAuthentication =
@@ -319,25 +282,9 @@ function settingsFor(id: string, config: ApiOAuthConfig, authScope: "shared" | "
   };
 }
 
-/**
- * A `KvOAuthProvider` whose discovery and client are constants. Storage,
- * sealing, epochs, refresh coordination, and the authorization hooks are the
- * base class's, unchanged; only what discovery and registration would have
- * written is answered from configuration and never written.
- */
 class StaticOAuthProvider extends KvOAuthProvider {
-  /** Set only for the code exchange of a PKCE-less flow. */
   private exchangeCode: string | undefined;
-  /**
-   * @internal Set only for a callback's code exchange on a connector that
-   * checks accounts: learns and admits the account before any token is saved.
-   */
   accountCheck: ((tokens: { access_token: string; id_token?: string }) => Promise<string>) | undefined;
-  /**
-   * @internal A reconnect that keeps the live grant: the SDK is shown no
-   * tokens, so it starts consent in the current epoch instead of reporting
-   * the grant healthy, and the grant is replaced only by a verified exchange.
-   */
   consentOnly = false;
 
   constructor(
@@ -356,8 +303,6 @@ class StaticOAuthProvider extends KvOAuthProvider {
       ctx.allowAuthorization === true,
       oauthSealerFor(ctx),
       viewSignal(ctx, requestOwned),
-      // No client binding: the client is configuration, so there is no
-      // registration for a restart to carry forward or discard.
       undefined,
       (reset) => trackOAuthStartReset(ctx.requestScope ?? ctx, reset),
       undefined,
@@ -367,11 +312,6 @@ class StaticOAuthProvider extends KvOAuthProvider {
     );
   }
 
-  /**
-   * The pre-registered client, answered from configuration. Its secret is
-   * never written to storage, sealed or otherwise: it is deployment config,
-   * not grant state, and an operator disconnect cannot delete it.
-   */
   declare clientInformation: () => Promise<StoredOAuthClientInformation>;
 
   protected override configuredAuthorizationBinding() {
@@ -414,25 +354,12 @@ class StaticOAuthProvider extends KvOAuthProvider {
 
   declare saveClientInformation: () => Promise<void>;
 
-  /**
-   * Discovery as a constant. Supplying both halves keeps the SDK from
-   * fetching either: no protected-resource probe of the API origin, and no
-   * metadata request to an authorization server that may not publish any.
-   * The metadata names no `issuer`, so the SDK binds grants to the configured
-   * token endpoint and does not demand an RFC 9207 `iss` it cannot know.
-   */
   declare discoveryState: () => Promise<OAuthDiscoveryState>;
 
   declare saveDiscoveryState: () => Promise<void>;
 
-  /** No RFC 8707 `resource` parameter: a plain REST API names no resource. */
   declare validateResourceURL: () => Promise<URL | undefined>;
 
-  /**
-   * The code exchange without `code_verifier`, for a flow whose authorization
-   * request carried no challenge. Undefined everywhere else, which hands the
-   * SDK back its own request.
-   */
   prepareTokenRequest(): URLSearchParams | undefined {
     if (this.settings.pkce || this.exchangeCode === undefined) return undefined;
     return new URLSearchParams({
@@ -442,17 +369,12 @@ class StaticOAuthProvider extends KvOAuthProvider {
     });
   }
 
-  /** @internal Remember the code a PKCE-less exchange sends. */
   exchanging(code: string): void {
     this.exchangeCode = code;
   }
 
   declare redirectToAuthorization: (authorizationUrl: URL) => Promise<void>;
 
-  /**
-   * The base save, after this exchange's account check: a refused account
-   * throws before anything is written, so its tokens are never stored.
-   */
   declare saveTokens: KvOAuthProvider["saveTokens"];
   declare tokens: KvOAuthProvider["tokens"];
 
@@ -477,7 +399,6 @@ class StaticOAuthProvider extends KvOAuthProvider {
         return authValue(() => this.configuredClientInformation());
       },
       saveClientInformation: function (this: StaticOAuthProvider) {
-        // Nothing to save: the SDK only saves a client it registered or stamped.
         return Effect.void;
       },
       discoveryState: function (this: StaticOAuthProvider) {
@@ -499,7 +420,6 @@ class StaticOAuthProvider extends KvOAuthProvider {
         });
       },
       saveDiscoveryState: function (this: StaticOAuthProvider) {
-        // Configuration is the discovery; there is nothing to remember.
         return Effect.void;
       },
       validateResourceURL: function (this: StaticOAuthProvider) {
@@ -524,7 +444,6 @@ class StaticOAuthProvider extends KvOAuthProvider {
 
 const AUTH_REQUIRED_MESSAGE = "Authorization required — open the URL to connect.";
 
-/** Release the resource body before renewal, bounding even the facade's discarded challenge. */
 function readChallenge(response: Response, signal: AbortSignal, method: string | undefined): Promise<void> {
   return runEdge(authProgram<void>(readChallengeNative, [response, signal, method]));
 }
@@ -558,7 +477,6 @@ const readChallengeNative = /* @__PURE__ */ registerAuth(
           try {
             chunk = (yield authInvoke(reader, "read", [])) as ReadableStreamReadResult<any>;
           } catch {
-            // Like the guarded client, a broken challenge body cannot replace its 401.
             break;
           }
           if (signal.aborted) throw signal.reason;
@@ -577,7 +495,6 @@ const readChallengeNative = /* @__PURE__ */ registerAuth(
   },
 );
 
-/** One downstream grant several `api()` connectors use: its owner's id names its callback. */
 export interface SharedOAuthGrant {
   readonly owner: string;
   readonly coordinators: (ctx: ConnectorContext) => OAuthRefreshCoordinator;
@@ -587,7 +504,6 @@ export function sharedOAuthGrant(owner: string): SharedOAuthGrant {
   return { owner, coordinators: refreshCoordinatorsByPartition() };
 }
 
-/** The grant behind one `api()` connector's `oauth`, as the hooks it exposes. */
 export function staticOAuth(
   id: string,
   config: ApiOAuthConfig,
@@ -602,7 +518,6 @@ export function staticOAuth(
     });
   const issuerContext: OAuthClientInformationContext = { issuer: settings.identity };
   const coordinatorFor = grant?.coordinators ?? refreshCoordinatorsByPartition();
-  // Keyed by request scope, so nothing here outlives the request that set it.
   const callbackProviders = new WeakMap<object, StaticOAuthProvider>();
   const rejectedScopes = new WeakSet<object>();
   const scopeOf = (ctx: ConnectorContext): object => ctx.requestScope ?? ctx;
@@ -613,13 +528,6 @@ export function staticOAuth(
     return new StaticOAuthProvider(id, ctx, coordinatorFor(ctx), settings, requestOwned, grant?.owner);
   };
 
-  /**
-   * The token request as sent, with the configured token-request headers laid
-   * over the SDK's own, and every credential it carries registered. With
-   * discovery and registration answered from configuration the token endpoint is
-   * the only URL the SDK fetches here; the check keeps the headers on it even if
-   * that ever changes.
-   */
   const registeredTokenRequest = (secrets: SentSecrets, input: string | URL, init: RequestInit = {}): RequestInit => {
     const url = new URL(input);
     const request: RequestInit = { ...init, redirect: "manual" };
@@ -634,13 +542,9 @@ export function staticOAuth(
     return request;
   };
 
-  /** The owned credential transport. */
   const tokenEndpointFetch = authMethod((secrets: SentSecrets, input: string | URL, init: RequestInit = {}) => {
     return authFlow<Response>(function* () {
       const request = registeredTokenRequest(secrets, input, init);
-      // The coordinator or code-exchange wrapper authorizes this send. Refresh
-      // claim submission may outlive the caller; this transport uses no
-      // request-owned capability and changes no closed resource-call ledger.
       const dispatch: ProviderRequest = {
         dispatched: false,
         auxiliary: true,
@@ -657,12 +561,6 @@ export function staticOAuth(
     });
   });
 
-  /**
-   * The SDK's `auth()` over this provider. The token endpoint is fetched
-   * through the refresh coordinator, with permanent spent fingerprints,
-   * rotation commits, and re-consent verdicts. Credential-bearing requests
-   * never follow redirects in either OAuth adapter.
-   */
   const runAuth = authMethod(
     (
       provider: StaticOAuthProvider,
@@ -672,7 +570,6 @@ export function staticOAuth(
         iss?: string;
       },
       requestOwned: boolean = false,
-      /** The access token an early renewal replaces. */
       early?: string,
     ) => {
       return authFlow<AuthResult>(function* () {
@@ -683,10 +580,6 @@ export function staticOAuth(
           authMethod((input: string | URL, init: RequestInit | undefined) => {
             return authFlow<Response>(function* () {
               if (exchange) {
-                // A code exchange has no submitted refresh claim transferring
-                // ownership. Only explicit scope revocation stops a callback:
-                // the production callback route remains uninterruptible and
-                // does not revoke its own scope while exchanging a code.
                 return (yield authView(
                   ctx,
                   authMethod((signal: AbortSignal) => {
@@ -700,14 +593,10 @@ export function staticOAuth(
                           signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
                         },
                       ])) as Response;
-                      // An override can ignore abort. Never hand its late tokens
-                      // to the SDK, which would otherwise persist both credentials.
                       if (signal.aborted) {
                         void response.body?.cancel().catch(() => {});
                         throw signal.reason;
                       }
-                      // The SDK clones and reads this body after fetch resolves.
-                      // Revocation must cancel that read even for a custom fetch.
                       return codeExchangeResponse(response, signal);
                     });
                   }),
@@ -737,8 +626,6 @@ export function staticOAuth(
     },
   );
 
-  // No cause, as in remoteMcp(): the `UnauthorizedError` class is the whole
-  // verdict, and a logger rendering the chain renders whatever it says.
   const authRequiredError = (ctx: ConnectorContext) =>
     new ConnectorCallError(
       "downstream_oauth_required",
@@ -746,11 +633,6 @@ export function staticOAuth(
     );
   const disconnectedMessage = `Connector "${id}" was disconnected by an operator — explicitly start authorization to reconnect it.`;
 
-  /**
-   * The token to send after `spent` drew a 401, or instead of an `early`
-   * one about to expire: one another request has already rotated in, or else
-   * one coordinated refresh.
-   */
   const renewedToken = authMethod(
     (
       provider: StaticOAuthProvider,
@@ -760,9 +642,6 @@ export function staticOAuth(
       early: boolean = false,
     ) => {
       return authFlow<string>(function* () {
-        // Only renewal whose claim CAS was submitted may survive this call.
-        // Race each preparation read too, and never resume SDK work or consume a
-        // rotated token after closure, even if a storage promise completes late.
         const live = authMethod(<A>(work: () => Promise<A>) => {
           return authFlow<A>(function* () {
             if (ctx.signal?.aborted) throw ctx.signal.reason;
@@ -846,15 +725,8 @@ export function staticOAuth(
     },
   );
 
-  // A token that lives under a minute is due again at once: the invocation's
-  // check renews it, and the handler sends it while it is unexpired.
   const earlyRenewed = new EarlyRenewals();
 
-  /**
-   * One call's grant use; submitted refresh work keeps the coordinator's owner.
-   * `renewAgain` is the invocation's check, which renews any due token,
-   * even one this request's earlier renewal produced.
-   */
   type ApiGrant = RenewableGrant & { observe(token: string, outcome: "accepted" | "refused"): Promise<void> };
   const grantFor = (ctx: ConnectorContext, requestOwned = false, renewAgain = false): ApiGrant => {
     const observations = new Map<string, { epoch: string; revision: number }>();
@@ -926,8 +798,6 @@ export function staticOAuth(
                   }
                 | undefined;
               if (!tokens) throw authRequiredError(ctx);
-              // A token about to expire is renewed before anything is sent with it,
-              // so a write never meets the 401 it could not be repeated after.
               const scope = scopeOf(ctx);
               if (
                 provider.renewalDue() === tokens.access_token &&
@@ -985,27 +855,14 @@ export function staticOAuth(
     };
   };
 
-  /**
-   * One request through the owner's grant. A 401 earns exactly one recovery
-   * ({@link renewedToken}). A read is then sent once more; a write never is
-   * (INV-9), since a server may act on a request before it rejects the
-   * token. Whatever recovery meets is never reported as retryable: an
-   * authorization verdict keeps its code, and anything else (a disconnect or
-   * reset racing the refresh) leaves the outcome unknown. A second 401 is
-   * `auth_required`, latched for the request scope so a program's later
-   * calls do not each spend a refresh on it.
-   */
   const authorizedFetch = authMethod((ctx: ConnectorContext, input: string | URL, init: RequestInit = {}) => {
     return authFlow<Response>(function* () {
       let prepared = takeProviderHandoff(init);
       const auxiliary = prepared?.auxiliary === true;
-      // Own the complete token preparation and fetch helper. The coordinator
-      // still owns a submitted refresh claim independently of this wait.
       return (yield authView(
         ctx,
         authMethod((owned: AbortSignal) => {
           return authFlow<Response>(function* () {
-            // A call that already ended reads no token and sends nothing more.
             assertProviderCallOpen(ctx, id, auxiliary);
             const owner = prepared;
             const url = new URL(input);
@@ -1044,11 +901,6 @@ export function staticOAuth(
                 sentSecretsFor(ctx).add(accessToken);
                 const sent = new Headers(headers);
                 sent.set("Authorization", `Bearer ${accessToken}`);
-                // The token rides to a declared origin and no further: a redirect is
-                // handed back to the handler unfollowed rather than re-sent anywhere.
-                // The handler reads the answer with `.json()` or `.text()`, which read
-                // bytes here: workerd quotes a text read's non-text Content-Type in
-                // its own log, out of the handler's reach.
                 const request: RequestInit = {
                   ...init,
                   headers: sent,
@@ -1058,16 +910,9 @@ export function staticOAuth(
                 const dispatch = prepared ?? providerRequest(ctx, auxiliary, id);
                 prepared = undefined;
                 dispatchProviderRequest(ctx, dispatch, sent, request.method ?? "GET");
-                // A native waiter can close before fetch settles. This leaf
-                // observer records only immutable response facts, and cancels
-                // a late body; it never resumes request-owned preparation.
                 const pending = sentSecretsFetch(ctx)(url, request).then((response) => {
                   recordProviderResponse(dispatch, response.status);
                   if (response.status === 401) {
-                    // Closure can settle the handler before renewal's catch maps
-                    // this answer. Preserve its OAuth verdict in the ledger first;
-                    // only the final write decider reports it. A live renewal keeps
-                    // its own precise verdict and never replays a write.
                     const abandoned = () => {
                       vendorRefusal(
                         unsentAfterUnauthorized(`Connector "${id}"'s API`, signal.reason, "downstream_oauth_required"),
@@ -1080,8 +925,6 @@ export function staticOAuth(
                       detachAnswers.push(() => signal.removeEventListener("abort", abandoned));
                     }
                   }
-                  // A custom fetch may answer after revocation. Its physical status
-                  // remains a fact, but its body belongs to no live helper or handler.
                   if (signal.aborted) void response.body?.cancel().catch(() => {});
                   return response;
                 });
@@ -1122,9 +965,6 @@ export function staticOAuth(
                 try {
                   const fresh = (yield authInvoke(grant, "refresh", [stale])) as string;
                   if (signal?.aborted) throw signal.reason;
-                  // The call's ledger keeps this 401's verdict, or that renewal
-                  // replaced the token this request sent (Q8). The same token back
-                  // renewed nothing.
                   renewedAfterUnauthorized(dispatch, stale, fresh);
                   if (fresh === stale) renewal = authRequiredError(ctx);
                 } catch (error) {
@@ -1150,10 +990,6 @@ export function staticOAuth(
               void second.body?.cancel().catch(() => {});
               return (yield authInvoke(grant, "rejected", [])) as never;
             } catch (error) {
-              // The SDK can replace cancellation with its passive-consent refusal,
-              // and write recovery normally replaces errors with a 401 verdict. A
-              // closed capability must still fail promptly with its own close reason;
-              // the invocation's ledger retains the write's uncertainty and handoff.
               if (signal?.aborted) throw signal.reason;
               if (error instanceof UnauthorizedError) {
                 rejectedScopes.add(scopeOf(ctx));
@@ -1179,7 +1015,6 @@ export function staticOAuth(
           message: "Authorization required \u2014 the downstream rejected this connector's OAuth grant.",
         };
       }
-      // Peek opens the current grant without migration writes or authorization.
       const grant = (yield authInvoke(provider, "peekGrant", [])) as Awaited<
         ReturnType<StaticOAuthProvider["peekGrant"]>
       >;
@@ -1201,17 +1036,9 @@ export function staticOAuth(
     return authCall(statusOf, [ctx, providerFor(ctx)]) as Effect.Effect<ConnectorStatus, unknown>;
   });
 
-  /**
-   * The invocation's check before a call enters its handler: the status read,
-   * then, when the token it read is within a minute of its stored expiry, one
-   * coordinated refresh. A failure ends the call before the handler runs, so
-   * no write can draw the 401 it could not be repeated after (INV-9).
-   */
   const prepareCall = authMethod((ctx: ConnectorContext) => {
     return authFlow<ConnectorStatus>(function* () {
       const provider = providerFor(ctx);
-      // A persisted API refusal is diagnostic, not proof the next request will fail.
-      // Keep the request-local latch, but let a later invocation observe recovery.
       const state = (yield authCall(statusOf, [ctx, provider, true])) as ConnectorStatus;
       if (state.state === "ok" && provider.renewalDue() !== undefined)
         (yield authInvoke(grantFor(ctx, false, true), "token", [])) as string;
@@ -1238,11 +1065,6 @@ export function staticOAuth(
           ReturnType<StaticOAuthProvider["peekGrant"]>
         >;
         const refused = observed.observation?.outcome === "refused";
-        // A connector that checks accounts reconnects without removing the
-        // grant it holds: consent starts in the live epoch, and only an exchange
-        // whose account is admitted replaces the tokens and label. A refused or
-        // abandoned reconnect leaves the working grant as it was; a Disconnect
-        // meanwhile replaces the epoch, and the pending consent cannot complete.
         const keepGrant =
           opts?.force === true &&
           settings.account !== undefined &&
@@ -1260,8 +1082,6 @@ export function staticOAuth(
           (yield authInvoke(provider, "resetAuthorization", [false, false, fence])) as void;
           rejectedScopes.delete(scopeOf(original));
         } else {
-          // Hand back a recent consent URL rather than overwrite the verifier
-          // the operator may be mid-consent on.
           const pending = (yield authInvoke(provider, "reusablePendingAuthorizationUrl", [])) as string | undefined;
           if (pending) {
             return {
@@ -1274,9 +1094,6 @@ export function staticOAuth(
         }
         if (ctx.signal?.aborted) throw ctx.signal.reason;
         try {
-          // A grant from a since-repointed token endpoint reads as absent here,
-          // and the consent this start begins replaces it.
-          // Kept, the grant's epoch must still be the one peeked above.
           (yield authInvoke(provider, "beginFlow", keepGrant ? [observed.epoch] : [])) as string;
           if (
             (yield authInvoke(provider, "tokens", [issuerContext])) as
@@ -1306,10 +1123,6 @@ export function staticOAuth(
           if (error instanceof UnauthorizedError) {
             return { state: "auth_required", message: AUTH_REQUIRED_MESSAGE };
           }
-          // Reaches the agent through authorize_connector. Text already in
-          // connecta's words passes with its advice to try again, since this is
-          // no write's failure (token responses are rebuilt before the SDK reads
-          // them); anything else is told from its record.
           return {
             state: "error",
             message:
@@ -1331,7 +1144,6 @@ export function staticOAuth(
       }
       (yield authInvoke(providerFor(ctx), "disconnectAuthorization", [
         authMethod((input: string | URL, init: RequestInit = {}) => {
-          // Register the standard form's credentials before any JSON framing.
           trackRemoteClientRequest(sentSecretsFor(ctx), input, init);
           if (settings.revocationRequestFormat === "json" && init.body instanceof URLSearchParams) {
             const params = new URLSearchParams(init.body);
@@ -1349,8 +1161,6 @@ export function staticOAuth(
 
   const verifyState = authMethod((state: string | null, ctx: ConnectorContext) => {
     return authFlow<boolean>(function* () {
-      // The provider that verified the state captured its flow's epoch, and the
-      // exchange must write under exactly that one.
       const provider = providerFor(ctx);
       callbackProviders.set(scopeOf(ctx), provider);
       return (yield authInvoke(provider, "verifyState", [state])) as boolean;
@@ -1366,7 +1176,6 @@ export function staticOAuth(
           callbackProviders.delete(scopeOf(ctx));
           const authorizationCode = callbackParams?.get("code") ?? code;
           const iss = callbackParams?.get("iss") ?? undefined;
-          // Every exchange names and claims its own consent, including without PKCE.
           const consent = callbackParams?.get("state") ?? null;
           if (!consent || !((yield authInvoke(provider, "verifyCallbackState", [consent])) as boolean)) {
             throw new ConnectorCallError(
@@ -1382,12 +1191,9 @@ export function staticOAuth(
           }
           provider.validateCallbackIssuer(callbackParams?.get("iss") ?? null);
           provider.exchanging(authorizationCode);
-          // Every exchange states its account: the verified one, or none.
           provider.exchangeAccount = null;
           const restriction = settings.account;
           if (restriction) {
-            // The person connecting, attached by the callback route; a shared
-            // connection's rules name no person.
             const identity = callerOf(ctx)?.identity;
             const signal = ctx.signal ?? AbortSignal.timeout(30_000);
             provider.accountCheck = async (tokens) => {
@@ -1407,12 +1213,8 @@ export function staticOAuth(
             };
           }
           (yield authInvoke(provider, "bindFlow", [])) as void;
-          // A reconnect may run beside a working grant (startAuth's keepGrant):
-          // a refused code must not invalidate the tokens this exchange replaces.
           if (restriction) {
             provider.seen = { ...provider.seen, tokens: undefined };
-            // An admitted account replaces any grant it ran beside under a new
-            // epoch, so no refresh, lease or refusal of the old one reaches it.
             provider.exchangeNewEpoch = true;
           }
           const result = (yield authCall(runAuth, [
@@ -1487,8 +1289,6 @@ export function staticOAuth(
   );
 }
 
-// Hook calls keep the existing owner partition pinned while their native
-// program settles. Each Promise shell enters its own registered program.
 function retainAuthPartition<F extends (...args: any[]) => Promise<any>>(operation: F, contextIndex = 0): F {
   return authMethod((...args: Parameters<F>) =>
     authFlow<Awaited<ReturnType<F>>>(function* () {
