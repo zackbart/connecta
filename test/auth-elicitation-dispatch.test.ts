@@ -157,38 +157,29 @@ function apiFlow(
       clientId: "client",
       apiOrigins: [API],
     },
-    tools: ["write", "read"]
-      .map((name) => ({
-        name,
-        description: name === "write" ? "Create an item and read its audit" : "Read the audit",
-        annotations: { readOnlyHint: name === "read" },
-        handler: async (_args, ctx) => {
-          entries++;
-          if (options.resetScope) ctx.requestScope = {};
-          if (options.guarded) {
-            if (name === "write")
-              await transport({ method: "POST", path: "/items" }, ctx, (response) => response.json());
-            return transport({ method: "GET", path: "/audit" }, ctx, (response) => {
-              if (response.status === 401)
-                throw new ConnectorCallError("auth_required", "Audit requires authentication.");
-              return response.json();
-            });
-          }
-          const send = options.plain ? ctx.fetch : ctx.oauth!.fetch;
-          if (name === "write") await send(`${API}/items`, { method: "POST" });
-          const audit = await send(`${API}/audit`);
-          if (audit.status === 401) throw new ConnectorCallError("auth_required", "Audit requires authentication.");
-          return audit.json();
-        },
-      }))
-      .concat(
-        (options.extraReads ?? []).map((name) => ({
-          name,
-          description: "Read a record",
-          annotations: { readOnlyHint: true },
-          handler: async () => ({}),
-        })),
-      ),
+    tools: ["write", "read", ...(options.extraReads ?? [])].map((name) => ({
+      name,
+      description: name === "write" ? "Create an item and read its audit" : "Read the audit",
+      annotations: { readOnlyHint: name !== "write" },
+      handler: async (_args, ctx) => {
+        if (options.extraReads?.includes(name)) return {};
+        entries++;
+        if (options.resetScope) ctx.requestScope = {};
+        if (options.guarded) {
+          if (name === "write") await transport({ method: "POST", path: "/items" }, ctx, (response) => response.json());
+          return transport({ method: "GET", path: "/audit" }, ctx, (response) => {
+            if (response.status === 401)
+              throw new ConnectorCallError("auth_required", "Audit requires authentication.");
+            return response.json();
+          });
+        }
+        const send = options.plain ? ctx.fetch : ctx.oauth!.fetch;
+        if (name === "write") await send(`${API}/items`, { method: "POST" });
+        const audit = await send(`${API}/audit`);
+        if (audit.status === 401) throw new ConnectorCallError("auth_required", "Audit requires authentication.");
+        return audit.json();
+      },
+    })),
   });
   return {
     ...setup(connector, {
