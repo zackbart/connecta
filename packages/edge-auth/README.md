@@ -144,8 +144,10 @@ One cache per isolate, keyed by JWKS URL, shared by every verifier:
 
 - keys serve for 10 minutes (`jwksTtlMs`); a `kid` they lack (a rotation)
   refetches at most every 30 s (`jwksRefetchAfterMs`);
-- each period here ends after its length on `performance.now()`, or sooner
-  once `now` passes its end; token claims are checked against `now` alone;
+- each cache period here (key lifetime, held keys, both hold-offs and a
+  running refetch) ends after its length on `performance.now()`, or sooner
+  once `now` passes its end; the fetch deadline is a timer, and token claims
+  are checked against `now` alone;
 - each fetch has a 5 s deadline over the response and its body (`timeoutMs`,
   `defaultJwksTimeoutMs`), aborted when it passes, even if the `fetch` ignores
   the signal; a body still streaming then is cancelled; a `NaN` `timeoutMs`

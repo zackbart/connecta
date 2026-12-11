@@ -46,26 +46,28 @@ interface Pending {
 }
 
 const gatedServer = () => {
-  const pending: Array<Pending> = [];
+  const arrived: Array<Pending> = [];
+  const waiting: Array<(gate: Pending) => void> = [];
   let count = 0;
   const fetch: FetchLike = () => {
     count++;
     return new Promise<Response>((resolve) => {
-      pending.push({
-        respond: async (keys) => {
+      const gate: Pending = {
+        respond: async (keys) =>
           resolve(
             keys === "fail"
               ? new Response("down", { status: 503 })
               : Response.json({ keys: keys.map((key) => key.jwk) }),
-          );
-          await new Promise((settled) => setTimeout(settled, 10));
-        },
-      });
+          ),
+      };
+      const waiter = waiting.shift();
+      if (waiter === undefined) arrived.push(gate);
+      else waiter(gate);
     });
   };
-  const next = async (): Promise<Pending> => {
-    while (pending.length === 0) await new Promise((wait) => setTimeout(wait, 1));
-    return pending.shift()!;
+  const next = (): Promise<Pending> => {
+    const gate = arrived.shift();
+    return gate === undefined ? new Promise((resolve) => waiting.push(resolve)) : Promise.resolve(gate);
   };
   return { fetch, next, fetches: () => count };
 };
@@ -297,23 +299,60 @@ test.each([
 );
 
 test.each([
+  ["set back two hours, a millisecond before the end", -7_200_000, 999, "ok"],
+  ["set back two hours, at the end", -7_200_000, 1_000, "keys_unavailable"],
+  ["set forward to a millisecond before the end", 999, 0, "ok"],
+  ["set forward to the end", 1_000, 0, "keys_unavailable"],
+])(
+  "fetched keys stop verifying an hour of elapsed time after they were fetched, or sooner once the wall clock passes that end, when the hour ends during a failing refresh, with the wall clock %s",
+  async (_wall, step, elapsed, expected) => {
+    const time = twoClocks();
+    const server = gatedServer();
+    const verifier = createAccessVerifier({
+      teamDomain,
+      audience,
+      fetch: server.fetch,
+      now: time.now,
+      timeoutMs: 10_000,
+    });
+    const token = await sign(keyA, claimsAt(time.seconds() - 7_200));
+    const first = verifier.verify(token);
+    await (await server.next()).respond([keyA]);
+    assert.equal(reason(await first), "ok");
+    time.pass(3_599_000);
+    const refreshing = verifier.verify(token);
+    const refresh = await server.next();
+    time.setWall(step);
+    time.pass(elapsed);
+    await refresh.respond("fail");
+    assert.equal(reason(await refreshing), expected);
+    assert.equal(server.fetches(), 2);
+  },
+);
+
+test.each([
   ["set back a minute", -60_000, 29_999],
   ["left alone", 0, 29_999],
   ["set forward to a millisecond before the end", 29_999, 0],
   ["set forward past the end", 60_000, undefined],
 ])(
-  "a failed fetch holds off the next one for 30 s of elapsed time, ending sooner once the wall clock passes that end, with the wall clock %s",
+  "a failed fetch holds off the next one for 30 s of elapsed time from its failure, ending sooner once the wall clock passes that end, with the wall clock %s",
   async (_wall, step, held) => {
     const time = twoClocks();
     const server = keysServer(certs, [keyA]);
-    server.behavior = "fail";
-    const verifier = createAccessVerifier({ teamDomain, audience, fetch: server.fetch, now: time.now, timeoutMs: 100 });
-    assert.equal(reason(await verifier.verify(await sign(keyA, claimsAt(time.seconds())))), "keys_unavailable");
-    server.behavior = "serve";
+    const failing = gatedServer();
+    const fetch: FetchLike = (input, init) =>
+      failing.fetches() === 0 ? failing.fetch(input, init) : server.fetch(input, init);
+    const verifier = createAccessVerifier({ teamDomain, audience, fetch, now: time.now, timeoutMs: 10_000 });
+    const first = verifier.verify(await sign(keyA, claimsAt(time.seconds())));
+    const fetching = await failing.next();
+    time.pass(5_000);
+    await fetching.respond("fail");
+    assert.equal(reason(await first), "keys_unavailable");
     await acrossTheEnd(time, step, held, async (phase) => {
       const token = await sign(keyA, claimsAt(time.seconds()));
       assert.equal(reason(await verifier.verify(token)), phase === "held" ? "keys_unavailable" : "ok");
-      assert.equal(server.fetches(), phase === "held" ? 1 : 2);
+      assert.equal(server.fetches(), phase === "held" ? 0 : 1);
     });
   },
 );
@@ -389,6 +428,52 @@ test.each([
     assert.equal(server.fetches(), 2);
     await refetch.respond([keyA]);
     assert.equal(reason(await refetching), "unknown_key");
+  },
+);
+
+test.each([
+  ["set back a minute", -60_000, 9_999],
+  ["left alone", 0, 9_999],
+  ["set forward to a millisecond before the end", 9_999, 0],
+  ["set forward past the end", 15_000, undefined],
+])(
+  "a shorter refetch admitted while a longer one runs holds back unknown kids until the longer one's timeout of elapsed time, ending sooner once the wall clock passes that end, with the wall clock %s",
+  async (_wall, step, held) => {
+    const time = twoClocks();
+    const server = gatedServer();
+    const patient = createAccessVerifier({
+      teamDomain,
+      audience,
+      fetch: server.fetch,
+      now: time.now,
+      timeoutMs: 50_000,
+    });
+    const hurried = createAccessVerifier({
+      teamDomain,
+      audience,
+      fetch: server.fetch,
+      now: time.now,
+      timeoutMs: 10_000,
+    });
+    const first = patient.verify(await sign(keyA, claimsAt(time.seconds())));
+    await (await server.next()).respond([keyA]);
+    assert.equal(reason(await first), "ok");
+    time.pass(30_000);
+    const longer = patient.verify(await sign(keyC, claimsAt(time.seconds())));
+    const longerFetch = await server.next();
+    time.pass(30_000);
+    const shorter = hurried.verify(await sign(keyC, claimsAt(time.seconds())));
+    const shorterFetch = await server.next();
+    time.pass(10_000);
+    await acrossTheEnd(time, step, held, async (phase) => {
+      const token = await sign(keyC, claimsAt(time.seconds()));
+      assert.equal(reason(await hurried.verify(token)), phase === "held" ? "keys_unavailable" : "unknown_key");
+    });
+    assert.equal(server.fetches(), 3);
+    await shorterFetch.respond([keyA]);
+    await longerFetch.respond([keyA]);
+    assert.equal(reason(await shorter), "unknown_key");
+    assert.equal(reason(await longer), "unknown_key");
   },
 );
 
