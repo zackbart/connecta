@@ -2939,9 +2939,10 @@ describe("api() oauth access boundaries", () => {
     await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
     expect(await connector.callTool("keep", {}, registry.contextFor("ccb", BASE))).toBe(200);
     const operations: string[] = [];
-    for (const name of ["get", "set", "compareAndSet", "delete"] as const) {
-      const original = storage[name]!.bind(storage) as (...args: unknown[]) => Promise<unknown>;
-      vi.spyOn(storage, name).mockImplementation(async (...args: unknown[]) => {
+    const methods = storage as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    for (const name of ["get", "set", "compareAndSet", "delete"]) {
+      const original = methods[name]!.bind(storage);
+      vi.spyOn(methods, name).mockImplementation(async (...args: unknown[]) => {
         operations.push(name);
         return original(...args);
       });
