@@ -61,11 +61,12 @@ function tracked(pending: Promise<Response>) {
   return { response, done: () => done };
 }
 
-async function expectLifetimeRefusal(response: unknown): Promise<void> {
+async function expectLifetimeRefusal(response: unknown, origin?: string): Promise<void> {
   expect(response).toBeInstanceOf(Response);
   if (!(response instanceof Response)) return;
   expect(response.status).toBe(504);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
+  if (origin !== undefined) expect(response.headers.get("Access-Control-Allow-Origin")).toBe(origin);
   expect(await response.json()).toEqual({
     jsonrpc: "2.0",
     error: { code: -33003, message: "MCP request lifetime exceeded." },
@@ -640,6 +641,7 @@ describe("request admission", () => {
     await vi.advanceTimersByTimeAsync(99);
     expect(settled.done()).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    expect(settled.done()).toBe(true);
     await expectLifetimeRefusal(await settled.response);
     await expectIdle(connecta);
   });
@@ -691,6 +693,7 @@ describe("request admission", () => {
       await vi.advanceTimersByTimeAsync(99);
       expect(settled.done()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
+      expect(settled.done()).toBe(true);
       await expectLifetimeRefusal(await settled.response);
       expect(cancellations).toBe(1);
       await expectIdle(connecta);
@@ -706,6 +709,7 @@ describe("request admission", () => {
     await vi.advanceTimersByTimeAsync(99);
     expect(settled.done()).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    expect(settled.done()).toBe(true);
     await expectLifetimeRefusal(await settled.response);
     await expectIdle(pending.connecta);
   });
@@ -722,7 +726,11 @@ describe("request admission", () => {
           mcpRpc(
             "tools/call",
             { name: "call_tool", arguments: { address: "calc.add", args: { a: 1, b: 2 } } },
-            { id: 1, ...(path === "/mcp" ? {} : { token, path }) },
+            {
+              id: 1,
+              headers: { Origin: "http://localhost:3000" },
+              ...(path === "/mcp" ? {} : { token, path }),
+            },
           ),
         ),
       );
@@ -732,7 +740,8 @@ describe("request admission", () => {
       expect(settled.done()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(call.aborted()).toBe(1);
-      await expectLifetimeRefusal(await settled.response);
+      expect(settled.done()).toBe(true);
+      await expectLifetimeRefusal(await settled.response, "http://localhost:3000");
       await expectIdle(deployment.connecta);
     },
   );
