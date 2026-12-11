@@ -2478,7 +2478,7 @@ describe("the sent-secret set and what registers in it", () => {
 
     it("reaches no Node-only global or module from its source", async () => {
       const ts = (await import("typescript")).default;
-      const { fileURLToPath } = await import("node:url");
+      const fileURLToPath = (url: URL) => decodeURIComponent(url.pathname);
       const file = fileURLToPath(new URL("../src/sent-secrets.ts", import.meta.url));
       const config = ts.readConfigFile(fileURLToPath(new URL("../tsconfig.json", import.meta.url)), ts.sys.readFile);
       const options = ts.parseJsonConfigFileContent(
@@ -2492,7 +2492,7 @@ describe("the sent-secret set and what registers in it", () => {
       const nodeOnly = new Set<string>();
       const nodeTypes = /[\\/]@types[\\/]node[\\/]/;
       const visit = (node: import("typescript").Node) => {
-        if (ts.isStringLiteral(node) && ts.isImportDeclaration(node.parent) && /^node:/.test(node.text))
+        if (ts.isStringLiteral(node) && ts.isImportDeclaration(node.parent) && node.text.startsWith("node:"))
           nodeOnly.add(node.text);
         if (ts.isIdentifier(node)) {
           let symbol = checker.getSymbolAtLocation(node);
