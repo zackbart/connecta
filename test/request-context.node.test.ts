@@ -137,7 +137,7 @@ describe("a queued connector call", () => {
       waitIn("bob", startCallAdmission(admission, { toolName: "read", args: {}, signal: caller.signal }), events),
     );
     request.run("alice", () => {
-      held.release();
+      expect(() => held.release()).not.toThrow();
       events.push("alice released");
     });
     (await bob).release();
