@@ -28,6 +28,7 @@ import { readConfig, type ConnectaConfig, type ResolvedConfig } from "./config.j
 import { describeConfig, type ConnectaConfigDescription } from "./describe-config.js";
 export { customExecutor, type CustomExecutorOptions } from "./executor-contract.js";
 import { AdmissionController, executorName, isAdmittingExecutor, withExecutorAdmission } from "./executor-admission.js";
+import { bindRequestAdmissionClose } from "./request-admission-close.js";
 export type { AccessTokensModule, ActivityModule, OperatorSurface } from "./module-contracts.js";
 export type {
   CredentialVault,
@@ -420,6 +421,16 @@ export function createConnecta(config: ConnectaConfig): Connecta {
     routes,
   });
   let closePromise: Promise<void> | undefined;
+  const close = async (): Promise<void> => {
+    closePromise ??= Promise.resolve().then(async () => {
+      requestAdmission.close();
+      codeAdmission?.close();
+      registry.closeCallAdmission();
+      await resolved.executor.close?.();
+    });
+    await closePromise;
+  };
+  bindRequestAdmissionClose(close, () => requestAdmission.close());
   return {
     fetch: (request, _env, ctx) =>
       handler(
@@ -430,15 +441,7 @@ export function createConnecta(config: ConnectaConfig): Connecta {
       ),
     registry,
     describeConfig: () => description,
-    close: async () => {
-      closePromise ??= Promise.resolve().then(async () => {
-        requestAdmission.close();
-        codeAdmission?.close();
-        registry.closeCallAdmission();
-        await resolved.executor.close?.();
-      });
-      await closePromise;
-    },
+    close,
   };
 }
 export { remoteMcp } from "./connectors/remote-mcp.js";

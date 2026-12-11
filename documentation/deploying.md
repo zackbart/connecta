@@ -106,12 +106,17 @@ transport even on a read-only endpoint. Workers use their native fetch transport
 
 By default, Node's `listen()` handles SIGTERM and SIGINT: it stops accepting
 connections, closes idle connections and accepted sockets without a first HTTP
-request, closes request and code admission, reaps sandbox children, and drains
-active responses and deferred work. A connection serving an active response
+request, and closes request admission, so a request still queued for it is
+answered `503` (`server_shutting_down`). Admitted requests finish with their
+real results: their programs keep running and their downstream calls are still
+admitted. A connection serving an active response
 closes as soon as all its admitted responses finish, including SSE, without
 waiting for the keep-alive timeout or for the client to close. Requests arriving
-on it after the signal are refused as described above. Its shutdown deadline defaults to ten seconds
-(`shutdownTimeoutMs`). For example, retain the template's `listen(connecta, port)` when running it under
+on it after the signal are refused as described above. Once every admitted
+response and all deferred work have finished, it closes code and downstream call
+admission, reaps sandbox children and exits 0. A second signal changes nothing.
+Its shutdown deadline defaults to ten seconds (`shutdownTimeoutMs`); when it
+passes first, the process exits 1, ending whatever still runs. For example, retain the template's `listen(connecta, port)` when running it under
 Docker Compose so `docker compose stop` uses this cleanup.
 
 The owned Node sender connects directly by default. For HTTP(S) CONNECT proxy

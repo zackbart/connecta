@@ -8,7 +8,8 @@ import { request as httpRequest } from "node:http";
 import { fileURLToPath, URL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
-import { listen } from "../src/node.js";
+import { listen, type ListenOptions } from "../src/node.js";
+import { quickJsExecutor } from "../src/executors/quickjs.js";
 import type { Connecta } from "../src/index.js";
 import type { Executor } from "../src/types.js";
 import { createTestConnecta, required } from "./helpers.js";
@@ -741,7 +742,7 @@ describe("Node listen adapter", () => {
     );
     expect(child.error, child.stderr).toBeUndefined();
     expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(0);
-    expect(child.stdout).toContain("admission closed; sandbox children reaped");
+    expect(child.stdout).toContain("admitted program answered\nadmission closed; sandbox children reaped");
     expect(`${child.stdout}${child.stderr}`).not.toContain("shutdown timed out");
     expect(Number(child.stdout.match(/shutdown ms ([\d.]+)/)?.[1])).toBeLessThan(10_000);
     for (const pid of child.stdout.matchAll(/sandbox pid (\d+)/g)) {
@@ -905,6 +906,362 @@ describe("Node listen adapter", () => {
 
   describe("graceful shutdown by default", () => {
     afterEach(() => vi.useRealTimers());
+
+    const deferred = <T = void>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((settle) => (resolve = settle));
+      return { promise, resolve };
+    };
+    const executeCode = (code: string) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "execute_code", arguments: { code } },
+      });
+    const post = (port: number, body: string) =>
+      new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+        httpRequest(
+          {
+            host: "127.0.0.1",
+            port,
+            method: "POST",
+            path: "/mcp",
+            agent: false,
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+              "Content-Length": Buffer.byteLength(body),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString() }));
+          },
+        )
+          .on("error", reject)
+          .end(body);
+      });
+    const chunkedBody = (message: string) => {
+      let rest = message.slice(message.indexOf("\r\n\r\n") + 4);
+      let body = "";
+      for (let size = parseInt(rest, 16); size > 0; size = parseInt(rest, 16)) {
+        const start = rest.indexOf("\r\n") + 2;
+        body += rest.slice(start, start + size);
+        rest = rest.slice(start + size + 2);
+      }
+      return body;
+    };
+    const admissionOf = async (connecta: Connecta) =>
+      ((await (await connecta.fetch(new Request("http://127.0.0.1/health"))).json()) as { admission: any }).admission;
+    const holdConnector = (handler: (step: number) => Promise<unknown>) =>
+      api("hold", {
+        description: "Hold a step until the test releases it",
+        callAdmission: { rules: [{ maxConcurrency: 1 }] },
+        tools: [
+          {
+            name: "read",
+            description: "Read one step",
+            annotations: { readOnlyHint: true },
+            inputSchema: { type: "object", properties: { step: { type: "number" } } },
+            handler: (args) => handler((args as { step: number }).step),
+          },
+        ],
+      });
+    const listenForSignals = (app: Connecta, options: Partial<ListenOptions> = {}) => {
+      const handlers = new Map<string, () => void>();
+      const on = vi.spyOn(process, "on").mockImplementation(((event: string, handler: () => void) => {
+        handlers.set(event, handler);
+        return process;
+      }) as typeof process.on);
+      const exited = deferred<unknown>();
+      const exit = vi.spyOn(process, "exit").mockImplementation(((code?: unknown) => {
+        exited.resolve(code);
+      }) as typeof process.exit);
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const server = listen(app, { port: 0, host: "127.0.0.1", ...options });
+      on.mockRestore();
+      return {
+        server,
+        exit,
+        exited: exited.promise,
+        info,
+        warn,
+        signal: (name: "SIGTERM" | "SIGINT") => required(handlers.get(name))(),
+      };
+    };
+
+    it.each(["SIGTERM", "SIGINT"] as const)(
+      "INV-7: on %s lets an admitted QuickJS program finish its tool work and later calls, then closes admission and exits 0",
+      async (first) => {
+        const started = deferred();
+        const release = deferred();
+        const steps: number[] = [];
+        const connecta = createTestConnecta({
+          connectors: [
+            holdConnector(async (step) => {
+              steps.push(step);
+              if (step === 1) {
+                started.resolve();
+                await release.promise;
+              }
+              return { step, value: `answer ${step}` };
+            }),
+          ],
+          auth: [],
+          publicUrl: "http://127.0.0.1",
+          executor: quickJsExecutor({ concurrency: 1 }),
+        });
+        const { server, exit, exited, info, signal } = listenForSignals(connecta);
+        await once(server, "listening");
+        const { port } = server.address() as { port: number };
+        const answer = post(
+          port,
+          executeCode(
+            'async () => [await connecta.call("hold.read", { step: 1 }), await connecta.call("hold.read", { step: 2 })]',
+          ),
+        );
+        await started.promise;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const closed = once(server, "close");
+        signal(first);
+        signal("SIGTERM");
+        signal("SIGINT");
+        await vi.advanceTimersByTimeAsync(9_999);
+        const draining = await admissionOf(connecta);
+        const exitsBeforeRelease = [...exit.mock.calls];
+        release.resolve();
+        const { status, body } = await answer;
+        expect(status).toBe(200);
+        const { structuredContent } = JSON.parse(body).result;
+        expect(structuredContent.error).toBeUndefined();
+        expect(structuredContent.result).toEqual([
+          { data: { step: 1, value: "answer 1" }, format: "json" },
+          { data: { step: 2, value: "answer 2" }, format: "json" },
+        ]);
+        expect(steps).toEqual([1, 2]);
+        expect(exitsBeforeRelease).toEqual([]);
+        expect(draining).toMatchObject({
+          requests: { closed: true },
+          code: { closed: false },
+          downstreamCalls: { aggregate: { closed: false } },
+        });
+        await closed;
+        expect(await exited).toBe(0);
+        expect(await admissionOf(connecta)).toMatchObject({
+          requests: { closed: true },
+          code: { closed: true, active: 0 },
+          downstreamCalls: { aggregate: { closed: true } },
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(exit.mock.calls).toEqual([[0]]);
+        expect(info.mock.calls).toEqual([[`[connecta] ${first} received, draining`]]);
+      },
+      30_000,
+    );
+
+    it("INV-7: admits a downstream call an admitted program makes after SIGTERM, answers 503 to a request sent after it, and closes admission only once deferred work settles", async () => {
+      const running = deferred();
+      const proceed = deferred();
+      const deferredWork = deferred();
+      const executor: Executor = {
+        async execute(_code, providers) {
+          running.resolve();
+          await proceed.promise;
+          const call = required(providers.find((provider) => provider.name === "connecta")!.fns.call);
+          return { result: await call("hold.read", { step: 7 }) };
+        },
+      };
+      const connecta = createTestConnecta({
+        connectors: [holdConnector(async (step) => ({ step, value: "downstream answer" }))],
+        auth: [],
+        publicUrl: "http://127.0.0.1",
+        executor,
+      });
+      const { server, exit, exited, signal } = listenForSignals({
+        ...connecta,
+        fetch: (request, env, ctx) => {
+          (ctx as { waitUntil(promise: Promise<unknown>): void }).waitUntil(deferredWork.promise);
+          return connecta.fetch(request, env, ctx);
+        },
+      });
+      await once(server, "listening");
+      const { port } = server.address() as { port: number };
+      const closed = once(server, "close");
+      const socket = connect(port, "127.0.0.1");
+      socket.on("error", () => {});
+      socket.setEncoding("utf8");
+      let received = "";
+      socket.on("data", (chunk: string) => (received += chunk));
+      const body = executeCode("async () => 0");
+      socket.write(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+          `Accept: application/json, text/event-stream\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+      );
+      await running.promise;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      signal("SIGTERM");
+      const later = once(server, "request");
+      socket.write("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+      await later;
+      await vi.advanceTimersByTimeAsync(9_999);
+      proceed.resolve();
+      await once(socket, "close");
+      const [admitted, refused, ...rest] = received.split(/(?=HTTP\/1\.1 \d{3} )/);
+      expect(rest).toEqual([]);
+      expect(admitted).toMatch(/^HTTP\/1\.1 200 OK\r\n/);
+      const { structuredContent } = JSON.parse(chunkedBody(required(admitted))).result;
+      expect(structuredContent.error).toBeUndefined();
+      expect(structuredContent.result).toEqual({ data: { step: 7, value: "downstream answer" }, format: "json" });
+      expect(refused).toMatch(/^HTTP\/1\.1 503 Service Unavailable\r\n/);
+      expect(refused).toContain("\r\nRetry-After: 1\r\n");
+      expect(refused).toContain("\r\nConnection: close\r\n");
+      expect(refused!.endsWith("\r\n\r\nService Unavailable")).toBe(true);
+      await closed;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(exit).not.toHaveBeenCalled();
+      expect(await admissionOf(connecta)).toMatchObject({
+        requests: { closed: true },
+        code: { closed: false },
+        downstreamCalls: { aggregate: { closed: false } },
+      });
+      deferredWork.resolve();
+      expect(await exited).toBe(0);
+      expect(await admissionOf(connecta)).toMatchObject({
+        code: { closed: true },
+        downstreamCalls: { aggregate: { closed: true } },
+      });
+    });
+
+    it("INV-7: answers a queued request 503 at once on SIGTERM while the admitted one finishes", async () => {
+      const running = deferred();
+      const proceed = deferred();
+      const executor: Executor = {
+        async execute() {
+          running.resolve();
+          await proceed.promise;
+          return { result: "admitted answer" };
+        },
+      };
+      const connecta = createTestConnecta({
+        connectors: [],
+        auth: [],
+        publicUrl: "http://127.0.0.1",
+        executor,
+        admission: { requests: { concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 60_000 } },
+      });
+      const { server, exited, signal } = listenForSignals(connecta);
+      await once(server, "listening");
+      const { port } = server.address() as { port: number };
+      const admitted = post(port, executeCode("async () => 0"));
+      await running.promise;
+      const waiting = [post(port, executeCode("async () => 1")), post(port, executeCode("async () => 2"))];
+      const overflow = await Promise.race(waiting);
+      expect(overflow.status).toBe(503);
+      expect(JSON.parse(overflow.body).error.data.code).toBe("server_overloaded");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      signal("SIGTERM");
+      expect((await admissionOf(connecta)).requests).toMatchObject({
+        active: 1,
+        queued: 0,
+        closed: true,
+        totals: { admitted: 1, queued: 1, closed: 1 },
+      });
+      const [first, second] = await Promise.all(waiting);
+      const queued = first === overflow ? second : first;
+      expect(queued).toEqual({
+        status: 503,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          error: {
+            code: -33002,
+            message: "Server is shutting down.",
+            data: { code: "server_shutting_down", retryable: false },
+          },
+        }),
+      });
+      proceed.resolve();
+      const answer = await admitted;
+      expect(answer.status).toBe(200);
+      expect(JSON.parse(answer.body).result.structuredContent.result).toBe("admitted answer");
+      expect(await exited).toBe(0);
+    });
+
+    it("INV-7: ends at shutdownTimeoutMs with exit 1 when an admitted program never finishes", async () => {
+      const started = deferred();
+      const connecta = createTestConnecta({
+        connectors: [
+          holdConnector(() => {
+            started.resolve();
+            return new Promise(() => {});
+          }),
+        ],
+        auth: [],
+        publicUrl: "http://127.0.0.1",
+        executor: quickJsExecutor({ concurrency: 1 }),
+      });
+      const { server, exit, warn, signal } = listenForSignals(connecta, { shutdownTimeoutMs: 500 });
+      await once(server, "listening");
+      const { port } = server.address() as { port: number };
+      const answer = post(port, executeCode('async () => connecta.call("hold.read", { step: 1 })')).catch(
+        (error: unknown) => error,
+      );
+      await started.promise;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      signal("SIGTERM");
+      try {
+        await vi.advanceTimersByTimeAsync(499);
+        expect(exit).not.toHaveBeenCalled();
+        expect((await admissionOf(connecta)).code).toMatchObject({ active: 1, closed: false });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(exit.mock.calls).toEqual([[1]]);
+        expect(warn.mock.calls).toEqual([["[connecta] shutdown timed out, exiting"]]);
+      } finally {
+        vi.useRealTimers();
+        server.closeAllConnections();
+        await connecta.close();
+        await answer;
+      }
+    });
+
+    it("INV-7: close() called directly refuses new requests and ends a running QuickJS program at once", async () => {
+      const started = deferred();
+      const connecta = createTestConnecta({
+        connectors: [
+          holdConnector(() => {
+            started.resolve();
+            return new Promise(() => {});
+          }),
+        ],
+        auth: [],
+        publicUrl: "http://127.0.0.1",
+        executor: quickJsExecutor({ concurrency: 1 }),
+      });
+      const mcp = (code: string) =>
+        connecta.fetch(
+          new Request("http://127.0.0.1/mcp", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+            body: executeCode(code),
+          }),
+        );
+      const running = mcp('async () => connecta.call("hold.read", { step: 1 })');
+      await started.promise;
+      await connecta.close();
+      const ended = (await (await running).json()) as any;
+      expect(ended.result.structuredContent.error).toMatchObject({ code: "executor_closed" });
+      const refused = await mcp("async () => 1");
+      expect(refused.status).toBe(503);
+      expect(((await refused.json()) as any).error.data).toEqual({ code: "server_shutting_down", retryable: false });
+      expect(await admissionOf(connecta)).toMatchObject({
+        requests: { closed: true },
+        code: { closed: true, active: 0 },
+        downstreamCalls: { aggregate: { closed: true } },
+      });
+      await connecta.close();
+    });
 
     it.each(["SIGTERM", "SIGINT"] as const)(
       "INV-7: on %s exits 0 only once deferred work settles, and otherwise forces exit at the 10 s default",
