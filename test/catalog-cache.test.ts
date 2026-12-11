@@ -2195,6 +2195,7 @@ describe("tool schema names at catalog intake", NODE, () => {
       }),
     ],
     ["a property name inside allOf", (name) => ({ allOf: [{ type: "object", properties: { [name]: {} } }] })],
+    ["a $ref value", (name) => ({ type: "object", $defs: {}, properties: { q: { $ref: `#/$defs/${name}` } } })],
     ["a propertyNames value", (name) => ({ type: "object", propertyNames: { enum: ["q", name] } })],
     [
       "an object enum value's description",
@@ -2260,6 +2261,7 @@ describe("tool schema names at catalog intake", NODE, () => {
         properties: {
           q: { type: "string", description: `Query ${SECRET}`, examples: [SECRET], default: `q_${SECRET}` },
           mode: { enum: ["a", "b"], title: `${SECRET.slice(-16)} mode` },
+          filter: { type: "object", default: { [`k_${SECRET}`]: true }, examples: [{ [SECRET]: 1 }] },
         },
         required: ["q"],
       },
@@ -2272,6 +2274,7 @@ describe("tool schema names at catalog intake", NODE, () => {
       properties: {
         q: { type: "string", description: "Query [redacted]", examples: ["[redacted]"], default: "q_[redacted]" },
         mode: { enum: ["a", "b"], title: "[redacted] mode" },
+        filter: { type: "object", default: { "k_[redacted]": true }, examples: [{ "[redacted]": 1 }] },
       },
       required: ["q"],
     };
