@@ -2579,6 +2579,13 @@ describe("sent-secret match spans and replacement", () => {
     expect(secrets.redact(["\\n", ".".repeat(31_580_633)])).toEqual(["[redacted]", "[redacted]"]);
   }, 60_000);
 
+  it("withholds a text whose decoded layer needs more long-form checks than a view holds", () => {
+    const secrets = identifier(`${".".repeat(256)}${"x".repeat(4_211_000)}`);
+    const block = `${".".repeat(255)}\\u002ec`;
+    expect(secrets.text(block.repeat(16_384))).toBe(block.repeat(16_384));
+    expect(secrets.text(block.repeat(16_385))).toBe("[redacted]");
+  }, 60_000);
+
   it("extends one run of checks over prefix occurrences exactly 256 units apart", () => {
     const prefix = noise(256, 17);
     const text = prefix.repeat(16_385);
