@@ -1500,6 +1500,41 @@ describe("api() oauth refresh", () => {
     },
   );
 
+  it("sends the token another isolate already rotated in after a 401, without a refresh of its own", async () => {
+    const provider = fakeProvider();
+    const storage = memoryStorage();
+    const isolate = ccb();
+    const other = ccb();
+    const ctx = () => makeRegistry([isolate], { storage }).contextFor("ccb", BASE);
+    const otherCtx = () => makeRegistry([other], { storage }).contextFor("ccb", BASE);
+    install(provider);
+    await authorize(isolate, ctx, provider);
+    let held = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+        if (!held && String(input) === `${API}/me`) {
+          held = true;
+          provider.expireAccess();
+          expect(await other.callTool("whoami", {}, otherCtx())).toEqual({ status: 200, body: { owner: "alice" } });
+          return new Response(null, { status: 401 });
+        }
+        return provider.fetchStub(input, init);
+      }),
+    );
+    expect(await isolate.callTool("whoami", {}, ctx())).toEqual({ status: 200, body: { owner: "alice" } });
+    expect(
+      provider.tokenRequests
+        .filter((r) => r.params.get("grant_type") === "refresh_token")
+        .map((r) => r.params.get("refresh_token")),
+    ).toEqual(["refresh-alice-1"]);
+    expect(provider.apiAuthorizations).toEqual([
+      "Bearer access-alice-1",
+      "Bearer access-alice-2",
+      "Bearer access-alice-2",
+    ]);
+  });
+
   it("drops a refused grant and answers auth_required", async () => {
     const storage = memoryStorage();
     const provider = fakeProvider();
