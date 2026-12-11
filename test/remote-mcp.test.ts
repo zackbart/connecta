@@ -8,6 +8,7 @@ import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { probeRemoteAttempt } from "./fixtures/remote-mcp-attempts.js";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
 import { attachCallClassification } from "../src/call-classification.js";
+import { invalidateCatalogCache } from "../src/catalog-cache.js";
 import { ConnectorCallError, classifyCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import {
@@ -144,10 +145,10 @@ interface DownstreamRequest {
 
 function makeHttpDownstream(
   opts: {
-    sessionId?: string;
+    sessionId?: string | ((initialize: number) => string);
     oauth?: boolean;
     credential?: boolean;
-    onDelete?: () => Promise<Response>;
+    onDelete?: (sessionId: string | null) => Promise<Response>;
     beforeInitialize?: () => Promise<void>;
     beforeInitialized?: () => Promise<void>;
     wire?: boolean;
@@ -155,6 +156,7 @@ function makeHttpDownstream(
 ) {
   const url = "https://downstream.test/mcp";
   const requests: DownstreamRequest[] = [];
+  let initializes = 0;
   const fetchStub: FetchLike = async (_url, init = {}) => {
     const headers = new Headers(init.headers as HeadersInit | undefined);
     const request: DownstreamRequest = {
@@ -166,7 +168,7 @@ function makeHttpDownstream(
     };
     requests.push(request);
     if (init.method === "DELETE") {
-      return (await opts.onDelete?.()) ?? new Response(null, { status: 200 });
+      return (await opts.onDelete?.(request.sessionId)) ?? new Response(null, { status: 200 });
     }
     if (init.method !== "POST") return new Response(null, { status: 405 });
     const message = JSON.parse(String(init.body));
@@ -178,6 +180,7 @@ function makeHttpDownstream(
       if (message.method === "notifications/initialized") await opts.beforeInitialized?.();
       return new Response(null, { status: 202 });
     }
+    const sessionId = typeof opts.sessionId === "function" ? opts.sessionId(++initializes) : opts.sessionId;
     await opts.beforeInitialize?.();
     return new Response(
       JSON.stringify({
@@ -193,7 +196,7 @@ function makeHttpDownstream(
         status: 200,
         headers: {
           "content-type": "application/json",
-          ...(opts.sessionId ? { "mcp-session-id": opts.sessionId } : {}),
+          ...(sessionId ? { "mcp-session-id": sessionId } : {}),
         },
       },
     );
@@ -742,6 +745,208 @@ describe("remoteMcp() connector", () => {
     expect(typed.cause).toBeUndefined();
   });
 
+  it.each([
+    [-1, 0],
+    [0, 1],
+  ] as const)(
+    "INV-10: a listing %i ms from its peeked catalog's expiry sends %i listings downstream",
+    async (offset, listings) => {
+      const methods: string[] = [];
+      const downstream = httpDownstream(
+        (server) => {
+          server.registerTool(
+            "echo",
+            { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+            async ({ text }) => ({ content: [{ type: "text", text }] }),
+          );
+        },
+        {
+          catalogTtlMs: 60_000,
+          capture: async (request) => {
+            if (request.method === "POST") methods.push(((await request.json()) as { method: string }).method);
+          },
+        },
+      );
+      const storage = memoryStorage();
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      const warm = { ...ctx(storage), requestScope: {} };
+      await connector.listTools(warm);
+      await connector.closeScope!(warm);
+      expect(methods.filter((method) => method === "tools/list")).toHaveLength(1);
+      methods.length = 0;
+      const context = { ...ctx(storage), requestScope: {} };
+      try {
+        const peek = required(await connector.peekCatalog!(context));
+        expect(methods).toEqual([]);
+        vi.spyOn(Date, "now").mockReturnValue(peek.expiresAt + offset);
+        expect((await connector.listTools(context)).map((tool) => tool.name)).toEqual(["echo"]);
+        expect(methods.filter((method) => method === "tools/list")).toHaveLength(listings);
+        if (listings === 0) expect(methods).toEqual([]);
+      } finally {
+        vi.mocked(Date.now).mockRestore();
+        await connector.closeScope!(context);
+      }
+    },
+  );
+
+  it.each([
+    ["invalidated before the listing takes it", false],
+    ["already taken by an earlier listing", true],
+  ] as const)("INV-10: a peeked catalog %s is not served, and the listing goes downstream", async (_name, taken) => {
+    const methods: string[] = [];
+    const downstream = httpDownstream(
+      (server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      },
+      {
+        catalogTtlMs: 60_000,
+        capture: async (request) => {
+          if (request.method === "POST") methods.push(((await request.json()) as { method: string }).method);
+        },
+      },
+    );
+    const storage = memoryStorage();
+    const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+    const warm = { ...ctx(storage), requestScope: {} };
+    await connector.listTools(warm);
+    await connector.closeScope!(warm);
+    methods.length = 0;
+    const context = { ...ctx(storage), requestScope: {} };
+    try {
+      expect(required(await connector.peekCatalog!(context)).tools.map((tool) => tool.name)).toEqual(["echo"]);
+      if (taken) {
+        expect((await connector.listTools(context)).map((tool) => tool.name)).toEqual(["echo"]);
+        expect(methods).toEqual([]);
+        await invalidateCatalogCache({ ...storage }, "down");
+      } else await invalidateCatalogCache(storage, "down");
+      expect((await connector.listTools(context)).map((tool) => tool.name)).toEqual(["echo"]);
+      expect(methods.filter((method) => method === "tools/list")).toHaveLength(1);
+    } finally {
+      await connector.closeScope!(context);
+    }
+  });
+
+  it("INV-7: a connection replaced after a credential rotation drops the tool definitions its predecessor listed", async () => {
+    let requiresTasks = true;
+    const calls: string[] = [];
+    const fetch: FetchLike = async (_input, init = {}) => {
+      if (init.method !== "POST") return new Response(null, { status: 405 });
+      const message = JSON.parse(String(init.body)) as {
+        id?: number;
+        method: string;
+        params?: { protocolVersion?: string };
+      };
+      const answer = (result: unknown) => Response.json({ jsonrpc: "2.0", id: message.id, result });
+      if (message.method === "initialize")
+        return answer({
+          protocolVersion: message.params?.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: "downstream", version: "1.0.0" },
+        });
+      if (message.method === "tools/list")
+        return answer({
+          tools: [
+            {
+              name: "work",
+              inputSchema: { type: "object" },
+              ...(requiresTasks ? { execution: { taskSupport: "required" } } : {}),
+            },
+          ],
+        });
+      if (message.method === "tools/call") {
+        calls.push(new Headers(init.headers).get("authorization") ?? "");
+        return answer({ content: [{ type: "text", text: "done" }] });
+      }
+      return new Response(null, { status: 202 });
+    };
+    const connector = remoteMcp("down", {
+      url: "https://downstream.test/mcp",
+      versionNegotiation: "legacy",
+      auth: { type: "credential" },
+      fetch,
+    });
+    let secret = "first";
+    const context = {
+      ...ctx(),
+      requestScope: {},
+      credential: { get: async () => secret, getAll: async () => ({ value: secret }) },
+    };
+    try {
+      expect((await connector.listTools(context)).map((tool) => tool.name)).toEqual(["work"]);
+      await expect(connector.callTool("work", {}, context)).rejects.toMatchObject({ code: "unsupported_capability" });
+      expect(calls).toEqual([]);
+      requiresTasks = false;
+      secret = "second";
+      await expect(connector.callTool("work", {}, context)).resolves.toMatchObject({
+        content: [{ type: "text", text: "done" }],
+      });
+      expect(calls).toEqual(["Bearer second"]);
+    } finally {
+      await connector.closeScope!(context);
+    }
+  });
+
+  it("INV-7: a caller that joined a connect its scope closed under receives no client and sends nothing", async () => {
+    const methods: string[] = [];
+    const negotiating = deferred<void>();
+    const negotiate = deferred<void>();
+    const downstream = httpDownstream(
+      (server) => {
+        server.registerTool("echo", { inputSchema: z.object({ text: z.string() }) }, async ({ text }) => ({
+          content: [{ type: "text", text }],
+        }));
+      },
+      {
+        capture: async (request) => {
+          if (request.method !== "POST") return;
+          const { method } = (await request.json()) as { method: string };
+          methods.push(method);
+          if (method === "server/discover" && methods.filter((seen) => seen === method).length === 1) {
+            negotiating.resolve();
+            await negotiate.promise;
+          }
+        },
+      },
+    );
+    const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+    const requestScope = {};
+    const starter = { ...ctx(), requestScope };
+    const joinerSignal = new AbortController().signal;
+    const joiner = { ...ctx(starter.storage), requestScope, signal: joinerSignal };
+    let armed = false;
+    let closing: Promise<void> | undefined;
+    const remove = joinerSignal.removeEventListener.bind(joinerSignal);
+    vi.spyOn(joinerSignal, "removeEventListener").mockImplementation(
+      (...args: Parameters<AbortSignal["removeEventListener"]>) => {
+        if (armed && args[0] === "abort") {
+          armed = false;
+          closing = connector.closeScope!(joiner);
+        }
+        return remove(...args);
+      },
+    );
+    const started = connector.listTools(starter).then(
+      () => "listed",
+      (error: unknown) => error,
+    );
+    await negotiating.promise;
+    const joined = connector.callTool("echo", { text: "x" }, joiner).then(
+      () => "called",
+      (error: unknown) => error,
+    );
+    armed = true;
+    negotiate.resolve();
+    expect(await joined).toMatchObject({ name: "ScopeEndedError" });
+    await started;
+    await closing;
+    expect(closing).toBeDefined();
+    expect(methods).not.toContain("tools/call");
+  });
+
   it("INV-7: reuses a client within one request scope but never across requests", async () => {
     const first = await connectServer();
     const second = await connectServer();
@@ -817,6 +1022,73 @@ describe("remoteMcp() connector", () => {
       message: expect.stringContaining("(ScopeEndedError)"),
     });
     expect(counts).toEqual({ connect: 1, close: 1 });
+  });
+
+  it("INV-7: a connect whose scope closes during its post-connect generation read stores no verdict and releases its session once", async () => {
+    const backing = memoryStorage();
+    let generationReads = 0;
+    const reading = deferred<void>();
+    const answer = deferred<void>();
+    const storage: KVStorage = {
+      capabilities: backing.capabilities,
+      list: (prefix) => backing.list(prefix),
+      compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
+      async get(key) {
+        if (key === oauthGrantKeys.grant && counts.connect === 1 && ++generationReads === 1) {
+          reading.resolve();
+          await answer.promise;
+        }
+        return backing.get(key);
+      },
+      set: (key, value, opts) => backing.set(key, value, opts),
+      delete: (key) => backing.delete(key),
+    };
+    const { connector, counts } = await makeTrackedConnector({ oauth: true });
+    await seedGrant(backing, { tokens: { access_token: "tok", token_type: "Bearer" } });
+    const context = { ...ctx(storage), requestScope: {} };
+    const status = connector.status!(context);
+    await reading.promise;
+    await connector.closeScope!(context);
+    answer.resolve();
+    await expect(status).resolves.toMatchObject({ state: "error" });
+    await connector.closeScope!(context);
+    expect(await backing.list(negotiationKeys.family.prefixes[0]!)).toEqual([]);
+    expect(counts).toEqual({ connect: 1, close: 1 });
+  });
+
+  it("INV-7: a connect abandoned while it reads its grant ends with that abandonment, not with the read", async () => {
+    const backing = memoryStorage();
+    const reading = deferred<void>();
+    const answer = deferred<void>();
+    let gated = true;
+    const storage: KVStorage = {
+      capabilities: backing.capabilities,
+      list: (prefix) => backing.list(prefix),
+      compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
+      async get(key) {
+        if (key === oauthGrantKeys.grant && gated) {
+          gated = false;
+          reading.resolve();
+          await answer.promise;
+        }
+        return backing.get(key);
+      },
+      set: (key, value, opts) => backing.set(key, value, opts),
+      delete: (key) => backing.delete(key),
+    };
+    const { connector, counts } = await makeTrackedConnector({ oauth: true });
+    await seedGrant(backing, { tokens: { access_token: "tok", token_type: "Bearer" } });
+    const context = { ...ctx(storage), requestScope: {} };
+    const first = connector.callTool("echo", { text: "x" }, context).then(
+      () => "ok",
+      (error: unknown) => error,
+    );
+    await reading.promise;
+    await connector.disconnectAuth!(context);
+    answer.resolve();
+    await expect(first).resolves.toMatchObject({ name: "AbortError" });
+    expect(counts).toEqual({ connect: 0, close: 0 });
+    await connector.closeScope!(context);
   });
 
   it("INV-7: refuses operations on a request scope that already closed, without connecting again", async () => {
@@ -908,6 +1180,33 @@ describe("downstream session termination", () => {
       await connector.closeScope!(context);
     },
   );
+
+  it("INV-7: a connect that fails after its session began fails without waiting for that session's DELETE", async () => {
+    const deleting = deferred<void>();
+    const releaseDelete = deferred<Response>();
+    const storage = memoryStorage();
+    const tokens = { access_token: "tok", token_type: "Bearer" };
+    await seedGrant(storage, { tokens });
+    const { connector, requests } = makeHttpDownstream({
+      sessionId: "failed-session",
+      oauth: true,
+      beforeInitialized: () => seedGrant(storage, { tokens }, "v3:replacement"),
+      onDelete: () => {
+        deleting.resolve();
+        return releaseDelete.promise;
+      },
+    });
+    const context = { ...ctx(storage), requestScope: {} };
+    const status = connector.status!(context);
+    await deleting.promise;
+    const termination = required(requests.find((request) => request.method === "DELETE"));
+    expect(termination).toMatchObject({ sessionId: "failed-session", abortedWhenIssued: false });
+    expect(await status).toMatchObject({ state: "auth_required" });
+    expect(termination.signal?.aborted).toBe(false);
+    releaseDelete.resolve(new Response(null, { status: 200 }));
+    await connector.closeScope!(context);
+    expect(requests.filter((request) => request.method === "DELETE")).toHaveLength(1);
+  });
 
   it.each(["owner", "rotation", "owner-defer"] as const)(
     "INV-7: deferred cleanup joins an already-started %s release",
@@ -1026,6 +1325,265 @@ describe("downstream session termination", () => {
     await closing;
     await connector.closeScope!(context);
     expect(requests.filter((r) => r.method === "DELETE").map((r) => r.sessionId)).toEqual(["held-session"]);
+  });
+
+  it("INV-7: a scope close waits for the session a connect it abandoned acquires while an earlier release is still running", async () => {
+    const replacing = deferred<void>();
+    const answerReplacement = deferred<void>();
+    const firstDelete = deferred<Response>();
+    const lateDeleting = deferred<void>();
+    let handshakes = 0;
+    const { connector, requests } = makeHttpDownstream({
+      credential: true,
+      sessionId: (initialize) => (initialize === 1 ? "first-session" : "late-session"),
+      beforeInitialize: async () => {
+        if (++handshakes !== 2) return;
+        replacing.resolve();
+        await answerReplacement.promise;
+      },
+      onDelete: (sessionId) => {
+        if (sessionId === "first-session") return firstDelete.promise;
+        lateDeleting.resolve();
+        return new Promise<Response>(() => {});
+      },
+    });
+    let secret = "first";
+    const context = {
+      ...ctx(),
+      requestScope: {},
+      credential: { get: async () => secret, getAll: async () => ({ value: secret }) },
+    };
+    await expect(connector.status!(context)).resolves.toEqual({ state: "ok" });
+    secret = "second";
+    const replacement = connector.status!(context);
+    await replacing.promise;
+    const closing = connector.closeScope!(context);
+    answerReplacement.resolve();
+    await lateDeleting.promise;
+    firstDelete.resolve(new Response(null, { status: 200 }));
+    await closing;
+    expect(requests.filter((request) => request.method === "DELETE").map((request) => request.sessionId)).toEqual([
+      "first-session",
+      "late-session",
+    ]);
+    const late = required(
+      requests.find((request) => request.method === "DELETE" && request.sessionId === "late-session"),
+    );
+    expect(late.signal!.aborted).toBe(true);
+    await expect(replacement).resolves.toMatchObject({ state: "error" });
+  });
+
+  it("INV-7: a later scope close joins the release of a session acquired after the first close settled", async () => {
+    const { server, clientTransport } = await connectServer();
+    closer = () => server.close();
+    const initializedSent = deferred<void>();
+    const handshakeReady = deferred<void>();
+    const terminating = deferred<void>();
+    let acquired = false;
+    const late = {
+      start: () => clientTransport.start(),
+      send: async (message: Parameters<Transport["send"]>[0]) => {
+        await clientTransport.send(message);
+        if ("method" in message && message.method === "notifications/initialized") {
+          initializedSent.resolve();
+          await handshakeReady.promise;
+          acquired = true;
+        }
+      },
+      close: () => clientTransport.close(),
+      get sessionId() {
+        return acquired ? "late-session" : undefined;
+      },
+      terminateSession: async () => {
+        if (!acquired) return;
+        terminating.resolve();
+        await new Promise<void>(() => {});
+      },
+    } as Transport & { terminateSession: () => Promise<void> };
+    for (const key of ["onclose", "onerror", "onmessage"] as const) {
+      Object.defineProperty(late, key, {
+        get: () => clientTransport[key],
+        set: (value) => {
+          clientTransport[key] = value as never;
+        },
+      });
+    }
+    const { logger, warnings } = spyLogger();
+    const connector = remoteMcp("down", {
+      url: "https://unused.example/mcp",
+      description: "Downstream",
+      versionNegotiation: "legacy",
+      _transportFactory: () => late,
+    });
+    const context = { ...ctx(), logger, requestScope: {} };
+    const status = connector.status!(context);
+    await initializedSent.promise;
+    await connector.closeScope!(context);
+    handshakeReady.resolve();
+    await terminating.promise;
+    const unacknowledged = () =>
+      warnings().filter((warning) => warning.includes("session termination was not acknowledged"));
+    expect(unacknowledged()).toEqual([]);
+    await connector.closeScope!(context);
+    expect(unacknowledged()).toHaveLength(1);
+    await expect(status).resolves.toMatchObject({ state: "error" });
+  });
+
+  it("INV-7: a handshake that completes after its scope closed publishes nothing and releases its session once", async () => {
+    const { server, clientTransport } = await connectServer();
+    closer = () => server.close();
+    const initializedSent = deferred<void>();
+    const handshakeReady = deferred<void>();
+    const terminating = deferred<void>();
+    let acquired = false;
+    let terminations = 0;
+    const late = {
+      start: () => clientTransport.start(),
+      send: async (message: Parameters<Transport["send"]>[0]) => {
+        await clientTransport.send(message);
+        if ("method" in message && message.method === "notifications/initialized") {
+          initializedSent.resolve();
+          await handshakeReady.promise;
+          acquired = true;
+        }
+      },
+      close: () => clientTransport.close(),
+      get sessionId() {
+        return acquired ? "late-session" : undefined;
+      },
+      terminateSession: async () => {
+        if (!acquired) return;
+        terminations++;
+        terminating.resolve();
+      },
+    } as Transport & { terminateSession: () => Promise<void> };
+    for (const key of ["onclose", "onerror", "onmessage"] as const) {
+      Object.defineProperty(late, key, {
+        get: () => clientTransport[key],
+        set: (value) => {
+          clientTransport[key] = value as never;
+        },
+      });
+    }
+    const storage = memoryStorage();
+    const connector = remoteMcp("down", {
+      url: "https://unused.example/mcp",
+      description: "Downstream",
+      versionNegotiation: "legacy",
+      _transportFactory: () => late,
+    });
+    const context = { ...ctx(storage), requestScope: {} };
+    const status = connector.status!(context);
+    await initializedSent.promise;
+    await connector.closeScope!(context);
+    handshakeReady.resolve();
+    await terminating.promise;
+    await expect(status).resolves.toMatchObject({ state: "error" });
+    await connector.closeScope!(context);
+    expect(await storage.list(negotiationKeys.family.prefixes[0]!)).toEqual([]);
+    expect(terminations).toBe(1);
+  });
+
+  it("INV-7: a listing whose scope closes during the handshake ends with that abandonment, not with the closed transport", async () => {
+    const { server, clientTransport } = await connectServer();
+    closer = () => server.close();
+    const initializing = deferred<void>();
+    const sent: string[] = [];
+    const unanswered = {
+      start: () => clientTransport.start(),
+      send: async (message: Parameters<Transport["send"]>[0]) => {
+        sent.push("method" in message ? message.method : "response");
+        if ("method" in message && message.method === "initialize") initializing.resolve();
+        else await clientTransport.send(message);
+      },
+      close: () => clientTransport.close(),
+    } as Transport;
+    for (const key of ["onclose", "onerror", "onmessage"] as const) {
+      Object.defineProperty(unanswered, key, {
+        get: () => clientTransport[key],
+        set: (value) => {
+          clientTransport[key] = value as never;
+        },
+      });
+    }
+    const connector = remoteMcp("down", {
+      url: "https://unused.example/mcp",
+      versionNegotiation: "legacy",
+      _transportFactory: () => unanswered,
+    });
+    const context = { ...ctx(), requestScope: {} };
+    const listing = connector.listTools(context).catch((error: unknown) => error);
+    await initializing.promise;
+    await connector.closeScope!(context);
+    expect(await listing).toMatchObject({
+      name: "ConnectorCallError",
+      code: "timeout",
+      message: expect.stringContaining("This operation was aborted"),
+    });
+    expect(sent).toEqual(["initialize"]);
+  });
+
+  it("INV-7: a scope close waits for a session acquired after it began while its own release is still running", async () => {
+    const { server, clientTransport } = await connectServer();
+    closer = () => server.close();
+    const initializedSent = deferred<void>();
+    const handshakeReady = deferred<void>();
+    const closingTransport = deferred<void>();
+    const transportClosed = deferred<void>();
+    const terminating = deferred<void>();
+    let acquired = false;
+    const late = {
+      start: () => clientTransport.start(),
+      send: async (message: Parameters<Transport["send"]>[0]) => {
+        await clientTransport.send(message);
+        if ("method" in message && message.method === "notifications/initialized") {
+          initializedSent.resolve();
+          await handshakeReady.promise;
+          acquired = true;
+        }
+      },
+      close: async () => {
+        closingTransport.resolve();
+        await transportClosed.promise;
+        await clientTransport.close();
+      },
+      get sessionId() {
+        return acquired ? "late-session" : undefined;
+      },
+      terminateSession: async () => {
+        if (!acquired) return;
+        terminating.resolve();
+        await new Promise<void>(() => {});
+      },
+    } as Transport & { terminateSession: () => Promise<void> };
+    for (const key of ["onclose", "onerror", "onmessage"] as const) {
+      Object.defineProperty(late, key, {
+        get: () => clientTransport[key],
+        set: (value) => {
+          clientTransport[key] = value as never;
+        },
+      });
+    }
+    const { logger, warnings } = spyLogger();
+    const connector = remoteMcp("down", {
+      url: "https://unused.example/mcp",
+      description: "Downstream",
+      versionNegotiation: "legacy",
+      _transportFactory: () => late,
+    });
+    const context = { ...ctx(), logger, requestScope: {} };
+    const status = connector.status!(context);
+    await initializedSent.promise;
+    const closing = connector.closeScope!(context);
+    await closingTransport.promise;
+    handshakeReady.resolve();
+    await terminating.promise;
+    transportClosed.resolve();
+    const unacknowledged = () =>
+      warnings().filter((warning) => warning.includes("session termination was not acknowledged"));
+    await closing;
+    expect(unacknowledged()).toHaveLength(1);
+    await expect(status).resolves.toMatchObject({ state: "error" });
   });
 
   it("INV-5 INV-7: a request a closed transport still issues never reaches fetch, and nothing it carries joins the sent set", async () => {
@@ -1723,7 +2281,7 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
         await connector.closeScope!(context);
       }
     };
-    return { state, store, connector, verdict, list };
+    return { state, store, connector, verdict, list, fetch };
   }
 
   it("INV-8: keeps a legacy verdict for six hours, then re-probes and adopts an upgraded server", async () => {
@@ -1748,6 +2306,48 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
     expect(await d.verdict()).toMatchObject({ prior: { kind: "modern" }, expiresAt: now + 300_000 });
   });
 
+  it("INV-9: a listing answered with input_required fails without sending it again", async () => {
+    const d = eraDownstream();
+    d.state.era = "modern";
+    d.state.override = (_request, body) =>
+      body?.method === "tools/list" && !d.state.methods.slice(0, -1).includes("tools/list")
+        ? Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { resultType: "input_required", requestState: "again" },
+          })
+        : undefined;
+    const context = { ...ctx(d.store), requestScope: {} };
+    try {
+      const outcome = await d.connector.listTools(context).then(
+        (tools) => tools.map((tool) => tool.name),
+        (error: unknown) => error,
+      );
+      expect(outcome).toBeInstanceOf(Error);
+      expect(d.state.methods.filter((method) => method === "tools/list")).toEqual(["tools/list"]);
+    } finally {
+      await d.connector.closeScope!(context);
+    }
+  });
+
+  it("INV-8: a legacy-mode connector's verdict is never read by the same server's auto-negotiating connector", async () => {
+    const d = eraDownstream();
+    d.state.era = "dual";
+    await d.list();
+    expect(d.state.methods[0]).toBe("server/discover");
+    const pinned = remoteMcp("notes", { url: "https://notes.test/mcp", fetch: d.fetch, versionNegotiation: "legacy" });
+    const context = { ...ctx(d.store), requestScope: {} };
+    d.state.methods.length = 0;
+    try {
+      await pinned.listTools(context);
+    } finally {
+      await pinned.closeScope!(context);
+    }
+    expect(d.state.methods[0]).toBe("initialize");
+    expect(await d.list()).toEqual(["read", "ask"]);
+    expect(d.state.methods).not.toContain("initialize");
+  });
+
   it("INV-8: a server that stops answering the legacy handshake is renegotiated in the same connect", async () => {
     const d = eraDownstream();
     await d.list();
@@ -1762,6 +2362,37 @@ describe("remoteMcp() negotiation verdict lifetimes", () => {
     expect(d.state.methods).not.toContain("server/discover");
     expect(d.state.methods).toContain("tools/call");
   });
+
+  it.each([
+    [400, true],
+    [499, true],
+    [401, false],
+    [403, false],
+    [429, false],
+    [500, false],
+    [399, false],
+  ] as const)(
+    "INV-8: a legacy verdict whose handshake is refused with HTTP %i renegotiates in the same connect: %s",
+    async (status, renegotiates) => {
+      const d = eraDownstream();
+      await d.list();
+      expect((await d.verdict())?.prior).toEqual({ kind: "legacy" });
+      d.state.era = "modern";
+      d.state.override = (_request, body) =>
+        body?.method === "initialize" ? new Response("refused", { status }) : undefined;
+      const listing = d.list();
+      if (renegotiates) {
+        await expect(listing).resolves.toEqual(["read", "ask"]);
+        expect(d.state.methods.slice(0, 2)).toEqual(["initialize", "server/discover"]);
+        expect(d.state.methods.filter((method) => method === "initialize")).toHaveLength(1);
+        expect((await d.verdict())?.prior.kind).toBe("modern");
+      } else {
+        await expect(listing).rejects.toBeDefined();
+        expect(d.state.methods).not.toContain("server/discover");
+        expect((await d.verdict())?.prior.kind).toBe("legacy");
+      }
+    },
+  );
 
   it("INV-8: a recognized modern error answered with HTTP 400 keeps the modern verdict and its connection", async () => {
     const d = eraDownstream();
