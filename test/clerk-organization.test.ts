@@ -199,6 +199,24 @@ describe("clerkAuth organization membership on MCP OAuth tokens", () => {
   });
 
   it.each([
+    ["a member whom the gate refuses", true, false, "gate_denied"],
+    ["a non-member whom the gate admits", false, true, "organization_membership_denied"],
+  ])("INV-4: membership and the gate each decide alone: %s", async (_name, member, admitted, reason) => {
+    if (member) members.add(`${ORG}/${ALICE}`);
+    oauth(jwt());
+    const gate = vi.fn(() => admitted);
+    const auth = orgAuth({ gate });
+    for (let request = 0; request < 2; request++) {
+      const result = await auth.authorize(mcp(), BASE);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.response.status).toBe(403);
+    }
+    expect(lookups()).toHaveLength(1);
+    expect(gate).toHaveBeenCalledTimes(member ? 1 : 0);
+    expect(denials(warn)[0]).toEqual({ reason });
+  });
+
+  it.each([
     ["a row for another user", () => Response.json({ data: [membershipRow(ORG, BOB)], total_count: 1 })],
     [
       "a row for another organization",

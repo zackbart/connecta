@@ -2411,8 +2411,9 @@ which declares `users.getUser` and the identity, name, and email fields
 Connecta uses, without importing the consumer's Clerk types.
 
 `allowedDomains` and `gate` share one cached verdict per user and `clerkAuth`
-instance: an admission for 60 seconds, a refusal for 30, so a user either
-starts refusing is refused within 60 seconds, subject to the clock rules below.
+instance: an admission for 60 seconds, a refusal for 30, so a user whom `gate`
+starts refusing, or whose verified primary email leaves `allowedDomains`, is
+refused within 60 seconds, subject to the clock rules below.
 A newer verdict is never replaced by an older one, and `gate` admits only by
 returning `true`.
 
@@ -2422,7 +2423,8 @@ are still inside their lifetime when the lookup ends, and served only while
 both are and read finite numbers; one found expired stays expired. On Node,
 `performance.now()` is monotonic, so while the host is awake an answer is never
 served more than its lifetime after its lookup began, whatever the wall clock
-does; a suspend pauses that clock, and the wall clock ends the answer instead.
+does; a suspend pauses that clock, and the wall clock ends the answer instead
+unless it also steps back across the suspend.
 On Cloudflare Workers it follows the wall clock, so a backward step of the
 platform clock can extend a cached answer by up to the step's size.
 
