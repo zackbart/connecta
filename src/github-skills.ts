@@ -762,11 +762,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           });
         }
 
-        function storedSnapshot(
-          prefix: string,
-          guard: TokenGuard | undefined,
-          vouches: (pointer: Pointer) => boolean,
-        ) {
+        function storedSnapshot(prefix: string, guard: TokenGuard | undefined, vouches: (pointer: Pointer) => boolean) {
           return Effect.gen(function* () {
             const { pointer } = yield* readPointer(prefix);
             if (!pointer || (!guard && !vouches(pointer))) return undefined;
@@ -1253,7 +1249,8 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               let vetting: Result.Result<Pointer, SyncFailure> | undefined;
               const vetted = (stored: Pointer) =>
                 Effect.gen(function* () {
-                  if (!vetting) vetting = yield* Effect.result(guard ? vet(prefix, stored, guard) : Effect.succeed(stored));
+                  if (!vetting)
+                    vetting = yield* Effect.result(guard ? vet(prefix, stored, guard) : Effect.succeed(stored));
                   return vetting;
                 });
               const keep = (stored: Pointer) =>
@@ -1310,9 +1307,7 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
                 current.pointer && !current.pointer.repair && Date.now() - current.pointer.checkedAt < config.freshMs;
               if (heldUntil > Date.now() || fresh) {
                 yield* release;
-                return current.pointer
-                  ? yield* servable(current.pointer)
-                  : yield* Effect.fail(failure("rate_limited"));
+                return current.pointer ? yield* servable(current.pointer) : yield* Effect.fail(failure("rate_limited"));
               }
               const outcome = yield* Effect.result(check(current.raw, current.pointer));
               if (Result.isSuccess(outcome)) {

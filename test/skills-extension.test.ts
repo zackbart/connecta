@@ -4112,7 +4112,10 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
       return JSON.stringify({ code: (error as { code?: unknown }).code, message: String(error) });
     }
   };
-  const outputs = async (t: Awaited<ReturnType<typeof githubDeployment>>, registry: ReturnType<typeof makeRegistry>) => {
+  const outputs = async (
+    t: Awaited<ReturnType<typeof githubDeployment>>,
+    registry: ReturnType<typeof makeRegistry>,
+  ) => {
     const reader = t.read(registry);
     const page = await reader.list().catch(() => undefined);
     const uris = new Set([RELEASE_URI]);
@@ -4139,7 +4142,8 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
       ["fresh isolate", t.isolate()],
     ] as const) {
       const collected = await outputs(t, registry);
-      for (const [index, output] of collected.entries()) expect(output, `${process} output ${index}`).not.toContain(ROTATED);
+      for (const [index, output] of collected.entries())
+        expect(output, `${process} output ${index}`).not.toContain(ROTATED);
     }
     expect((await t.stored()).values.join("\n")).not.toContain(ROTATED);
   });
@@ -4248,6 +4252,19 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
         expect(output, `${process} output ${index}`).not.toContain(ROTATED);
     }
     expect((await t.stored()).values.join("\n")).not.toContain(ROTATED);
+  });
+
+  it("checks a fresh tokenIdentity snapshot another process checked under a different token before serving it", async () => {
+    const t = await githubDeployment({ token: () => TOKEN, tokenIdentity: IDENTITY });
+    await t.fixture.commit(monorepo());
+    expect(await t.names()).toEqual(TEAM);
+    t.advance(301);
+    await t.fixture.commit(holding(TOKEN));
+    const other = t.isolate({ token: () => OTHER, tokenIdentity: IDENTITY });
+    expect((await outputs(t, other)).join("\n")).toContain(TOKEN);
+    const collected = await outputs(t, t.root);
+    for (const [index, output] of collected.entries()) expect(output, `output ${index}`).not.toContain(TOKEN);
+    expect((await t.stored()).values.join("\n")).not.toContain(TOKEN);
   });
 
   it("records the current token's digest on a clean tokenIdentity snapshot stored without one, once", async () => {
