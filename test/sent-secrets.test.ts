@@ -417,6 +417,7 @@ describe("call-scoped sent credentials", () => {
           recursive({ properties: { code: { $ref: "#/$defs/missing" } } }),
           recursive({ properties: { properties: { type: "object", writeOnly: true } } }),
           recursive({ dependencies: { title: { writeOnly: "true" } } }),
+          recursive({ allOf: [{ $ref: "#/$defs" }], $defs: { writeOnly: true } }),
         ];
         for (const schema of marked) {
           const name = JSON.stringify(schema);
@@ -440,6 +441,82 @@ describe("call-scoped sent credentials", () => {
           argsRedacted: true,
         });
         expect(secrets.redact(`saved ${pin} as ${label}`)).toBe(`saved [redacted] as ${label}`);
+      });
+
+      it("tests every node inside a nested $id resource, where a pointer resolves against that resource", () => {
+        const resource = (writeOnly: boolean) =>
+          ({
+            type: "object",
+            $defs: {},
+            properties: {
+              title: { type: "string" },
+              note: { type: "string" },
+              pin: { $id: "urn:connecta-test:pin", $defs: { writeOnly }, allOf: [{ $ref: "#/$defs" }] },
+            },
+          }) as JsonSchema;
+        expect(echoedCallArgs(args, resource(true))).toEqual({ argsRedacted: true });
+        expect(redacted(resource(true))).toBe('Created "[redacted]" with [redacted]');
+        expect(registered(args, resource(true))).toEqual({ title: true, note: true });
+        expect(echoedCallArgs(args, resource(false))).toEqual({ argsRedacted: true });
+        expect(redacted(resource(false))).toBe(output);
+        expect(registered(args, resource(false))).toEqual({ title: false, note: false });
+      });
+
+      it("treats any object holding $id, a name map included, as a nested resource whose every node counts", () => {
+        const dependencies = (writeOnly: boolean) =>
+          recursive({
+            dependencies: { $id: "urn:connecta-test:dependencies", $defs: { properties: { writeOnly } } },
+          });
+        expect(echoedCallArgs(args, dependencies(true))).toEqual({ argsRedacted: true });
+        expect(redacted(dependencies(true))).toBe('Created "[redacted]" with [redacted]');
+        expect(registered(args, dependencies(true))).toEqual({ title: true, note: true });
+        expect(redacted(dependencies(false))).toBe(output);
+        expect(registered(args, dependencies(false))).toEqual({ title: false, note: false });
+      });
+    });
+
+    describe("a reference whose pointer passes through a nested $id resource", () => {
+      const args = { pin: "pin-private-0001", label: "label-public-0002" };
+
+      it("withholds and registers a field whose reference passes through a nested $id resource", () => {
+        const schema = {
+          type: "object",
+          $defs: {
+            code: { type: "string" },
+            vault: {
+              $id: "urn:connecta-test:vault",
+              $defs: { code: { type: "string", writeOnly: true } },
+              properties: { pin: { $ref: "#/$defs/code" } },
+            },
+          },
+          properties: { pin: { $ref: "#/$defs/vault/properties/pin" }, label: { type: "string" } },
+        } as JsonSchema;
+        expect(echoedCallArgs(args, schema)).toEqual({ argsRedacted: true });
+        expect(registered(args, schema)).toEqual({ pin: true, label: true });
+      });
+
+      it("still follows a pointer under a root $id, or one that ends at or above a nested $id", () => {
+        const rooted = {
+          $id: "urn:connecta-test:root",
+          $defs: { code: { type: "string", writeOnly: true } },
+          properties: { pin: { $ref: "#/$defs/code" }, label: { type: "string" } },
+        } as JsonSchema;
+        expect(echoedCallArgs(args, rooted)).toEqual({ args: { label: args.label }, argsRedacted: true });
+        expect(registered(args, rooted)).toEqual({ pin: true, label: false });
+        const holding = (pointer: string) =>
+          ({
+            $defs: {
+              wrapper: {
+                type: "object",
+                properties: { inner: { $id: "urn:connecta-test:inner", type: "string" } },
+              },
+            },
+            properties: { pin: { $ref: pointer }, label: { type: "string" } },
+          }) as JsonSchema;
+        for (const pointer of ["#/$defs/wrapper", "#/$defs/wrapper/properties/inner"]) {
+          expect(echoedCallArgs(args, holding(pointer)), pointer).toEqual({ argsRedacted: true });
+          expect(registered(args, holding(pointer)), pointer).toEqual({ pin: false, label: false });
+        }
       });
     });
 
@@ -482,6 +559,25 @@ describe("call-scoped sent credentials", () => {
           { properties: fields, propertyNames: { writeOnly: "true" } },
           { properties: fields, dependentSchemas: { token: { writeOnly: "true" } } },
           { oneOf: [{ $id: "urn:connecta-test:input", properties: fields }] },
+          { properties: fields, $defs: { other: { $id: "urn:connecta-test:other", type: "string" } } },
+          { properties: fields, patternProperties: { $id: "urn:connecta-test:pattern" } },
+          {
+            $defs: {
+              y: {},
+              x: { $id: "urn:connecta-test:x", $defs: { y: { writeOnly: true } }, allOf: [{ $ref: "#/$defs/y" }] },
+            },
+            allOf: [{ $ref: "#/$defs/x/allOf/0" }],
+            properties: fields,
+          },
+          { not: { writeOnly: "true" }, properties: fields },
+          // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema keyword, not a promise method.
+          { if: {}, then: { $dynamicRef: "#input" }, properties: fields },
+          { dependencies: { token: { writeOnly: "true" } }, properties: fields },
+          { dependentSchemas: "token", properties: fields },
+          { allOf: [1], properties: fields },
+          { allOf: {}, properties: fields },
+          { not: [{}], properties: fields },
+          { else: [{ type: "object" }], properties: fields },
         ] as JsonSchema[];
         for (const schema of unplacedRoots) {
           const name = JSON.stringify(schema);
@@ -495,6 +591,37 @@ describe("call-scoped sent credentials", () => {
           ]);
         }
       });
+
+      it("registers each value of a call whose schema holds a very long branch list", () => {
+        const schema = { type: "object", allOf: Array.from({ length: 150_000 }, () => ({})), properties: fields };
+        let result: string[] = [];
+        expect(() => {
+          result = redactions(schema);
+        }).not.toThrow();
+        expect(result).toEqual([
+          "[redacted]",
+          "[redacted]",
+          "token",
+          "description",
+          "Updated description for [redacted]",
+        ]);
+      });
+    });
+
+    it("leaves no remembered answer when reading a schema throws", () => {
+      const args = { pin: "pin-private-0001", label: "label-public-0002" };
+      let unavailable = true;
+      const schema = { type: "object" } as Record<string, unknown>;
+      Object.defineProperty(schema, "properties", {
+        enumerable: true,
+        get: () => {
+          if (unavailable) throw new Error("schema unavailable");
+          return { pin: secret, label: { type: "string" } };
+        },
+      });
+      expect(() => registered(args, schema)).toThrow("schema unavailable");
+      unavailable = false;
+      expect(registered(args, schema)).toEqual({ pin: true, label: false });
     });
 
     it("walks a schema object once across calls, and never answers for one schema object from another", () => {
@@ -521,6 +648,22 @@ describe("call-scoped sent credentials", () => {
       expect(reads.size).toBe(5);
       reads.clear();
       expect(registered(args, schema)).toEqual({ title: false, pin: false });
+      expect([...reads.values()]).toEqual([]);
+
+      const unplaceable = counted({
+        type: "object",
+        properties: { title: { type: "string" }, pin: { type: "string", writeOnly: "true" } },
+      }) as JsonSchema;
+      const fallback = () => {
+        const secrets = new SentSecrets();
+        secrets.arguments(args, unplaceable);
+        return [args.title, args.pin, "title", "pin"].map((text) => secrets.redact(text));
+      };
+      reads.clear();
+      expect(fallback()).toEqual(["[redacted]", "[redacted]", "title", "pin"]);
+      expect(reads.size).toBe(4);
+      reads.clear();
+      expect(fallback()).toEqual(["[redacted]", "[redacted]", "title", "pin"]);
       expect([...reads.values()]).toEqual([]);
 
       const pairs = (): [JsonSchema, Record<string, boolean>][] => [
