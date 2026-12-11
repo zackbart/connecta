@@ -2472,7 +2472,7 @@ describe("the sent-secret set's methods and exported functions", () => {
     const unicode = "ä123é567ï9ABñDEF";
     const cases: [credential: string, content: Uint8Array][] = [
       [CREDENTIAL, latin(`raw ${CREDENTIAL} .`)],
-      [unicode, utf8(`x${unicode}`)],
+      [unicode, utf8(`xy${unicode}`)],
       [CREDENTIAL, latin(btoa(`xy${CREDENTIAL}`))],
       ["QUJDREVGR0hJSktM", latin("ABCDEFGHIJKL")],
     ];
@@ -2523,9 +2523,23 @@ describe("the sent-secret set's methods and exported functions", () => {
 
   it("checks text pieces joined under payload rules, replacing a match in every piece it touches", () => {
     const secrets = credentialAnd(SHORT);
-    expect(secrets.parts([`a ${CREDENTIAL.slice(0, 9)}`, `${CREDENTIAL.slice(9)} b`, `c ${SHORT} d`, "plain"])).toEqual(
-      ["a [redacted]", "[redacted] b", "c [redacted] d", "plain"],
-    );
+    const pieces = [
+      `a ${CREDENTIAL.slice(0, 7)}`,
+      CREDENTIAL.slice(7, 14),
+      CREDENTIAL.slice(14, 21),
+      `${CREDENTIAL.slice(21)} b`,
+      `c ${SHORT} d`,
+      "plain",
+    ];
+    expect(pieces.slice(0, 4).map((piece) => secrets.parts([piece])[0])).toEqual(pieces.slice(0, 4));
+    expect(secrets.parts(pieces)).toEqual([
+      "a [redacted]",
+      "[redacted]",
+      "[redacted]",
+      "[redacted] b",
+      "c [redacted] d",
+      "plain",
+    ]);
   });
 
   it("withholds a bounded read's tail that begins a form, from one shared unit, a longer form around a complete one, or a cut escape", () => {
@@ -2608,6 +2622,27 @@ describe("the sent-secret set's methods and exported functions", () => {
     let copy: unknown;
     expect(() => (copy = secrets.redactFrozen(echoed))).not.toThrow();
     expect(copy).toEqual({ text: "x [redacted]", stubborn: { kept: 1 } });
+  });
+
+  it("leaves a value unmarked when its walk writes the memo or mints a state", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const walk = vi.spyOn(internals(secrets), "project");
+    const blob = btoa("a".repeat(3072));
+    expect(blob).toHaveLength(4096);
+    const declared = Object.freeze({ uri: "file:///a", blob });
+    let mints = 0;
+    const child = new Proxy(Object.freeze({ text: "ordinary" }), {
+      isExtensible(target) {
+        if (mints++ === 0) secrets.mintedState("minted-during-walk");
+        return Reflect.isExtensible(target);
+      },
+    });
+    const minting = Object.freeze({ child });
+    for (const value of [declared, minting]) {
+      for (let pass = 0; pass < 3; pass++) expect(secrets.redact(value)).toBe(value);
+      expect(walk.mock.calls.filter(([root]) => root === value)).toHaveLength(2);
+    }
   });
 
   it("gives an upstream request one set, which takes in a set passed for it", async () => {
@@ -2714,6 +2749,12 @@ describe("the sent-secret set's methods and exported functions", () => {
     sentSecretsFor(bare).add(CREDENTIAL);
     expect(requestSentSecrets(bare)).toBe(sentSecretsForRequest(bare));
     expect(redactSentSecrets(bare, `x ${CREDENTIAL}`)).toBe("x [redacted]");
+    const late = context();
+    sentSecretsFor(late).add(CREDENTIAL);
+    const lateScope = {};
+    Object.assign(late, { requestScope: lateScope });
+    expect(requestSentSecrets(late)).toBe(sentSecretsForRequest(lateScope));
+    expect(sentSecretsForRequest(lateScope).text(`x ${CREDENTIAL}`)).toBe("x [redacted]");
   });
 
   it("refuses a whole catalog whose tool name a credential changes, and checks the rest for credentials alone", async () => {
@@ -2783,6 +2824,7 @@ describe("the sent-secret set's methods and exported functions", () => {
     for (const value of [undefined, "", "12345678"]) check(value, logger);
     expect(warn).not.toHaveBeenCalled();
     check("1234567", logger);
+    expect(warn).toHaveBeenCalledOnce();
     check("123", logger);
     expect(warn.mock.calls).toEqual([
       [
