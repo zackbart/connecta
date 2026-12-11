@@ -1708,3 +1708,177 @@ describe("call-scoped sent credentials", () => {
     await expect(connector.callTool("read", {}, separate)).rejects.toThrow(SECRET);
   });
 });
+
+describe("INV-5: what a sent request registers", () => {
+  const CURSOR = "CURSOR-public-0001";
+  const withKey = (name: string) => {
+    const secrets = new SentSecrets();
+    secrets.request(`https://api.example.com/items?${name}=${CURSOR}&api_key=${encodeURIComponent(SECRET)}`);
+    return secrets;
+  };
+
+  it.each([
+    ["page_token"],
+    ["pageToken"],
+    ["PAGETOKEN"],
+    ["next_page_token"],
+    ["nextPageToken"],
+    ["next_token"],
+    ["nextToken"],
+    ["continuation_token"],
+    ["continuationToken"],
+    ["sync_token"],
+    ["syncToken"],
+  ])("keeps a %s query value public, as the cursor the agent pages with", (name) => {
+    expect(withKey(name).text(`next ${CURSOR} after ${SECRET}`)).toBe(`next ${CURSOR} after [redacted]`);
+  });
+
+  it.each([["x_page_token"], ["page_token_2"], ["my_sync_token"], ["nextsync_token"], ["refresh_token"]])(
+    "matches a %s query value, whose name only resembles a cursor's",
+    (name) => {
+      expect(withKey(name).text(`next ${CURSOR} after ${SECRET}`)).toBe("next [redacted] after [redacted]");
+    },
+  );
+
+  it("registers each secret an OAuth token request sends as form data, from a string or URLSearchParams body", () => {
+    const fields = {
+      client_secret: "cs-alpha-91827364",
+      password: "pw-bravo-55443322",
+      refresh_token: "rt-charlie-77889900",
+      code: "code-delta-13572468",
+      client_assertion: "ca-echo-24681357",
+      scope: "scope-public-80706050",
+    };
+    for (const body of [new URLSearchParams(fields), new URLSearchParams(fields).toString()]) {
+      const secrets = new SentSecrets();
+      secrets.request("https://auth.example.com/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body,
+      });
+      expect(Object.values(fields).map((value) => secrets.text(`echo ${value}`)), typeof body).toEqual([
+        "echo [redacted]",
+        "echo [redacted]",
+        "echo [redacted]",
+        "echo [redacted]",
+        "echo [redacted]",
+        `echo ${fields.scope}`,
+      ]);
+    }
+  });
+
+  it("registers a Request without reading its body stream or cloning it", async () => {
+    const clone = vi.spyOn(Request.prototype, "clone");
+    const request = new Request(`https://api.example.com/upload?api_key=${encodeURIComponent(SECRET)}`, {
+      method: "POST",
+      headers: { authorization: "Bearer header-token-0123456789", "content-type": "text/plain" },
+      body: "payload-body-0001",
+    });
+    const secrets = new SentSecrets();
+    secrets.request(request);
+    expect(clone).not.toHaveBeenCalled();
+    expect(request.bodyUsed).toBe(false);
+    expect(secrets.text(`${SECRET} header-token-0123456789 payload-body-0001`)).toBe(
+      "[redacted] [redacted] payload-body-0001",
+    );
+    expect(await request.text()).toBe("payload-body-0001");
+  });
+
+  describe("a Basic header's username", () => {
+    const USER = "client-identifier-0001";
+    const sent = (password: string) => {
+      const secrets = new SentSecrets();
+      secrets.header(`Basic ${btoa(`${USER}:${password}`)}`);
+      return secrets;
+    };
+
+    it("is matched whole only beside a password of eight units or more", () => {
+      const secrets = sent("pw-01234");
+      expect(secrets.text(`whole ${USER}`)).toBe("whole [redacted]");
+      expect(secrets.text(`part ${USER.slice(2, 14)}:`)).toBe(`part ${USER.slice(2, 14)}:`);
+      expect(secrets.text("pass pw-01234")).toBe("pass [redacted]");
+    });
+
+    it.each([["pw-0123"], ["x"], [""]])("is a credential, matched by its parts, beside the password %j", (password) => {
+      const secrets = sent(password);
+      expect(secrets.text(`part ${USER.slice(2, 14)}:`)).toBe("part [redacted]:");
+    });
+
+    it("is a credential, matched by its parts, when the value holds no password", () => {
+      const secrets = new SentSecrets();
+      secrets.header(`Basic ${btoa(USER)}`);
+      expect(secrets.text(`part ${USER.slice(2, 14)}`)).toBe("part [redacted]");
+    });
+
+    it("leaves a value that is not base64 registered as sent, without throwing", () => {
+      const secrets = new SentSecrets();
+      const value = "Basic not*base64*credential-0001";
+      expect(() => secrets.header(value)).not.toThrow();
+      expect(secrets.text(`echo ${value}`)).toBe("echo Basic [redacted]");
+    });
+  });
+});
+
+describe("INV-5: a credential's registered forms", () => {
+  const VALUE = "ab cd/ef gh/ij?k";
+  const credential = () => {
+    const secrets = new SentSecrets();
+    secrets.add(VALUE);
+    return secrets;
+  };
+  const base64url = (text: string) => btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+  it("matches the value in place as sent, form-encoded, URI-encoded and in base64 and base64url", () => {
+    const forms = [
+      VALUE,
+      "ab+cd%2Fef+gh%2Fij%3Fk",
+      "ab%20cd%2Fef%20gh%2Fij%3Fk",
+      "ab%20cd/ef%20gh/ij?k",
+      "YWIgY2QvZWYgZ2gvaWo/aw==",
+      "YWIgY2QvZWYgZ2gvaWo_aw",
+    ];
+    expect(forms.slice(1)).toEqual([
+      new URLSearchParams({ v: VALUE }).toString().slice(2),
+      encodeURIComponent(VALUE),
+      encodeURI(VALUE),
+      btoa(VALUE),
+      base64url(VALUE),
+    ]);
+    const secrets = credential();
+    expect(forms.map((form) => secrets.text(`<${form}>`))).toEqual(forms.map(() => "<[redacted]>"));
+  });
+
+  it("matches the value framed as Bearer or token, keeping the framing's base64 units", () => {
+    const secrets = credential();
+    const framed = [`Bearer ${VALUE}`, `token ${VALUE}`];
+    const forms = framed.flatMap((text) => [btoa(text), base64url(text)]);
+    expect(forms.map((form) => secrets.text(`<${form}>`))).toEqual([
+      "<QmVhcmVyI[redacted]>",
+      "<QmVhcmVyI[redacted]>",
+      "<dG9rZW4g[redacted]>",
+      "<dG9rZW4g[redacted]>",
+    ]);
+    expect(framed.map((text) => secrets.text(`<${text}>`))).toEqual(["<[redacted]>", "<[redacted]>"]);
+  });
+
+  it("indexes no run that starts inside the public framing, in any form", () => {
+    const secrets = credential();
+    const shared = VALUE.slice(0, 7);
+    const publics = [
+      `Bearer ${shared}X-public-0001`,
+      `token ${shared}X-public-0001`,
+      `Bearer%20${encodeURIComponent(shared).slice(0, 7)}X-public-0001`,
+      `Bearer+${encodeURIComponent(shared).slice(0, 7)}X-public-0001`,
+      `token%20${encodeURIComponent(shared).slice(0, 7)}X-public-0001`,
+    ];
+    expect(publics.map((text) => secrets.text(`<${text}>`))).toEqual(publics.map((text) => `<${text}>`));
+    expect(secrets.text(`<Bearer ${VALUE.slice(0, 8)}X-public-0001>`)).toBe("<[redacted]X-public-0001>");
+  });
+
+  it("starts a base64 framing's runs at its last unit that encodes only framing", () => {
+    const secrets = credential();
+    const encoded = btoa(`Bearer ${VALUE}`);
+    expect(secrets.text(`<${encoded.slice(9, 17)}>`)).toBe("<[redacted]>");
+    expect(secrets.text(`<${encoded.slice(8, 16)}>`)).toBe(`<${encoded.slice(8, 16)}>`);
+  });
+});
