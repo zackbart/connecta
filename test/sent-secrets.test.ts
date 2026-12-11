@@ -1998,3 +1998,37 @@ describe("INV-5: a private value the set cannot register withholds what could ho
     });
   });
 });
+
+describe("INV-5: the fragment index's capacity", () => {
+  const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const noise = (length: number) => {
+    let seed = 12_345;
+    const units: string[] = [];
+    for (let index = 0; index < length; index++) {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+      units.push(ALPHABET[(seed >>> 16) % 62]!);
+    }
+    return units.join("");
+  };
+  const LEAVES = ["1234567", "ordinary", "ordinary public text"];
+
+  it("indexes 524,288 distinct eight-unit runs, and withholds every run of eight once a set holds one more", () => {
+    const credential = `Z${noise(100_963)}`;
+    const full = new SentSecrets();
+    full.add(credential);
+    for (const mode of ["payload", "envelope"] as const)
+      expect(LEAVES.map((leaf) => full.redact(leaf, mode))).toEqual(LEAVES);
+    const over = new SentSecrets();
+    over.add(credential);
+    over.arguments({ v: credential.slice(45, 53) }, { type: "object", properties: { v: { writeOnly: true } } });
+    for (const mode of ["payload", "envelope"] as const)
+      expect(LEAVES.map((leaf) => over.redact(leaf, mode))).toEqual(["1234567", "[redacted]", "[redacted]"]);
+  });
+
+  it("stores a repeated run once, so a self-similar credential stays indexed", () => {
+    const secrets = new SentSecrets();
+    secrets.add("Zq".repeat(65_536));
+    expect(LEAVES.map((leaf) => secrets.redact(leaf))).toEqual(LEAVES);
+    expect(secrets.redact(`<${"Zq".repeat(4)}>`)).toBe("<[redacted]>");
+  });
+});
