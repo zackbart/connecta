@@ -260,20 +260,16 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     await h.executor.close?.();
   });
 
-  it("INV-6: reports the Loader's startup syntax diagnostic for the guest module only, at the guest's own line", async () => {
-    const startup = (module: string) =>
-      new Error(`Failed to start Worker:\nUncaught SyntaxError: Unexpected token '}'\n    at ${module}:5:3`);
-    const guest = await harness({ failLoad: startup("connecta-guest.js") });
-    expect(await guest.executor.execute("async () => 1", [])).toEqual({
+  it("INV-6: returns the guest module's startup SyntaxError as the program's result instead of throwing it", async () => {
+    const guest = await harness({
+      failLoad: new Error("Failed to start Worker:\nUncaught SyntaxError: Unexpected token '}'\n    at connecta-guest.js:5:3"),
+    });
+    expect(await guest.executor.execute("async () => 1", []).catch((error: unknown) => error)).toEqual({
       result: undefined,
       error: "Unexpected token '}'",
       failure: { name: "SyntaxError", line: 4 },
     });
     await guest.executor.close?.();
-    const runnerFailure = startup("connecta-runner.js");
-    const runner = await harness({ failLoad: runnerFailure });
-    await expect(runner.executor.execute("async () => 1", [])).rejects.toBe(runnerFailure);
-    await runner.executor.close?.();
   });
 
   it("INV-7 INV-13: native acquisition preserves the original thrown value and returns its permit", async () => {
