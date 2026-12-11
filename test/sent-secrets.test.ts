@@ -21,7 +21,7 @@ import { CredentialVault } from "../src/credentials.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { scopes } from "../src/storage/keys.js";
 import { seedGrant } from "./fixtures/oauth.js";
-import type { Connector, ConnectorContext, Executor } from "../src/types.js";
+import type { Connector, ConnectorContext, Executor, JsonSchema } from "../src/types.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { modernRequest } from "./fixtures/client-identity.js";
@@ -204,6 +204,68 @@ describe("call-scoped sent credentials", () => {
     expect(redacted.cased).toEqual({ "[redacted]": 1 });
     const rest = JSON.stringify(redacted).replaceAll(`"${key}":`, "").replaceAll(`\\"${key}\\":`, "");
     expect(rest).not.toContain(key);
+  });
+
+  describe("INV-5: the private call arguments output redaction registers", () => {
+    const secret = { type: "string", writeOnly: true };
+    const registered = (args: Record<string, string>, schema: JsonSchema) => {
+      const secrets = new SentSecrets();
+      secrets.arguments(args, schema);
+      return Object.fromEntries(Object.entries(args).map(([name, value]) => [name, secrets.redact(value) !== value]));
+    };
+
+    it("registers a field private in any alternative, and no field public in all of them", () => {
+      const args = { alpha: "alpha-private-0001", bravo: "bravo-private-0002", charlie: "charlie-public-0003" };
+      for (const keyword of ["oneOf", "anyOf"])
+        expect(
+          registered(args, { [keyword]: [{ properties: { alpha: secret } }, { properties: { bravo: secret } }] }),
+          keyword,
+        ).toEqual({ alpha: true, bravo: true, charlie: false });
+    });
+
+    it("never compiles a public-only schema, whatever its size, and registers everything when a private one cannot compile", () => {
+      const wide = Object.fromEntries(Array.from({ length: 4096 }, (_, i) => [`p${i}`, { type: "string" }]));
+      const args = { p0: "public-value-0001", pin: "pin-private-0002" };
+      expect(registered(args, { properties: wide })).toEqual({ p0: false, pin: false });
+      expect(registered(args, { properties: { ...wide, pin: secret } })).toEqual({ p0: true, pin: true });
+    });
+
+    it("finds a private annotation that only a definition holds", () => {
+      const args = { pin: "pin-private-0001", label: "label-public-0002" };
+      expect(
+        registered(args, { $defs: { pin: secret }, properties: { pin: { $ref: "#/$defs/pin" }, label: {} } }),
+      ).toEqual({ pin: true, label: false });
+    });
+
+    it("registers every submitted value when a private annotation exists but its location cannot be resolved", () => {
+      const args = { pin: "pin-private-0001", label: "label-public-0002" };
+      expect(registered(args, { properties: { pin: secret, label: { $dynamicRef: "#node" } } })).toEqual({
+        pin: true,
+        label: true,
+      });
+    });
+
+    it("reads each schema object once, through a shared definition and a cycle", () => {
+      const reads = new Map<object, number>();
+      const readOnce = <T extends object>(target: T): T =>
+        new Proxy(target, {
+          ownKeys(object) {
+            const count = (reads.get(object) ?? 0) + 1;
+            reads.set(object, count);
+            if (count > 1) throw new Error("schema object read twice");
+            return Reflect.ownKeys(object);
+          },
+        });
+      const labelSchema = { type: "string" };
+      const label = readOnce(labelSchema);
+      const node: Record<string, unknown> = { type: "object" };
+      const cyclic = readOnce(node);
+      node["properties"] = readOnce({ self: cyclic, again: cyclic, first: label, second: label });
+      const args = { first: "first-public-0001", second: "second-public-0002" };
+      expect(registered(args, cyclic as JsonSchema)).toEqual({ first: false, second: false });
+      expect(reads.get(labelSchema)).toBe(1);
+      expect(reads.get(node)).toBe(1);
+    });
   });
 
   describe("INV-5: a walk repeats unless its object, set, revision and mode are all unchanged", () => {

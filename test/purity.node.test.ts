@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { GUEST_FUNCTIONS } from "../src/guest-functions.js";
 import { required } from "./helpers.js";
 
 // Guardrail: the main entry (src/index.ts) must stay Workers-clean and free of
@@ -238,6 +239,28 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       }
     }
   });
+
+  it("keeps the guest function list import-free data with no implementation", () => {
+    const file = join(SRC, "guest-functions.ts");
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ESNext, true);
+    const modules: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier)
+        modules.push(node.getText(source));
+      else if (
+        ts.isImportEqualsDeclaration(node) ||
+        ts.isImportTypeNode(node) ||
+        (ts.isCallExpression(node) &&
+          (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+            (ts.isIdentifier(node.expression) && node.expression.text === "require")))
+      )
+        modules.push(node.getText(source));
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(modules).toEqual([]);
+    expect(JSON.parse(JSON.stringify(GUEST_FUNCTIONS))).toStrictEqual(GUEST_FUNCTIONS);
+  });
 });
 
 // Effect is the core's implementation, never its API, and never a license to
@@ -417,6 +440,31 @@ describe("QuickJS child import purity", () => {
       for (const forbidden of ["invocation.ts", "agent-routes.ts", "server.ts", "registry.ts", "catalog-service.ts"])
         expect(graph.has(join(SRC, forbidden)), forbidden).toBe(false);
     }
+  });
+});
+
+describe("history-only activity values", () => {
+  it("spells batch_call, resume_execution, paused and approved only where a stored row is typed, checked or shown", () => {
+    const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter(
+      (file) => file.endsWith(".ts") && !/^providers\/|generated\.ts$/.test(file),
+    );
+    const spelled: Record<string, Record<string, number>> = {};
+    for (const literal of ["batch_call", "resume_execution", "paused", "approved"])
+      for (const file of files) {
+        const count = readFileSync(join(SRC, file), "utf8").split(`"${literal}"`).length - 1;
+        if (count) (spelled[literal] ??= {})[`src/${file}`] = count;
+      }
+    expect(spelled).toEqual({
+      batch_call: { "src/activity.ts": 1, "src/operator-record.ts": 1 },
+      resume_execution: { "src/activity.ts": 1, "src/operator-record.ts": 1 },
+      paused: { "src/activity.ts": 1, "src/operator-ui/view.ts": 1, "src/routes/ui-config.ts": 1 },
+      approved: {
+        "src/activity.ts": 1,
+        "src/operator-ui/app/pages/activity.ts": 1,
+        "src/operator-ui/view.ts": 1,
+        "src/routes/ui-config.ts": 1,
+      },
+    });
   });
 });
 

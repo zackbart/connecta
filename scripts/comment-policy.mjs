@@ -552,14 +552,9 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
 
 export const PENDING = [
   "src/access-tokens.ts",
-  "src/activity.ts",
-  "src/agent-routes.ts",
-  "src/argument-redaction.ts",
   "src/auth/static-oauth.ts",
-  "src/branding.ts",
   "src/call-admission.ts",
   "src/catalog-service.ts",
-  "src/connector-caller.ts",
   "src/connectors/remote-mcp/connection.ts",
   "src/connectors/remote-mcp/oauth.ts",
   "src/credential-reads.ts",
@@ -570,7 +565,6 @@ export const PENDING = [
   "src/executors/quickjs-runtime.ts",
   "src/executors/quickjs.ts",
   "src/github-skills.ts",
-  "src/guest-functions.ts",
   "src/inbound-credential.ts",
   "src/provider.ts",
   "src/providers/forms/tools.ts",

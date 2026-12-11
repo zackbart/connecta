@@ -179,6 +179,36 @@ describe("public package boundary", () => {
     for (const internal of ["Registry", "CredentialVault", "createMetaTools"]) expect(root).not.toContain(internal);
   });
 
+  it("INV-3: exports no accessor for the admitted caller from any entry, so only Connecta's own code reads it", () => {
+    const accessors = new Set(["callerOf", "attachCaller", "tagCallerIdentity", "usesCallerIdentity"]);
+    const entries = Object.entries(packageJson.exports ?? {})
+      .filter(([path]) => path !== "./package.json")
+      .map(([path, target]) => [path, /"\.\/dist\/([^"]+)\.js"/.exec(JSON.stringify(target))?.[1]] as const);
+    expect(entries.length).toBe(Object.keys(packageJson.exports ?? {}).length - 1);
+    const files = entries.map(([path, source]) => {
+      expect(source, path).toBeDefined();
+      return join(ROOT, "src", `${source}.ts`);
+    });
+    const program = ts.createProgram(files, {
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      target: ts.ScriptTarget.ES2022,
+      noEmit: true,
+      skipLibCheck: true,
+      types: [],
+    });
+    const checker = program.getTypeChecker();
+    for (const [index, file] of files.entries()) {
+      const module = checker.getSymbolAtLocation(program.getSourceFile(file)!)!;
+      const exported = checker.getExportsOfModule(module).map((symbol) => symbol.name);
+      expect(exported.length, entries[index]![0]).toBeGreaterThan(0);
+      expect(
+        exported.filter((name) => accessors.has(name)),
+        entries[index]![0],
+      ).toEqual([]);
+    }
+  }, 120_000);
+
   it("keeps repository agent instructions and the spec out of the package", () => {
     for (const file of ["AGENTS.md", "CLAUDE.md", "PRINCIPLES.md", "spec"]) {
       expect(packageJson.files).not.toContain(file);
@@ -539,12 +569,6 @@ export const missing: [Exclude<keyof GuestApi, keyof Compact>] extends [never] ?
     },
     60_000,
   );
-
-  it("gives every guest function a one-line purpose", () => {
-    const source = readFileSync(join(ROOT, "src", "guest-functions.ts"), "utf8");
-    const documented = [...source.matchAll(/^ {2}\/\*\* .+ \*\/\n {2}\{\n {4}name: "(\w+)"/gm)].map((m) => m[1]);
-    expect(documented).toEqual(GUEST_FUNCTIONS.map((fn) => fn.name));
-  });
 
   it("refuses an authored block the host would reject", () => {
     const program = (block: string) => `${GUEST_API_DECLARATION}\nconnecta.emit(${block});`;
