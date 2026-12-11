@@ -1,3 +1,4 @@
+import { orAbsent } from "./failure.js";
 import { isRecord } from "./json-record.js";
 import type { JsonSchema } from "./types.js";
 
@@ -54,43 +55,49 @@ function mergeItems(left: Plan, right: Plan): Plan {
   return merge(left, right);
 }
 
+const DANGLING = Symbol("dangling reference");
+
+function reference(root: JsonSchema, ref: unknown): unknown {
+  if (typeof ref !== "string" || !ref.startsWith("#")) return DANGLING;
+  const pointer = orAbsent(() => decodeURIComponent(ref.slice(1)));
+  if (pointer === "") return root;
+  if (!pointer?.startsWith("/")) return DANGLING;
+  let target: unknown = root;
+  for (const encoded of pointer.slice(1).split("/")) {
+    if (/~[^01]|~$/.test(encoded)) return DANGLING;
+    const key = encoded.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (target === null || typeof target !== "object" || !Object.hasOwn(target, key)) return DANGLING;
+    target = (target as Record<string, unknown>)[key];
+  }
+  return target;
+}
+
+function unplaced(root: JsonSchema, schema: Record<string, unknown>): boolean {
+  return (
+    (schema["writeOnly"] !== undefined && typeof schema["writeOnly"] !== "boolean") ||
+    schema["$dynamicRef"] !== undefined ||
+    schema["$recursiveRef"] !== undefined ||
+    (schema["$ref"] !== undefined && reference(root, schema["$ref"]) === DANGLING)
+  );
+}
+
 function compile(root: JsonSchema, unionAlternatives = false): Plan {
   let visited = 0;
   const active = new Set<object>();
   const unresolved = () => {
     throw new Error("Unresolved argument sensitivity");
   };
-  function reference(ref: unknown): unknown {
-    if (typeof ref !== "string" || !ref.startsWith("#")) return unresolved();
-    const pointer = decodeURIComponent(ref.slice(1));
-    if (pointer === "") return root;
-    if (!pointer.startsWith("/")) return unresolved();
-    let target: unknown = root;
-    for (const encoded of pointer.slice(1).split("/")) {
-      if (/~[^01]|~$/.test(encoded)) return unresolved();
-      const key = encoded.replace(/~1/g, "/").replace(/~0/g, "~");
-      if (target === null || typeof target !== "object" || !Object.hasOwn(target, key)) return unresolved();
-      target = (target as Record<string, unknown>)[key];
-    }
-    return target;
-  }
   function walk(schema: unknown, depth: number): Plan {
     if (++visited > MAX_SCHEMAS || depth > MAX_DEPTH) return unresolved();
     if (typeof schema === "boolean") return PUBLIC;
     if (!isRecord(schema) || active.has(schema)) return unresolved();
-    if (schema["writeOnly"] !== undefined && typeof schema["writeOnly"] !== "boolean") return unresolved();
     if (schema["writeOnly"] === true) return OMIT;
-    if (
-      (schema !== root && schema["$id"] !== undefined) ||
-      schema["$dynamicRef"] !== undefined ||
-      schema["$recursiveRef"] !== undefined
-    )
-      return unresolved();
+    if (unplaced(root, schema) || (schema !== root && schema["$id"] !== undefined)) return unresolved();
     active.add(schema);
     try {
       let plan: Plan = PUBLIC;
       const child = (value: unknown) => walk(value, depth + 1);
-      if (schema["$ref"] !== undefined) plan = merge(plan, child(reference(schema["$ref"])));
+      if (schema["$ref"] !== undefined) plan = merge(plan, child(reference(root, schema["$ref"])));
       if (schema["properties"] !== undefined) {
         if (!isRecord(schema["properties"])) return unresolved();
         const properties = Object.entries(schema["properties"])
@@ -167,8 +174,9 @@ function apply(value: unknown, plan: Plan, mark: (value: unknown) => void, depth
   );
 }
 
-/** Output redaction protects the union of private fields across alternatives.
- * Other sensitivity rules and unresolved-schema handling follow echo redaction. */
+/** Output redaction protects the union of private fields across alternatives. A schema
+ * that echo redaction cannot place makes every argument private once it holds a
+ * `writeOnly` other than `false` or a reference that cannot be followed. */
 export function visitPrivateCallArguments(args: unknown, schema: JsonSchema, visit: (value: unknown) => void): void {
   const pending: unknown[] = [schema];
   const seen = new Set<object>();
@@ -177,7 +185,8 @@ export function visitPrivateCallArguments(args: unknown, schema: JsonSchema, vis
     const value = pending.pop();
     if (value === null || typeof value !== "object" || seen.has(value)) continue;
     seen.add(value);
-    if (Object.hasOwn(value, "writeOnly") && (value as Record<string, unknown>)["writeOnly"] === true) {
+    const node = value as Record<string, unknown>;
+    if (node["writeOnly"] === true || unplaced(schema, node)) {
       privateSchema = true;
       break;
     }

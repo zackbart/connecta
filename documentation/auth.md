@@ -1919,8 +1919,10 @@ redaction returns `[redacted]`.
   `writeOnly: true`, in the same forms as credentials, including nested
   objects, arrays, and local references, and property names inside a private
   subtree (array indices, booleans, and null add nothing), across every
-  `oneOf`/`anyOf` alternative. When a schema declares private fields whose
-  sensitivity cannot be resolved, every submitted value is private. Private
+  `oneOf`/`anyOf` alternative. When a schema's sensitivity cannot be resolved
+  and it declares a private field, a `writeOnly` that is not a boolean, or a
+  reference that does not resolve within the schema (`$dynamicRef` and
+  `$recursiveRef` never do), every submitted value is private. Private
   values never enter stored catalogs or operator records; a program's
   outgoing-argument filter and catalog caches use credentials alone, so later
   calls still receive the original arguments.

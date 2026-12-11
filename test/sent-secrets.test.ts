@@ -11,7 +11,7 @@ import { z } from "zod";
 import { api } from "../src/connectors/api.js";
 import { remoteMcp, type RemoteMcpAuth } from "../src/connectors/remote-mcp.js";
 import { CatalogService } from "../src/catalog-service.js";
-import { ConnectorCallError } from "../src/errors.js";
+import { ConnectorCallError, echoedCallArgs } from "../src/errors.js";
 import { buildSandboxProviders, createExecuteTool } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { EXECUTE_OUTPUT } from "../src/meta-output.js";
@@ -243,6 +243,102 @@ describe("call-scoped sent credentials", () => {
         pin: true,
         label: true,
       });
+    });
+
+    it("registers every submitted value when a writeOnly annotation is not a boolean, as the echo withholds it", () => {
+      const args = { pin: "pin-private-0001", label: "label-public-0002" };
+      for (const writeOnly of ["true", 1, null]) {
+        const schema = { properties: { pin: { type: "string", writeOnly }, label: { type: "string" } } } as JsonSchema;
+        expect(echoedCallArgs(args, schema), String(writeOnly)).toEqual({ argsRedacted: true });
+        expect(registered(args, schema), String(writeOnly)).toEqual({ pin: true, label: true });
+      }
+    });
+
+    it.each([["true"], [1], [null], [0], [""], [{}]] as const)(
+      "redacts every submitted value a downstream result or error repeats when writeOnly is %j, and none under false or no writeOnly",
+      (writeOnly) => {
+        const args = { pin: "pin-private-0001", label: "label-public-0002" };
+        const schema = (pin: object, label: object = {}) =>
+          ({ properties: { pin: { type: "string", ...pin }, label: { type: "string", ...label } } }) as JsonSchema;
+        const repeated = (annotated: JsonSchema) => {
+          const secrets = new SentSecrets();
+          secrets.arguments(args, annotated);
+          const result = { content: [{ type: "text", text: `stored-receipt-9K3W ${args.pin} ${args.label}` }] };
+          const error = new ConnectorCallError("invalid_args", `stored-receipt-9K3W ${args.pin} ${args.label}`);
+          return [JSON.stringify(secrets.redact(result)), secrets.redact(error).message];
+        };
+        expect(echoedCallArgs(args, schema({ writeOnly }))).toEqual({ argsRedacted: true });
+        for (const text of repeated(schema({ writeOnly }))) {
+          expect(text).toContain("stored-receipt-9K3W");
+          expect(text).toContain("[redacted]");
+          expect(text).not.toContain(args.pin);
+          expect(text).not.toContain(args.label);
+        }
+        for (const control of [{ writeOnly: false }, {}]) {
+          expect(echoedCallArgs(args, schema(control))).toEqual({ args });
+          for (const text of repeated(schema(control))) {
+            expect(text).toContain(args.pin);
+            expect(text).toContain(args.label);
+          }
+        }
+        expect(registered(args, schema({ writeOnly: true }, { writeOnly: false }))).toEqual({
+          pin: true,
+          label: false,
+        });
+      },
+    );
+
+    it("registers every submitted value where a reference cannot be followed, and none for an in-document schema without a private annotation, while the echo withholds both", () => {
+      const args = { pin: "pin-private-0001", label: "label-public-0002" };
+      const at = (pin: unknown, rest: object = {}) =>
+        ({ ...rest, properties: { pin, label: { type: "string" } } }) as JsonSchema;
+      const withPrivateLabel = (schema: JsonSchema) =>
+        ({ ...schema, properties: { ...(schema.properties as object), label: secret } }) as JsonSchema;
+      const dangling = [
+        at({ $ref: "#/$defs/missing" }),
+        at({ $ref: "https://schemas.example/private.json" }),
+        at({ $ref: "#unknown-anchor" }),
+        at({ $ref: "#/__proto__" }),
+        at({ $ref: "#/$defs/a~2b" }, { $defs: { "a~2b": {} } }),
+        at({ $ref: "#/%E0%A4%A" }),
+        at({ $dynamicRef: "#node" }),
+        at({ $recursiveRef: "#" }),
+        at({}, { additionalProperties: { $ref: "#/$defs/missing" } }),
+      ];
+      const inDocument = [
+        at({ $ref: "#" }),
+        at({ $ref: "#/$defs/node" }, { $defs: { node: { properties: { child: { $ref: "#/$defs/node" } } } } }),
+        at({ $id: "urn:connecta-test:nested", type: "string" }),
+        at({ properties: [{}] }),
+        at({ prefixItems: [{}], items: [{}] }),
+        at({}, { allOf: [] }),
+        at({}, { oneOf: [] }),
+        at({}, { anyOf: [] }),
+        at(5),
+      ];
+      for (const schema of [...dangling, ...inDocument]) {
+        const name = JSON.stringify(schema);
+        expect(echoedCallArgs(args, schema), name).toEqual({ argsRedacted: true });
+        expect(echoedCallArgs(args, withPrivateLabel(schema)), name).toEqual({ argsRedacted: true });
+        expect(registered(args, withPrivateLabel(schema)), name).toEqual({ pin: true, label: true });
+      }
+      for (const schema of dangling)
+        expect(registered(args, schema), JSON.stringify(schema)).toEqual({ pin: true, label: true });
+      for (const schema of inDocument)
+        expect(registered(args, schema), JSON.stringify(schema)).toEqual({ pin: false, label: false });
+    });
+
+    it("matches values a malformed annotation registers by the same length tiers as any private value", () => {
+      const secrets = new SentSecrets();
+      secrets.arguments(
+        { a: "ab", b: "wxyz", c: "phrase-value-0001" },
+        { properties: { a: { type: "string", writeOnly: "true" } } },
+      );
+      expect(
+        ["ab", "about tabs", "awxyzb", "wxy", "see value-00 here", "see value-0 here"].map((text) =>
+          secrets.redact(text),
+        ),
+      ).toEqual(["[redacted]", "about tabs", "a[redacted]b", "wxy", "see [redacted] here", "see value-0 here"]);
     });
 
     it("reads each schema object once, through a shared definition and a cycle", () => {
