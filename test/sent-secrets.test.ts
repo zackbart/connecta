@@ -493,15 +493,16 @@ describe("call-scoped sent credentials", () => {
       });
 
       it("treats a dependencies map holding $id, which the validator reads as a schema, as a nested resource whose every node counts", () => {
-        const dependencies = (writeOnly: boolean) =>
-          recursive({
-            dependencies: { $id: "urn:connecta-test:dependencies", $defs: { properties: { writeOnly } } },
-          });
-        expect(echoedCallArgs(args, dependencies(true))).toEqual({ argsRedacted: true });
-        expect(redacted(dependencies(true))).toBe('Created "[redacted]" with [redacted]');
-        expect(registered(args, dependencies(true))).toEqual({ title: true, note: true });
-        expect(redacted(dependencies(false))).toBe(output);
-        expect(registered(args, dependencies(false))).toEqual({ title: false, note: false });
+        const dependencies = (writeOnly: boolean, identifier: Record<string, unknown>) =>
+          recursive({ dependencies: { ...identifier, $defs: { properties: { writeOnly } } } });
+        for (const identifier of [{ $id: "urn:connecta-test:dependencies" }, { $id: 1 }, { id: ["title"] }]) {
+          const name = JSON.stringify(identifier);
+          expect(echoedCallArgs(args, dependencies(true, identifier)), name).toEqual({ argsRedacted: true });
+          expect(redacted(dependencies(true, identifier)), name).toBe('Created "[redacted]" with [redacted]');
+          expect(registered(args, dependencies(true, identifier)), name).toEqual({ title: true, note: true });
+          expect(redacted(dependencies(false, identifier)), name).toBe(output);
+          expect(registered(args, dependencies(false, identifier)), name).toEqual({ title: false, note: false });
+        }
       });
     });
 
