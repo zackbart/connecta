@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
 import type { CredentialVault as Vault } from "../src/credential-contract.js";
 import { offersReferences, readStoredCredential } from "../src/credential-reads.js";
@@ -440,6 +440,62 @@ describe("resolving bound credentials", () => {
     expect(source.signals[0]!.aborted).toBe(true);
     await expect(read()).rejects.toMatchObject({ code: "unavailable" });
     expect(source.calls).toEqual([REFERENCE]);
+  });
+
+  it("resolves one reference text once per source, never answering one source's binding from another's", async () => {
+    const BACKUP = "sk_backup_3Rt7yU9iOp";
+    const team = fakeSecretSource({ entries: { [REFERENCE]: RESOLVED } });
+    const backup = fakeSecretSource({ id: "backup", title: "Backup store", entries: { [REFERENCE]: BACKUP } });
+    const stored = {
+      values: {},
+      bindings: {
+        email: { source: "fake", reference: REFERENCE },
+        apiKey: { source: "backup", reference: REFERENCE },
+      },
+    };
+    const request = {};
+    const read = () =>
+      runEdge(
+        resolveCredential(secretSourceMap([team, backup]), stored, { request, personal: false, config: CREDENTIAL }),
+      );
+    await expect(read()).resolves.toEqual({ email: RESOLVED, apiKey: BACKUP });
+    await expect(read()).resolves.toEqual({ email: RESOLVED, apiKey: BACKUP });
+    expect(team.calls).toEqual([REFERENCE]);
+    expect(backup.calls).toEqual([REFERENCE]);
+  });
+
+  describe("a resolution's deadline", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it.each([
+      ["the source's own", 1_000],
+      ["the default ten-second", undefined],
+    ] as const)("stops it at %s deadline, and the request never asks again", async (_label, timeoutMs) => {
+      vi.useFakeTimers();
+      const deadline = timeoutMs ?? 10_000;
+      const source = fakeSecretSource({
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        entries: { [REFERENCE]: { hang: true } },
+      });
+      const read = reader(source, {});
+      const outcome = read().then(
+        () => "resolved",
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(source.calls).toEqual([REFERENCE]);
+      expect(source.signals[0]!.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(source.signals[0]!.aborted).toBe(true);
+      const timedOut = {
+        code: "unavailable",
+        retryable: true,
+        message: 'Secret source "Fake store" did not answer for credential field "apiKey" before its deadline.',
+      };
+      await expect(outcome).resolves.toMatchObject(timedOut);
+      await expect(read()).rejects.toMatchObject(timedOut);
+      expect(source.calls).toEqual([REFERENCE]);
+    });
   });
 
   it("the request ending stops its resolution", async () => {

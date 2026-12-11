@@ -564,7 +564,6 @@ export const PENDING = [
   "src/executors/quickjs.ts",
   "src/provider.ts",
   "src/providers/forms/tools.ts",
-  "src/secret-resolution.ts",
   "src/sent-secrets.ts",
   "src/worker.ts",
   "test/provider-conventions.test.ts",

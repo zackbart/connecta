@@ -35,6 +35,8 @@ import { Effect } from "effect";
 import { RequestReads, observeStorageWrites, observedWrite } from "../src/runtime/request-reads.js";
 import { SentSecrets } from "../src/sent-secrets.js";
 import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
+import { resolveCredential, secretSourceMap } from "../src/secret-resolution.js";
+import type { SecretSource } from "../src/secret-source.js";
 import { runEdge } from "../src/runtime/run.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { KVStorage } from "../src/types.js";
@@ -803,6 +805,36 @@ describe("request read memo", () => {
       expect(loads).toHaveLength(4);
     },
   );
+
+  it("INV-7: a request's secret resolutions are released with the request object", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    const resolved = "sk_bound_9fQ2xL7mZr4Tw";
+    const calls: string[] = [];
+    const source: SecretSource = {
+      id: "fake",
+      title: "Fake store",
+      scheme: "fake",
+      allow: ["team"],
+      check: () => ({ ok: true, vault: "team" }),
+      resolve: async (reference) => (calls.push(reference), resolved),
+    };
+    const stored = { values: {}, bindings: { value: { source: "fake", reference: "fake://team/key" } } };
+    const released = await (async () => {
+      const request = {};
+      const resolve = () =>
+        runEdge(
+          resolveCredential(secretSourceMap([source]), stored, { request, personal: false, config: { label: "Key" } }),
+        );
+      expect(await resolve()).toEqual({ value: resolved });
+      expect(await resolve()).toEqual({ value: resolved });
+      return new WeakRef(request);
+    })();
+    expect(calls).toEqual(["fake://team/key"]);
+    await new Promise((resolve) => setImmediate(resolve));
+    collect();
+    expect(released.deref()).toBeUndefined();
+  });
 
   it("never memoizes a store whose writes it cannot observe", async () => {
     const custom = memoryStorage();
