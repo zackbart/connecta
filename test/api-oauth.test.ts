@@ -2462,6 +2462,36 @@ describe("api() oauth replay is for reads only", () => {
     },
   );
 
+  it.each(["before the refresh leaves", "while the refresh is in flight", "after the refresh answers"] as const)(
+    "a read whose caller leaves %s after a 401 is never sent again and fails with the caller's reason",
+    async (when) => {
+      const provider = fakeProvider();
+      const connector = ccb();
+      const registry = makeRegistry([connector]);
+      install(provider);
+      await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+      provider.expireAccess();
+      const controller = new AbortController();
+      const reason = new DOMException("The caller left.", "AbortError");
+      const leave = () => controller.abort(reason);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+          if (when === "while the refresh is in flight" && String(input) === TOKEN) leave();
+          const response = await provider.fetchStub(input, init);
+          if (when === "before the refresh leaves" && String(input).startsWith(`${API}/`)) leave();
+          if (when === "after the refresh answers" && String(input) === TOKEN) leave();
+          return response;
+        }),
+      );
+      const { error } = await failure(
+        connector.callTool("whoami", {}, registry.contextFor("ccb", BASE, undefined, { signal: controller.signal })),
+      );
+      expect(error).toBe(reason);
+      expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+    },
+  );
+
   it("INV-1 INV-9: deployment classification and GET/HEAD evidence jointly decide whether a call may be resent", async () => {
     const provider = fakeProvider();
     install(provider);
