@@ -2,7 +2,7 @@
 
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const { forkMock } = vi.hoisted(() => ({ forkMock: vi.fn() }));
 
@@ -11,9 +11,13 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, fork: forkMock };
 });
 
+import { executorName } from "../src/executor-admission.js";
 import { quickJsExecutor } from "../src/executors/quickjs.js";
+import { InvocationFailure } from "../src/invocation-failure.js";
+import type { AdmittingExecutor, ExecuteResult, ExecutorProvider } from "../src/types.js";
 
 type Behaviour = "crash" | "succeed" | "hang";
+type ExitEvent = "exit" | "close";
 
 class ScriptedChild extends EventEmitter {
   connected = true;
@@ -29,6 +33,8 @@ class ScriptedChild extends EventEmitter {
   constructor(
     private readonly behaviour: () => Behaviour,
     private readonly obeys: ReadonlySet<NodeJS.Signals> = new Set(["SIGTERM", "SIGKILL"]),
+    private readonly exitEvents: ReadonlySet<ExitEvent> = new Set(["exit", "close"]),
+    private readonly onKill: (child: ScriptedChild) => void = () => {},
   ) {
     super();
   }
@@ -56,6 +62,7 @@ class ScriptedChild extends EventEmitter {
 
   kill(signal?: NodeJS.Signals): boolean {
     this.kills.push(signal);
+    this.onKill(this);
     if (this.obeys.has(signal ?? "SIGTERM")) this.exit(null, signal ?? "SIGTERM");
     return true;
   }
@@ -65,9 +72,9 @@ class ScriptedChild extends EventEmitter {
     this.gone = true;
     this.connected = false;
     queueMicrotask(() => {
-      this.emit("exit", code, signal);
+      if (this.exitEvents.has("exit")) this.emit("exit", code, signal);
       this.stderr.end();
-      this.emit("close", code, signal);
+      if (this.exitEvents.has("close")) this.emit("close", code, signal);
     });
   }
 }
@@ -80,9 +87,16 @@ let behaviour: Behaviour;
 let children: ScriptedChild[];
 let forkedAt: number[];
 
-function scriptChildren(options: { ready?: boolean; obeys?: ReadonlySet<NodeJS.Signals> } = {}): void {
+function scriptChildren(
+  options: {
+    ready?: boolean;
+    obeys?: ReadonlySet<NodeJS.Signals>;
+    exitEvents?: ReadonlySet<ExitEvent>;
+    onKill?: (child: ScriptedChild) => void;
+  } = {},
+): void {
   forkMock.mockImplementation(() => {
-    const child = new ScriptedChild(() => behaviour, options.obeys);
+    const child = new ScriptedChild(() => behaviour, options.obeys, options.exitEvents, options.onKill);
     children.push(child);
     forkedAt.push(Date.now());
     if (options.ready !== false) {
@@ -102,6 +116,343 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+type Settled =
+  | { settled: "resolved"; value: ExecuteResult }
+  | { settled: "rejected"; error: Error & { logs?: string[]; code?: string } };
+
+async function hangingRun(executor: AdmittingExecutor, providers: ExecutorProvider[] = [], signal?: AbortSignal) {
+  const lease = await executor.acquire(signal ? { signal } : {});
+  let outcome: Settled | undefined;
+  const running = lease.execute("async () => 1", providers).then(
+    (value): Settled => (outcome = { settled: "resolved", value }),
+    (error: Error): Settled => (outcome = { settled: "rejected", error }),
+  );
+  await settle();
+  const child = children.at(-1)!;
+  const run = child.sent.filter((message) => (message as { type: string }).type === "run").at(-1) as {
+    payloadJson: string;
+  };
+  const { id } = JSON.parse(run.payloadJson) as { id: number };
+  return {
+    lease,
+    running,
+    child,
+    id,
+    outcome: () => outcome,
+    emit: (message: Record<string, unknown>) => child.emit("message", { jobId: id, ...message }),
+  };
+}
+
+const hostCall = (functionName: string, args: unknown[] = []) =>
+  JSON.stringify({ namespace: "host", functionName, args });
+
+describe("QuickJS pool child process", () => {
+  it("reports its sandbox as QuickJS to /health and doctor", async () => {
+    const executor = quickJsExecutor();
+    expect(executorName(executor)).toBe("QuickJS");
+    await executor.close?.();
+  });
+
+  it("forks its child with TZ=UTC as the whole environment, its own exec arguments, and only stderr and IPC open", async () => {
+    vi.stubEnv("TZ", "America/New_York");
+    vi.stubEnv("CONNECTA_VAULT_KEY", "vault-key-from-the-deployment");
+    vi.stubEnv("NODE_OPTIONS", "--require ./preload.cjs");
+    process.execArgv.push("--max-old-space-size=4096");
+    onTestFinished(() => {
+      process.execArgv.pop();
+    });
+    scriptChildren();
+    const executor = quickJsExecutor();
+    await expect(executor.execute("async () => 1", [])).resolves.toMatchObject({ result: expect.any(Number) });
+    expect(forkMock).toHaveBeenCalledOnce();
+    const [, args, options] = forkMock.mock.calls[0]!;
+    expect(args).toEqual([]);
+    expect(options).toEqual({
+      env: { TZ: "UTC" },
+      execArgv: ["--import", "tsx"],
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    await executor.close?.();
+  });
+
+  it("reads no field of a primitive message before refusing it", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const run = await hangingRun(executor);
+    const reads: string[] = [];
+    const prototypes = [Number.prototype, String.prototype, Boolean.prototype];
+    for (const prototype of prototypes) {
+      Object.defineProperty(prototype, "type", {
+        configurable: true,
+        get() {
+          reads.push(typeof this);
+          return "ready";
+        },
+      });
+    }
+    try {
+      for (const message of [42, "result", true]) run.child.emit("message", message);
+    } finally {
+      for (const prototype of prototypes) Reflect.deleteProperty(prototype, "type");
+    }
+    expect(reads).toEqual([]);
+    run.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "answer" } }) });
+    expect(await run.running).toEqual({ settled: "resolved", value: { result: "answer" } });
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it.each([
+    [
+      "fills the 4,001-character prefix exactly, then drops the rest",
+      ["a".repeat(2_000), "b".repeat(2_000), "c"],
+      ["a".repeat(2_000), "b".repeat(2_000)],
+    ],
+    [
+      "cuts an entry one character past the prefix at a token and marks the cut",
+      ["a".repeat(2_000), `${"b ".repeat(1_000)}b`, "c"],
+      ["a".repeat(2_000), `${"b ".repeat(999)}b…[entry truncated]`],
+    ],
+    [
+      "marks the entry after a prefix one character short of full",
+      ["a".repeat(2_000), "b".repeat(1_999), "c d", "e"],
+      ["a".repeat(2_000), "b".repeat(1_999), "…[entry truncated]"],
+    ],
+  ])("streams logs into a bounded prefix: %s", async (_label, entries, kept) => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const run = await hangingRun(executor);
+    for (const entry of entries) run.emit({ type: "log", payloadJson: JSON.stringify(entry) });
+    run.lease.release();
+    const settled = await run.running;
+    expect(settled.settled).toBe("rejected");
+    expect(settled.settled === "rejected" && settled.error.logs).toEqual(kept);
+    await executor.close?.();
+  });
+
+  it("keeps no output from a malformed log message and goes on serving the run", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const run = await hangingRun(executor);
+    for (const payloadJson of ["{", "42", JSON.stringify(["listed"]), JSON.stringify("kept")]) {
+      run.emit({ type: "log", payloadJson });
+    }
+    run.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "answer" } }) });
+    expect(await run.running).toEqual({ settled: "resolved", value: { result: "answer", logs: ["kept"] } });
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it("answers with the final reply's logs alone, and with the streamed logs only when the reply has none", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const replied = await hangingRun(executor);
+    replied.emit({ type: "log", payloadJson: JSON.stringify("streamed") });
+    replied.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: 1, logs: ["streamed"] } }) });
+    expect(await replied.running).toEqual({ settled: "resolved", value: { result: 1, logs: ["streamed"] } });
+    replied.lease.release();
+    const bare = await hangingRun(executor);
+    expect(bare.child).toBe(replied.child);
+    bare.emit({ type: "log", payloadJson: JSON.stringify("streamed") });
+    bare.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: 2 } }) });
+    expect(await bare.running).toEqual({ settled: "resolved", value: { result: 2, logs: ["streamed"] } });
+    bare.lease.release();
+    await executor.close?.();
+  });
+
+  it("replaces a child on the runtime's timedOut flag and never on timeout wording", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const timeoutText = { result: undefined, error: "Execution timed out after 30000ms." };
+    const worded = await hangingRun(executor);
+    worded.emit({ type: "result", payloadJson: JSON.stringify({ outcome: timeoutText }) });
+    expect(await worded.running).toMatchObject({ settled: "resolved", value: { error: timeoutText.error } });
+    worded.lease.release();
+    expect(worded.child.kills).toEqual([]);
+    const flagged = await hangingRun(executor);
+    expect(flagged.child).toBe(worded.child);
+    flagged.emit({ type: "result", payloadJson: JSON.stringify({ outcome: timeoutText, timedOut: true }) });
+    expect(flagged.child.kills).toEqual([undefined]);
+    expect(await flagged.running).toMatchObject({ settled: "resolved", value: { error: timeoutText.error } });
+    flagged.lease.release();
+    const next = await hangingRun(executor);
+    expect(next.child).not.toBe(worded.child);
+    expect(children).toHaveLength(2);
+    next.lease.release();
+    await executor.close?.();
+  });
+
+  it.each([
+    ["dispatches", 262_144, true],
+    ["refuses, without parsing it,", 262_145, false],
+  ])("%s a host call of %i UTF-8 bytes", async (_label, bytes, dispatched) => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const echo = vi.fn(async (text: unknown) => String(text).length);
+    const run = await hangingRun(executor, [{ name: "host", fns: { echo } }]);
+    const padding = bytes - hostCall("echo", [""]).length;
+    const payloadJson = hostCall("echo", ["x".repeat(padding)]);
+    expect(Buffer.byteLength(payloadJson)).toBe(bytes);
+    const parse = vi.spyOn(JSON, "parse");
+    onTestFinished(() => parse.mockRestore());
+    run.emit({ type: "host-call", callId: 1, payloadJson });
+    await settle();
+    const parsed = parse.mock.calls.some(([text]) => text === payloadJson);
+    parse.mockRestore();
+    expect(parsed).toBe(dispatched);
+    expect(echo).toHaveBeenCalledTimes(dispatched ? 1 : 0);
+    expect(run.child.sent.at(-1)).toEqual({
+      type: "host-result",
+      jobId: run.id,
+      callId: 1,
+      payloadJson: JSON.stringify(
+        dispatched ? { ok: true, value: padding } : { ok: false, error: "Host call arguments exceeded the IPC limit." },
+      ),
+    });
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it("settles a host call whose failure overflows the 1 MiB IPC envelope with a fixed refusal", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const fail = async () => {
+      throw new InvocationFailure({ code: "invalid_args", message: "x".repeat(1_100_000), retryable: false });
+    };
+    const run = await hangingRun(executor, [{ name: "host", fns: { fail } }]);
+    run.emit({ type: "host-call", callId: 7, payloadJson: hostCall("fail") });
+    await settle();
+    expect(run.child.sent.at(-1)).toEqual({
+      type: "host-result",
+      jobId: run.id,
+      callId: 7,
+      payloadJson: JSON.stringify({
+        ok: false,
+        error: "QuickJS host-result IPC envelope could not be serialized within the 1048576-byte IPC limit.",
+      }),
+    });
+    expect(run.outcome()).toBeUndefined();
+    expect(run.child.kills).toEqual([]);
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it("sends nothing for a host call that settles after its run ended, though the next run uses the same child", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    let answer!: (value: unknown) => void;
+    const slow = vi.fn(
+      () =>
+        new Promise<unknown>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const first = await hangingRun(executor, [{ name: "host", fns: { slow } }]);
+    first.emit({ type: "host-call", callId: 1, payloadJson: hostCall("slow") });
+    await settle();
+    expect(slow).toHaveBeenCalledOnce();
+    first.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "done" } }) });
+    expect(await first.running).toEqual({ settled: "resolved", value: { result: "done" } });
+    first.lease.release();
+    const second = await hangingRun(executor, [{ name: "host", fns: { slow } }]);
+    expect(second.child).toBe(first.child);
+    const sent = second.child.sent.length;
+    answer("late");
+    await settle();
+    expect(second.child.sent).toHaveLength(sent);
+    second.lease.release();
+    await executor.close?.();
+  });
+
+  it("keeps the child of a run whose result arrived just before its caller aborted", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const controller = new AbortController();
+    const run = await hangingRun(executor, [], controller.signal);
+    run.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "kept" } }) });
+    controller.abort();
+    expect(await run.running).toEqual({ settled: "resolved", value: { result: "kept" } });
+    expect(run.child.kills).toEqual([]);
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it("ends a run its caller aborts and replaces its child", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const controller = new AbortController();
+    const run = await hangingRun(executor, [], controller.signal);
+    controller.abort();
+    expect(run.child.kills).toEqual([undefined]);
+    expect(await run.running).toMatchObject({
+      settled: "rejected",
+      error: { code: "executor_cancelled", message: "Execution was cancelled." },
+    });
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it("ends a run 250 ms past its deadline, not before, and replaces its child", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor({ timeoutMs: 1_000 });
+    const run = await hangingRun(executor);
+    await vi.advanceTimersByTimeAsync(1_249);
+    expect(run.outcome()).toBeUndefined();
+    expect(run.child.kills).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.child.kills).toEqual([undefined]);
+    expect(await run.running).toMatchObject({
+      settled: "rejected",
+      error: {
+        code: "timeout",
+        message:
+          'Operation "execute_code" timed out during sandbox termination after 1250ms (effective deadline 1000ms).',
+      },
+    });
+    run.lease.release();
+    await executor.close?.();
+  });
+
+  it("reports stderr a crashed child flushed between its exit and its close", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    const run = await hangingRun(executor);
+    const flushed = (text: string) =>
+      new Promise<void>((resolve) => {
+        run.child.stderr.once("data", () => resolve());
+        run.child.stderr.write(text);
+      });
+    await flushed("before exit\n");
+    run.child.connected = false;
+    run.child.emit("exit", 1, null);
+    await flushed("flushed at exit\n");
+    run.child.stderr.end();
+    run.child.emit("close", 1, null);
+    expect(await run.running).toMatchObject({
+      settled: "rejected",
+      error: {
+        message:
+          "QuickJS child exited unexpectedly (code 1).\nRecent child stderr (last 28 bytes):\nbefore exit\nflushed at exit\n",
+      },
+    });
+    run.lease.release();
+    await executor.close?.();
+  });
 });
 
 describe("QuickJS pool crash backoff", () => {
