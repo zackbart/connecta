@@ -2592,13 +2592,12 @@ describe("sent-secret match spans and replacement", () => {
     expect(secrets.text(`<${"ab".repeat(200)}-tail-0002>`)).toBe(`<${"ab".repeat(200)}-tail-0002>`);
   });
 
-  it("withholds serialized JSON whole when the work left cannot pay for its token check", () => {
+  it("pays for serialized JSON's token check before parsing it, and withholds the JSON whole when the work left cannot", () => {
     const secrets = credential("1234,5678");
     secrets.arguments({ v: "qq" }, { type: "object", properties: { v: { writeOnly: true } } });
-    expect(secrets.redact({ a: `[${".".repeat(67_108_831)}`, b: "[1234,5678]" })).toEqual({
-      a: "[redacted]",
-      b: "[redacted]",
-    });
+    const lane = (units: number) => ({ a: `[${".".repeat(units - 1)}`, b: '["public-words"]' });
+    expect(secrets.redact(lane(67_108_813))).toEqual({ a: "[redacted]", b: "[redacted]" });
+    expect(secrets.redact(lane(67_108_812))).toEqual({ a: "[redacted]", b: '["[redacted]"]' });
   }, 60_000);
 
   it("extends one run of checks over prefix occurrences exactly 256 units apart", () => {
