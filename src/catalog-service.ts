@@ -75,7 +75,6 @@ import type { Connector, ConnectorAccount, JsonSchema, ToolDef } from "./types.j
 import { keepErrorName } from "./redaction-identity.js";
 import { operationVocabularyMatches, searchSynonyms } from "./operation-vocabulary.js";
 
-/** One search probe's outcome, and what its health record settles from. */
 interface RetainedCatalog {
   identity: string;
   read: SharedRead<ToolDef[]>;
@@ -88,43 +87,26 @@ interface SearchProbe {
   settle?: { timeoutError: Error; elapsedMs: number };
 }
 
-/** The slice of an unscoped search's budget kept for recording what its probes saw. */
 const SETTLE_RESERVE_MS = 500;
-/** Cached reads running at once in one discovery. Storage only, so they never wait for a probe slot. */
 const CATALOG_PEEK_CONCURRENCY = 16;
-/** The longest a stale catalog's read holds up a finished probe, and the least any peek gets. */
 const STALE_READ_TIMEOUT_MS = 1_000;
-/**
- * One deferred refresh's whole tail, from being scheduled to the end of its
- * cleanup: queueing, claim, listing, settlement and close. Inside the 30 seconds
- * Workers keeps `waitUntil` alive.
- */
+// Upstream: https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil waitUntil work is cancelled 30 s after the response, so a refresh's whole tail stays under it
 const CATALOG_REFRESH_TIMEOUT_MS = 20_000;
-/** The end of that tail no listing may use: the record's settlement, then connector cleanup. */
 const REFRESH_SETTLE_MS = 1_000;
 const REFRESH_CLOSE_MS = 2_000;
-/**
- * Failures that say the connector did not answer, so its last complete catalog
- * can stand in for the listing. Auth and permission failures, refusals and
- * malformed catalogs are answers, and stay failures.
- */
 const STALE_LISTING_CODES: ReadonlySet<string> = new Set(["timeout", "unavailable", "rate_limited"]);
-/** A retryable downstream failure (HTTP 502, 503 or 504); a refusal under this code is not retryable. */
 const staleListingAllowed = (code: string, retryable: boolean) =>
   STALE_LISTING_CODES.has(code) || (code === "connector_call_failed" && retryable);
 const lexicalStores = new WeakMap<object, number>();
 let nextLexicalStore = 0;
-/** How long a probe claim outlives its request's discovery budget, for settlement and clock skew. */
 const CLAIM_MARGIN_MS = 2_000;
 
-/** The code of a connector an unscoped search did not ask: its budget ran out, or its expired catalog is listed while it refreshes. */
 const NOT_ASKED = "not_asked";
-/** Workers allow six simultaneous outbound connections per invocation; storage needs the rest. */
+// Upstream: https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections an invocation has at most six connections waiting for headers, so stale refreshes leave storage the rest
 const MAX_STALE_REFRESHES = 4;
 const MAX_REFRESH_ATTEMPTS_KEPT = 1_024;
 const staleRefreshAttempts = new Map<string, number>();
 
-/** A connector unscoped search never asked: its budget ran out, or another search holds its refresh. */
 class DiscoveryNotAsked extends Error {
   constructor(
     readonly reason: "budget" | "refreshing",
@@ -134,7 +116,6 @@ class DiscoveryNotAsked extends Error {
   }
 }
 
-/** A connector unscoped search skipped because its discovery failed recently. */
 class DiscoverySkipped extends Error {
   constructor(
     readonly code: string,
@@ -156,19 +137,12 @@ export const MAX_INLINE_DISCOVERY_BYTES = 36_000;
 export const MAX_DESCRIBE_DESCRIPTION_BYTES = 32 * 1024;
 const MAX_QUERY_TERMS = 8;
 const MAX_QUERY_TERM_LENGTH = 64;
-/**
- * Connector IDs a no-match search will name back. Three is enough to point at
- * the connector the query already named without turning a miss into a listing
- * of the deployment.
- */
 const MAX_IDENTITY_CONNECTORS = 3;
 const MAX_DESCRIBE_SUGGESTIONS = 3;
 const MAX_API_SEARCH_POINTERS = 3;
 const MAX_API_SEARCH_ADDRESS_BYTES = 256;
-/** Fully determined operation reads one search page offers: one per connector, three connectors. */
 const MAX_READY_CALLS = 3;
 
-/** Recognize the visible standard family without importing provider implementations or indexes. */
 function apiSearchTools(tools: readonly ToolDef[]): ToolDef[] {
   const names = new Set(tools.map((tool) => tool.name));
   return tools.filter((tool) => {
@@ -182,10 +156,6 @@ function apiSearchTools(tools: readonly ToolDef[]): ToolDef[] {
   });
 }
 
-// Recognized service names are query vocabulary, never a deployment inventory.
-// This includes generic hosted connections such as Notion and Mixpanel.
-// Unknown/custom services use the explicit connector scope. Keep this independent
-// of provider implementations so discovery cannot pull them into root imports.
 const SERVICE_NAMES = [
   "GitHub",
   "GitLab",
@@ -210,11 +180,6 @@ const SERVICE_NAMES = [
   "Gmail",
 ];
 
-/**
- * Leading verbs that ask to read. A query led by one, or with no word that
- * `statesWrite`, ranks read rows above write rows within each relevance
- * tier; writes stay on the page.
- */
 const READ_INTENT = /^(?:list|get|find|search|show|read|fetch|count)$/;
 const WRITE_VERBS = new Set(
   "create send post delete remove update add archive cancel log share reply draft write mark publish set move upload edit rename trash complete schedule forward like follow retweet invite merge deploy pause restore apply tag categorize save submit transfer convert refund approve book put insert append assign copy duplicate revoke disable enable close reopen import replace accept decline respond rsvp unarchive".split(
@@ -222,10 +187,6 @@ const WRITE_VERBS = new Set(
   ),
 );
 
-/**
- * A write verb or its present-tense inflection: updates, copies, updating, logging.
- * Past participles describe records ("files uploaded today"), so they never count.
- */
 function statesWrite(term: string): boolean {
   if (WRITE_VERBS.has(term)) return true;
   const bases: string[] = [];
@@ -241,7 +202,6 @@ function statesWrite(term: string): boolean {
     (base) => WRITE_VERBS.has(base) || (/([b-df-hj-np-tv-z])\1$/.test(base) && WRITE_VERBS.has(base.slice(0, -1))),
   );
 }
-/** Name words that state an action, never a resource. */
 const ACTION_WORD = /^(?:list|get|find|search|show|read|fetch|count|create|update|delete)$/;
 
 function normalizedPhrase(text: string): string {
@@ -281,7 +241,6 @@ function connectorMatchRank(query: string, connector: Connector): number {
 
 const encoder = new TextEncoder();
 
-/** Clip one echoed query term without splitting a non-BMP code point. */
 function boundedQueryTerm(term: string): {
   text: string;
   truncated: boolean;
@@ -317,7 +276,6 @@ export class DiscoveryPolicyError extends Error {
 }
 keepErrorName(DiscoveryPolicyError, "DiscoveryPolicyError");
 
-/** Validate before ranking so a huge page request does no proportional work. */
 function discoverySearchLimit(value: unknown): number {
   if (value === undefined) return DEFAULT_SEARCH_LIMIT;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MAX_SEARCH_LIMIT) {
@@ -329,7 +287,6 @@ function discoverySearchLimit(value: unknown): number {
   return value;
 }
 
-/** Normalize the single-address convenience form, then validate the bounded list. */
 function discoveryAddresses(args: CatalogDescribeArgs): unknown[] {
   if (args.address !== undefined && args.addresses !== undefined) {
     throw new DiscoveryPolicyError("invalid_args", "describe takes either address or addresses, not both.");
@@ -351,12 +308,6 @@ function discoveryAddresses(args: CatalogDescribeArgs): unknown[] {
   return value;
 }
 
-/**
- * Search terms derived from an address the catalog could not resolve. Bounded
- * because the address is entirely caller-authored: an invented one can be any
- * length, and this string is copied into a recovery record that is itself
- * copied into both halves of the result envelope.
- */
 function recoveryQuery(address: string): string {
   const separator = address.indexOf(".");
   const candidate = separator >= 0 ? address.slice(separator + 1) : address;
@@ -381,30 +332,25 @@ function editDistance(left: string, right: string): number {
   return previous[right.length]!;
 }
 
-/** Nearby names only; descriptions never influence describe-miss recovery. */
 function describeSuggestions(connectorId: string, attemptedName: string, tools: ToolDef[]): string[] {
   const attempted = attemptedName.toLowerCase();
-  return (
-    tools
-      .map((tool, order) => {
-        const name = tool.name.toLowerCase();
-        return { tool, order, distance: editDistance(attempted, name) };
-      })
-      .filter(({ tool, distance }) => {
-        const longest = Math.max(attempted.length, tool.name.length);
-        return (
-          attempted.includes(tool.name.toLowerCase()) ||
-          tool.name.toLowerCase().includes(attempted) ||
-          distance <= Math.max(2, Math.floor(longest * 0.4))
-        );
-      })
-      .sort((left, right) => left.distance - right.distance || left.order - right.order)
-      .map(({ tool }) => `${connectorId}.${tool.name}`)
-      // A clipped address would no longer be canonical. Omit an implausibly
-      // large catalog name instead of letting one suggestion erase the page.
-      .filter((address) => boundedEchoText(address) === address)
-      .slice(0, MAX_DESCRIBE_SUGGESTIONS)
-  );
+  return tools
+    .map((tool, order) => {
+      const name = tool.name.toLowerCase();
+      return { tool, order, distance: editDistance(attempted, name) };
+    })
+    .filter(({ tool, distance }) => {
+      const longest = Math.max(attempted.length, tool.name.length);
+      return (
+        attempted.includes(tool.name.toLowerCase()) ||
+        tool.name.toLowerCase().includes(attempted) ||
+        distance <= Math.max(2, Math.floor(longest * 0.4))
+      );
+    })
+    .sort((left, right) => left.distance - right.distance || left.order - right.order)
+    .map(({ tool }) => `${connectorId}.${tool.name}`)
+    .filter((address) => boundedEchoText(address) === address)
+    .slice(0, MAX_DESCRIBE_SUGGESTIONS);
 }
 
 /** Serialize once and count the exact bytes the MCP adapter would emit. */
@@ -589,11 +535,6 @@ function collapseIdentical<Row extends { connector: Connector; tool: ToolDef }>(
   return folded;
 }
 
-/**
- * Reasons discovery can determine without reading arguments or guessing at a
- * task. Summary-only conventions remain an agent decision; hard requirements
- * are explicit and machine-readable.
- */
 function guideRequiredReasons(
   connector: Connector,
   tool: ToolDef,
@@ -607,11 +548,6 @@ function guideRequiredReasons(
   return reasons.length > 0 ? reasons : undefined;
 }
 
-/**
- * Code-mode key metadata for one match. Each half is omitted when its schema
- * does not resolve to an object shape, so a program reads "no metadata, use the
- * rendered schema" rather than "this tool has no fields".
- */
 function schemaKeyMetadata(
   input: JsonSchema,
   output: JsonSchema | undefined,
@@ -665,9 +601,7 @@ interface CatalogSearchFailure extends CatalogFailureDetail {
   ageMs?: number;
 }
 
-/** Fixed text and typed facts only: nothing here comes from the connector. */
 function staleCatalogFailure(connector: string, stale: CatalogStaleness): CatalogSearchFailure {
-  // A downstream that asked for time gets it: asking now would only be refused again.
   const advice =
     stale.code === "rate_limited" || stale.downstreamWait
       ? `Wait${stale.retryAfterMs === undefined ? "" : ` ${stale.retryAfterMs} ms`} before searching with connector "${connector}".`
@@ -761,7 +695,6 @@ export type CatalogSearchResult = Omit<CatalogSearchPage, "entries" | "readyCall
 
 const stringListSchema = { type: "array", items: { type: "string" } } as const;
 const STRING = { type: "string" } as const;
-// The reasons enum is stated once under `$defs` and referenced from each field.
 const guideRequiredProperties = {
   guideRequired: { const: true },
   guideRequiredReasons: { $ref: "#/$defs/reasons" },
@@ -798,8 +731,6 @@ const catalogFailureProperties = {
     },
   },
   retry: { type: "string" },
-  // Handoff fields above carry the detailed authorization contract. Keep
-  // additive action advice compact in the always-loaded search schema.
   nextAction: {
     type: "object",
     anyOf: [{ required: ["url"] }, { required: ["tool"] }, { required: ["action"] }],
@@ -813,7 +744,6 @@ const catalogFailureProperties = {
   },
 };
 
-/** The one typed failure (and auth handoff) both failure fields reference. */
 const FAILURE_REF = { $ref: "#/$defs/failure" } as const;
 
 /**
@@ -836,8 +766,6 @@ export const CATALOG_SEARCH_RESULT_SCHEMA: JsonSchema = {
     },
   },
   properties: {
-    // `allOf` rather than a `$ref` sibling keeps `required` enforced by
-    // validators that predate 2020-12 sibling semantics.
     catalogErrors: { type: "array", items: { allOf: [FAILURE_REF], required: ["connector"] } },
     absence: {
       type: "object",
@@ -1015,38 +943,15 @@ export class CatalogService {
   private readonly requestSignal: AbortSignal | undefined;
   private readonly readOnly: boolean;
   private readonly markUncallableWrites: boolean;
-  // The request-scoped catalog cache: one shared read per connector asked
-  // about, started by the first asker and joined by every later one. A
-  // success stays while its in-process invalidation fence matches, so a search
-  // and the call after it see one current catalog. The cache owns a deep copy;
-  // each asker receives another at public boundaries. Search keeps private, stable safety views
-  // so its lexical index can be reused without exposing cached definitions.
-  // A failure, or a read cancelled because every asker
-  // left it, is dropped so the next ask reads again. The service lives and
-  // dies with one request, so no read here is ever awaited from another.
-  //
-  // Registry.getTools also joins concurrent reads in one request scope, which
-  // the operator UI and status reads rely on. This map overlaps it only for
-  // reads still in flight and is kept for what the registry's cannot do: hold
-  // the success for the rest of the request, recorded by the read itself
-  // rather than by an asker, whose probe deadline may have ended its wait.
   private readonly catalogs = new Map<string, RetainedCatalog>();
   private readonly revalidations = new Map<
     string,
     { identity: string; read: SharedRead<ToolDef[]>; failure?: { error: unknown } }
   >();
-  // Key by the private source array, never connector id: a replacement read
-  // gets new views and indexes. Each service belongs to one request and one
-  // registry visibility view (caller/pool, hidden tools and classification).
   private readonly searchViews = new WeakMap<ToolDef[], Map<string, ToolDef[]>>();
-  // This request's discovery-health verdicts, read once per connector and kept
-  // current by its own probes, so repeated searches read no storage.
   private readonly health = new Map<string, HealthVerdict>();
   private readonly routes: AgentRouteNames;
-  // This request's peeks: a stale listing is kept here, never in `catalogs`,
-  // because resolve reads `catalogs` and a call must never resolve through it.
   private readonly peeks = new Map<string, { identity: string; read: SharedRead<CatalogPeek | undefined> }>();
-  // At most one deferred refresh per connector per request.
   private readonly refreshed = new Set<string>();
   private readonly staleCandidates = new Map<string, { slot: HealthSlot; order: number; position: number }>();
   private readonly closesWithRequest: boolean;
@@ -1142,21 +1047,12 @@ export class CatalogService {
     ).pipe(Effect.catchDefect((error) => Effect.fail(error)));
   }
 
-  // One connector's catalog from the request-scoped cache, reading it through
-  // the registry when this request has not yet. No asker's options govern the
-  // read: it carries its own signal and the catalog deadline, the probe
-  // timeout, whichever asker starts it. Each asker waits under its own signal
-  // and deadline, so a short-deadline call that starts the read and a search
-  // that joins it each end on their own terms, and the read is cancelled only
-  // once every asker has gone.
   private catalog(
     id: string,
     callOptions: ConnectorOperationOptions,
     revalidateExpired = false,
   ): Effect.Effect<ToolDef[], unknown> {
     return Effect.suspend(() => {
-      // Authored static definitions never depend on a downstream cache or
-      // credentials. Keep their discovery independent of credential reads.
       const identity = this.registry.getConnector(id)?.staticTools
         ? "static"
         : retainedCatalogIdentity(this.registry.contextFor(id, this.baseUrl, this.requestScope, callOptions));
@@ -1259,12 +1155,10 @@ export class CatalogService {
               0,
               tools.length,
             );
-            // An authored catalog lists its declared descriptions for this request's surface.
             const connector = this.registry.getConnector(id);
             return carryCatalogFreshness(
               tools,
               tools.map((tool) => {
-                // The request's own copy, which keeps the source classification.
                 const copy = cloneTool(tool);
                 routeToolInPlace(connector, copy, this.routes);
                 return copy;
@@ -1282,8 +1176,6 @@ export class CatalogService {
         const kept = this.catalogs.get(id);
         if (kept?.read !== started) return;
         kept.settled = true;
-        // Evicted before the read resumes anyone, so an asker that
-        // retries on hearing of the failure starts a fresh read.
         if (!succeeded) this.catalogs.delete(id);
       },
       this.requestScope,
@@ -1325,9 +1217,6 @@ export class CatalogService {
     return view;
   }
 
-  // One connector's cached catalog, read at most once per request and identity.
-  // Storage only (INV-10), under its own deadline and the request's signal. A
-  // read that fails or runs out of time is a miss: discovery never fails on it.
   private peek(id: string, timeoutMs: number): Effect.Effect<CatalogPeek | undefined> {
     return withDeadlineEffect((signal) => this.joinPeek(id, signal), {
       ...(this.requestSignal ? { signal: this.requestSignal } : {}),
@@ -1432,8 +1321,6 @@ export class CatalogService {
       );
     const refresh = Effect.gen({ self: this }, function* () {
       const claimed = yield* until(listEnd, claimDiscoveryProbe(slot, endsAt + CLAIM_MARGIN_MS, lease), false);
-      // Only what the claim left: a claim that spent it all dispatches nothing,
-      // and its lease lapses by itself.
       const timeoutMs = listEnd - Date.now();
       if (!claimed || !connector || timeoutMs <= 0) return;
       const started = Date.now();
@@ -1481,12 +1368,6 @@ export class CatalogService {
     );
   }
 
-  // Every named catalog under its own probe deadline, `concurrency` at a time,
-  // each settling in its input slot: an unavailable catalog is a Failure
-  // there, not a failed discovery. `route` names the surface in a timeout.
-  // A probe also ends with its request, so no listing outlives the caller
-  // that asked for it. A write the scope refuses stays in the catalog; search
-  // and describe mark it `callable: false`.
   private discoveryCatalogs(
     ids: readonly string[],
     route: SearchRoute | "connecta.describe" | "tools/list",
@@ -1505,23 +1386,6 @@ export class CatalogService {
     );
   }
 
-  // Search's catalogs. A scoped search probes its connector under the full
-  // probe deadline, reads its health record beside the probe, and settles it
-  // after. An unscoped search reads health first, skips a connector whose
-  // discovery failed recently, probes the rest under a shorter deadline, and
-  // settles each record as its probe ends. One discovery budget bounds all of
-  // it, health storage included: a probe that starts late gets only what
-  // remains less a slice kept for settling, and health I/O starts only within
-  // it, then runs to its end. A lapsed record is claimed as its probe is
-  // dispatched, leased to the end of this budget plus a margin.
-  // Caller cancellation and a probe the budget cut short leave health as it was.
-  //
-  // Unscoped search and a native listing also serve a connector's last complete
-  // catalog, marked stale, when it did not answer in time; with a runtime tail,
-  // unscoped search serves an expired one without asking and refreshes it after. A cached or authored
-  // catalog is read without a probe slot, so only a connector that must actually
-  // be asked waits for one. A native listing has no budget and gives a connector
-  // with nothing to fall back on its full deadline, since it would otherwise vanish.
   private searchCatalogs(
     ids: readonly string[],
     mode: "scoped" | "unscoped" | "native",
@@ -1535,16 +1399,10 @@ export class CatalogService {
       const settleReserve = budgeted ? Math.min(SETTLE_RESERVE_MS, Math.floor(this.discoveryBudgetMs / 10)) : 0;
       const slots = yield* Semaphore.make(this.concurrency);
       const peekSlots = yield* Semaphore.make(CATALOG_PEEK_CONCURRENCY);
-      // Health storage starts only while budget remains and the caller is
-      // here; running out is not a failure, health is then unknown. Once
-      // started, an operation is awaited to its end, never raced or detached:
-      // a storage write cannot be withdrawn once sent (INV-7). The budget
-      // bounds when health work may start, not when it finishes.
       const withinBudget = <A>(io: Effect.Effect<A>, unknown: A): Effect.Effect<A> =>
         Effect.suspend(() =>
           Date.now() >= budgetEnd || this.requestSignal?.aborted ? Effect.succeed(unknown) : Effect.uninterruptible(io),
         );
-      // A skip that has lapsed is read again, so this request can claim the probe.
       const unread = ids.filter((id) => {
         const known = this.health.get(id);
         return !known || (!scoped && known.skip !== undefined && known.skip.retryAt <= Date.now());
@@ -1556,7 +1414,6 @@ export class CatalogService {
         ),
         (read) => unread.forEach((id, index) => this.health.set(id, read[index]!)),
       );
-      // Record what one probe saw, unless the caller left.
       const settleOne = (outcome: SearchProbe): Effect.Effect<void> => {
         const slot = this.health.get(outcome.id)?.slot;
         const { result, settle } = outcome;
@@ -1584,7 +1441,6 @@ export class CatalogService {
       const probeOne = (id: string): Effect.Effect<SearchProbe> =>
         Effect.gen({ self: this }, function* () {
           const connector = this.registry.getConnector(id);
-          // An authored catalog answers from configuration: no slot, no budget, no health.
           if (!scoped && connector?.staticTools)
             return {
               id,
@@ -1599,22 +1455,14 @@ export class CatalogService {
                 ),
               ),
             };
-          // Storage only, so a connector with a current catalog never queues
-          // behind one that must be asked. A custom connector is always listed
-          // anew and starts no cache I/O here; it peeks only if that fails.
           let peek =
             !scoped && connector?.peekCatalog && Date.now() < budgetEnd
               ? yield* peekSlots.withPermits(1)(this.peek(id, Math.max(shortDeadline, STALE_READ_TIMEOUT_MS)))
               : undefined;
           const verdict = scoped ? undefined : this.health.get(id);
           const skip = verdict?.skip;
-          // A peek is only as good as the moment it was read. After any wait for
-          // a slot or a probe it is read again, through every acceptance fence,
-          // so an invalidation, a rotated credential or a refusal in the
-          // meantime retires it, in this isolate or another.
           const staleAnswer = (failure: Omit<CatalogStaleness, "ageMs">, waited = true) =>
             Effect.gen({ self: this }, function* () {
-              // Caller cancellation is not a connector that failed to answer.
               if (scoped || this.requestSignal?.aborted) return undefined;
               if (waited) this.peeks.delete(id);
               if (waited || !peek) peek = yield* this.peek(id, STALE_READ_TIMEOUT_MS);
@@ -1624,12 +1472,10 @@ export class CatalogService {
           if (leasedForRefresh) this.health.set(id, {});
           if (skip && skip.retryAt > Date.now() && !peek?.fresh && !leasedForRefresh) {
             const retryAfterMs = Math.ceil(skip.retryAt - Date.now());
-            // Discovery health records only timeouts and retryable failures.
             if (staleListingAllowed(skip.code, true)) {
               const stale = yield* staleAnswer({ code: skip.refresh ? NOT_ASKED : skip.code, retryAfterMs }, false);
               if (stale) return { id, result: Result.succeed(stale) };
             }
-            // A native listing has no search to come back through: it still asks.
             if (mode !== "native")
               return {
                 id,
@@ -1656,9 +1502,6 @@ export class CatalogService {
               return { id, result: Result.succeed(stale) };
             }
           }
-          // With something to fall back on a short deadline is enough. Without
-          // it, a native listing waits its full deadline, as the connector
-          // would otherwise be absent; unscoped search keeps its short one.
           const deadline = scoped || (mode === "native" && !peek) ? this.probeTimeoutMs : shortDeadline;
           const timeoutFor = (remaining: number) => {
             const budgetCut = remaining < deadline;
@@ -1674,7 +1517,6 @@ export class CatalogService {
             };
           };
           const asked = Effect.gen({ self: this }, function* () {
-            // A current catalog is a storage read in hand, not a probe the budget has to bound.
             const remaining = () => (peek?.fresh ? Infinity : Math.ceil(budgetEnd - settleReserve - Date.now()));
             let plan = timeoutFor(remaining());
             if (plan.timeoutMs <= 0)
@@ -1682,10 +1524,6 @@ export class CatalogService {
                 result: Result.fail(new DiscoveryNotAsked("budget")) as Result.Result<ToolDef[], unknown>,
                 plan,
               };
-            // A lapsed record: claim this probe now, as it is dispatched. The
-            // lease runs to an absolute time, the end of this request's
-            // discovery budget plus a margin, so however long the claim write
-            // takes, the probe the budget still allows ends inside it.
             if (budgeted && skip && verdict?.slot && !peek?.fresh) {
               const leaseUntil = budgetEnd + CLAIM_MARGIN_MS;
               const claimed = yield* withinBudget(claimDiscoveryProbe(verdict.slot, leaseUntil), false);
@@ -1711,10 +1549,8 @@ export class CatalogService {
             }
             const started = Date.now();
             const result = yield* Effect.result(this.probe(id, plan.timeoutMs, plan.timeoutError));
-            // Elapsed time is this probe's own, measured as it settles.
             return { result, plan, elapsedMs: Date.now() - started };
           });
-          // A current catalog's read takes no slot: it hands the peek to the listing.
           const { result, plan, elapsedMs } = (peek?.fresh ? yield* asked : yield* slots.withPermits(1)(asked)) as {
             result: Result.Result<ToolDef[], unknown>;
             plan: ReturnType<typeof timeoutFor>;
@@ -1742,15 +1578,10 @@ export class CatalogService {
               ? { id, result }
               : { id, result, settle: { timeoutError: plan.timeoutError, elapsedMs } };
           if (scoped) return outcome;
-          // A catalog served from cache says nothing about a recorded failure.
           if (!(skip && peek?.fresh)) yield* settleOne(outcome);
           if (Result.isSuccess(result)) return { id, result };
           const failure = result.failure;
-          // A probe that ran out of time: its abort left nothing cached, so ask
-          // again past this request, under the longer deadline the runtime's tail allows.
           if (failure === plan.timeoutError && !plan.budgetCut) {
-            // Only the request whose settlement recorded this: anyone else lost
-            // to a record that already has an owner, or wrote nothing at all.
             const recorded = this.health.get(id);
             if (recorded?.slot && recorded.recorded) this.refreshLater(id, recorded.slot, plan.timeoutMs);
           }
@@ -1903,9 +1734,6 @@ export class CatalogService {
     );
   }
 
-  // resolveTool without the Promise, for InvocationService's pipeline, which
-  // yields it inside the call's deadline rather than crossing an edge. Never
-  // fails: an unloadable catalog is a resolution like any other refusal.
   resolve(
     address: string,
     callOptions: ConnectorOperationOptions = {},
@@ -1970,8 +1798,6 @@ export class CatalogService {
       const error: CatalogSearchFailure = {
         connector: connector.id,
         code: classified.code,
-        // Catalog discovery reports recovery facts, never connector-authored
-        // error text. Clipping a downstream message does not make it safe.
         message:
           classified.code === "downstream_oauth_required"
             ? `Connector "${connector.id}" requires downstream OAuth authorization. When an auth error includes a handoff, give it to the user or operator.`
@@ -2036,8 +1862,6 @@ export class CatalogService {
         );
       }
       if (args.connector !== undefined && boundedEchoText(args.connector) !== args.connector) {
-        // The scope is echoed back as `queryAnalysis.connectorScope`; a clipped
-        // copy could name a different connector, so refuse instead of clamping.
         throw new DiscoveryPolicyError("invalid_args", "connector must be at most 512 UTF-8 bytes.");
       }
       const query = args.query ?? "";
@@ -2074,7 +1898,6 @@ export class CatalogService {
           }
         : undefined;
       const connectors = absence ? [] : args.connector ? (scopedConnector ? [scopedConnector] : []) : visibleConnectors;
-      // Timeout messages name the route the caller used.
       const catalogs = yield* this.searchCatalogs(
         connectors.map((connector) => connector.id),
         args.connector !== undefined ? "scoped" : "unscoped",
@@ -2109,17 +1932,13 @@ export class CatalogService {
         connectorRank: number;
         idWords: number;
         matchedTermCount: number;
-        /** Every term met in the name, title or summary. */
         complete: boolean;
-        /** Every term met somewhere: in the description's tail, or an operation. */
         covered: boolean;
         vocabulary: boolean;
-        /** The name states a query word other than an action or the connector. */
         namesSubject: boolean;
         namesDistinctiveTerm: boolean;
       }> = [];
       let matchMode: "all" | "partial" = "all";
-      // Provider-declared synonyms widen term matching within their own catalog only.
       const synonymsFor = (tools: ToolDef[]) => {
         const index = searchableCatalogs.findIndex((catalog) => Result.isSuccess(catalog) && catalog.success === tools);
         return index < 0 ? undefined : searchSynonyms(connectors[index]!);
@@ -2170,9 +1989,6 @@ export class CatalogService {
             const localStatistics = exactConnector
               ? lexicalCorpusStatistics([catalog.success], retrievalQuery, synonymsFor, connectorTextFor)
               : undefined;
-            // An exact identity is a browse even when one tool repeats that
-            // identity in its name or description. Action queries still keep
-            // identity terms that also name an actual capability.
             const identityBrowse = connectorNames(connector).some(
               (name) => normalizedPhrase(query) === normalizedPhrase(name),
             );
@@ -2200,7 +2016,6 @@ export class CatalogService {
                 safety,
                 (toolName) => !this.servesWrite(connector, toolName),
               );
-              // At most one ready call per connector: its first hatch's top operation.
               const ready = vocabulary.ready[0];
               if (ready && !readyFound.some((found) => found.connector === connector))
                 readyFound.push({ connector, ...ready });
@@ -2219,21 +2034,18 @@ export class CatalogService {
                   });
               }
             }
-            // A tool on the named connector need not repeat that connector's name.
             const statedTerms =
               args.connector || exactConnector ? toolTerms.filter((term) => !connectorTerms.has(term)) : toolTerms;
             const requiredTerms = statedTerms.length > 0 ? statedTerms : toolTerms;
             for (const ranked of rankedTools) {
               const complete = isBrowse || requiredTerms.every((term) => ranked.headTerms.includes(term));
               const vocabulary = vocabularyTools.has(ranked.tool);
-              // Discovery pointers follow every tool that answers lexically.
               const vocabularyRank = complete ? 0 : vocabularyScore(requiredTerms, statistics);
               collected.push({
                 connector,
                 tool: ranked.tool,
                 score: vocabulary && !ranked.exactName ? vocabularyRank : ranked.score,
                 order: orderBase + ranked.order,
-                // A tool named just `search` is not what a longer query containing that verb names.
                 exactName: ranked.exactName && !ACTION_WORD.test(ranked.tool.name.toLowerCase()),
                 exactLookup:
                   rawPhrase === lexicalQueryTerms(ranked.tool.name).join(" ") ||
@@ -2253,9 +2065,6 @@ export class CatalogService {
         });
         return collected;
       };
-      // A non-empty query that normalizes to no lexical terms is not a browse.
-      // Ranking an empty phrase would otherwise return every tool as an
-      // unrelated zero-score match, with no coverage to explain the result.
       const rankedMatches = unsearchableQuery ? [] : collectMatches(isBrowse ? "all" : "partial");
       const completeMatchCount = rankedMatches.filter((match) => match.complete).length;
       matches.push(
@@ -2283,13 +2092,6 @@ export class CatalogService {
           readIntent &&
             (this.markUncallableWrites ? !readProgramRefuses(match.tool) : match.tool.classification === "read"),
         );
-      // Exact tool names precede connector identity and lexical scoring. A
-      // longer name such as get_issue_status cannot beat an exact get_issue
-      // merely because its description repeats rare query terms. Within a
-      // tier, reads precede writes unless the query states a write.
-      // A hatch with a matching operation stays above partial matches, as does a
-      // tool that names the query's subject and states the rest in its tail. A
-      // tail alone earns no tier: long prose can mention anything.
       const tier = (match: (typeof matches)[number]) =>
         match.complete || match.exactName ? 2 : match.vocabulary || (match.covered && match.namesSubject) ? 1 : 0;
       matches.sort((a, b) => {
@@ -2449,11 +2251,6 @@ export class CatalogService {
           },
         };
       });
-      // An exact name already answers the query, and so does a complete match
-      // on an authored tool (not the hatch's own) whose name adds nothing to
-      // the query: each name word is an action, or a query word up to
-      // plural/singular and declared synonyms. `list_teams` answers "list
-      // teams"; `list_project_env_vars` does not answer "list projects".
       const top = matches[0];
       const synonymsOfTop = top && searchSynonyms(top.connector);
       const asked = queryTerms.flatMap((term) => [term, ...(synonymsOfTop?.(term) ?? [])]);
@@ -2561,7 +2358,6 @@ export class CatalogService {
           ...rest,
         };
       }
-      // A stale row beside listed tools is not this scoped search's failure.
       const scopedFailure = args.connector ? catalogErrors.find((error) => !error.stale) : undefined;
       const scopedCatalogError: CatalogFailureDetail | undefined = scopedFailure
         ? scopedFailure.code === "auth_required" || scopedFailure.code === "downstream_oauth_required"
@@ -2583,15 +2379,9 @@ export class CatalogService {
               required: connectorGuideRequired(scopedConnector),
             }
           : undefined;
-      // Identity words can still explain a miss when no tool of the connector
-      // they name matched the rest of the query.
       const identityConnectorIds =
         matches.length === 0 && !isBrowse && !unsearchableQuery && !scopedConnector
           ? connectors
-              // The full query, not `analyzedTerms`: that cap exists to bound
-              // the serialized term fields, and ranking already reads every
-              // term. A ninth term is a real search term, and a search that
-              // ranked against it must not deny the connector it names.
               .filter((connector) =>
                 queryTerms.some((term) => connectorNames(connector).some((name) => matchesLexicalTerm(name, term))),
               )
@@ -2612,10 +2402,6 @@ export class CatalogService {
             } ${namedIdentityConnectors}${
               unnamedIdentityConnectors > 0 ? ` and ${unnamedIdentityConnectors} more` : ""
             }. Scope by connector and browse with an empty query to list the tools there.`;
-      // Bounded vocabulary is not an exhaustive operation search. Keep the
-      // fallback to already-loaded visible tools, in stable connector order.
-      // The caller's safety filter is not a visibility boundary: a read search
-      // tool is also how one discovers indexed writes for approvalRequired.
       const apiSearchPointers =
         matches.length === 0 && !isBrowse && !unsearchableQuery && !(this.readOnly && safety === "approvalRequired")
           ? catalogs.flatMap((catalog, index) =>
@@ -2647,10 +2433,6 @@ export class CatalogService {
               : "") +
             (staleCatalogs ? ` ${staleListedText(staleCatalogs)}` : "") +
             filterRecovery;
-      // A scope that resolved to nothing is the same silence one step earlier in
-      // the lookup: no connector resolved, so no catalog was even attempted, so
-      // no catalog failed and the unavailable path below never fires. Name
-      // only configured connectors in the current identity/pool registry view.
       const unknownConnectorGuidance =
         args.connector && !scopedConnector
           ? `Connector "${args.connector}" is not configured in this deployment. Omit connector to search all configured tools. Configured connectors for this endpoint: ${
@@ -2660,12 +2442,6 @@ export class CatalogService {
                 .join(", ") || "none"
             }.`
           : undefined;
-      // Searchable queries report analysis when the scorer had to degrade. A
-      // non-empty query with no searchable terms reports the bounded raw input
-      // as unmatched instead of silently becoming a browse. A real browse has
-      // no terms to analyse and normally reports none at all. Scope failures are
-      // the exception, because an empty result alone looks like a connector that
-      // correctly exposes no tools.
       const reportsQueryAnalysis =
         absence !== undefined ||
         unsearchableQuery ||
@@ -2765,10 +2541,6 @@ export class CatalogService {
         };
       };
       const page = pageOf(fittedRowCount(entries.length, args.maxTextBytes, pageOf));
-      // Counts, ranking, and term analysis use the whole searched corpus, not
-      // just this page's tools. Bind every searched connector, including failed
-      // catalogs and off-page matches, so paging cannot reveal a hidden
-      // connector's contribution. Keep provenance host-only.
       for (const connector of connectors) {
         onCatalogReference?.(connector.id);
         const holder = this.guideHolder(connector);
@@ -2782,7 +2554,6 @@ export class CatalogService {
         onCatalogReference?.(connector.id, call.address.slice(connector.id.length + 1));
       for (const pointer of apiSearchPointers) onCatalogReference?.(pointer.connector, pointer.tool);
       for (const connector of absence?.configuredConnectors ?? []) onCatalogReference?.(connector);
-      // An unknown scope's guidance lists the visible roster without searching it.
       if (reportsQueryAnalysis && args.connector && !scopedConnector)
         for (const connector of visibleConnectors) onCatalogReference?.(connector.id);
       return page;
@@ -2845,9 +2616,6 @@ export class CatalogService {
         ),
       );
 
-      // Full prose shares one budget in address order, so a large batch keeps its
-      // schemas and a repeated describe renders the same text. A fallback summary
-      // spends none of it: every entry keeps its purpose, within 480 bytes each.
       let descriptionBytes = MAX_DESCRIBE_DESCRIPTION_BYTES;
       return resolved.map(({ address, resolved: addressResolution }) => {
         if (!addressResolution) {
@@ -3007,7 +2775,6 @@ function fittedRowCount(rows: number, budget: number | undefined, pageOf: (count
 }
 
 export function flatSearchResult(page: CatalogSearchPage): CatalogSearchResult {
-  // fromEntries keeps an id such as "__proto__" an own key.
   const connectors = new Map<string, CatalogSearchConnector>();
   for (const { connector, guide, guideSummary } of [
     ...page.entries.flatMap((entry) => [entry, ...(entry.alsoOn ?? [])]),
