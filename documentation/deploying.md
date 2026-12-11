@@ -60,7 +60,8 @@ maintained-provider request, reads included, remote MCP writes, and downstream
 OAuth token exchange/refresh, dynamic registration and revocation POSTs.
 Its separate pre-auth request buffer defaults to 4 MiB, matching core's
 authenticated `admission.requests.maxBodyBytes` default. To accept larger MCP
-bodies, configure both core and `listen(..., { maxBodyBytes })`; a smaller
+bodies, configure both core and `listen(..., { maxBodyBytes })`, a whole
+number of bytes of at least 1; a smaller
 platform, proxy or adapter cap still wins. See
 [request admission and body limits](./operating.md#request-admission-and-body-limits).
 `listen(..., { maxInFlightBodyBytes })` caps the body bytes all in-flight
@@ -115,8 +116,12 @@ waiting for the keep-alive timeout or for the client to close. Requests arriving
 on it after the signal are refused as described above. Once every admitted
 response and all deferred work have finished, it closes code and downstream call
 admission, reaps sandbox children and exits 0. A second signal changes nothing.
-Its shutdown deadline defaults to ten seconds (`shutdownTimeoutMs`); when it
-passes first, the process exits 1. For example, retain the template's `listen(connecta, port)` when running it under
+Its shutdown deadline defaults to ten seconds (`shutdownTimeoutMs`, a whole
+number of milliseconds from 1 to one day); when it passes first, the process
+exits 1. `listen()` throws `ConfigError` before binding or installing signal
+handlers when `port` is not a whole number from 0 to 65535 (convert an
+environment string such as `PORT` with `Number()` first) or any option above is
+outside its range. For example, retain the template's `listen(connecta, port)` when running it under
 Docker Compose so `docker compose stop` uses this cleanup.
 
 The owned Node sender connects directly by default. For HTTP(S) CONNECT proxy
