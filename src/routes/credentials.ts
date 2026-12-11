@@ -25,27 +25,19 @@ interface CredentialInput {
   bindings: CredentialBindings;
 }
 
-/** A test's result: `ok`, the vendor's failure class, or a secret source that produced no value. */
 type TestOutcome = "ok" | CredentialFailureClass | { failure: "source"; message: string; retryable: boolean };
 
 type CredentialBody = { value?: unknown; values?: unknown; binding?: unknown; bindings?: unknown };
 
 const MAX_REFERENCE_CHARS = 2_048;
 
-/**
- * How a save treats its value. `test` tests the candidate in memory and
- * stores it only if the test passes; `skip` stores it unverified, which is
- * also what a body without `verify` asks for.
- */
 type SaveMode = "test" | "skip";
 
-/** The longest body, in characters, a credential write accepts. */
 const MAX_BODY_CHARS = 20_000;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-/** A binding as sent, checked for shape only; the source and allowlist come later. */
 function bindingInput(field: string, raw: unknown): { source: string; reference: string } | string {
   if (!isObject(raw) || typeof raw.source !== "string" || typeof raw.reference !== "string") {
     return `${field} must be bound as { source, reference }`;
@@ -57,7 +49,6 @@ function bindingInput(field: string, raw: unknown): { source: string; reference:
   return { source: raw.source, reference };
 }
 
-/** Why a binding was refused, as a closed set the operator page words for itself. */
 type ReferenceProblem =
   | "secret_reference_invalid"
   | "secret_reference_not_allowed"
@@ -68,7 +59,6 @@ function refuseReference(error: string, problem: ReferenceProblem): Effect.Effec
   return Effect.fail(new Answer(privateJson({ error, problem }, { status: 400 })));
 }
 
-/** Field-by-field checks, in words the Credentials page shows as written. */
 function credentialInput(
   body: CredentialBody,
   config: ConnectorCredentialConfig,
@@ -117,11 +107,6 @@ function credentialInput(
   return Effect.succeed({ kind: "multiple", values, bindings });
 }
 
-/**
- * Whether these bindings may be saved here: a vault that stores them, a
- * shared credential, and for each one a configured source whose syntax and
- * allowlist admit the reference. Nothing is resolved.
- */
 function admitBindings(
   bindings: CredentialBindings,
   sources: SecretSources,
@@ -169,7 +154,6 @@ function readCredentialInput(
     } catch {
       return yield* refuse("invalid JSON body", 400);
     }
-    // `null` parses, but a credential cannot be read from it.
     if (body === null) return yield* refuse("invalid JSON body", 400);
     if (body.verify !== undefined && body.verify !== "test" && body.verify !== "skip") {
       return yield* refuse('verify must be "test" or "skip"', 400);
@@ -179,7 +163,6 @@ function readCredentialInput(
   });
 }
 
-/** The test hook's refusal when the declared shape picks none, in the page's words. */
 function untestable(mismatch: ReturnType<typeof credentialTestRule>["mismatch"]): Effect.Effect<never, Answer> {
   return refuse(
     mismatch
@@ -218,28 +201,6 @@ function credentialRequest(
       ? `${authz.identity.principal.namespace}:${authz.identity.principal.id}`
       : (authz.actor.id ?? authz.actor.kind);
 
-    /**
-     * Run the connector's test hook on `candidate` — the stored credential or
-     * an unsaved candidate, which stays in this request's memory. Bound
-     * fields are resolved first, under each source's own deadline and before
-     * the deployment's probe deadline starts, so a slow source is never
-     * reported as the vendor's timeout. The test's context reads `candidate`,
-     * never the vault, and the hook and `ctx.credential` both see the
-     * resolved values, resolved once. Settles to an outcome and never fails:
-     * whatever goes wrong is the test's result, not the route's. A secret
-     * source that cannot produce a value settles to `source` with the
-     * resolution's own message, which names the field and the source (by id
-     * when the deployment no longer configures it) and never the reference
-     * or the store's text; the vendor is not asked. Each run
-     * gets its own context and request scope, so concurrent tests share no
-     * connection.
-     *
-     * Otherwise only the class leaves. A hook's message, and anything it
-     * throws, can quote the downstream's reply, and that reply can quote the
-     * credential it just rejected — so neither the page nor the log repeats
-     * it (INV-6): the page says fixed copy for the class, and the log records
-     * a failure's class.
-     */
     const runTest = (mode: "single" | "multiple", candidate: StoredCredential) => {
       const refused = unresolvableBinding(sources, candidate, { config: credential, personal, operator: true });
       return (refused ? Effect.fail(refused) : resolveAndTest(mode, candidate)).pipe(
@@ -285,16 +246,11 @@ function credentialRequest(
               const result =
                 mode === "multiple"
                   ? await connector.testCredentials!(values, ctx)
-                  : // The single-value shape guarantees this key.
-                    await connector.testCredential!(values.value!, ctx);
-              // A hook that turned the deadline's abort into a result still ran out of time.
+                  : await connector.testCredential!(values.value!, ctx);
               return signal.reason === timeoutError ? "timeout" : credentialTestOutcome(result);
             },
             catch: (error) => (signal.reason === timeoutError ? timeoutError : error),
           }).pipe(
-            // The scope closes here, once, however the test ends: a hook that
-            // never settles is interrupted by the deadline, and a cleanup in
-            // its Promise would never run (INV-7).
             Effect.ensuring(
               Effect.suspend(() => {
                 releaseCleanup();
@@ -312,13 +268,6 @@ function credentialRequest(
         }),
       );
     };
-    /**
-     * Record what was observed about the save with `revision`, or (`null`)
-     * forget it, in the connector's own owner-partitioned storage. A save
-     * without a revision (a vault that keeps none) is never recorded. Best
-     * effort: a lost record only leaves status saying the credential is not
-     * verified, so it never fails the request.
-     */
     const record = (outcome: CredentialVerification["outcome"] | null, revision?: string) =>
       Effect.promise(async () =>
         outcome && !revision
@@ -335,14 +284,8 @@ function credentialRequest(
 
     if (action === "test") {
       if (request.method !== "POST") return yield* refuse("method not allowed", 405);
-      // The declared credential shape picks the hook — the same single rule the
-      // Credentials page asks for its Test affordance, so a shown button reaches
-      // that reads the shape the credential was stored in.
       const { mode, mismatch } = credentialTestRule(connector);
       if (!mode) return yield* untestable(mismatch);
-      // One envelope read gives both the values tested and the revision of
-      // the save they came from, so the record can never vouch for another
-      // save. A vault without snapshots is tested but never recorded.
       const stored = yield* Effect.tryPromise({
         try: async (): Promise<
           | { values: ConnectorCredentialValues | null; bindings: CredentialBindings }
@@ -366,8 +309,6 @@ function credentialRequest(
       );
       if (!stored) return privateJson({ ok: false, failure: "failed" });
       const shape = storedCredentialShape(credential, stored.values && { ...stored.values, ...stored.bindings });
-      // Both refusals are the route's own words, and each carries the
-      // problem kind the page keys its copy and fix prompt off.
       if (shape.state === "missing") {
         return privateJson(
           {
@@ -395,10 +336,6 @@ function credentialRequest(
       yield* admitBindings(input.bindings, sources, { vaultStoresBindings: offersReferences(vault), personal });
       const bound = Object.keys(input.bindings).length > 0;
       if (verify === "test") {
-        // Test then save: the candidate is tested in memory and stored only
-        // if the test passes. A failure stores nothing and names its class;
-        // the operator may still save it unverified with `verify: "skip"`,
-        // so an outage at the vendor never blocks a replacement.
         const { mode, mismatch } = credentialTestRule(connector);
         if (!mode) return yield* untestable(mismatch);
         const outcome = yield* runTest(mode, { values: input.values, bindings: input.bindings });
@@ -414,17 +351,12 @@ function credentialRequest(
               : vault.setAll(connectorId, input.values, updatedBy, owner),
         catch: (error) => error,
       }).pipe(Effect.catch((error) => refuse(msg(error), 400)));
-      // The write's own revision: a concurrent save cannot lend it one.
       const { revision, ...saved } = metadata;
       const verification = yield* record(verify === "test" ? "ok" : "unverified", revision);
       yield* Effect.promise(() => registry.invalidateStored(connectorId));
       return privateJson({ saved: true, credential: saved, ...(verification ? { verification } : {}) });
     }
     if (request.method === "DELETE") {
-      // Clearing nothing is refused, as testing nothing is, so the route
-      // agrees with the operator contract, which offers `clear` only once a
-      // value is stored in the caller's partition. A value that cannot
-      // be read may still be cleared: removing it is how one recovers.
       const stored = yield* Effect.tryPromise({
         try: () => vault.metadata(connectorId, owner),
         catch: (error) => error,
@@ -436,8 +368,6 @@ function credentialRequest(
         );
       }
       yield* Effect.promise(() => vault.delete(connectorId, owner));
-      // A record about a value no longer stored would match nothing anyway;
-      // removing it keeps the partition clean.
       yield* record(null);
       yield* Effect.promise(() => registry.invalidateStored(connectorId));
       return new Response(null, {
@@ -457,11 +387,8 @@ export async function routeCredentials(context: RouteContext): Promise<Response 
   if (!match) return null;
   const connectorId = match[1];
   if (!connectorId) return null;
-  // Never opt these mutation routes into the server's wildcard CORS
-  // preflight behavior.
   if (context.request.method === "OPTIONS") {
     return privateJson({ error: "method not allowed" }, { status: 405 });
   }
-  // No signal: a write that has started runs through to its invalidation.
   return serveOperator(credentialRequest(context, connectorId, match[2]));
 }

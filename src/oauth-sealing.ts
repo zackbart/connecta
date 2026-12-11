@@ -14,11 +14,6 @@ export interface OAuthStateSealer {
   warn(message: string): void;
 }
 
-/**
- * Contexts the registry built with a sealing vault. Internal on purpose: the
- * public ConnectorContext type does not change, and a connector cannot hand
- * itself a sealer another connector's context carries.
- */
 class OAuthSealer extends Context.Service<OAuthSealer, OAuthStateSealer | undefined>()(
   "connecta/operation/OAuthSealer",
 ) {}

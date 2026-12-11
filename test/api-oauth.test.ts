@@ -11,6 +11,7 @@ import { resolveInvocationAuthEffect } from "../src/invocation-auth.js";
 import { runEdge } from "../src/runtime/run.js";
 import { api } from "../src/connectors/api.js";
 import { guardedFetch } from "../src/connectors/guarded-fetch.js";
+import { configureGuardedTransport } from "../src/guarded-transport.js";
 import type { ApiOAuthConfig, ApiOptions } from "../src/connectors/api.js";
 import { CredentialVault } from "../src/credentials.js";
 import { recordRecovery } from "../src/call-recovery.js";
@@ -1153,6 +1154,28 @@ describe("api() oauth refresh", () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ attempts: 1 });
     expect(events[0]!.outcome).not.toBe("cancelled");
+  });
+
+  it("checks the host's write transport before a refresh claims its single-use token", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const connector = ccb();
+    const registry = makeRegistry([connector]);
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    provider.expireAccess();
+    configureGuardedTransport(undefined);
+    await expect(connector.callTool("whoami", {}, registry.contextFor("ccb", BASE, {}))).rejects.toThrow();
+    expect(provider.tokenRequests.filter((r) => r.params.get("grant_type") === "refresh_token")).toEqual([]);
+    installOwnedTransport();
+    expect(await connector.callTool("whoami", {}, registry.contextFor("ccb", BASE, {}))).toEqual({
+      status: 200,
+      body: { owner: "alice" },
+    });
+    expect(
+      provider.tokenRequests
+        .filter((r) => r.params.get("grant_type") === "refresh_token")
+        .map((r) => r.params.get("refresh_token")),
+    ).toEqual(["refresh-alice-1"]);
   });
 
   it("coalesces concurrent refreshes across request scopes into one redemption", async () => {

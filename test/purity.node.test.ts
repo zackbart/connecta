@@ -316,6 +316,21 @@ describe("Effect boundaries", { timeout: 30_000 }, () => {
     }
   });
 
+  it("lets only the downstream OAuth adapters open request and call Context views", () => {
+    const nativeCall = join(SRC, "auth", "native-call.ts");
+    const importers = everySource.filter((file) =>
+      allSpecifiers(sourceOf(file)).some(
+        (spec) => spec.startsWith(".") && resolve(dirname(file), spec).replace(/\.js$/, ".ts") === nativeCall,
+      ),
+    );
+    expect(importers.length).toBeGreaterThan(0);
+    for (const file of importers)
+      expect(
+        file === join(SRC, "auth", "static-oauth.ts") || file.startsWith(join(SRC, "connectors", "remote-mcp")),
+        file,
+      ).toBe(true);
+  });
+
   it("keeps the provider kit out of the root graph", () => {
     // Its Schema, Stream, and HTTP modules cost about 116 KB gzip, far past
     // the root cap's headroom; a deployment pays it through a provider entry.

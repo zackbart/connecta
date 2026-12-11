@@ -64,17 +64,12 @@ import {
   MAX_INPUT_ROUNDS as MAX_ROUNDS,
 } from "./request-state.js";
 
-// Cowork declares elicitation.url but never shows the prompt; its tool call hangs
-// until a 180 s timeout and only then answers `cancel`. Anthropic's proxy marks it
-// with this header: https://github.com/anthropics/claude-ai-mcp/issues/1046
+// Upstream: https://github.com/anthropics/claude-ai-mcp/issues/1046 Cowork declares elicitation.url but never shows the prompt, so its tool call hangs until a 180 s timeout and answers cancel; its proxy marks it with this header
 const hidesUrlElicitation = (headers: Headers | undefined): boolean =>
   headers?.get("x-anthropic-client")?.trim().toLowerCase() === "cowork";
 
 const INPUT_KEY = "connecta_auth";
 const MESSAGE = "Connect this service in your browser, then retry the request.";
-// A client may answer without showing anything, and the response cannot prove
-// otherwise. Neither text claims a person saw the prompt, and neither names a
-// route: an agent told to call again would only reach the same refusal.
 const REFUSED = {
   decline: {
     code: "auth_declined",
@@ -87,8 +82,6 @@ const REFUSED = {
       "The client cancelled the connection prompt, possibly automatically, so the user may not have seen it. Nothing was retried.",
   },
 } as const;
-// Only a repeat can recover a refusal whose link failed, and it asks for a new
-// prompt, so a person's refusal stays final. Nothing on the server limits it to one.
 const REFUSED_NO_LINK =
   " No connection link could be issued. If the user has not refused this connection, repeat this request once for a new link, then give it to them. Stop if that repeat also fails.";
 const refusedPurpose = (recipient: string) =>
@@ -315,8 +308,6 @@ export class AuthElicitation {
                 requestScope: self.options.requestScope,
                 requestSignal: AbortSignal.any([context.mcpReq.signal, self.options.requestSignal]),
               });
-              // Recheck every entered read before restarting any part of a program.
-              // A writable endpoint cannot authorize replay of a newly classified write.
               for (const read of previous.reads) {
                 const current = yield* upwardStep(
                   authInvoke<CatalogResolution>(catalog, "resolveTool", [
@@ -394,8 +385,6 @@ export class AuthElicitation {
               ["oauth", "operator_config"].includes(String(result.structuredContent?.recovery));
             if (!authFailure && !explicit) return result;
             const id = authFailure ? error.connector : explicit ? args.connector : undefined;
-            // Every accepted retry owns new request-local facts. Handler-authored
-            // errors and program write summaries cannot establish replay eligibility.
             const facts = yield* upwardStep(
               authCall<{ writeEntered: boolean; unsafeEntered: boolean; eligible: boolean; reads: ReplayRead[] }>(
                 authRecoveryFacts,
@@ -422,7 +411,6 @@ export class AuthElicitation {
             }
             const { vault, principal } = self.options;
             if (!self.mayConnect(id) || !principal) return result;
-            // Incapable hosts already received the shared explicit-authorization handoff.
             if (!capable) return result;
             if (blocked || !vault?.requestStateKey || !vault.seal || !vault.open) {
               if (!authFailure) return result;
@@ -451,8 +439,6 @@ export class AuthElicitation {
                 "auth_round_limit",
                 "Connection is still required after three prompts. Connect explicitly, then start a new request.",
               );
-            // Accept is consent to open the link, not proof it opened, so every round's
-            // link stays live and they share one reset (claimOAuthConnectStart).
             const forced = explicit && args.force === true;
             const link = yield* upwardStep(
               authInvoke<{ url: string; nonce: string }>(self.options, "connectLink", [
@@ -487,8 +473,6 @@ export class AuthElicitation {
                 [state, context],
               ),
             );
-            // Signed state and its connect link carry only Connecta's facts: a coincidental match must
-            // not corrupt them.
             sentSecretsForRequest(self.options.requestScope).mintedState(wire);
             sentSecretsForRequest(self.options.requestScope).mintedState(link.url);
             if (wire.length > 8192) {
@@ -533,8 +517,6 @@ export class AuthElicitation {
             const { registry, publicUrl, canManage, unavailable, credentialHandoffUrl, routes, requestScope } =
               self.options;
             try {
-              // The signed state bound these arguments, so this is the restart the
-              // caller asked for, sharing the prompt's reset if that prompt was opened.
               const forced = tool === "authorize_connector" && force === true;
               const handoff = yield* upwardStep(
                 authCall<AuthorizationHandoff>(authorizationHandoff, [
@@ -574,7 +556,6 @@ export class AuthElicitation {
                 { ok: false },
               );
             } catch {
-              // A signing or storage failure cannot replace the refusal itself.
               return failure(code, message + REFUSED_NO_LINK);
             }
           }),
@@ -636,7 +617,6 @@ export class AuthElicitation {
         const self = this as AuthElicitation;
         return authAwait(
           authFlow<boolean>(function* () {
-            // A reset never leaves "started", so no reset can be running behind this link.
             for (const nonce of state.browserNonces)
               if (yield* upwardStep(authInvoke<boolean>(self.options, "linkStarted", [state.connector, nonce])))
                 return true;

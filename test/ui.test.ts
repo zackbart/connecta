@@ -10,7 +10,7 @@ import {
 import { responseCacheKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { withAbortableTimeout } from "../src/timeout.js";
-import type { Connector, InboundAuth } from "../src/types.js";
+import type { Connector, ConnectorStatus, InboundAuth } from "../src/types.js";
 import { droppedThemeTokens } from "../src/branding.js";
 import { buildUiData, isSafeHttpsUrl, isSafeIconHref, operatorUi } from "../src/ui.js";
 import { CONNECTA_VERSION } from "../src/version.js";
@@ -70,6 +70,35 @@ describe("status UI", () => {
       expect(body).not.toContain("SENTINEL_CONNECTOR_DESCRIPTION");
       expect(body).not.toContain("SENTINEL_ACTOR");
       expect(body).not.toContain("SENTINEL_DEPLOYMENT");
+    }
+  });
+
+  it("serves every favicon, a branded SVG carrying a script included, byte for byte under a sandboxing CSP and nosniff", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(document.domain)</script></svg>';
+    const ico = new Uint8Array([0, 0, 1, 0, 1, 0]);
+    const inert = (response: Response) => ({
+      csp: response.headers.get("Content-Security-Policy"),
+      sniff: response.headers.get("X-Content-Type-Options"),
+    });
+    const expected = { csp: "default-src 'none'; style-src 'unsafe-inline'; sandbox", sniff: "nosniff" };
+    for (const branding of [undefined, { favicon: { svg, ico } }]) {
+      const c = createTestConnecta({
+        connectors: [],
+        ui: operatorUi(branding ? { branding } : {}),
+        publicUrl: BASE,
+      });
+      try {
+        const icon = await c.fetch(new Request(`${BASE}/favicon.svg`));
+        expect(inert(icon)).toEqual(expected);
+        expect(icon.headers.get("Content-Type")).toBe("image/svg+xml");
+        if (branding) expect(await icon.text()).toBe(svg);
+        const legacy = await c.fetch(new Request(`${BASE}/favicon.ico`));
+        expect(inert(legacy)).toEqual(expected);
+        expect(legacy.headers.get("Content-Type")).toBe("image/x-icon");
+        if (branding) expect(new Uint8Array(await legacy.arrayBuffer())).toEqual(ico);
+      } finally {
+        await c.close();
+      }
     }
   });
 
@@ -139,6 +168,25 @@ describe("status UI", () => {
       expect(body).not.toContain('"signInUrl"');
       expect(body).not.toContain('"signUpUrl"');
       expect(body).not.toContain(url);
+    }
+  });
+
+  it("/ui/data names every declared pool to a maintainer, for its setup commands, and omits the list when none is declared", async () => {
+    const pooled = createTestConnecta({
+      connectors: [calcApi(CALC_OPTIONS)],
+      auth: fakeClerkAuth(CLERK_OPTIONS),
+      pools: { team: { tools: ["calc"], members: ["alice"] }, ops: { tools: ["calc.add"], members: ["bob"] } },
+      storage: memoryStorage(),
+      publicUrl: BASE,
+    });
+    const plain = makeDeployment(uiDeploymentConfig());
+    try {
+      const summary = async (app: typeof pooled, token: string) =>
+        (await app.fetch(new Request(`${BASE}/ui/data`, { headers: { Authorization: `Bearer ${token}` } }))).json();
+      expect(await summary(pooled, CLERK_OPTIONS.token)).toMatchObject({ pools: ["team", "ops"] });
+      expect(await summary(plain, TOKEN)).not.toHaveProperty("pools");
+    } finally {
+      await pooled.close();
     }
   });
 
@@ -769,6 +817,59 @@ describe("status UI", () => {
     expect(connector.catalogAccess.observedAt).not.toBe("2026-08-13T12:00:00.000Z");
     expect(JSON.stringify(body)).not.toContain("exfiltrate-this");
   });
+
+  it("INV-6: a status message reaches neither the payload nor the log, ok and per-caller rows log nothing, and a tool name outside the grammar is withheld with its address", async () => {
+    const lines: string[] = [];
+    const sink = (...args: unknown[]) => void lines.push(JSON.stringify(args));
+    const connector = (id: string, status: ConnectorStatus, names: string[] = []) =>
+      ({
+        id,
+        description: `${id} connector`,
+        status: async () => status,
+        listTools: async () => names.map((name) => ({ name, annotations: { readOnlyHint: true } })),
+        callTool: async () => null,
+      }) satisfies Connector;
+    const registry = makeRegistry(
+      [
+        connector("failing", { state: "error", message: "SENTINEL-status-secret" }),
+        connector("crm", { state: "ok" }, ["search", "SENTINEL bad name"]),
+        connector("personal", { state: "per_caller" }),
+      ],
+      { logger: { debug: sink, info: sink, warn: sink, error: sink } },
+    );
+    const data = await buildUiData(registry, BASE, { name: "connecta", version: "test" });
+    expect(JSON.stringify(data)).not.toContain("SENTINEL");
+    expect(data.connectors.find((row) => row.id === "crm")?.tools.map((tool) => [tool.name, tool.address])).toEqual([
+      ["search", "crm.search"],
+      ["<withheld>", "crm.<withheld>"],
+    ]);
+    const statusLines = lines.filter((line) => line.includes("operator status"));
+    expect(statusLines).toHaveLength(1);
+    expect(statusLines[0]).toContain("failing");
+    expect(lines.join("\n")).not.toContain("SENTINEL");
+  });
+
+  it("a read that throws where it should reject fails only its own row", async () => {
+    const connector = (id: string): Connector => ({
+      id,
+      description: `${id} connector`,
+      status: async () => ({ state: "ok" }),
+      listTools: async () => [{ name: "search", annotations: { readOnlyHint: true } }],
+      callTool: async () => null,
+    });
+    const registry = makeRegistry([connector("broken"), connector("crm")]);
+    const withCatalogObservations = registry.withCatalogObservations.bind(registry);
+    registry.withCatalogObservations = (id, ...rest) => {
+      if (id === "broken" && rest.length === 2) throw new Error("SENTINEL-defect");
+      return withCatalogObservations(id, ...rest);
+    };
+    const data = await buildUiData(registry, BASE, { name: "connecta", version: "test" });
+    expect(data.connectors.map((row) => [row.id, row.status, row.problem ?? null, row.toolCount])).toEqual([
+      ["broken", "error", "connector_unavailable", 0],
+      ["crm", "ok", null, 1],
+    ]);
+    expect(JSON.stringify(data)).not.toContain("SENTINEL");
+  });
 });
 
 describe("isSafeHttpsUrl", () => {
@@ -1130,6 +1231,64 @@ describe("stored operator status", () => {
       discovery: { probeTimeoutMs: 40 },
       logger: "silent",
     });
+    try {
+      const caller = new AbortController();
+      const response = app
+        .fetch(new Request(`${BASE}/ui/connectors/crm`, { signal: caller.signal }))
+        .catch(() => undefined);
+      const state = settles(response);
+      await writeStarted;
+      caller.abort(new Error("caller left"));
+      await tick(100);
+      expect(state.settled).toBe(false);
+      expect(writes.pending).toBe(1);
+      release();
+      await response;
+      expect(writes.pending).toBe(0);
+      expect(writes.started).toBe(1);
+      expect(await statusKeys(backing)).toHaveLength(1);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
+  it("INV-8: an invalidation during the probe leaves that read's observation under the generation it replaced", async () => {
+    const probes = { count: 0 };
+    let probing!: () => void;
+    const started = new Promise<void>((resolve) => (probing = resolve));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { connector } = counted({
+      status: async () => {
+        probes.count++;
+        if (probes.count === 1) {
+          probing();
+          await held;
+        }
+        return ownStatus({ state: "ok" });
+      },
+    });
+    const storage = memoryStorage();
+    const app = createTestConnecta({ connectors: [connector], storage, logger: "silent" });
+    try {
+      const first = detail(app);
+      await started;
+      await storage.set(responseCacheKeys.generation("crm"), "rotated");
+      release();
+      expect((await first).observedAgeMs).toBeUndefined();
+      expect((await detail(app)).observedAgeMs).toBeUndefined();
+      expect(probes.count).toBe(2);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
+  it("INV-7: a caller who leaves during a live read's observation write settles only after the write does", async () => {
+    const { connector } = counted({});
+    const { storage, backing, writes, writeStarted, release } = heldStatusWrites();
+    const app = createTestConnecta({ connectors: [connector], storage, logger: "silent" });
     try {
       const caller = new AbortController();
       const response = app

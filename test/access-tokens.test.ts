@@ -1,5 +1,5 @@
 import type { InboundAuth } from "../src/types.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccessTokenError, AccessTokenManager, accessTokens } from "../src/access-tokens.js";
 import { CredentialVault } from "../src/credentials.js";
 import { authorize, authorizeAgent } from "../src/routes/shared.js";
@@ -243,6 +243,232 @@ describe("rotation and revocation", () => {
       await app.close();
     }
     expect(await admits(new AccessTokenManager(storage, { agents: ["simon"] }), token)).toBe(true);
+  });
+});
+
+describe("token slot mutations over HTTP", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const SLOT = "access-token:v1:agent:simon";
+  function mutation(
+    method: string,
+    path: string,
+    init: { body?: string; contentType?: string; token?: string; signal?: AbortSignal } = {},
+  ) {
+    return new Request(BASE + path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${init.token ?? "clerk-operator"}`,
+        Origin: BASE,
+        ...(init.contentType === undefined ? {} : { "Content-Type": init.contentType }),
+      },
+      ...(init.body === undefined ? {} : { body: init.body }),
+      ...(init.signal === undefined ? {} : { signal: init.signal }),
+    });
+  }
+  function tokenApp(storage: KVStorage) {
+    const member = { ...fakeClerkAuth({ token: "member", userId: "member" }), activityActorNamespace: owner.namespace };
+    return createTestConnecta({
+      connectors: [],
+      auth: [human, member],
+      maintainers,
+      agents: ["simon"],
+      accessTokens: accessTokens(storage),
+    });
+  }
+  async function revision(app: ReturnType<typeof createTestConnecta>) {
+    const body = (await (await app.fetch(request("clerk-operator", "/ui/access-tokens"))).json()) as {
+      agents: Array<{ revision: string; state: string }>;
+    };
+    return body.agents[0]!;
+  }
+  const answer = async (response: Response) => ({ status: response.status, body: await response.json() });
+
+  it("INV-4: names the slot revision once, as a small JSON body or a DELETE query, read only for an authorized maintainer", async () => {
+    const storage = memoryStorage();
+    const app = tokenApp(storage);
+    const json = "application/json";
+    try {
+      const { revision: rev } = await revision(app);
+      const refusals: Array<[Request, number, string]> = [
+        [mutation("POST", `/ui/access-tokens/simon?expect=${rev}`), 400, "expect belongs in the JSON body"],
+        [
+          mutation("DELETE", `/ui/access-tokens/simon?expect=${rev}`, {
+            body: JSON.stringify({ expect: rev }),
+            contentType: json,
+          }),
+          400,
+          "give expect once, in the body or the query",
+        ],
+        [
+          mutation("DELETE", `/ui/access-tokens/simon?expect=${rev}&expect=${rev}`),
+          400,
+          "expect is required: the slot revision from GET /ui/access-tokens",
+        ],
+        [
+          mutation("POST", "/ui/access-tokens/simon"),
+          400,
+          "expect is required: the slot revision from GET /ui/access-tokens",
+        ],
+        [
+          mutation("POST", "/ui/access-tokens/simon", {
+            body: JSON.stringify({ expect: rev, padding: "x".repeat(1_024) }),
+            contentType: json,
+          }),
+          413,
+          "request body is too large",
+        ],
+        [
+          mutation("POST", "/ui/access-tokens/simon", {
+            body: JSON.stringify({ expect: rev }),
+            contentType: "text/plain",
+          }),
+          415,
+          "Content-Type must be application/json",
+        ],
+        [mutation("POST", "/ui/access-tokens/simon", { body: "{", contentType: json }), 400, "invalid JSON body"],
+        [
+          mutation("POST", "/ui/access-tokens/simon", { body: JSON.stringify([rev]), contentType: json }),
+          400,
+          "invalid JSON body",
+        ],
+        [
+          mutation("POST", "/ui/access-tokens/simon", { body: JSON.stringify(rev), contentType: json }),
+          400,
+          "invalid JSON body",
+        ],
+        [
+          mutation("POST", "/ui/access-tokens/simon", { body: JSON.stringify({ expect: "stale" }), contentType: json }),
+          400,
+          "expect is not a slot revision",
+        ],
+        [
+          mutation("POST", "/ui/access-tokens/simon", {
+            token: "member",
+            body: JSON.stringify({ padding: "x".repeat(4_096) }),
+            contentType: "text/plain",
+          }),
+          404,
+          "not found",
+        ],
+      ];
+      for (const [candidate, status, error] of refusals) {
+        expect(await answer(await app.fetch(candidate)), `${candidate.method} ${candidate.url}`).toEqual({
+          status,
+          body: { error },
+        });
+      }
+      expect(await storage.get(SLOT)).toBeNull();
+
+      const issued = await app.fetch(
+        mutation("POST", "/ui/access-tokens/simon", {
+          body: JSON.stringify({ expect: rev }),
+          contentType: "application/json; charset=utf-8",
+        }),
+      );
+      expect(issued.status).toBe(200);
+      const current = await revision(app);
+      expect(current.state).toBe("issued");
+      const stale = await app.fetch(mutation("DELETE", `/ui/access-tokens/simon?expect=${rev}`));
+      expect(await answer(stale)).toEqual({
+        status: 409,
+        body: { error: "The agent's token slot changed; reload and retry", code: "slot_changed" },
+      });
+      const revoked = await app.fetch(mutation("DELETE", `/ui/access-tokens/simon?expect=${current.revision}`));
+      expect(await answer(revoked)).toEqual({
+        status: 200,
+        body: { agent: { name: "simon", state: "revoked", revokedAt: expect.any(String), revision: REVISION } },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-7: a maintainer who leaves before the commit publishes nothing, and one who leaves after it gets the slot revoked", async () => {
+    const base = memoryStorage();
+    const early = new AbortController();
+    const late = new AbortController();
+    let leaving: AbortController | undefined;
+    let lookupReads = 0;
+    const storage: KVStorage = {
+      ...base,
+      get: async (key) => {
+        const raw = await base.get(key);
+        if (key.startsWith("access-token:v1:lookup:")) lookupReads++;
+        if (key === SLOT && leaving === early) early.abort();
+        return raw;
+      },
+      compareAndSet: async (key, ...rest) => {
+        const result = await base.compareAndSet(key, ...rest);
+        if (key === SLOT && leaving === late) late.abort();
+        return result;
+      },
+    };
+    const app = tokenApp(storage);
+    try {
+      const before = await revision(app);
+      const rotate = (signal: AbortSignal) =>
+        app
+          .fetch(
+            mutation("POST", "/ui/access-tokens/simon", {
+              body: JSON.stringify({ expect: before.revision }),
+              contentType: "application/json",
+              signal,
+            }),
+          )
+          .catch((error: unknown) => error);
+      leaving = early;
+      await rotate(early.signal);
+      expect(lookupReads).toBe(1);
+      expect(await base.list("")).toEqual([]);
+
+      leaving = late;
+      await rotate(late.signal);
+      await vi.waitFor(async () => expect((await revision(app)).state).toBe("revoked"));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-6: a commit that stalls past the two-second operation window answers 503 with the fixed rotate-again sentence", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const base = memoryStorage();
+    let commits = 0;
+    const storage: KVStorage = {
+      ...base,
+      compareAndSet: (key, ...rest) => {
+        if (key !== SLOT) return base.compareAndSet(key, ...rest);
+        commits++;
+        return new Promise<boolean>(() => {});
+      },
+    };
+    const app = tokenApp(storage);
+    try {
+      const { revision: rev } = await revision(app);
+      let settled = false;
+      const pending = app.fetch(
+        mutation("POST", "/ui/access-tokens/simon", {
+          body: JSON.stringify({ expect: rev }),
+          contentType: "application/json",
+        }),
+      );
+      void pending.finally(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(commits).toBe(1), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await answer(await pending)).toEqual({
+        status: 503,
+        body: { error: "Rotation outcome unknown: no secret was returned, so rotate again for a replacement" },
+      });
+    } finally {
+      vi.useRealTimers();
+      await app.close();
+    }
   });
 });
 
