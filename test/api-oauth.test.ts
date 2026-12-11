@@ -994,6 +994,26 @@ describe("api() oauth callback exchange", () => {
     }
   });
 
+  it("keeps the provider a callback's state check chose to that callback's own request", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const connector = ccb({ oauth: { ...OAUTH, issuer: "https://issuer.provider.test" } });
+    const registry = makeRegistry([connector]);
+    const ctx = () => registry.contextFor("ccb", BASE);
+    const started = new URL((await connector.startAuth!(ctx())).authorizationUrl!);
+    const callback = ctx();
+    expect(await connector.verifyState!(started.searchParams.get("state"), callback)).toBe(true);
+
+    const other = ctx();
+    expect(await connector.verifyCallbackIssuer!("https://issuer.provider.test", other)).toBe(false);
+    await expect(connector.consumeAuthError!(other)).rejects.toThrow(
+      "OAuth error callback matches no pending consent.",
+    );
+    expect(await connector.verifyCallbackIssuer!("https://issuer.provider.test", callback)).toBe(true);
+    await connector.consumeAuthError!(callback);
+    expect(await connector.verifyCallbackIssuer!("https://issuer.provider.test", callback)).toBe(false);
+  });
+
   it("completes consent through /oauth/callback and sends the token as a bearer", async () => {
     const provider = fakeProvider();
     install(provider);
