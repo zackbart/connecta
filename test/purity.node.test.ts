@@ -395,3 +395,28 @@ describe("QuickJS child import purity", () => {
     }
   });
 });
+
+describe("history-only activity values", () => {
+  it("spells batch_call, resume_execution, paused and approved only where a stored row is typed, checked or shown", () => {
+    const files = readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter(
+      (file) => file.endsWith(".ts") && !/^providers\/|generated\.ts$/.test(file),
+    );
+    const spelled: Record<string, Record<string, number>> = {};
+    for (const literal of ["batch_call", "resume_execution", "paused", "approved"])
+      for (const file of files) {
+        const count = readFileSync(join(SRC, file), "utf8").split(`"${literal}"`).length - 1;
+        if (count) (spelled[literal] ??= {})[`src/${file}`] = count;
+      }
+    expect(spelled).toEqual({
+      batch_call: { "src/activity.ts": 1, "src/operator-record.ts": 1 },
+      resume_execution: { "src/activity.ts": 1, "src/operator-record.ts": 1 },
+      paused: { "src/activity.ts": 1, "src/operator-ui/view.ts": 1, "src/routes/ui-config.ts": 1 },
+      approved: {
+        "src/activity.ts": 1,
+        "src/operator-ui/app/pages/activity.ts": 1,
+        "src/operator-ui/view.ts": 1,
+        "src/routes/ui-config.ts": 1,
+      },
+    });
+  });
+});

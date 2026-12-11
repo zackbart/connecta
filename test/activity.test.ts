@@ -4,6 +4,8 @@ import { InvocationFailure } from "../src/invocation-failure.js";
 import { runEdge } from "../src/runtime/run.js";
 import { describe, expect, it, vi } from "vitest";
 import {
+  activityBehaviorFacts,
+  activityClientFact,
   activityHistory,
   recordToolActivity,
   type ActivityPage,
@@ -118,6 +120,188 @@ describe("activity delivery", () => {
     expect(event.errorCode).toBe("unknown_address");
     expect(event.friction).toBe("tool_not_found");
   });
+});
+
+describe("the record boundary", () => {
+  const record = (
+    input: Partial<Parameters<typeof recordToolActivity>[1]> = {},
+    context: Partial<ActivityRequestContext> = {},
+  ) => {
+    const events: ToolCallActivityEvent[] = [];
+    recordToolActivity(
+      {
+        sink: { record: (event) => void events.push(event) },
+        actor: { kind: "clerk", id: "user_123" },
+        requestId: EVENT.requestId,
+        serverInfo: { name: "connecta", version: "0.1.0" },
+        logger: silentLogger,
+        ...context,
+      },
+      {
+        connectorId: "notes",
+        toolName: "search",
+        address: "notes.search",
+        source: "call_tool",
+        outcome: "success",
+        durationMs: 1,
+        attempts: 1,
+        ...input,
+      },
+    );
+    expect(events).toHaveLength(1);
+    return events[0]!;
+  };
+
+  it("keeps a connector or tool name of 128 bytes and an address of 257 whole, and cuts one byte more to its first bytes and a marker", () => {
+    const whole = record({ connectorId: "c".repeat(128), toolName: "t".repeat(128), address: "a".repeat(257) });
+    expect([whole.connectorId, whole.toolName, whole.address]).toEqual([
+      "c".repeat(128),
+      "t".repeat(128),
+      "a".repeat(257),
+    ]);
+    const cut = record({ connectorId: "c".repeat(129), toolName: "t".repeat(129), address: "a".repeat(258) });
+    expect([cut.connectorId, cut.toolName, cut.address]).toEqual([
+      `${"c".repeat(128)}…`,
+      `${"t".repeat(128)}…`,
+      `${"a".repeat(257)}…`,
+    ]);
+  });
+
+  it("accepts client names of 1 to 64 characters and versions of 1 to 32 in their grammars, and nothing else", () => {
+    const names = {
+      accepted: ["a", "@", "9", "@scope/client", "My Client 1.0_beta+x-y", "n".repeat(64)],
+      refused: [
+        "",
+        "n".repeat(65),
+        ".lead",
+        "-lead",
+        " lead",
+        "/lead",
+        "_lead",
+        "+lead",
+        "name:x",
+        "naïve",
+        "tab\tname",
+        "name\n",
+        "name\r",
+        "constructor",
+        "prototype",
+        "__proto__",
+      ],
+    };
+    const versions = {
+      accepted: ["1", "v", "1.0.0-beta+build_2", "9".repeat(32)],
+      refused: [
+        "",
+        "9".repeat(33),
+        ".1",
+        "-1",
+        "_1",
+        "+1",
+        "@1",
+        "1 0",
+        "1/0",
+        "1@0",
+        "1:0",
+        "1.0\n",
+        "constructor",
+        "prototype",
+      ],
+    };
+    for (const [field, cases] of [
+      ["name", names],
+      ["version", versions],
+    ] as const) {
+      for (const value of cases.accepted) expect(activityClientFact(value, field), `${field} ${value}`).toBe(value);
+      for (const value of cases.refused) expect(activityClientFact(value, field), `${field} ${value}`).toBeUndefined();
+      expect(activityClientFact(42, field)).toBeUndefined();
+    }
+  });
+
+  it("re-checks client facts as it records and copies nothing else from the client's envelope", () => {
+    const clientInfo = {
+      name: "client",
+      version: "1.0.0",
+      title: "planted-title",
+    } as NonNullable<ActivityRequestContext["clientInfo"]>;
+    const event = record({}, { clientInfo });
+    expect(event).toMatchObject({ clientName: "client", clientVersion: "1.0.0" });
+    expect(JSON.stringify(event)).not.toContain("planted-");
+    const refused = record({}, { clientInfo: { name: "client\n", version: "1.0\n" } });
+    expect(refused).not.toHaveProperty("clientName");
+    expect(refused).not.toHaveProperty("clientVersion");
+    const agent = record({}, { userAgent: { name: "curl", version: "8.0.1" } });
+    expect(agent).toMatchObject({ clientName: "curl", clientVersion: "8.0.1" });
+    expect(
+      record({}, { clientInfo: { name: "client", version: "1.0.0" }, userAgent: { name: "curl", version: "8.0.1" } }),
+    ).toMatchObject({
+      clientName: "client",
+      clientVersion: "1.0.0",
+    });
+  });
+
+  it("keeps a pool name of any length in its grammar, and withholds an invalid one rather than recording no pool", () => {
+    expect(record({}, { pool: "team-1_a" }).pool).toBe("team-1_a");
+    expect(record({}, { pool: "p".repeat(300) }).pool).toBe("p".repeat(300));
+    expect(record({}).pool).toBeUndefined();
+    for (const pool of ["", "Team", "team.a", "team\n", 42])
+      expect(activityBehaviorFacts({ pool }).pool, JSON.stringify(pool)).toBe("<withheld>");
+    expect(activityBehaviorFacts({ pool: null })).not.toHaveProperty("pool");
+  });
+
+  it("records only connecta's own error codes, and a caller's friction class over the code's", () => {
+    expect(record({ outcome: "error", errorCode: "unknown_address" })).toMatchObject({
+      errorCode: "unknown_address",
+      friction: "tool_not_found",
+    });
+    const planted = record({ outcome: "error", errorCode: "planted-vendor-code" as never });
+    expect(planted).not.toHaveProperty("errorCode");
+    expect(planted).not.toHaveProperty("friction");
+    expect(record({ outcome: "error", errorCode: "unknown_address", friction: "schema_retry" }).friction).toBe(
+      "schema_retry",
+    );
+    expect(record({ friction: "result_too_large" })).toMatchObject({
+      outcome: "success",
+      friction: "result_too_large",
+    });
+    expect(record({ kind: "operation", friction: "result_too_large" })).not.toHaveProperty("friction");
+  });
+
+  it("leaves the caller unaffected when a sink throws as it records, and logs the failure", () => {
+    const warnings: unknown[][] = [];
+    expect(() =>
+      recordToolActivity(
+        {
+          sink: {
+            record() {
+              throw new Error("store refused");
+            },
+          },
+          actor: { kind: "clerk" },
+          requestId: EVENT.requestId,
+          serverInfo: { name: "connecta", version: "0.1.0" },
+          logger: { ...silentLogger, warn: (...args) => void warnings.push(args) },
+        },
+        {
+          connectorId: "notes",
+          toolName: "search",
+          address: "notes.search",
+          source: "call_tool",
+          outcome: "success",
+          durationMs: 1,
+          attempts: 1,
+        },
+      ),
+    ).not.toThrow();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]![0]).toBe("[connecta] activity record failed");
+  });
+});
+
+it("refuses an option activityHistory() does not define", () => {
+  expect(() => activityHistory({ store: { record() {} }, retention: 30 } as never)).toThrow(
+    "Unknown option: activityHistory().retention.",
+  );
 });
 
 it("operation metadata never carries planted query, code, identifiers or errors and keeps off-state unchanged", () => {
@@ -641,6 +825,25 @@ describe("activity reads", () => {
       expect(call.friction).toBe("tool_not_found");
       expect(search).not.toHaveProperty("friction");
       expect(search).toMatchObject({ packageVersion: "1.2.3", clientName: "@scope/client", clientVersion: "1.0.0" });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("reads back the history-only sources, outcomes and approval that rows from older deployments carry, as stored", async () => {
+    const rows = [
+      row("batch", { source: "batch_call" }),
+      row("resumed", { source: "resume_execution", outcome: "approved", approval: "call" }),
+      row("paused", { source: "execute_code", outcome: "paused" }),
+    ];
+    const { app, read } = reader(() => ({ events: rows }));
+    try {
+      const { events } = (await read()).body;
+      expect(events.map((event: Row) => [event.id, event.source, event.outcome, event.approval])).toEqual([
+        ["batch", "batch_call", "success", undefined],
+        ["resumed", "resume_execution", "approved", "call"],
+        ["paused", "execute_code", "paused", undefined],
+      ]);
     } finally {
       await app.close();
     }
