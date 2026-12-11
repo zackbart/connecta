@@ -14,9 +14,6 @@ export interface ConnectorAccess {
 }
 
 const CONNECTOR_ID_RE = /^[a-z0-9_-]+$/;
-// MCP does not restrict tool names, and remote servers ship spaced and
-// non-ASCII ones. Only control characters are refused, so a pool naming a
-// legitimately named tool still constructs.
 const TOOL_ADDRESS_RE = /^[a-z0-9_-]+\..{1,256}$/su;
 
 /**

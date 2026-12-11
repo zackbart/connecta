@@ -563,7 +563,6 @@ export const PENDING = [
   "src/call-recovery.ts",
   "src/catalog-service.ts",
   "src/config-defaults.ts",
-  "src/connector-access.ts",
   "src/connector-caller.ts",
   "src/connector-health.ts",
   "src/connector-scope.ts",
