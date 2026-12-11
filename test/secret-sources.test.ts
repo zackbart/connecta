@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
 import type { CredentialVault as Vault } from "../src/credential-contract.js";
-import { offersReferences, readStoredCredential } from "../src/credential-reads.js";
+import { credentialReads, offersReferences, readStoredCredential } from "../src/credential-reads.js";
 import { storedCredentialShape } from "../src/credential-rules.js";
 import { checkSecretSource, CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
@@ -683,6 +683,9 @@ describe("resolving bound credentials", () => {
     Object.defineProperty(withdrawn, "snapshot", { value: undefined });
     withdrawn.getAll = async () => null;
     expect(await twice(withdrawn)).toEqual([null, null]);
+    const masked = new CredentialVault(storage, TEST_VAULT_KEY);
+    masked.metadata = async () => null;
+    expect(await credentialReads(masked, requestReads({})).metadata("crm", undefined)).toBeNull();
     vi.spyOn(CredentialVault.prototype, "snapshot").mockResolvedValue(null);
     expect(await twice(new CredentialVault(storage, TEST_VAULT_KEY))).toEqual([null, null]);
     vi.restoreAllMocks();
