@@ -1,13 +1,3 @@
-// The operator page's stored connector status (#1173 item 2.3).
-//
-// A live detail read records what it saw, one observation per connector and
-// viewer partition, beside discovery health in the connector-health family and
-// under the same owner partition and catalog generation (INV-4, INV-5). The
-// detail route can then answer at once from storage, labelled with its age,
-// and the browser asks for a live read separately. An observation holds only
-// a state, a problem code, a tool count and its time (INV-6); the tools stay
-// in the complete catalog cache (INV-8). It is never deferred work: a live
-// read writes it before its response, and nothing refreshes it afterwards.
 import { Effect } from "effect";
 import { healthAddress } from "./connector-health.js";
 import { failureRecord, logFailure } from "./operator-record.js";
@@ -22,7 +12,6 @@ import type { ConnectorStatus, KVStorage, Logger } from "./types.js";
 
 type ConnectorStatusState = ConnectorStatus["state"];
 
-/** How long the operator page shows a stored status before only a live read will do. */
 const STATUS_OBSERVATION_TTL_MS = 120_000;
 
 const STATUS_STATES: ReadonlySet<string> = new Set([
@@ -113,9 +102,7 @@ export function readStatusObservation(
             observedAt: value.observedAt!,
           },
         };
-    } catch {
-      /* An unreadable record is absent. */
-    }
+    } catch {}
     return { slot };
   });
 }
