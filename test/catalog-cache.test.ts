@@ -2281,8 +2281,16 @@ describe("tool schema names at catalog intake", NODE, () => {
       },
       required: ["q"],
     };
-    const first = await f.read(f.registry());
-    const second = await f.read(f.registry());
+    const read = () =>
+      f.read(f.registry()).then(
+        (tools) => tools,
+        (error: unknown) => {
+          expect.unreachable(`listing refused: ${(error as Error).message}`);
+          return [];
+        },
+      );
+    const first = await read();
+    const second = await read();
     expect(f.listings()).toBe(1);
     for (const served of [first, second]) {
       expect(served.map((tool) => tool.name)).toEqual(["read"]);
