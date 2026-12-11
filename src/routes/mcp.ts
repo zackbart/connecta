@@ -8,7 +8,8 @@ import { requestOwner, RequestScope } from "../runtime/request-scope.js";
 import { observeAgentAdmission } from "../agent-observation.js";
 import { bindActivityRequest } from "../activity-request.js";
 import { closeScope } from "../runtime/connector-scope.js";
-import { executeLimits, isExactOrigin } from "../config.js";
+import { executeLimits } from "../config.js";
+import { isExactOrigin } from "../exact-origin.js";
 import {
   oauthConnectUrl,
   oauthConnectLink,

@@ -1,3 +1,4 @@
+import { isExactOrigin } from "./exact-origin.js";
 import { isRecord } from "./json-record.js";
 import type { ClassificationOverride } from "./tool-safety.js";
 import { registerAgentDescriptions } from "./agent-description.js";
@@ -47,16 +48,6 @@ function httpUrl(value: unknown, path: string): void {
   }
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) {
     throw new ConfigError(`${path} must be an absolute http(s) URL without credentials.`);
-  }
-}
-
-export function isExactOrigin(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  try {
-    const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value;
-  } catch {
-    return false;
   }
 }
 

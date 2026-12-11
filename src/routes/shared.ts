@@ -20,7 +20,8 @@ import { assertsAgents, isAgentName } from "../agent-identity.js";
 import { authenticate } from "../auth-admission.js";
 import { attachFailureFacts, carryFailureFacts, failureRecord, logFailure } from "../operator-record.js";
 import type { Logger } from "../types.js";
-import { isExactOrigin, type ResolvedConfig } from "../config.js";
+import type { ResolvedConfig } from "../config.js";
+import { isExactOrigin } from "../exact-origin.js";
 
 import { authCall, authFlow, authInvoke, authProgram, registerAuth } from "../auth/native.js";
 import { runEdge } from "../runtime/run.js";
