@@ -13,7 +13,7 @@ export const RESULT_ENVELOPE_V4 = "connecta-result-v4:";
 const RESULT_REFUSED_V4 = "connecta-result-refused-v4:";
 
 const SEAL_CONCURRENCY = 8;
-const REFUSAL_MARKERS_RESERVE_MS = 1000;
+const REFUSAL_RESERVE_MS = 1000;
 
 export interface HeldResult {
   readonly id: string;
@@ -79,7 +79,7 @@ export class HeldResults {
     this.entries.clear();
     return entries;
   }
-  /** Succeeds once nothing the run started can add to the secret set. */
+  /** Succeeds once the run's guest host calls and credential reads have settled. */
   readonly settled = Effect.suspend(() => this.hostCalls.idle).pipe(
     Effect.andThen(Effect.suspend(() => this.credentialReads.idle)),
     Effect.repeat({ until: () => !this.hostCalls.pending && !this.credentialReads.pending }),
@@ -114,10 +114,11 @@ export interface SealOutcome {
 const SEALED: SealOutcome = { refused: 0, refusedWrite: false, published: new Set() };
 
 /**
- * Publish what can be published. Never fails. Nothing is published until the run's work
- * has settled, and anything still pending when the budget ends leaves every entry
- * unpublished, which is the refusal. Markers only improve what a later page is told, so
- * a failed marker, a timeout or a cancellation changes nothing a reader can get.
+ * Publish what can be published. Never fails. Nothing is published until the run's guest
+ * host calls and credential reads have settled, and anything still pending when the budget
+ * ends leaves every entry unpublished, which is the refusal. Markers only improve what a
+ * later page is told, so a failed marker, a timeout or a cancellation changes nothing a
+ * reader can get.
  */
 export function sealHeldResults(
   held: HeldResults,
@@ -174,7 +175,7 @@ export function sealHeldResults(
       }).pipe(Effect.ignore);
 
     const remainingMs = Math.max(1, answerBy - Date.now());
-    const reserveMs = Math.min(REFUSAL_MARKERS_RESERVE_MS, Math.floor(remainingMs / 4));
+    const reserveMs = Math.min(REFUSAL_RESERVE_MS, Math.floor(remainingMs / 4));
     return withDeadlineEffect(() => seal, {
       timeoutMs: Math.max(1, remainingMs - reserveMs),
       ...(signal ? { signal } : {}),

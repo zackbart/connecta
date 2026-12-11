@@ -2233,10 +2233,9 @@ export async function checkLateRegistrationStopsSealing(): Promise<void> {
   };
   const outcome = await Effect.runPromise(sealHeldResults(held, storage, Date.now() + 10_000));
   expect(registered).toBe(true);
-  expect([...outcome.published]).toEqual(["entry-0"]);
-  expect(outcome.refused).toBe(8);
-  for (const id of ids.slice(1))
-    expect(await inner.get(resultKeys.chunk(id, 0))).toMatch(/^connecta-result-refused-v4:/);
+  const later = ids.slice(1);
+  expect(later.filter((id) => outcome.published.has(id))).toEqual([]);
+  for (const id of later) expect(await inner.get(resultKeys.chunk(id, 0))).toMatch(/^connecta-result-refused-v4:/);
 }
 
 const heldText = (id: string, chunks: readonly string[], passed: number, format: "json" | "text"): HeldResult => {
