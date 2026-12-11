@@ -2585,7 +2585,7 @@ describe("sent-secret decoding layers and thresholds", () => {
   }, 60_000);
 
   it("remembers a declared field of 4,096 units it checked clean, and does not decode it again under the same set", () => {
-    const filler = ".".repeat(33_550_000);
+    const filler = ".".repeat(33_552_000);
     const fresh = () => privateSet("private-value-0001");
     const pass = (secrets: SentSecrets, units: number) => {
       const blob = "A".repeat(units);
@@ -2622,6 +2622,8 @@ describe("sent-secret decoding layers and thresholds", () => {
     expect(secrets.redactOpenTail(seven)).toBe(seven);
     expect(secrets.redactOpenTail(eight)).toBe("[redacted]");
     expect(secrets.redact(eight)).toBe(eight);
+    const quoted = escaped('public "words"', 8);
+    expect(secrets.redactOpenTail(quoted)).toBe(quoted);
   });
 
   it("sets aside an incomplete escape an open tail ends with, at every decoded layer, from where it begins", () => {
@@ -2638,6 +2640,7 @@ describe("sent-secret decoding layers and thresholds", () => {
     expect(tails.map((text) => secrets.redactOpenTail(text))).toEqual(tails.map(() => "public words [redacted]"));
     const complete = [String.raw`public words \u0030`, String.raw`public words \/`, String.raw`public \u00 words`];
     expect(complete.map((text) => secrets.redactOpenTail(text))).toEqual(complete);
+    expect(secrets.redactOpenTail("public k\\\\\\")).toBe("public [redacted]");
   });
 
   it("finds an open tail of a form that only a decoded layer spells, in either hex case", () => {
