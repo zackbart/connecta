@@ -1,0 +1,5 @@
+---
+type: fixed
+---
+
+Output redaction no longer reads a property, definition or dependency name as a schema keyword. An input schema whose property or `$defs` entry was named `writeOnly`, `$ref`, `$dynamicRef` or `$recursiveRef` counted as private, so when argument echoes could not place that schema every argument of the call was registered and a result such as `Created "Customer survey"` came back as `Created "[redacted]"`. A real `writeOnly` or unfollowable reference anywhere a schema sits, including a reference's target, still registers as before. When the schema cannot be placed but every schema applying to the arguments object itself can, each argument value is registered and the top-level argument names are not; names stay registered when the arguments object itself, its `propertyNames`, or a schema applied to it in place cannot be placed. The pre-scan now reads the same keywords the echo reads, including inherited and non-enumerable ones, and its result is remembered per schema object, so repeated calls with the same schema do not walk it again.

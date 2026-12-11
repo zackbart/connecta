@@ -362,6 +362,192 @@ describe("call-scoped sent credentials", () => {
       expect(reads.get(labelSchema)).toBe(1);
       expect(reads.get(node)).toBe(1);
     });
+
+    describe("schema position", () => {
+      const args = { title: "Customer survey", note: "quarterly-feedback" };
+      const output = `Created "${args.title}" with ${args.note}`;
+      const recursive = (schema: Record<string, unknown>) =>
+        ({
+          ...schema,
+          properties: {
+            title: { type: "string" },
+            note: { type: "string" },
+            parent: { $ref: "#" },
+            ...(schema["properties"] as object),
+          },
+        }) as JsonSchema;
+      const redacted = (schema: JsonSchema) => {
+        const secrets = new SentSecrets();
+        secrets.arguments(args, schema);
+        return secrets.redact(output);
+      };
+
+      it("reads no property, definition or dependency name as a keyword, so a schema that only names one registers nothing", () => {
+        const named = [
+          recursive({ properties: { writeOnly: { type: "boolean" } } }),
+          recursive({ properties: { writeOnly: { type: "boolean", default: true } } }),
+          recursive({ properties: { writeOnly: true } }),
+          recursive({ properties: { $ref: { type: "string" } } }),
+          recursive({ properties: { $dynamicRef: { type: "string" }, $recursiveRef: { type: "string" } } }),
+          recursive({ $defs: { writeOnly: { type: "boolean" }, $ref: { type: "string" } } }),
+          recursive({ definitions: { writeOnly: true } }),
+          recursive({ patternProperties: { writeOnly: { type: "string" } } }),
+          recursive({ dependentSchemas: { $ref: { required: ["title"] } } }),
+          recursive({ dependencies: { writeOnly: ["title"] } }),
+          recursive({ properties: { properties: { type: "object", properties: { writeOnly: { type: "boolean" } } } } }),
+        ];
+        for (const schema of named) {
+          const name = JSON.stringify(schema);
+          expect(echoedCallArgs(args, schema), name).toEqual({ argsRedacted: true });
+          expect(redacted(schema), name).toBe('Created "Customer survey" with quarterly-feedback');
+          expect(registered(args, schema), name).toEqual({ title: false, note: false });
+        }
+      });
+
+      it("registers every value where a private annotation or an unfollowable reference sits in schema position beside such names", () => {
+        const marked = [
+          recursive({ properties: { writeOnly: { type: "boolean", writeOnly: true } } }),
+          recursive({
+            properties: { code: { $ref: "#/$defs/code" } },
+            $defs: { code: { type: "string", writeOnly: true } },
+          }),
+          recursive({ $defs: { writeOnly: { writeOnly: true } } }),
+          recursive({ patternProperties: { "^x-": { type: "string", writeOnly: true } } }),
+          recursive({ properties: { tags: { type: "array", items: { type: "string", writeOnly: true } } } }),
+          recursive({ properties: { code: { $ref: "#/$defs/missing" } } }),
+          recursive({ properties: { properties: { type: "object", writeOnly: true } } }),
+          recursive({ dependencies: { title: { writeOnly: "true" } } }),
+        ];
+        for (const schema of marked) {
+          const name = JSON.stringify(schema);
+          expect(echoedCallArgs(args, schema), name).toEqual({ argsRedacted: true });
+          expect(redacted(schema), name).toBe('Created "[redacted]" with [redacted]');
+          expect(registered(args, schema), name).toEqual({ title: true, note: true });
+        }
+      });
+
+      it("reads a reference's target as a schema when it is a name map, as the echo does", () => {
+        const pin = "pin-private-0001";
+        const label = "label-public-0002";
+        const schema = {
+          $defs: { properties: { properties: { writeOnly: true } } },
+          properties: { pin: { $ref: "#/$defs" }, label: { type: "string" } },
+        } as JsonSchema;
+        const secrets = new SentSecrets();
+        secrets.arguments({ pin: { properties: pin }, label }, schema);
+        expect(echoedCallArgs({ pin: { properties: pin }, label }, schema)).toEqual({
+          args: { pin: {}, label },
+          argsRedacted: true,
+        });
+        expect(secrets.redact(`saved ${pin} as ${label}`)).toBe(`saved [redacted] as ${label}`);
+      });
+    });
+
+    describe("a schema output redaction cannot place", () => {
+      const args = { token: "token-private-0001", description: "Customer survey" };
+      const fields = { token: { type: "string", writeOnly: "true" }, description: { type: "string" } };
+      const texts = [args.token, args.description, "token", "description", "Updated description for Customer survey"];
+      const redactions = (schema: JsonSchema) => {
+        const secrets = new SentSecrets();
+        secrets.arguments(args, schema);
+        return texts.map((text) => secrets.redact(text));
+      };
+
+      it("registers each argument value and no argument name while every schema applying to the arguments object is placed", () => {
+        const placed = [
+          { properties: fields },
+          { $ref: "#/$defs/input", $defs: { input: { type: "object", properties: fields } } },
+          { allOf: [{ properties: fields }, { required: ["token"] }] },
+          { properties: fields, dependencies: { token: ["description"] }, propertyNames: { maxLength: 32 } },
+        ] as JsonSchema[];
+        for (const schema of placed) {
+          const name = JSON.stringify(schema);
+          expect(echoedCallArgs(args, schema), name).toEqual({ argsRedacted: true });
+          expect(redactions(schema), name).toEqual([
+            "[redacted]",
+            "[redacted]",
+            "token",
+            "description",
+            "Updated description for [redacted]",
+          ]);
+        }
+      });
+
+      it("registers argument names too when a schema applying to the arguments object itself cannot be placed", () => {
+        const unplacedRoots = [
+          { writeOnly: "true", properties: fields },
+          { allOf: [{ writeOnly: "true" }], properties: fields },
+          { anyOf: [{ $dynamicRef: "#input" }, {}], properties: fields },
+          { $ref: "#/$defs/input", $defs: { input: { writeOnly: 1, properties: fields } } },
+          { properties: fields, propertyNames: { writeOnly: "true" } },
+          { properties: fields, dependentSchemas: { token: { writeOnly: "true" } } },
+          { oneOf: [{ $id: "urn:connecta-test:input", properties: fields }] },
+        ] as JsonSchema[];
+        for (const schema of unplacedRoots) {
+          const name = JSON.stringify(schema);
+          expect(echoedCallArgs(args, schema), name).toEqual({ argsRedacted: true });
+          expect(redactions(schema), name).toEqual([
+            "[redacted]",
+            "[redacted]",
+            "[redacted]",
+            "[redacted]",
+            "Updated [redacted] for [redacted]",
+          ]);
+        }
+      });
+    });
+
+    it("walks a schema object once across calls, and never answers for one schema object from another", () => {
+      const reads = new Map<object, number>();
+      const counted = (value: unknown): unknown => {
+        if (value === null || typeof value !== "object") return value;
+        const target = Array.isArray(value)
+          ? value.map(counted)
+          : Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, counted(entry)]));
+        const read = () => reads.set(target, (reads.get(target) ?? 0) + 1);
+        return new Proxy(target, {
+          get: (object, key, receiver) => (read(), Reflect.get(object, key, receiver)),
+          has: (object, key) => (read(), Reflect.has(object, key)),
+          ownKeys: (object) => (read(), Reflect.ownKeys(object)),
+          getOwnPropertyDescriptor: (object, key) => (read(), Reflect.getOwnPropertyDescriptor(object, key)),
+        });
+      };
+      const args = { title: "Customer survey", pin: "pin-private-0001" };
+      const schema = counted({
+        type: "object",
+        properties: { title: { type: "string" }, tags: { type: "array", items: { type: "string" } } },
+      }) as JsonSchema;
+      expect(registered(args, schema)).toEqual({ title: false, pin: false });
+      expect(reads.size).toBe(5);
+      reads.clear();
+      expect(registered(args, schema)).toEqual({ title: false, pin: false });
+      expect([...reads.values()]).toEqual([]);
+
+      const pairs = (): [JsonSchema, Record<string, boolean>][] => [
+        [{ properties: { title: { type: "string" }, pin: { type: "string" } } }, { title: false, pin: false }],
+        [{ properties: { title: { type: "string" }, pin: secret } }, { title: false, pin: true }],
+      ];
+      for (const order of [pairs(), pairs().reverse()])
+        for (let round = 0; round < 2; round++)
+          for (const [each, expected] of order)
+            expect(registered(args, each), `${round} ${JSON.stringify(each)}`).toEqual(expected);
+    });
+
+    it("registers a private field the echo omits when its schema keyword is not an own enumerable property", () => {
+      const args = { pin: "pin-private-0001", label: "label-public-0002" };
+      const hidden = { type: "object" } as Record<string, unknown>;
+      Object.defineProperty(hidden, "properties", {
+        value: { pin: secret, label: { type: "string" } },
+        enumerable: false,
+      });
+      const inherited = Object.assign(Object.create({ properties: { pin: secret, label: { type: "string" } } }), {
+        type: "object",
+      });
+      for (const schema of [hidden, inherited] as JsonSchema[]) {
+        expect(echoedCallArgs(args, schema)).toEqual({ args: { label: args.label }, argsRedacted: true });
+        expect(registered(args, schema)).toEqual({ pin: true, label: false });
+      }
+    });
   });
 
   describe("INV-5: a walk repeats unless its object, set, revision and mode are all unchanged", () => {

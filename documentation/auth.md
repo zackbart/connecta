@@ -1920,9 +1920,12 @@ redaction returns `[redacted]`.
   objects, arrays, and local references, and property names inside a private
   subtree (array indices, booleans, and null add nothing), across every
   `oneOf`/`anyOf` alternative. When a schema's sensitivity cannot be resolved
-  and it declares a private field, a `writeOnly` that is not a boolean, or a
-  reference that does not resolve within the schema (`$dynamicRef` and
-  `$recursiveRef` never do), every submitted value is private. Private
+  and a subschema in it, not a property or definition name, declares a private
+  field, a `writeOnly` that is not a boolean, or a reference that does not
+  resolve within the schema (`$dynamicRef` and `$recursiveRef` never do),
+  every argument value is private, names inside it included; top-level
+  argument names are private only when such a subschema applies to the
+  arguments object itself or its `propertyNames`. Private
   values never enter stored catalogs or operator records; a program's
   outgoing-argument filter and catalog caches use credentials alone, so later
   calls still receive the original arguments.
