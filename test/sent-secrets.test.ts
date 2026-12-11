@@ -2032,3 +2032,63 @@ describe("INV-5: the fragment index's capacity", () => {
     expect(secrets.redact(`<${"Zq".repeat(4)}>`)).toBe("<[redacted]>");
   });
 });
+
+describe("INV-5: the whole-form matcher's bounds", () => {
+  const PUBLIC = "public ".repeat(300);
+  const long = (index: number) => `${"~".repeat(250)}${String(index).padStart(8, "0")}`;
+  const extra = (units: number) => `q${String(units).padStart(3, "0")}${"~".repeat(units - 4)}`;
+  const identifiers = (extras: number[]) => {
+    const secrets = new SentSecrets();
+    for (let index = 0; index < 97; index++) secrets.identifier(long(index));
+    for (const units of extras) secrets.identifier(extra(units));
+    return secrets;
+  };
+
+  it("confirms a form longer than 256 units whole, by every unit", () => {
+    const secrets = new SentSecrets();
+    const identifier = `${"k".repeat(256)}-identifier-tail`;
+    secrets.identifier(identifier);
+    expect(secrets.text(`<${identifier}>`)).toBe("<[redacted]>");
+    expect(secrets.text(`<${identifier.slice(0, -1)}X>`)).toBe(`<${identifier.slice(0, -1)}X>`);
+    expect(secrets.text(`<${identifier.slice(0, -1)}>`)).toBe(`<${identifier.slice(0, -1)}>`);
+  });
+
+  it("indexes 524,288 form units and withholds any text as long as the first form left out", () => {
+    const fits = identifiers([17, 18, 20, 21]);
+    expect(fits.redact(PUBLIC)).toBe(PUBLIC);
+    expect(fits.redactOpenTail("public text!")).toBe("public text!");
+    const over = identifiers([8, 11, 14, 17, 23]);
+    expect(over.redact(PUBLIC)).toBe("[redacted]");
+    expect(over.redact(PUBLIC, "envelope")).toBe("[redacted]");
+    expect(over.redactOpenTail("public text!")).toBe("[redacted]");
+  });
+
+  it("holds at most 16,384 pending long-form checks in a view and withholds a view that needs more", () => {
+    const secrets = new SentSecrets();
+    secrets.identifier(`${".".repeat(256)}${"x".repeat(4_211_000)}`);
+    const block = `${".".repeat(256)}c`;
+    expect(secrets.text(block.repeat(16_384))).toBe(block.repeat(16_384));
+    expect(secrets.text(block.repeat(16_385))).toBe("[redacted]");
+  }, 60_000);
+
+  it("pays four units of a private set's 64 MiB of work for each long-form check before queueing it", () => {
+    const secrets = new SentSecrets();
+    secrets.identifier(`${".".repeat(256)}${"x".repeat(44)}`);
+    secrets.arguments({ v: "qq" }, { type: "object", properties: { v: { writeOnly: true } } });
+    const dots = ".".repeat(11_184_980);
+    expect(secrets.redact(`!!${dots}`)).toBe(`!!${dots}`);
+    expect(secrets.redact(`!!!${dots}`)).toBe("[redacted]");
+  }, 60_000);
+
+  it("gives a private set 64 MiB of work and a credential-only set more", () => {
+    const dots = ".".repeat(33_554_432);
+    const credential = new SentSecrets();
+    credential.add(SECRET);
+    const both = new SentSecrets();
+    both.add(SECRET);
+    both.arguments({ v: "qq" }, { type: "object", properties: { v: { writeOnly: true } } });
+    expect(both.redact(dots)).toBe(dots);
+    expect(both.redact(`${dots}.`)).toBe("[redacted]");
+    expect(credential.redact(`${dots}.`)).toBe(`${dots}.`);
+  }, 60_000);
+});
