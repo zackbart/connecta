@@ -2,4 +2,4 @@
 type: changed
 ---
 
-Sent-secret redaction holds more of its rules in tests: what a sent request registers, a credential's encoded and framed forms, the outbound public label, private value length tiers, registration and index capacities, the whole-form matcher's bounds and work budgets, and the output walk's fixed words. `src/sent-secrets.ts` stays on the comment policy's pending list until every rule its comments state is held.
+The rules sent-secret redaction states are now held in tests: what a sent request registers and in which forms, length tiers, registration, index, matcher, decoding and walk bounds, work budgets, match spans and replacement, the string checker, the set's methods and exported functions, and the output walk. `src/sent-secrets.ts` carries no code comments beyond the JSDoc that reaches its published declarations, and it is off the comment policy's pending list.

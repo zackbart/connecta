@@ -105,7 +105,12 @@ export interface AccessTokenOperationOptions {
   signal?: AbortSignal;
   /**
    * The request's own deadline, in epoch milliseconds, when it has one. The
-   * operation ends at the earlier of this and two seconds after it starts.
+   * operation's end is the earlier of this and two seconds after it starts;
+   * it ends when the wall clock reaches that end or when that much time has
+   * elapsed since it started, whichever comes first, so a wall clock that
+   * steps backward never extends it. `Infinity` leaves only the two seconds.
+   * A value that is not a number, or is `NaN`, is refused with a `TypeError`
+   * before any storage call.
    */
   deadline?: number;
   /**
@@ -140,21 +145,32 @@ const OPERATION_WINDOW_MS = 2_000;
 
 class OperationWindow {
   private readonly endsAt: number;
+  private readonly elapsedEndsAt: number;
+  private timerFired = false;
 
   constructor(
     deadline: number | undefined,
     private readonly unknownMessage: string,
   ) {
-    const window = Date.now() + OPERATION_WINDOW_MS;
+    if (deadline !== undefined && (typeof deadline !== "number" || Number.isNaN(deadline))) {
+      throw new ConfigError("deadline must be a time in epoch milliseconds");
+    }
+    const startedAt = Date.now();
+    const window = startedAt + OPERATION_WINDOW_MS;
     this.endsAt = deadline === undefined ? window : Math.min(window, deadline);
+    this.elapsedEndsAt = performance.now() + (this.endsAt - startedAt);
   }
 
   unknown(): AccessTokenError {
     return new AccessTokenError("outcome_unknown", this.unknownMessage);
   }
 
+  private remaining(): number {
+    return this.timerFired ? 0 : Math.min(this.endsAt - Date.now(), this.elapsedEndsAt - performance.now());
+  }
+
   get open(): boolean {
-    return Date.now() < this.endsAt;
+    return this.remaining() > 0;
   }
 
   settle<T>(value: T): T {
@@ -163,14 +179,17 @@ class OperationWindow {
   }
 
   async run<T>(operation: () => Promise<T>): Promise<T> {
-    const remaining = this.endsAt - Date.now();
-    if (remaining <= 0) throw this.unknown();
+    const remaining = this.remaining();
+    if (!(remaining > 0)) throw this.unknown();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         operation(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(this.unknown()), remaining);
+          timer = setTimeout(() => {
+            this.timerFired = true;
+            reject(this.unknown());
+          }, remaining);
         }),
       ]);
     } finally {
