@@ -2809,14 +2809,19 @@ describe("the sent-secret output walk", () => {
   it("fills a hole from its prototypes: a data field checked and copied in, an accessor withheld unread, nothing leaving it a hole", () => {
     const secrets = credentials();
     const getter = counter();
+    const withHole = () => {
+      const list: unknown[] = ["public words", "", "public too"];
+      delete list[1];
+      return list;
+    };
     const holed = (prototype: PropertyDescriptorMap) => {
-      const list: unknown[] = ["public words", , "public too"];
+      const list = withHole();
       Object.setPrototypeOf(list, Object.create(Array.prototype, prototype));
       return list;
     };
     const filled = (list: unknown[]) => {
       const copy = secrets.redact(list);
-      expect(copy).not.toBe(list);
+      expect(copy === list).toBe(false);
       expect(Object.getPrototypeOf(copy)).toBe(Array.prototype);
       return [Object.hasOwn(copy, 1), copy[1], copy.length];
     };
@@ -2825,7 +2830,7 @@ describe("the sent-secret output walk", () => {
     expect(filled(holed({ 1: { get: () => (getter.reads++, "public middle") } }))).toEqual([true, "[redacted]", 3]);
     expect(filled(holed({}))).toEqual([false, undefined, 3]);
     expect(getter.reads).toBe(0);
-    const plain = ["public words", , "public too"];
+    const plain = withHole();
     const kept = secrets.redact(plain);
     expect(kept).toBe(plain);
     expect(1 in kept).toBe(false);
