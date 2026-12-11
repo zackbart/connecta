@@ -750,6 +750,28 @@ describe("Node listen adapter", () => {
     }
   }, 65_000);
 
+  it("leaves no sandbox child running once the process has exited while a guest spins", async () => {
+    const child = spawnSync(
+      process.execPath,
+      ["--import", "tsx", fileURLToPath(new URL("./fixtures/node-exit-spinning-sandbox.ts", import.meta.url))],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    expect(child.error, child.stderr).toBeUndefined();
+    expect(child.status, `${child.stdout}\n${child.stderr}`).toBe(1);
+    expect(child.stdout).toContain("exiting while the guest spins");
+    const pids = [...child.stdout.matchAll(/sandbox pid (\d+)/g)].map((match) => Number(match[1]));
+    expect(pids.length).toBeGreaterThan(0);
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    await vi.waitFor(() => expect(pids.filter(alive)).toEqual([]), { timeout: 5_000, interval: 50 });
+  }, 40_000);
+
   it.each([
     ["short", 1_500, 0],
     ["long", 6_000, 0],
@@ -1135,59 +1157,67 @@ describe("Node listen adapter", () => {
       });
     });
 
-    it("INV-7: answers a queued request 503 at once on SIGTERM while the admitted one finishes", async () => {
-      const running = deferred();
-      const proceed = deferred();
-      const executor: Executor = {
-        async execute() {
-          running.resolve();
-          await proceed.promise;
-          return { result: "admitted answer" };
-        },
-      };
-      const connecta = createTestConnecta({
-        connectors: [],
-        auth: [],
-        publicUrl: "http://127.0.0.1",
-        executor,
-        admission: { requests: { concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 60_000 } },
-      });
-      const { server, exited, signal } = listenForSignals(connecta);
-      await once(server, "listening");
-      const { port } = server.address() as { port: number };
-      const admitted = post(port, executeCode("async () => 0"));
-      await running.promise;
-      const waiting = [post(port, executeCode("async () => 1")), post(port, executeCode("async () => 2"))];
-      const overflow = await Promise.race(waiting);
-      expect(overflow.status).toBe(503);
-      expect(JSON.parse(overflow.body).error.data.code).toBe("server_overloaded");
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      signal("SIGTERM");
-      expect((await admissionOf(connecta)).requests).toMatchObject({
-        active: 1,
-        queued: 0,
-        closed: true,
-        totals: { admitted: 1, queued: 1, closed: 1 },
-      });
-      const [first, second] = await Promise.all(waiting);
-      const queued = first === overflow ? second : first;
-      expect(queued).toEqual({
-        status: 503,
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          error: {
-            code: -33002,
-            message: "Server is shutting down.",
-            data: { code: "server_shutting_down", retryable: false },
+    it.each([
+      ["the app createConnecta returns", (app: Connecta) => app],
+      ["a copy with its own close", (app: Connecta) => ({ ...app, close: () => app.close() })],
+      ["a copy with a bound close", (app: Connecta) => ({ ...app, close: app.close.bind(app) })],
+    ])(
+      "INV-7: answers a queued request 503 at once on SIGTERM while the admitted one finishes, for %s",
+      async (_shape, shape) => {
+        const running = deferred();
+        const proceed = deferred();
+        const executor: Executor = {
+          async execute() {
+            running.resolve();
+            await proceed.promise;
+            return { result: "admitted answer" };
           },
-        }),
-      });
-      proceed.resolve();
-      const answer = await admitted;
-      expect(answer.status).toBe(200);
-      expect(JSON.parse(answer.body).result.structuredContent.result).toBe("admitted answer");
-      expect(await exited).toBe(0);
-    });
+        };
+        const connecta = createTestConnecta({
+          connectors: [],
+          auth: [],
+          publicUrl: "http://127.0.0.1",
+          executor,
+          admission: { requests: { concurrency: 1, maxQueueSize: 1, queueTimeoutMs: 60_000 } },
+        });
+        const { server, exited, signal } = listenForSignals(shape(connecta));
+        await once(server, "listening");
+        const { port } = server.address() as { port: number };
+        const admitted = post(port, executeCode("async () => 0"));
+        await running.promise;
+        const waiting = [post(port, executeCode("async () => 1")), post(port, executeCode("async () => 2"))];
+        const overflow = await Promise.race(waiting);
+        expect(overflow.status).toBe(503);
+        expect(JSON.parse(overflow.body).error.data.code).toBe("server_overloaded");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        signal("SIGTERM");
+        expect((await admissionOf(connecta)).requests).toMatchObject({
+          active: 1,
+          queued: 0,
+          closed: true,
+          totals: { admitted: 1, queued: 1, closed: 1 },
+        });
+        const [first, second] = await Promise.all(waiting);
+        const queued = first === overflow ? second : first;
+        expect(queued).toEqual({
+          status: 503,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            error: {
+              code: -33002,
+              message: "Server is shutting down.",
+              data: { code: "server_shutting_down", retryable: false },
+            },
+          }),
+        });
+        proceed.resolve();
+        const answer = await admitted;
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.body).result.structuredContent.result).toBe("admitted answer");
+        expect(await exited).toBe(0);
+        expect((await admissionOf(connecta)).code).toMatchObject({ closed: true });
+      },
+    );
 
     it("INV-7: ends at shutdownTimeoutMs with exit 1 when an admitted program never finishes", async () => {
       const started = deferred();
@@ -1220,10 +1250,48 @@ describe("Node listen adapter", () => {
         expect(warn.mock.calls).toEqual([["[connecta] shutdown timed out, exiting"]]);
       } finally {
         vi.useRealTimers();
+        const drained = new Promise<void>((resolve) =>
+          exit.mockImplementation((() => resolve()) as typeof process.exit),
+        );
         server.closeAllConnections();
         await connecta.close();
         await answer;
+        await drained;
       }
+    });
+
+    it.each([
+      ["rejects", () => Promise.reject(new Error("close failed")), 0],
+      [
+        "throws",
+        () => {
+          throw new Error("close failed");
+        },
+        0,
+      ],
+      ["never settles", () => new Promise<void>(() => {}), 1],
+    ] as const)("INV-7: exits exactly once when the app's close() %s after the drain", async (_name, close, code) => {
+      const app = { fetch: async () => new Response("ok"), close: vi.fn(close) } as unknown as Connecta;
+      const { server, exit, signal } = listenForSignals(app);
+      await once(server, "listening");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const closed = once(server, "close");
+      signal("SIGTERM");
+      await closed;
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(app.close).toHaveBeenCalledTimes(1);
+      expect(exit.mock.calls).toEqual(code === 0 ? [[0]] : []);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(exit.mock.calls).toEqual([[code]]);
+    });
+
+    it("INV-7: drains and exits 0 once when the signal arrives before the server is listening", async () => {
+      const connecta = createTestConnecta({ connectors: [], auth: [], publicUrl: "http://127.0.0.1" });
+      const { exited, signal } = listenForSignals(connecta);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      signal("SIGTERM");
+      expect(await exited).toBe(0);
+      expect(await admissionOf(connecta)).toMatchObject({ requests: { closed: true }, code: { closed: true } });
     });
 
     it("INV-7: close() called directly refuses new requests and ends a running QuickJS program at once", async () => {

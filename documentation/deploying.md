@@ -116,7 +116,7 @@ on it after the signal are refused as described above. Once every admitted
 response and all deferred work have finished, it closes code and downstream call
 admission, reaps sandbox children and exits 0. A second signal changes nothing.
 Its shutdown deadline defaults to ten seconds (`shutdownTimeoutMs`); when it
-passes first, the process exits 1, ending whatever still runs. For example, retain the template's `listen(connecta, port)` when running it under
+passes first, the process exits 1. For example, retain the template's `listen(connecta, port)` when running it under
 Docker Compose so `docker compose stop` uses this cleanup.
 
 The owned Node sender connects directly by default. For HTTP(S) CONNECT proxy

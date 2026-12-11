@@ -421,16 +421,7 @@ export function createConnecta(config: ConnectaConfig): Connecta {
     routes,
   });
   let closePromise: Promise<void> | undefined;
-  const close = async (): Promise<void> => {
-    closePromise ??= Promise.resolve().then(async () => {
-      requestAdmission.close();
-      codeAdmission?.close();
-      registry.closeCallAdmission();
-      await resolved.executor.close?.();
-    });
-    await closePromise;
-  };
-  bindRequestAdmissionClose(close, () => requestAdmission.close());
+  bindRequestAdmissionClose(registry, () => requestAdmission.close());
   return {
     fetch: (request, _env, ctx) =>
       handler(
@@ -441,7 +432,15 @@ export function createConnecta(config: ConnectaConfig): Connecta {
       ),
     registry,
     describeConfig: () => description,
-    close,
+    close: async () => {
+      closePromise ??= Promise.resolve().then(async () => {
+        requestAdmission.close();
+        codeAdmission?.close();
+        registry.closeCallAdmission();
+        await resolved.executor.close?.();
+      });
+      await closePromise;
+    },
   };
 }
 export { remoteMcp } from "./connectors/remote-mcp.js";
