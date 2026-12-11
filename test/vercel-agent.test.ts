@@ -695,6 +695,16 @@ describe("Vercel agent configuration and endpoint isolation", () => {
         connectors: [],
       }),
     ).toThrow(/agents\[2\]\.vercel overlaps another agent's workload binding/);
+    expect(() =>
+      createTestConnecta({
+        agents: [
+          { name: "first", vercel: { team, project: "api", environments: ["preview"] } },
+          { name: "assistant", vercel: { team, project: "web", environments: ["production"] } },
+          { name: "other", vercel: { team, project: "prj_web", environments: ["production"] } },
+        ] as AgentConfig[],
+        connectors: [],
+      }),
+    ).toThrow(/agents\[2\]\.vercel overlaps another agent's workload binding/);
 
     expect(build({ project: "web" }, { project: "api" })).not.toThrow();
     expect(build({ project: "prj_web" }, { project: "prj_api" })).not.toThrow();
