@@ -2712,6 +2712,28 @@ describe("api() oauth reset and disconnect", () => {
     },
   );
 
+  it("never writes the configured client or its secret to unsealed storage, and still exchanges with it after a disconnect", async () => {
+    const { provider, connector, ctx, storage } = await connected();
+    const stored = async () => {
+      const keys = await storage.list!("");
+      const values = await Promise.all(keys.map((key) => storage.get(key)));
+      expect(values.join("\n")).toContain("access-alice");
+      expect(values.join("\n")).not.toContain("church-secret");
+      expect((await storedGrant(storage, scopes.connector("ccb")))?.body).not.toHaveProperty("client");
+      expect((await storedGrant(storage, scopes.connector("ccb")))?.body).not.toHaveProperty("discovery");
+    };
+    await stored();
+    provider.expireAccess();
+    expect(await connector.callTool("whoami", {}, ctx())).toEqual({ status: 200, body: { owner: "alice" } });
+    await stored();
+    await connector.disconnectAuth!(ctx());
+    await authorize(connector, ctx, provider);
+    expect(provider.tokenRequests.at(-1)!.authorization).toBe(`Basic ${btoa("church-client:church-secret")}`);
+    expect(provider.tokenRequests.at(-1)!.params.get("grant_type")).toBe("authorization_code");
+    expect(await connector.status!(ctx())).toEqual({ state: "ok" });
+    await stored();
+  });
+
   it("a PKCE-less callback from a retired flow fails without redeeming its code", async () => {
     const provider = fakeProvider();
     install(provider);
