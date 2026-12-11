@@ -1767,6 +1767,38 @@ describe("the token operation window", () => {
     },
   );
 
+  it.each(commits)(
+    "%s: ends two seconds of elapsed time after it starts when the wall clock steps back as it starts",
+    async (name, index, call) => {
+      const operation = operations[name]!;
+      const base = await operation.base();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      const now = Date.now.bind(Date);
+      const entry = vi.spyOn(Date, "now").mockImplementationOnce(() => {
+        const startedAt = now();
+        vi.setSystemTime(startedAt - 10_000);
+        return startedAt;
+      });
+      try {
+        const { calls, storage } = intercepted(base, (storageCall, proceed) =>
+          storageCall.index === index ? never() : proceed(),
+        );
+        const pending = operation.start(storage, new AbortController().signal);
+        const outcome = track(pending);
+        const settled = settledAfter(pending);
+        await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
+        expect(calls[index]).toBe(call);
+        expect(entry).toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(await settled).toBe(2_000);
+        expect(codeOf(outcome.error)).toBe("outcome_unknown");
+        expect(calls).toHaveLength(index + 1);
+      } finally {
+        entry.mockRestore();
+      }
+    },
+  );
+
   it.each(
     commits.flatMap(([name, index]) => [
       { name, index, after: 1_999, reported: true },
