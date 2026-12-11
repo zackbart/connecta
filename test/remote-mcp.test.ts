@@ -1368,6 +1368,61 @@ describe("downstream session termination", () => {
     await expect(status).resolves.toMatchObject({ state: "error" });
   });
 
+  it("INV-7: a handshake that completes after its scope closed publishes nothing and releases its session once", async () => {
+    const { server, clientTransport } = await connectServer();
+    closer = () => server.close();
+    const initializedSent = deferred<void>();
+    const handshakeReady = deferred<void>();
+    const terminating = deferred<void>();
+    let acquired = false;
+    let terminations = 0;
+    const late = {
+      start: () => clientTransport.start(),
+      send: async (message: Parameters<Transport["send"]>[0]) => {
+        await clientTransport.send(message);
+        if ("method" in message && message.method === "notifications/initialized") {
+          initializedSent.resolve();
+          await handshakeReady.promise;
+          acquired = true;
+        }
+      },
+      close: () => clientTransport.close(),
+      get sessionId() {
+        return acquired ? "late-session" : undefined;
+      },
+      terminateSession: async () => {
+        if (!acquired) return;
+        terminations++;
+        terminating.resolve();
+      },
+    } as Transport & { terminateSession: () => Promise<void> };
+    for (const key of ["onclose", "onerror", "onmessage"] as const) {
+      Object.defineProperty(late, key, {
+        get: () => clientTransport[key],
+        set: (value) => {
+          clientTransport[key] = value as never;
+        },
+      });
+    }
+    const storage = memoryStorage();
+    const connector = remoteMcp("down", {
+      url: "https://unused.example/mcp",
+      description: "Downstream",
+      versionNegotiation: "legacy",
+      _transportFactory: () => late,
+    });
+    const context = { ...ctx(storage), requestScope: {} };
+    const status = connector.status!(context);
+    await initializedSent.promise;
+    await connector.closeScope!(context);
+    handshakeReady.resolve();
+    await terminating.promise;
+    await expect(status).resolves.toMatchObject({ state: "error" });
+    await connector.closeScope!(context);
+    expect(await storage.list(negotiationKeys.family.prefixes[0]!)).toEqual([]);
+    expect(terminations).toBe(1);
+  });
+
   it("INV-7: a scope close waits for a session acquired after it began while its own release is still running", async () => {
     const { server, clientTransport } = await connectServer();
     closer = () => server.close();
