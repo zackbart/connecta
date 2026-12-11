@@ -2202,6 +2202,41 @@ describe("api() oauth replay is for reads only", () => {
     },
   );
 
+  it("INV-9: a write's 401 whose renewal hands back the same token reports that authorization is required", async () => {
+    const provider = fakeProvider();
+    const connector = ccb({ tools });
+    const registry = makeRegistry([connector]);
+    install(provider);
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+        if (String(input) === TOKEN) {
+          provider.tokenRequests.push({ params: new URLSearchParams(String(init.body)), authorization: null });
+          return Response.json({
+            access_token: "access-alice-1",
+            token_type: "Bearer",
+            refresh_token: "refresh-alice-9",
+          });
+        }
+        provider.apiAuthorizations.push(new Headers(init.headers).get("authorization")!);
+        return new Response(null, { status: 401 });
+      }),
+    );
+    const { error } = JSON.parse(
+      (await createMetaTools(registry, BASE).callDestructiveTool({ address: "ccb.post_note" })).content[0]!.text,
+    ) as { error: Record<string, unknown> };
+    expect(error).toMatchObject({
+      code: "downstream_oauth_required",
+      retryable: false,
+      writeOutcome: "unknown",
+      message:
+        'Connector "ccb" requires authorization — call authorize_connector({ connector: "ccb" }) and open the returned URL.',
+    });
+    expect(refreshes(provider)).toBe(1);
+    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+  });
+
   it("INV-9: static OAuth records its 401 verdict, so a handler that swallows it still gets that verdict", async () => {
     const provider = fakeProvider();
     const swallowing = ccb({
