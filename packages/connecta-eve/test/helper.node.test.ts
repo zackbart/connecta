@@ -1037,8 +1037,23 @@ it("warns once per endpoint when the server is on another release line", async (
 });
 
 it.each([
-  ["1.0.0-rc.1", ["1.0.0", "1.0.1", "1.0.0-rc.2"], [["0.63.0", "0.63"], ["1.1.0-rc.1", "1.1"]]],
-  ["1.0.0", ["1.0.0-rc.1", "1.0.2"], [["0.63.0", "0.63"], ["0.63.0-rc.1", "0.63"], ["1.1.0", "1.1"]]],
+  [
+    "1.0.0-rc.1",
+    ["1.0.0", "1.0.1", "1.0.0-rc.2"],
+    [
+      ["0.63.0", "0.63"],
+      ["1.1.0-rc.1", "1.1"],
+    ],
+  ],
+  [
+    "1.0.0",
+    ["1.0.0-rc.1", "1.0.2"],
+    [
+      ["0.63.0", "0.63"],
+      ["0.63.0-rc.1", "0.63"],
+      ["1.1.0", "1.1"],
+    ],
+  ],
 ] as const)("helper %s warns only for servers on another release line", async (helperVersion, sameLine, otherLine) => {
   vi.resetModules();
   vi.doMock("../src/version.js", () => ({ CONNECTA_VERSION: helperVersion }));

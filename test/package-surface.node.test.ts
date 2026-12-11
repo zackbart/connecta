@@ -209,7 +209,11 @@ describe("public package boundary", () => {
     ],
     [
       "bundler with workerd",
-      { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, customConditions: ["workerd"] },
+      {
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        customConditions: ["workerd"],
+      },
       false,
     ],
     [
@@ -217,34 +221,46 @@ describe("public package boundary", () => {
       { module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, customConditions: ["worker"] },
       false,
     ],
-  ] as const)("gives the deadbolt subpath types under %s resolution only when Node can load it", (_, options, resolves) => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), "connecta-deadbolt-types-")));
-    try {
-      const installed = join(dir, "node_modules", "@zackbart", "connecta");
-      mkdirSync(join(installed, "dist"), { recursive: true });
-      writeFileSync(
-        join(installed, "package.json"),
-        JSON.stringify({
-          name: "@zackbart/connecta",
-          type: "module",
-          exports: { "./deadbolt": packageJson.exports?.["./deadbolt"] },
-        }),
-      );
-      writeFileSync(join(installed, "dist", "deadbolt.d.ts"), "export declare function deadboltSource(): void;\n");
-      writeFileSync(join(installed, "dist", "deadbolt.js"), "export function deadboltSource() {}\n");
-      writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
-      const resolved = ts.resolveModuleName(
-        "@zackbart/connecta/deadbolt",
-        join(dir, "index.ts"),
-        { ...options, strict: true, noEmit: true, types: [] },
-        ts.sys,
-      ).resolvedModule?.resolvedFileName;
-      if (resolves) expect(resolved).toBe(join(installed, "dist", "deadbolt.d.ts"));
-      else expect(resolved).toBeUndefined();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+    [
+      "bundler with browser",
+      {
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        customConditions: ["browser"],
+      },
+      false,
+    ],
+  ] satisfies [string, ts.CompilerOptions, boolean][])(
+    "gives the deadbolt subpath types under %s resolution only when Node can load it",
+    (_, options, resolves) => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "connecta-deadbolt-types-")));
+      try {
+        const installed = join(dir, "node_modules", "@zackbart", "connecta");
+        mkdirSync(join(installed, "dist"), { recursive: true });
+        writeFileSync(
+          join(installed, "package.json"),
+          JSON.stringify({
+            name: "@zackbart/connecta",
+            type: "module",
+            exports: { "./deadbolt": packageJson.exports?.["./deadbolt"] },
+          }),
+        );
+        writeFileSync(join(installed, "dist", "deadbolt.d.ts"), "export declare function deadboltSource(): void;\n");
+        writeFileSync(join(installed, "dist", "deadbolt.js"), "export function deadboltSource() {}\n");
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+        const resolved = ts.resolveModuleName(
+          "@zackbart/connecta/deadbolt",
+          join(dir, "index.ts"),
+          { ...options, strict: true, noEmit: true, types: [] },
+          ts.sys,
+        ).resolvedModule?.resolvedFileName;
+        if (resolves) expect(resolved).toBe(join(installed, "dist", "deadbolt.d.ts"));
+        else expect(resolved).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("exports ConfigError from the root as the class every subpath throws for invalid options", async () => {
     expect(Object.keys(await import("../src/index.js"))).toContain("ConfigError");
@@ -295,8 +311,11 @@ describe("public package boundary", () => {
     const checker = program.getTypeChecker();
     for (const [index, [entry, names]] of Object.entries(expected).entries()) {
       const module = checker.getSymbolAtLocation(program.getSourceFile(files[index]!)!)!;
-      const exported = checker.getExportsOfModule(module).map((symbol) => symbol.name);
-      expect(names.filter((name) => !exported.includes(name)), entry).toEqual([]);
+      const exported = new Set(checker.getExportsOfModule(module).map((symbol) => symbol.name));
+      expect(
+        names.filter((name) => !exported.has(name)),
+        entry,
+      ).toEqual([]);
     }
   }, 120_000);
 

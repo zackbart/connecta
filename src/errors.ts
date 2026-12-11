@@ -677,7 +677,9 @@ export class ConnectorCallError extends Error {
   }
 }
 
-export type RetryVerdict = { retryable?: boolean; writeOutcome?: undefined } | { retryable: false; writeOutcome: "unknown" };
+export type RetryVerdict =
+  | { retryable?: boolean; writeOutcome?: undefined }
+  | { retryable: false; writeOutcome: "unknown" };
 
 export function retryVerdictOf(error: ConnectorCallError): RetryVerdict & { retryable: boolean } {
   return error.writeOutcome === "unknown"
