@@ -148,6 +148,7 @@ function makeHttpDownstream(
     credential?: boolean;
     onDelete?: () => Promise<Response>;
     beforeInitialize?: () => Promise<void>;
+    beforeInitialized?: () => Promise<void>;
   } = {},
 ) {
   const url = "https://downstream.test/mcp";
@@ -172,6 +173,7 @@ function makeHttpDownstream(
       return new Response("not found", { status: 404 });
     }
     if (message.method !== "initialize") {
+      if (message.method === "notifications/initialized") await opts.beforeInitialized?.();
       return new Response(null, { status: 202 });
     }
     await opts.beforeInitialize?.();
@@ -990,6 +992,36 @@ describe("downstream session termination", () => {
     );
   });
 
+  it("INV-7: a connect abandoned after its session began sends that session one DELETE", async () => {
+    const initialized = deferred<void>();
+    const proceed = deferred<void>();
+    const deleting = deferred<void>();
+    const deleted = deferred<Response>();
+    const { connector, requests } = makeHttpDownstream({
+      sessionId: "held-session",
+      beforeInitialized: async () => {
+        initialized.resolve();
+        await proceed.promise;
+      },
+      onDelete: () => {
+        deleting.resolve();
+        return deleted.promise;
+      },
+    });
+    const context = { ...ctx(), requestScope: {} };
+    const status = connector.status!(context).catch(() => undefined);
+    await initialized.promise;
+    const closing = connector.closeScope!(context);
+    await deleting.promise;
+    proceed.resolve();
+    await status;
+    await new Promise((resolve) => setImmediate(resolve));
+    deleted.resolve(new Response(null, { status: 200 }));
+    await closing;
+    await connector.closeScope!(context);
+    expect(requests.filter((r) => r.method === "DELETE").map((r) => r.sessionId)).toEqual(["held-session"]);
+  });
+
   it("logs a refused termination's status, not the downstream's text (#695)", async () => {
     const warn = vi.fn();
     const planted = "planted-secret-7f3a9c";
@@ -1012,6 +1044,16 @@ describe("downstream session termination", () => {
       httpStatus: 500,
     });
     expect(JSON.stringify(warn.mock.calls)).not.toContain(planted);
+  });
+
+  it("closes a transport that cannot end a session without warning about termination", async () => {
+    const warn = vi.fn();
+    const { connector, counts } = await makeTrackedConnector();
+    const context = { ...ctx(), logger: { ...silentLogger, warn }, requestScope: {} };
+    await connector.listTools(context);
+    await connector.closeScope!(context);
+    expect(counts.close).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 

@@ -319,6 +319,21 @@ describe("remoteMcp() tools/list pagination", () => {
 
     await expect(connector.listTools(ctx())).rejects.toThrow(/nextCursor must be a string, null, or absent/);
   });
+
+  it("names only a cursor failure as a cursor nonconformance, not a malformed tool", async () => {
+    const { connector } = fixture(() => ({
+      tools: [{ ...tool("alpha"), name: undefined as unknown as string }],
+      nextCursor: "p2",
+    }));
+
+    const refused = await connector.listTools(ctx()).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).message).toContain("tools/list with https://unused.example failed (SdkError)");
+    expect((refused as Error).message).not.toMatch(/nextCursor/);
+  });
 });
 
 describe("tool metadata across a paginated catalog", () => {

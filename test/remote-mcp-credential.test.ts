@@ -264,6 +264,47 @@ describe("remoteMcp() credential auth — rotation", () => {
     expect(sessionOpenAuthorizations(captured)).toEqual(["Bearer second-secret"]);
   });
 
+  it("a connect a rotation abandoned settles without unpublishing its replacement, so a later call joins that one", async () => {
+    const captured = serveDownstream();
+    const downstreamFetch = globalThis.fetch;
+    const held = [deferred<void>(), deferred<void>()];
+    const arrived = [deferred<void>(), deferred<void>()];
+    let handshakes = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (/"method":"(server\/discover|initialize)"/.test(String(init?.body))) {
+        const n = handshakes++;
+        if (n < held.length) {
+          arrived[n]!.resolve();
+          await held[n]!.promise;
+        }
+      }
+      return downstreamFetch(input, init);
+    });
+    const connector = remoteMcp("down", { url: URL_UNDER_TEST, auth: { type: "credential" } });
+    let stored = "first-secret";
+    const ctx = credentialCtx(() => stored);
+    const abandoned = connector.listTools(ctx).then(
+      () => "listed",
+      () => "refused",
+    );
+    await arrived[0]!.promise;
+    stored = "second-secret";
+    const replacement = connector.listTools(ctx).then(
+      (tools) => tools.length,
+      (error: unknown) => error,
+    );
+    expect(await Promise.race([arrived[1]!.promise.then(() => "connecting"), replacement])).toBe("connecting");
+    held[0]!.resolve();
+    expect(await abandoned).toBe("refused");
+    const joined = connector.listTools(ctx);
+    held[1]!.resolve();
+    expect(await replacement).toBe(1);
+    await expect(joined).resolves.toHaveLength(1);
+    expect(handshakes).toBe(2);
+    await connector.closeScope?.(ctx);
+    expect(sessionOpenAuthorizations(captured).at(-1)).toBe("Bearer second-secret");
+  });
+
   it.each(["credential", "request"] as const)(
     "INV-5: a delayed %s re-read cannot close a replacement connection",
     async (type) => {

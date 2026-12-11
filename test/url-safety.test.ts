@@ -441,3 +441,32 @@ it("learned redirects check every hop and never transfer headers across origins"
   });
   expect(sent).toEqual(["https://learned.test/start", "https://learned.test/next"]);
 });
+
+it("a learned redirect to another public origin is refused before that origin is fetched", async () => {
+  const sent: string[] = [];
+  const fetch = learnedUrlSafeFetch("crm", new URL("https://configured.test"), async (input) => {
+    sent.push(String(input));
+    return new Response(null, { status: 302, headers: { location: "https://elsewhere.test/next" } });
+  });
+  const refused = await fetch("https://learned.test/start").then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(refused).toMatchObject({ code: "connector_call_failed", retryable: false });
+  expect((refused as Error).message).toContain("cross-origin redirect refused");
+  expect(sent).toEqual(["https://learned.test/start"]);
+});
+
+it("a learned same-origin redirect loop stops after ten requests", async () => {
+  const sent: string[] = [];
+  const fetch = learnedUrlSafeFetch("crm", new URL("https://configured.test"), async (input) => {
+    sent.push(String(input));
+    return new Response(null, { status: 302, headers: { location: `/hop-${sent.length}` } });
+  });
+  const refused = await fetch("https://learned.test/start").then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect((refused as Error).message).toContain("redirect limit exceeded");
+  expect(sent).toHaveLength(10);
+});

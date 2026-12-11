@@ -1,6 +1,7 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
+import { configureGuardedTransport } from "../src/guarded-transport.js";
 import { z } from "zod";
 import { attachCallClassification } from "../src/call-classification.js";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
@@ -15,7 +16,7 @@ import { scopes } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
-import { guestErrorText, guestFailureFacts, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
+import { deferred, guestErrorText, guestFailureFacts, scriptedExecutor, spyLogger } from "./fixtures/misc.js";
 import { closeConnectorScope } from "../src/connector-scope.js";
 import { seedGrant } from "./fixtures/oauth.js";
 import { activitySink, createTestConnecta, makeRegistry, required, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
@@ -1392,6 +1393,7 @@ describe("remote MCP writes and SDK recoveries under a new JSON-RPC id", () => {
     const read = { ...flow.context(), requestScope };
     attachCallClassification(write, "write");
     attachCallClassification(read, "read");
+    await flow.connector.listTools(read);
     const results = await Promise.allSettled([
       flow.connector.callTool("list_items", {}, write),
       flow.connector.callTool("list_items", {}, read),
@@ -1402,6 +1404,86 @@ describe("remote MCP writes and SDK recoveries under a new JSON-RPC id", () => {
         reason: { code: "connector_call_failed", retryable: false, writeOutcome: "unknown" },
       });
     expect(flow.sent("list_items")).toHaveLength(0);
+  });
+
+  it("INV-1 INV-9: another tool's write in flight does not keep a recordless read from being sent", async () => {
+    const original = Client.prototype.callTool;
+    const writing = deferred<void>();
+    const written = deferred<void>();
+    vi.spyOn(Client.prototype, "callTool").mockImplementation(async function (this: Client, params, options) {
+      if (params.name === "create_item") {
+        writing.resolve();
+        await written.promise;
+        return (await original.call(this, params, options)) as never;
+      }
+      return (await this.request({ method: "tools/call", params: structuredClone(params) }, options)) as never;
+    });
+    const flow = setup();
+    const requestScope = {};
+    const write = { ...flow.context(), requestScope };
+    const read = { ...flow.context(), requestScope };
+    attachCallClassification(write, "write");
+    attachCallClassification(read, "read");
+    await flow.connector.listTools(read);
+    const writeCall = flow.connector.callTool("create_item", { id: 1 }, write);
+    await writing.promise;
+    try {
+      await expect(flow.connector.callTool("list_items", {}, read)).resolves.toBeDefined();
+    } finally {
+      written.resolve();
+    }
+    await writeCall;
+    expect(flow.sent("list_items")).toHaveLength(1);
+    expect(flow.sent("create_item")).toHaveLength(1);
+  });
+
+  it("INV-9: on a transport that dispatches late, two concurrent sends of one write still leave once", async () => {
+    const dispatching = deferred<void>();
+    const bothArrived = deferred<void>();
+    let arrived = 0;
+    const previous = configureGuardedTransport({
+      delaysDispatch: true,
+      async send(url, init, beforeDispatch = () => {}) {
+        if (++arrived === 2) bothArrived.resolve();
+        await dispatching.promise;
+        beforeDispatch();
+        return globalThis.fetch(url, init);
+      },
+    });
+    onTestFinished(() => {
+      configureGuardedTransport(previous);
+    });
+    const refusals: unknown[] = [];
+    vi.spyOn(Client.prototype, "callTool").mockImplementation(async function (this: Client, params, options) {
+      const settled = await Promise.allSettled([
+        this.request({ method: "tools/call", params }, options),
+        this.request({ method: "tools/call", params }, options),
+      ]);
+      for (const result of settled) if (result.status === "rejected") refusals.push(result.reason);
+      const answered = settled.find((result) => result.status === "fulfilled");
+      if (answered) return answered.value as never;
+      throw (settled[0] as PromiseRejectedResult).reason;
+    });
+    const flow = setup();
+    const ctx = flow.context();
+    attachCallClassification(ctx, "write");
+    const write = flow.connector.callTool("create_item", { id: 1 }, ctx).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await Promise.race([bothArrived.promise, write]);
+    dispatching.resolve();
+    await write;
+    expect(arrived).toBe(2);
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]).toMatchObject({
+      code: "connector_call_failed",
+      retryable: false,
+      writeOutcome: "unknown",
+      message: "This write was already sent once; it was not sent again.",
+    });
+    expect(flow.sent("create_item")).toHaveLength(1);
+    expect(flow.applied).toEqual(["create_item 1"]);
   });
 
   it("INV-9: whatever JSON-RPC id the SDK gives a second message for one write, it never leaves", async () => {

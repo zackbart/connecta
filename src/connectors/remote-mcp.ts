@@ -426,7 +426,6 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
     OperatorDisconnectedError,
     UnresolvedTokenError,
     oauthSurface,
-    activeContexts,
     states,
     isClosed,
     scopeEndedError,
@@ -665,13 +664,6 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
         if (opts.auth?.type === "headers") {
           for (const value of Object.values(opts.auth.headers)) secrets.header(value);
         }
-        const state = entryFor(ctx);
-        let active = activeContexts.get(state);
-        if (!active) {
-          active = new Set();
-          activeContexts.set(state, active);
-        }
-        active.add(ctx);
         try {
           const result = (yield authCall(run, [])) as Awaited<T>;
           if (!preserveInput || !isInputRequiredResult(result))
@@ -681,8 +673,6 @@ export function remoteMcp(id: string, opts: RemoteMcpOptions): Connector {
         } catch (error) {
           assertDownstreamOutputSafe(ctx.requestScope ?? ctx, error);
           throw requestSentSecrets(ctx).redact(error);
-        } finally {
-          active.delete(ctx);
         }
       }),
   );

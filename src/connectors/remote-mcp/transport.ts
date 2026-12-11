@@ -1,5 +1,3 @@
-// The transport each connect builds, and write-once dispatch: every write's
-// call reaches the wire at most once (INV-1, INV-9), and session close is bounded.
 import { authView } from "../../auth/native-call.js";
 import { authFlow, authCall, authInvoke, authValue, authMethod, authCatch } from "../../auth/native.js";
 import { isOAuthCredentialRequest } from "../../auth/oauth-token-response.js";
@@ -47,22 +45,10 @@ import { recordRequestField } from "../../provider-call-facts.js";
 import type { ConnectorContext, Logger } from "../../types.js";
 import { AUTH_OR_THROTTLE, errorBodyText, jsonRpcErrorBody, keepsModernVerdict, promised } from "./errors.js";
 import type { RemoteMcpRuntime, RemoteMcpShared } from "./runtime.js";
-import type { ConnectionState } from "./connection.js";
 import { MAX_SKILL_READ_RPC_BYTES, boundedSkillResponse, skillObject } from "./resources.js";
-// The redirect guard keeps its published path; nothing here reads it while
-// modules load, so this import cycle with the entry is inert.
 import { redirectSafeFetch } from "../remote-mcp.js";
 import { bestEffort } from "../../failure.js";
 
-/**
- * How long a downstream gets to answer the session-termination DELETE before
- * teardown stops waiting. This is a network round-trip budget, deliberately
- * independent of the core's 100 ms caller-facing scope-close window: an
- * already-established cross-internet connection avoids setup, but 50 ms is
- * still too short for an ordinary round trip plus modest provider scheduling.
- * The bounded tail is deferred on runtimes that can keep it alive after the
- * response, while callers continue to wait at most 100 ms.
- */
 const TERMINATE_SESSION_BUDGET_MS = 1_000;
 
 /**
@@ -73,45 +59,18 @@ const TERMINATE_SESSION_BUDGET_MS = 1_000;
  */
 export const LOCAL_CLOSE_BUDGET_MS = 1_000;
 
-/**
- * End the downstream's session before the connection is torn down.
- *
- * `Client.close()` only unwinds our side — it aborts the transport's controller
- * and fires `onclose`. Spec session termination is a separate DELETE carrying
- * `Mcp-Session-Id`, and without it a stateful provider keeps the session alive
- * until its own (often hour-long) timeout, accumulating abandoned sessions.
- *
- * Ordering is load-bearing: the SDK sends that DELETE on the transport's
- * AbortSignal, so calling this *after* close would abort the request on issue
- * and silently do nothing. Everything else is best-effort — a transport with no
- * `terminateSession` (a custom one, or an older SDK), a downstream that refuses
- * (405 is a legal answer), errors, or never replies all fall through to the
- * close with the session left to age out as it did before.
- */
 function terminateSession(transport: Transport, logger: Logger, connectorId: string): Effect.Effect<void> {
-  // SDK v2's Client.close() does not send the legacy session DELETE on our
-  // behalf. Connecta's own endpoint creates no protocol session, but a stateful
-  // legacy downstream can still issue `Mcp-Session-Id`, and every path that
-  // abandons one — scope teardown, credential rotation, OAuth retirement, an
-  // abandoned connect — owes it this best-effort, one-second DELETE.
   const terminate = (transport as Transport & { terminateSession?: () => Promise<void> }).terminateSession;
   if (typeof terminate !== "function") return Effect.void;
   const warn = (log: () => void) =>
     Effect.sync(() => {
       bestEffort(log);
     });
-  // Whichever finishes first wins and the other is interrupted: an answer
-  // clears the timer, and a failure that lands after the timeout is consumed
-  // by the interrupted wait rather than warned about a second time.
   return Effect.raceAllFirst([
-    // The SDK issues no request at all when no `mcp-session-id` was captured,
-    // so a stateless downstream never sees a spurious DELETE.
     promised(
       authMethod(() => authInvoke(Reflect, "apply", [terminate, transport, []]) as Effect.Effect<void, unknown>),
     ).pipe(
       Effect.catch((error) =>
-        // The SDK's error quotes the downstream's status text, and its `data`
-        // the body, so the record keeps only the status it answered with.
         warn(() =>
           logFailure(
             logger,
@@ -139,13 +98,6 @@ function terminateSession(transport: Transport, logger: Logger, connectorId: str
   ]);
 }
 
-/**
- * The local half of a close: the SDK client's close once a client owns the
- * transport, the bare transport's until then. Never fails, and stops waiting
- * after LOCAL_CLOSE_BUDGET_MS — a transport whose close never settles would
- * otherwise hold every caller that awaits the scope close, the credential Test
- * action among them.
- */
 function closeLocally(client: Client | null, transport: Transport | null): Effect.Effect<void> {
   if (!client && !transport) return Effect.void;
   return Effect.raceAllFirst([
@@ -251,12 +203,6 @@ export interface CallDispatch {
   authorization?: string | null;
 }
 
-/**
- * The key a `tools/call`'s params carry its dispatch under. Object spread
- * copies a symbol-keyed property, and the pinned SDK only spreads a request's
- * params (to add a progress token or its `_meta` envelope); `JSON.stringify`
- * skips symbol keys, so nothing of it reaches the wire.
- */
 const DISPATCH = Symbol("connecta.dispatch");
 
 export function newDispatch(write: boolean, sourceWrite: boolean): CallDispatch {
@@ -274,7 +220,6 @@ function dispatchOf(params: unknown): CallDispatch | undefined {
     : undefined;
 }
 
-/** A further request for a write that already left, stopped before it does. */
 function resendRefused(dispatch: CallDispatch): ConnectorCallError {
   dispatch.resendRefused = true;
   return new ConnectorCallError("connector_call_failed", "This write was already sent once; it was not sent again.", {
@@ -303,19 +248,15 @@ class DownstreamResponseTooLargeError extends ConnectorCallError {
 }
 labelErrorClass(DownstreamResponseTooLargeError, "DownstreamResponseTooLargeError");
 
-/** A request awaiting its answer, which a resumed stream may still carry. */
 interface PendingRequest {
   rpcId: string | number;
-  /** How the error names what was answered: a quoted tool, or a method. */
   answered: string;
   limit: number;
   call: "read" | "write" | undefined;
   flight: CallDispatch | undefined;
-  /** The last SSE event id its answer stream carried. */
   eventId?: string;
 }
 
-/** Lost tracking cannot prove whether an earlier message already sent a write. */
 function missingDispatch(): ConnectorCallError {
   return new ConnectorCallError(
     "connector_call_failed",
@@ -329,20 +270,13 @@ export function remoteMcpTransport(
   rt: RemoteMcpRuntime,
 ): Pick<
   RemoteMcpShared,
-  | "trackSentRequest"
-  | "eraRefused"
-  | "closeConnection"
-  | "buildTransport"
-  | "eraRefusals"
-  | "earlyRenewals"
-  | "activeContexts"
+  "trackSentRequest" | "eraRefused" | "closeConnection" | "buildTransport" | "eraRefusals" | "earlyRenewals"
 > {
   const {
     extraHeaders,
     opts,
     isOauth,
     customFetch,
-    destination,
     id,
     customSender,
     requestToken,
@@ -350,17 +284,7 @@ export function remoteMcpTransport(
     credentialAuth,
     requestAuth,
   } = rt;
-  // Each OAuth transport's early renewal: its bound 401 flow, run before a
-  // call sends a token about to expire, owned by that call's signal.
   const earlyRenewals = new WeakMap<Transport, (due: string, signal: AbortSignal | undefined) => Promise<void>>();
-  // A cached transport may dispatch concurrent calls and listings. Register
-  // its actual sent auth with every operation using that client, including
-  // handshake/discovery requests and OAuth rotations. Remove settled users.
-  const activeContexts = new WeakMap<ConnectionState, Set<ConnectorContext>>();
-  // Resource headers are non-secret context by contract. They never join the
-  // sent set, so arguments and results equal to them pass unchanged.
-  // An argument mirrored as `Mcp-Param-*` carrying a resource value is the
-  // same context under a name the tracker may read as credential-shaped.
   const resourceValues = new Set(Object.values(extraHeaders ?? {}));
   const withoutResourceHeaders = (input: RequestInfo | URL, init?: RequestInit): RequestInit | undefined => {
     if (!extraHeaders) return init;
@@ -373,30 +297,19 @@ export function remoteMcpTransport(
     return { ...init, headers };
   };
   const trackSentRequest = (ctx: ConnectorContext, input: RequestInfo | URL, init?: RequestInit): void => {
-    const active = activeContexts.get(rt.entryFor(ctx));
-    const recipients = new Set([sentSecretsFor(ctx), ...[...(active ?? [])].map(sentSecretsFor)]);
+    const secrets = sentSecretsFor(ctx);
     const tracked = withoutResourceHeaders(input, init);
-    for (const secrets of recipients) {
-      if (opts.auth?.type === "oauth") trackRemoteClientRequest(secrets, input, tracked);
-      else secrets.request(input, tracked);
-    }
+    if (opts.auth?.type === "oauth") trackRemoteClientRequest(secrets, input, tracked);
+    else secrets.request(input, tracked);
   };
 
   const buildTransport = (
     ctx: ConnectorContext,
     provider: KvOAuthProvider | null,
-    /**
-     * This attempt's assembled header value, for credential auth only — framed
-     * by the caller so the raw secret is not passed around twice. Never
-     * retained past the transport it configures.
-     */
     credentialFramed: string | null = null,
     signal: AbortSignal | undefined = viewSignal(ctx, true),
-    /** The raw value behind `credentialFramed`, under the same terms. */
     credentialValue: string | null = null,
-    /** A code exchange never transfers ownership to the refresh coordinator. */
     codeExchangeStaysWithRequest = false,
-    /** The admitted principal `credentialValue` was resolved for, under the same terms. */
     principal: RequestPrincipal | undefined = undefined,
   ): Transport => {
     const resourceInit = (input: RequestInfo | URL, init?: RequestInit): RequestInit | undefined => {
@@ -414,9 +327,6 @@ export function remoteMcpTransport(
     ctx = deriveContext(operationContext(ctx), signal ? { signal } : {});
     if (opts._transportFactory) return opts._transportFactory(ctx);
     const url = new URL(opts.url);
-    // Missing records never acquire a fresh write attempt. Only active calls
-    // for this exact tool, all classified read, can prove a recordless message
-    // safe. Catalog hints alone cannot prove the invocation's served verdict.
     const untrackedRead = (params: unknown): boolean => {
       if (!skillObject(params) || typeof params.name !== "string") return false;
       let read = false;
@@ -427,12 +337,7 @@ export function remoteMcpTransport(
       }
       return read;
     };
-    // This transport's calls on the wire, by JSON-RPC id, while each is sent.
     const flights = new Map<string | number, CallDispatch>();
-    // Each request awaiting its answer, by JSON-RPC id, until the answer
-    // arrives (see `sendingEachWriteOnce`), and by the last SSE event id its
-    // answer stream carried: a GET resuming that stream with `Last-Event-ID`
-    // is bounded and answered as that request, under its own bound.
     const pending = new Map<string | number, PendingRequest>();
     const byEventId = new Map<string, PendingRequest>();
     const answered = (rpcId: unknown) => {
@@ -441,8 +346,6 @@ export function remoteMcpTransport(
       pending.delete(request.rpcId);
       if (request.eventId !== undefined) byEventId.delete(request.eventId);
     };
-    // Set once a stream no request owns, the standing GET, passed its bound:
-    // the SDK reopens such a stream after every success, so it stays closed.
     let fenced = false;
     const era: EraRefusal = {};
     const trackedFetch: FetchLike = authMethod((input: string | URL, init: RequestInit | undefined) =>
@@ -469,12 +372,6 @@ export function remoteMcpTransport(
         // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/client/src/client/streamableHttp.ts#L666-L677 the client takes a 405 to its standing GET as no stream, without an error and with nothing to reopen
         if (fenced && transportRequest && init?.method === "GET" && !resumedRequest)
           return new Response(null, { status: 405 });
-        // OAuth discovery, registration and exchange share this fetch, but do
-        // not use the resource credential. Guard the assembled MCP request,
-        // after the SDK token read and before dispatch bookkeeping or fetch.
-        // OAuth is required on passive paths regardless of which provider
-        // read the grant. Only an explicit authorization start may probe the
-        // resource anonymously for an SDK challenge, never a tools/call.
         if (isOauth && !credentialPost && new URL(input).href === url.href) {
           const authorization = new Headers(init?.headers).get("authorization");
           if ((provider?.allowAuthorization !== true || toolCall) && !authorization)
@@ -483,15 +380,6 @@ export function remoteMcpTransport(
               flight?.sent ? undefined : (flight?.request?.entry ?? providerRequest(ctx, true, id)),
             );
         }
-        // A custom transport reaches only the configured origin; redirects are
-        // already same-origin, and OAuth cannot be combined with it.
-        if (customFetch && new URL(input instanceof Request ? input.url : String(input)).origin !== destination.origin)
-          throw new ConnectorCallError(
-            "connector_call_failed",
-            `Connector "${id}" refused a request outside its origin; nothing was sent.`,
-            { retryable: false },
-          );
-        // The deployment's fetch owns the wire: each write is handed over once.
         const sender = flight?.write
           ? (customSender ?? guardedTransport(true))
           : (init as LearnedRequestInit | undefined)?.[learnedDestination]
@@ -516,9 +404,6 @@ export function remoteMcpTransport(
           });
         const entry = request?.entry;
         const dispatch = () => {
-          // Connecting and renewal ran after the invocation's gate. A read's
-          // entry is auxiliary in the ledger, so check the call itself here,
-          // before anything records it as sent.
           if (request) assertDispatchTime(request.ctx, request.entry.provider);
           if (flight?.write) {
             if (flight.sent) throw resendRefused(flight);
@@ -527,15 +412,10 @@ export function remoteMcpTransport(
           if (request && entry) {
             if (flight?.sourceWrite) recordRequestField(entry, "sourceWrite", true);
             dispatchProviderRequest(request.ctx, entry, init?.headers, init?.method ?? "GET");
-            // A read's entry is auxiliary; the call still went out, and a
-            // refused replay after it must not make it unsent.
             recordCallRequestSent(request.ctx);
           }
         };
         trackSentRequest(ctx, input, init);
-        // Attach retained settlement facts at the physical Promise leaf.
-        // Cancellation may end the native waiter before it resumes; neither
-        // the status nor a 401 verdict may disappear with that live authority.
         let response = (yield authValue(() => {
           const pending = credentialPost
             ? sendCredentialPost(input, init ?? {}, dispatch)
@@ -552,9 +432,6 @@ export function remoteMcpTransport(
                   return writeContinuation ? send(input, { ...init, redirect: "manual" }) : send(input, init);
                 })();
           return pending.then((response) => {
-            // RPC fetch adapters can return a disposable Response. Own it at
-            // the physical Promise leaf, including a late answer after close,
-            // and keep its body live until the existing request boundary.
             const dispose = (response as Response & Partial<Disposable>)[Symbol.dispose];
             if (dispose) responseOwner.own(() => dispose.call(response));
             if (entry) recordProviderResponse(entry, response.status);
@@ -566,9 +443,6 @@ export function remoteMcpTransport(
             return response;
           });
         })) as Response;
-        // Every transport answer is bounded as it streams (#1364): an HTTP error
-        // or 202 body to a prefix, a tool's answer to the result store, a
-        // listing to the catalog ceiling, and a resumed stream as its request.
         if (
           transportRequest &&
           !(skillsEnabled && skillObject(rpc) && (rpc.method === "skills/list" || rpc.method === "resources/read"))
@@ -638,17 +512,11 @@ export function remoteMcpTransport(
           const text = (yield authCall(errorBodyText, [response, lifetimes])) as string | undefined;
           const ended = lifetimes.find((lifetime) => lifetime?.aborted);
           if (ended) {
-            // Nothing will consume the original either: release its source.
             void response.body?.cancel().catch(() => {});
             throw ended.reason;
           }
           const error = jsonRpcErrorBody(text);
-          // Only a JSON-RPC error proves the server refused the write.
           if (flight?.write && !error) flight.ambiguous = true;
-          // Per the transport's backward-compatibility rule, a 400 that is no
-          // recognized modern error is a legacy refusal, and an
-          // UnsupportedProtocolVersion that drops the selected version leaves
-          // the verdict unusable; either ends it. The call itself still fails.
           if (
             refused &&
             text !== undefined &&
@@ -657,8 +525,6 @@ export function remoteMcpTransport(
             (yield authCall(refused, [])) as void;
         }
         if (response.status === 401 && requestToken?.invalidate && credentialValue !== null) {
-          // Invalidate the exact bytes this transport sent, never a newer token.
-          // Preserve the original 401 even if an operator hook fails. No replay.
           (yield authCatch(
             authInvoke(
               requestToken,
@@ -713,10 +579,6 @@ export function remoteMcpTransport(
         return response;
       }),
     );
-    // A runtime refusing the assembled header quotes it, and the transport
-    // error below keeps none of what the runtime said. So whether the
-    // rejection quoted the credential is decided here, first, and survives
-    // as the class of the error rather than as its text.
     const guardedFetch = redirectSafeFetch(
       id,
       opts.redirects,
@@ -734,10 +596,6 @@ export function remoteMcpTransport(
     );
     if (opts.auth?.type === "oauth") {
       const oauthProvider = (provider ??= rt.newProvider(ctx, undefined, signal));
-      // The session/provider belong to the request. A renewal belongs to the
-      // exact call whose HTTP response challenged it, until claim submission.
-      // Carry that ownership on the response the SDK passes to onUnauthorized;
-      // a shared mutable "current call" would borrow a concurrent call's lease.
       const renewalSignals = new WeakMap<Response, AbortSignal>();
       const exchangeFetch = (send: FetchLike): FetchLike =>
         codeExchangeStaysWithRequest
@@ -814,9 +672,6 @@ export function remoteMcpTransport(
       earlyRenewals.set(
         transport,
         authMethod((due: string, owner: AbortSignal | undefined) => {
-          // Exactly the flow a 401 starts, through the same refresh coordinator,
-          // with nothing sent to the MCP endpoint. The token request carries
-          // `due`, so a rotation another request finished is adopted instead.
           const internals = transport as unknown as {
             _authProvider: {
               onUnauthorized: (flow: { response: Response; serverUrl: URL; fetchFn: FetchLike }) => Promise<void>;
@@ -853,12 +708,6 @@ export function remoteMcpTransport(
     );
   };
 
-  /**
-   * Admit a write's call to the wire once, whatever JSON-RPC id a later
-   * message for it carries, and show `trackedFetch` which call each message
-   * belongs to while it is sent. A missing record fails closed unless active
-   * calls prove the tool is read (INV-1, INV-9).
-   */
   const sendingEachWriteOnce = (
     transport: StreamableHTTPClientTransport,
     flights: Map<string | number, CallDispatch>,
@@ -896,7 +745,6 @@ export function remoteMcpTransport(
             if (!untrackedRead(request.params)) throw missingDispatch();
             return (yield authCall(send, [message, options])) as void;
           }
-          if (dispatch.write && dispatch.sent) throw resendRefused(dispatch);
           flights.set(request.id, dispatch);
           try {
             return (yield authCall(send, [message, options])) as void;
@@ -908,14 +756,7 @@ export function remoteMcpTransport(
     return transport;
   };
 
-  // Detached exits start this bounded best-effort tail immediately;
-  // closeScope awaits its own tail so the core
-  // can pass it to the runtime's deferred channel. Terminating and closing are
-  // each bounded, so no close waits more than two seconds in all.
   const closingSessions = new WeakMap<Transport, Deferred.Deferred<void>>();
-  // On a modern connection, adopted from a stored verdict or just negotiated, a 400 whose body is
-  // no recognized modern error is a legacy refusal (see `trackedFetch`): the
-  // verdict is forgotten and the client retired.
   const eraRefusals = new WeakMap<Transport, EraRefusal>();
   const eraRefused = new WeakSet<Client>();
   const closeConnection = (client: Client | null, transport: Transport | null, logger: Logger): Effect.Effect<void> =>
@@ -923,13 +764,12 @@ export function remoteMcpTransport(
       const previous = transport && closingSessions.get(transport);
       if (previous) return Deferred.await(previous);
       const closed = Deferred.makeUnsafe<void>();
-      // A connect can acquire a session after an early close. Deduplicate only
-      // once that session exists, so its late abandonment still sends DELETE.
       if (transport?.sessionId) closingSessions.set(transport, closed);
+      // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/client/src/client/streamableHttp.ts#L1249-L1264 terminateSession sends nothing without a session id, and sends its DELETE on the transport's abort signal
       return (transport ? terminateSession(transport, logger, id) : Effect.void).pipe(
         Effect.andThen(closeLocally(client, transport)),
         Effect.ensuring(Deferred.done(closed, Exit.void)),
       );
     });
-  return { trackSentRequest, eraRefused, closeConnection, buildTransport, eraRefusals, earlyRenewals, activeContexts };
+  return { trackSentRequest, eraRefused, closeConnection, buildTransport, eraRefusals, earlyRenewals };
 }

@@ -44,7 +44,6 @@ export interface RemoteMcpShared {
   withoutCredential: (ctx: ConnectorContext, err: unknown, ...secrets: (string | null)[]) => unknown;
   scopeEndedError: () => ScopeEndedError;
   earlyRenewals: WeakMap<Transport, (due: string, signal: AbortSignal | undefined) => Promise<void>>;
-  activeContexts: WeakMap<ConnectionState, Set<ConnectorContext>>;
   trackSentRequest: (ctx: ConnectorContext, input: RequestInfo | URL, init?: RequestInit) => void;
   buildTransport: (
     ctx: ConnectorContext,
