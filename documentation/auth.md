@@ -2415,6 +2415,21 @@ supplies only the JWT decoder. `gate` receives Connecta's `ClerkGateClient`,
 which declares `users.getUser` and the identity, name, and email fields
 Connecta uses, without importing the consumer's Clerk types.
 
+`allowedDomains` and `gate` share one cached verdict per user and `clerkAuth`
+instance: 60 seconds for an admission, 30 for a refusal. A user `gate` starts
+refusing, or whose verified primary email leaves `allowedDomains`, is refused
+within 60 seconds under the clock rules below. A newer verdict is never
+replaced by an older one, and `gate` admits only by returning `true`.
+
+These verdicts and Organization membership answers are timed from their
+lookup's start on the wall clock and `performance.now()`. One is cached only
+if both are inside its lifetime when the lookup ends, and served only while
+both are; one found expired stays expired. On Node, whatever the wall clock
+does, an answer is not served more than its lifetime after its lookup began
+while the host is awake; across a suspend the wall clock ends it, unless that
+clock also steps back. On Cloudflare Workers the two clocks are one, so a
+backward step of the platform clock can extend an answer by the step's size.
+
 ### Enable resource audiences in Clerk
 
 Set `aud_claim_enabled: true` in the instance's OAuth application settings
@@ -2503,11 +2518,8 @@ Admission in organization mode:
   member's removal is refused, even while their day-long token is valid, and a
   non-member answer expires within 30 seconds of an addition, after which
   admission needs a successful lookup.
-- The cache reads the deployment's clock. A step forward only ends an answer
-  early, and a step back to before its lookup's start ends it too; once found
-  expired, no step revives it. A step back within the window before any
-  request saw the answer expire cannot be detected and can extend cached
-  admission past 60 seconds of elapsed time.
+- Answers follow the clock rules in
+  [Clerk OAuth tokens and operator sessions](#clerk-oauth-tokens-and-operator-sessions).
 - Token `org_id` and a session's active Organization are never read. A
   non-member gets `403`.
 - A lookup that fails, redirects (never followed), answers an error other than
