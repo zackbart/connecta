@@ -2281,14 +2281,14 @@ describe("tool schema names at catalog intake", NODE, () => {
       },
       required: ["q"],
     };
-    const read = () =>
-      f.read(f.registry()).then(
-        (tools) => tools,
-        (error: unknown) => {
-          expect.unreachable(`listing refused: ${(error as Error).message}`);
-          return [];
-        },
+    const read = async () => {
+      const result = await f.read(f.registry()).then(
+        (tools) => ({ tools }),
+        (error: unknown) => ({ error }),
       );
+      expect(result).toEqual({ tools: expect.any(Array) });
+      return "tools" in result ? result.tools : [];
+    };
     const first = await read();
     const second = await read();
     expect(f.listings()).toBe(1);
