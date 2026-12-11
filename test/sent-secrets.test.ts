@@ -2342,10 +2342,23 @@ describe("the sent-secret output walk", () => {
     const counts = { reads: 0 };
     return counts;
   };
+  const outcome = (run: () => unknown) => {
+    try {
+      return run();
+    } catch (error) {
+      return error;
+    }
+  };
 
   it("reads an error's own diagnostic accessors once each into data fields of its copy, and invokes no other own accessor", () => {
     const secrets = credentials();
-    for (const name of ["stack", "message", "cause", "code", "name"]) {
+    for (const [name, enumerable] of [
+      ["stack", false],
+      ["message", true],
+      ["cause", false],
+      ["code", true],
+      ["name", false],
+    ] as const) {
       const error = new Error("refused");
       void error.stack;
       const diagnostic = counter();
@@ -2353,6 +2366,7 @@ describe("the sent-secret output walk", () => {
       Object.defineProperty(error, name, {
         get: () => (diagnostic.reads++, `${name} ${KEY} detail`),
         configurable: true,
+        enumerable,
       });
       Object.defineProperty(error, "status", { get: () => (other.reads++, KEY), configurable: true, enumerable: true });
       const copy = secrets.redact(error) as unknown as Record<string, unknown>;
@@ -2361,7 +2375,7 @@ describe("the sent-secret output walk", () => {
       expect(Object.getOwnPropertyDescriptor(copy, name), name).toEqual({
         value: name === "name" ? "[redacted]" : `${name} [redacted] detail`,
         writable: true,
-        enumerable: false,
+        enumerable,
         configurable: true,
       });
       expect(Object.hasOwn(copy, "status"), name).toBe(false);
@@ -2530,7 +2544,7 @@ describe("the sent-secret output walk", () => {
         throw new Error(KEY);
       },
     };
-    expect(secrets.redact({ accessor, throwing, kept: "public words" })).toEqual({
+    expect(outcome(() => secrets.redact({ accessor, throwing, kept: "public words" }))).toEqual({
       accessor: "[redacted]",
       throwing: "[redacted]",
       kept: "public words",
@@ -2583,7 +2597,10 @@ describe("the sent-secret output walk", () => {
         },
       },
     );
-    expect(secrets.redact({ trapped, text: "public words" })).toEqual({ trapped: "[redacted]", text: "public words" });
+    expect(outcome(() => secrets.redact({ trapped, text: "public words" }))).toEqual({
+      trapped: "[redacted]",
+      text: "public words",
+    });
   });
 
   it("reads a String, Number or Boolean wrapper's primitive from the engine, and walks a wrapper's bare prototype as an object", () => {
@@ -2663,6 +2680,13 @@ describe("the sent-secret output walk", () => {
     original[0] = 7;
     expect(copy).toEqual(Uint8Array.of(1, 2));
     expect(secrets.redact({ bytes: Uint16Array.of(0x1234) })).toEqual({ bytes: "[redacted]" });
+    expect(submitted("333").redact({ typed: Uint16Array.of(1000, 333) })).toEqual({ typed: "[redacted]" });
+    expect(submitted("333").redact({ bytes: Uint8Array.of(232, 3, 77, 1) })).toEqual({
+      bytes: Uint8Array.of(232, 3, 77, 1),
+    });
+    expect(submitted("77").redact({ bytes: Uint8Array.of(1, 77) })).toEqual({ bytes: "[redacted]" });
+    expect(submitted("77").redact({ bytes: Uint8Array.of(7, 7) })).toEqual({ bytes: Uint8Array.of(7, 7) });
+    expect(credentials().redact({ bytes: new TextEncoder().encode(`x ${KEY}`) })).toEqual({ bytes: "[redacted]" });
     const bare = secrets.redact({ bare: Object.create(ArrayBuffer.prototype) as object }).bare;
     expect(bare).toEqual({});
     expect(Object.getPrototypeOf(bare)).toBe(Object.prototype);
