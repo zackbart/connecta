@@ -920,13 +920,15 @@ describe("remoteMcp() connector", () => {
     let armed = false;
     let closing: Promise<void> | undefined;
     const remove = joinerSignal.removeEventListener.bind(joinerSignal);
-    vi.spyOn(joinerSignal, "removeEventListener").mockImplementation((...args: Parameters<AbortSignal["removeEventListener"]>) => {
-      if (armed && args[0] === "abort") {
-        armed = false;
-        closing = connector.closeScope!(joiner);
-      }
-      return remove(...args);
-    });
+    vi.spyOn(joinerSignal, "removeEventListener").mockImplementation(
+      (...args: Parameters<AbortSignal["removeEventListener"]>) => {
+        if (armed && args[0] === "abort") {
+          armed = false;
+          closing = connector.closeScope!(joiner);
+        }
+        return remove(...args);
+      },
+    );
     const started = connector.listTools(starter).then(
       () => "listed",
       (error: unknown) => error,
@@ -1019,6 +1021,38 @@ describe("remoteMcp() connector", () => {
       state: "error",
       message: expect.stringContaining("(ScopeEndedError)"),
     });
+    expect(counts).toEqual({ connect: 1, close: 1 });
+  });
+
+  it("INV-7: a connect whose scope closes during its post-connect generation read stores no verdict and keeps no client", async () => {
+    const backing = memoryStorage();
+    let generationReads = 0;
+    const reading = deferred<void>();
+    const answer = deferred<void>();
+    const storage: KVStorage = {
+      capabilities: backing.capabilities,
+      list: (prefix) => backing.list(prefix),
+      compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
+      async get(key) {
+        if (key === oauthGrantKeys.grant && counts.connect === 1 && ++generationReads === 1) {
+          reading.resolve();
+          await answer.promise;
+        }
+        return backing.get(key);
+      },
+      set: (key, value, opts) => backing.set(key, value, opts),
+      delete: (key) => backing.delete(key),
+    };
+    const { connector, counts } = await makeTrackedConnector({ oauth: true });
+    await seedGrant(backing, { tokens: { access_token: "tok", token_type: "Bearer" } });
+    const context = { ...ctx(storage), requestScope: {} };
+    const status = connector.status!(context);
+    await reading.promise;
+    await connector.closeScope!(context);
+    answer.resolve();
+    await expect(status).resolves.toMatchObject({ state: "error" });
+    await connector.closeScope!(context);
+    expect(await backing.list(negotiationKeys.family.prefixes[0]!)).toEqual([]);
     expect(counts).toEqual({ connect: 1, close: 1 });
   });
 
