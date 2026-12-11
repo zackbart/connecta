@@ -60,6 +60,7 @@ interface Count {
   statements: number;
   log: string[];
   afterRead?: ((params: unknown[]) => Promise<void>) | undefined;
+  beforeWrite?: (() => Promise<void>) | undefined;
 }
 
 function countingD1(db: DatabaseSync, count: Count): D1DatabaseBinding {
@@ -77,6 +78,7 @@ function countingD1(db: DatabaseSync, count: Count): D1DatabaseBinding {
       return { results };
     },
     run: async () => {
+      await count.beforeWrite?.();
       count.roundTrips++;
       count.statements++;
       count.log.push(`run ${JSON.stringify(params)}`);
@@ -86,6 +88,7 @@ function countingD1(db: DatabaseSync, count: Count): D1DatabaseBinding {
   return {
     prepare: (sql) => statement(sql),
     batch: async (list) => {
+      await count.beforeWrite?.();
       count.roundTrips++;
       count.statements += list.length;
       const bound = list as Bound[];
@@ -543,6 +546,90 @@ describe("request read memo", () => {
     expect(await reads.readPromise(storage, "b", () => storage.get("b"))).toBe("fresh");
     reads.close();
   });
+
+  it.each([
+    ["located", "set"],
+    ["located", "delete"],
+    ["located", "set begun before it"],
+    ["requested", "set"],
+    ["requested", "delete"],
+    ["requested", "set begun before it"],
+  ] as const)(
+    "remembers a catalog snapshot's %s key only when no write reached it after the snapshot began (%s)",
+    async (kind, write) => {
+      const d1 = counted();
+      const storage = d1.storage();
+      const generationKey = responseCacheKeys.generation("crm");
+      const prefix = responseCacheKeys.locatorPrefix("crm", "config");
+      const entry = (suffix: string) =>
+        responseCacheKeys.entry(responseCacheKeys.namespace("crm", "config", "g1"), suffix);
+      await storage.set("negotiation", "n1");
+      await storage.set(generationKey, "g1");
+      await storage.set(entry("fence"), "fence-0");
+      await storage.set(entry("public"), "manifest");
+      await storage.set(entry("absent"), "present");
+      await storage.set("unrelated", "u1");
+      const target = kind === "located" ? entry("fence") : generationKey;
+      const reads = new RequestReads();
+      expect(await reads.readPromise(storage, "unrelated", () => storage.get("unrelated"))).toBe("u1");
+      await storage.set(entry("fence"), "fence-1");
+      await storage.delete(entry("absent"));
+      const { authStorageMany } = await import("../src/auth/native.js");
+      let land = () => {};
+      let landed: Promise<void> | undefined;
+      if (write === "set begun before it") {
+        const gate = new Promise<void>((resolve) => (land = resolve));
+        const entered = new Promise<void>((resolve) => {
+          d1.count.beforeWrite = async () => {
+            d1.count.beforeWrite = undefined;
+            resolve();
+            await gate;
+          };
+        });
+        landed = storage.set(target, "written");
+        await entered;
+      }
+      d1.count.afterRead = async () => {
+        d1.count.afterRead = undefined;
+        if (landed) {
+          land();
+          await landed;
+        } else if (write === "set") await storage.set(target, "written");
+        else await storage.delete(target);
+      };
+      d1.reset();
+      await runEdge(
+        reads.prefetch(
+          [
+            { storage, key: "negotiation" },
+            { storage, key: generationKey },
+          ],
+          (root, keys) => authStorageMany(root, keys),
+          { storage, generationKey, prefix, suffixes: ["fence", "public", "absent"] },
+        ),
+      );
+      expect(d1.count.log).toHaveLength(2);
+      expect(d1.count.log[0]).toMatch(/^all \["negotiation","response-cache:v1:crm:generation",/);
+      const memo = async (key: string) => reads.readPromise(storage, key, async () => "loaded");
+      const remembered = {
+        negotiation: "n1",
+        [generationKey]: "g1",
+        [entry("fence")]: "fence-1",
+        [entry("public")]: "manifest",
+        [entry("absent")]: null,
+      };
+      delete remembered[target];
+      for (const [key, value] of Object.entries(remembered)) expect(await memo(key)).toBe(value);
+      expect(await memo(target)).toBe("loaded");
+      expect(await reads.readPromise(storage, target, async () => "again")).toBe("loaded");
+      await storage.set(entry("public"), "manifest-2");
+      expect(await memo(entry("public"))).toBe("loaded");
+      await storage.delete(entry("absent"));
+      expect(await memo(entry("absent"))).toBe("loaded");
+      expect(await memo("unrelated")).toBe("u1");
+      reads.close();
+    },
+  );
 
   it("reads keys across views fresh in one statement, never from the memo, and refuses mixed stores", async () => {
     const d1 = counted();
