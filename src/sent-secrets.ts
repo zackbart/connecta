@@ -2740,6 +2740,18 @@ export function sentSecretsForRequest(scope: object, secrets?: SentSecrets): Sen
   return request;
 }
 
+/** A request nested in `parent`: what it sends joins the parent's set, and the parent's sealing waits
+ * for its credential reads and connector scope teardown as for its own. */
+export function nestedRequest(parent: object): object {
+  const child = {};
+  sentSecretsForRequest(parent).include(sentSecretsForRequest(child));
+  const nested = requestOwner(child);
+  const owner = requestOwner(parent);
+  nested.credentialReads.feed(owner.credentialReads);
+  nested.teardown.feed(owner.teardown);
+  return child;
+}
+
 /** The agent-facing choke point. Apply to values before bridge serialization
  * and to serialized wire text, so JSON escapes and structured strings share
  * the same rule. Payloads were redacted where they entered; this boundary

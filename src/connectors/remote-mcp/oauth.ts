@@ -296,16 +296,14 @@ export function remoteMcpOAuth(
                   trail,
                   authMethod((input: string | URL, init: RequestInit | undefined) =>
                     authFlow<Response>(function* () {
-                      rt.trackSentRequest(ctx, input, init);
-                      return (yield authCall(fetchFn, [
-                        input,
-                        signal
-                          ? {
-                              ...init,
-                              signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                            }
-                          : init,
-                      ])) as Response;
+                      const sent = signal
+                        ? {
+                            ...init,
+                            signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+                          }
+                        : init;
+                      rt.trackSentRequest(ctx, input, sent);
+                      return (yield authCall(fetchFn, [input, sent])) as Response;
                     }),
                   ),
                 ),

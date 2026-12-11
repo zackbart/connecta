@@ -20,21 +20,50 @@ export interface RequestHandoffs {
 /** Work that can still add to a secret set. A sealing run waits until none is left. */
 export class PendingWork {
   private active = 0;
+  private overran = false;
   private readonly waiting = new Set<() => void>();
+  private readonly parents = new Set<PendingWork>();
   get pending(): boolean {
     return this.active > 0;
   }
+  /** True once work counted here, or in work that feeds it, outlasted its bound. It stays true. */
+  get lapsed(): boolean {
+    return this.overran;
+  }
+  /** Count everything begun here from now on in `parent` too, lapses included. */
+  feed(parent: PendingWork): void {
+    if (parent !== this) this.parents.add(parent);
+  }
   /** Returns the function that ends this piece of work; calling it twice counts once. */
   begin(): () => void {
+    const ends = [...this.parents].map((parent) => parent.begin());
     this.active++;
     let done = false;
     return () => {
       if (done) return;
       done = true;
+      for (const end of ends) end();
       if (--this.active > 0) return;
       for (const wake of this.waiting) wake();
       this.waiting.clear();
     };
+  }
+  /** Count `work` until it settles or `budgetMs` passes. Past the budget it stops counting and marks this lapsed. */
+  within(work: Promise<unknown>, budgetMs: number): void {
+    const done = this.begin();
+    const timer = setTimeout(() => {
+      this.lapse();
+      done();
+    }, budgetMs);
+    const settle = () => {
+      clearTimeout(timer);
+      done();
+    };
+    void work.then(settle, settle);
+  }
+  private lapse(): void {
+    this.overran = true;
+    for (const parent of this.parents) parent.lapse();
   }
   /** Succeeds when nothing is pending. Interrupting it drops the wait. */
   readonly idle: Effect.Effect<void> = Effect.callback<void>((resume) => {
@@ -57,6 +86,8 @@ export class RequestOwner {
   readonly scope = Scope.makeUnsafe();
   /** Credential reads whose values have yet to join this request's secret set. */
   readonly credentialReads = new PendingWork();
+  /** Connector scope teardown still running for this request, counted for at most its bound. */
+  readonly teardown = new PendingWork();
   readonly retained = {
     secrets: undefined as SentSecrets | undefined,
     invocations: { entered: [], authFailures: new Map(), retryReads: new Map() } as RequestInvocations,
