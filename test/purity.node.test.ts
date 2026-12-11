@@ -199,6 +199,10 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
       expect(readFileSync(file, "utf8"), file).not.toMatch(/\bfrom\s+["']@modelcontextprotocol\/client/);
     }
   });
+
+  it("keeps the operator contract type-only, so the browser bundle and connecta/ui share it with no runtime code", () => {
+    expect(codeOnly(join(SRC, "operator-ui", "contract.ts")).trim()).toBe("export {};");
+  });
 });
 
 // Effect is the core's implementation, never its API, and never a license to

@@ -93,9 +93,6 @@ export function attentionItems(
       action: { label: verdict.action, href: connection, ariaLabel: `${verdict.action} ${title}` },
       href: connection,
     };
-    // The server's problem code outranks a failed read on this page: the row
-    // keeps its fix prompt and says the details didn't load. "Unavailable"
-    // beside a failed read is the page's own (see connectorVerdict).
     const reported = live.problem ?? (live.status === "error" ? "connector_unavailable" : undefined);
     const problem = signals.failed && reported === "connector_unavailable" ? undefined : reported;
     if (problem) {
@@ -130,7 +127,6 @@ export function attentionItems(
         agent.token.state !== "issued",
     )
     .map((agent) => {
-      // An agent connects only at a pool's agent URL.
       const paths = agent.pools.map(
         (name) => contract.pools.find((pool) => pool.name === name)?.agentPath ?? `/agent/${name}`,
       );
@@ -149,8 +145,6 @@ export function attentionItems(
         fix: null,
       };
     });
-  // Severity changes as individual details settle. Config order keeps surviving
-  // rows in place without waiting for the slowest connector's read.
   return [...connectors, ...agents];
 }
 

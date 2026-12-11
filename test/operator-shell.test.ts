@@ -4,10 +4,26 @@ import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
 import { Locator, Scene, Story } from "@effect/ui/testing";
 import { Context, Effect, Fiber, Layer, Option, Stream } from "effect";
 import { describe, expect, it, vi } from "vitest";
-import type { OperatorUiContractV2 } from "../src/operator-ui/contract.js";
+import type { OperatorMemberConnector, OperatorUiContractV2 } from "../src/operator-ui/contract.js";
 import { steadyHealth } from "../src/operator-ui/health.js";
 import type { UiConnector, UiData } from "../src/operator-ui/model.js";
-import { initialState, type OperatorState, type UiActivityEvent } from "../src/operator-ui/view.js";
+import {
+  activityDetail,
+  activityOutcomeClass,
+  activityReason,
+  actorLabel,
+  connectorVerdict,
+  filterActivity,
+  formatDate,
+  initialState,
+  type OperatorState,
+  type UiActivityEvent,
+} from "../src/operator-ui/view.js";
+import type { ConnectaConfigDescription, DescribedConnector } from "../src/describe-config.js";
+import { configSummary, connectorSummary } from "../src/operator-ui/config-summary.js";
+import { memberPage as memberPageModel } from "../src/operator-ui/member-page.js";
+import { attentionItems } from "../src/operator-ui/overview.js";
+import { clientSetupCommands } from "../src/operator-ui/setup-commands.js";
 import { projectView, type OperatorView } from "../src/operator-ui/app/shell/operator-view.js";
 import type {
   CandidateHandle,
@@ -531,6 +547,114 @@ describe("overview page", () => {
         s.resolve(WaitBeforeReset, { _tag: "CompletedWaitBeforeReset" });
       }),
     ));
+
+  it("keeps config order for attention rows even when it is neither alphabetical nor by severity", () => {
+    const config = fixture.contract.config!;
+    const byId = (id: string) => config.connectors.find((connector) => connector.id === id)!;
+    const statuses: Record<string, Partial<OperatorUiContractV2["live"]["connectors"][number]>> = {
+      github: { status: "auth_required", problem: "oauth_required" },
+      slot: { status: "error" },
+      slack: { status: "credential_required", problem: "credential_required" },
+    };
+    const contract: OperatorUiContractV2 = {
+      ...fixture.contract,
+      config: { ...config, connectors: ["github", "slot", "slack", "broken"].map(byId) },
+      live: {
+        ...fixture.contract.live,
+        connectors: fixture.contract.live.connectors.map((row) => {
+          const { problem: _problem, ...healthy } = row;
+          return { ...healthy, status: "ok", ...statuses[row.id] };
+        }),
+      },
+    };
+    expect(
+      attentionItems(contract)
+        .filter(({ kind }) => kind === "connector")
+        .map(({ key, tone }) => [key, tone]),
+    ).toEqual([
+      ["connector:github", "warn"],
+      ["connector:slot", "danger"],
+      ["connector:slack", "warn"],
+    ]);
+  });
+
+  it("lists connectors needing attention in config order, keeping the server's problem beside a failed read", () => {
+    const live = fixture.contract.live;
+    const contract: OperatorUiContractV2 = {
+      ...fixture.contract,
+      live: {
+        ...live,
+        connectors: live.connectors.map((row) => {
+          const { problem: _problem, ...healthy } = row;
+          const patch: Record<string, Partial<typeof row>> = {
+            github: { status: "auth_required", problem: "oauth_required" },
+            slack: { status: "error", problem: "connector_unavailable" },
+            slot: { status: "error" },
+          };
+          return { ...healthy, status: "ok", ...patch[row.id] };
+        }),
+      },
+    };
+    const signals = { github: { failed: true }, slack: { failed: true } };
+    const items = attentionItems(contract, { signals }).filter(({ kind }) => kind === "connector");
+    expect(items.map(({ key, tone, problem, body, fix }) => [key, tone, problem, body.split(" · ")[0], fix])).toEqual([
+      [
+        "connector:github",
+        "warn",
+        "needs authorization",
+        "Details didn't load",
+        { kind: "oauth_required", connectorId: "github" },
+      ],
+      ["connector:slack", "warn", "didn't load on this page", expect.stringMatching(/^(Affects|No endpoint)/), null],
+      [
+        "connector:slot",
+        "danger",
+        "is unavailable",
+        expect.stringMatching(/^(Affects|No endpoint)/),
+        { kind: "connector_unavailable", connectorId: "slot" },
+      ],
+    ]);
+    expect(connectorVerdict({ status: "auth_required", problem: "oauth_required" }, { failed: true }).label).toBe(
+      connectorVerdict({ status: "auth_required", problem: "oauth_required" }).label,
+    );
+    expect(connectorVerdict({ status: "error", problem: "connector_unavailable" }, { failed: true })).toEqual({
+      tone: "warn",
+      label: "Couldn't load",
+      action: "Inspect",
+    });
+  });
+
+  it("sends an agent without a working token to its pool's agent URL, never a people endpoint", () => {
+    const pool = fixture.contract.pools.find(({ agentPath }) => agentPath)!;
+    const contract: OperatorUiContractV2 = {
+      ...fixture.contract,
+      pools: fixture.contract.pools.map((entry) =>
+        entry === pool ? { ...entry, humanPath: "/mcp", agentPath: "/agent/renamed" } : entry,
+      ),
+      agents: [
+        {
+          ...fixture.contract.agents[0]!,
+          name: "scout",
+          pools: [pool.name],
+          credentialTypes: ["access_token"],
+          token: { state: "none", revision: "scoutNoneRevision" },
+        },
+      ],
+    };
+    expect(attentionItems(contract, { tokensPage: true }).filter(({ kind }) => kind === "agent")).toEqual([
+      {
+        key: "agent:scout",
+        kind: "agent",
+        tone: "warn",
+        subject: "scout",
+        problem: "has no token",
+        body: "Can't connect at /agent/renamed",
+        action: { label: "Issue token", href: "/tokens", ariaLabel: "Issue a token for scout" },
+        href: "/tokens",
+        fix: null,
+      },
+    ]);
+  });
 });
 
 const shellFacts = { navHint: { activity: false }, account: null, sessionPresumed: false, clerkSignedIn: false };
@@ -895,6 +1019,38 @@ describe("connector pages", () => {
           .resolve(connectorCommands.RequestPageWrite, Component.noop);
       }),
     ));
+
+  it("returns a field switched back to a reference to its own bound source, or to none when that source is gone", () =>
+    story(
+      Effect.gen(function* () {
+        const [workspace, token] = boundSlot().connector.credential.fields!;
+        const s = yield* Scene.make(
+          ConnectorAuthNoDeps,
+          boundSlot({
+            fields: [
+              { ...workspace!, binding: { source: "ops", sourceTitle: "Ops store", reference: "ops://crm/workspace" } },
+              { ...token!, binding: { source: "retired", sourceTitle: null, reference: "retired://crm/token" } },
+            ],
+          }),
+        );
+        const mode = (field: string, name: "Value" | "Reference") =>
+          Locator.inside(
+            HtmlLocator.role("group", { name: `How to supply ${field}` }),
+            HtmlLocator.role("button", { name }),
+          );
+        const submit = (references: Record<string, string>) =>
+          SubmitCredential({ connector: "slot", fields: ["workspace", "token"], references });
+        s.expectMount(submit({ workspace: "ops", token: "" }))
+          .click(mode("Workspace", "Value"))
+          .expectMount(submit({ token: "" }))
+          .click(mode("Workspace", "Reference"))
+          .expectMount(submit({ token: "", workspace: "ops" }))
+          .click(mode("Token", "Value"))
+          .expectMount(submit({ workspace: "ops" }))
+          .click(mode("Token", "Reference"))
+          .expectMount(submit({ workspace: "ops", token: "" }));
+      }),
+    ));
 });
 
 describe("connection map", () => {
@@ -1008,6 +1164,37 @@ describe("endpoints page", () => {
           .resolve(endpointsPage.RetryEndpointsLoad, Component.noop);
       }),
     ));
+
+  it("quotes a setup command's name and URL for a POSIX shell, and only when they need it", () => {
+    const texts = (name: string, url: string) => clientSetupCommands(name, url).map(({ id, text }) => [id, text]);
+    expect(texts("production", "https://connecta.example/mcp").slice(0, 2)).toEqual([
+      ["claude", "claude mcp add --transport http production https://connecta.example/mcp"],
+      ["codex", "codex mcp add production --url https://connecta.example/mcp"],
+    ]);
+    expect(texts("ada's $HOME", "https://connecta.example/agent/ada").slice(0, 2)).toEqual([
+      ["claude", `claude mcp add --transport http 'ada'"'"'s $HOME' https://connecta.example/agent/ada`],
+      ["codex", `codex mcp add 'ada'"'"'s $HOME' --url https://connecta.example/agent/ada`],
+    ]);
+    const claudeName = (name: string) =>
+      clientSetupCommands(name, "https://connecta.example/mcp")[0]!.text.slice(
+        "claude mcp add --transport http ".length,
+        -" https://connecta.example/mcp".length,
+      );
+    expect(
+      ["a`id`b", "$(id)", "a;id", "a&id", "a|id", "a b", "a\tb", "a\nid", "", "it's ada's"].map(claudeName),
+    ).toEqual([
+      "'a`id`b'",
+      "'$(id)'",
+      "'a;id'",
+      "'a&id'",
+      "'a|id'",
+      "'a b'",
+      "'a\tb'",
+      "'a\nid'",
+      "''",
+      `'it'"'"'s ada'"'"'s'`,
+    ]);
+  });
 });
 
 describe("tokens page", () => {
@@ -1252,6 +1439,182 @@ describe("activity and settings pages", () => {
           .resolve(commands.RetryLoad, Component.noop);
       }),
     ));
+
+  it("words an activity row: a date to the minute, an unknown caller kind as sent, and each reason once", () => {
+    const event = (patch: Partial<UiActivityEvent> = {}): UiActivityEvent => ({
+      occurredAt: "2026-10-15T12:34:56.000Z",
+      connectorId: "github",
+      toolName: "read",
+      address: "github.read",
+      source: "call_tool",
+      outcome: "success",
+      durationMs: 5,
+      attempts: 1,
+      ...patch,
+    });
+    const when = formatDate(event().occurredAt);
+    expect(when).toMatch(/\d:\d\d/);
+    expect(when).not.toMatch(/\d:\d\d:\d\d/);
+    expect(actorLabel({ kind: "pigeon", id: "p-1", label: "Pat" })).toBe("Pat (pigeon)");
+    expect(filterActivity([event({ actor: { kind: "pigeon", id: "p-1" } }), event()], "pigeon")).toHaveLength(1);
+    expect(["paused", "approved", "mystery"].map(activityOutcomeClass)).toEqual(["paused", "approved", "error"]);
+    expect(activityDetail(event({ source: "resume_execution" }))).toBe("Resumed program");
+    expect(activityDetail(event({ friction: "auth_required", errorCode: "auth_required" }))).toBe(
+      "Direct call · needed authorization",
+    );
+    expect(activityReason(event({ friction: "schema_retry", errorCode: "invalid_args" }))).toBe(
+      "arguments didn't match the schema",
+    );
+    expect(activityReason(event({ errorCode: "quota_nearly_spent" }))).toBe("quota nearly spent");
+  });
+
+  it("reads Settings' limits in decimal units and whole durations, headline limits first in a fixed order", () => {
+    const config = fixture.contract.config!;
+    const summary = configSummary(config, fixture.contract.configSources ?? {});
+    expect(summary.limits.map(({ label, value, set }) => [label, value, set])).toEqual([
+      ["Tool timeout", "15 s", false],
+      ["Result cap", "1 MB", true],
+      ["Program timeout", "1 min", true],
+      ["Catalog refresh", "10 min", true],
+      ["Activity kept", "30 days", true],
+      ["Calls per program", "20", false],
+      ["Writes per program", "10", false],
+      ["Concurrent requests", "16", false],
+    ]);
+    expect(summary.limits[1]).toMatchObject({ title: "1,000,000 bytes" });
+    expect(
+      summary.defaults.map(({ title, tiles }) => [title, tiles.map(({ label, value }) => `${label}: ${value}`)]),
+    ).toEqual([
+      [
+        "Discovery",
+        ["Concurrency: 4", "Min refresh: 0 s", "Zero-hint refresh: 0 s", "Max refresh: 1 day", "Probe timeout: 30 s"],
+      ],
+      ["Results", ["Stash size: 8.4 MB", "Stash entries: 64"]],
+      [
+        "Programs",
+        [
+          "Output: 4 MB",
+          "Output blocks: 32",
+          "Host call: 15 s",
+          "Return (chars): 24,000",
+          "Read route: On",
+          "Concurrency: 2",
+          "Queue: 8",
+          "Queue wait: 5 s",
+          "Retry after: 1 s",
+        ],
+      ],
+      ["Requests", ["Queue: 32", "Queue wait: 5 s", "Retry after: 1 s", "Lifetime: 5 min", "Max body: 4.2 MB"]],
+    ]);
+    expect(summary.defaults[1]!.tiles[0]).toMatchObject({ title: "8,388,608 bytes" });
+
+    const limits = structuredClone(config.limits);
+    limits.calls.defaultTimeoutMs = { value: 45_000, source: "config" };
+    limits.calls.maxResultBytes = { value: 24_000, source: "config" };
+    limits.execute.watchdogMs = { value: 90_000, source: "config" };
+    limits.discovery.probeTimeoutMs = { value: 10_000, source: "config" };
+    const varied = configSummary({ ...config, limits });
+    expect(varied.limits.map(({ label, value, set }) => [label, value, set])).toEqual([
+      ["Tool timeout", "45 s", true],
+      ["Result cap", "24 KB", true],
+      ["Program timeout", "90 s", true],
+      ["Catalog refresh", "10 min", true],
+      ["Activity kept", "30 days", false],
+      ["Calls per program", "20", false],
+      ["Writes per program", "10", false],
+      ["Concurrent requests", "16", false],
+      ["Probe timeout", "10 s", true],
+    ]);
+    expect(varied.defaults.flatMap(({ tiles }) => tiles.map(({ id }) => id))).not.toContain(
+      "config.limits.discovery.probeTimeoutMs",
+    );
+    const mapped = configSummary(config, {
+      "config.limits.requests.maxQueueSize": "config",
+      "config.limits.calls.maxResultBytes": "default",
+    });
+    expect(mapped.limits.map(({ id, set }) => [id, set])).toEqual([
+      ["config.limits.calls.defaultTimeoutMs", false],
+      ["config.limits.calls.maxResultBytes", false],
+      ["config.limits.execute.watchdogMs", true],
+      ["config.limits.discovery.catalogTtlSeconds", true],
+      ["config.modules.activity.store.retentionDays", false],
+      ["config.limits.execute.maxHostCalls", false],
+      ["config.limits.execute.maxWrites", false],
+      ["config.limits.requests.concurrency", false],
+      ["config.limits.requests.maxQueueSize", true],
+    ]);
+  });
+
+  it("warns about unconfigured memory storage and draws every module but the UI's own", () => {
+    const config = fixture.contract.config!;
+    const summary = configSummary(config);
+    expect(summary.deployment.find(({ id }) => id === "storage")).toEqual({
+      id: "storage",
+      label: "Storage",
+      value: "Memory",
+    });
+    expect(
+      configSummary({ ...config, storage: { configured: false, kind: "memory" } }).deployment.find(
+        ({ id }) => id === "storage",
+      ),
+    ).toEqual({ id: "storage", label: "Storage", value: "Memory · default", tone: "warn", title: "Lost on restart" });
+    expect(summary.features.map(({ id, on }) => [id, on])).toEqual([
+      ["vault", true],
+      ["activity", true],
+      ["accessTokens", true],
+    ]);
+    const modules = { ...config.modules, mirror: { enabled: false } };
+    expect(configSummary({ ...config, modules } as ConnectaConfigDescription).features.at(-1)).toEqual({
+      id: "mirror",
+      label: "Mirror",
+      icon: "box",
+      on: false,
+    });
+  });
+
+  it("draws a snapshot field Settings or a connector card does not know as a tile named from its key", () => {
+    const config = fixture.contract.config!;
+    const sources = fixture.contract.configSources ?? {};
+    expect(configSummary(config, sources).other).toEqual([]);
+    const grown = {
+      ...config,
+      widgets: {
+        maxWidgetCount: 3,
+        pollIntervalMs: 90_000,
+        useOAuthPkce: true,
+        mode: "fast",
+        origins: ["a.example", "b.example"],
+        keepDays: 1,
+        capBytes: { value: 2_048, source: "config" },
+        nothing: null,
+      },
+    } as unknown as ConnectaConfigDescription;
+    expect(configSummary(grown, { ...sources, "config.widgets.maxWidgetCount": "config" }).other).toEqual([
+      { id: "config.widgets.maxWidgetCount", label: "Max widget count", value: "3", set: false },
+      { id: "config.widgets.pollIntervalMs", label: "Poll interval", value: "90 s", set: false },
+      { id: "config.widgets.useOAuthPkce", label: "Use OAuth pkce", value: "On", set: false },
+      { id: "config.widgets.mode", label: "Widgets mode", value: "fast", set: false },
+      { id: "config.widgets.origins", label: "Origins", value: "a.example, b.example", set: false },
+      { id: "config.widgets.keepDays", label: "Keep", value: "1 day", set: false },
+      { id: "config.widgets.capBytes", label: "Cap", value: "2 KB", set: true, title: "2,048 bytes" },
+      { id: "config.widgets.nothing", label: "Nothing", value: "None", set: false },
+    ]);
+
+    for (const connector of config.connectors)
+      expect(
+        connectorSummary(connector, sources)
+          .tiles.map(({ id }) => id.slice(`config.connectors.${connector.id}.`.length))
+          .filter((path) => !/^(maxResultBytes|callAdmission\.)/.test(path)),
+      ).toEqual([]);
+    const slot = config.connectors.find(({ id }) => id === "slot")!;
+    const card = connectorSummary(slot, sources);
+    expect(
+      connectorSummary({ ...slot, rateCard: { perMinute: 60 } } as unknown as DescribedConnector, sources).tiles,
+    ).toEqual([
+      ...card.tiles,
+      { id: "config.connectors.slot.rateCard.perMinute", label: "Per minute", value: "60", set: false },
+    ]);
+  });
 });
 
 describe("member page", () => {
@@ -1356,6 +1719,34 @@ describe("member page", () => {
         expect(s.model).toEqual({ setup: null, client: "codex" });
       }),
     ));
+
+  it("reads a stored credential from `clear` alone, and gives a shared connector only its name and tool count", () => {
+    const notes = (actions: Array<"save" | "test" | "clear">, connection: OperatorMemberConnector["connection"]) => {
+      const contract = memberWithNotes(actions);
+      contract.connectors.find(({ id }) => id === "notes")!.connection = connection;
+      const row = memberPageModel(contract).accounts.find(({ id }) => id === "notes")!;
+      return [row.controls.map(({ label }) => label), row.summary];
+    };
+    expect(notes(["save", "test", "clear"], { state: "error", problem: "connector_unavailable" })).toEqual([
+      ["Replace", "Test", "Clear"],
+      "Saved, but not working",
+    ]);
+    expect(notes(["save", "clear"], { state: "credential_required", problem: "credential_mismatch" })).toEqual([
+      ["Replace", "Clear"],
+      "Saved credential no longer fits",
+    ]);
+    expect(notes(["save", "test", "clear"], { state: "ok" })).toEqual([["Replace", "Test", "Clear"], null]);
+    expect(notes(["save"], { state: "ok" })).toEqual([["Add credential"], null]);
+    expect(memberPageModel(memberWithNotes(["save"])).shared).toEqual([
+      { id: "github", title: "GitHub", toolCount: 1 },
+    ]);
+    const sharedWithState = memberWithNotes(["save"]);
+    sharedWithState.connectors.find(({ id }) => id === "github")!.connection = {
+      state: "error",
+      problem: "connector_unavailable",
+    };
+    expect(memberPageModel(sharedWithState).shared).toEqual([{ id: "github", title: "GitHub", toolCount: 1 }]);
+  });
 });
 
 describe("pending page", () => {
