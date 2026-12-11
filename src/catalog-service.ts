@@ -587,7 +587,7 @@ interface CatalogFailureDetail extends Partial<import("./errors.js").Authorizati
 interface CatalogDescriptionFailureDetail extends CatalogFailureDetail {
   configuredConnectors?: string[];
   nextAction?: NonNullable<CallErrorDetails["nextAction"]>;
-  /** Nearby canonical addresses, ranked deterministically by tool name. */
+  /** Nearby canonical addresses, closest tool name by edit distance first, ties in catalog order. */
   suggestions?: string[];
 }
 
