@@ -3916,6 +3916,20 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(() => makeRegistry([owner!, mail!])).not.toThrow();
     });
 
+    it("a product connection that starts consent asks for the account grant's whole scope", NODE, async () => {
+      installOwnedTransport();
+      const connectors = workAccount({ products: ["gmail", "drive"] });
+      const registry = makeRegistry(connectors);
+      const alice = await identityStorageKey({ namespace: "synthetic", id: "alice" });
+      const started = await connectors[1]!.startAuth!(
+        registry.scoped({ connectorIds: "all", principalKey: alice }).contextFor("work_gmail", BASE),
+      );
+      expect(started.state).toBe("auth_required");
+      expect(new URL(started.authorizationUrl!).searchParams.get("scope")!.split(" ").sort()).toEqual(
+        [...new Set([...GMAIL_SCOPES, ...DRIVE_SCOPES])].sort(),
+      );
+    });
+
     it(
       "INV-5 INV-9: one consent serves every product, renews once for all, and disconnects together",
       NODE,

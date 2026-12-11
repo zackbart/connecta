@@ -1,8 +1,4 @@
 import { bytesToHex, decodeBase64url, encodeBase64url } from "../bytes.js";
-// Provider kit. Unreachable from src/index.ts.
-//
-// List tools take one page at a time. Lookahead detects an extra row; bound
-// cursors authenticate the tool, arguments, connection and credential owner.
 
 import { Effect, Schema } from "effect";
 import { ConnectorCallError } from "../errors.js";
@@ -69,11 +65,10 @@ export function lookahead<Row, R>(options: {
 const STRAY_CURSOR =
   "This cursor belongs to a different call. Pass back the nextCursor from the previous page of this same call, with the same arguments.";
 
-/** Resolved, nonextractable keys only: no request promise is retained between calls. */
-const signingKeys = new WeakMap<KVStorage, CryptoKey>();
+const nonextractableSigningKeys = new WeakMap<KVStorage, CryptoKey>();
 
 async function signingKey(storage: KVStorage): Promise<CryptoKey> {
-  const cached = signingKeys.get(storage);
+  const cached = nonextractableSigningKeys.get(storage);
   if (cached) return cached;
   let raw = await storage.get(continuationKeys.signingKey);
   if (raw === null) {
@@ -83,14 +78,15 @@ async function signingKey(storage: KVStorage): Promise<CryptoKey> {
       : await storage.get(continuationKeys.signingKey);
   }
   if (raw === null || !/^[a-f0-9]{64}$/.test(raw)) throw new Error("The continuation signing key is unavailable.");
+  const extractable = false;
   const key = await crypto.subtle.importKey(
     "raw",
     Uint8Array.from(raw.match(/../g)!, (byte) => Number.parseInt(byte, 16)),
     { name: "HMAC", hash: "SHA-256" },
-    false,
+    extractable,
     ["sign", "verify"],
   );
-  signingKeys.set(storage, key);
+  nonextractableSigningKeys.set(storage, key);
   return key;
 }
 

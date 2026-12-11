@@ -1,5 +1,3 @@
-// Internal opt-in adapters for the standard hatch. Inputs have crossed
-// connection safety.
 import { record } from "../json-record.js";
 import { ConnectorCallError } from "../errors.js";
 
@@ -63,8 +61,7 @@ export const googlePageToken: HatchPageAdapter = {
   prepareQuery(query) {
     const mask = query["fields"];
     if (mask === undefined) return query;
-    // Google's field-mask grammar includes balanced nested selectors. Restrict
-    // to that grammar; no wild guessing after the vendor drops its token.
+    // Upstream: https://developers.google.com/gmail/api/guides/performance#partial-response a partial response holds only the fields its mask selects, written as comma lists, a/b paths, a(b,c) sub-selectors and * wildcards
     if (typeof mask !== "string" || !mask || !/^[A-Za-z0-9_*/(),]+$/.test(mask))
       throw new ConnectorCallError(
         "invalid_args",
@@ -195,8 +192,6 @@ export const stripeV2Page: HatchPageAdapter = {
       return bad();
     const pages = next.searchParams.getAll("page");
     if (pages.length !== 1 || !pages[0]) return bad();
-    // URLs can omit filters: preserve them from the original call. Reject any
-    // filter the URL does state unless it has exactly the original wire values.
     const expected = new URLSearchParams();
     for (const [name, value] of Object.entries(call.query)) {
       if (name === "page" || value === undefined) continue;
@@ -217,8 +212,6 @@ export const stripeV2Page: HatchPageAdapter = {
       )
         return bad();
     }
-    // A URL may echo vendor defaults absent from the original call. Keep the
-    // fetched data, without minting a cursor that would silently drop them.
     return extra ? { hasMore: true } : pages[0];
   },
 };
@@ -233,7 +226,6 @@ export const cloudflarePage: HatchPageAdapter = {
     if (Object.keys(info).length === 0) return undefined;
     const page = info["page"];
     const total = info["total_pages"];
-    // Cursor-style result_info belongs to a separately declared token adapter.
     if (page === undefined) return undefined;
     if (!Number.isSafeInteger(page) || (page as number) < 1) return bad();
     const perPage = info["per_page"] ?? 0;
@@ -300,10 +292,7 @@ export function githubPage(baseUrl: string): HatchPageAdapter {
         return bad();
       }
       if (next.origin !== target.origin || next.username || next.password || next.hash) return bad();
-      // GitHub can replace /repos/owner/name with /repositories/id. Only the
-      // page is extracted; the next request always keeps its original path.
-      // Compare parsed wire values as multisets, preserving duplicate counts
-      // while tolerating parameter order and equivalent URL encodings.
+      // Upstream: https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api#using-link-headers a page of /repos/octocat/Spoon-Knife/issues links to /repositories/1300192/issues, so a Link yields only its page
       const expected = new URLSearchParams();
       for (const [name, value] of Object.entries(call.query)) {
         if (name === "page" || value === undefined) continue;

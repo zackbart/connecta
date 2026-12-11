@@ -1,13 +1,3 @@
-// Internal kit hatch. Unreachable from src/index.ts.
-// The operation index validates requests; only an explicit verdict routes
-// them. Connection.sendPath owns admission, dispatch and result safety.
-//
-// Argument and envelope names follow the REST family's hatch (`path`,
-// `method`, `query`, `body`, `{ status, data }`), with S5's `fields` for its
-// `select`. Discovery stays inside 0014's budget: search returns compact
-// entries (8 at most, 16 KiB of JSON at most, with an explicit continuation
-// cursor) and details return at most 32 KiB, cutting only optional parts and
-// listing them in `truncated`; a required parameter or body field is never cut.
 import { isRecord } from "../json-record.js";
 import { Routes } from "../agent-routes.js";
 import { Effect, Schema } from "effect";
@@ -41,7 +31,6 @@ import type { Parameters, WriteRequest } from "./write-request.js";
 
 type Verdict = "read" | "write" | "destructive" | "refuse";
 
-/** A page that reports more data it cannot continue must never read as the complete answer. */
 const CONTINUATION_WITHHELD = "This result is incomplete: more data exists and continuation was withheld.";
 interface CallArgs {
   readonly method?: RestMethod;
@@ -62,7 +51,6 @@ function operationsOf(index: OperationIndex): ReadonlyMap<string, Operation> {
     const first = new Map<string, Operation>();
     for (const op of index.ops) {
       const key = `${op.method} ${op.path}`;
-      // Keep the first match, as the previous per-key Array.find did.
       if (!first.has(key)) first.set(key, op);
     }
     operations = first;
@@ -164,7 +152,6 @@ function invalid(message: string): never {
   throw new ConnectorCallError("invalid_args", message);
 }
 
-/** Keep the index's structured argument repairs, while unexpected failures remain withheld defects. */
 function checked<A>(run: () => A) {
   return Effect.try({ try: run, catch: (error) => error }).pipe(
     Effect.catch((error) =>
@@ -177,7 +164,6 @@ function withheldCursor(value: string | number): boolean {
   return redactionAltered(value) || (typeof value === "string" && /%5bredacted%5d/i.test(value));
 }
 
-/** Detect the signed envelope, including damaged signatures, without admitting it as a record id. */
 function signedCursorShape(value: unknown): boolean {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) return false;
   try {
@@ -188,14 +174,12 @@ function signedCursorShape(value: unknown): boolean {
   }
 }
 
-/** A method enum; a single method renders as a plain enum, not a one-branch anyOf. */
 function methodEnum(methods: readonly RestMethod[]) {
   return methods.length === 1 ? Schema.Literal(methods[0]!) : Schema.Literals(methods);
 }
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 
-/** The binding carries ordered string pairs, preserving scalar arrays as repeated parameters. */
 function parameters(values: Readonly<Record<string, unknown>>): Parameters {
   return Object.entries(values).flatMap(([name, value]): Array<[string, string]> => {
     if (value === undefined) return [];
@@ -219,7 +203,6 @@ const cap = (text: string, chars: number) => {
   return `${text.slice(0, end)}…`;
 };
 
-/** One piece of a contract that may travel alone: a parameter, a body property, the body, or a long label. */
 type Piece =
   | { readonly kind: "parameter"; readonly of: string; readonly value: OperationContract["parameters"][number] }
   | { readonly kind: "frame"; readonly of: string; readonly value: Readonly<Record<string, unknown>> }
@@ -233,13 +216,6 @@ type Piece =
   | { readonly kind: "body"; readonly of: string; readonly value: unknown }
   | { readonly kind: "text"; readonly of: "operationId" | "summary" | "refusal"; readonly value: string };
 
-/**
- * Every piece of a contract, in order: long labels, parameters, then the body.
- * An object body travels as its frame (every keyword but `properties` and
- * `required`: type, description, additionalProperties, …) and one piece per
- * property, each carrying whether it is required, so pages and chunks
- * together reconstruct the whole schema. Any other body travels whole.
- */
 function piecesOf(
   contract: OperationContract & { refusal?: string },
   capped: { operationId: boolean; summary: boolean; refusal: boolean },
@@ -319,7 +295,6 @@ export function hatch(
   if (!name.trim()) throw new Error("A hatch needs a nonempty tool prefix.");
   const operations = operationsOf(index);
   const known = (key: string) => operations.has(key);
-  // Snapshot reviews: a retained declaration cannot widen a served hatch.
   const verdicts = new Map(Object.entries(options.verdicts));
   for (const [key, verdict] of verdicts) {
     if (!known(key)) throw new Error(`Hatch verdict ${key} is not in the API index.`);
@@ -331,8 +306,6 @@ export function hatch(
   for (const [key, tool] of named) {
     if (!known(key) || !tool.trim()) throw new Error(`Hatch named tool for ${key} needs an indexed operation.`);
   }
-  // Paths start at the vendor body. The example is a root some operation the
-  // tool calls declares: the envelope root, else `id`, else the first declared.
   const fieldsFor = (writes: boolean) => {
     const preferred = options.fieldsRoot ?? "id";
     let first: string | undefined;
@@ -569,15 +542,12 @@ export function hatch(
     const resourcePhrase = queryWords(query.split(/(?:^|\s)(?:for|of|in|on|by|with)(?=\s|$)/i)[0]!).filter(isNoun);
     const lookup = terms.find((term) => readActions.has(term));
     const first = terms[0];
-    // issue/process remain nouns unless a leading verb has another noun to act on.
     const leadingVerb =
       first !== undefined &&
       Object.hasOwn(verbs, first) &&
       (!["issue", "process", "refund", "charge"].includes(first) ||
         (!lookup && terms.slice(1).some((term) => !readActions.has(term) && !/^\d+$/.test(term))));
-    // An explicit leading write verb wins; a later read word (list, status) is its object.
     if (first !== undefined && terms.length > 1 && writeVerbs.has(first)) {
-      // In renaming/setting, the destination after "to" is a supplied value.
       const object = ["rename", "change", "set", "make"].includes(first)
         ? queryWords(query.split(/\bto\b/i)[0]!).filter((term) => !functionWords.has(term))
         : terms;
@@ -613,7 +583,6 @@ export function hatch(
         | undefined,
     };
   };
-  // Compare inflections symmetrically: campus/campuses must not stem campus to campu.
   const plural = (word: string) => (word.endsWith("y") ? `${word.slice(0, -1)}ies` : `${word}es`);
   const sameNoun = (word: string, term: string) =>
     word === term ||
@@ -626,15 +595,11 @@ export function hatch(
     (word === "mail" && term === "email") ||
     (word === "email" && term === "mail");
   const matches = (word: string, term: string) => sameNoun(word, term) || (term.length >= 3 && word.startsWith(term));
-  // Intent and the requested verb precede resource and noun-phrase ties.
-  // Stable lexical order remains the final key; every match stays reachable.
   const rank = (found: readonly Operation[], query: ReturnType<typeof queryTerms>, pathQuery: boolean): Operation[] => {
     if (pathQuery) return [...found];
     const { nouns, intent, verbWords } = query;
     const headNouns = query.resourcePhrase.length ? query.resourcePhrase : nouns;
     const phrase = intent === undefined && nouns.length > 1;
-    // Modifiers may precede the resource in action/read queries. Noun phrases
-    // retain their broader resource match without the half-coverage threshold.
     const half = Math.ceil(nouns.length / 2);
     const features = found
       .map((op, position) => {
@@ -776,10 +741,6 @@ export function hatch(
       )
       .map(({ op }) => op);
   };
-  // Find operations by the request or response properties they declare: a
-  // query word must equal a word of a property's name. Rarer words weigh more,
-  // and words three in four operations carry (id, status) decide nothing.
-  // Reads, then the shallowest best match, lead.
   const words = (text: string) =>
     text
       .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -790,7 +751,6 @@ export function hatch(
   const byField = (query: string, method: RestMethod | undefined, found: ReadonlySet<Operation>) => {
     const candidates = index.ops.filter((op) => method === undefined || op.method === method);
     const leaf = (field: OperationField) => words(field.path.split(".").at(-1)!);
-    // Eligibility and rarity count every declared path, nested ones included; depth only lowers rank.
     const carries = (op: Operation, term: string) =>
       index.fields(op).some((field) => leaf(field).some((word) => same(term, word)));
     const weights = new Map(
@@ -830,7 +790,6 @@ export function hatch(
       )
       .map(({ op, field }) => ({ op, field }));
   };
-  // Nouns an operation's text or declared field names cover.
   const coverage = (op: Operation, nouns: readonly string[]) => {
     const own = [
       ...words(`${op.summary} ${op.operationId} ${op.path} ${op.tag}`),
@@ -875,7 +834,6 @@ export function hatch(
   );
   const searchTool = tool("search");
   const detailsTool = tool("details");
-  // The response contract is fixed for a connection, so each operation's is built once.
   const responses = new Map<number, ResponseContract | undefined>();
   const responseOf = (op: Operation) => {
     if (!responses.has(op.row)) responses.set(op.row, responseContract(index, op, connection.safety));
@@ -987,7 +945,6 @@ export function hatch(
             query,
             pathQuery,
           );
-          // Operations found only by a field they return or take rank after every path, id or summary match.
           const ranked: Array<{ op: Operation; field?: OperationField }> = [
             ...primary.map((op) => ({ op })),
             ...byField(
@@ -1008,8 +965,6 @@ export function hatch(
                 error: new ConnectorCallError("invalid_args", "This search cursor is not one search returned."),
               }),
             );
-          // Search entries are compact: long labels are cut (details serves them whole), and a
-          // path the read and write tools cannot take (over 2,048 characters) is never routed.
           const truncated: string[] = [];
           const operations = ranked
             .filter(({ op }) => [...op.path].length <= 2048)
@@ -1028,7 +983,6 @@ export function hatch(
                 summary: label("summary", op.summary),
                 ...(refusal ? { refusal: label("refusal", refusal, SEARCH_BUDGET.refusalChars) } : {}),
                 ...routed,
-                // A named tool's projection may omit the matched field, so a field match points at the hatch only.
                 ...(field
                   ? { matched: label("matched", `${field.in} field ${field.path}`) }
                   : authored
@@ -1036,8 +990,6 @@ export function hatch(
                     : {}),
               };
             });
-          // The budget holds for the whole answer, page and cursor included, before it leaves the tool;
-          // what it cuts stays reachable by cursor.
           const answer = function* () {
             const next = offset + operations.length;
             const shown = truncated.filter((path) => Number(/\[(\d+)\]/.exec(path)![1]) < operations.length);
@@ -1118,14 +1070,11 @@ export function hatch(
           });
           const verdict = discoveryVerdictOf(op);
           const tail = { verdict, ...route(op), revision: index.revision };
-          // The first page of a whole-operation answer carries the response contract; param pages do not.
           const response =
             args.param === undefined && args.cursor === undefined && verdict !== "refuse" ? responseOf(op) : undefined;
           const head = response ? { response } : {};
           const whole = { ...contract, ...head, ...tail };
           if (args.cursor === undefined && bytes(whole) <= DETAILS_BUDGET_BYTES) return whole;
-          // Bounded pages: every parameter and body property arrives whole on some page, and a
-          // piece too large for one page arrives as consecutive chunks of its JSON. Nothing is dropped.
           const scope = {
             discoveryFormat: "summary-refusal-1",
             ...(options.binding?.cursorScope === undefined ? {} : { deploymentPolicy: options.binding.cursorScope }),
@@ -1182,8 +1131,6 @@ export function hatch(
           let frame: Readonly<Record<string, unknown>> | undefined;
           let body: unknown;
           let chunk: { of: string; text: string } | undefined;
-          // A paged object body carries the frame keywords on the page that delivers them,
-          // this page's properties, and the required names of the properties it delivers or chunks.
           const compose = (page: { readonly hasMore: boolean; readonly nextCursor?: string }) => ({
             ...base,
             parameters,
@@ -1206,7 +1153,6 @@ export function hatch(
             ...(truncated.length ? { truncated } : {}),
             page,
           });
-          // Room for the largest cursor this contract can need.
           const reserve = {
             hasMore: true,
             nextCursor: yield* boundCursor.encode(
@@ -1239,8 +1185,6 @@ export function hatch(
                 if (piece.required) required.pop();
               }
             }
-            // A piece that cannot share a page arrives alone, in as many chunks as it needs; a
-            // chunked required property keeps its name in this page's required list.
             if (
               parameters.length === 0 &&
               Object.keys(properties).length === 0 &&
@@ -1261,7 +1205,6 @@ export function hatch(
                   low = middle + 1;
                 } else high = middle - 1;
               }
-              // Never split a surrogate pair across chunks.
               if (end < json.length && end > o + 1 && /[\uD800-\uDBFF]/.test(json[end - 1]!)) end -= 1;
               chunk.text = json.slice(o, end);
               o = end;
@@ -1355,9 +1298,6 @@ export function hatch(
         : {};
       if (supplied[0]) adapter = supplied[0];
       const value = separateCursor ? args.cursor : adapter && at(adapter);
-      // Timestamp pagination can also carry a first-page time-window anchor.
-      // Only an explicit adapter opt-in admits a plain numeric anchor; opaque
-      // string continuations still require a signed token.
       const numericAnchor =
         !separateCursor &&
         adapter?.initialAnchor &&
@@ -1459,8 +1399,6 @@ export function hatch(
       const send = options.binding
         ? options.binding.send(call(), sendOptions)
         : connection.sendPath(request!, sendOptions);
-      // Both send paths share the binding result contract. Keep its optional
-      // metadata typed even when the plain HTTP branch omits those properties.
       const answer: Effect.Success<ReturnType<HatchBinding["send"]>> = yield* send.pipe(
         Effect.catch((failure) =>
           Effect.gen(function* () {
@@ -1524,8 +1462,6 @@ export function hatch(
         };
       }
       const answered = answer.data === undefined ? null : answer.data;
-      // Roots were checked before dispatch; the pinned index cannot say whether a
-      // deeper level is closed, so a nested miss is reported, never refused.
       const warnings = boundWarnings([
         ...(page?.hasMore && page.nextCursor === undefined ? [CONTINUATION_WITHHELD] : []),
         ...(options.binding?.warnings && "warnings" in answer ? (answer.warnings ?? []) : []),
@@ -1552,10 +1488,7 @@ export function hatch(
 
   const note = (sentence: string | undefined) => (sentence ? ` ${sentence}` : "");
   const nonGetReads = readMethods.filter((method) => method !== "GET" && method !== "HEAD");
-  // Field order follows the REST hatch: path, method, body, query, then fields.
   const readFields: Record<string, Schema.Top & { readonly DecodingServices: never }> = { path: Path };
-  // `method` is omitted only when GET is the one reviewed read method; a sole other method is the
-  // default, and several non-GET read methods must be named.
   if (readMethods.length > 0 && !(readMethods.length === 1 && readMethods[0] === "GET")) {
     const methods = methodEnum(readMethods);
     readFields["method"] =
@@ -1586,11 +1519,8 @@ export function hatch(
     description: `Call a reviewed ${title} API read${nonGetReads.length ? `, including reviewed read-only ${nonGetReads.join(" and ")}` : ""}. The operation index checks arguments before anything is sent.${note(options.notes?.read)}`,
     input: Schema.Struct(readFields),
     output: envelope,
-    // The explicit per-operation read table replaces REST readPosts. The
-    // builder's review permits its non-GET reads; run checks the exact row.
     review: "Only operations explicitly classified read in the hatch's snapshotted verdict table are admitted.",
   };
-  // Let the Schema infer the program arguments rather than the shared field declarations.
   tools.push(read(connection, { ...readSpec, run: (args) => run("read", args as unknown as CallArgs) }));
   if (writeMethods.length > 0 && options.writeEnabled !== false) {
     const writeFields: Record<string, Schema.Top & { readonly DecodingServices: never }> = {
@@ -1636,10 +1566,6 @@ export function hatch(
       }),
     );
   }
-  // A read search may hand back as a ready call: GET by default, no path
-  // template, no required parameter or body, and served by the read tool
-  // itself rather than a named tool. Anything an agent must choose or fill in
-  // stays behind search and details.
   const readTool = tool("read");
   const ready = (op: Operation) => {
     if (op.method !== "GET" || defaultRead !== "GET" || op.path.includes("{")) return undefined;
