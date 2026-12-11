@@ -458,6 +458,30 @@ describe("QuickJS pool child process", () => {
     await executor.close?.();
   });
 
+  it("sends nothing for a host call whose provider ends the run while its value is serialized", async () => {
+    scriptChildren({ obeys: new Set(["SIGKILL"]) });
+    behaviour = "hang";
+    const executor = quickJsExecutor();
+    let release!: () => void;
+    const toJSON = vi.fn(() => {
+      release();
+      return "late";
+    });
+    const get = vi.fn(async () => ({ toJSON }));
+    const run = await hangingRun(executor, [{ name: "host", fns: { get } }]);
+    release = () => run.lease.release();
+    run.emit({ type: "host-call", callId: 1, payloadJson: hostCall("get") });
+    await settle();
+    expect(toJSON).toHaveBeenCalledOnce();
+    expect(run.outcome()).toMatchObject({ settled: "rejected" });
+    expect(run.child.kills).toEqual([undefined]);
+    expect(run.child.connected).toBe(true);
+    expect(run.child.sent.filter((message) => (message as { type: string }).type === "host-result")).toEqual([]);
+    const closing = executor.close?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await closing;
+  });
+
   it("takes nothing from a retired child, even messages naming the run that replaced it", async () => {
     scriptChildren({ obeys: new Set(["SIGKILL"]) });
     behaviour = "hang";
