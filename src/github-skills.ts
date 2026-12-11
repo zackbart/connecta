@@ -60,7 +60,7 @@ export interface GitHubSkillsOptions {
   /**
    * With a token function whose tokens rotate but always read the same contents, such as GitHub App installation
    * tokens: a stable name the snapshots are stored under instead of each token, 1 to 128 printable ASCII
-   * characters without spaces. A new token revalidates the stored snapshot rather than syncing it again, once a token has
+   * characters without spaces. A new token revalidates the stored snapshot rather than syncing it again, once that token has
    * checked every stored file of it, and a process that has not resolved a token yet calls the function first and serves
    * the snapshot, once a token has checked it, only when the function fails.
    */
