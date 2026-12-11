@@ -1205,7 +1205,7 @@ describe("Access assertion verification without context", () => {
     expect(fetcher).toHaveBeenCalledTimes(4);
   });
 
-  const BOTH_CLOCKS = { toFake: ["setTimeout", "clearTimeout", "Date", "performance"] } as const;
+  const fakeBothClocks = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
 
   it.each([
     ["set back ten minutes", -600_000, 299_999],
@@ -1215,7 +1215,7 @@ describe("Access assertion verification without context", () => {
   ])(
     "INV-7: keeps a key set five minutes of elapsed time at most, and until the wall clock passes that end, with the wall clock %s",
     async (_clock, step, held) => {
-      vi.useFakeTimers(BOTH_CLOCKS);
+      fakeBothClocks();
       const fetcher = certs();
       const auth = cloudflareAccessAuth({ assertion });
       await expect(auth.authorize(asserted(await token()), BASE)).resolves.toMatchObject({ ok: true });
@@ -1240,7 +1240,7 @@ describe("Access assertion verification without context", () => {
   ])(
     "INV-7: refreshes for an unknown kid at most once per 30 seconds of elapsed time, and again once the wall clock passes that end, with the wall clock %s",
     async (_clock, step, held) => {
-      vi.useFakeTimers(BOTH_CLOCKS);
+      fakeBothClocks();
       const fetcher = certs();
       const auth = cloudflareAccessAuth({ assertion });
       await expect(auth.authorize(asserted(await token()), BASE)).resolves.toMatchObject({ ok: true });
@@ -1267,7 +1267,7 @@ describe("Access assertion verification without context", () => {
   ])(
     "INV-7: starts the next key read one second of elapsed time after a failed one at most, and once the wall clock passes that end, with the wall clock %s",
     async (_clock, step, held) => {
-      vi.useFakeTimers(BOTH_CLOCKS);
+      fakeBothClocks();
       const fetcher = vi
         .spyOn(globalThis, "fetch")
         .mockImplementation(async () => Response.json({ keys: [{ ...publicCurrent, kid: "current" }] }))
