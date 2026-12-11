@@ -19,6 +19,8 @@ import { connection } from "./fixtures/github-api.js";
 import { makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import {
   authoredTools,
+  CONVENTION_EVIDENCE,
+  conventionEvidenceGaps,
   driftViolations,
   evidenceViolations,
   guideViolations,
@@ -525,6 +527,15 @@ function standard(): ProviderFacts {
 }
 
 describe("the provider standard's rules", () => {
+  it("finds the case each provider convention decided in another suite cites still in that suite", () => {
+    const gaps = conventionEvidenceGaps((suite) => (existsSync(suite) ? readFileSync(suite, "utf8") : undefined));
+    expect(gaps, gaps.join("\n")).toEqual([]);
+    const cited = Object.values(CONVENTION_EVIDENCE).flat().length;
+    expect(cited).toBeGreaterThan(0);
+    expect(conventionEvidenceGaps(() => "")).toHaveLength(cited);
+    expect(conventionEvidenceGaps(() => undefined)).toHaveLength(cited);
+  });
+
   it("S7: flags a meta-tool name in provider code and accepts route names and comments", () => {
     const facts = (text: string) => ({
       ...standard(),
