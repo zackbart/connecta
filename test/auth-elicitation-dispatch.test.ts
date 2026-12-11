@@ -33,6 +33,7 @@ function setup(
     catalogTtlSeconds?: number;
     program?: (call: (address: string, args: unknown) => Promise<unknown>) => Promise<unknown>;
     urlElicitation?: boolean;
+    logs?: string[];
   } = {},
 ) {
   const storage = memoryStorage();
@@ -54,13 +55,23 @@ function setup(
           await call("service.write", {});
           return { result: await call("service.read", {}) };
         } catch (error) {
-          return { result: undefined, error: guestErrorText(error), failure: guestFailureFacts(error) };
+          return {
+            result: undefined,
+            error: guestErrorText(error),
+            failure: guestFailureFacts(error),
+            ...(options.logs ? { logs: options.logs } : {}),
+          };
         }
       },
     },
   });
   apps.push(app);
-  const rpc = async (name = "call_destructive_tool", state?: string, address = "service.write") => {
+  const rpc = async (
+    name = "call_destructive_tool",
+    state?: string,
+    address = "service.write",
+    inputResponses: Record<string, unknown> = { connecta_auth: { action: "accept" } },
+  ) => {
     const args =
       name === "execute_code"
         ? { code: "write" }
@@ -72,7 +83,7 @@ function setup(
     const request = mcpRpc("tools/call", {
       name,
       arguments: args,
-      ...(state ? { requestState: state, inputResponses: { connecta_auth: { action: "accept" } } } : {}),
+      ...(state ? { requestState: state, inputResponses } : {}),
       _meta: {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities":
@@ -103,7 +114,17 @@ function setup(
   };
 }
 
-function apiFlow(options: { plain?: boolean; guarded?: boolean; resetScope?: boolean; accessToken?: string } = {}) {
+function apiFlow(
+  options: {
+    plain?: boolean;
+    guarded?: boolean;
+    resetScope?: boolean;
+    accessToken?: string;
+    extraReads?: string[];
+    program?: (call: (address: string, args: unknown) => Promise<unknown>) => Promise<unknown>;
+    logs?: string[];
+  } = {},
+) {
   let items = 0;
   let audits = 0;
   let entries = 0;
@@ -136,11 +157,12 @@ function apiFlow(options: { plain?: boolean; guarded?: boolean; resetScope?: boo
       clientId: "client",
       apiOrigins: [API],
     },
-    tools: ["write", "read"].map((name) => ({
+    tools: ["write", "read", ...(options.extraReads ?? [])].map((name) => ({
       name,
       description: name === "write" ? "Create an item and read its audit" : "Read the audit",
-      annotations: { readOnlyHint: name === "read" },
+      annotations: { readOnlyHint: name !== "write" },
       handler: async (_args, ctx) => {
+        if (options.extraReads?.includes(name)) return {};
         entries++;
         if (options.resetScope) ctx.requestScope = {};
         if (options.guarded) {
@@ -160,7 +182,10 @@ function apiFlow(options: { plain?: boolean; guarded?: boolean; resetScope?: boo
     })),
   });
   return {
-    ...setup(connector),
+    ...setup(connector, {
+      ...(options.program ? { program: options.program } : {}),
+      ...(options.logs ? { logs: options.logs } : {}),
+    }),
     sends,
     items: () => items,
     audits: () => audits,
@@ -544,6 +569,59 @@ describe("auth recovery invocation eligibility", () => {
     expect(first.inputRequests.connecta_auth.params.url).toMatch(
       /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/,
     );
+  });
+
+  it.each(["connecta.test/0123456789abcdef", "eyJhbGciOi.connecta.c2lnbmF0dXJlLXBhcnQ", "connecta", "connecta_auth"])(
+    "INV-5: keeps the prompt's input key when a credential the call sent holds its text (%s), so a decline is final",
+    async (accessToken) => {
+      const flow = apiFlow({ accessToken });
+      await flow.connect();
+      const first = await flow.rpc("call_tool", undefined, "service.read");
+      expect(Object.keys(first.inputRequests)).toEqual(["connecta_auth"]);
+      expect(first.inputRequests.connecta_auth.params.url).toMatch(
+        /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/,
+      );
+      expect(flow.audits()).toBe(1);
+      const [shown] = Object.keys(first.inputRequests);
+      const declined = await flow.rpc("call_tool", first.requestState, "service.read", {
+        [shown!]: { action: "decline" },
+      });
+      expect(declined.resultType).not.toBe("input_required");
+      expect(declined.inputRequests).toBeUndefined();
+      expect(declined.structuredContent.error.code).toBe("auth_declined");
+      expect(flow.audits()).toBe(1);
+      const kept = (result: unknown) =>
+        JSON.stringify(result)
+          .replaceAll(/https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}/g, "")
+          .replaceAll('"connecta_auth":{', "")
+          .replaceAll(/connecta\.search\(|"name":"connecta"/g, "");
+      expect(kept(first)).not.toContain(accessToken);
+      expect(kept(declined)).not.toContain(accessToken);
+    },
+  );
+
+  it("INV-5: an over-long request state hands off the link without a prompt and keeps the prompt key unexempt", async () => {
+    const extraReads = Array.from({ length: 19 }, (_, index) => `read_${index}_${"r".repeat(240)}`);
+    const flow = apiFlow({
+      accessToken: "connecta_auth",
+      extraReads,
+      logs: [JSON.stringify({ connecta_auth: "listed" })],
+      program: async (call) => {
+        for (const name of extraReads) await call(`service.${name}`, {});
+        return call("service.read", {});
+      },
+    });
+    await flow.connect();
+    const result = await flow.rpc("execute_code");
+    expect(result.resultType).not.toBe("input_required");
+    expect(result.inputRequests).toBeUndefined();
+    expect(result.requestState).toBeUndefined();
+    expect(result.structuredContent.error.authorizationUrl).toMatch(
+      /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/,
+    );
+    expect(flow.audits()).toBe(1);
+    expect(result.structuredContent.logs).toBe(JSON.stringify({ "[redacted]": "listed" }));
+    expect(JSON.stringify(result)).not.toContain("connecta_auth");
   });
 
   it("INV-9: a read with a mid-handler 401 elicits and can re-run after connection", async () => {

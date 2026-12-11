@@ -1965,32 +1965,37 @@ of its sent value, subject to the length floor.
   floor even without a warning. Connecta's own messages never quote a
   credential, whatever its length.
 
-**What is checked.** Every string bound for an agent, executor, page, or
-storage goes through the same checks: text and number leaves, object keys
-(checked on their own and renamed on a match), error fields, cursor claims,
-provider text, bounded reads, and binary content. Binary (image, audio,
-resource blobs, `format: "base64"`, a REST body's `base64`) is checked as text
-and decoded, and on a match replaced whole by the base64 of `[redacted]`, or
-emptied if that cannot be returned safely; content that is not valid base64 is
-still checked as text. Base64 runs inside text are decoded and checked too,
-within the [encoding limits](#output-redaction-limits). A maintained provider's
-vendor JSON has every value redacted on arrival while its keys stay available
-for field lookup, and the connector boundary then checks the whole result,
-keys included; response header names are kept and their values redacted. Where
-a redacted value is one the provider's value safety decides on, it takes its
-most protective choice.
+**What is checked.** Every string bound for an agent, executor, page, or storage
+goes through the same checks: text and number leaves, object keys (checked on
+their own and renamed on a match, except a prompt's input key below), error
+fields, cursor claims, provider text, bounded reads, and binary content. Binary
+(image, audio, resource blobs, `format: "base64"`, a REST body's `base64`) is
+checked as text and decoded, and on a match replaced whole by the base64 of
+`[redacted]`, or emptied if that cannot be returned safely; content that is not
+valid base64 is still checked as text. Base64 runs inside text are decoded and
+checked too, within the [encoding limits](#output-redaction-limits). A
+maintained provider's vendor JSON has every value redacted on arrival while its
+keys stay available for field lookup, and the connector boundary then checks the
+whole result, keys included; response header names are kept and their values
+redacted. Where a redacted value is one the provider's value safety decides on,
+it takes its most protective choice.
 
-Only fixed words pass unchecked: Connecta, MCP, and JSON-RPC member names, tag
-values such as a content `type` or result `format`, outcome booleans (`isError`,
-`ok`, `retryable`, `truncated`, `hasMore`), and an error's classification code
-and fixed class name (built-in errors, `DOMException`, `AbortError`,
-`TimeoutError`, Connecta's and the pinned MCP SDK's classes). Any other error
-`name`, field, or accessor answer is checked joined with its neighbours and
-replaced whole on a match, and a matching typed number on an error is dropped.
-Relay states and connect links Connecta minted are kept whole. The agent-facing
-pass over Connecta's own envelopes repeats every check except short private
-values. A JSON-RPC response's own `id`, in a batch too, keeps the caller's
-value; an `id` anywhere else is checked.
+Only fixed words and the input keys of a prompt Connecta returns pass unchecked:
+Connecta, MCP, and JSON-RPC member names, tag values such as a content `type` or
+result `format`, outcome booleans (`isError`, `ok`, `retryable`, `truncated`,
+`hasMore`), and an error's classification code and fixed class name (built-in
+errors, `DOMException`, `AbortError`, `TimeoutError`, Connecta's and the pinned
+MCP SDK's classes). Any other error `name`, field, or accessor answer is checked
+joined with its neighbours and replaced whole on a match, and a matching typed
+number on an error is dropped. Relay states and connect links Connecta minted
+are kept whole. An input key Connecta puts in a prompt it returns, such as
+`connecta_auth` or `downstream/crm/0`, stays a key in that response, so a client
+answers under the key it was shown. The same text anywhere else, as a value,
+inside a string, or as part of a longer key, is still checked, and a response
+without that prompt exempts nothing. The agent-facing pass over Connecta's own
+envelopes repeats every check except short private values. A JSON-RPC response's
+own `id`, in a batch too, keeps the caller's value; an `id` anywhere else is
+checked.
 
 Every base64 encoding and page cursor Connecta returns is checked first. A
 vendor page token or page id inside a cursor is redacted, so one echoing a sent
@@ -2410,6 +2415,21 @@ supplies only the JWT decoder. `gate` receives Connecta's `ClerkGateClient`,
 which declares `users.getUser` and the identity, name, and email fields
 Connecta uses, without importing the consumer's Clerk types.
 
+`allowedDomains` and `gate` share one cached verdict per user and `clerkAuth`
+instance: 60 seconds for an admission, 30 for a refusal. A user `gate` starts
+refusing, or whose verified primary email leaves `allowedDomains`, is refused
+within 60 seconds under the clock rules below. A newer verdict is never
+replaced by an older one, and `gate` admits only by returning `true`.
+
+These verdicts and Organization membership answers are timed from their
+lookup's start on the wall clock and `performance.now()`. One is cached only
+if both are inside its lifetime when the lookup ends, and served only while
+both are; one found expired stays expired. On Node, whatever the wall clock
+does, an answer is not served more than its lifetime after its lookup began
+while the host is awake; across a suspend the wall clock ends it, unless that
+clock also steps back. On Cloudflare Workers the two clocks are one, so a
+backward step of the platform clock can extend an answer by the step's size.
+
 ### Enable resource audiences in Clerk
 
 Set `aud_claim_enabled: true` in the instance's OAuth application settings
@@ -2498,11 +2518,8 @@ Admission in organization mode:
   member's removal is refused, even while their day-long token is valid, and a
   non-member answer expires within 30 seconds of an addition, after which
   admission needs a successful lookup.
-- The cache reads the deployment's clock. A step forward only ends an answer
-  early, and a step back to before its lookup's start ends it too; once found
-  expired, no step revives it. A step back within the window before any
-  request saw the answer expire cannot be detected and can extend cached
-  admission past 60 seconds of elapsed time.
+- Answers follow the clock rules in
+  [Clerk OAuth tokens and operator sessions](#clerk-oauth-tokens-and-operator-sessions).
 - Token `org_id` and a session's active Organization are never read. A
   non-member gets `403`.
 - A lookup that fails, redirects (never followed), answers an error other than
