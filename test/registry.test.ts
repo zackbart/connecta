@@ -5,11 +5,26 @@ import { describe, expect, it, vi } from "vitest";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "../src/catalog-limits.js";
 import { Registry } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { Connector, KVStorage, ToolDef } from "../src/types.js";
+import type { Connector, KVStorage, Logger, ToolDef } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { calcConnector, makeRegistry, silentLogger } from "./helpers.js";
 
 const BASE = "https://connecta.test";
+
+function recordingLogger(): { logger: Logger; lines: Array<{ level: string; text: string }> } {
+  const lines: Array<{ level: string; text: string }> = [];
+  const render = (value: unknown): string =>
+    value instanceof Error
+      ? [value.name, value.message, value.stack ?? "", render(value.cause)].join(" ")
+      : typeof value === "string"
+        ? value
+        : (JSON.stringify(value) ?? String(value));
+  const level =
+    (name: string) =>
+    (...args: unknown[]) =>
+      void lines.push({ level: name, text: args.map(render).join(" ") });
+  return { logger: { debug: level("debug"), info: level("info"), warn: level("warn"), error: level("error") }, lines };
+}
 
 describe("Registry construction", () => {
   it("rejects invalid connector ids", () => {
@@ -294,4 +309,86 @@ it("warns without leaking guide text or rejecting weak summaries", () => {
   expect(warn).toHaveBeenCalledTimes(1);
   for (const principalKey of ["alice", "bob"]) root.scoped({ connectorIds: "all", principalKey });
   expect(warn).toHaveBeenCalledTimes(1);
+});
+
+it("names the connector of a weak guide summary at warn and never logs the guide's text at any level", () => {
+  for (const usageGuide of [
+    { content: "# Guide\n\nprivate-content-7f3a9c", summary: "Token private-summary-7f3a9c is configured." },
+    "# private-heading-7f3a9c",
+  ]) {
+    const { logger, lines } = recordingLogger();
+    makeRegistry([{ ...calcConnector, usageGuide }], { logger });
+    expect(lines.filter(({ text }) => text.includes("guide"))).toEqual([
+      {
+        level: "warn",
+        text: 'Connector "calc" guide needs an actionable summary; say when to load it with usageGuide.summary.',
+      },
+    ]);
+    for (const { text } of lines) expect(text).not.toMatch(/private-(content|summary|heading)-7f3a9c/);
+  }
+});
+
+it("flags a guide with neither a paragraph nor a heading, and passes a summary that says when to load it beside its access facts", () => {
+  const flagged = recordingLogger();
+  makeRegistry([{ ...calcConnector, usageGuide: "```\nexample()\n```" }], { logger: flagged.logger });
+  expect(flagged.lines.filter(({ text }) => text.includes("guide needs an actionable summary"))).toHaveLength(1);
+  const passed = recordingLogger();
+  for (const summary of ["Use this token to query invoices.", "Load when the CRM credential scope matters."])
+    makeRegistry([{ ...calcConnector, usageGuide: { content: "# Guide", summary } }], { logger: passed.logger });
+  expect(passed.lines.filter(({ text }) => text.includes("guide needs an actionable summary"))).toEqual([]);
+});
+
+describe("operator log lines quote deployment names", () => {
+  const service = (tools: ToolDef[]): Connector =>
+    connectorWith({ id: "svc", kind: "mcp", description: "Service", tools, call: async () => null });
+
+  it("quotes an unreachable grant as JSON with line and paragraph separators escaped, at warn only", async () => {
+    const { logger, lines } = recordingLogger();
+    const name = 'say "hi"\u2028forged line\u2029end';
+    const registry = makeRegistry([service([{ name: "real" }])], { logger });
+    expect(
+      await registry
+        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([name])]]) })
+        .getTools("svc", BASE),
+    ).toEqual([]);
+    expect(lines).toEqual([
+      {
+        level: "warn",
+        text: 'a pool grants "svc.say \\"hi\\"\\u2028forged line\\u2029end" but connector "svc" lists no such tool; the grant is unreachable',
+      },
+    ]);
+  });
+
+  it("quotes classification overrides by their configured names and never repeats a downstream description", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry(
+      [service([{ name: "update", description: "private-description-7f3a9c", annotations: { readOnlyHint: false } }])],
+      { classification: { svc: { update: "read", 'gone "x"\u2028y': "read" } }, logger },
+    );
+    await registry.getTools("svc", BASE);
+    expect(lines).toEqual([
+      {
+        level: "warn",
+        text: 'classification override "svc.update" to "read" is not applied because the connector declares this tool a write; it stays a write. "read-repeatable" serves it as a read and accepts that hosts may repeat it',
+      },
+      {
+        level: "warn",
+        text: 'classification override "svc.gone \\"x\\"\\u2028y" is dormant because the runtime catalog lists no such tool',
+      },
+    ]);
+  });
+
+  it("warns about an unreachable grant again only once 1,024 newer ones have pushed it out", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry([service([])], { logger });
+    const grant = (names: string[]) =>
+      registry.scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set(names)]]) }).getTools("svc", BASE);
+    await grant(Array.from({ length: 1_025 }, (_, index) => `missing_${index}`));
+    expect(lines).toHaveLength(1_025);
+    await grant(["missing_1", "missing_1024"]);
+    expect(lines).toHaveLength(1_025);
+    await grant(["missing_0"]);
+    expect(lines).toHaveLength(1_026);
+    expect(lines.at(-1)!.text).toContain('"svc.missing_0"');
+  });
 });
