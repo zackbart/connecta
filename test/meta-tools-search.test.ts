@@ -2319,6 +2319,24 @@ describe("search bounds and recovery text", () => {
     expect(three.readyCalls).toHaveLength(3);
   });
 
+  it("does not rank a tool up for a name that states only its connector", async () => {
+    const lead = "Lists the entries kept in this workspace, newest first, with their authors and dates.";
+    const notes = connectorWith({
+      id: "notes",
+      kind: "api",
+      tools: [
+        { name: "list_notes", description: `${lead} Includes archived drafts.`, annotations: { readOnlyHint: true } },
+        {
+          name: "list_archived",
+          description: `${lead} Includes drafts and notes.`,
+          annotations: { readOnlyHint: true },
+        },
+      ],
+    });
+    const page = await search([notes], { query: "notes archived drafts", connector: "notes" });
+    expect(page.tools.map((tool) => tool.name)).toEqual(["list_archived", "list_notes"]);
+  });
+
   it("keeps a connector id such as __proto__ an own key of the page's connectors", async () => {
     const page = await search(
       [

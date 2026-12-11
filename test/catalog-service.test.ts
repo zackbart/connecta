@@ -65,6 +65,24 @@ describe("request-scoped catalog cache", () => {
     }
   });
 
+  it("lists a catalog under the probe deadline whichever asker starts the read", async () => {
+    const deadlines: Array<number | undefined> = [];
+    const connector = connectorWith({
+      id: "crm",
+      tools: async (ctx) => {
+        deadlines.push(ctx.timeoutMs);
+        return notes;
+      },
+    });
+    const service = new CatalogService(makeRegistry([connector]), BASE, { requestScope: {}, probeTimeoutMs: 7_000 });
+    try {
+      await service.resolveTool("crm.read_note", { timeoutMs: 50 });
+      expect(deadlines).toEqual([7_000]);
+    } finally {
+      openRequest(service.requestScope).close();
+    }
+  });
+
   it("hands each asker its own copy of a cached definition", async () => {
     const schema = () => ({ type: "object", properties: { id: { type: "string" } } });
     const connector = connectorWith({
@@ -1534,6 +1552,7 @@ describe("discovery on one clock", () => {
       await log.reached("hung listing");
       await vi.advanceTimersByTimeAsync(1_000);
       expect((await page).catalogErrors).toEqual([expect.objectContaining({ connector: "hung", code: "timeout" })]);
+      expect(f.tails).toHaveLength(1);
       await log.reached("hung listing", 2);
       await vi.advanceTimersByTimeAsync(listUntil - 1_000);
       await drained();
@@ -1585,6 +1604,109 @@ describe("discovery on one clock", () => {
       expect(log.events.slice(2)).toEqual(["hung listing @16999", "hung aborted @33999", "hung closed scope 1 @33999"]);
     },
   );
+
+  it("starts no refresh for a probe the budget cut short, though another search in the request recorded that connector's timeout", async () => {
+    clock();
+    const log = timeline();
+    let firstListings = 0;
+    const first = connectorWith({
+      id: "first",
+      tools: (ctx) => {
+        if (++firstListings === 1) return Promise.reject(new ConnectorCallError("not_found", "Gone."));
+        return clocked("first", log).listTools!(ctx);
+      },
+    });
+    const tails: Array<Promise<unknown>> = [];
+    const service = new CatalogService(
+      makeRegistry([first, clocked("hung", log)], { storage: memoryStorage() }),
+      BASE,
+      {
+        requestScope: {},
+        discoveryBudgetMs: 30_000,
+        unscopedProbeTimeoutMs: 17_000,
+        concurrency: 1,
+        defer: (work) => void tails.push(work),
+      },
+    );
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const recording = service.search({ query: "read" });
+    await log.reached("hung listing");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const cut = service.search({ query: "read" });
+    await log.reached("first listing");
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect((await recording).catalogErrors).toEqual([
+      expect.objectContaining({ connector: "first", code: "not_found" }),
+      expect.objectContaining({ connector: "hung", code: "timeout" }),
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await log.reached("hung listing", 2);
+    await vi.advanceTimersByTimeAsync(12_500);
+    await cut;
+    await drained();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all(tails);
+    expect(log.events.filter((event) => event.includes("listing"))).toEqual([
+      "hung listing @0",
+      "first listing @1000",
+      "hung listing @18000",
+    ]);
+    expect(tails).toEqual([]);
+  });
+
+  it("tells a caller to search the connector now when it lists it stale from a timeout this deployment recorded", async () => {
+    clock();
+    const log = timeline();
+    const storage = memoryStorage();
+    const registry = makeRegistry([peeked("hung", log, { afterMs: 0 })], { storage });
+    await recordTimeout(registry, log, "hung");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const service = new CatalogService(registry, BASE, { requestScope: {} });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = await service.search({ query: "read" });
+    expect(page.entries.map((entry) => entry.tool.address)).toEqual(["hung.read_hung"]);
+    expect(page.catalogErrors).toEqual([
+      {
+        connector: "hung",
+        code: "timeout",
+        message:
+          'Connector "hung" did not answer discovery (timeout), so its tools are listed from its last complete catalog. Calls still check the live catalog. Search with connector "hung" to try it now.',
+        retryable: true,
+        retryAfterMs: 59_000,
+        stale: true,
+        ageMs: 2_000,
+      },
+    ]);
+  });
+
+  it("lists a refresh only for what its slow claim left of the tail", async () => {
+    clock();
+    const log = timeline();
+    const f = refreshing(log, (write) => (write === 2 ? 10_000 : 0));
+    const service = new CatalogService(f.registry, BASE, {
+      requestScope: {},
+      unscopedProbeTimeoutMs: 1_000,
+      defer: f.defer,
+    });
+    onTestFinished(() => openRequest(service.requestScope).close());
+    const page = service.search({ query: "read" });
+    await log.reached("hung listing");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await page;
+    await drained();
+    for (let step = 0; step < 40; step++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await drained();
+    }
+    await Promise.all(f.tails);
+    expect(log.events).toEqual([
+      "hung listing @0",
+      "hung aborted @1000",
+      "hung listing @11000",
+      "hung aborted @18000",
+      "hung closed scope 1 @18000",
+    ]);
+  });
 
   it("dispatches nothing when the refresh's claim lands with no listing time left, leaving the lease to lapse", async () => {
     clock();
@@ -1948,6 +2070,38 @@ describe("discovery on one clock", () => {
     expect(health.writes).toHaveLength(1);
   });
 
+  it.each([
+    { mode: "unscoped", search: { query: "read" } },
+    { mode: "scoped", search: { query: "read", connector: "hung" } },
+  ])(
+    "records nothing for a $mode probe the caller cancels after it has run past the slow-failure mark",
+    async ({ search }) => {
+      clock();
+      const log = timeline();
+      const backing = memoryStorage();
+      const health = healthWrites(backing);
+      const caller = new AbortController();
+      const service = new CatalogService(makeRegistry([clocked("hung", log)], { storage: health.storage }), BASE, {
+        requestScope: {},
+        requestSignal: caller.signal,
+      });
+      onTestFinished(() => openRequest(service.requestScope).close());
+      const ended = service.search(search).then(
+        () => log.note("search answered"),
+        (error: unknown) => log.note(`search ended: ${(error as Error).name}`),
+      );
+      await log.reached("hung listing");
+      await vi.advanceTimersByTimeAsync(2_000);
+      caller.abort();
+      await drained();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await ended;
+      expect(log.events).toEqual(["hung listing @0", "hung aborted @2000", "search ended: AbortError @2000"]);
+      expect(health.writes).toEqual([]);
+      expect(await backing.list("connector-health:v1:hung:")).toEqual([]);
+    },
+  );
+
   it("starts no early cached read once a slow health read has spent the search budget, and reads it once for the stale answer", async () => {
     clock();
     const log = timeline();
@@ -2071,6 +2225,13 @@ describe("address recovery and the description budget", () => {
   it("breaks a suggestion tie by catalog order", async () => {
     const [miss] = await described([named("note_b"), named("note_a")], { address: "crm.note_c" });
     expect(failureOf(miss!)?.suggestions).toEqual(["crm.note_b", "crm.note_a"]);
+  });
+
+  it("suggests at most three near names", async () => {
+    const [miss] = await described([named("note_a"), named("note_b"), named("note_c"), named("note_d")], {
+      address: "crm.note_e",
+    });
+    expect(failureOf(miss!)?.suggestions).toEqual(["crm.note_a", "crm.note_b", "crm.note_c"]);
   });
 
   it("omits a suggestion whose address would be clipped, then keeps three", async () => {
@@ -2284,6 +2445,25 @@ describe("stale listing from a connector's own cache", () => {
       openRequest(service.requestScope).close();
     }
   });
+
+  it.each([
+    { code: "auth_required", retryable: false },
+    { code: "auth_required", retryable: true },
+    { code: "downstream_oauth_required", retryable: false },
+    { code: "downstream_oauth_required", retryable: true },
+    { code: "oauth_revocation_failed", retryable: false },
+    { code: "oauth_revocation_failed", retryable: true },
+    { code: "provider_permission_denied", retryable: false },
+    { code: "provider_permission_denied", retryable: true },
+  ] as const)(
+    "never lists a cached catalog for a connector that refused discovery: $code (retryable: $retryable)",
+    async ({ code, retryable }) => {
+      const page = await searched(failing(new ConnectorCallError(code, "Refused.", { retryable })));
+      expect(page.entries).toEqual([]);
+      expect(page.catalogErrors).toEqual([expect.objectContaining({ connector: "crm", code })]);
+      expect(page.catalogErrors[0]).not.toHaveProperty("stale");
+    },
+  );
 
   it("lists a connector skipped after a retryable call failure from its cached catalog", async () => {
     const storage = memoryStorage();
