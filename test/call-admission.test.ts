@@ -316,6 +316,20 @@ describe("connector call admission queue", () => {
     expect(admission.snapshot()).toMatchObject({ active: 0 });
   });
 
+  it("refuses as cancelled a queued caller that aborts as soon as acquire returns", async () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+    );
+    const held = await admission.acquire(input);
+    const caller = new AbortController();
+    const queued = admission.acquire({ ...input, signal: caller.signal });
+    caller.abort(new Error("caller left"));
+    await expect(queued).rejects.toMatchObject({ admissionKind: "cancelled", code: "timeout" });
+    expect(admission.snapshot()).toMatchObject({ active: 1, queued: 0, totals: { cancelled: 1 } });
+    held.release();
+  });
+
   it("withdraws an interrupted queued caller and counts it cancelled", async () => {
     const admission = new ConnectorCallAdmissionController(
       "limited",
