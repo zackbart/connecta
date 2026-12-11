@@ -24,7 +24,6 @@ import {
 
 const START_TIMEOUT_MS = 30_000;
 
-/** Clerk establishes a browser session on this origin before retrying the link. */
 function clerkSignIn(context: RouteContext): Response | undefined {
   const clerk = context.opts.config.auth.find((provider) => provider.uiAuth?.kind === "clerk")?.uiAuth;
   if (clerk?.kind !== "clerk") return undefined;
@@ -37,9 +36,7 @@ function clerkSignIn(context: RouteContext): Response | undefined {
         target.searchParams.set("redirect_url", returnUrl.href);
         return new Response(null, { status: 302, headers: { Location: target.href, "Cache-Control": "no-store" } });
       }
-    } catch {
-      /* Use the local sign-in page. */
-    }
+    } catch {}
   }
   let origin: string;
   try {
@@ -84,7 +81,6 @@ async function connect(context: RouteContext): Promise<Response> {
   const { opts, request, baseUrl, runtimeContext } = context;
   const refuse = (error: string, status = 403) => privateJson({ error }, { status });
   const invalidLink = () => refuse("Invalid or expired connection link. Request a new link from connecta.", 400);
-  // Spends nothing, so this same link works once the other visit settles.
   const starting = () =>
     refuse(
       "This connection is starting in another visit. Reload this page in a moment. If this stays, start a new connection request.",
@@ -115,10 +111,6 @@ async function connect(context: RouteContext): Promise<Response> {
     opts.config.logger,
   );
   if (!authz.ok) {
-    // Access sign-in is enforced at the edge. Clerk needs its own sign-in page.
-    // The sign-in page returns to this link, which then sends a maintainer on
-    // to the operator UI. Pool members cannot use that UI yet, so
-    // signing in there would strand them.
     if (
       authz.response.status === 401 &&
       authorizationCredential(request).kind === "absent" &&
@@ -131,8 +123,6 @@ async function connect(context: RouteContext): Promise<Response> {
     return authz.response;
   }
   const connector = opts.registry.getConnector(id)!;
-  // Visibility is the caller's pools, or everything for a maintainer, so a
-  // member may connect a personal connector in a pool they belong to.
   if (authz.principalKey !== handoff.principal || !mayManageConnector(opts, authz, connector)) {
     return refuse("Sign in as the user who requested this connection and has permission to manage it.");
   }
@@ -149,7 +139,6 @@ async function connect(context: RouteContext): Promise<Response> {
     const claim = await claimOAuthConnectStart(opts, handoff);
     if (claim === "pending") return starting();
     if (claim === "refused" || !(await finishOAuthConnectStart(opts, handoff, "started"))) return invalidLink();
-    // Credential entry stays in the authenticated operator UI on this origin.
     return withSessionCookies(
       new Response(null, {
         status: 302,
@@ -166,7 +155,6 @@ async function connect(context: RouteContext): Promise<Response> {
     return withSessionCookies(authPage(), authz.sessionCookies);
   const registry = opts.registry.scoped({
     connectorIds: [id],
-    // mayManageConnector above already applied connector members.
     viewer: "management",
     principalKey: authz.principalKey,
     ...(authz.subjectKey ? { subjectKey: authz.subjectKey } : {}),
@@ -196,9 +184,7 @@ async function connect(context: RouteContext): Promise<Response> {
                 let target: URL | undefined;
                 try {
                   target = new URL(started.authorizationUrl);
-                } catch {
-                  /* Refused below. */
-                }
+                } catch {}
                 if (target && ["https:", "http:"].includes(target.protocol) && !target.username && !target.password) {
                   await registry.bindOAuthHandoff(id, target.href);
                 } else {
@@ -222,9 +208,6 @@ async function connect(context: RouteContext): Promise<Response> {
       );
     }
     if (status.state !== "auth_required" || !status.authorizationUrl) {
-      // The start's message can be a downstream's refusal, which an agent
-      // may read but a log may not (INV-6): the record keeps the checked
-      // state only, since a plugin's `startAuth` returns whatever it likes.
       logFailure(
         opts.config.logger,
         "OAuth start failed",

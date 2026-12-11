@@ -61,14 +61,8 @@ import {
   type ServerOptions,
 } from "./shared.js";
 
-/**
- * Core checks admission.requests.maxBodyBytes after authentication and endpoint
- * admission, before any SDK/body-hint reader. The SDK's separate 4 MiB default
- * must not shadow a configured larger bound. Its option must be finite.
- */
 const SDK_BODY_BOUND = { maxRequestBodySize: Number.MAX_SAFE_INTEGER };
 
-// Identity, not a status/header a custom auth response could imitate.
 const deadlineResponses = new WeakSet<Response>();
 
 /**
@@ -89,13 +83,6 @@ function jsonRpcIds(body: unknown): ReadonlySet<string | number> {
   return ids;
 }
 
-/**
- * Check an authenticated, endpoint-admitted body while streaming. The clone
- * preserves the SDK's body and protocol validation. Every body is decoded
- * once for its JSON-RPC ids and only a listen candidate is classified; no
- * second text copy is retained. Cancel both tee branches past the bound or
- * when the request ends.
- */
 async function inspectRequestBody(
   request: Request,
   signal: AbortSignal,
@@ -145,7 +132,6 @@ async function inspectRequestBody(
     };
   } catch {
     if (signal.aborted) return "aborted";
-    // Leave unreadable, malformed, and legacy bodies to the normal SDK path.
     return { listen: false, requestIds };
   } finally {
     signal.removeEventListener("abort", onAbort);
@@ -160,9 +146,6 @@ export const MCP_CORS_HEADERS = {
     "Content-Type, Authorization, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name",
 };
 
-// Browser-based MCP clients call /mcp cross-origin. Without CORS on every
-// response — errors included — the browser hides the 401, the client cannot
-// read WWW-Authenticate, and OAuth discovery silently never starts.
 function withMcpCors(response: Response, request: Request, allowedOrigin: string | null): Response {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(MCP_CORS_HEADERS)) {
@@ -172,8 +155,6 @@ function withMcpCors(response: Response, request: Request, allowedOrigin: string
   if (allowedOrigin !== null) headers.set("Access-Control-Allow-Origin", allowedOrigin);
   headers.append("Vary", "Origin");
   if (request.method === "OPTIONS") {
-    // Browsers do not interpret a prefix wildcard in Allow-Headers. Echo only
-    // valid SEP-2243 field names; unrelated requested headers stay disallowed.
     const paramHeaders = (request.headers.get("Access-Control-Request-Headers") ?? "")
       .toLowerCase()
       .split(",")
@@ -197,7 +178,6 @@ function withMcpCors(response: Response, request: Request, allowedOrigin: string
   return wrapped;
 }
 
-/** Transport refusals occur before the RPC body is decoded, so its id is unknown. */
 function mcpRefusal(sentSecrets: SentSecrets, status: number, code: number, message: string): Response {
   const response = Response.json(redactAgentOutput(sentSecrets, { jsonrpc: "2.0", error: { code, message } }), {
     status,
@@ -226,9 +206,7 @@ function requestAdmissionFailure(sentSecrets: SentSecrets, error: ExecutorAdmiss
       redactAgentOutput(sentSecrets, {
         jsonrpc: "2.0",
         error: {
-          // MCP 2026-07-28 basic#error-codes forbids new allocations in the
-          // legacy -32000..-32019 range. Use application codes outside the
-          // JSON-RPC reserved range, avoiding retired protocol meanings.
+          // Upstream: https://modelcontextprotocol.io/specification/2026-07-28/basic#error-codes forbids new allocations in -32000..-32019, so capacity codes sit outside the JSON-RPC reserved range
           code: overloaded ? -33001 : -33002,
           message: overloaded ? "Server capacity is exhausted. Retry later." : "Server is shutting down.",
           data,
@@ -239,16 +217,6 @@ function requestAdmissionFailure(sentSecrets: SentSecrets, error: ExecutorAdmiss
   );
 }
 
-/**
- * Hand a response the Scope that holds what its request acquired.
- *
- * A request owns its permit and its McpServer through the response body, not
- * merely until the handler returns. `close` runs once, on whichever comes
- * first: the body is read to its end or fails, its reader cancels it, or the
- * request's signal aborts. This is what makes slow clients and response-stream
- * failure part of the same bounded lifecycle as success, error, and
- * cancellation.
- */
 function closeWithBody(response: Response, signal: AbortSignal, close: () => void): Response {
   let released = false;
   let onAbort = () => {};
@@ -264,8 +232,6 @@ function closeWithBody(response: Response, signal: AbortSignal, close: () => voi
   }
   const reader = response.body.getReader();
   onAbort = () => {
-    // `cancel()` belongs to an operator/auth/SDK-provided stream and may
-    // reject or never settle. Release now; consume either outcome separately.
     release();
     void reader.cancel(signal.reason).catch(() => {});
   };
@@ -298,14 +264,6 @@ function closeWithBody(response: Response, signal: AbortSignal, close: () => voi
   });
 }
 
-/**
- * Run a request's handler in a Scope that outlives it.
- *
- * The handler acquires into the scope and its response carries the scope
- * out, for `closeWithBody` to close when the body ends. A handler that fails,
- * or is interrupted because the request's signal aborted, closes it at once:
- * nothing it acquired waits on a body that will never be read.
- */
 function scopedToBody(
   handler: Effect.Effect<Response, unknown, Scope.Scope>,
   signal: AbortSignal,
@@ -318,15 +276,10 @@ function scopedToBody(
         yield* Scope.close(scope, exit);
         return yield* exit;
       }
-      // A deadline can finish with a fresh error response after aborting the
-      // request. Release request resources now, without cancelling that body.
       if (signal.aborted && deadlineResponses.has(exit.value)) {
         yield* Scope.close(scope, Exit.void);
         return exit.value;
       }
-      // Every finalizer in the scope is synchronous, so the close has run by
-      // the time detach returns: the permit is back, and handed to the next
-      // queued request, inside the read or cancel that ended the body.
       return closeWithBody(exit.value, signal, () => {
         void detach(Scope.close(scope, Exit.void));
       });
@@ -334,19 +287,7 @@ function scopedToBody(
   );
 }
 
-/**
- * The request's admission permit, owned by its Scope.
- *
- * The pool is shared by every request in the isolate, and a queued request is
- * handed its permit from inside the request whose body just ended. The queue
- * wakes it through a Promise its own request created
- * (src/runtime/settlement.ts), and this fiber awaits `acquire()`'s Promise, so
- * it authorizes and serves this request in its own I/O context, never that
- * one's, which workerd refuses.
- *
- * The wait stays interruptible, and a permit granted just as it was
- * interrupted still arrives, later, to be released on arrival.
- */
+// Upstream: https://developers.cloudflare.com/workers/observability/errors/ workerd refuses I/O on behalf of a different request, so a queued request resumes on its own acquire() Promise, never inside the request that released its permit
 function admitted(
   controller: AdmissionController,
   signal: AbortSignal,
@@ -370,17 +311,6 @@ function admitted(
   );
 }
 
-/**
- * 404 for any `?toolkit=` value, kept after the feature's retirement.
- *
- * Toolkits are gone, but the URLs that named them are not: clients were handed
- * MCP endpoint URLs with `?toolkit=` baked in, and nothing about upgrading the
- * server rotates them. Silently serving those clients the full registry would
- * turn a former scoping boundary into fail-open — so a request still sending
- * the param gets the same explicit 404 an unknown toolkit got before, plus an
- * operator-side log line, which (as ever — issue #47) is the channel that
- * actually reaches a human.
- */
 function toolkitRetired(logger: Logger, sentSecrets: SentSecrets): Response {
   logger.warn(
     "[connecta] rejected an /mcp connection carrying ?toolkit= with 404: " +
@@ -425,25 +355,18 @@ function serveMcp(
   registry: RegistryView,
   canManageAuth: (connectorId: string) => boolean,
   principalKey: string | undefined,
-  runtimeContext?: RuntimeExecutionContext,
+  runtimeContext?: Pick<RuntimeExecutionContext, "waitUntil">,
   readOnly = false,
   pool?: string,
   principalActor?: ActivityActor,
 ): Effect.Effect<Response, unknown, Scope.Scope> {
   const sentSecrets = sentSecretsForRequest(requestScope);
-  // Every McpServer the request builds is fresh and closes with its scope.
-  // The modern handler tears its own down after the exchange; the legacy
-  // transport never does, and neither may stay wired to an ended request.
   const servers: McpServer[] = [];
-  // A native pool lists its downstream tools directly (pools.<name>.surface).
   const native = pool !== undefined ? opts.pools.get(pool)?.native : undefined;
-  // The eval arms that render other route names measure their own fixed surfaces.
   const readRoute = opts.config.execute.readRoute && !native && !readOnly && opts.routes === META_ROUTES;
   const createServer = authMethod((hint?: NativeRequestHint) =>
     authFlow<McpServer>(function* () {
-      // A native pool's text uses the native contract's wording.
       const routes = native ? routeNames(native.executeCode ? "native-code" : "native") : opts.routes;
-      // Direct-call and handoff text names the program route read follow-ups should take.
       const directRoutes = readRoute ? routeNames("read-route") : routes;
       const authElicitation = new AuthElicitation({
         vault: opts.config.vault,
@@ -479,14 +402,11 @@ function serveMcp(
         requestScope,
         defer: runtimeContext?.waitUntil?.bind(runtimeContext),
       });
-      // Read as this request's response is built, so a degraded native listing can shorten it.
       const toolsListHint = { ttlMs: native ? NATIVE_TOOLS_LIST_TTL_MS : 3_600_000, cacheScope: "private" as const };
       const connectors = registry.listConnectors();
       const effectiveReadOnly =
         readOnly || (connectors.length > 0 && connectors.every((connector) => connector.readOnly === true));
       const server = new McpServer(opts.config.serverInfo, {
-        // A request-local server cannot publish catalog changes. Set this before
-        // tool registration, whose SDK default otherwise advertises listChanged.
         capabilities: {
           tools: { listChanged: false },
           extensions: {
@@ -501,10 +421,6 @@ function serveMcp(
             ),
           },
         },
-        // Instructions reflect the admitted pool, its connector roster and the effective write
-        // policy. `registry` is this caller's admitted view, the one execute_code's inventory
-        // reads, so a person at plain /mcp never sees an id outside their pool. Every cache hint
-        // below is private, so a client keeps what it learned for this caller and endpoint URL.
         instructions: endpointInstructions(
           pool !== undefined ? opts.pools.get(pool)?.description : undefined,
           native,
@@ -550,7 +466,6 @@ function serveMcp(
       const diagnostics = native
         ? { ...native, catalogErrors: [] as string[], staleCatalogs: [] as string[] }
         : undefined;
-      // The program tool this request lists and its reads may offer: the read route, where listed.
       const programTool = !native || native.executeCode ? directRoutes.program : undefined;
       const nativeRoute = registerMetaTools(server, registry, {
         native: diagnostics,
@@ -636,10 +551,6 @@ function serveMcp(
   );
 
   const exchange = authFlow<Response>(function* () {
-    // The v2 entry's built-in legacy fallback streams 2025 results as SSE.
-    // Connecta's established wire contract is JSON, so retain the documented
-    // user-land legacy branch with the same transport setting while the modern
-    // branch uses the fetch-native handler.
     if (!(yield* upwardStep(authCall<boolean>(isLegacyRequest, [request, undefined, SDK_BODY_BOUND])))) {
       const response = yield* upwardStep(
         authInvoke<Response>(
@@ -655,8 +566,6 @@ function serveMcp(
             {
               ...SDK_BODY_BOUND,
               legacy: "reject",
-              // Keep the SDK's validation and prevent it from opening an SSE stream.
-              // Its capacity error below becomes our permanent unsupported method.
               maxSubscriptions: 0,
               onerror: (error) =>
                 logFailure(opts.config.logger, "MCP handler error", failureRecord({}, error), "error"),
@@ -686,7 +595,6 @@ function serveMcp(
       return response;
     }
 
-    // Fresh server + transport per legacy request, stateless and JSON-shaped.
     const hint = native
       ? yield* upwardStep(authCall<NativeRequestHint>(nativeRequestHint, [request, false]))
       : undefined;
@@ -707,8 +615,6 @@ function serveMcp(
     Effect.andThen(
       authFlow<Response>(function* () {
         const response = yield* upwardStep(exchange);
-        // Both SDK transports serialize here. This also covers SDK-generated
-        // JSON-RPC errors and allowed HTTP 4xx text, outside tool result shaping.
         if (!response.body) return response;
         const body = yield* upwardStep(authInvoke<string>(response, "text", []));
         const text = sentSecrets.serializedAgentOutput(
@@ -724,11 +630,6 @@ function serveMcp(
   );
 }
 
-/**
- * What an MCP path names. Plain `/mcp` is the one human endpoint;
- * `/agent/<pool>` is an agent endpoint, and every other path under either
- * namespace is refused before auth.
- */
 type McpEndpoint = { kind: "default" } | { kind: "agent"; pool: string } | { kind: "refused" };
 
 function mcpEndpoint(path: string): McpEndpoint | null {
@@ -741,7 +642,6 @@ function mcpEndpoint(path: string): McpEndpoint | null {
   return null;
 }
 
-/** Whether `path` is an MCP or agent endpoint path, valid or not. */
 function isMcpPath(path: string): boolean {
   return mcpEndpoint(path) !== null;
 }
@@ -760,7 +660,6 @@ export function createMcpRoute(opts: ServerOptions): {
       return false;
     }
   };
-  // The schema has already refused anything but exact origins or "*".
   const origins = new Set(
     configuredOrigins === undefined
       ? opts.config.publicUrl
@@ -808,20 +707,13 @@ export function createMcpRoute(opts: ServerOptions): {
 
   function routeMcp(context: RouteContext): Effect.Effect<Response | null, unknown> {
     const { path, request, baseUrl } = context;
-    // Protected-resource metadata stays public, including when a grant is
-    // configured, so a fresh OAuth client can discover how to authenticate.
     const endpoint = mcpEndpoint(path);
     if (!endpoint) return Effect.succeed(null);
-    // Admission, refusal bodies, SDK serialization and connector work share
-    // one set. Connector contexts still receive an opaque scope, never the
-    // inbound Request or its headers.
     const requestScope = {};
     const sentSecrets = sentSecretsForRequest(requestScope, sentSecretsForRequest(request));
     const poolName = endpoint.kind === "agent" ? endpoint.pool : undefined;
     bindDiscoveryEndpoint(requestScope, JSON.stringify([endpoint.kind, poolName ?? null]));
     const agentEndpoint = endpoint.kind === "agent";
-    // Access attaches `ctx.access` even to a path it bypasses; an agent
-    // endpoint never reads it, so nothing past this point receives it.
     const runtimeContext =
       agentEndpoint && context.runtimeContext
         ? { waitUntil: context.runtimeContext.waitUntil.bind(context.runtimeContext) }
@@ -831,18 +723,12 @@ export function createMcpRoute(opts: ServerOptions): {
     const cors = (response: Response): Response =>
       withMcpCors(response, request, configuredOrigins === "*" ? "*" : allowed ? origin : null);
     const notFound = (): Response => cors(mcpRefusal(sentSecrets, 404, -33004, "MCP endpoint not found."));
-    // DNS-rebinding refusals cost neither a permit nor an auth lookup. This
-    // local header check also guards OPTIONS before any provider metadata.
     const refusal = rejectOrigin(request);
     if (refusal) return Effect.succeed(refusal);
-    // Every other spelling in either namespace is the endpoint 404, before any
-    // admission or auth: no decoding, case folding, or slash collapsing.
     if (endpoint.kind === "refused") return Effect.succeed(notFound());
     if (request.method === "OPTIONS") {
       return Effect.succeed(cors(new Response(null, { status: 204 })));
     }
-    // This controller belongs to this request. Its signal reaches auth and
-    // every registered tool; a controller sweep never touches it.
     const localAbort = new AbortController();
     const onCallerAbort = () => localAbort.abort(request.signal.reason);
     request.signal.addEventListener("abort", onCallerAbort, { once: true });
@@ -865,25 +751,13 @@ export function createMcpRoute(opts: ServerOptions): {
             }
           }),
         );
-        // A request naming `subscriptions/listen` defers its permit: nothing of
-        // its body is read until auth and endpoint admission pass, and then at
-        // most MAX_LISTEN_CLASSIFICATION_BYTES. Only a body-confirmed
-        // modern listen goes without a permit; trusting the header alone would
-        // let a legacy tools/call bypass the pool, so anything else takes one
-        // after classification. Every other request takes its permit here,
-        // before auth, and this route reads no body before auth on any path.
-        // The Node adapter has already buffered up to its own pre-auth cap
-        // (`listen`'s `maxBodyBytes`) before a request reaches core.
         const startedAt = Date.now();
-        // The response ceiling counts from here; a future stamp could only extend it.
         const arrivedAt = Math.min(context.runtimeContext?.requestArrivedAt ?? startedAt, startedAt);
         const maxDurationMs = opts.requestAdmission.maxDurationMs;
         const listenHeader = request.method === "POST" && request.headers.get("Mcp-Method") === "subscriptions/listen";
         const refuseAdmission = (error: unknown): Effect.Effect<Response, unknown> => {
           if (!(error instanceof ExecutorAdmissionError)) return Effect.fail(error);
           if (error.code === "executor_cancelled") {
-            // The lifetime timer can withdraw a fallback waiter before the
-            // enclosing timeout settles. Keep its public deadline response.
             if (localAbort.signal.aborted && !request.signal.aborted) {
               return Effect.succeed(cors(mcpRefusal(sentSecrets, 504, -33003, "MCP request lifetime exceeded.")));
             }
@@ -910,12 +784,8 @@ export function createMcpRoute(opts: ServerOptions): {
             localAbort.abort(new Error("MCP request lifetime exceeded."));
           }, remainingMs);
         }
-        // Pass the body explicitly: inheriting it makes Node add an identity
-        // TransformStream whose pull-ahead can exceed the inspection bound.
         const localRequest = new Request(request, {
           signal: localAbort.signal,
-          // This is an inbound SDK view, not an outgoing keepalive or no-cors
-          // fetch; Node rejects an explicit stream with either.
           ...(request.body ? { body: request.body, duplex: "half", keepalive: false } : {}),
           ...(request.body && (request as { mode?: string }).mode === "no-cors" ? { mode: "cors" as const } : {}),
         });
@@ -926,11 +796,6 @@ export function createMcpRoute(opts: ServerOptions): {
             queued: opts.requestAdmission.queuedCount,
           });
         }
-        // Promise code the fiber stops waiting on when the caller leaves. An
-        // Effect `authorize` would put Effect in the /activity bundle, which
-        // shares it, to save only the lookups an abandoned authorization
-        // finishes on its own.
-        // Agent endpoints consult only the `cta_` adapter; human endpoints refuse `cta_`.
         const admit = authMethod(() =>
           agentEndpoint
             ? authCall<Awaited<ReturnType<typeof authorizeAgent>>>(authorizeAgent, [
@@ -950,9 +815,6 @@ export function createMcpRoute(opts: ServerOptions): {
                 opts.config.logger,
               ]),
         );
-        // Plain /mcp serves maintainers the whole catalog and every other person
-        // their one pool; /agent/<pool> admits that pool's agents. A pool serves
-        // exactly its tools (INV-4).
         const scopeFor = (
           admitted: Extract<Awaited<ReturnType<typeof authorize>>, { ok: true }>,
         ):
@@ -982,8 +844,6 @@ export function createMcpRoute(opts: ServerOptions): {
           const authz = yield* authCall<Awaited<ReturnType<typeof authorize>>>(admit, []);
           if (!authz.ok) {
             const response = authz.response;
-            // Preserve the auth adapter's challenge and status. The MCP host must
-            // repair its connection to connecta before any connector can be called.
             if (response.status !== 401 && response.status !== 403) return cors(response);
             const headers = new Headers(response.headers);
             headers.set("Connecta-Error-Code", "host_auth_required");
@@ -996,8 +856,6 @@ export function createMcpRoute(opts: ServerOptions): {
                   "Reconnect the host with valid inbound credentials and endpoint grants; downstream OAuth cannot repair this connection.",
               }),
             );
-            // Custom adapters own their response stream and request lifetime.
-            // Their typed recovery is carried in headers instead of replacing it.
             if (!response.headers.get("Content-Type")?.includes("application/json")) {
               return cors(new Response(response.body, { status: response.status, headers }));
             }
@@ -1026,9 +884,6 @@ export function createMcpRoute(opts: ServerOptions): {
               ),
             );
           }
-          // A non-maintainer, a non-member, and an undeclared pool are one
-          // identical 404 so a credential never enumerates the other pools;
-          // the operator log is where the reason lives.
           const scope = scopeFor(authz);
           if (!scope) {
             logFailure(
@@ -1046,8 +901,6 @@ export function createMcpRoute(opts: ServerOptions): {
             return notFound();
           }
           const { access, readOnly } = scope;
-          // Admission, not completed-call activity. This fact carries no live
-          // identity or credential and never changes the admission verdict.
           if (agentEndpoint && authz.identity.agent && opts.config.agents.includes(authz.identity.agent)) {
             yield* observeAgentAdmission(
               opts.config.storage,
@@ -1063,7 +916,6 @@ export function createMcpRoute(opts: ServerOptions): {
             const verdict = yield* Effect.promise(() =>
               inspectRequestBody(localRequest, localAbort.signal, bound, listenHeader),
             );
-            // The deadline timer aborts a stalled read; its body is already cancelled.
             if (verdict === "aborted") {
               return cors(mcpRefusal(sentSecrets, 504, -33003, "MCP request lifetime exceeded."));
             }
@@ -1076,18 +928,12 @@ export function createMcpRoute(opts: ServerOptions): {
             }
             requestIds = verdict.requestIds;
           }
-          // The caller rides on the view, and the paging recheck builds the
-          // same one: an agent's Workspace visibility depends on the owner.
           const callerFor = (
             identity: typeof authz.identity,
             admittedScope: NonNullable<ReturnType<typeof scopeFor>>,
           ): ConnectorCaller => ({
             identity,
-            // `authorize` admits an open deployment's every request as the
-            // anonymous actor; only a provider's `ok` is an authentication.
             authenticated: opts.config.auth.length > 0,
-            // Both pool endpoints build the caller here from the same
-            // admitted scope, so an agent at /agent/<pool> carries the owner.
             ...(admittedScope.pool !== undefined ? { pool: admittedScope.pool } : {}),
             ...(admittedScope.poolOwner !== undefined ? { poolOwner: admittedScope.poolOwner } : {}),
           });
@@ -1096,7 +942,6 @@ export function createMcpRoute(opts: ServerOptions): {
             scopedRegistry = opts.registry.scoped({
               connectorIds: access.connectorIds,
               skillSources: scope.skillSources,
-              // Connector members narrow every endpoint, plain /mcp for maintainers included.
               viewer: authz.identity,
               ...(access.toolAccess ? { toolAccess: access.toolAccess } : {}),
               ...(access.writes ? { writes: access.writes } : {}),
@@ -1121,7 +966,6 @@ export function createMcpRoute(opts: ServerOptions): {
                     signal?.throwIfAborted();
                     if (current.subjectKey !== authz.subjectKey || current.principalKey !== authz.principalKey)
                       return false;
-                    // Paging re-admits the caller at this endpoint, as a new request would.
                     const currentScope = scopeFor(current);
                     if (!currentScope || currentScope.pool !== scope.pool) return false;
                     const { access: currentAccess, readOnly: currentReadOnly } = currentScope;
@@ -1134,15 +978,12 @@ export function createMcpRoute(opts: ServerOptions): {
                       viewer: current.identity,
                     });
                     if (classification === "write" && currentReadOnly) return false;
-                    // Both admission and catalogs belong to this pass only. A second
-                    // pass after reading the page must observe revocation afresh.
                     const requestScope = {};
                     const catalogs = new Map<string, { connector: Connector; tools: ToolDef[] }>();
                     try {
                       for (const dependency of dependencies) {
                         signal?.throwIfAborted();
                         if (dependency.classification === "write" && currentReadOnly) return false;
-                        // Skill and resource content requires a whole grant; catalog metadata requires visibility.
                         if (dependency.tool === undefined) {
                           if (
                             !(dependency.access === "skill-source"
@@ -1158,7 +999,6 @@ export function createMcpRoute(opts: ServerOptions): {
                         if (!resolved) return false;
                         let catalog = catalogs.get(resolved.connector.id);
                         if (!catalog) {
-                          // Track even a failed load so its scope is always closed.
                           catalog = { connector: resolved.connector, tools: [] };
                           catalogs.set(resolved.connector.id, catalog);
                           catalog.tools = yield* upwardStep(

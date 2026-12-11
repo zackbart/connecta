@@ -132,11 +132,14 @@ const BYPASSED_REFUSED = [
   "//agent/x",
   "/agent/%2f/mcp",
   "/agent/x%2f..%2f..%2fmcp",
+  "/%5cagent/x",
+  "/%5C%5Cagent/x",
+  `/%${"25".repeat(8)}61gent/x`,
 ];
 const BYPASSED_ADMITTED = ["/agent/x", "/agent/assistant-alice", "/agent/x?y", "/mcp/../agent/x"];
 
 describe("agent endpoint paths", () => {
-  it("INV-4: answers every refused row of the P0 normalization table with the pool 404 before auth", async () => {
+  it("INV-4: answers every spelling Cloudflare Access may normalize into /agent/* with the pool 404 before auth, escapes nested past the decode bound included", async () => {
     const storage = countingStorage();
     const human = people();
     const c = deployment({ storage, auth: human });

@@ -389,6 +389,38 @@ it("INV-8: rejects the complete listing when any opted-in catalog fails", async 
   expect((await registry.read("skill://connecta/usage")).contents[0]?.text).toContain("# Connecta usage");
 });
 
+it("INV-6 INV-8: answers a failed skills catalog on the wire with one fixed error and no downstream text", async () => {
+  const detail = "skills-catalog-downstream-detail";
+  const failed = downstream("failed", {
+    list: async () => {
+      throw new Error(detail);
+    },
+  });
+  const logs: unknown[] = [];
+  const logger = {
+    ...silentLogger,
+    warn: (...args: unknown[]) => logs.push(args),
+    error: (...args: unknown[]) => logs.push(args),
+  };
+  const c = createTestConnecta({ connectors: [failed], logger });
+  try {
+    const discovery = await rpc(c, "server/discover");
+    expect(discovery.result.capabilities.resources).toEqual({});
+    for (const method of ["skills/list", "resources/list"]) {
+      const answer = await rpc(c, method);
+      expect(answer.result, method).toBeUndefined();
+      expect(answer.error, method).toEqual({ code: -32603, message: "Skills are unavailable." });
+    }
+    for (const method of ["skills/get", "resources/read"]) {
+      const answer = await rpc(c, method, { uri: "skill://connecta/unknown/SKILL.md" });
+      expect(answer.error, method).toEqual({ code: -32602, message: "Unknown skill/file or invalid skills cursor." });
+    }
+    expect(JSON.stringify(logs)).not.toContain(detail);
+  } finally {
+    await c.close();
+  }
+});
+
 it("INV-5 INV-6 INV-10: proxies the real downstream MCP transport through the private Skills boundary", async () => {
   const secret = "skills-transport-sent-credential";
   const text = TEXT + "Authorization: example\n" + secret;

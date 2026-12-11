@@ -108,6 +108,43 @@ describe("operator data routes", () => {
       expect(await storage.get(responseCacheKeys.generation("oauth"))).not.toBe("still valid catalog");
     });
 
+    it("INV-4: refuses to start a connector that cannot verify its callback state, and still disconnects it", async () => {
+      const starts: unknown[] = [];
+      const disconnects: string[] = [];
+      const connector: Connector = {
+        id: "oauth",
+        kind: "mcp",
+        async listTools() {
+          return [];
+        },
+        async callTool() {
+          return null;
+        },
+        async disconnectAuth() {
+          disconnects.push("oauth");
+        },
+        async startAuth() {
+          starts.push(true);
+          return fresh;
+        },
+        async finishAuth() {},
+      };
+      const storage = memoryStorage();
+      const connecta = createTestConnecta({
+        connectors: [connector],
+        auth: fakeClerkAuth(CLERK_OPTIONS),
+        vault: oauthVault(storage),
+        storage,
+        publicUrl: BASE,
+      });
+      const started = await connectRequest(connecta, "/ui/oauth/oauth?mode=restart", { method: "POST" });
+      expect(started.status).toBe(404);
+      await expect(started.json()).resolves.toEqual({ error: "unknown OAuth connector" });
+      expect(starts).toEqual([]);
+      expect((await credentialRequest(connecta, "/ui/oauth/oauth", { method: "DELETE" })).status).toBe(204);
+      expect(disconnects).toEqual(["oauth"]);
+    });
+
     it("refuses an unknown or repeated mode before starting anything", async () => {
       const { connecta, starts } = oauthConnecta(fresh);
 

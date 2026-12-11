@@ -1725,6 +1725,42 @@ describe("/oauth/callback/<id> route", () => {
     await svc.delete(await consentKey(stateOf(state)));
     const empty = await readsFor("svc");
     expect(empty).toEqual(baseline);
+
+    await bindCallback(connecta, "unverified", "attacker-state");
+    expect(await readsFor("unverified")).toContain(await consentRead("unverified"));
+  });
+
+  it("answers the flat 400 when the read that equalizes a refusal's cost throws", async () => {
+    const inner = memoryStorage();
+    const storage: KVStorage = {
+      ...inner,
+      capabilities: inner.capabilities,
+      compareAndSet: (key, expected, next, options) => inner.compareAndSet(key, expected, next, options),
+      get: async (key) => {
+        if (key.startsWith(scopes.connector("nope"))) throw new Error("storage unavailable");
+        return inner.get(key);
+      },
+      set: (k, v, o) => inner.set(k, v, o),
+      delete: (k) => inner.delete(k),
+      list: (prefix) => inner.list(prefix),
+    };
+    const connecta = createTestConnecta({
+      publicUrl: BASE,
+      auth: callbackAuth,
+      maintainers: [CLERK_OPTIONS.userId],
+      storage,
+      logger: silentLogger,
+      connectors: [
+        callbackConnector(
+          "svc",
+          async () => {},
+          async () => false,
+        ),
+      ],
+    });
+    const refused = await connecta.fetch(new Request(`${BASE}/oauth/callback/nope?code=abc&state=attacker-state`));
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain('data-oauth-callback="invalid_callback"');
   });
 
   it("INV-6: keeps a verifier exception's text out of the operator log", async () => {

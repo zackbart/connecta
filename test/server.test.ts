@@ -1,4 +1,5 @@
 import { Effect, Scheduler } from "effect";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
@@ -24,6 +25,8 @@ import { ConnectorCallError } from "../src/errors.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, Executor } from "../src/types.js";
 import { machineAuth } from "./helpers/machine-auth.js";
+
+vi.mock("effect/http/HttpRouter", { spy: true });
 
 const TOKEN = "test-token-123";
 const BASE = "https://connecta.test";
@@ -1313,7 +1316,8 @@ describe("production HTTP dispatcher", () => {
     expect(await response.text()).toBe("owned");
   });
 
-  it("INV-7: concurrent first and later requests retain their own body, signal and services", async () => {
+  it("INV-7: concurrent first and later requests retain their own body, signal and services, sharing one route table", async () => {
+    const routesBefore = vi.mocked(HttpRouter.route).mock.calls.length;
     const route = createRouteDispatcher(
       (ctx) =>
         Effect.gen(function* () {
@@ -1358,6 +1362,49 @@ describe("production HTTP dispatcher", () => {
       );
     }
     expect(await (await runEdge(route(context("/health")))).text()).toBe("health");
+    expect(vi.mocked(HttpRouter.route).mock.calls.length - routesBefore).toBe(7);
+  });
+
+  it("INV-7: waits for an operator route its caller abandoned to settle before the request ends", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let finished = false;
+    const handle = async () => {
+      entered();
+      await held;
+      finished = true;
+      return new Response("operator");
+    };
+    const route = createRouteDispatcher(
+      () => Effect.succeed(null),
+      () => Effect.succeed(null),
+      async () => new Response("health"),
+    );
+    const caller = new AbortController();
+    const ctx = context("/connect/crm", { signal: caller.signal });
+    ctx.opts = { config: { ui: { handle } } } as unknown as RouteContext["opts"];
+    let settled = false;
+    const done = runEdge(route(ctx), { signal: caller.signal }).then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await started;
+    caller.abort(new Error("caller left"));
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    release();
+    await done;
+    expect(finished).toBe(true);
   });
 
   it("INV-4 INV-10: keeps raw prefixes, malformed suffixes, extension methods and public CIMD in their owning routes", async () => {
@@ -1403,6 +1450,8 @@ describe("production HTTP dispatcher", () => {
     try {
       const cases: Array<[string, string, number, string[]]> = [
         ["/health", "PROPFIND", 200, ["ui"]],
+        ["/health", "BREW", 200, ["ui"]],
+        ["/oauth/client-metadata/oauth", "BREW", 405, []],
         ["/health/", "GET", 404, ["ui"]],
         ["/health;tail", "GET", 404, ["ui"]],
         ["/%68ealth", "GET", 404, ["ui"]],
@@ -1477,6 +1526,99 @@ describe("production HTTP dispatcher", () => {
     } finally {
       outbound.mockRestore();
       storageCalls.forEach((spy) => spy.mockRestore());
+      await app.close();
+    }
+  });
+
+  it.each(["cancel", "abort"] as const)(
+    "INV-7: releases a response permit on %s while the response stream's own cancel never settles",
+    async (mode) => {
+      let cancels = 0;
+      const app = createTestConnecta({
+        connectors: [],
+        logger: "silent",
+        maintainers: [{ namespace: "fixture", id: "alice" }],
+        admission: { requests: { concurrency: 1, maxQueueSize: 0, maxDurationMs: 2000 } },
+        auth: {
+          kind: "stream",
+          authorize: () => ({
+            ok: false,
+            response: new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode("slow"));
+                },
+                cancel() {
+                  cancels++;
+                  return new Promise<void>(() => {});
+                },
+              }),
+              { status: 401 },
+            ),
+          }),
+        },
+      });
+      const active = async () =>
+        (
+          (await (await app.fetch(new Request(BASE + "/health"))).json()) as {
+            admission: { requests: { active: number } };
+          }
+        ).admission.requests.active;
+      const caller = new AbortController();
+      try {
+        const response = await app.fetch(new Request(BASE + "/mcp", { signal: caller.signal }));
+        expect(await active()).toBe(1);
+        if (mode === "cancel") void response.body?.cancel("cancelled");
+        else caller.abort(new Error("caller left"));
+        for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(cancels).toBe(1);
+        expect(await active()).toBe(0);
+      } finally {
+        await app.close();
+      }
+    },
+  );
+
+  it("INV-7: releases a permit handed to a queued request in the same turn its caller leaves", async () => {
+    const app = createTestConnecta({
+      connectors: [],
+      logger: "silent",
+      maintainers: [{ namespace: "fixture", id: "alice" }],
+      admission: { requests: { concurrency: 1, maxQueueSize: 1, maxDurationMs: 2000 } },
+      auth: {
+        kind: "stream",
+        authorize: () => ({
+          ok: false,
+          response: new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("slow"));
+              },
+            }),
+            { status: 401 },
+          ),
+        }),
+      },
+    });
+    const admission = async () =>
+      (
+        (await (await app.fetch(new Request(BASE + "/health"))).json()) as {
+          admission: { requests: { active: number; queued: number } };
+        }
+      ).admission.requests;
+    try {
+      const held = await app.fetch(new Request(BASE + "/mcp"));
+      const caller = new AbortController();
+      const queued = app.fetch(new Request(BASE + "/mcp", { signal: caller.signal })).catch(() => undefined);
+      for (let turn = 0; turn < 5 && (await admission()).queued === 0; turn++)
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await admission()).toMatchObject({ active: 1, queued: 1 });
+      void held.body?.cancel();
+      caller.abort(new Error("caller left"));
+      await queued;
+      for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await admission()).toMatchObject({ active: 0, queued: 0 });
+    } finally {
       await app.close();
     }
   });

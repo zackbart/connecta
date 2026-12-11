@@ -14,7 +14,10 @@ import { memoryStorage } from "../src/storage/memory.js";
 import type { OperatorUiContract } from "../src/ui.js";
 import { bindCallback, callbackAuth, consentKey } from "./fixtures/oauth.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
-import { createTestConnecta, fetchTestUiDetails } from "./helpers.js";
+import { createTestConnecta, fetchTestUiDetails, silentLogger } from "./helpers.js";
+import { Registry } from "../src/registry.js";
+import { routeOAuthClientMetadata } from "../src/routes/oauth-client-metadata.js";
+import type { RouteContext } from "../src/routes/shared.js";
 
 const BASE = "https://connecta.example";
 const ISSUER = "https://auth.example";
@@ -300,6 +303,32 @@ describe("downstream OAuth best practice", () => {
       return { status: response.status, headers: [...response.headers].sort(), body: await response.text() };
     };
     expect(await read("private")).toEqual(await read("unknown"));
+    const bob = [{ namespace: "https://identity.test", id: "bob" }];
+    const serve = (members?: typeof bob) =>
+      routeOAuthClientMetadata({
+        path: "/oauth/client-metadata/private",
+        request: new Request(`${BASE}/oauth/client-metadata/private`),
+        opts: {
+          registry: new Registry(
+            [remoteMcp("private", { url: MCP, auth: { type: "oauth" }, ...(members ? { members } : {}) })],
+            {
+              storage: memoryStorage(),
+              logger: silentLogger,
+              publicUrl: BASE,
+              ...(members
+                ? {
+                    connectorMembers: new Map([
+                      ["private", members.map((member) => ({ kind: "human" as const, ...member }))],
+                    ]),
+                  }
+                : {}),
+            },
+          ),
+          config: { publicUrl: BASE, serverInfo: { name: "connecta" } },
+        },
+      } as unknown as RouteContext);
+    expect(serve()?.status).toBe(200);
+    expect(serve(bob)?.status).toBe(404);
   });
 
   it("INV-5 INV-6: uses an issuer-bound static client without registration or stored client secrets", async () => {

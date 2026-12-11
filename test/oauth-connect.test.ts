@@ -6,7 +6,7 @@ import { encryptedCredentialVault } from "../src/credentials.js";
 import { identityStorageKey } from "../src/identity.js";
 import { tagGrantOwner } from "../src/oauth-grant-owner.js";
 import { sha256Hex } from "../src/bytes.js";
-import { oauthConnectKeys } from "../src/storage/keys.js";
+import { oauthConnectKeys, responseCacheKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector } from "../src/types.js";
 import { createTestConnecta, TEST_VAULT_KEY } from "./helpers.js";
@@ -38,8 +38,11 @@ function setup(
     bobAdmin?: boolean;
     bobMember?: boolean;
     hostedSignIn?: boolean;
+    clerkFrontend?: string;
     ui?: boolean;
     sibling?: boolean;
+    hooks?: Partial<Pick<Connector, "verifyCallbackIssuer" | "verifyCallbackParameters" | "consumeAuthError">>;
+    warnings?: string[];
   } = {},
 ) {
   const storage = memoryStorage();
@@ -62,6 +65,7 @@ function setup(
     finishAuth,
     verifyState: async (candidate, ctx) => candidate !== null && candidate === (await ctx.storage.get("state")),
     disconnectAuth: async () => {},
+    ...options.hooks,
   };
   const grant = {};
   const connectors = options.sibling
@@ -80,6 +84,7 @@ function setup(
               token: user,
               userId: user,
               ...(options.hostedSignIn === false ? {} : { signInUrl: "https://accounts.example/sign-in" }),
+              ...(options.clerkFrontend ? { frontendApiUrl: options.clerkFrontend } : {}),
             }),
             activityActorNamespace: "https://clerk.example.test",
           }));
@@ -93,7 +98,15 @@ function setup(
       ...(options.bobMember ? { pools: { team: { tools: ["service"], members: [{ namespace, id: "bob" }] } } } : {}),
       storage,
       publicUrl: BASE,
-      logger: "silent",
+      logger: options.warnings
+        ? {
+            ...silentLogger,
+            warn: (...args: unknown[]) =>
+              void options.warnings!.push(
+                args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "),
+              ),
+          }
+        : "silent",
       ...(options.vault === false ? {} : { vault }),
     });
     deployments.push(deployment);
@@ -209,6 +222,97 @@ it("INV-7 INV-9: a dispatched OAuth callback commits once after its caller abort
   expect(flow.finishAuth).toHaveBeenCalledTimes(1);
   expect((await flow.callback("alice", state)).status).toBe(400);
   expect(flow.finishAuth).toHaveBeenCalledTimes(1);
+});
+
+describe("OAuth callback parameters", () => {
+  const ISS = "https://consent.example";
+  const refused = { status: 400, reason: "invalid_callback" };
+  async function begin(hooks?: NonNullable<Parameters<typeof setup>[2]>["hooks"]) {
+    const flow = setup("clerk", "personal", { ui: false, ...(hooks ? { hooks } : {}) });
+    const { authorizationUrl } = await flow.authorize();
+    const begun = await flow.browser(authorizationUrl, "alice");
+    const state = new URL(begun.headers.get("Location")!).searchParams.get("state")!;
+    const visit = async (query: string) => {
+      const response = await flow.app.fetch(
+        new Request(`${BASE}/oauth/callback/service?${query.replaceAll("{state}", state)}`, {
+          headers: flow.headers("alice"),
+        }),
+      );
+      return { status: response.status, reason: /data-oauth-callback="([a-z_]+)"/.exec(await response.text())?.[1] };
+    };
+    return { flow, visit };
+  }
+
+  it("INV-4: a connector without callback hooks refuses a repeated parameter, any iss, and an error it cannot consume, keeping the consent", async () => {
+    const { flow, visit } = await begin();
+    for (const query of [
+      "code=code&state={state}&state={state}",
+      "code=code&code=other&state={state}",
+      `code=code&state={state}&iss=${ISS}`,
+      "error=access_denied&state={state}",
+    ])
+      expect(await visit(query), query).toEqual(refused);
+    expect(flow.finishAuth).not.toHaveBeenCalled();
+    expect((await visit("code=code&state={state}")).status).toBe(200);
+    expect(flow.finishAuth).toHaveBeenCalledTimes(1);
+  });
+
+  it("INV-6: logs only a standard OAuth error code from a failed exchange, never its text, and invalidates the catalog on success", async () => {
+    const warnings: string[] = [];
+    const flow = setup("clerk", "personal", { ui: false, warnings });
+    const generation = responseCacheKeys.generation("service");
+    const exchange = async () => {
+      const { authorizationUrl } = await flow.authorize();
+      const begun = await flow.browser(authorizationUrl, "alice");
+      await flow.storage.set(generation, "stale catalog");
+      const response = await flow.callback("alice", new URL(begun.headers.get("Location")!).searchParams.get("state")!);
+      return { status: response.status, reason: /data-oauth-callback="([a-z_]+)"/.exec(await response.text())?.[1] };
+    };
+    const detail = "provider-echoed-client-secret";
+    for (const [code, logged] of [
+      [`invalid_grant ${detail}`, false],
+      ["invalid_grant", true],
+    ] as const) {
+      flow.finishAuth.mockRejectedValueOnce(Object.assign(new Error(detail), { code }));
+      warnings.length = 0;
+      expect(await exchange()).toEqual({ status: 500, reason: "exchange_failed" });
+      const log = warnings.join("\n");
+      expect(log).toContain("the authorization code exchange failed");
+      expect(log).not.toContain(detail);
+      expect(log.includes("with OAuth error invalid_grant")).toBe(logged);
+    }
+    expect(await exchange()).toEqual({ status: 200, reason: "connected" });
+    expect(await flow.storage.get(generation)).not.toBe("stale catalog");
+  });
+
+  it("INV-4: reads an error callback only after state and iss verify, and refuses when a callback hook throws", async () => {
+    const consumeAuthError = vi.fn(async () => {});
+    const { flow, visit } = await begin({
+      verifyCallbackIssuer: async (issuer) => {
+        if (issuer === "throw") throw new Error("issuer hook");
+        return issuer === ISS;
+      },
+      verifyCallbackParameters: async (params) => {
+        if (params.has("boom")) throw new Error("parameter hook");
+        return true;
+      },
+      consumeAuthError,
+    });
+    for (const query of [
+      `code=code&state={state}&iss=${ISS}&iss=${ISS}`,
+      `error=access_denied&error=access_denied&state={state}&iss=${ISS}`,
+      "code=code&state={state}&iss=throw",
+      `code=code&state={state}&iss=${ISS}&boom=1`,
+      "error=access_denied&state={state}",
+    ])
+      expect(await visit(query), query).toEqual(refused);
+    expect(consumeAuthError).not.toHaveBeenCalled();
+    expect(flow.finishAuth).not.toHaveBeenCalled();
+    expect(await visit(`error=access_denied&state={state}&iss=${ISS}`)).toMatchObject({ reason: "denied" });
+    expect(consumeAuthError).toHaveBeenCalledTimes(1);
+    expect(await visit(`code=code&state={state}&iss=${ISS}`)).toEqual(refused);
+    expect(flow.finishAuth).not.toHaveBeenCalled();
+  });
 });
 
 it("INV-7: connection starts and callbacks preserve retryable pre-auth refusals without consuming consent", async () => {
@@ -594,12 +698,55 @@ describe("clerk OAuth connection", () => {
     expect(flow.finishAuth).toHaveBeenCalledOnce();
   });
 
+  it("INV-4: an unauthenticated visit without a Clerk sign-in page goes to the operator UI only when one is mounted", async () => {
+    for (const ui of [true, false]) {
+      const flow = setup("clerk", "personal", { ui, hostedSignIn: false, clerkFrontend: "http://clerk.example.test" });
+      const link = await flow.authorize();
+      const visit = await flow.app.fetch(new Request(link.authorizationUrl));
+      if (ui) {
+        expect(visit.status).toBe(302);
+        const target = new URL(visit.headers.get("Location")!, BASE);
+        expect([target.pathname, target.hash]).toEqual(["/connectors/service", "#auth"]);
+        expect(target.searchParams.get("h")).toBe(new URL(link.authorizationUrl).searchParams.get("h"));
+      } else {
+        expect(visit.status).toBe(401);
+      }
+      expect(flow.startAuth).not.toHaveBeenCalled();
+    }
+  });
+
+  it("INV-6: logs a failed start's checked state, never the message its connector returned", async () => {
+    const warnings: string[] = [];
+    const flow = setup("clerk", "personal", { ui: false, warnings });
+    const link = await flow.authorize();
+    flow.startAuth.mockImplementationOnce(
+      async () => ({ state: "error", message: "downstream-refusal-text" }) as never,
+    );
+    const refused = await flow.browser(link.authorizationUrl, "alice");
+    expect(refused.status).toBe(502);
+    expect(warnings.join("\n")).toContain("OAuth start failed");
+    expect(warnings.join("\n")).toContain('"state":"error"');
+    expect(warnings.join("\n")).not.toContain("downstream-refusal-text");
+  });
+
   it("clerk refuses connection without a signing key", async () => {
     const flow = setup("clerk", "personal", { vault: false });
     expect((await flow.authorize()).message).toContain("handoff signing key");
     expect((await flow.browser(`${BASE}/connect/service?h=anything`, "alice")).status).toBe(403);
     expect(flow.startAuth).not.toHaveBeenCalled();
   });
+});
+
+it("INV-4: behind Cloudflare Access, an unauthenticated Clerk visit keeps its refusal, with no sign-in page or operator UI hop", async () => {
+  const flow = setup("clerk", "personal");
+  const link = await flow.authorize();
+  const visit = await flow.app.fetch(new Request(link.authorizationUrl), undefined, {
+    waitUntil() {},
+    access: { aud: "test-app", getIdentity: async () => undefined },
+  });
+  expect(visit.status).toBe(401);
+  expect(visit.headers.get("Location")).toBeNull();
+  expect(flow.startAuth).not.toHaveBeenCalled();
 });
 
 it("requires Clerk or Cloudflare Access rather than a machine bearer", async () => {
