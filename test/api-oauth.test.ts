@@ -2916,6 +2916,46 @@ describe("api() oauth access boundaries", () => {
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
   });
 
+  it("refuses a ctx.oauth.fetch kept past its call as a final call failure, reading no grant and sending nothing", async () => {
+    const provider = fakeProvider();
+    install(provider);
+    const storage = memoryStorage();
+    let kept: ((input: string) => Promise<Response>) | undefined;
+    const connector = api("ccb", {
+      oauth: OAUTH,
+      tools: [
+        {
+          name: "keep",
+          description: "Keep the grant's fetch past the call",
+          annotations: { readOnlyHint: true },
+          handler: async (_args, ctx) => {
+            kept = ctx.oauth!.fetch;
+            return (await ctx.oauth!.fetch(`${API}/me`)).status;
+          },
+        },
+      ],
+    });
+    const registry = makeRegistry([connector], { storage });
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    expect(await connector.callTool("keep", {}, registry.contextFor("ccb", BASE))).toBe(200);
+    const operations: string[] = [];
+    for (const name of ["get", "set", "compareAndSet", "delete"] as const) {
+      const original = storage[name]!.bind(storage) as (...args: unknown[]) => Promise<unknown>;
+      vi.spyOn(storage, name).mockImplementation(async (...args: unknown[]) => {
+        operations.push(name);
+        return original(...args);
+      });
+    }
+    const refused = await kept!(`${API}/me`).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(refused).toBeInstanceOf(ConnectorCallError);
+    expect(refused).toMatchObject({ code: "connector_call_failed", retryable: false });
+    expect(operations).toEqual([]);
+    expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+  });
+
   it.each([200, 401])("cancels the body of a %i answer that arrives after its caller left", async (status) => {
     const provider = fakeProvider();
     install(provider);
