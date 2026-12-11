@@ -260,6 +260,21 @@ describe.skipIf(!inWorkerd)("Worker native resource ownership", () => {
     await h.executor.close?.();
   });
 
+  it("INV-7: hands an executor's unset 50 s deadline to the guest's own timer", async () => {
+    let runner: unknown;
+    const executor = workerModule!.workerExecutor({
+      loader: {
+        load(definition: { modules: Record<string, unknown> }) {
+          runner = definition.modules["connecta-runner.js"];
+          throw new Error("loader stopped after capture");
+        },
+      } as unknown as WorkerLoader,
+    });
+    await expect(executor.execute("async () => 1", [])).rejects.toThrow("loader stopped after capture");
+    expect(runner).toContain("nativeSetTimeout(() => reject(timeoutError), 50000)");
+    await executor.close?.();
+  });
+
   it("INV-6: returns the guest module's startup SyntaxError as the program's result instead of throwing it", async () => {
     const guest = await harness({
       failLoad: new Error(

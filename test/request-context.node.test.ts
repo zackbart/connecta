@@ -1,5 +1,5 @@
 // Node-only: on Workers a waiter resumed inside the request that released its permit throws, so AsyncLocalStorage pins that rule here (#1106).
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Effect, Exit } from "effect";
@@ -147,6 +147,33 @@ describe("a queued connector call", () => {
     expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0, totals: { admitted: 2 } });
   });
 
+  it("INV-7: re-enters its waiting fibers only from inside its own request when another request releases its slot", async () => {
+    const admission = new ConnectorCallAdmissionController("limited", {
+      rules: [{ maxConcurrency: 1, queueTimeoutMs: 60_000 }],
+    });
+    const enter = AsyncResource.prototype.runInAsyncScope;
+    const entries: string[] = [];
+    AsyncResource.prototype.runInAsyncScope = function (this: AsyncResource, ...call: unknown[]) {
+      const owner: unknown = Reflect.apply(enter, this, [() => request.getStore()]);
+      if (owner !== undefined) entries.push(`${String(owner)} entered from ${String(request.getStore())}`);
+      return Reflect.apply(enter, this, call);
+    } as typeof enter;
+    try {
+      const held = await request.run("alice", () =>
+        runEdge(startCallAdmission(admission, { toolName: "read", args: {} })),
+      );
+      const bob = request.run("bob", () => runEdge(startCallAdmission(admission, { toolName: "read", args: {} })));
+      request.run("alice", () => held.release());
+      (await bob).release();
+    } finally {
+      AsyncResource.prototype.runInAsyncScope = enter;
+    }
+    expect(entries).toContain("bob entered from bob");
+    expect(entries.filter((entry) => !["alice entered from alice", "bob entered from bob"].includes(entry))).toEqual(
+      [],
+    );
+  });
+
   describe("garbage collection", () => {
     setFlagsFromString("--expose-gc");
     const gc = runInNewContext("gc") as () => void;
@@ -184,7 +211,7 @@ describe("a queued connector call", () => {
       (await queued).release();
     });
 
-    it("INV-7: lets an unqueued call's arguments be collected only once nothing else holds them", async () => {
+    it("INV-7: reports a queued call's arguments as held while the test still holds them", async () => {
       const admission = new ConnectorCallAdmissionController("limited", {
         rules: [{ maxConcurrency: 1, queueTimeoutMs: 60_000 }],
       });

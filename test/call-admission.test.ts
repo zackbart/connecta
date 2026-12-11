@@ -304,6 +304,38 @@ describe("connector call admission queue", () => {
     held.release();
   });
 
+  it("refuses a queued caller whose partition's budget ran out while it waited", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000);
+      const admission = new ConnectorCallAdmissionController(
+        "limited",
+        policy({
+          maxConcurrency: 1,
+          queueTimeoutMs: 60_000,
+          budget: { kind: "rolling-window", maxCalls: 2, windowMs: 60_000 },
+        }),
+      );
+      const first = await admission.acquire(input);
+      const second = admission.acquire(input);
+      const third = admission.acquire(input).catch((error: unknown) => error);
+      expect(admission.snapshot()).toMatchObject({ active: 1, queued: 2 });
+      vi.setSystemTime(1_100);
+      first.release();
+      const granted = await second;
+      vi.setSystemTime(1_200);
+      granted.release();
+      expect(await third).toMatchObject({ admissionKind: "budget", code: "rate_limited", retryAfterMs: 59_800 });
+      expect(admission.snapshot()).toMatchObject({
+        active: 0,
+        queued: 0,
+        totals: { admitted: 2, queued: 2, rateLimited: 1 },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hands a caller the permit granted before its abort was heard, and leaves the slot to its release", async () => {
     const admission = new ConnectorCallAdmissionController(
       "limited",
