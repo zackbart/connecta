@@ -417,8 +417,7 @@ describe("token slot mutations over HTTP", () => {
           .catch((error: unknown) => error);
       leaving = early;
       await rotate(early.signal);
-      await vi.waitFor(() => expect(lookupReads).toBe(1));
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(lookupReads).toBe(1);
       expect(await base.list("")).toEqual([]);
 
       leaving = late;
@@ -429,27 +428,41 @@ describe("token slot mutations over HTTP", () => {
     }
   });
 
-  it("INV-6: a commit that stalls past the operation window answers 503 with the fixed rotate-again sentence", async () => {
+  it("INV-6: a commit that stalls past the two-second operation window answers 503 with the fixed rotate-again sentence", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const base = memoryStorage();
+    let commits = 0;
     const storage: KVStorage = {
       ...base,
-      compareAndSet: (key, ...rest) =>
-        key === SLOT ? new Promise<boolean>(() => {}) : base.compareAndSet(key, ...rest),
+      compareAndSet: (key, ...rest) => {
+        if (key !== SLOT) return base.compareAndSet(key, ...rest);
+        commits++;
+        return new Promise<boolean>(() => {});
+      },
     };
     const app = tokenApp(storage);
     try {
       const { revision: rev } = await revision(app);
-      const stalled = await app.fetch(
+      let settled = false;
+      const pending = app.fetch(
         mutation("POST", "/ui/access-tokens/simon", {
           body: JSON.stringify({ expect: rev }),
           contentType: "application/json",
         }),
       );
-      expect(await answer(stalled)).toEqual({
+      void pending.finally(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(commits).toBe(1), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await answer(await pending)).toEqual({
         status: 503,
         body: { error: "Rotation outcome unknown: no secret was returned, so rotate again for a replacement" },
       });
     } finally {
+      vi.useRealTimers();
       await app.close();
     }
   });

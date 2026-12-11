@@ -860,7 +860,7 @@ describe("status UI", () => {
     const registry = makeRegistry([connector("broken"), connector("crm")]);
     const withCatalogObservations = registry.withCatalogObservations.bind(registry);
     registry.withCatalogObservations = (id, ...rest) => {
-      if (id === "broken") throw new Error("SENTINEL-defect");
+      if (id === "broken" && rest.length === 2) throw new Error("SENTINEL-defect");
       return withCatalogObservations(id, ...rest);
     };
     const data = await buildUiData(registry, BASE, { name: "connecta", version: "test" });

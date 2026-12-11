@@ -1,9 +1,10 @@
 import type { UiConnector } from "../src/operator-ui/model.js";
 import { z } from "zod";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { accessTokens } from "../src/access-tokens.js";
 import { activityHistory, type ToolCallActivityEvent } from "../src/activity.js";
+import { AGENT_NAMESPACE } from "../src/agent-identity.js";
 import { api } from "../src/connectors/api.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
@@ -574,7 +575,7 @@ describe("operator contract v2 server", () => {
     expect(cell("team-agents")).toEqual({ kind: "personal", connectedMembers: 0, members: 0 });
   });
 
-  it("INV-4: a connector-filtered read discloses only that connector in the config snapshot, overlay and matrix", async () => {
+  it("INV-4: a connector-filtered read narrows the config connectors, classification, config pool tool grants, live rows and matrix to that connector", async () => {
     const { send } = await team();
     const response = await send("alice", "/ui/api/config?connector=mail");
     expect(response.status).toBe(200);
@@ -638,6 +639,105 @@ describe("operator contract v2 server", () => {
         String(passes),
       ).toEqual([passes ? seen : null]);
     }
+  });
+
+  const historyRow = (
+    actor: ToolCallActivityEvent["actor"],
+    extra: Partial<ToolCallActivityEvent> = {},
+  ): ToolCallActivityEvent =>
+    ({
+      schemaVersion: 1,
+      id: "00000000-0000-4000-8000-000000000001",
+      occurredAt: "2026-07-23T12:00:00.000Z",
+      requestId: "request-1",
+      actor,
+      connectorId: "wiki",
+      toolName: "read",
+      address: "wiki.read",
+      source: "call_tool",
+      outcome: "success",
+      durationMs: 1,
+      attempts: 1,
+      serverName: "connecta",
+      serverVersion: "1.0.0",
+      ...extra,
+    }) as ToolCallActivityEvent;
+
+  it("INV-4: a read gate that refuses or fails withholds every last call and agent sighting before any history is listed", async () => {
+    const seen = "2026-07-23T12:00:00.000Z";
+    const gates = {
+      refuses: () => false,
+      throws: () => {
+        throw new Error("SENTINEL-gate");
+      },
+      passes: () => true,
+    };
+    for (const [name, readGate] of Object.entries(gates)) {
+      const storage = memoryStorage();
+      await storage.set(agentObservationKeys.agent("assistant"), seen);
+      let lists = 0;
+      const app = deploy({
+        connectors: [wiki()],
+        auth: people(),
+        maintainers: ["alice"],
+        agents: ["assistant"],
+        accessTokens: accessTokens(storage),
+        activity: activityHistory({
+          store: {
+            record() {},
+            list: async () => {
+              lists++;
+              return { events: [historyRow({ kind: "human", namespace: NAMESPACE, id: "alice" })] };
+            },
+          },
+          readGate,
+        }),
+        storage,
+      });
+      const view = await read(sender(app), "alice");
+      const passes = name === "passes";
+      expect(view.live.activity, name).toBe(passes ? "available" : "forbidden");
+      expect(lists > 0, name).toBe(passes);
+      expect(
+        view.live.connectors.map((row) => row.lastCall),
+        name,
+      ).toEqual([passes ? { at: seen, outcome: "success" } : null]);
+      expect(
+        view.agents.map((agent) => agent.lastSeenAt),
+        name,
+      ).toEqual([passes ? seen : null]);
+    }
+  });
+
+  it("INV-4: an agent's catalog refresh row counts as a sighting, though only calls count as a last call", async () => {
+    const storage = memoryStorage();
+    const app = deploy({
+      connectors: [wiki()],
+      auth: people(),
+      maintainers: ["alice"],
+      agents: ["assistant"],
+      accessTokens: accessTokens(storage),
+      pools: { crew: { tools: ["wiki"], members: ["agent:assistant"] } },
+      activity: activityHistory({
+        store: {
+          record() {},
+          list: async () => ({
+            events: [
+              historyRow({ kind: "access_token", namespace: AGENT_NAMESPACE, id: "assistant" }, {
+                pool: "crew",
+                kind: "catalog_drift",
+                drift: { kind: "catalog_changed", addedTools: 1, removedTools: 0, changedTools: 0 },
+              } as Partial<ToolCallActivityEvent>),
+            ],
+          }),
+        },
+      }),
+      storage,
+    });
+    const view = await read(sender(app), "alice");
+    expect(view.live.activity).toBe("available");
+    expect(view.live.connectors.map((row) => row.lastCall)).toEqual([null]);
+    expect(view.agents.map((agent) => agent.lastSeenAt)).toEqual(["2026-07-23T12:00:00.000Z"]);
   });
 
   it("INV-2: a matrix cell refuses exactly the writes its endpoint refuses, exact write grants included", async () => {
@@ -909,24 +1009,40 @@ describe("cached maintainer admission", () => {
     expect(Date.now() - before).toBeLessThan(3000);
   });
 
-  it("INV-7: answers 503 once the whole build passes five seconds, though each read stays inside its own bound", async () => {
-    const storage = memoryStorage();
-    const members = Array.from({ length: 14 }, (_, index) => `member${index}`);
-    const app = deploy({
-      discovery: { concurrency: 1 },
-      connectors: [notes()],
-      auth: [people()],
-      maintainers: ["alice"],
-      pools: { team: { tools: ["notes"], members } },
-      storage,
-      vault: withMetadata(encryptedCredentialVault(storage, TEST_VAULT_KEY), stalled),
-    });
-    const before = Date.now();
-    const response = await sender(app)("alice", "/ui/api/config?live=cached");
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: "operator metadata could not be read" });
-    expect(Date.now() - before).toBeGreaterThanOrEqual(5_000);
-  }, 30_000);
+  it("INV-7: answers 503 at five seconds once the whole build runs long, though each read stays inside its own bound", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const storage = memoryStorage();
+      const members = Array.from({ length: 14 }, (_, index) => `member${index}`);
+      let reads = 0;
+      const app = deploy({
+        discovery: { concurrency: 1 },
+        connectors: [notes()],
+        auth: [people()],
+        maintainers: ["alice"],
+        pools: { team: { tools: ["notes"], members } },
+        storage,
+        vault: withMetadata(encryptedCredentialVault(storage, TEST_VAULT_KEY), () => {
+          reads++;
+          return stalled();
+        }),
+      });
+      let settled = false;
+      const pending = sender(app)("alice", "/ui/api/config?live=cached");
+      void pending.finally(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(0), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const response = await pending;
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "operator metadata could not be read" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 it("INV-7 INV-8: one legacy session and complete listing per connector per browser load", async () => {
