@@ -2326,6 +2326,37 @@ describe("remoteMcp() dispatched refresh grants", () => {
     });
   });
 
+  it("INV-9: a request scope that needs the refresh another scope is redeeming joins it without reading the refresh's lease", async () => {
+    const backing = await seededStorage();
+    const reads: string[] = [];
+    const storage: KVStorage = {
+      capabilities: backing.capabilities,
+      list: (prefix) => backing.list(prefix),
+      get: (key) => {
+        reads.push(key);
+        return backing.get(key);
+      },
+      set: (key, value, options) => backing.set(key, value, options),
+      delete: (key) => backing.delete(key),
+      compareAndSet: (key, expected, next, options) => backing.compareAndSet(key, expected, next, options),
+    };
+    const server = downstream({
+      current: () => Response.json({ access_token: "access-new", token_type: "Bearer", refresh_token: "refresh-new" }),
+    });
+    const c = connector();
+    const gate = server.gate(2);
+    const scopes = [scope(storage), scope(storage)];
+    const calls = Promise.all(scopes.map((s) => c.listTools(s)));
+    await gate.ready;
+    const redeeming = reads.length;
+    gate.release();
+    expect(await calls).toEqual([[], []]);
+    expect(server.counts).toEqual({ token: 1, register: 0, rejected: 2 });
+    expect(server.redeemed).toEqual(["refresh-old"]);
+    expect(reads.slice(redeeming).filter((key) => key.startsWith("oauth:refresh"))).toEqual([]);
+    await Promise.all(scopes.map((s) => c.closeScope?.(s)));
+  });
+
   it("gives every caller joined on a dead refresh flight the same auth_required", async () => {
     const storage = await seededStorage();
     const server = downstream({ current: () => Response.json({ error: "bad_refresh_token" }) });

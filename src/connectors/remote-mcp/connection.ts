@@ -1,6 +1,3 @@
-// The per-request-scope connection state machine: one connect attempt per
-// scope, credential and OAuth epoch checks before reuse, and a cached catalog
-// served without connecting (INV-10).
 import { routePhrases } from "../../agent-routes.js";
 import { authView } from "../../auth/native-call.js";
 import { authFlow, authCall, authInvoke, authMethod } from "../../auth/native.js";
@@ -53,7 +50,6 @@ import { bestEffort } from "../../failure.js";
 
 type ObservedGrant = { epoch: string; identity?: string };
 
-/** What a pre-connect catalog read already resolved, for the connect it falls back to. */
 export interface Preread {
   credential?: string;
   negotiation?: { digest: string; prior: PriorDiscovery | undefined };
@@ -61,78 +57,36 @@ export interface Preread {
 }
 
 export interface ConnectionState {
-  /**
-   * The request scope's lifetime, closed once, by closeScope, and never
-   * reopened. Closed is terminal: neither a late connect nor a `reset()` can
-   * cache a client into a scope that is already gone, because that client
-   * would have no owner left to close it.
-   */
   scope: Scope.Closeable;
-  /** Shared settlement survives Scope becoming Closed before its finalizers finish. */
   closing: Promise<void> | null;
   readonly cleanup: Set<Promise<void>>;
   readonly defer: ConnectorContext["defer"];
-  /**
-   * The live connection's lifetime, a child of `scope`, taken out when its
-   * provider reads storage or a transport is built. Closing it cancels the
-   * provider and closes that transport — through its client once connected —
-   * and closing `scope` closes it too.
-   */
   lease: Scope.Closeable | null;
   client: Client | null;
   transport: Transport | null;
-  /**
-   * The last complete redacted catalog, retained only for this request scope.
-   *
-   * SDK v2 exposes `toolDefinition` as the public call-time seam for output
-   * validation and header mirroring, replacing the v1 private
-   * `cacheToolMetadata` reach-through.
-   */
   toolDefinitions: Map<string, Tool>;
-  /** Active logical calls prove read safety if a message loses its dispatch. */
   dispatches: Map<CallDispatch, string>;
-  /**
-   * The connect in flight, published before any of it runs so every call
-   * that arrives meanwhile joins it rather than starting a second. Completed
-   * once, by the attempt itself, with the client it connected.
-   */
   connecting: Deferred.Deferred<Client, unknown> | null;
   authRequired: boolean;
   provider: KvOAuthProvider | null;
   connectedGeneration: string | null;
   admittedEpoch: string | null;
-  /**
-   * The provider of the latest connect attempt: the consent it stored, if
-   * any, is the one a start hands out, while its epoch is live.
-   */
   attemptProvider: KvOAuthProvider | null;
-  /**
-   * Digest of the operator-managed credential this scope's client is bound to
-   * — or, while a connect is still in flight, the one that attempt is using.
-   * Null for every other auth shape. Set when the attempt starts rather than
-   * when it succeeds, so a rotation that lands mid-connect is seen by the
-   * waiter that would otherwise ride the rotated-away key. The value itself is
-   * never held here: it lives in the connect attempt's local scope and nowhere
-   * else.
-   */
   credentialDigest: string | null;
 }
 
-/** Retain every abandoned lease release until the final scope close joins it. */
 export function retainCleanup(state: ConnectionState, release: Effect.Effect<unknown, unknown>): Promise<void> {
   const pending = detach(release);
   state.cleanup.add(pending);
   if (state.closing) state.closing = Promise.all([state.closing, pending]).then(() => {});
-  // Register at the release itself as well: a late connect can acquire a
-  // session after the owner's first close has already settled.
   bestEffort(() => state.defer?.(pending));
   void pending.then(() => state.cleanup.delete(pending));
   return pending;
 }
 
-/** Scope.closeUnsafe returns nothing on a second close, even during release. */
 export function closeConnectionScope(state: ConnectionState): Promise<void> {
   if (!state.closing) {
+    // Upstream: https://github.com/Effect-TS/effect/blob/effect%404.1.7/packages/effect/src/internal/effect.ts#L3988-L3991 closeUnsafe marks the scope Closed before its finalizers run, and returns nothing on a second close
     const release = Scope.closeUnsafe(state.scope, Exit.void);
     if (release) retainCleanup(state, release);
     state.closing = (async () => {
@@ -142,7 +96,6 @@ export function closeConnectionScope(state: ConnectionState): Promise<void> {
   return state.closing;
 }
 
-/** One connector's connection states, credential reads and connect attempts. */
 export function remoteMcpConnection(
   rt: RemoteMcpRuntime,
 ): Pick<
@@ -180,32 +133,17 @@ export function remoteMcpConnection(
     principalPolicy,
     credentialAuth,
   } = rt;
-  // Weak keys ensure a completed request does not leave its SDK client,
-  // transport, response bodies, AbortSignals, or connect attempt reachable
-  // from the isolate singleton. Those are request-bound in Cloudflare Workers.
-  // A closed scope keeps its (emptied) entry, so a late or future lookup finds
-  // it closed rather than recreating an ownerless connection under it.
   const states = new WeakMap<object, ConnectionState>();
-  // Post-connect auth checks keep the exact provider that bound this client,
-  // even if another attempt has since replaced the request scope's state.
   const connectedProviders = new WeakMap<Client, KvOAuthProvider>();
   const cacheOwner = {};
   const connectingWaiters = new WeakMap<Deferred.Deferred<Client, unknown>, number>();
-  // Long-lived enough for distinct request scopes in this connector runtime to
-  // join one token redemption. It owns no client, transport, or request state.
   const refreshCoordinatorFor = refreshCoordinatorsByPartition();
 
-  /**
-   * Read this request's credential. Called before every connect and before
-   * trusting any cached client, so an operator's replacement is picked up
-   * without a redeploy. The value stays in the caller's local scope.
-   */
   const readCredential = authMethod((ctx: ConnectorContext, principal?: RequestPrincipal) =>
     authFlow<string>(function* () {
       if (requestAuth) {
         let value: string;
         try {
-          // A fresh frozen input per resolution: one resolver cannot alter another's.
           value = (yield authInvoke(
             forwarding ?? requestAuth,
             "token",
@@ -263,7 +201,6 @@ export function remoteMcpConnection(
         }
       : undefined;
 
-  /** This request scope's entry, open or closed, created on first sight. */
   const entryFor = (ctx: ConnectorContext): ConnectionState => {
     const owner = Context.get(viewServices(ctx), RequestScope);
     const key = owner;
@@ -372,14 +309,8 @@ export function remoteMcpConnection(
     state.connectedGeneration = null;
     state.admittedEpoch = null;
     state.credentialDigest = null;
-    // `scope` is deliberately left as it is — see ConnectionState.
   };
 
-  /**
-   * Forget the live connection and close its lease without waiting. A connect
-   * still in flight is unpublished with it, and sees at its next check that it
-   * has been abandoned.
-   */
   const closeHalf = (state: ConnectionState): void => {
     const lease = state.lease;
     reset(state);
@@ -399,12 +330,6 @@ export function remoteMcpConnection(
           clientName: ctx.oauthClientName,
         }
       : undefined;
-  // Stored keys see a connector's configuration only through the keyed digest,
-  // whole: every configured URL (endpoint, client metadata document, static
-  // client issuer, redirect URI), header values and the static client's secret.
-  // The catalog cache's configuration, partition and sharing are derived the
-  // same way for a connect and for a pre-connect cache read, so both address
-  // exactly the same entries.
   const catalogConfigFor = (ctx: ConnectorContext) =>
     secretDigest(
       ctx,
@@ -434,8 +359,6 @@ export function remoteMcpConnection(
       { source: { storage: provider.storage, key: oauthGrantKeys.grant } },
     );
 
-  // The verdict's key: everything that decides how this connector's handshake
-  // negotiates, through the keyed digest.
   const negotiationKey = (ctx: ConnectorContext, credentialDigest: string | null, epoch: string) =>
     secretDigest(
       ctx,
@@ -458,19 +381,6 @@ export function remoteMcpConnection(
       ]),
     );
 
-  /**
-   * Serve a complete, unexpired cached catalog without connecting. The read
-   * derives the partition a connect would bind — the owner's live OAuth epoch
-   * and tokens, or the digest of this caller's credential — from storage reads
-   * alone: no transport, no handshake, no authorization started and no auth or
-   * capability state changed (INV-10). Only the catalog cache's own complete
-   * entries are served (INV-8); a miss, an expired or `ttlMs: 0` catalog, an
-   * operator-disconnected or token-less grant, or a failed cache read all
-   * return no tools, and the caller connects. A downstream whose stored
-   * negotiation verdict is modern connects without a handshake and reads the
-   * same cache through the SDK, so it skips this read. What was already read
-   * is handed to that connect, so a resolver runs once per listing.
-   */
   const readCatalog = authMethod((ctx: ConnectorContext, use: "list" | "peek") =>
     authFlow<Preread & { tools?: Tool[]; peek?: CatalogPeekEntry }>(function* () {
       const principal = principalPolicy
@@ -494,10 +404,6 @@ export function remoteMcpConnection(
         let identity: CredentialIdentity | undefined;
         let pinnedIdentity: string | undefined;
         if (isOauth) {
-          // Read-only grant snapshots: no in-place sealing, epoch binding or
-          // refresh. Every identity check during cache acceptance re-reads the
-          // grant and refuses unless both the epoch this partition was derived
-          // from and the token digest still hold, as a bound connect would.
           const provider = newProvider(ctx);
           const snapshot = (yield authInvoke(provider, "peekGrant", [])) as { epoch: string; tokens?: OAuthTokens };
           epoch = snapshot.epoch;
@@ -521,7 +427,6 @@ export function remoteMcpConnection(
                     ? ((yield authCall<string>(secretDigest, [ctx, JSON.stringify(current.tokens)])) as string)
                     : undefined;
                 if (digest !== snapshotIdentity) delete preread.oauth;
-                // A distinct value per refusal never matches the listing's identity.
                 return digest ?? `superseded:${crypto.randomUUID()}`;
               }),
             ),
@@ -530,8 +435,6 @@ export function remoteMcpConnection(
         }
         if (opts.versionNegotiation !== "legacy") {
           const digest = (yield authCall(negotiationKey, [ctx, credentialDigest, epoch])) as string;
-          // Both reads only locate cached data. Acceptance and dispatch keep
-          // their fresh generation and credential checks.
           yield authCall(prefetchCatalog, [
             ctx,
             id,
@@ -571,15 +474,9 @@ export function remoteMcpConnection(
     }),
   );
 
-  // A peek is the first half of the listing that may follow it: that listing
-  // takes what the peek read, once, so a discovery that peeks first still reads
-  // its stored entry and runs a credential resolver once. Nothing is taken if
-  // the catalog was invalidated or the credential changed in between, and the
-  // whole hand-off lives and dies with the request scope.
   const peeks = new WeakMap<object, { identity: string; read: Preread & { peek?: CatalogPeekEntry } }>();
   const peekCatalog = authMethod((ctx: ConnectorContext) =>
     authFlow<CatalogPeekEntry | undefined>(function* () {
-      // A connector known to need authorization is never listed from a cache.
       if (stateFor(ctx).authRequired) return undefined;
       const read = (yield authCall(readCatalog, [ctx, "peek"])) as Preread & { peek?: CatalogPeekEntry };
       peeks.set(ctx.requestScope ?? ctx, { identity: retainedCatalogIdentity(ctx), read });
@@ -595,7 +492,6 @@ export function remoteMcpConnection(
         return (yield authCall(readCatalog, [ctx, "list"])) as Preread & { tools?: Tool[] };
       const { peek, ...preread } = handed.read;
       if (!peek || peek.expiresAt <= Date.now()) return preread;
-      // The listing's own view keeps the provenance a direct read would record.
       observeCatalogFetch(ctx, peek.fetchedAt);
       observeCatalogExpiry(
         ctx,
@@ -649,8 +545,6 @@ export function remoteMcpConnection(
         let credentialValue: string | null = null;
         let credentialFramed: string | null = null;
         let credentialDigest: string | null = null;
-        // Only the admitted caller on this operation's context, never an argument.
-        // Refused before the resolver runs, so no token is minted for anyone else.
         const principal = principalPolicy
           ? requestPrincipalFor(
               principalPolicy,
@@ -661,8 +555,6 @@ export function remoteMcpConnection(
         if (credentialAuth || requestAuth) {
           credentialValue = preread?.credential ?? ((yield authCall(readCredential, [ctx, principal])) as string);
           credentialFramed = credentialHeaderValue(rt.framingFor(principal).scheme, credentialValue);
-          // The principal joins the client's identity: another principal never
-          // reuses this client, even if its resolver returns the same token.
           credentialDigest = (yield authCall(secretDigest, [
             ctx,
             principal ? JSON.stringify([principal, credentialValue]) : credentialValue,
@@ -716,12 +608,6 @@ export function remoteMcpConnection(
     }),
   );
 
-  /**
-   * Start this scope's connect attempt, publishing it before any of it runs.
-   * The attempt completes its Deferred itself, and every caller — the one that
-   * started it included — waits on that; nothing awaits the run directly,
-   * which is why handing it to `detach` orphans nothing.
-   */
   const startConnect = (
     ctx: ConnectorContext,
     state: ConnectionState,
@@ -734,22 +620,13 @@ export function remoteMcpConnection(
   ): Deferred.Deferred<Client, unknown> => {
     const attempt = Deferred.makeUnsafe<Client, unknown>();
     state.connecting = attempt;
-    // Published with the attempt, not with its result: a rotation that lands
-    // while this connect is in flight has to be visible to the next caller,
-    // which would otherwise wait on a client bound to the older key.
     state.credentialDigest = credentialDigest;
     detach(
       connect(ctx, state, attempt, credentialValue, credentialFramed, principal, negotiation, observed).pipe(
-        // The connection belongs to this request, without the first waiter's
-        // call/credential/budget authority. Refresh coordinators stay separate.
         Effect.provideService(RequestScope, Context.get(viewServices(ctx), RequestScope)),
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            // Force reset may have abandoned this attempt and installed a new
-            // one in the same request scope. An old completion must not erase
-            // the new attempt and allow a third concurrent connect.
             if (state.connecting === attempt) state.connecting = null;
-            // Last: a Deferred resumes its waiters inside this call.
             Deferred.doneUnsafe(attempt, exit);
           }),
         ),
@@ -768,18 +645,9 @@ export function remoteMcpConnection(
     negotiation: Preread["negotiation"],
     observed: ObservedGrant | undefined,
   ): Effect.Effect<Client, unknown> => {
-    // Force reset, rotation, and teardown all abandon an attempt the same way:
-    // they unpublish it and close the lease it holds, if it holds one yet.
     const owned = () => state.connecting === attempt && !isClosed(state);
     return Effect.gen(function* () {
-      // The transport and its OAuth provider are shared by every call in this
-      // scope. A call's deadline signal is aborted even on success, so retaining
-      // the first caller's signal here would abort its siblings and later calls.
-      // The provider uses the connection's lifetime. Each challenged response
-      // separately binds renewal preparation to the call that initiated it.
       const connectionAbort = new AbortController();
-      // Own cancellation before beginFlow's storage reads.
-      // The lease first owns just the signal, then the transport it creates.
       const lease = Scope.forkUnsafe(state.scope);
       const handshakeAbort = new AbortController();
       const held: { client: Client | null; transport: Transport | null } = {
@@ -795,21 +663,12 @@ export function remoteMcpConnection(
               return rt.closeConnection(held.client, held.transport, ctx.logger);
             }),
           ),
-          // Let session termination use the OAuth fetch wrapper before ending
-          // its lifetime. Local transport close aborts all active MCP fetches.
           Effect.ensuring(Effect.sync(() => connectionAbort.abort())),
         ),
       );
       state.lease = lease;
       return yield* Effect.gen(function* () {
-        // A provider belongs to exactly one connect attempt. A force reset can
-        // abandon that attempt while its transport still holds the provider;
-        // the replacement must never mutate the abandoned provider's epoch.
         const provider = isOauth ? newProvider(ctx, undefined, connectionAbort.signal) : null;
-        // Every OAuth run of this attempt — a 401's refresh or consent, a
-        // step-up — happens inside the SDK, bound to the epoch live now: a
-        // reset meanwhile fails the attempt rather than handing it the next
-        // epoch's grant.
         const genAtStart = provider
           ? observed
             ? provider.bindObservedEpoch(observed.epoch)
@@ -820,9 +679,6 @@ export function remoteMcpConnection(
         if (provider?.isOperatorDisconnectedEpoch(genAtStart)) {
           return yield* Effect.fail(rt.operatorDisconnectedError());
         }
-        // SDK v2 selects its validator by runtime export condition: AJV on
-        // Node and @cfworker/json-schema under workerd. The Workers-safe path
-        // no longer needs Connecta-specific wiring.
         const negotiationDigest = yield* promised(
           authMethod(
             () => authCall(negotiationKey, [ctx, state.credentialDigest, genAtStart]) as Effect.Effect<string, unknown>,
@@ -864,14 +720,10 @@ export function remoteMcpConnection(
           ),
         );
         if (!owned()) return yield* Effect.fail(rt.scopeEndedError());
-        // The generation a refused handshake is about, as it is now. Read from
-        // this connect's memo, so a connect that is not refused costs no I/O.
         const handshakeBinding = yield* promised(
           authMethod(() => authInvoke(cacheOptions, "bindListing", [ctx, { credentialIdentity: undefined }])),
         ).pipe(Effect.catch(() => Effect.succeed(undefined)));
         if (!owned()) return yield* Effect.fail(rt.scopeEndedError());
-        // What the attempt sent, in memory: never the grant as it is by now. A
-        // provider that read no tokens in this epoch sent none and has no catalog.
         const fenceHandshake = authMethod(() =>
           authFlow<void>(function* () {
             let credentialIdentity: string | undefined;
@@ -906,7 +758,6 @@ export function remoteMcpConnection(
                 ...downstreamInputCapabilities(ctx.requestScope ?? ctx),
                 ...(skillsEnabled ? { extensions: { [SKILLS_EXTENSION]: {} } } : {}),
               },
-              // The host owns each sealed continuation; never auto-retry a write.
               inputRequired: { autoFulfill: false },
             },
           );
@@ -942,10 +793,6 @@ export function remoteMcpConnection(
                   { signal: handshakeAbort.signal, ...(prior ? { prior } : {}) },
                 ])) as void;
               } catch (error) {
-                // A server that stopped answering the legacy handshake its
-                // verdict recorded refuses it with a 4xx (a modern-only server
-                // names its versions). Negotiate afresh rather than wait out
-                // the verdict; the handshake is not a write.
                 const refused =
                   prior?.kind === "legacy" &&
                   error instanceof SdkHttpError &&
@@ -990,15 +837,12 @@ export function remoteMcpConnection(
           Effect.mapError((err) =>
             rt.atMcpBoundary(
               ctx,
-              // First, while the runtime's text can still be read for it.
               rt.withoutCredential(ctx, err, credentialValue, credentialFramed),
               "MCP handshake",
               t,
               [ctx.signal, connectionAbort.signal, handshakeAbort.signal],
             ),
           ),
-          // Before the lease closes the signal this write runs under. Waiters see
-          // the failure after it, and it never replaces the refusal.
           Effect.tapError((error) =>
             handshakeBinding && (requiresAuthorization(error) || isAccessRefusal(error))
               ? promised(fenceHandshake).pipe(Effect.catch(() => Effect.void))
@@ -1006,21 +850,11 @@ export function remoteMcpConnection(
           ),
         );
         held.client = c;
-        // A probe deadline can end its scope while connect is still in flight.
-        // The transport is closed immediately by closeScope; if connect wins
-        // that race anyway, close the resulting client rather than resurrecting
-        // a session in the detached state object.
         if (!owned()) return yield* Effect.fail(rt.scopeEndedError());
-        // A force re-auth that landed WHILE we were connecting wiped the
-        // credentials this client just bound to. Discard it rather than cache
-        // a stale-isolate connection.
         if (provider && sentMessage) {
           const generation = yield* promised(
             authMethod(() => authInvoke(provider, "liveEpoch", []) as Effect.Effect<string, unknown>),
           ).pipe(Effect.mapError((error) => (owned() ? error : rt.scopeEndedError())));
-          // closeScope can land while the epoch read is pending, after
-          // connect succeeded but before this client is cached. Discard the
-          // client on that side of the await too.
           if (!owned()) return yield* Effect.fail(rt.scopeEndedError());
           if (generation !== genAtStart) {
             return yield* Effect.fail(
@@ -1033,7 +867,6 @@ export function remoteMcpConnection(
         state.connectedGeneration = genAtStart;
         state.authRequired = false;
         const discover = c.getDiscoverResult();
-        // A modern connection, adopted or just negotiated, rests on the stored verdict.
         const era = discover ? rt.eraRefusals.get(t) : undefined;
         if (era)
           era.refused = () => {
@@ -1057,30 +890,18 @@ export function remoteMcpConnection(
       }).pipe(
         Effect.catchDefect(Effect.fail),
         Effect.catch((err) => {
-          // Close the failed connection through its client, without waiting.
           if (owned()) {
             state.lease = null;
             state.transport = null;
-            // Only a real 401/UnauthorizedError means auth is the problem —
-            // a network error on an oauth connector must surface as "error",
-            // not "auth_required".
             if (requiresAuthorization(err)) state.authRequired = true;
             const release = Scope.closeUnsafe(lease, Exit.void);
             if (release) retainCleanup(state, release);
           } else {
-            // Whoever abandoned this attempt closed the lease already, while
-            // the connect was in flight. A session it acquired after that
-            // close still owes its DELETE.
             retainCleanup(state, rt.closeConnection(held.client, held.transport, ctx.logger));
           }
           if (err instanceof UnauthorizedError) {
             return Effect.fail(carryFailureFacts(err, rt.authRequiredError(ctx)));
           }
-          // Defense in depth for the one error class that can quote the
-          // credential: a runtime refusing the assembled header.
-          // `readCredential` already rejects a value that cannot ride one, so
-          // reaching this is a gap in that check rather than a routine
-          // outcome.
           return Effect.fail(rt.withoutCredential(ctx, err, credentialValue, credentialFramed));
         }),
       );
