@@ -2321,3 +2321,477 @@ describe("INV-5: the output walk's bounds", () => {
     expect(leaf(secrets.redact({ field: nested("public words", 18) }).field)).toEqual([8, "[redacted]"]);
   });
 });
+
+describe("the sent-secret set's methods and exported functions", () => {
+  const CREDENTIAL = "plum-orchid-7731-vessel";
+  const SHORT = "kq7wz";
+  const MARKER = "W3JlZGFjdGVkXQ==";
+  const URL_MARKER = "W3JlZGFjdGVkXQ";
+  type Internals = {
+    project(...args: unknown[]): unknown;
+    checked(parts: string[], ...rest: unknown[]): string[];
+  };
+  const internals = (secrets: SentSecrets) => secrets as unknown as Internals;
+  const load = () => import("../src/sent-secrets.js");
+  const writeOnly = (count: number) => ({
+    type: "object",
+    properties: Object.fromEntries(Array.from({ length: count }, (_, index) => [`p${index}`, { writeOnly: true }])),
+  });
+  const credentialAnd = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    secrets.arguments(Object.fromEntries(values.map((value, index) => [`p${index}`, value])), writeOnly(values.length));
+    return secrets;
+  };
+  const latin = (text: string) => Uint8Array.from(text, (unit) => unit.charCodeAt(0));
+  const utf8 = (text: string) => new TextEncoder().encode(text);
+  const context = (requestScope?: object): ConnectorContext => ({
+    ...connectorContext(),
+    ...(requestScope ? { requestScope } : {}),
+  });
+
+  it("checks serialized wire text under payload rules, short private values included", () => {
+    const secrets = credentialAnd(SHORT);
+    expect(secrets.text(`a ${SHORT} b ${CREDENTIAL} c`)).toBe("a [redacted] b [redacted] c");
+    expect(secrets.redact(`a ${SHORT} b`, "envelope")).toBe(`a ${SHORT} b`);
+  });
+
+  it("walks a body that is not JSON in full, whatever an earlier envelope pass marked", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const walk = vi.spyOn(internals(secrets), "project");
+    const body = "Ordinary diagnostic line.\n".repeat(200);
+    expect(secrets.redact(body, "envelope")).toBe(body);
+    expect(secrets.redact(body, "envelope")).toBe(body);
+    expect(walk).toHaveBeenCalledTimes(1);
+    expect(secrets.serializedAgentOutput(body, false)).toBe(body);
+    expect(secrets.serializedAgentOutput(body, true)).toBe(body);
+    expect(walk).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads a snapshot without invoking an accessor, except an error's diagnostics and its class's accessors, each read once", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const own = vi.fn(() => CREDENTIAL);
+    const inherited = vi.fn(() => CREDENTIAL);
+    class Row {
+      text = "ordinary";
+      get detail() {
+        return inherited();
+      }
+    }
+    const plain = Object.defineProperty({ text: "ordinary" }, "detail", { get: own, enumerable: true });
+    for (const value of [plain, new Row()]) {
+      const copy = secrets.redact(value);
+      expect(copy === value).toBe(false);
+      expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+      expect(Object.getOwnPropertyNames(copy)).toEqual(["text"]);
+    }
+    expect(own).not.toHaveBeenCalled();
+    expect(inherited).not.toHaveBeenCalled();
+
+    const stack = vi.fn(() => `Error: ${CREDENTIAL}\n    at ordinary`);
+    const status = vi.fn(() => `status ${CREDENTIAL}`);
+    class Failure extends Error {
+      get status() {
+        return status();
+      }
+    }
+    const error = new Failure("refused");
+    Object.defineProperty(error, "stack", { get: stack, configurable: true });
+    const copy = secrets.redact(error);
+    expect(copy).toBeInstanceOf(Failure);
+    expect(Object.getOwnPropertyDescriptor(copy, "stack")).toMatchObject({
+      value: "Error: [redacted]\n    at ordinary",
+    });
+    expect(Object.getOwnPropertyDescriptor(copy, "status")).toMatchObject({ value: "status [redacted]" });
+    expect([copy.stack, copy.status, copy.message]).toEqual([
+      "Error: [redacted]\n    at ordinary",
+      "status [redacted]",
+      "refused",
+    ]);
+    expect(stack).toHaveBeenCalledOnce();
+    expect(status).toHaveBeenCalledOnce();
+  });
+
+  it("applies payload rules to every value in values mode, keeping the walked value's keys but checking those of JSON inside a string", () => {
+    const secrets = credentialAnd(SHORT);
+    const key = `k-${CREDENTIAL}`;
+    const value = { [key]: `a ${SHORT} b`, nested: { [key]: 1 }, json: JSON.stringify({ [key]: 1 }) };
+    expect(secrets.redact(value, "values")).toEqual({
+      [key]: "a [redacted] b",
+      nested: { [key]: 1 },
+      json: '{"k-[redacted]":1}',
+    });
+    expect(secrets.redact(value)).toEqual({
+      "k-[redacted]": "a [redacted] b",
+      nested: { "k-[redacted]": 1 },
+      json: '{"k-[redacted]":1}',
+    });
+    expect(secrets.redact(value, "envelope")).toEqual({
+      "k-[redacted]": `a ${SHORT} b`,
+      nested: { "k-[redacted]": 1 },
+      json: '{"k-[redacted]":1}',
+    });
+  });
+
+  it("reports whether payload redaction would change a value, and never for an idle set", () => {
+    const secrets = credentialAnd(SHORT);
+    expect(secrets.changes({ note: `x ${CREDENTIAL}` })).toBe(true);
+    expect(secrets.changes([`x ${SHORT} y`])).toBe(true);
+    expect(secrets.changes({ note: "ordinary" })).toBe(false);
+    expect(new SentSecrets().changes(CREDENTIAL)).toBe(false);
+  });
+
+  it("keeps a minted state whole in every pass and after JSON serialization, and checks any other text holding it", () => {
+    const secrets = credentialAnd(SHORT);
+    const state = `state.${CREDENTIAL}.${SHORT}`;
+    expect(secrets.mintedState(state)).toBe(state);
+    for (const mode of ["payload", "envelope", "values"] as const)
+      expect(secrets.redact({ state }, mode), mode).toEqual({ state });
+    expect(secrets.text(state)).toBe(state);
+    expect(secrets.text(JSON.stringify({ state }))).toBe(JSON.stringify({ state }));
+    expect(JSON.parse(secrets.serializedAgentOutput(JSON.stringify({ state, count: 1 }), true))).toEqual({
+      state,
+      count: 1,
+    });
+    expect(secrets.redact({ state: `${state}.` })).toEqual({ state: "state.[redacted].[redacted]." });
+    expect(secrets.redact({ state: `.${state}` })).toEqual({ state: ".state.[redacted].[redacted]" });
+  });
+
+  it("encodes bytes as base64, or unpadded base64url, and an idle set encodes them unchecked", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const content = Uint8Array.from([0xfb, 0xff, 0xbf, 0xfe]);
+    expect(secrets.encode(content)).toBe("+/+//g==");
+    expect(secrets.encode(content, { url: true })).toBe("-_-__g");
+    expect(new SentSecrets().encode(latin(CREDENTIAL))).toBe(btoa(CREDENTIAL));
+  });
+
+  it("encodes the placeholder for bytes holding a match as byte units, as UTF-8, through base64 they carry, or in their encoding", () => {
+    const unicode = "ä123é567ï9ABñDEF";
+    const cases: [credential: string, content: Uint8Array][] = [
+      [CREDENTIAL, latin(`raw ${CREDENTIAL} .`)],
+      [unicode, utf8(`x${unicode}`)],
+      [CREDENTIAL, latin(btoa(`xy${CREDENTIAL}`))],
+      ["QUJDREVGR0hJSktM", latin("ABCDEFGHIJKL")],
+    ];
+    for (const [credential, content] of cases) {
+      const secrets = new SentSecrets();
+      secrets.add(credential);
+      expect(secrets.encode(content), credential).toBe(MARKER);
+      expect(secrets.encode(content, { url: true }), credential).toBe(URL_MARKER);
+    }
+    const secrets = credentialAnd(SHORT);
+    expect(secrets.encode(latin(`a ${SHORT} b`))).toBe(MARKER);
+  });
+
+  it("checks a cursor's claims: each string under payload rules, its whole text and encoding under the boundary's", () => {
+    const content = (value: unknown) => utf8(typeof value === "string" ? value : JSON.stringify(value));
+    const kept = { [SHORT]: 41, offset: 41, cursor: "page-two" };
+    expect(credentialAnd(SHORT, "41").encode(content(kept))).toBe(MARKER);
+    expect(credentialAnd(SHORT, "41").encode(content(kept), { claims: true })).toBe(btoa(JSON.stringify(kept)));
+    for (const value of [
+      { q: `a ${SHORT} b` },
+      { q: "41" },
+      { a: { b: [`x ${SHORT}`] } },
+      `x ${SHORT} y`,
+      { [CREDENTIAL]: 1 },
+      { n: `x ${CREDENTIAL}` },
+    ])
+      expect(credentialAnd(SHORT, "41").encode(content(value), { claims: true }), JSON.stringify(value)).toBe(MARKER);
+  });
+
+  it("remembers encoded content as clean under payload rules: a cursor's claims always, other content from 4,096 encoded units", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const checked = vi.spyOn(internals(secrets), "checked");
+    const rechecked = (encoded: string) => {
+      checked.mockClear();
+      expect(secrets.redact({ uri: "file:///a", blob: encoded })).toEqual({ uri: "file:///a", blob: encoded });
+      return checked.mock.calls.some(([parts]) => parts.includes(encoded));
+    };
+    const below = secrets.encode(new Uint8Array(3071).fill(0x61), { url: true });
+    expect(below).toHaveLength(4095);
+    expect(rechecked(below)).toBe(true);
+    const at = secrets.encode(new Uint8Array(3072).fill(0x62), { url: true });
+    expect(at).toHaveLength(4096);
+    expect(rechecked(at)).toBe(false);
+    const cursor = secrets.encode(utf8('{"offset":3}'), { url: true, claims: true });
+    expect(rechecked(cursor)).toBe(false);
+  });
+
+  it("checks text pieces joined under payload rules, replacing a match in every piece it touches", () => {
+    const secrets = credentialAnd(SHORT);
+    expect(secrets.parts([`a ${CREDENTIAL.slice(0, 9)}`, `${CREDENTIAL.slice(9)} b`, `c ${SHORT} d`, "plain"])).toEqual(
+      ["a [redacted]", "[redacted] b", "c [redacted] d", "plain"],
+    );
+  });
+
+  it("withholds a bounded read's tail that begins a form, from one shared unit, a longer form around a complete one, or a cut escape", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    expect(secrets.redactOpenTail(`read: ${CREDENTIAL.slice(0, 5)}`)).toBe("read: [redacted]");
+    expect(secrets.redactOpenTail("read: p")).toBe("read: [redacted]");
+    expect(secrets.redactOpenTail("read: q")).toBe("read: q");
+    expect(secrets.redactOpenTail(`read: ${CREDENTIAL} .`)).toBe("read: [redacted] .");
+    expect(secrets.redactOpenTail("note \\u00")).toBe("note [redacted]");
+    expect(secrets.redactOpenTail("note \\")).toBe("note [redacted]");
+    expect(secrets.redactOpenTail("note \\u0041")).toBe("note \\u0041");
+    const nested = new SentSecrets();
+    nested.add("wxyz-mnbvcxzl");
+    nested.arguments({ p0: "wxyz" }, writeOnly(1));
+    expect(nested.redactOpenTail("x wxyz-mn")).toBe("x [redacted]");
+    expect(nested.redact("x wxyz-mn")).toBe("x [redacted]-mn");
+  });
+
+  it("withholds credentials alone for reuse and storage, keeping a request's private arguments", () => {
+    const secrets = credentialAnd("private-argument-55");
+    const value = { a: `x ${CREDENTIAL}`, b: "y private-argument-55" };
+    for (const use of ["reuse", "freeze", "store"] as const)
+      expect(secrets.redactCredentials(value, use), use).toEqual({ a: "x [redacted]", b: "y private-argument-55" });
+    expect(secrets.redact(value)).toEqual({ a: "x [redacted]", b: "y [redacted]" });
+  });
+
+  it("replaces and reports what the outbound check matches in a program's arguments, none of which output keeps", () => {
+    const secrets = credentialAnd("private-argument-55");
+    secrets.identifier("client-identifier-31337");
+    const args = { a: `x ${CREDENTIAL}`, id: "client-identifier-31337", p: "private-argument-55" };
+    expect(secrets.filterCredentials(args)).toEqual({
+      value: { ...args, a: "x plum-orchid-[redacted]" },
+      changed: true,
+    });
+    expect(secrets.redact(args.a)).toBe("x [redacted]");
+    const kept = { id: args.id, p: args.p };
+    expect(secrets.filterCredentials(kept)).toEqual({ value: kept, changed: false });
+    expect(secrets.redact(kept)).toEqual({ id: "[redacted]", p: "[redacted]" });
+    expect(new SentSecrets().filterCredentials(args)).toEqual({ value: args, changed: false });
+  });
+
+  it("freezes a changed copy's plain data and error copies, leaving its binary as it is", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const value = {
+      first: { kept: 1 },
+      error: new Error(`x ${CREDENTIAL}`),
+      text: `x ${CREDENTIAL}`,
+      binary: Uint8Array.from([1, 2]),
+    };
+    const copy = secrets.redactFrozen(value);
+    expect(copy).not.toBe(value);
+    expect([copy, copy.first, copy.error].map((item) => Object.isFrozen(item))).toEqual([true, true, true]);
+    expect([copy.error.message, copy.text]).toEqual(["x [redacted]", "x [redacted]"]);
+    expect(Object.isFrozen(copy.binary)).toBe(false);
+    expect([...copy.binary]).toEqual([1, 2]);
+    copy.binary[0] = 9;
+    expect(copy.binary[0]).toBe(9);
+  });
+
+  it("returns a value whose containers cannot all be frozen, leaving it unmarked", () => {
+    const secrets = new SentSecrets();
+    secrets.add(CREDENTIAL);
+    const walk = vi.spyOn(internals(secrets), "project");
+    const stubborn = () =>
+      new Proxy(
+        { kept: 1 },
+        {
+          preventExtensions() {
+            throw new TypeError("refused");
+          },
+        },
+      );
+    const clean = { stubborn: stubborn() };
+    expect(() => secrets.redactFrozen(clean)).not.toThrow();
+    expect(secrets.redactFrozen(clean)).toBe(clean);
+    expect(walk.mock.calls.filter(([root]) => root === clean)).toHaveLength(2);
+    const echoed = { text: `x ${CREDENTIAL}`, stubborn: stubborn() };
+    let copy: unknown;
+    expect(() => (copy = secrets.redactFrozen(echoed))).not.toThrow();
+    expect(copy).toEqual({ text: "x [redacted]", stubborn: { kept: 1 } });
+  });
+
+  it("gives an upstream request one set, which takes in a set passed for it", async () => {
+    const { sentSecretsForRequest } = await load();
+    const scope = {};
+    const request = sentSecretsForRequest(scope);
+    expect(sentSecretsForRequest(scope)).toBe(request);
+    expect(sentSecretsForRequest({})).not.toBe(request);
+    const passed = new SentSecrets();
+    expect(sentSecretsForRequest({}, passed) === passed).toBe(true);
+    const joined = new SentSecrets();
+    expect(sentSecretsForRequest(scope, joined)).toBe(request);
+    joined.add(CREDENTIAL);
+    expect(request.text(`x ${CREDENTIAL}`)).toBe("x [redacted]");
+  });
+
+  it("joins a nested request's set to its parent's, and counts its credential reads and teardown in the parent's", async () => {
+    const { nestedRequest, sentSecretsForRequest } = await load();
+    const { requestOwner } = await import("../src/runtime/request-scope.js");
+    const parent = {};
+    const child = nestedRequest(parent);
+    expect(child).not.toBe(parent);
+    sentSecretsForRequest(child).add(CREDENTIAL);
+    expect(sentSecretsForRequest(parent).text(`x ${CREDENTIAL}`)).toBe("x [redacted]");
+    for (const work of ["credentialReads", "teardown"] as const) {
+      const end = requestOwner(child)[work].begin();
+      expect(requestOwner(parent)[work].pending, work).toBe(true);
+      end();
+      expect(requestOwner(parent)[work].pending, work).toBe(false);
+    }
+  });
+
+  it("redacts agent output under the boundary's rules, keeping short private values", async () => {
+    const { redactAgentOutput } = await load();
+    const secrets = credentialAnd(SHORT, "private-argument-55");
+    expect(redactAgentOutput(secrets, [`a ${SHORT}`, `b ${CREDENTIAL}`, "c private-argument-55"])).toEqual([
+      `a ${SHORT}`,
+      "b [redacted]",
+      "c [redacted]",
+    ]);
+  });
+
+  it("redacts every operation's result and rejection, each direct call in a fresh scope unless a request supplied one", async () => {
+    const { agentOutputOperations, sentSecretsForRequest } = await load();
+    const create = (scope: object) => ({
+      echo: async (value: string, register = false) => {
+        if (register) sentSecretsForRequest(scope).add(value);
+        return { text: `echo ${value}` };
+      },
+      fail: async (value: string) => {
+        sentSecretsForRequest(scope).add(value);
+        throw new Error(`refused ${value}`);
+      },
+    });
+    const direct = agentOutputOperations(create);
+    expect(await direct.echo(CREDENTIAL, true)).toEqual({ text: "echo [redacted]" });
+    expect(await direct.echo(CREDENTIAL)).toEqual({ text: `echo ${CREDENTIAL}` });
+    await expect(direct.fail(CREDENTIAL)).rejects.toMatchObject({ message: "refused [redacted]" });
+    const scope = {};
+    const scoped = agentOutputOperations(create, scope);
+    await scoped.echo(CREDENTIAL, true);
+    expect(await scoped.echo(CREDENTIAL)).toEqual({ text: "echo [redacted]" });
+  });
+
+  it("registers credential values by field name: identifiers whole only, every other field as a credential", async () => {
+    const { registerCredentialValues } = await load();
+    const values = {
+      applicationId: "appl0420quartzfin",
+      client_id: "cl31337meadowlark",
+      username: "operator.nightjar",
+      publicKey: "pk-ffa9-lanternfish",
+      apiKey: "ak-0099-copperwren-x",
+      clientSecret: "cs-17-harborgale-y",
+    };
+    const secrets = new SentSecrets();
+    registerCredentialValues(secrets, values);
+    registerCredentialValues(secrets, null);
+    for (const field of ["applicationId", "client_id", "username", "publicKey"] as const) {
+      const value = values[field];
+      expect(secrets.text(`x ${value} y`), field).toBe("x [redacted] y");
+      expect(secrets.text(`x ${value.slice(0, -1)} y`), field).toBe(`x ${value.slice(0, -1)} y`);
+    }
+    for (const field of ["apiKey", "clientSecret"] as const) {
+      expect(secrets.text(`x ${values[field].slice(1, 10)} y`), field).toBe("x [redacted] y");
+      expect(secrets.text(`?k=${encodeURIComponent(values[field])}`), field).toBe("?k=[redacted]");
+    }
+  });
+
+  it("redacts what a context's request sent, under payload rules, and encodes and bounds through that set", async () => {
+    const { encodeForAgent, redactBoundedRead, redactSentSecrets, requestSentSecrets, sentSecretsForRequest } =
+      await load();
+    const scope = {};
+    const ctx = context(scope);
+    sentSecretsFor(ctx).add(CREDENTIAL);
+    sentSecretsForRequest(scope).arguments({ p0: SHORT }, writeOnly(1));
+    expect(requestSentSecrets(ctx)).toBe(sentSecretsForRequest(scope));
+    expect(redactSentSecrets(ctx, `a ${CREDENTIAL} b ${SHORT} c`)).toBe("a [redacted] b [redacted] c");
+    expect(encodeForAgent(ctx, `x ${SHORT}`)).toBe(MARKER);
+    expect(encodeForAgent(ctx, Uint8Array.from([0xfb, 0xff]), { url: true })).toBe("-_8");
+    expect(encodeForAgent(ctx, "ordinary")).toBe(btoa("ordinary"));
+    expect(redactBoundedRead(ctx, `x ${SHORT.slice(0, 2)}`)).toBe("x [redacted]");
+    expect(redactBoundedRead(ctx, `x ${CREDENTIAL.slice(0, 4)}`)).toBe("x [redacted]");
+    const bare = context();
+    sentSecretsFor(bare).add(CREDENTIAL);
+    expect(requestSentSecrets(bare)).toBe(sentSecretsForRequest(bare));
+    expect(redactSentSecrets(bare, `x ${CREDENTIAL}`)).toBe("x [redacted]");
+  });
+
+  it("refuses a whole catalog whose tool name a credential changes, and checks the rest for credentials alone", async () => {
+    const { redactCatalog, sentSecretsForRequest } = await load();
+    const scope = {};
+    const ctx = context(scope);
+    sentSecretsFor(ctx).add(CREDENTIAL);
+    sentSecretsForRequest(scope).arguments({ p0: "private-argument-55" }, writeOnly(1));
+    expect(
+      redactCatalog(ctx, [
+        { name: "read", description: `d ${CREDENTIAL} private-argument-55` },
+        { name: "write", description: "ordinary" },
+      ]),
+    ).toEqual([
+      { name: "read", description: "d [redacted] private-argument-55" },
+      { name: "write", description: "ordinary" },
+    ]);
+    let refusal: unknown;
+    try {
+      redactCatalog(ctx, [{ name: "read" }, { name: `t-${CREDENTIAL}` }]);
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(ConnectorCallError);
+    expect(refusal).toMatchObject({
+      code: "connector_call_failed",
+      message: "Downstream catalog contains a tool name that echoes a sent credential; refusing the complete catalog.",
+      retryable: false,
+    });
+    expect(String((refusal as Error).stack)).not.toContain(CREDENTIAL);
+  });
+
+  it("refuses any later pass over an accepted catalog that does not return every tool name in place", async () => {
+    const { assertToolNamesKept } = await load();
+    const tools = [{ name: "read" }, { name: "write" }];
+    expect(() => assertToolNamesKept(tools, [{ name: "read", extra: 1 }, { name: "write" }])).not.toThrow();
+    for (const redacted of [
+      { 0: { name: "read" }, 1: { name: "write" }, length: 2 },
+      [{ name: "read" }],
+      [{ name: "read" }, { name: "write" }, { name: "more" }],
+      [{ name: "write" }, { name: "read" }],
+      [{ name: "read" }, null],
+      [{ name: "read" }, { name: "[redacted]" }],
+    ])
+      expect(() => assertToolNamesKept(tools, redacted), JSON.stringify(redacted)).toThrow(ConnectorCallError);
+  });
+
+  it("registers what a transport sends before the request leaves, and sends it unchanged", async () => {
+    const { sentSecretsFetch } = await load();
+    const ctx = context({});
+    const sent: [RequestInfo | URL, RequestInit | undefined, string][] = [];
+    const response = new Response("ok");
+    const send = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      sent.push([input, init, sentSecretsFor(ctx).text(`x ${CREDENTIAL}`)]);
+      return response;
+    });
+    const init = { headers: { authorization: `Bearer ${CREDENTIAL}` } };
+    expect(await sentSecretsFetch(ctx, send)("https://api.example.com/", init)).toBe(response);
+    expect(sent).toEqual([["https://api.example.com/", init, "x [redacted]"]]);
+  });
+
+  it("warns once, without the value, for the first configured credential shorter than eight units", async () => {
+    const { shortSecretWarning } = await load();
+    const warn = vi.fn();
+    const logger = { ...silentLogger, warn };
+    const check = shortSecretWarning();
+    for (const value of [undefined, "", "12345678"]) check(value, logger);
+    expect(warn).not.toHaveBeenCalled();
+    check("1234567", logger);
+    check("123", logger);
+    expect(warn.mock.calls).toEqual([
+      [
+        "[connecta] Credentials shorter than 8 characters are not redacted from echoes; use longer secrets.",
+        { code: "short_secret_not_redacted" },
+      ],
+    ]);
+    const other = shortSecretWarning();
+    other("x", logger);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+});
