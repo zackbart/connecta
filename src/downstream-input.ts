@@ -384,6 +384,7 @@ export class DownstreamElicitation {
             if (requestState.length > MAX_RELAY_STATE_CHARS)
               return failure("input_required_limit", "The sealed downstream state exceeds 128 KiB.", pending.write);
             sentSecretsForRequest(scope).mintedState(requestState);
+            for (const key of Object.keys(pending.inputRequests)) sentSecretsForRequest(scope).mintedKey(key);
             return sentSecretsForRequest(scope).redact(
               inputRequired({
                 ...(Object.keys(pending.inputRequests).length ? { inputRequests: pending.inputRequests } : {}),

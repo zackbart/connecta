@@ -489,6 +489,7 @@ export class AuthElicitation {
                 content: [{ type: "text", text: JSON.stringify(structuredContent) }],
               };
             }
+            sentSecretsForRequest(self.options.requestScope).mintedKey(INPUT_KEY);
             return inputRequired({
               inputRequests: {
                 [INPUT_KEY]: inputRequired.elicitUrl({

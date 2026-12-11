@@ -1162,6 +1162,7 @@ export class SentSecrets {
   private readonly frames = new Map<string, number>();
   private readonly recipients = new Set<SentSecrets>();
   private readonly mintedStates = new Set<string>();
+  private readonly mintedKeys = new Set<string>();
   /** Encoded content this set already found clean, and whether under payload rules, which
    * cover envelope ones. Cleared whenever the set changes. */
   private memo = new Map<string, boolean>();
@@ -1444,6 +1445,10 @@ export class SentSecrets {
   mintedState(value: string): string {
     this.mintedStates.add(value);
     return value;
+  }
+
+  mintedKey(key: string): void {
+    this.mintedKeys.add(key);
   }
 
   /** Base64, or base64url with `url`, of bytes Connecta returns to an agent. No later pass
@@ -2554,7 +2559,10 @@ export class SentSecrets {
       // A key is checked like any text; an error's toJSON shadow keeps its name, so it shadows.
       // `keepKeys` leaves the walked value's own keys, never those of JSON inside a string.
       const rename = (key: string) =>
-        FRAMING_KEYS.has(key) || (error && key === "toJSON") || (keepKeys && level === 0 && !error)
+        FRAMING_KEYS.has(key) ||
+        this.mintedKeys.has(key) ||
+        (error && key === "toJSON") ||
+        (keepKeys && level === 0 && !error)
           ? key
           : check(seen.keys, key, TEXT);
       const renamed = keys.map(rename);
