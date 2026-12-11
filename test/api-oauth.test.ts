@@ -1896,6 +1896,67 @@ describe("api() oauth early renewal", () => {
     expect(provider.apiAuthorizations).toEqual([]);
   });
 
+  it("INV-9: an invocation whose caller leaves at any read of its early renewal fails with the caller's reason, resumes no work unless its claim was submitted, and hands back no token", async () => {
+    const left = new Error("The caller left.");
+    const leave = async (at: number) => {
+      const base = memoryStorage();
+      const caller = new AbortController();
+      let armed = false;
+      let reads = 0;
+      let claimed = false;
+      let claimedAtLeave: boolean | undefined;
+      const afterLeaving: string[] = [];
+      const storage = new Proxy(base, {
+        get(target, name, receiver) {
+          const value = Reflect.get(target, name, receiver) as unknown;
+          if (typeof value !== "function") return value;
+          return async (...args: unknown[]) => {
+            if (armed && caller.signal.aborted) afterLeaving.push(String(name));
+            const result = (await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)) as unknown;
+            if (armed && name === "compareAndSet" && String(args[0]).includes(":oauth:refresh:")) claimed = true;
+            if (armed && name === "get" && args[0] === grantKey && ++reads === at) {
+              claimedAtLeave = claimed;
+              caller.abort(left);
+            }
+            return result;
+          };
+        },
+      });
+      const provider = fakeProvider();
+      install(provider);
+      const connector = ccb({ tools });
+      const registry = makeRegistry([connector], { storage });
+      await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+      await expiring(storage, Date.now() + 30_000);
+      const ctx = registry.contextFor("ccb", BASE, undefined, { signal: caller.signal });
+      armed = true;
+      const outcome = await runEdge(resolveInvocationAuthEffect(connector, connector.callTool, ctx)).then(
+        () => "authorized",
+        (error: unknown) => error,
+      );
+      armed = false;
+      return { outcome, left: caller.signal.aborted, claimedAtLeave, afterLeaving, provider };
+    };
+    const unclaimed: number[] = [];
+    const claimed: number[] = [];
+    for (let at = 1; at <= 30; at++) {
+      const run = await leave(at);
+      if (!run.left) {
+        expect(run.outcome).toBe("authorized");
+        break;
+      }
+      expect(run.outcome).toBe(left);
+      expect(run.provider.apiAuthorizations).toEqual([]);
+      if (run.claimedAtLeave) claimed.push(at);
+      else {
+        unclaimed.push(at);
+        expect(run.afterLeaving).toEqual([]);
+        expect(refreshes(run.provider)).toBe(0);
+      }
+    }
+    expect({ unclaimed, claimed }).toEqual({ unclaimed: [1, 2, 3, 4, 5, 6, 7], claimed: [8, 9, 10] });
+  });
+
   it("INV-9: renews again when a renewed token expires before a handler's second fetch", async () => {
     const storage = memoryStorage();
     const provider = fakeProvider();
