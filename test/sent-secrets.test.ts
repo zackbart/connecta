@@ -2651,21 +2651,19 @@ describe("the sent-secret output walk", () => {
         return "Uint16Array" as "Uint8Array";
       }
     }
-    class PosingView extends DataView {
-      override get buffer() {
-        return new ArrayBuffer(8);
-      }
-      override get byteOffset() {
-        return 0;
-      }
-      override get byteLength() {
-        return 0;
-      }
-    }
+    const posingView = (buffer: ArrayBuffer, offset: number, length: number) =>
+      Object.setPrototypeOf(
+        new DataView(buffer, offset, length),
+        Object.create(DataView.prototype, {
+          buffer: { get: () => new ArrayBuffer(8) },
+          byteOffset: { get: () => 0 },
+          byteLength: { get: () => 0 },
+        }) as object,
+      ) as DataView;
     const source = Uint8Array.of(9, 0x34, 0x12, 9).buffer;
     for (const value of [
       new Posing(source, 1, 2),
-      new PosingView(source, 1, 2),
+      posingView(source, 1, 2),
       new Uint8Array(source).subarray(1, 3),
       new DataView(source, 1, 2),
       source.slice(1, 3),
