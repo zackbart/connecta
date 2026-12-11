@@ -3147,7 +3147,7 @@ describe("INV-5: discovery shows tool and schema names as listed", () => {
       },
     ],
     [
-      "two property keys that one placeholder would merge",
+      "two property keys that each match",
       {
         inputSchema: {
           type: "object",
