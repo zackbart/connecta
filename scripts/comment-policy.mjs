@@ -550,4 +550,4 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
   return anchors;
 }
 
-export const PENDING = ["src/call-admission.ts", "src/providers/forms/tools.ts", "src/worker.ts"];
+export const PENDING = ["src/providers/forms/tools.ts"];
