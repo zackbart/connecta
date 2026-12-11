@@ -1024,7 +1024,7 @@ describe("remoteMcp() connector", () => {
     expect(counts).toEqual({ connect: 1, close: 1 });
   });
 
-  it("INV-7: a connect whose scope closes during its post-connect generation read stores no verdict and keeps no client", async () => {
+  it("INV-7: a connect whose scope closes during its post-connect generation read stores no verdict and releases its session once", async () => {
     const backing = memoryStorage();
     let generationReads = 0;
     const reading = deferred<void>();

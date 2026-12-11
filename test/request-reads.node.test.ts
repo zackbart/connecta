@@ -15,6 +15,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { DatabaseSync } from "node:sqlite";
 import { WebStandardStreamableHTTPServerTransport, McpServer } from "@modelcontextprotocol/server";
+import { Client } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
@@ -802,6 +803,36 @@ describe("request read memo", () => {
       expect(await collect("unclosed connection")).toBe(true);
       expect(await collect("unclosed peek")).toBe(true);
       expect(connector.id).toBe("down");
+    });
+
+    const connect = Client.prototype.connect;
+    afterEach(() => {
+      Client.prototype.connect = connect;
+    });
+
+    it("INV-7: a closed request that is still referenced keeps none of its connection", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const connector = remoteMcp("down", { url: downstream.url, fetch: downstream.fetch });
+      Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
+        registry.register(this, "closed request's client");
+        return connect.apply(this, args);
+      };
+      const context = { ...connectorContext(), requestScope: {} };
+      await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
+        content: [{ type: "text", text: "x" }],
+      });
+      await connector.closeScope!(context);
+      expect(await collect("closed request's client")).toBe(true);
+      await expect(connector.status!(context)).resolves.toMatchObject({
+        state: "error",
+        message: expect.stringContaining("(ScopeEndedError)"),
+      });
     });
 
     it("INV-7: forgets a collected memo that never closed once another memo reads its store", async () => {
