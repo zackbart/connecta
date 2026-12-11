@@ -1,20 +1,40 @@
 import { api } from "../src/connectors/api.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { gmail } from "../src/providers/gmail/index.js";
+import { encryptedCredentialVault } from "../src/credentials.js";
+import { googleAccount } from "../src/google-account.js";
+import { oauthSealerFor } from "../src/oauth-sealing.js";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "../src/catalog-limits.js";
-import { Registry } from "../src/registry.js";
+import { Registry, resolveMaxResultBytes, splitAddress } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { Connector, KVStorage, ToolDef } from "../src/types.js";
+import type { AuthenticatedIdentity, Connector, ConnectorStatus, KVStorage, Logger, ToolDef } from "../src/types.js";
+import { tagWorkspaceSubject } from "../src/workspace-subject.js";
 import { connectorWith } from "./fixtures/connectors.js";
-import { calcConnector, makeRegistry, silentLogger } from "./helpers.js";
+import { calcConnector, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
+
+function recordingLogger(): { logger: Logger; lines: Array<{ level: string; text: string }> } {
+  const lines: Array<{ level: string; text: string }> = [];
+  const render = (value: unknown): string =>
+    value instanceof Error
+      ? [value.name, value.message, value.stack ?? "", render(value.cause)].join(" ")
+      : typeof value === "string"
+        ? value
+        : (JSON.stringify(value) ?? String(value));
+  const level =
+    (name: string) =>
+    (...args: unknown[]) =>
+      void lines.push({ level: name, text: args.map(render).join(" ") });
+  return { logger: { debug: level("debug"), info: level("info"), warn: level("warn"), error: level("error") }, lines };
+}
 
 describe("Registry construction", () => {
   it("rejects invalid connector ids", () => {
     const bad: Connector = { ...calcConnector, id: "Bad.Id" };
     expect(() => makeRegistry([bad])).toThrow(/Invalid connector id/);
+    expect(() => makeRegistry([{ ...calcConnector, id: "svc|owner" }])).toThrow(/Invalid connector id/);
   });
 
   it("rejects duplicate connector ids", () => {
@@ -83,6 +103,52 @@ describe("Registry construction", () => {
   });
 });
 
+it("splits an address on its first dot, so a tool name may hold dots and a connector id never does", () => {
+  expect(splitAddress("crm.files.read")).toEqual({ connectorId: "crm", toolName: "files.read" });
+  for (const address of ["crm", ".read", "crm.", ""]) expect(splitAddress(address), address).toBeNull();
+});
+
+it("resolves a usable result cap and falls back to the inherited one for any other value", () => {
+  expect(resolveMaxResultBytes(1, 24_000)).toBe(1);
+  expect(resolveMaxResultBytes(undefined, 24_000)).toBe(24_000);
+  for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])
+    expect(resolveMaxResultBytes(value, 24_000), String(value)).toBe(24_000);
+});
+
+it("serves no tool whose name holds a control character", async () => {
+  const registry = makeRegistry([
+    connectorWith({
+      id: "svc",
+      kind: "mcp",
+      tools: [{ name: "read" }, { name: "bad\u0007name" }, { name: "next\u0085line" }, { name: "tab\tname" }],
+      call: async () => null,
+    }),
+  ]);
+  expect((await registry.getTools("svc", BASE)).map(({ name }) => name)).toEqual(["read"]);
+});
+
+it("lists and peeks a catalog only while its x-mcp-header declarations are valid", async () => {
+  const declaring = (id: string, type: string) => {
+    const tools: ToolDef[] = [
+      { name: "read", inputSchema: { type: "object", properties: { region: { type, "x-mcp-header": "Region" } } } },
+    ];
+    return connectorWith({
+      id,
+      kind: "mcp",
+      tools,
+      peekCatalog: async () => ({ tools, fetchedAt: Date.now(), expiresAt: Date.now() + 60_000 }),
+      call: async () => null,
+    });
+  };
+  const registry = makeRegistry([declaring("valid", "string"), declaring("invalid", "object")]);
+  expect((await registry.getTools("valid", BASE)).map(({ name }) => name)).toEqual(["read"]);
+  expect((await registry.peekCatalog("valid", BASE))?.tools()?.map(({ name }) => name)).toEqual(["read"]);
+  await expect(registry.getTools("invalid", BASE)).rejects.toMatchObject({ code: "connector_call_failed" });
+  const peeked = await registry.peekCatalog("invalid", BASE);
+  expect(peeked?.expiresAt).toBeGreaterThan(Date.now());
+  expect(peeked?.tools()).toBeUndefined();
+});
+
 describe("personal OAuth handoffs", () => {
   it("consumes only the expected principal once", async () => {
     const storage = memoryStorage();
@@ -129,6 +195,85 @@ describe("personal OAuth handoffs", () => {
     expect((await registry.oauthCallbackView("calc", "reused-state"))?.principalKey).toBe(winner);
     await registry.storeOAuthHandoff("calc", "reused-state", winner);
     expect((await registry.oauthCallbackView("calc", "reused-state"))?.principalKey).toBe(winner);
+  });
+
+  it("serves a personal OAuth callback a view of only its connector that members do not narrow", async () => {
+    const connector = (id: string, members?: string[]): Connector =>
+      connectorWith({
+        id,
+        kind: "mcp",
+        authScope: "personal",
+        ...(members ? { members } : {}),
+        tools: [],
+        call: async () => null,
+      });
+    const registry = new Registry([connector("notes", ["bob"]), connector("other")], {
+      storage: memoryStorage(),
+      logger: silentLogger,
+      connectorMembers: new Map([["notes", [{ kind: "human", namespace: "test", id: "bob" }]]]),
+    });
+    await registry.storeOAuthHandoff("notes", "state", "alice");
+    const callback = (await registry.oauthCallbackView("notes", "state"))!;
+    expect(callback.principalKey).toBe("alice");
+    expect(callback.registry.listConnectors().map(({ id }) => id)).toEqual(["notes"]);
+    expect(callback.registry.getConnector("notes")?.id).toBe("notes");
+    const alice: AuthenticatedIdentity = {
+      actor: { kind: "human", id: "alice", namespace: "test" },
+      principal: { namespace: "test", id: "alice" },
+      interactive: true,
+    };
+    expect(
+      registry.scoped({ connectorIds: "all", principalKey: "alice", viewer: alice }).getConnector("notes"),
+    ).toBeUndefined();
+  });
+
+  it("shows a connector whose members were never resolved to management only, so an unresolved list never fails open", () => {
+    const notes = connectorWith({ id: "notes", kind: "mcp", members: ["alice"], tools: [], call: async () => null });
+    const alice: AuthenticatedIdentity = {
+      actor: { kind: "human", id: "alice", namespace: "test" },
+      principal: { namespace: "test", id: "alice" },
+      interactive: true,
+    };
+    const visible = (registry: Registry, viewer: AuthenticatedIdentity | "management") =>
+      registry.scoped({ connectorIds: "all", viewer }).getConnector("notes")?.id;
+    const resolved = new Registry([notes], {
+      storage: memoryStorage(),
+      logger: silentLogger,
+      connectorMembers: new Map([["notes", [{ kind: "human", namespace: "test", id: "alice" }]]]),
+    });
+    expect(visible(resolved, alice)).toBe("notes");
+    const unresolved = new Registry([notes], { storage: memoryStorage(), logger: silentLogger });
+    expect(unresolved.connectorMembers("notes")).toEqual([]);
+    expect(visible(unresolved, alice)).toBeUndefined();
+    expect(visible(unresolved, "management")).toBe("notes");
+  });
+
+  it("seals OAuth state for the grant's owning connector and principal: a member opens it, no other account or principal does", async () => {
+    const storage = memoryStorage();
+    const account = (id: string) =>
+      googleAccount(id, {
+        purpose: "Mail",
+        oauth: { clientId: "client-1.apps.googleusercontent.com", clientSecret: "client-secret" },
+        authScope: "personal",
+        products: ["gmail"],
+      });
+    const registry = new Registry([...account("work"), ...account("home")], {
+      storage,
+      logger: silentLogger,
+      credentialVault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
+    });
+    const sealer = (principal: string, id: string) =>
+      oauthSealerFor(registry.personalRegistry(principal).contextFor(id, BASE))!;
+    const sealed = await sealer("alice", "work").seal("grant", "alice-token");
+    expect(await sealer("alice", "work").open("grant", sealed)).toBe("alice-token");
+    expect(await sealer("alice", "work_gmail").open("grant", sealed)).toBe("alice-token");
+    for (const [principal, id] of [
+      ["alice", "home"],
+      ["alice", "home_gmail"],
+      ["bob", "work"],
+      ["bob", "work_gmail"],
+    ] as const)
+      await expect(sealer(principal, id).open("grant", sealed)).rejects.toThrow();
   });
 });
 
@@ -178,6 +323,51 @@ describe("request-local catalogs", () => {
 });
 
 describe("personal registry eviction", () => {
+  it("serves a retained view through its principal's current registry, and admits its calls only through the one it was built on", async () => {
+    const connector: Connector = connectorWith({
+      id: "mine",
+      kind: "mcp",
+      authScope: "personal",
+      callAdmission: { rules: [{ maxConcurrency: 4 }] },
+      tools: [{ name: "read" }],
+      call: async () => null,
+    });
+    const root = new Registry([connector], { storage: memoryStorage(), logger: silentLogger });
+    const retained = root.scoped({ connectorIds: "all", principalKey: "0" });
+    await retained.getTools("mine", BASE);
+    expect(retained.catalogAgeMs("mine")).not.toBeNull();
+    for (let i = 1; i <= 1_024; i++) root.scoped({ connectorIds: "all", principalKey: String(i) });
+    const current = root.scoped({ connectorIds: "all", principalKey: "0" });
+    expect(current.catalogAgeMs("mine")).toBeNull();
+    expect(retained.catalogAgeMs("mine")).toBeNull();
+    await current.getTools("mine", BASE);
+    expect(retained.catalogAgeMs("mine")).not.toBeNull();
+    const input = { toolName: "read", args: {} };
+    await expect(retained.admitCall("mine", input)).rejects.toMatchObject({ admissionKind: "closed" });
+    (await current.admitCall("mine", input)).release();
+    root.closeCallAdmission();
+  });
+
+  it("closes admission in every personal registry, one first built after the close included, and still releases an active permit", async () => {
+    const connector: Connector = connectorWith({
+      id: "mine",
+      kind: "mcp",
+      authScope: "personal",
+      callAdmission: { rules: [{ maxConcurrency: 4 }] },
+      tools: [{ name: "read" }],
+      call: async () => null,
+    });
+    const root = new Registry([connector], { storage: memoryStorage(), logger: silentLogger });
+    const input = { toolName: "read", args: {} };
+    const alice = root.scoped({ connectorIds: "all", principalKey: "alice" });
+    const active = await alice.admitCall("mine", input);
+    root.closeCallAdmission();
+    await expect(alice.admitCall("mine", input)).rejects.toMatchObject({ admissionKind: "closed" });
+    const bob = root.scoped({ connectorIds: "all", principalKey: "bob" });
+    await expect(bob.admitCall("mine", input)).rejects.toMatchObject({ admissionKind: "closed" });
+    active.release();
+  });
+
   it("keeps a personal registry with catalog work in flight, so its refresh cannot outlive an invalidation", async () => {
     const storage = memoryStorage();
     let release!: () => void;
@@ -260,4 +450,166 @@ it("warns without leaking guide text or rejecting weak summaries", () => {
   expect(warn).toHaveBeenCalledTimes(1);
   for (const principalKey of ["alice", "bob"]) root.scoped({ connectorIds: "all", principalKey });
   expect(warn).toHaveBeenCalledTimes(1);
+});
+
+it("names the connector of a weak guide summary at warn and never logs the guide's text at any level", () => {
+  for (const usageGuide of [
+    { content: "# Guide\n\nprivate-content-7f3a9c", summary: "Token private-summary-7f3a9c is configured." },
+    "# private-heading-7f3a9c",
+  ]) {
+    const { logger, lines } = recordingLogger();
+    makeRegistry([{ ...calcConnector, usageGuide }], { logger });
+    expect(lines.filter(({ text }) => text.includes("guide"))).toEqual([
+      {
+        level: "warn",
+        text: 'Connector "calc" guide needs an actionable summary; say when to load it with usageGuide.summary.',
+      },
+    ]);
+    for (const { text } of lines) expect(text).not.toMatch(/private-(content|summary|heading)-7f3a9c/);
+  }
+});
+
+it("flags a guide with neither a paragraph nor a heading, and passes a summary that says when to load it beside its access facts", () => {
+  const flagged = recordingLogger();
+  makeRegistry([{ ...calcConnector, usageGuide: "```\nexample()\n```" }], { logger: flagged.logger });
+  expect(flagged.lines.filter(({ text }) => text.includes("guide needs an actionable summary"))).toHaveLength(1);
+  const passed = recordingLogger();
+  for (const summary of ["Use this token to query invoices.", "Load when the CRM credential scope matters."])
+    makeRegistry([{ ...calcConnector, usageGuide: { content: "# Guide", summary } }], { logger: passed.logger });
+  expect(passed.lines.filter(({ text }) => text.includes("guide needs an actionable summary"))).toEqual([]);
+});
+
+describe("operator log lines quote deployment names", () => {
+  const service = (tools: ToolDef[]): Connector =>
+    connectorWith({ id: "svc", kind: "mcp", description: "Service", tools, call: async () => null });
+
+  it("quotes an unreachable grant as JSON with line and paragraph separators escaped, at warn only", async () => {
+    const { logger, lines } = recordingLogger();
+    const name = 'say "hi"\u2028forged line\u2029end';
+    const registry = makeRegistry([service([{ name: "real" }])], { logger });
+    expect(
+      await registry
+        .scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set([name])]]) })
+        .getTools("svc", BASE),
+    ).toEqual([]);
+    expect(lines).toEqual([
+      {
+        level: "warn",
+        text: 'a pool grants "svc.say \\"hi\\"\\u2028forged line\\u2029end" but connector "svc" lists no such tool; the grant is unreachable',
+      },
+    ]);
+  });
+
+  it("quotes classification overrides by their configured names and never repeats a downstream description", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry(
+      [service([{ name: "update", description: "private-description-7f3a9c", annotations: { readOnlyHint: false } }])],
+      { classification: { svc: { update: "read", 'gone "x"\u2028y': "read" } }, logger },
+    );
+    await registry.getTools("svc", BASE);
+    expect(lines).toEqual([
+      {
+        level: "warn",
+        text: 'classification override "svc.update" to "read" is not applied because the connector declares this tool a write; it stays a write. "read-repeatable" serves it as a read and accepts that hosts may repeat it',
+      },
+      {
+        level: "warn",
+        text: 'classification override "svc.gone \\"x\\"\\u2028y" is dormant because the runtime catalog lists no such tool',
+      },
+    ]);
+  });
+
+  it("escapes C0 control characters in a classification override name, so the warning stays one line", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry([service([{ name: "real" }])], {
+      classification: { svc: { "gone\nwarn forged\r\t\u0000\u001b[2K": "read" } },
+      logger,
+    });
+    await registry.getTools("svc", BASE);
+    expect(lines).toEqual([
+      {
+        level: "warn",
+        text: 'classification override "svc.gone\\nwarn forged\\r\\t\\u0000\\u001b[2K" is dormant because the runtime catalog lists no such tool',
+      },
+    ]);
+  });
+
+  it("warns about an unreachable grant again only once 1,024 newer ones have pushed it out", async () => {
+    const { logger, lines } = recordingLogger();
+    const registry = makeRegistry([service([])], { logger });
+    const grant = (names: string[]) =>
+      registry.scoped({ connectorIds: ["svc"], toolAccess: new Map([["svc", new Set(names)]]) }).getTools("svc", BASE);
+    await grant(Array.from({ length: 1_025 }, (_, index) => `missing_${index}`));
+    expect(lines).toHaveLength(1_025);
+    await grant(["missing_1", "missing_1024"]);
+    expect(lines).toHaveLength(1_025);
+    await grant(["missing_0"]);
+    expect(lines).toHaveLength(1_026);
+    expect(lines.at(-1)!.text).toContain('"svc.missing_0"');
+  });
+});
+
+it("INV-6: rebuilds a connector's own status from its state alone, beside a copy of this registry's catalog observation", async () => {
+  const forged = { state: "fresh", observedAt: "1999-01-01T00:00:00.000Z" };
+  const connector: Connector = {
+    ...connectorWith({
+      id: "svc",
+      kind: "mcp",
+      description: "Service",
+      tools: [{ name: "read" }],
+      call: async () => null,
+    }),
+    status: async () =>
+      ({
+        state: "ok",
+        message: "private-message-7f3a9c",
+        account: "private-account-7f3a9c",
+        catalogAccess: forged,
+        extra: "private-extra-7f3a9c",
+      }) as unknown as ConnectorStatus,
+  };
+  const registry = makeRegistry([connector]);
+  expect(await registry.statusFor("svc", BASE)).toEqual({ state: "ok" });
+  await registry.getTools("svc", BASE);
+  const status = await registry.statusFor("svc", BASE);
+  expect(status).toEqual({ state: "ok", catalogAccess: { state: expect.any(String), observedAt: expect.any(String) } });
+  expect(status.catalogAccess).not.toEqual(forged);
+  const observed = { ...status.catalogAccess };
+  Object.assign(status.catalogAccess!, forged);
+  expect((await registry.statusFor("svc", BASE)).catalogAccess).toEqual(observed);
+});
+
+it("INV-4: shows an agent a mapping Workspace connector only through a pool whose owner is a Workspace address", () => {
+  const mapped = tagWorkspaceSubject(
+    connectorWith({ id: "mail", kind: "mcp", description: "Mail", tools: [], call: async () => null }),
+    () => "alice@org.example",
+  );
+  const fixed = tagWorkspaceSubject(
+    connectorWith({ id: "inbox", kind: "mcp", description: "Inbox", tools: [], call: async () => null }),
+    "inbox@org.example",
+  );
+  const registry = makeRegistry([mapped, fixed]);
+  const agent: AuthenticatedIdentity = {
+    actor: { kind: "access_token", id: "agent:assistant" },
+    subject: { namespace: "connecta:agent", id: "assistant" },
+    agent: "assistant",
+    interactive: false,
+  };
+  const human: AuthenticatedIdentity = { actor: { kind: "human", id: "alice", namespace: "test" }, interactive: true };
+  const visible = (caller: { identity: AuthenticatedIdentity; pool?: string; poolOwner?: string }) => {
+    const view = registry.scoped({ connectorIds: "all", caller: { authenticated: true, ...caller } });
+    return { listed: view.listConnectors().map(({ id }) => id), mail: view.getConnector("mail")?.id };
+  };
+  expect(visible({ identity: agent, pool: "team", poolOwner: "bob@org.example" })).toEqual({
+    listed: ["mail", "inbox"],
+    mail: "mail",
+  });
+  for (const caller of [
+    { identity: agent, pool: "team" },
+    { identity: agent, pool: "team", poolOwner: "bob" },
+    { identity: agent, poolOwner: "bob@org.example" },
+  ])
+    expect(visible(caller), JSON.stringify(caller)).toEqual({ listed: ["inbox"], mail: undefined });
+  for (const caller of [{ identity: human }, { identity: human, pool: "team" }])
+    expect(visible(caller), JSON.stringify(caller)).toEqual({ listed: ["mail", "inbox"], mail: "mail" });
 });

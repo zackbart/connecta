@@ -23,6 +23,7 @@ import { silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { api } from "../src/connectors/api.js";
 import { CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
+import { readStoredCredential } from "../src/credential-reads.js";
 import { d1ActivityStore, d1Storage, type D1DatabaseBinding } from "../src/d1.js";
 import { agentAdmissionFixture, issueAgentToken } from "./helpers/agent-tokens.js";
 import { AccessTokenManager, accessTokens } from "../src/access-tokens.js";
@@ -35,6 +36,8 @@ import { Effect } from "effect";
 import { RequestReads, observeStorageWrites, observedWrite } from "../src/runtime/request-reads.js";
 import { SentSecrets } from "../src/sent-secrets.js";
 import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
+import { resolveCredential, secretSourceMap } from "../src/secret-resolution.js";
+import type { SecretSource } from "../src/secret-source.js";
 import { runEdge } from "../src/runtime/run.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { KVStorage } from "../src/types.js";
@@ -804,6 +807,36 @@ describe("request read memo", () => {
     },
   );
 
+  it("INV-7: a request's secret resolutions are released with the request object", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    const resolved = "sk_bound_9fQ2xL7mZr4Tw";
+    const calls: string[] = [];
+    const source: SecretSource = {
+      id: "fake",
+      title: "Fake store",
+      scheme: "fake",
+      allow: ["team"],
+      check: () => ({ ok: true, vault: "team" }),
+      resolve: async (reference) => (calls.push(reference), resolved),
+    };
+    const stored = { values: {}, bindings: { value: { source: "fake", reference: "fake://team/key" } } };
+    const released = await (async () => {
+      const request = {};
+      const resolve = () =>
+        runEdge(
+          resolveCredential(secretSourceMap([source]), stored, { request, personal: false, config: { label: "Key" } }),
+        );
+      expect(await resolve()).toEqual({ value: resolved });
+      expect(await resolve()).toEqual({ value: resolved });
+      return new WeakRef(request);
+    })();
+    expect(calls).toEqual(["fake://team/key"]);
+    await new Promise((resolve) => setImmediate(resolve));
+    collect();
+    expect(released.deref()).toBeUndefined();
+  });
+
   it("never memoizes a store whose writes it cannot observe", async () => {
     const custom = memoryStorage();
     const { loads, read } = counting(custom);
@@ -816,6 +849,36 @@ describe("request read memo", () => {
       await read(reads, storage, "k");
     }
     expect(loads).toHaveLength(6);
+  });
+
+  it("sends the credential a call reads fresh, and a later status read in that request shows nothing older", async () => {
+    const db = new DatabaseSync(":memory:");
+    const here = d1Storage(countingD1(db, { roundTrips: 0, statements: 0, log: [] }));
+    const elsewhere = new CredentialVault(
+      d1Storage(countingD1(db, { roundTrips: 0, statements: 0, log: [] })),
+      TEST_VAULT_KEY,
+    );
+    await elsewhere.set("crm", "first-secret-123456", "operator");
+    const registry = new Registry(
+      [
+        api("crm", {
+          credential: { label: "Token" },
+          tools: [
+            { name: "read", description: "Read", annotations: { readOnlyHint: true }, handler: async () => ({}) },
+          ],
+        }),
+      ],
+      { storage: here, credentialVault: new CredentialVault(here, TEST_VAULT_KEY), logger: silentLogger },
+    );
+    const request = {};
+    expect((await registry.statusFor("crm", BASE, request)).state).toBe("ok");
+    await elsewhere.set("crm", "second-secret-123456", "operator");
+    expect(await registry.contextFor("crm", BASE, request).credential?.get()).toBe("second-secret-123456");
+    expect((await registry.statusFor("crm", BASE, request)).state).toBe("ok");
+    await elsewhere.delete("crm");
+    expect(await registry.contextFor("crm", BASE, request).credential?.get()).toBeNull();
+    expect((await registry.statusFor("crm", BASE, request)).state).toBe("credential_required");
+    expect((await registry.statusFor("crm", BASE, {})).state).toBe("credential_required");
   });
 });
 
@@ -1062,6 +1125,30 @@ describe("credential reads honor vault overrides", () => {
     );
     expect(await response.text()).toMatch(SAVED);
     expect(sent).toEqual(["first-secret-123456", "rotated-secret-654321"]);
+  });
+
+  it("re-reads the snapshot fresh after a getAll override, so another isolate's save in between never loses its bindings", async () => {
+    const db = new DatabaseSync(":memory:");
+    const isolate = () => d1Storage(countingD1(db, { roundTrips: 0, statements: 0, log: [] }));
+    const other = new CredentialVault(isolate(), TEST_VAULT_KEY);
+    const binding = { apiKey: { source: "fake", reference: "fake://team/crm/api-key" } };
+    let saved = false;
+    class SavingVault extends CredentialVault {
+      override async getAll(connectorId: string, owner?: string) {
+        if (!saved) {
+          saved = true;
+          await other.setBound(connectorId, { email: "bob@example.com" }, binding, "bob", owner);
+        }
+        return super.getAll(connectorId, owner);
+      }
+    }
+    const vault = new SavingVault(isolate(), TEST_VAULT_KEY);
+    await vault.setAll("crm", { email: "alice@example.com", apiKey: "sk_plain_7Vb3nQ8xLp" }, "alice");
+    expect(await readStoredCredential(vault, requestReads({}), "crm", undefined)).toEqual({
+      values: { email: "bob@example.com" },
+      bindings: binding,
+    });
+    expect(saved).toBe(true);
   });
 
   it("still memoizes the built-in vault and sends its stored credential", async () => {

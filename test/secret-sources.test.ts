@@ -1,13 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
 import type { CredentialVault as Vault } from "../src/credential-contract.js";
-import { offersReferences, readStoredCredential } from "../src/credential-reads.js";
+import { credentialReads, offersReferences, readStoredCredential } from "../src/credential-reads.js";
 import { storedCredentialShape } from "../src/credential-rules.js";
 import { checkSecretSource, CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { credentialSaveTestNotice, credentialTestNotice } from "../src/operator-ui/view.js";
+import { observeStorageWrites } from "../src/runtime/request-reads.js";
 import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
 import { runEdge } from "../src/runtime/run.js";
 import { resolveCredential, secretSourceMap } from "../src/secret-resolution.js";
@@ -296,6 +297,8 @@ describe("credential bindings in the vault", () => {
 });
 
 describe("resolving bound credentials", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("sends mixed values and references, resolving each reference once per request and never across requests", async () => {
     const { registry, source } = await boundRegistry({
       connector: crm(async (ctx) => {
@@ -442,6 +445,62 @@ describe("resolving bound credentials", () => {
     expect(source.calls).toEqual([REFERENCE]);
   });
 
+  it("resolves one reference text once per source, never answering one source's binding from another's", async () => {
+    const BACKUP = "sk_backup_3Rt7yU9iOp";
+    const team = fakeSecretSource({ entries: { [REFERENCE]: RESOLVED } });
+    const backup = fakeSecretSource({ id: "backup", title: "Backup store", entries: { [REFERENCE]: BACKUP } });
+    const stored = {
+      values: {},
+      bindings: {
+        email: { source: "fake", reference: REFERENCE },
+        apiKey: { source: "backup", reference: REFERENCE },
+      },
+    };
+    const request = {};
+    const read = () =>
+      runEdge(
+        resolveCredential(secretSourceMap([team, backup]), stored, { request, personal: false, config: CREDENTIAL }),
+      );
+    await expect(read()).resolves.toEqual({ email: RESOLVED, apiKey: BACKUP });
+    await expect(read()).resolves.toEqual({ email: RESOLVED, apiKey: BACKUP });
+    expect(team.calls).toEqual([REFERENCE]);
+    expect(backup.calls).toEqual([REFERENCE]);
+  });
+
+  describe("a resolution's deadline", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it.each([
+      ["the source's own", 1_000],
+      ["the default ten-second", undefined],
+    ] as const)("stops it at %s deadline, and the request never asks again", async (_label, timeoutMs) => {
+      vi.useFakeTimers();
+      const deadline = timeoutMs ?? 10_000;
+      const source = fakeSecretSource({
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        entries: { [REFERENCE]: { hang: true } },
+      });
+      const read = reader(source, {});
+      const outcome = read().then(
+        () => "resolved",
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(source.calls).toEqual([REFERENCE]);
+      expect(source.signals[0]!.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(source.signals[0]!.aborted).toBe(true);
+      const timedOut = {
+        code: "unavailable",
+        retryable: true,
+        message: 'Secret source "Fake store" did not answer for credential field "apiKey" before its deadline.',
+      };
+      await expect(outcome).resolves.toMatchObject(timedOut);
+      await expect(read()).rejects.toMatchObject(timedOut);
+      expect(source.calls).toEqual([REFERENCE]);
+    });
+  });
+
   it("the request ending stops its resolution", async () => {
     const source = fakeSecretSource({ entries: { [REFERENCE]: { hang: true } } });
     const request = {};
@@ -540,6 +599,104 @@ describe("resolving bound credentials", () => {
     await expect(readStoredCredential(vault, requestReads({}), "crm", undefined, true)).rejects.toMatchObject({
       code: "unavailable",
       retryable: true,
+    });
+  });
+
+  it.each([
+    [2, "answers the third read"],
+    [3, "refuses"],
+  ] as const)(
+    "reads a built-in vault's getAll override at most three times between snapshots: %i saves in between %s",
+    async (saves, _verdict) => {
+      let saved = 0;
+      let reads = 0;
+      class SavingVault extends CredentialVault {
+        override async getAll(connectorId: string, owner?: string) {
+          reads++;
+          if (saved < saves) {
+            saved++;
+            await super.setAll(
+              connectorId,
+              { email: "bob@example.com", apiKey: `sk_plain_${saved}Kd9wQ4rTz` },
+              "bob",
+              owner,
+            );
+          }
+          return super.getAll(connectorId, owner);
+        }
+      }
+      const vault = new SavingVault(memoryStorage(), TEST_VAULT_KEY);
+      await vault.setAll("crm", { email: "alice@example.com", apiKey: "sk_plain_7Vb3nQ8xLp" }, "alice");
+      const read = readStoredCredential(vault, requestReads({}), "crm", undefined, true);
+      if (saves === 2)
+        await expect(read).resolves.toEqual({
+          values: { email: "bob@example.com", apiKey: "sk_plain_2Kd9wQ4rTz" },
+          bindings: {},
+        });
+      else await expect(read).rejects.toMatchObject({ code: "unavailable", retryable: true });
+      expect(reads).toBe(3);
+    },
+  );
+
+  it("answers a built-in vault's own reads from the request memo, and calls any read a subclass or instance overrides", async () => {
+    const base = memoryStorage();
+    await new CredentialVault(base, TEST_VAULT_KEY).setBound("crm", STORED.values, STORED.bindings, "alice");
+    await new CredentialVault(base, TEST_VAULT_KEY).setAll("plain", { value: "sk_plain_7Vb3nQ8xLp" }, "alice");
+    const get = vi.fn((key: string) => base.get(key));
+    const storage = observeStorageWrites({ ...base, get }, { storage: base, prefix: "" });
+    const twice = async (vault: Vault) => {
+      const reads = requestReads({});
+      return [
+        await readStoredCredential(vault, reads, "crm", undefined),
+        await readStoredCredential(vault, reads, "crm", undefined),
+      ];
+    };
+
+    expect(await twice(new CredentialVault(storage, TEST_VAULT_KEY))).toEqual([STORED, STORED]);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    get.mockClear();
+    const unbound = new CredentialVault(storage, TEST_VAULT_KEY);
+    Object.defineProperty(unbound, "snapshot", { value: undefined });
+    expect(await twice(unbound)).toEqual([
+      { values: STORED.values, bindings: {} },
+      { values: STORED.values, bindings: {} },
+    ]);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    let overridden = 0;
+    class Snapshotting extends CredentialVault {
+      override async snapshot(connectorId: string, owner?: string) {
+        overridden++;
+        return super.snapshot(connectorId, owner);
+      }
+    }
+    get.mockClear();
+    expect(await twice(new Snapshotting(storage, TEST_VAULT_KEY))).toEqual([STORED, STORED]);
+    expect(overridden).toBe(2);
+    expect(get).toHaveBeenCalledTimes(2);
+
+    const refusing = new CredentialVault(storage, TEST_VAULT_KEY);
+    refusing.snapshot = async () => null;
+    expect(await twice(refusing)).toEqual([null, null]);
+    const withdrawn = new CredentialVault(storage, TEST_VAULT_KEY);
+    Object.defineProperty(withdrawn, "snapshot", { value: undefined });
+    withdrawn.getAll = async () => null;
+    expect(await twice(withdrawn)).toEqual([null, null]);
+    const masked = new CredentialVault(storage, TEST_VAULT_KEY);
+    masked.metadata = async () => null;
+    expect(await credentialReads(masked, requestReads({})).metadata("crm", undefined)).toBeNull();
+    vi.spyOn(CredentialVault.prototype, "snapshot").mockResolvedValue(null);
+    expect(await twice(new CredentialVault(storage, TEST_VAULT_KEY))).toEqual([null, null]);
+    vi.restoreAllMocks();
+    const hiding = new CredentialVault(storage, TEST_VAULT_KEY);
+    hiding.getAll = async () => null;
+    expect(await readStoredCredential(hiding, requestReads({}), "plain", undefined)).toBeNull();
+    expect(
+      await readStoredCredential(new CredentialVault(storage, TEST_VAULT_KEY), requestReads({}), "plain", undefined),
+    ).toEqual({
+      values: { value: "sk_plain_7Vb3nQ8xLp" },
+      bindings: {},
     });
   });
 

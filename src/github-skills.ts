@@ -29,7 +29,9 @@ import { GITHUB_SKILL_SNAPSHOT_TTL_MS, MAX_GITHUB_SKILL_FILE_BYTES, skillSourceK
 export { MAX_GITHUB_SKILL_FILE_BYTES };
 
 /**
- * A GitHub token, or a function the source calls when it contacts GitHub. The function receives a signal that
+ * A GitHub token, or a function that returns one. The source calls the function on every read that finds no fresh
+ * snapshot under the last token the function returned in this process, or under `tokenIdentity` when one is set,
+ * including reads that then serve a stored snapshot without contacting GitHub. The function receives a signal that
  * aborts when the check's deadline passes.
  */
 export type GitHubSkillsToken = string | ((context: { signal: AbortSignal }) => string | Promise<string>);
@@ -95,7 +97,6 @@ const ROW_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RESTORE_AGE_MS = 15 * 24 * 60 * 60 * 1000;
 const MAX_REPAIR_BLOBS = 64;
 
-/** Typed, payload-free reasons a check or sync fails; each is one operator warning code. */
 const WARNING_CODES = [
   "token_unavailable",
   "network",
@@ -138,12 +139,9 @@ interface Pointer {
   readonly revision: string;
   readonly digest: string;
   readonly chunks: number;
-  /** When each manifest chunk was written; its key carries the time. */
   readonly chunkTimes: readonly number[];
   readonly checkedAt: number;
-  /** When the oldest file or chunk this snapshot relies on was written. */
   readonly oldestRow: number;
-  /** Files and chunks found missing or corrupt; the next check refetches them, regardless of `freshFor`. */
   readonly repair?: { readonly blobs: readonly string[]; readonly chunks: boolean; readonly all?: true };
 }
 
@@ -152,7 +150,6 @@ interface ManifestFile {
   readonly blob: string;
   readonly digest: string;
   readonly size: number;
-  /** When the stored row holding the file's bytes was written; its key carries the time. */
   readonly writtenAt: number;
 }
 
@@ -235,7 +232,6 @@ function parseOptions(label: string, options: GitHubSkillsOptions) {
   return { owner, name, path, ref, token, tokenIdentity, freshMs: fresh * 1000 };
 }
 
-/** JSON whose every character is ASCII, so its string length is its UTF-8 byte length. */
 function asciiJson(value: unknown): string {
   return JSON.stringify(value).replace(
     /[\u007f-￿]/g,
@@ -249,7 +245,6 @@ const digestHex = (algorithm: "SHA-1" | "SHA-256", bytes: Uint8Array) =>
     catch: () => failure("storage"),
   }).pipe(Effect.map((digest) => bytesToHex(new Uint8Array(digest))));
 
-/** Git's object id for a blob: SHA-1 over `blob <size>\0` and the bytes. */
 function gitBlobSha(bytes: Uint8Array): Effect.Effect<string, SyncFailure> {
   const header = encoder.encode(`blob ${bytes.length}\0`);
   const framed = new Uint8Array(header.length + bytes.length);
@@ -258,7 +253,6 @@ function gitBlobSha(bytes: Uint8Array): Effect.Effect<string, SyncFailure> {
   return digestHex("SHA-1", framed);
 }
 
-/** The latest time GitHub's rate-limit headers allow the next request, or undefined when they name none. */
 function holdFor(response: Response, now: number): number | undefined {
   const times: number[] = [];
   const retryAfter = response.headers.get("retry-after")?.trim();
@@ -323,10 +317,6 @@ async function readBounded(response: Response, limit: number): Promise<Uint8Arra
   return bytes;
 }
 
-/**
- * One GET to the GitHub REST API. The token goes only to `https://api.github.com`:
- * a redirect is followed only to that origin, and any other target fails the request.
- */
 async function githubGet(
   path: string,
   accept: string,
@@ -406,11 +396,6 @@ function parseTree(value: unknown): { truncated: boolean; entries: TreeEntry[] }
   return { truncated: value.truncated, entries };
 }
 
-/**
- * The skills a recursive tree of the source directory holds: each immediate
- * child directory with a `SKILL.md`, checked against every structural bound
- * before any file is fetched.
- */
 function planSkills(entries: readonly TreeEntry[]): PlannedSkill[] {
   const directories = new Set<string>();
   const contents = new Map<string, TreeEntry[]>();
@@ -455,7 +440,6 @@ function planSkills(entries: readonly TreeEntry[]): PlannedSkill[] {
 
 const MAX_YAML_ALIASES = 100;
 
-/** A value that a JSON round trip returns unchanged. */
 function jsonValue(value: unknown, depth = 0): boolean {
   if (depth > 64) return false;
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
@@ -466,7 +450,6 @@ function jsonValue(value: unknown, depth = 0): boolean {
   return false;
 }
 
-/** Converts parsed YAML maps to plain objects, refusing a non-string or `__proto__` key. */
 function plainValue(value: unknown): unknown {
   if (value instanceof Map) {
     const object: Record<string, unknown> = {};
@@ -479,11 +462,6 @@ function plainValue(value: unknown): unknown {
   return Array.isArray(value) ? value.map(plainValue) : value;
 }
 
-/**
- * A `SKILL.md`'s frontmatter as a YAML 1.2 core-schema parser reads it: one
- * mapping with string keys, no duplicate key, at most 32 KiB and within the
- * parser's alias limits, holding only values a JSON round trip keeps.
- */
 function yamlFrontmatter(document: Uint8Array): Record<string, unknown> | undefined {
   let text: string;
   try {
@@ -575,7 +553,9 @@ function parseManifest(serialized: string): Manifest {
  * child directory of `path` that holds a `SKILL.md` is one skill. Snapshots
  * live in the deployment's storage, so every process and isolate serves the
  * same one; a snapshot is revalidated after `freshFor` seconds by one caller
- * at a time and expires seven days after its last revalidation.
+ * at a time and expires seven days after its last revalidation, or 30 days
+ * after the oldest stored file or manifest chunk it relies on was written if
+ * that is sooner.
  */
 export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSource {
   const label = `githubSkills(${JSON.stringify(String(id))})`;
@@ -587,10 +567,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
   const refPath = config.ref.split("/").map(encodeURIComponent).join("/");
   const configKey = JSON.stringify([config.owner, config.name, config.path, config.ref]);
   let tokenlessPrefix: string | undefined;
-  /**
-   * Per binding (one deployment's vault key), the partition each token digests to and the partition a function
-   * token last resolved to in this process.
-   */
   const bindings = new WeakMap<
     SkillSourceContext["digestSecret"],
     {
@@ -619,7 +595,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
             (binding = { prefixes: new Map(), remembered: undefined, identityPrefix: undefined }),
           );
         const { prefixes } = binding;
-        /** One storage operation. It is uninterruptible, so a deadline waits for it rather than leaving it in flight. */
         const io = <A>(effect: Effect.Effect<A, unknown, Storage>): Effect.Effect<A, SyncFailure> =>
           effect.pipe(
             Effect.provideService(Storage, ctx.storage),
@@ -639,11 +614,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           );
         }
 
-        /**
-         * The storage partition for this source and token: a digest of the repository, path, ref and token, keyed
-         * by the credential vault's storage digest key when there is a token. Nothing stored under one token is
-         * read, reused or served under another.
-         */
         const partitionFor = (token: string | undefined): Effect.Effect<string, SyncFailure> => {
           if (token === undefined)
             return tokenlessPrefix !== undefined
@@ -666,10 +636,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           );
         };
 
-        /**
-         * The storage partition every token of a `tokenIdentity` shares: a digest of the repository, path, ref and
-         * identity, keyed by the credential vault's storage digest key, apart from every per-token partition.
-         */
         const identityPartition = (identity: string): Effect.Effect<string, SyncFailure> => {
           const { identityPrefix } = binding;
           if (identityPrefix !== undefined) return Effect.succeed(identityPrefix);
@@ -732,7 +698,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
         binding.remembered = { token: resolved.success, prefix };
         return yield* partition(prefix, resolved.success);
 
-        /** The partition's snapshot when it is stored, fresh and needs no repair. */
         function freshSnapshot(prefix: string) {
           return Effect.gen(function* () {
             const { pointer } = yield* readPointer(prefix);
@@ -742,7 +707,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           });
         }
 
-        /** The partition's stored snapshot, whatever its age. */
         function storedSnapshot(prefix: string) {
           return Effect.gen(function* () {
             const { pointer } = yield* readPointer(prefix);
@@ -794,11 +758,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           });
         }
 
-        /**
-         * Records on the stored snapshot that a file or its manifest was found missing or corrupt, when the record is
-         * still `pointer`'s snapshot. The record goes stale, so the next skills read checks regardless of `freshFor`
-         * and refetches exactly those rows; nothing is deleted.
-         */
         function markRepair(prefix: string, pointer: Pointer, storage: KVStorage, blob?: string) {
           return Effect.gen(function* () {
             const key = skillSourceKeys.snapshot(prefix);
@@ -856,23 +815,15 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           );
         }
 
-        /** The latest a snapshot record may live: seven days after its check, and never past its oldest row. */
         function recordExpiry(pointer: Pointer) {
           return Math.min(pointer.checkedAt + GITHUB_SKILL_SNAPSHOT_TTL_MS, pointer.oldestRow + ROW_TTL_MS);
         }
 
-        /** Serves, checks or syncs the snapshot of one storage partition. */
         function partition(prefix: string, token: string | undefined): Effect.Effect<SkillSourceSnapshot, SyncFailure> {
           const keys = keysFor(prefix);
-          /**
-           * The output boundary's own checker with this sync's token registered: anything it would rewrite, the
-           * token in any form its encoding lattice recognizes, is refused at intake, so stored content needs no
-           * redaction for the token it was synced with.
-           */
           const intake = token === undefined ? undefined : new SentSecrets();
           intake?.secret(token!);
           const holdsToken = (value: unknown) => intake !== undefined && intake.changes(value);
-          /** A file as a reader is served it: valid UTF-8 as text, anything else as a base64 blob. */
           const served = (bytes: Uint8Array) => {
             try {
               return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
@@ -903,26 +854,17 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
           let lease:
             | { holder: string; value: string; budgetEnd: number; expiresAt: number; renewing: boolean }
             | undefined;
-          /** The stored lease value: the holder and the expiry it last wrote, so every renewal names what it replaces. */
           const leaseValue = (holder: string, expiresAt: number) => `${holder}:${expiresAt}`;
           const leaseExpiry = () =>
             Math.min(Date.now() + LEASE_TTL_MS, ctx.deadlineAt + LEASE_SAFETY_MS + LEASE_MARGIN_MS);
-          /** Synchronous: the request is live, its budget has not ended, and its lease has time left. */
           const withinLease = () =>
             lease !== undefined &&
             !ctx.signal.aborted &&
             Date.now() < Math.min(lease.budgetEnd, lease.expiresAt - LEASE_SAFETY_MS);
-          /** Whether this request still holds the check lease, before its budget ends and storage expires the lease. */
           const leaseHeld = Effect.gen(function* () {
             if (!withinLease()) return false;
             return (yield* io(storageGet(keys.lease))) === lease!.value;
           });
-          /**
-           * Extends the lease while the holder makes progress, once less than half of {@link LEASE_TTL_MS} remains,
-           * so an interrupted holder's lease lapses within that lifetime. One renewal runs at a time, it is a
-           * compare-and-set against the value this holder last wrote, and it is written only when it moves the
-           * expiry later, so a delayed renewal can never shorten the lease. Losing the lease fails the work.
-           */
           const extendLease = Effect.gen(function* () {
             const held = lease;
             if (!held || held.renewing || Date.now() < held.expiresAt - LEASE_TTL_MS / 2) return;
@@ -945,12 +887,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
             held.expiresAt = expiresAt;
           });
 
-          /**
-           * Publishes `next` over the record read as `expected`. It starts only while this request holds the lease
-           * and its deadline has not passed, rechecked immediately before the compare-and-set is dispatched, and the
-           * compare-and-set itself is uninterruptible, so no publish lands after the request returns. A lost race
-           * serves whichever record won.
-           */
           const publish = (expected: string | null, next: Pointer): Effect.Effect<Pointer, SyncFailure> =>
             Effect.gen(function* () {
               if (!(yield* leaseHeld)) return yield* Effect.fail(failure("deadline"));
@@ -975,10 +911,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
             }),
           );
 
-          /**
-           * The source directory's tree, walked one segment at a time so no recursive listing of the repository is
-           * needed. Any tree GitHub reports as truncated fails the check.
-           */
           const directoryTree = (commit: string) =>
             Effect.gen(function* () {
               const object = yield* getJson(`${repoPath}/git/commits/${commit}`);
@@ -995,7 +927,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               return sha as string;
             });
 
-          /** A fetched blob's bytes, checked against its Git SHA and refused when they hold the token in any form. */
           const fetchBlob = (file: { blob: string; size: number }) =>
             get(`${repoPath}/git/blobs/${file.blob}`, RAW_MEDIA, file.size).pipe(
               Effect.flatMap((bytes) =>
@@ -1008,7 +939,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               ),
             );
 
-          /** Stored files by Git blob SHA: the newest row's digest and write time, as its key carries them. */
           const storedFiles = io(storageList(keys.filePrefix)).pipe(
             Effect.map((listed) => {
               const stored = new Map<string, { digest: string; writtenAt: number }>();
@@ -1024,7 +954,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
             }),
           );
 
-          /** Stored rows read in one batch; a row missing or not matching its Git blob SHA reads as absent. */
           const readStored = (entries: readonly (readonly [string, string])[]) =>
             Effect.gen(function* () {
               const values = yield* io(storageGetMany(entries.map(([, key]) => key)));
@@ -1042,13 +971,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               return read;
             });
 
-          /**
-           * Everything a snapshot of `revision` needs except its publish. A stored row in this partition is reused
-           * when it was written within {@link RESTORE_AGE_MS} and is not marked for repair; anything else is fetched
-           * and stored with a {@link ROW_TTL_MS} expiry. A resumed sync reads no stored file body except the
-           * `SKILL.md` documents it did not fetch, and skips manifest chunks already stored for the same manifest.
-           * Anything fetched that contains the token fails the sync before it, or anything derived from it, is stored.
-           */
           const prepare = (commit: string, revision: string, repair: Pointer["repair"]) =>
             Effect.gen(function* () {
               const tree = yield* getTree(`${repoPath}/git/trees/${revision}?recursive=1`);
@@ -1172,22 +1094,8 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               return { manifest, next };
             });
 
-          /**
-           * Checks the revision and syncs it when it changed, when the snapshot needs repair, or when its oldest row
-           * is older than {@link RESTORE_AGE_MS}, in which case every file is fetched and stored again.
-           */
-          /**
-           * The snapshot in service, held in memory before a sync step starts, so a step cut short by time or by the
-           * platform refusing further operations still ends the request by serving it with no further store read.
-           */
           let inService: SkillSourceSnapshot | undefined;
 
-          /**
-           * Checks the revision and syncs it when it changed, when the snapshot needs repair, or when rows it relies
-           * on are older than {@link RESTORE_AGE_MS}. Before a sync step with a snapshot in service, the snapshot is
-           * loaded into memory and, for an unchanged revision, its record renewed. The step then fetches and stores
-           * every pending file within the request's time budget and publishes in the same request.
-           */
           const check = (initialRaw: string | null, pointer: Pointer | undefined) =>
             Effect.gen(function* () {
               let raw = initialRaw;
@@ -1213,11 +1121,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               return published;
             });
 
-          /**
-           * Holds the lease as `holder` and checks: rereads the snapshot and hold first, so a claim made on stale
-           * state serves what is now stored. A failure's hold is stored before the lease is released, and a failed
-           * check serves the record as stored afterwards.
-           */
           const checkUnderLease = (
             holder: string,
             expiresAt: number,
@@ -1266,7 +1169,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               return latest.pointer ? yield* serve(prefix, latest.pointer) : yield* Effect.fail(failed);
             });
 
-          /** Claims the lease for {@link LEASE_TTL_MS}, or the request's deadline if sooner; the expiry when claimed. */
           const claim = (holder: string) =>
             Effect.suspend(() => {
               const expiresAt = leaseExpiry();
@@ -1275,10 +1177,6 @@ export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSou
               ).pipe(Effect.map((claimed) => (claimed ? expiresAt : undefined)));
             });
 
-          /**
-           * With nothing stored and another request syncing, waits for its snapshot, claiming the lease itself if
-           * that request's lease expires first.
-           */
           const awaitPublished = (holder: string): Effect.Effect<SkillSourceSnapshot, SyncFailure> =>
             Effect.gen(function* () {
               while (Date.now() + AWAIT_INTERVAL_MS < budgetEnd) {

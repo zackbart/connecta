@@ -848,6 +848,28 @@ describe("operator contract v2 server", () => {
     expect(connector("mail")).toMatchObject({ authScope: "personal", connection: { state: "auth_required" } });
   });
 
+  it("INV-4: a member's personal credential verification is recorded beside that member's credential alone", async () => {
+    const storage = memoryStorage();
+    const { send } = await team({ storage });
+    for (const user of ["lin", "bob"]) {
+      const saved = await send(user, "/ui/credentials/notes", {
+        method: "PUT",
+        body: JSON.stringify({ values: { workspace: "acme", token: `secret-notes-token-${user}` }, verify: "test" }),
+      });
+      expect(await saved.json()).toMatchObject({ saved: true, verification: { outcome: "ok" } });
+    }
+    const keys = await storage.list("");
+    const credentials = keys.filter((key) => key.endsWith(":conn:notes:credential:v1"));
+    expect(credentials).toEqual(
+      (await Promise.all(["bob", "lin"].map(principalKey)))
+        .map((owner) => `principal:${owner}:conn:notes:credential:v1`)
+        .sort(),
+    );
+    expect(keys.filter((key) => key.includes("verification"))).toEqual(
+      credentials.map((key) => key.replace(":credential:v1", ":verification:v1")),
+    );
+  });
+
   it("INV-4 INV-5: the routes accept exactly the actions manage lists, for every kind", async () => {
     const { send, vault } = await team();
     const bob = await read(send, "bob");

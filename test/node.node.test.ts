@@ -1115,6 +1115,38 @@ it("INV-7: a body-held permit hands native I/O to its queued workerd request", a
   }
 }, 30_000);
 
+it("INV-7: a refused credential save raises no unhandled rejection on workerd that reports one before adoption", async () => {
+  const requireWrangler = createRequire(import.meta.resolve("wrangler"));
+  const { Miniflare, Log, LogLevel, convertV4MiniflareOptions } = requireWrangler("miniflare");
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL("./fixtures/credential-refusal-worker.ts", import.meta.url))],
+    bundle: true,
+    format: "esm",
+    platform: "neutral",
+    conditions: ["workerd", "worker", "browser", "import"],
+    external: ["node:*"],
+    write: false,
+    logLevel: "silent",
+  });
+  const worker = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: true,
+      script: bundle.outputFiles[0]!.text,
+      compatibilityDate: "2025-01-01",
+      compatibilityFlags: ["nodejs_compat", "no_unhandled_rejection_after_microtask_checkpoint"],
+      log: new Log(LogLevel.NONE),
+    }),
+  );
+  try {
+    expect(await (await worker.dispatchFetch("https://connecta.test/")).json()).toEqual({
+      refusals: ['Credential field "value" cannot be empty', "Credential cannot exceed 16384 bytes"],
+      reported: ["adopted after the gap"],
+    });
+  } finally {
+    await worker.dispose();
+  }
+}, 30_000);
+
 it("a rejected waitUntil promise leaves no unhandled rejection and the server keeps serving", async () => {
   const core = createTestConnecta({ connectors: [] });
   const reasons: unknown[] = [];

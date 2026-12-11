@@ -1,4 +1,3 @@
-// Transport-free maintained API provider definitions and construction validation.
 import {
   array,
   assertKnownOptions,
@@ -96,7 +95,6 @@ export const CALL_ADMISSION: Omit<Field<unknown, ConnectorCallAdmissionPolicy | 
     ) {
       throw new ConfigError(`${path} queue settings require maxConcurrency.`);
     }
-    // object() omits undefined children; its resolved type lists every key.
     return policy as ConnectorCallAdmissionPolicy;
   },
 };
@@ -294,19 +292,12 @@ export interface ProviderFactory<O extends ProviderOptions> {
 
 const PROVIDER_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const BLOCK_KEY = /^[a-z][a-z0-9:-]*$/;
-/** A when-block marker, alone on its line. */
 const BLOCK_MARKER = /^<!--\s*(?:when:\s*([a-z][a-z0-9:-]*)|end)\s*-->$/;
 
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "";
 }
 
-/**
- * Render a guide's selected when-blocks, or, with no selection, check them
- * and return their keys. Markers stand alone on their lines and never nest.
- * Removing an unselected block also removes the blank line it leaves, so
- * paragraphs and tight lists keep their spacing.
- */
 function guideBlocks(content: string, selected?: ReadonlySet<string>): { text: string; keys: Set<string> } {
   const keys = new Set<string>();
   const kept: string[] = [];
@@ -335,7 +326,6 @@ function guideBlocks(content: string, selected?: ReadonlySet<string>): { text: s
   return { text: kept.join("\n").trim(), keys };
 }
 
-/** A frozen copy: kit facts are review evidence `providers:generate` reads. */
 function kitFacts(kit: ProviderKitFacts): ProviderKitFacts {
   if (kit.errors && !isConnectorCallErrorCode(kit.errors.unknownId)) {
     throw new Error("Provider kit errors.unknownId must be a ConnectorCallErrorCode.");
@@ -402,7 +392,6 @@ export function defineProvider<O extends ProviderOptions>(definition: ProviderDe
   for (const key of used) {
     if (!blocks?.keys.includes(key)) throw new Error(`${label} skill uses the when-block "${key}" its blocks omit.`);
   }
-  // Freeze definition facts consumed by construction, generation and checks.
   if (typeof definition.create !== "function") {
     throw new Error(`${label} requires a create function.`);
   }
@@ -479,17 +468,9 @@ export function defineProvider<O extends ProviderOptions>(definition: ProviderDe
       }
       return connector;
     });
-  // Build and check tools rely on this definition remaining attached.
   return Object.freeze(Object.assign(factory, { definition: frozen }));
 }
 
-/**
- * Build a maintained provider's connector: refuse unknown options and
- * accessors by path before the builder reads any of them, then stamp the
- * provider onto its description, so the operator surface can say "Stripe"
- * rather than "remote MCP". This is the same construction path defineProvider
- * uses; existing constructors retain their provider-specific option policy.
- */
 function asProvider<O extends ProviderOptions, C extends Connector>(
   provider: string,
   shape: Field<unknown, unknown>,
@@ -497,7 +478,6 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
   options: O,
   build: (id: string, options: O) => C,
 ): C {
-  // The factory a deployment called: "planning-center" is planningCenter().
   const factory = provider.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
   let connector: C;
   try {
@@ -517,9 +497,6 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
   const ownReadOnly = Object.getOwnPropertyDescriptor(connector, "readOnly");
   const ownAccount = Object.getOwnPropertyDescriptor(connector, "account");
   const ownMembers = Object.getOwnPropertyDescriptor(connector, "members");
-  // Keep the receiver of prototype methods (including private fields). When
-  // the description cannot be replaced, inherit the whole connector instead
-  // of copying it: decorators may inherit their id and methods.
   const stamped =
     Object.isExtensible(connector) &&
     (!ownDescribe || ownDescribe.configurable) &&
@@ -528,7 +505,6 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
     (options.members === undefined || !ownMembers || ownMembers.configurable)
       ? connector
       : (Object.create(connector) as C);
-  // An inheriting stamp serves the connector itself, so it keeps its call identity.
   if (stamped !== connector) aliasCallIdentity(stamped, connector);
   if (options.readOnly !== undefined) {
     Object.defineProperty(stamped, "readOnly", { value: options.readOnly, enumerable: true, configurable: true });
@@ -540,8 +516,6 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
       configurable: true,
     });
   }
-  // Every maintained provider honors `members`, whether or not its builder
-  // forwards it to remoteMcp() or api().
   if (options.members !== undefined) {
     Object.defineProperty(stamped, "members", {
       value: Object.freeze([...options.members]),
@@ -560,12 +534,9 @@ function asProvider<O extends ProviderOptions, C extends Connector>(
   return stamped;
 }
 
-/** Keep vendor-specific refusals in one construction-error format. */
 function providerConstructionError(provider: string, id: string, error: unknown): unknown {
   if (!(error instanceof Error)) return error;
   const at = `${provider}(${JSON.stringify(id)})`;
-  // The same helper handles legacy provider validation and shared config
-  // validation. Retain the original error class and the actionable detail.
   const prefix = error.message.startsWith(at) ? at : error.message.startsWith(`${provider}()`) ? `${provider}()` : "";
   const detail = error.message
     .slice(prefix.length)

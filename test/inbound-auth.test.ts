@@ -65,6 +65,75 @@ describe("inbound credential ownership", () => {
     expect(await req.text()).toBe("route body");
   });
 
+  it("INV-4: reads a bearer credential only as one case-free scheme, one space and one token68 value", async () => {
+    const token = "Ab9-._~+/token68==";
+    const seen: (string | null)[] = [];
+    const provider: InboundAuth = {
+      kind: "header",
+      authorize: (req) => {
+        seen.push(req.headers.get("Authorization"));
+        return req.headers.get("Authorization") === `Bearer ${token}`
+          ? { ok: true, userId: "alice" }
+          : { ok: false, response: new Response(null, { status: 401 }) };
+      },
+    };
+    const attempt = (authorization: string) =>
+      authorize(new Request(`${BASE}/mcp`, { headers: { Authorization: authorization } }), BASE, [provider]);
+
+    for (const scheme of ["Bearer", "bearer", "BEARER", "bEaReR"]) {
+      seen.length = 0;
+      expect((await attempt(`${scheme} ${token}`)).ok, scheme).toBe(true);
+      expect(seen).toEqual([`Bearer ${token}`]);
+    }
+    for (const authorization of [
+      `Bearer  ${token}`,
+      `Bearer\t${token}`,
+      `Bearer ${token}, Bearer ${token}`,
+      `Bearer ${token},`,
+      `Bearer ${token};`,
+      `Bearer "${token}"`,
+      `Bearer ${token}=x`,
+      `Bearer =${token}`,
+      `Bearer ${token.replace("token", "to,ken")}`,
+      `Bearer${token}`,
+      `Bearer Bearer ${token}`,
+      `Token ${token}`,
+    ]) {
+      seen.length = 0;
+      const result = await attempt(authorization);
+      expect(result.ok, authorization).toBe(false);
+      if (!result.ok) expect(result.response.status, authorization).toBe(401);
+      expect(seen, authorization).toEqual([]);
+    }
+  });
+
+  it("INV-7: a normalized credential request shares the route's body stream instead of copying or taking it", async () => {
+    const original = new Request(`${BASE}/mcp`, {
+      method: "POST",
+      body: "route body",
+      headers: { Authorization: "bearer explicit", Cookie: "__session=ambient" },
+    });
+    const body = original.body;
+    const bodies: unknown[] = [];
+    const result = await authorize(original, BASE, [
+      {
+        kind: "header",
+        authorize: (req) => {
+          bodies.push(req.body);
+          expect(req).not.toBe(original);
+          expect(req.headers.get("Authorization")).toBe("Bearer explicit");
+          return { ok: true, userId: "alice" };
+        },
+      },
+    ]);
+    expect(result.ok).toBe(true);
+    expect(bodies).toEqual([body]);
+    expect(bodies[0]).toBe(body);
+    expect(original.body).toBe(body);
+    expect(original.bodyUsed).toBe(false);
+    expect(await original.text()).toBe("route body");
+  });
+
   it("INV-4: never falls back from a recognized invalid machine credential to an ambient Access human", async () => {
     const machine = accessTokens(memoryStorage()).auth;
     const result = await authorize(request("/mcp", "cta_bad"), BASE, [machine, cloudflareAccessAuth()], context);
