@@ -36,13 +36,13 @@ const statusLocked = store.locked === true;
 const readLocked = store.locked === true || store.locked === "read";
 const loaded = (vault) => vault.error === undefined;
 
-// https://github.com/anomalyco/deadbolt/blob/a19243af/crates/proto/src/daemon/reference.rs#L26 trims with Rust's str::trim
+// Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/proto/src/daemon/reference.rs#L26 a reference is trimmed with Rust's str::trim
 const RUST_WHITESPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
 const rustTrim = (text) => text.replace(new RegExp(`^${RUST_WHITESPACE}+|${RUST_WHITESPACE}+$`, "gu"), "");
 const debugQuoted = (text) => JSON.stringify(text);
 
-// https://github.com/anomalyco/deadbolt/blob/a19243af/crates/engine/src/state.rs#L569-L581 and #L786-L802:
-// an unavailable vault has no name to match, only its id
+// Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/engine/src/state.rs#L569-L581 an unavailable vault has no name to match, only its id
+// Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/engine/src/state.rs#L786-L802 an exact name wins; otherwise a query of 4+ characters matches id prefixes
 function selectVault(query) {
   const named = readVaults.filter((vault) => loaded(vault) && vault.name === query);
   if (named.length > 0) return named;
@@ -50,7 +50,7 @@ function selectVault(query) {
   return query.length >= 4 ? readVaults.filter((vault) => vault.id.startsWith(prefix)) : [];
 }
 
-// https://github.com/anomalyco/deadbolt/blob/a19243af/crates/cli/src/main.rs#L1234-L1274
+// Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/cli/src/main.rs#L1234-L1274 quick unlock is skipped for --passphrase-stdin, DEADBOLT_PASSPHRASE or SSH_CONNECTION
 function quickUnlock() {
   if (passphraseStdin || process.env.DEADBOLT_PASSPHRASE !== undefined || process.env.SSH_CONNECTION !== undefined) {
     return false;
@@ -60,10 +60,10 @@ function quickUnlock() {
   return true;
 }
 
-// https://github.com/anomalyco/deadbolt/blob/a19243af/crates/core/src/totp.rs#L138-L150
+// Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/core/src/totp.rs#L138-L150 a code is zero-padded to exactly the secret's digits
 const otpCode = (digits) => "7".repeat(digits);
 
-// https://github.com/anomalyco/deadbolt/blob/a19243af/crates/cli/src/main.rs#L671-L680 prints `error: {error:#}`
+// Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/cli/src/main.rs#L671-L680 a failure prints `error: {error:#}` on stderr
 const fail = (message, code = 1) => {
   process.stderr.write(`error: ${message}\n`);
   process.exit(code);
@@ -74,7 +74,7 @@ const isPassiveStatus = argv.length === 4 && argv.slice(0, 4).join(" ") === "deb
 if (argv.length === 1 && argv[0] === "--version") {
   process.stdout.write("deadbolt 0.0.0-fake\n");
 } else if (isPassiveStatus) {
-  // https://github.com/anomalyco/deadbolt/blob/a19243af/crates/cli/src/debug.rs#L80-L119
+  // Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/cli/src/debug.rs#L80-L119 status --json exits 1 with only running, socket and log when no daemon runs
   const sequence = Array.isArray(store.status) ? store.status : [store.status ?? "ok"];
   const outcome = sequence[Math.min(counter("status"), sequence.length - 1)];
   const where = { socket: join(home, "daemon.sock"), log: join(home, "daemon.log") };
@@ -121,7 +121,7 @@ if (argv.length === 1 && argv[0] === "--version") {
     say("usage");
     process.exit(2);
   }
-  // https://github.com/anomalyco/deadbolt/blob/a19243af/crates/cli/src/secrets.rs#L190-L207 starts the daemon first
+  // Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/cli/src/secrets.rs#L190-L207 read starts the daemon before it resolves
   if (store.daemon === false) writeFileSync(join(home, "started"), "");
   const reference = rustTrim(argv[3]);
   if (readLocked && !quickUnlock()) fail(`${CANARY_OF(store)} the store is locked`, 3);
@@ -134,7 +134,8 @@ if (argv.length === 1 && argv[0] === "--version") {
   if (selected.length > 1) fail(`${query} matches several vaults; use the vault id`);
   const vault = selected[0];
   if (!loaded(vault)) fail(`vault ${vault.id} is unavailable: ${vault.error}; its stored entries are retained`);
-  // https://github.com/anomalyco/deadbolt/blob/a19243af/crates/engine/src/secrets.rs#L21-L56 and #L96-L140
+  // Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/engine/src/secrets.rs#L21-L56 item lookup and its not-found and several-items errors
+  // Upstream: https://github.com/anomalyco/deadbolt/blob/a19243af/crates/engine/src/secrets.rs#L96-L140 field lookup, the no-such-field and empty-field errors, and OTP codes
   const fields = Object.entries(store.items ?? {})
     .filter(([key]) => key.startsWith(`${vault.name}/${itemQuery}/`))
     .map(([key, entry]) => [key.slice(`${vault.name}/${itemQuery}/`.length), entry]);

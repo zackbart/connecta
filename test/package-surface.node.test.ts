@@ -43,10 +43,6 @@ const packageJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
   publishConfig?: { access?: string };
 };
 
-// Enough semver to answer "is this version inside this caret range", which is
-// the only shape the manifest's peer ranges use. Pulling `semver` in to ask a
-// one-line question would put a dependency in the gate that guards the
-// dependency list.
 function satisfiesCaretRange(version: string, range: string): boolean {
   const parse = (value: string) => {
     const match = /^(\d+)\.(\d+)\.(\d+)/.exec(value.trim());
@@ -68,24 +64,18 @@ function satisfiesCaretRange(version: string, range: string): boolean {
       throw new Error(`Only caret ranges are supported here: ${trimmed}`);
     }
     const [major, minor, patch] = parse(trimmed.slice(1));
-    // Caret on a 0.x line only widens the rightmost non-zero component.
     const ceiling = major > 0 ? [major + 1, 0, 0] : minor > 0 ? [0, minor + 1, 0] : [0, 0, patch + 1];
     return compare(candidate, [major, minor, patch]) >= 0 && compare(candidate, ceiling) < 0;
   });
 }
 
-// pnpm-lock.yaml read with two patterns rather than a YAML dependency, for the
-// reason above. pnpm 12 writes a leading document that pins pnpm itself; the
-// project's lockfile is the last document.
 function lockedVersions(name: string): { resolved: string | undefined; locked: string[] } {
   const lock = readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8").split(/^---$/m).at(-1) ?? "";
   const escaped = name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   const key = name.startsWith("@") ? `'${escaped}'` : escaped;
-  // The root importer's entry: `name:` then its `specifier:` and `version:` lines.
   const resolved = new RegExp(`^      ${key}:\\n        specifier: .+\\n        version: ([^(\\s]+)`, "m").exec(
     lock,
   )?.[1];
-  // Every package key (`name@version` or `'@scope/name@version(peers)'`).
   const locked = [...lock.matchAll(new RegExp(`^  '?${escaped}@([^(':]+)`, "gm"))].map((match) => match[1]!);
   return { resolved, locked: [...new Set(locked)] };
 }
@@ -98,17 +88,11 @@ describe("public package boundary", () => {
     >();
     expect(packageJson.private).not.toBe(true);
     expect(packageJson.publishConfig?.access).toBe("public");
-    // node:sqlite, behind ./sqlite, is unflagged from Node 22.13.
+    // Upstream: https://nodejs.org/api/sqlite.html#sqlite node:sqlite, behind ./sqlite, is unflagged from v22.13.0
     expect(packageJson.engines?.node).toBe(">=22.13.0");
     expect(packageJson.files).toEqual(
       expect.arrayContaining(["bin", "dist", "documentation", "guides", "templates", "README.md", "LICENSE"]),
     );
-    // No code export resolves outside dist/ — the manifest data export
-    // (`./package.json`, #374) is the one exception, and it ships anyway — so
-    // src/ only ever fed the source and declaration maps, and both were
-    // retired with it (#346).
-    // assets/ is the README hero image, which npmjs.com renders straight from
-    // the repository. Neither belongs in every install.
     expect(packageJson.files).not.toContain("src");
     expect(packageJson.files).not.toContain("assets");
   });
@@ -202,12 +186,6 @@ describe("public package boundary", () => {
   });
 
   it("exports exactly the documented subpaths plus the manifest", () => {
-    // The manifest is a courtesy the ecosystem expects — bundler plugins,
-    // framework build steps, and version probes resolve `<pkg>/package.json`
-    // to read a field, and an `exports` map without it answers
-    // ERR_PACKAGE_PATH_NOT_EXPORTED instead (#374). It resolves to a data
-    // file, so it widens nothing: no code path becomes importable, and the
-    // root entry's purity boundary is untouched.
     const providerExports = providers.map(({ name }) => `./providers/${name}`);
     expect(Object.keys(packageJson.exports ?? {}).sort()).toEqual(
       [
@@ -235,13 +213,8 @@ describe("public package boundary", () => {
     expect(packageJson.exports?.["./package.json"]).toBe("./package.json");
   });
 
-  // The rule is about the exports map, not the tarball: `examples/worker`
-  // ships because it is the Workers starting template a consumer copies, and
-  // nothing under examples/ is importable from the package.
   it("keeps the shipped example adapters out of the importable surface", () => {
     expect(packageJson.files).toContain("examples/worker");
-    // `./package.json` is the manifest itself — a data file, not a code path
-    // (#374) — so it is the one export that legitimately sits outside dist/.
     const targets = Object.entries(packageJson.exports ?? {})
       .filter(([subpath]) => subpath !== "./package.json")
       .flatMap(([, entry]) => (typeof entry === "string" ? [entry] : Object.values(entry as Record<string, string>)));
@@ -284,8 +257,6 @@ describe("public package boundary", () => {
   });
 
   it("INV-13: keeps Eve outside the core package", () => {
-    // The deployment supplies eve; declaring even an optional peer makes pnpm
-    // resolve it into every install of this repository.
     for (const field of [packageJson.dependencies, packageJson.devDependencies, packageJson.peerDependencies]) {
       expect(field).not.toHaveProperty("eve");
     }
@@ -308,26 +279,14 @@ describe("public package boundary", () => {
   });
 
   it("INV-13: keeps the Workers executor an optional peer with a published range", () => {
-    // Every Cloudflare deployment installs `@cloudflare/codemode` by hand, and
-    // until #376 the only range anywhere in the package was a devDependency
-    // nobody who installs the package can read. A declared optional peer makes
-    // npm answer the question — silence when the version is one this release
-    // supports, an ERESOLVE the consumer can act on when it is not — while the
-    // optional flag keeps it out of a default install exactly like the other
-    // two heavyweight peers.
     expect(packageJson.dependencies).not.toHaveProperty("@cloudflare/codemode");
     expect(packageJson.peerDependenciesMeta?.["@cloudflare/codemode"]).toEqual({
       optional: true,
     });
     const published = packageJson.peerDependencies?.["@cloudflare/codemode"];
     expect(published).toBeTruthy();
-    // A published range the repository does not develop against is a claim
-    // nothing checks, so the dev pin must be one of the range's own arms: the
-    // two cannot drift without this line failing.
     const arms = (published ?? "").split("||").map((arm) => arm.trim());
     expect(arms).toContain(packageJson.devDependencies?.["@cloudflare/codemode"]);
-    // …and the version actually resolved has to sit inside it, which is the
-    // half a range string cannot state on its own.
     const { resolved } = lockedVersions("@cloudflare/codemode");
     expect(resolved, "@cloudflare/codemode is not in the lockfile").toBeTruthy();
     expect(
@@ -336,9 +295,25 @@ describe("public package boundary", () => {
     ).toBe(true);
   });
 
-  // Transforms and loads every provider module cold: CPU-bound, with no timing
-  // behavior. On a loaded host that outran the 5s default, so the budget here
-  // is only a hang guard.
+  it("reads a caret range the way npm does, widening only the leftmost non-zero component", () => {
+    expect(satisfiesCaretRange("1.9.9", "^1.2.0")).toBe(true);
+    expect(satisfiesCaretRange("1.1.9", "^1.2.0")).toBe(false);
+    expect(satisfiesCaretRange("2.0.0", "^1.2.0")).toBe(false);
+    expect(satisfiesCaretRange("0.5.9", "^0.5.0")).toBe(true);
+    expect(satisfiesCaretRange("0.6.0", "^0.5.0")).toBe(false);
+    expect(satisfiesCaretRange("0.0.3", "^0.0.3")).toBe(true);
+    expect(satisfiesCaretRange("0.0.4", "^0.0.3")).toBe(false);
+    expect(satisfiesCaretRange("0.4.9", "^0.4.4 || ^0.5.0")).toBe(true);
+    expect(satisfiesCaretRange("0.6.0", "^0.4.4 || ^0.5.0")).toBe(false);
+  });
+
+  it("reads versions from the project's lockfile document, not the pnpm pin before it", () => {
+    const lock = readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8");
+    expect(lock).toMatch(/^ {4}packageManagerDependencies:\n {6}pnpm:\n {8}specifier: /m);
+    expect(lockedVersions("pnpm")).toEqual({ resolved: undefined, locked: [] });
+    expect(lockedVersions("@pnpm/exe.linux-x64")).toEqual({ resolved: undefined, locked: [] });
+  });
+
   it("publishes every provider independently from the root entry", async () => {
     expect(providers.length).toBeGreaterThan(0);
     const core = await import("../src/index.js");
@@ -350,8 +325,6 @@ describe("public package boundary", () => {
           import: `./dist/providers/${name}/index.js`,
         },
       );
-      // A runtime specifier: the provider is loaded, not statically linked, so
-      // adding one never widens what the root entry pulls in.
       const provider = (await import(pathToFileURL(index).href)) as Record<string, unknown>;
       for (const symbol of Object.keys(provider)) {
         expect(core, `core entry re-exports ${symbol} from providers/${name}`).not.toHaveProperty(symbol);
@@ -360,10 +333,6 @@ describe("public package boundary", () => {
   }, 30_000);
 });
 
-// Effect is the core's implementation and must never become its API: a
-// published declaration that names an Effect type turns every Effect upgrade
-// into a breaking change for deployments that never chose Effect. These run
-// the same checker the build and the tarball smoke use.
 describe("repository conventions", () => {
   it("keeps CLAUDE.md a symlink to AGENTS.md", () => {
     const claude = join(ROOT, "CLAUDE.md");
@@ -463,11 +432,6 @@ describe("Effect behind the published surface", () => {
   });
 
   it("pins Effect v4 to one exact version", () => {
-    // An exact pin: within the 4.x long-term-support line the http, http-api,
-    // schema, and sql area modules still carry `@stability unstable`, so every
-    // Effect upgrade is its own deliberate pull request. A deployment that also
-    // depends on Effect (Alchemy, for one) must pin this same version to
-    // resolve a single copy.
     const pin = packageJson.dependencies?.effect;
     expect(pin, "effect is not a runtime dependency").toBeTruthy();
     expect(pin).toMatch(/^4\.\d+\.\d+$/);
@@ -479,15 +443,6 @@ describe("Effect behind the published surface", () => {
   });
 });
 
-// The execute_code description shows the model compact guest shapes instead of
-// the published GuestApi names. Compile them against GuestApi so they cannot
-// drift: compact arguments and GuestApi arguments are assignable both ways (a
-// compact argument the host would refuse fails, and so does a returned handle,
-// result or block the compact shape cannot take back), every GuestApi result is
-// assignable to its compact shape, and no compact field is absent from GuestApi.
-// call's object overload is GuestApi-only; the compact form shows the first.
-// result declares both forms: Parameters reads the paging form, and WholeForm
-// extracts the first, { all: true }, for the same checks.
 describe("advertised guest API declaration", () => {
   const file = join(ROOT, "test", "__advertised-guest-api__.ts");
   const options: ts.CompilerOptions = {

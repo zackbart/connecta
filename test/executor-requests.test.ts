@@ -48,7 +48,7 @@ interface Snapshot {
   queued: number;
   totals: { admitted: number; queued: number; rejected: number };
 }
-async function status(): Promise<{ standard: Snapshot; tight: Snapshot; failures: string[] }> {
+async function status(): Promise<{ standard: Snapshot; tight: Snapshot; failures: string[]; effectFibers: number }> {
   return (await worker!.fetch("http://localhost/status")).json();
 }
 
@@ -143,6 +143,8 @@ describe.skipIf(!worker)("execute_code across separate Worker requests", () => {
     expect(await outcome("/probe/create")).toBe("entered");
     expect(await outcome("/probe/enter")).toBe(refused);
     expect(await outcome("/probe/enter?untokened")).toBe(refused);
+    expect(await outcome("/probe/module-scope")).toBe("entered");
+    expect(await outcome("/probe/module-scope?untokened")).toBe("entered");
   });
 
   it("INV-7: a queued program resumes, calls and finishes in its own request, whichever request released its slot", async () => {
@@ -157,6 +159,7 @@ describe.skipIf(!worker)("execute_code across separate Worker requests", () => {
     }
     const after = await status();
     expect(after.failures).toEqual([]);
+    expect(after.effectFibers).toBeGreaterThan(before.effectFibers);
     expect(after.standard.totals.admitted - before.standard.totals.admitted).toBe(6);
     expect(after.standard.totals.queued - before.standard.totals.queued).toBe(4);
     expect(after.standard.totals.rejected - before.standard.totals.rejected).toBe(0);
