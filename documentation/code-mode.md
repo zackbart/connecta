@@ -10,9 +10,9 @@ third executor is implementable from this page.
 `W1`–`W8`, `W11`, `X12`) are never reused.
 
 The guest functions, their arguments and their result fields are the published
-`GuestApi` type in `dist/types.d.ts`. The `execute_code` description declares a
-compact, type-checked copy, so an agent has the shapes before it writes a
-program. This page states what those declarations cannot.
+`GuestApi` type exported from `@zackbart/connecta`. The `execute_code`
+description declares a compact, type-checked copy, so an agent has the shapes
+before it writes a program. This page states what those declarations cannot.
 
 ## Task routes
 

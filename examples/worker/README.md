@@ -428,7 +428,7 @@ LOADER: Cloudflare.WorkerLoader(),
 `src/connecta.config.ts` uses `workerExecutor({ loader: env.LOADER })` from
 `@zackbart/connecta/worker`, with `@cloudflare/codemode` installed as its
 optional peer. Its admission pool is per isolate: two runs, eight queued for up
-to 60 seconds, then a retryable `executor_overloaded`; pass `admission` to
+to 40 seconds, then a retryable `executor_overloaded`; pass `admission` to
 change it ([code mode](https://github.com/zackbart/connecta/blob/main/documentation/code-mode.md#deploy-time-capability)).
 Never add `bindings`, `modules` or `globalOutbound`: they grant guest code
 ambient authority.
