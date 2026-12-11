@@ -1,7 +1,3 @@
-// Downstream MCP and OAuth response bodies, bounded as they stream: nothing
-// past a bound is read, so no answer is ever buffered whole before it is measured.
-
-/** An HTTP error or 202 body is only ever quoted or discarded: keep this much. */
 const UNPARSED_BYTES = 65_536;
 
 const encoder = new TextEncoder();
@@ -47,19 +43,16 @@ export function boundedMcpBody(response: Response, bound: BodyBound): Response {
     throw bound.exceeded();
   }
   const reader = source.getReader();
-  // Every way out releases the source, so nothing holds its lock afterwards.
   const release = () => {
     try {
       reader.releaseLock();
     } catch {}
   };
   const stop = () => reader.cancel().then(release, release);
-  // Bytes so far: of the body, or of the SSE event not yet ended by a blank line.
-  let total = 0;
-  // SSE scanning: at a line start, after a CR, and this line's bytes while it may be `id:`.
+  let bytesInBodyOrEvent = 0;
   let lineStart = true;
   let afterCr = false;
-  let line: number[] | undefined = [];
+  let eventIdCandidate: number[] | undefined = [];
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       const { done, value } = await reader.read().catch((error: unknown) => {
@@ -71,16 +64,16 @@ export function boundedMcpBody(response: Response, bound: BodyBound): Response {
         return controller.close();
       }
       if (!parsed) {
-        const keep = UNPARSED_BYTES - total;
-        total += value.byteLength;
+        const keep = UNPARSED_BYTES - bytesInBodyOrEvent;
+        bytesInBodyOrEvent += value.byteLength;
         if (value.byteLength <= keep) return controller.enqueue(value);
         controller.enqueue(value.subarray(0, keep));
         controller.close();
         return void (await stop());
       }
       if (!sse) {
-        total += value.byteLength;
-        if (total <= bound.limit) return controller.enqueue(value);
+        bytesInBodyOrEvent += value.byteLength;
+        if (bytesInBodyOrEvent <= bound.limit) return controller.enqueue(value);
         await stop();
         return controller.error(bound.exceeded());
       }
@@ -93,11 +86,12 @@ export function boundedMcpBody(response: Response, bound: BodyBound): Response {
         afterCr = byte === 13;
         if (byte !== 10 && byte !== 13) {
           lineStart = false;
-          if (line) line = line.length < 512 ? (line.push(byte), line) : undefined;
-          if (++total > bound.limit) {
+          if (eventIdCandidate)
+            eventIdCandidate =
+              eventIdCandidate.length < 512 ? (eventIdCandidate.push(byte), eventIdCandidate) : undefined;
+          if (++bytesInBodyOrEvent > bound.limit) {
             await stop();
             const error = bound.exceeded();
-            // End the partial event, then answer the request.
             const answer =
               bound.rpcId === undefined
                 ? ""
@@ -108,10 +102,10 @@ export function boundedMcpBody(response: Response, bound: BodyBound): Response {
           }
           continue;
         }
-        if (line?.[0] === 105 && line[1] === 100 && line[2] === 58)
-          bound.onEventId?.(decoder.decode(new Uint8Array(line.slice(line[3] === 32 ? 4 : 3))));
-        line = [];
-        if (lineStart) total = 0;
+        if (eventIdCandidate?.[0] === 105 && eventIdCandidate[1] === 100 && eventIdCandidate[2] === 58)
+          bound.onEventId?.(decoder.decode(new Uint8Array(eventIdCandidate.slice(eventIdCandidate[3] === 32 ? 4 : 3))));
+        eventIdCandidate = [];
+        if (lineStart) bytesInBodyOrEvent = 0;
         lineStart = true;
       }
       controller.enqueue(value);

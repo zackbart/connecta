@@ -1,5 +1,3 @@
-// remoteMcp() options and validation: the closed option set, resource and
-// credential header rules, and every construction-time refusal, in order.
 import { authorizationParamsFor } from "../../auth/oauth-authorization-params.js";
 import { assertRemoteOAuthClient, type RemoteOAuthClient } from "../../auth/downstream-client-metadata.js";
 import { assertOAuthScope } from "../../auth/downstream-oauth.js";
@@ -37,7 +35,6 @@ interface RequestAuthFields {
   headers?: Record<string, string>;
 }
 
-/** The closed options remoteMcp() accepts; see `assertKnownOptions`. */
 const REMOTE_MCP_OPTIONS = optionsOf<RemoteMcpOptions>()({
   ...keys(
     "url",
@@ -62,7 +59,6 @@ const REMOTE_MCP_OPTIONS = optionsOf<RemoteMcpOptions>()({
   headers: strings(),
 });
 
-/** Extra headers are immutable code configuration, not another auth channel. */
 function extraResourceHeaders(id: string, opts: RemoteMcpOptions): Readonly<Record<string, string>> | undefined {
   if (opts.headers === undefined) return undefined;
   const refuse = () =>
@@ -103,7 +99,6 @@ function extraResourceHeaders(id: string, opts: RemoteMcpOptions): Readonly<Reco
 
 const encoder = new TextEncoder();
 
-/** Base64 of a UTF-8 string, Web-API only so the core still runs on workerd. */
 function base64Utf8(value: string): string {
   let binary = "";
   for (const byte of encoder.encode(value)) {
@@ -146,7 +141,7 @@ export function carriesIllegalHeaderChar(value: string): boolean {
   return false;
 }
 
-/** RFC 9110 field-name token, checked once at construction. */
+// Upstream: https://www.rfc-editor.org/rfc/rfc9110#section-5.1 a field name is a token
 const HEADER_NAME_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 function isLoopbackHost(hostname: string): boolean {
@@ -313,14 +308,11 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
     );
   }
   const callerAuth = opts.auth?.type === "caller" ? callerAuthFor(id, opts, opts.auth) : undefined;
-  // Both request shapes, read field by field; a mixture is refused below.
   const requestAuth: RequestAuthFields | undefined = callerAuth
     ? { type: "request", principal: callerForwarding(id, callerAuth) }
     : opts.auth?.type === "request"
       ? opts.auth
       : undefined;
-  // Opt-in only: without it the resolver keeps receiving the context alone.
-  // `principal` replaces `token`; a malformed or mixed shape has no resolver.
   const forwarding = requestAuth?.principal;
   const requestToken = forwarding
     ? requestAuth?.token === undefined && (forwarding.accept === "human" || forwarding.accept === "human-or-agent")
@@ -332,13 +324,9 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   }
   const principalPolicy = forwarding?.accept;
   const customFetch = opts.fetch;
-  // OAuth discovery, registration and token requests reach authorization
-  // servers the downstream names, through the owned credential sender. A
-  // custom fetch would split that traffic between two transports.
   if (customFetch !== undefined && (typeof customFetch !== "function" || opts.auth?.type === "oauth")) {
     throw new Error(`remoteMcp(${JSON.stringify(id)}).fetch must be a function, without OAuth auth.`);
   }
-  // No delayed dispatch: a write counts as sent once it is handed to the function.
   const customSender: GuardedTransport | undefined = customFetch && { send: customFetch };
   if (requestAuth?.headers) {
     try {
@@ -353,18 +341,12 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   };
   const callerFraming = callerAuth ? CALLER_HEADERS[callerAuth.header] : undefined;
   const credentialHeader = callerFraming?.header ?? (credentialAuth?.header?.trim() || "Authorization");
-  // A structural mistake in the deployment file, beside the `fields` refusal
-  // above: an unsendable header name is not worth discovering on the first
-  // request, where only a runtime error can report it.
   if (credentialAuth && !HEADER_NAME_TOKEN.test(credentialHeader)) {
     throw new Error(
       `[connecta] connector "${id}" credential auth declares header ` +
         `"${credentialHeader}", which is not a valid HTTP field name.`,
     );
   }
-  // `undefined` means "not stated" and takes the bearer default; `null` and
-  // `""` both mean "send the stored value verbatim", which some providers
-  // require for a bare API key.
   const credentialScheme = callerFraming
     ? callerFraming.scheme
     : credentialAuth === undefined || credentialAuth.scheme === undefined
@@ -374,14 +356,7 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
   const framingFor = (principal: RequestPrincipal | undefined) =>
     callerAuth && principal?.kind === "agent" ? AGENT_FRAMING : ownFraming;
 
-  // Check the destination scheme once at construction: buildTransport (and the
-  // SDK's fetch) attach any static credentials to every request, so an http://
-  // endpoint sends bearer tokens / API keys in cleartext. Loopback is exempt
-  // for local development.
   const destination = new URL(opts.url);
-  // Only a web URL reaches a remote MCP server. Another scheme cannot, and a
-  // wrapping one (`blob:https://…`) would also carry its inner URL, userinfo
-  // and all, into every place the endpoint is reported; the value is not echoed.
   if (destination.protocol !== "https:" && destination.protocol !== "http:") {
     throw new Error(`[connecta] connector "${id}" url must be an http(s) URL.`);
   }
@@ -396,9 +371,6 @@ export function remoteMcpConfig(id: string, opts: RemoteMcpOptions): RemoteMcpCo
         `[connecta] connector "${id}" url ${opts.url} is not https:// (and not loopback) — refusing to connect (requireHttps).`,
       );
     }
-    // Both static shapes send a secret on every request; that an operator
-    // typed one into the operator UI rather than a deployment file changes
-    // who owns it, not whether the wire carries it in the clear.
     if (opts.auth?.type === "headers" || credentialAuth) {
       logger.warn(
         `[connecta] connector "${id}" sends static credentials to ${opts.url} over a non-https:// connection — those tokens will be transmitted in cleartext.`,

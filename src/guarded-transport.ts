@@ -1,5 +1,3 @@
-// The plain runtime slot keeps the HTTP kit and Node sender off the root
-// and Worker graphs. /node installs its sender when listen() starts serving.
 import { ConnectorCallError } from "./errors.js";
 
 export interface GuardedTransport {
@@ -34,8 +32,6 @@ export function guardedTransport(write: boolean): GuardedTransport {
       { retryable: false },
     );
   }
-  // workerd supplies its native network implementation, with manual redirects.
-  // Node reads can use native fetch without claiming a single physical attempt.
   return { send: (url, init) => globalThis.fetch(url, init) };
 }
 
@@ -64,8 +60,6 @@ export async function sendCredentialPost(
   } catch (error) {
     if (init.signal?.aborted) throw init.signal.reason;
     if (error instanceof ConnectorCallError) throw error;
-    // SDKs may log transport errors. No native exception/cause can quote a form,
-    // client secret, grant, request header or credential-bearing endpoint here.
     throw new ConnectorCallError(
       "connector_call_failed",
       "OAuth credential request did not return a confirmed response.",

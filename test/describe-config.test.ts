@@ -117,6 +117,16 @@ describe("non-web URL schemes", () => {
     expect(String(error)).not.toContain(SENTINEL);
   });
 
+  it("INV-5: describes a remote MCP client metadata URL by origin and path, never its query", () => {
+    const connector = remoteMcp("crm", {
+      url: "https://crm.example/mcp",
+      auth: { type: "oauth", clientMetadataUrl: "https://client.example/connecta/client.json?key=planted-key-41" },
+    });
+    const described = connector.describe!();
+    expect(described.auth).toMatchObject({ clientMetadataUrl: "https://client.example/connecta/client.json" });
+    expect(JSON.stringify(described)).not.toContain("planted-key-41");
+  });
+
   it("INV-5: omits a non-web endpoint a custom describe() reports, and a non-web branding URL", async () => {
     const connectors: Connector[] = URLS.flatMap(([, url], index) => [
       {

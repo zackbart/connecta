@@ -1,5 +1,3 @@
-// Skills and resources: the Skills extension's bounded listing and reads,
-// and resource reads limited to what the downstream advertises.
 import { utf8Length } from "../../bytes.js";
 import { authFlow, authCall, authInvoke, authMethod, authCatch } from "../../auth/native.js";
 import { Client, ResourceNotFoundError, isInputRequiredResult, UnauthorizedError } from "@modelcontextprotocol/client";
@@ -29,8 +27,6 @@ export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 const MAX_SKILLS = 10_000;
 const MAX_SKILL_FILES = 512;
 const MAX_SKILL_BYTES = 16 * 1024 * 1024;
-// A valid UTF-8 text file can expand sixfold when JSON escapes control bytes.
-// Leave room for the envelope while accepting every file up to the spec limit.
 export const MAX_SKILL_READ_RPC_BYTES = 6 * MAX_SKILL_BYTES + 1024 * 1024;
 
 /** Count UTF-8 without allocating another full copy of a bounded response. */
@@ -81,8 +77,7 @@ function validSkill(value: unknown): value is ConnectorSkill {
 }
 
 function completeSkillResult(value: unknown): value is Record<string, unknown> {
-  // The modern SDK codec rejects non-complete wire results and removes
-  // resultType before invoking an explicit result schema.
+  // Upstream: https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.4.0/packages/core-internal/src/shared/protocol.ts#L1519-L1541 the client's codec rejects an invalid result and lifts resultType off a complete one before a result schema sees it
   return (
     skillObject(value) &&
     typeof value.ttlMs === "number" &&
@@ -168,6 +163,12 @@ function skillReadSchema(uri: string): StandardSchemaV1<unknown, ConnectorSkillR
   };
 }
 
+const FIELD_PREFIX = 0;
+const VALUE_SPACE = 1;
+const DATA_VALUE = 2;
+const IGNORED_LINE = 3;
+type SseLineState = typeof FIELD_PREFIX | typeof VALUE_SPACE | typeof DATA_VALUE | typeof IGNORED_LINE;
+
 /** Bound the body before SDK consumption, including its detached SSE reader. */
 export async function boundedSkillResponse(
   response: Response,
@@ -193,19 +194,17 @@ export async function boundedSkillResponse(
   let buffer: Uint8Array | undefined;
   let buffered = 0;
   const sse = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "text/event-stream";
-  // Decode an entire SSE message once. Its byte buffer has no per-chunk or
-  // per-line objects, and preserves embedded resource BOMs on workerd too.
+  // Upstream: https://encoding.spec.whatwg.org/#concept-td-serialize without ignoreBOM a UTF-8 decoder drops a U+FEFF that begins what it decodes
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
   let data = new Uint8Array(0);
   let dataBytes = 0;
   let hasData = false;
   const newline = new Uint8Array([10]);
-  const field = [100, 97, 116, 97, 58]; // data:
+  const dataField = Array.from(new TextEncoder().encode("data:"));
   const bom = [239, 187, 191];
   let bomOffset = 0;
   let fieldOffset = 0;
-  // 0: field prefix, 1: optional value space, 2: data value, 3: ignored line.
-  let state = 0;
+  let state: SseLineState = FIELD_PREFIX;
   let lineBytes = false;
   let skipLf = false;
   const append = (value: Uint8Array) => {
@@ -233,7 +232,6 @@ export async function boundedSkillResponse(
           continue;
         }
       }
-      // Strip exactly one initial UTF-8 BOM, even across single-byte chunks.
       if (bomOffset >= 0) {
         if (byte === bom[bomOffset]) {
           if (++bomOffset === bom.length) bomOffset = -1;
@@ -242,13 +240,13 @@ export async function boundedSkillResponse(
         }
         if (bomOffset) {
           lineBytes = true;
-          state = 3;
+          state = IGNORED_LINE;
         }
         bomOffset = -1;
       }
       if (byte === 10 || byte === 13) {
         if (lineBytes) {
-          if (state === 0 && fieldOffset === 4) beginData();
+          if (state === FIELD_PREFIX && fieldOffset === dataField.length - 1) beginData();
         } else {
           const json = hasData && dataBytes ? decoder.decode(data.subarray(0, dataBytes)) : "";
           dataBytes = 0;
@@ -261,7 +259,7 @@ export async function boundedSkillResponse(
             }
           }
         }
-        state = 0;
+        state = FIELD_PREFIX;
         fieldOffset = 0;
         lineBytes = false;
         skipLf = byte === 13;
@@ -269,18 +267,18 @@ export async function boundedSkillResponse(
         continue;
       }
       lineBytes = true;
-      if (state === 0) {
-        if (byte === field[fieldOffset]) {
-          if (++fieldOffset === field.length) {
+      if (state === FIELD_PREFIX) {
+        if (byte === dataField[fieldOffset]) {
+          if (++fieldOffset === dataField.length) {
             beginData();
-            state = 1;
+            state = VALUE_SPACE;
           }
-        } else state = 3;
+        } else state = IGNORED_LINE;
         offset++;
         continue;
       }
-      if (state === 1) {
-        state = 2;
+      if (state === VALUE_SPACE) {
+        state = DATA_VALUE;
         if (byte === 32) {
           offset++;
           continue;
@@ -288,13 +286,11 @@ export async function boundedSkillResponse(
       }
       let end = offset;
       while (end < chunk.length && chunk[end] !== 13 && chunk[end] !== 10) end++;
-      if (state === 2) append(chunk.subarray(offset, end));
+      if (state === DATA_VALUE) append(chunk.subarray(offset, end));
       offset = end;
     }
   };
   const terminalResponse = async (json: string) => {
-    // The SDK's detached SSE consumer does not settle body-read errors. Hand
-    // it the bounded terminal answer and close a server-kept-open stream.
     await reader.cancel().catch(() => {});
     const headers = new Headers(response.headers);
     headers.set("content-type", "application/json");
@@ -312,8 +308,6 @@ export async function boundedSkillResponse(
       bytes += chunk.value.byteLength;
       if (bytes > limit) throw exceeded();
       if (!sse) {
-        // Network chunk count and backing-buffer size are untrusted. Retain
-        // only owned fixed-size blocks, never one object per incoming byte.
         for (let offset = 0; offset < chunk.value.byteLength;) {
           buffer ??= new Uint8Array(65_536);
           const size = Math.min(buffer.length - buffered, chunk.value.byteLength - offset);
@@ -384,8 +378,6 @@ export function remoteMcpResources(
             client.getProtocolEra() !== "modern" ||
             !skillObject(capabilities?.resources) ||
             !skillObject(extension) ||
-            // The released Beta specification defines no revision setting.
-            // Never enable a future breaking revision under the same ID.
             extension.revision !== undefined ||
             (extension.directoryRead !== undefined && typeof extension.directoryRead !== "boolean")
           ) {

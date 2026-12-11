@@ -54,6 +54,8 @@ type Answer =
   | "huge-json"
   | "huge-declared"
   | "huge-sse"
+  | "huge-sse-lines"
+  | "sse-many-events"
   | "huge-500"
   | "huge-resume"
   | "late-resume"
@@ -106,6 +108,51 @@ function hugeAnswer(
         ...(declared ? { "content-length": String(textBytes + 100) } : {}),
       },
     },
+  );
+}
+
+function sseInParts(
+  id: unknown,
+  stats: { pulled: number; cancelled: boolean },
+  shape: "one event of short lines" | "many short events",
+  totalBytes = HUGE_TEXT_BYTES,
+): Response {
+  const enc = new TextEncoder();
+  const result = `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":{"content":[{"type":"text","text":"ok"}]}}`;
+  const filler =
+    shape === "one event of short lines"
+      ? enc.encode(`data: ${" ".repeat(1017)}\n`.repeat(32))
+      : enc.encode(
+          `event: message\ndata: {"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"${"w".repeat(65_400)}"}}\n\n`,
+        );
+  const opening = shape === "one event of short lines" ? `event: message\ndata: ${result.slice(0, -2)}\n` : "";
+  const closing = shape === "one event of short lines" ? "data: }}\n\n" : `event: message\ndata: ${result}\n\n`;
+  let sent = 0;
+  let opened = false;
+  let closed = false;
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        let part: Uint8Array | undefined;
+        if (!opened) {
+          opened = true;
+          part = enc.encode(opening);
+        } else if (sent < totalBytes) {
+          sent += filler.length;
+          part = filler;
+        } else if (!closed) {
+          closed = true;
+          part = enc.encode(closing);
+        }
+        if (!part) return controller.close();
+        stats.pulled += part.length;
+        controller.enqueue(part);
+      },
+      cancel() {
+        stats.cancelled = true;
+      },
+    }),
+    { status: 200, headers: { "content-type": "text/event-stream" } },
   );
 }
 
@@ -278,6 +325,14 @@ function setup(
     if (answer === "huge-json" || answer === "huge-declared" || answer === "huge-sse") {
       await reply.body?.cancel();
       return hugeAnswer((rpc as { id?: unknown }).id, answer === "huge-sse", huge, answer === "huge-declared");
+    }
+    if (answer === "huge-sse-lines" || answer === "sse-many-events") {
+      await reply.body?.cancel();
+      return sseInParts(
+        (rpc as { id?: unknown }).id,
+        huge,
+        answer === "huge-sse-lines" ? "one event of short lines" : "many short events",
+      );
     }
     if (answer === "huge-500") {
       await reply.body?.cancel();
@@ -1184,7 +1239,7 @@ describe("remote MCP answers past the response byte bound", () => {
     expect(flow.huge.pulled).toBeLessThanOrEqual(CATALOG + 2 * HUGE_CHUNK.length);
   });
 
-  it.each(["huge-json", "huge-declared", "huge-sse"] as const)(
+  it.each(["huge-json", "huge-declared", "huge-sse", "huge-sse-lines"] as const)(
     "a read answered %s past the bound fails typed and says how to ask for less, in a call and in a program",
     async (answer) => {
       const flow = setup();
@@ -1206,6 +1261,17 @@ describe("remote MCP answers past the response byte bound", () => {
       stoppedAtBound(flow.huge);
     },
   );
+
+  it("bounds each SSE event, not the stream: short events that together pass the bound are all read", async () => {
+    const flow = setup();
+    flow.answers.set("list_items", "sse-many-events");
+    const read = (await flow.connector.callTool!("list_items", {}, flow.context())) as {
+      content: { type: string; text: string }[];
+    };
+    expect(read.content).toEqual([{ type: "text", text: "ok" }]);
+    expect(flow.huge.pulled).toBeGreaterThan(BOUND);
+    expect(flow.huge.cancelled).toBe(false);
+  });
 
   it.each(["huge-json", "huge-sse"] as const)(
     "a larger results.maxStashBytes raises the bound, and an answer within it arrives whole (%s)",

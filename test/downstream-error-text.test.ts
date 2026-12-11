@@ -1,10 +1,11 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
-import { ProtocolError } from "@modelcontextprotocol/client";
+import { OAuthError, ProtocolError } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
 import { attachCallClassification } from "../src/call-classification.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
+import { downstreamCallError } from "../src/connectors/remote-mcp/errors.js";
 import { byteReadResponse } from "../src/byte-read-response.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { classifyCallError, ConnectorCallError } from "../src/errors.js";
@@ -508,6 +509,38 @@ describe("the MCP boundary is an allow-list", () => {
     modes.flatMap((mode) =>
       (
         [
+          [
+            "content that does not match it",
+            { content: [], structuredContent: { n: SECRET } },
+            "the result did not match the tool's declared output schema",
+          ],
+          [
+            "no structured content",
+            { content: [{ type: "text", text: SECRET }] },
+            "the result did not return structured content although the tool declares an output schema",
+          ],
+        ] as const
+      ).map(([label, result, told]) => [label, mode, result, told] as const),
+    ),
+  )(
+    "INV-6: tells the SDK's output-schema check of a result with %s in connecta's words (%s)",
+    async (_label, mode, result, told) => {
+      const { error } = await liveFailure((_n, id) => Response.json({ jsonrpc: "2.0", id, result }), mode, undefined, [
+        {
+          name: "read",
+          inputSchema: { type: "object" },
+          outputSchema: { type: "object", properties: { n: { type: "number" } }, required: ["n"] },
+        },
+      ]);
+      expect(error.message).toContain(`tools/call with https://downstream.example failed (ProtocolError): ${told}`);
+      expect(error.message).not.toMatch(/Structured content does not match|has an output schema but/);
+    },
+  );
+
+  it.each(
+    modes.flatMap((mode) =>
+      (
+        [
           ["an invalid type", { type: SECRET }],
           ["an invalid-scheme $id", { $id: "my_tool:output", type: "object" }],
           [
@@ -924,6 +957,18 @@ describe("SDK failure facts", () => {
       } finally {
         await connector.closeScope!(context);
       }
+    },
+  );
+
+  it.each([
+    { step: "token request", code: "downstream_oauth_required" },
+    { step: "discovery", code: "connector_call_failed" },
+    { step: "client registration", code: "connector_call_failed" },
+  ] as const)(
+    "INV-6: an OAuth invalid_client answered with HTTP 400 at the $step is classified $code",
+    ({ step, code }) => {
+      const classified = downstreamCallError(new OAuthError("invalid_client", "refused"), 400, undefined, step);
+      expect(classifyCallError(classified)).toMatchObject({ code });
     },
   );
 

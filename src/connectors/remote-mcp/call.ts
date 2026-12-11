@@ -1,5 +1,3 @@
-// tools/call: classification, write-once dispatch and the write's outcome
-// when it fails.
 import { authView } from "../../auth/native-call.js";
 import { authFlow, authCall, authInvoke, authMethod, authCatch } from "../../auth/native.js";
 import {
@@ -179,9 +177,6 @@ export function remoteMcpCall(rt: RemoteMcpRuntime): Pick<RemoteMcpShared, "call
           const { state, client, dispatch, write } = active;
           const direct = write && callClassification(ctx) === undefined;
           const ownAbort = ownAbortReason(err, [ctx.signal]) && !hasSdkPayload(err);
-          // The SDK can reject its wait synchronously from the abort event,
-          // before the physical response's Promise observer records its facts.
-          // Yield only settlement; no closed caller regains live authority.
           if (ownAbort) yield Effect.yieldNow;
           if (ownAbort && !direct) throw err;
           if (requiresAuthorization(err) && state.client === client) state.authRequired = true;

@@ -109,14 +109,25 @@ describe("remoteMcp() credential auth — the declared slot", () => {
       }),
     ).toThrow("reads the reserved `value` field only");
   });
+
+  it.each(["X Api Key", "X-Api-Key:", "Api\u00e9Key"])(
+    "INV-11: refuses the header name %j at construction",
+    (header) => {
+      expect(() => remoteMcp("down", { url: URL_UNDER_TEST, auth: { type: "credential", header } })).toThrow(
+        "is not a valid HTTP field name",
+      );
+    },
+  );
 });
 
 describe("remoteMcp() credential auth — header framing", () => {
   it.each([
     [undefined, "Bearer stored-secret"],
     [null, "stored-secret"],
+    ["", "stored-secret"],
+    ["  ", "stored-secret"],
     ["Token", "Token stored-secret"],
-  ] as const)("scheme %s sends %s", async (scheme, expected) => {
+  ] as const)("scheme %j sends %s", async (scheme, expected) => {
     const captured = serveDownstream();
     const connector = remoteMcp("down", {
       url: URL_UNDER_TEST,
@@ -291,6 +302,47 @@ describe("remoteMcp() credential auth — rotation", () => {
   );
 });
 
+describe("remoteMcp() credential auth — a refused credential", () => {
+  it("INV-8: a request scope whose call the downstream refused for authorization peeks no cached catalog", async () => {
+    const downstream = httpDownstream(
+      (server) => {
+        server.registerTool(
+          "echo",
+          {
+            description: "Echo text back",
+            inputSchema: z.object({ text: z.string() }),
+            annotations: { readOnlyHint: true },
+          },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      },
+      { catalogTtlMs: 60_000 },
+    );
+    const answer = downstream.fetch;
+    let refuse = false;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) =>
+      refuse && typeof init?.body === "string" && init.body.includes('"method":"tools/call"')
+        ? new Response(null, { status: 401 })
+        : answer(input, init),
+    );
+    const storage = memoryStorage();
+    const connector = remoteMcp("down", { url: URL_UNDER_TEST, auth: { type: "credential" } });
+    const scoped = (): ConnectorContext => ({ ...credentialCtx(() => "stored-secret"), storage, requestScope: {} });
+    const listed = scoped();
+    await expect(connector.listTools(listed)).resolves.toHaveLength(1);
+    await connector.closeScope?.(listed);
+    const fresh = scoped();
+    expect((await connector.peekCatalog!(fresh))?.tools.map((tool) => tool.name)).toEqual(["echo"]);
+    await connector.closeScope?.(fresh);
+
+    refuse = true;
+    const refused = scoped();
+    await expect(connector.callTool("echo", { text: "hi" }, refused)).rejects.toMatchObject({ code: "auth_required" });
+    expect(await connector.peekCatalog!(refused)).toBeUndefined();
+    await connector.closeScope?.(refused);
+  });
+});
+
 describe("remoteMcp() credential auth — a value a header cannot carry", () => {
   const MALFORMED = "sk_live_TOPSECRET\nmore\r";
 
@@ -338,6 +390,28 @@ describe("remoteMcp() credential auth — a value a header cannot carry", () => 
       const err = await connector.listTools(ctx).catch((error: unknown) => error);
       expect(err).toMatchObject({ code: "auth_required" });
       expect((err as Error).message).toContain("authorize_connector");
+      expect((err as Error).message).toContain("re-enter it in this connection in the operator UI");
+      expect((err as Error).message).not.toContain(secret);
+    } finally {
+      await connector.closeScope?.(ctx);
+    }
+  });
+
+  it("tells a call whose header the runtime refused, quoting it, to re-enter the credential", async () => {
+    const secret = "private-header-secret";
+    serveDownstream();
+    const answer = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (typeof init?.body === "string" && init.body.includes('"method":"tools/call"'))
+        throw new TypeError(`Invalid header value: Bearer ${secret}`);
+      return answer(input, init);
+    });
+    const connector = remoteMcp("down", { url: URL_UNDER_TEST, auth: { type: "credential" } });
+    const ctx = credentialCtx(() => secret);
+    try {
+      await connector.listTools(ctx);
+      const err = await connector.callTool("echo", { text: "hi" }, ctx).catch((error: unknown) => error);
+      expect(err).toMatchObject({ code: "auth_required" });
       expect((err as Error).message).toContain("re-enter it in this connection in the operator UI");
       expect((err as Error).message).not.toContain(secret);
     } finally {

@@ -147,6 +147,7 @@ function makeHttpDownstream(
     oauth?: boolean;
     credential?: boolean;
     onDelete?: () => Promise<Response>;
+    beforeInitialize?: () => Promise<void>;
   } = {},
 ) {
   const url = "https://downstream.test/mcp";
@@ -173,6 +174,7 @@ function makeHttpDownstream(
     if (message.method !== "initialize") {
       return new Response(null, { status: 202 });
     }
+    await opts.beforeInitialize?.();
     return new Response(
       JSON.stringify({
         jsonrpc: "2.0",
@@ -808,6 +810,19 @@ describe("remoteMcp() connector", () => {
     });
     expect(counts).toEqual({ connect: 1, close: 1 });
   });
+
+  it("INV-7: refuses operations on a request scope that already closed, without connecting again", async () => {
+    const { connector, counts } = await makeTrackedConnector();
+    const context = { ...ctx(), requestScope: {} };
+    await connector.listTools(context);
+    await connector.closeScope!(context);
+    expect(counts).toEqual({ connect: 1, close: 1 });
+
+    for (const operation of [() => connector.listTools(context), () => connector.peekCatalog!(context)]) {
+      await expect(operation()).rejects.toMatchObject({ name: "ScopeEndedError" });
+    }
+    expect(counts).toEqual({ connect: 1, close: 1 });
+  });
 });
 
 describe("downstream session termination", () => {
@@ -951,6 +966,28 @@ describe("downstream session termination", () => {
     expect(required(deletes[0]).sessionId).toBe("sess-1");
     expect(required(deletes[0]).abortedWhenIssued).toBe(false);
     expect(required(deletes[0]).signal!.aborted).toBe(true);
+  });
+
+  it("INV-7: a session the handshake acquires after its scope closed still gets its DELETE", async () => {
+    const { promise: initializing, resolve: initialize } = deferred<void>();
+    const { promise: gate, resolve: answer } = deferred<void>();
+    const { connector, requests } = makeHttpDownstream({
+      sessionId: "late-session",
+      beforeInitialize: async () => {
+        initialize();
+        await gate;
+      },
+    });
+    const context = { ...ctx(), requestScope: {} };
+    const status = connector.status!(context);
+    await withAbortableTimeout(() => initializing, 1_000, "initialize");
+    const closing = connector.closeScope!(context);
+    answer();
+    await closing;
+    await status;
+    await vi.waitFor(() =>
+      expect(requests.filter((r) => r.method === "DELETE").map((r) => r.sessionId)).toEqual(["late-session"]),
+    );
   });
 
   it("logs a refused termination's status, not the downstream's text (#695)", async () => {
