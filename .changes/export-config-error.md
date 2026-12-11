@@ -2,4 +2,4 @@
 type: added
 ---
 
-`ConfigError` is exported from `@zackbart/connecta`. It is the one class every entry point throws for invalid configuration or options, including `createConnecta`, `deadboltSource`, `sqliteActivityStore`, `githubSkills` and the agent token manager, so `error instanceof ConfigError` holds for all of them. It extends `TypeError`.
+`ConfigError` is exported from `@zackbart/connecta`. `createConnecta`, `deadboltSource`, `sqliteActivityStore`, `githubSkills` and the agent token manager throw it for invalid configuration or options, so `error instanceof ConfigError` holds for those errors whichever entry point they come from. It extends `TypeError`.
