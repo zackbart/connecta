@@ -1697,12 +1697,13 @@ describe("adoption claims and completion", () => {
       id: string,
       createdAt: string,
       digit: string,
-      options: { lookup?: string; claim?: boolean } = {},
+      options: { lookup?: string; claim?: boolean; revokedAt?: string } = {},
     ) => {
       const tokenHash = digit.repeat(64);
+      const revoked = options.revokedAt === undefined ? {} : { revokedAt: options.revokedAt, revokedBy: "operator" };
       await storage.set(
         `access-token:v1:record:${id}`,
-        JSON.stringify({ ...legacy, id, name: `n-${digit}`, tokenHash, createdAt }),
+        JSON.stringify({ ...legacy, id, name: `n-${digit}`, tokenHash, createdAt, ...revoked }),
       );
       await storage.set(
         `access-token:v1:lookup:${tokenHash}`,
@@ -1717,6 +1718,9 @@ describe("adoption claims and completion", () => {
       lookup: fixture.bound.accessToken.id,
     });
     await extra("00000000-0000-4000-8000-00000000000d", "2026-09-03T00:00:00.000Z", "d", { claim: true });
+    await extra("00000000-0000-4000-8000-00000000000f", "2026-09-04T00:00:00.000Z", "f", {
+      revokedAt: "2026-09-05T00:00:00.000Z",
+    });
     await storage.set("access-token:v1:record:00000000-0000-4000-8000-00000000000e", "not json");
     const manager = new AccessTokenManager(storage, { agents: ["legacy", "simon"] });
     await manager.rotate("simon");
@@ -1725,5 +1729,9 @@ describe("adoption claims and completion", () => {
       { id: legacy.id, name: legacy.name, createdAt: legacy.createdAt },
       { id: "00000000-0000-4000-8000-00000000000a", name: "n-a", createdAt: "2026-09-28T00:00:00.000Z" },
     ]);
+    await expect(manager.adopt("00000000-0000-4000-8000-00000000000f", "legacy")).rejects.toMatchObject({
+      code: "not_adoptable",
+      message: "That access token is revoked",
+    });
   });
 });
