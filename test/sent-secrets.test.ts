@@ -2394,6 +2394,10 @@ describe("sent-secret match spans and replacement", () => {
     expect(secrets.text("<[redacted] and [redacted]>")).toBe("<[redacted] and [redacted]>");
     expect(secrets.text("<[redacted]Z>")).toBe("<[re[redacted]>");
     expect(secrets.text("<Q[redacted]Zx-41>")).toBe("<[redacted]>");
+    const partial = credential("[redacte-0001");
+    expect(partial.text("<[redacted]>")).toBe("<[redacted]>");
+    expect(partial.text("<[redacted] and [redacted]>")).toBe("<[redacted] and [redacted]>");
+    expect(partial.text("<[redacte-0001>")).toBe("<[redacted]>");
   });
 
   it("replaces the matches of every scanner and decoded layer once, ordered and merged, from the original text", () => {
@@ -2413,6 +2417,12 @@ describe("sent-secret match spans and replacement", () => {
     expect(framed.map((framing) => secrets.text(`<${framing}Zq7Lm5Np3Rt8>`))).toEqual(framed.map(() => "<[redacted]>"));
     expect(secrets.text("<bearer Zq7Lm5Np3Rt8>")).toBe("<bearer [redacted]>");
     expect(secrets.text("<Bearer  Zq7Lm5Np3Rt8>")).toBe("<Bearer  [redacted]>");
+  });
+
+  it("checks the framing before each merged match, not before each run inside one", () => {
+    const secrets = credential("Zq7Lm5Np3Rt8", "er Zq7Lm5Np3Rt8");
+    expect(secrets.text("<Bearer Zq7Lm5Np3Rt8>")).toBe("<Bear[redacted]>");
+    expect(secrets.text("<er Zq7Lm5Np3Rt8>")).toBe("<[redacted]>");
   });
 
   it("withholds the value of every sensitive header line in a text an echo touches, and of none in a text it does not", () => {
