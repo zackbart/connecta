@@ -1865,6 +1865,37 @@ describe("api() oauth early renewal", () => {
     await storage.set(grantKey, JSON.stringify(record));
   }
 
+  it("INV-9: an invocation whose caller leaves as its early renewal is answered keeps the rotation and fails with the caller's reason", async () => {
+    const storage = memoryStorage();
+    const provider = fakeProvider();
+    const caller = new AbortController();
+    const left = new Error("The caller left.");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+        const response = await provider.fetchStub(input, init);
+        if (new URLSearchParams(String(init.body)).get("grant_type") === "refresh_token") caller.abort(left);
+        return response;
+      }),
+    );
+    const connector = ccb({ tools });
+    const registry = makeRegistry([connector], { storage });
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    await expiring(storage, Date.now() + 30_000);
+    const ctx = registry.contextFor("ccb", BASE, undefined, { signal: caller.signal });
+    const outcome = await runEdge(resolveInvocationAuthEffect(connector, connector.callTool, ctx)).then(
+      () => "authorized",
+      (error: unknown) => error,
+    );
+    expect(outcome).toBe(left);
+    expect(refreshes(provider)).toBe(1);
+    expect((await storedGrant(storage, scopes.connector("ccb")))?.body?.tokens).toMatchObject({
+      access_token: "access-alice-2",
+      refresh_token: "refresh-alice-2",
+    });
+    expect(provider.apiAuthorizations).toEqual([]);
+  });
+
   it("INV-9: renews again when a renewed token expires before a handler's second fetch", async () => {
     const storage = memoryStorage();
     const provider = fakeProvider();
