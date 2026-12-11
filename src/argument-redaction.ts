@@ -78,14 +78,31 @@ const COMPILED_KEYWORDS = [
   ...SCHEMA_MAP_KEYWORDS,
 ];
 const NAMED_SCHEMA_MAPS = new Set(["properties", "$defs", "definitions", ...SCHEMA_MAP_KEYWORDS]);
+const COMPILED_KEYWORD_SET = new Set(COMPILED_KEYWORDS);
 const IN_PLACE_SUBSCHEMA_KEYWORDS = ["not", "if", "then", "else", "propertyNames"];
 
-type Position = "schema" | "map" | "resource";
+type Position = "schema" | "map" | "dependencies" | "resource";
 interface PrivateSchema {
   plan: Plan | undefined;
   argumentNamesPlaced?: boolean;
 }
 const privateSchemas = new WeakMap<object, PrivateSchema | null>();
+
+function identified(node: Record<string, unknown>, position: Position = "schema"): boolean {
+  return position === "map"
+    ? typeof node["$id"] === "string" || typeof node["id"] === "string"
+    : node["$id"] !== undefined || Boolean(node["id"]);
+}
+
+function inMap(position: Position): boolean {
+  return position === "map" || position === "dependencies";
+}
+
+function childPosition(position: Position, holder: unknown, key: string): Position {
+  if (position === "resource") return "resource";
+  if (position !== "schema" || Array.isArray(holder) || !NAMED_SCHEMA_MAPS.has(key)) return "schema";
+  return key === "dependencies" ? "dependencies" : "map";
+}
 
 function reference(root: JsonSchema, ref: unknown): unknown {
   if (typeof ref !== "string" || !ref.startsWith("#")) return DANGLING;
@@ -93,11 +110,13 @@ function reference(root: JsonSchema, ref: unknown): unknown {
   if (pointer === "") return root;
   if (!pointer?.startsWith("/")) return DANGLING;
   let target: unknown = root;
+  let position: Position = "schema";
   for (const encoded of pointer.slice(1).split("/")) {
     if (/~[^01]|~$/.test(encoded)) return DANGLING;
     const key = encoded.replace(/~1/g, "/").replace(/~0/g, "~");
     if (target === null || typeof target !== "object" || !Object.hasOwn(target, key)) return DANGLING;
-    if (target !== root && (target as Record<string, unknown>)["$id"] !== undefined) return DANGLING;
+    if (target !== root && identified(target as Record<string, unknown>, position)) return DANGLING;
+    position = childPosition(position, target, key);
     target = (target as Record<string, unknown>)[key];
   }
   return target;
@@ -127,7 +146,7 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
     if (typeof schema === "boolean") return PUBLIC;
     if (!isRecord(schema) || active.has(schema)) return unresolved();
     if (schema["writeOnly"] === true) return OMIT;
-    if (unplaced(root, schema) || (schema !== root && schema["$id"] !== undefined)) return unresolved();
+    if (unplaced(root, schema) || (schema !== root && identified(schema))) return unresolved();
     active.add(schema);
     try {
       let plan: Plan = PUBLIC;
@@ -202,23 +221,31 @@ function apply(value: unknown, plan: Plan, mark: (value: unknown) => void, depth
 
 function schemaKeys(node: object): string[] | Set<string> {
   const names = Object.getOwnPropertyNames(node);
-  const keys = names.filter((name) => Object.prototype.propertyIsEnumerable.call(node, name));
+  const enumerable = (name: string) => Object.prototype.propertyIsEnumerable.call(node, name);
+  const keys = names.filter(enumerable);
   const prototype = Object.getPrototypeOf(node);
   const inherits = prototype !== Object.prototype && prototype !== null;
-  return inherits || keys.length !== names.length ? new Set([...keys, ...COMPILED_KEYWORDS]) : keys;
+  const hides =
+    keys.length !== names.length && names.some((name) => COMPILED_KEYWORD_SET.has(name) && !enumerable(name));
+  return inherits || hides ? new Set([...keys, ...COMPILED_KEYWORDS]) : keys;
 }
 
 function someSchemaNode(root: JsonSchema, found: (node: Record<string, unknown>, position: Position) => boolean) {
   const values: unknown[] = [root];
   const positions: Position[] = ["schema"];
-  const seen: Record<Position, Set<object>> = { schema: new Set(), map: new Set(), resource: new Set() };
+  const seen: Record<Position, Set<object>> = {
+    schema: new Set(),
+    map: new Set(),
+    dependencies: new Set(),
+    resource: new Set(),
+  };
   while (values.length) {
     const value = values.pop();
     const reached = positions.pop()!;
     if (value === null || typeof value !== "object") continue;
     const node = value as Record<string, unknown>;
     const array = Array.isArray(node);
-    const position = node !== root && !array && node["$id"] !== undefined ? "resource" : reached;
+    const position = node !== root && !array && identified(node, reached) ? "resource" : reached;
     if (seen[position].has(node)) continue;
     seen[position].add(node);
     if (found(node, position)) return true;
@@ -226,15 +253,12 @@ function someSchemaNode(root: JsonSchema, found: (node: Record<string, unknown>,
       values.push(reference(root, node["$ref"]));
       positions.push("schema");
     }
-    const schemaObject = position === "schema" && !array;
-    const keys = position !== "map" && !array ? schemaKeys(node) : Object.keys(node);
+    const keys = !inMap(position) && !array ? schemaKeys(node) : Object.keys(node);
     for (const key of keys) {
       const child = node[key];
       if (child === null || typeof child !== "object") continue;
       values.push(child);
-      positions.push(
-        position === "resource" ? "resource" : schemaObject && NAMED_SCHEMA_MAPS.has(key) ? "map" : "schema",
-      );
+      positions.push(childPosition(position, node, key));
     }
   }
   return false;
@@ -271,7 +295,7 @@ function argumentNamesPlaced(root: JsonSchema): boolean {
 function privateSchema(schema: JsonSchema): PrivateSchema | null {
   const known = privateSchemas.get(schema);
   if (known !== undefined) return known;
-  const scanned = someSchemaNode(schema, (node, position) => position !== "map" && marked(schema, node))
+  const scanned = someSchemaNode(schema, (node, position) => !inMap(position) && marked(schema, node))
     ? { plan: orAbsent(() => compile(schema, true)) }
     : null;
   privateSchemas.set(schema, scanned);
