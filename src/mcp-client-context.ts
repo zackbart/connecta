@@ -10,7 +10,6 @@ export interface McpClientContext {
 
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-/** A null-prototype copy, so a declared key can never shadow an inherited one. */
 function ownCapabilities(capabilities: Record<string, unknown>): Record<string, unknown> {
   const copy: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(capabilities)) {
