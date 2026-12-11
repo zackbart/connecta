@@ -373,6 +373,7 @@ export function remoteMcpTransport(
     return { ...init, headers };
   };
   const trackSentRequest = (ctx: ConnectorContext, input: RequestInfo | URL, init?: RequestInit): void => {
+    init?.signal?.throwIfAborted();
     const active = activeContexts.get(rt.entryFor(ctx));
     const recipients = new Set([sentSecretsFor(ctx), ...[...(active ?? [])].map(sentSecretsFor)]);
     const tracked = withoutResourceHeaders(input, init);

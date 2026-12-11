@@ -19,7 +19,7 @@ import { boundedEchoText, ConnectorCallError } from "./errors.js";
 import { Effect } from "effect";
 import { runEdge, withDeadlineEffect } from "./runtime/run.js";
 import { closeScopeOnExit } from "./runtime/connector-scope.js";
-import { sentSecretsForRequest } from "./sent-secrets.js";
+import { nestedRequest, sentSecretsForRequest } from "./sent-secrets.js";
 import type { RegistryView } from "./registry.js";
 import type { DeferredWork } from "./connector-scope.js";
 import { grantOwnerOf } from "./oauth-grant-owner.js";
@@ -1675,8 +1675,7 @@ export class SkillsRegistry {
       function <T>(this: SkillsRegistry, connector: Connector, read: (ctx: ConnectorContext) => Promise<T>) {
         const self = this as SkillsRegistry;
         const timeoutMs = self.options.probeTimeoutMs ?? 20_000;
-        const operationScope = {};
-        sentSecretsForRequest(self.scope).include(sentSecretsForRequest(operationScope));
+        const operationScope = nestedRequest(self.scope);
         return duringViewEffect(
           { requestScope: (this as SkillsRegistry).scope, signal: (this as SkillsRegistry).options.requestSignal },
           () =>

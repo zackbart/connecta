@@ -2,12 +2,15 @@ import { Duration, Effect, type Scope } from "effect";
 import type { DeferredWork } from "../connector-scope.js";
 import type { Connector, ConnectorContext } from "../types.js";
 import { openRequest } from "./call.js";
+import { requestOwner } from "./request-scope.js";
 import { detach } from "./run.js";
 import { bestEffort } from "../failure.js";
 
 const CONNECTOR_SCOPE_CLOSE_BUDGET_MS = 100;
 
 const CONNECTOR_SCOPE_DEFER_BUDGET_MS = 2_000;
+
+const CONNECTOR_SCOPE_SEALING_WAIT_MS = CONNECTOR_SCOPE_DEFER_BUDGET_MS + 500;
 
 function waitAtMost(work: Promise<void>, budgetMs: number): Effect.Effect<void> {
   return Effect.raceAllFirst([Effect.promise(() => work), Effect.sleep(Duration.millis(budgetMs))]);
@@ -21,7 +24,8 @@ function waitAtMost(work: Promise<void>, budgetMs: number): Effect.Effect<void> 
  */
 export function closeScope(connector: Connector, ctx: ConnectorContext, defer?: DeferredWork): Effect.Effect<void> {
   return Effect.suspend(() => {
-    bestEffort(() => openRequest(ctx.requestScope ?? ctx).close());
+    const request = ctx.requestScope ?? ctx;
+    bestEffort(() => openRequest(request).close());
     let settled: Promise<void>;
     try {
       const closing = connector.closeScope?.(ctx);
@@ -33,6 +37,7 @@ export function closeScope(connector: Connector, ctx: ConnectorContext, defer?: 
     } catch {
       return Effect.void;
     }
+    requestOwner(request).teardown.within(settled, CONNECTOR_SCOPE_SEALING_WAIT_MS);
     if (defer) {
       bestEffort(() => detach(waitAtMost(settled, CONNECTOR_SCOPE_DEFER_BUDGET_MS), { waitUntil: defer }));
     }

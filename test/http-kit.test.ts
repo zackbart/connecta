@@ -19,8 +19,10 @@ import {
   withClassifierFacts,
   RequestRefused,
   Refusal,
+  ResendRefused,
   StatusFailure,
   toConnectorCallError,
+  withheldDefect,
   type Classified,
   type HttpFailure,
   type OperationRef,
@@ -72,6 +74,7 @@ import { runEdge } from "../src/runtime/run.js";
 import { SentSecrets } from "../src/sent-secrets.js";
 import { stripeErrors } from "../src/providers/stripe/api.js";
 import { dispatchProviderRequest, tracksEveryRequest } from "../src/provider-call.js";
+import { refusalRequest, unauthorizedAnswer, type ProviderRequest } from "../src/provider-call-facts.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { ConnectorContext } from "../src/types.js";
 import { validateToolInput } from "../src/validate.js";
@@ -480,6 +483,129 @@ const MAPPING_RULES: ReadonlyArray<readonly [string, () => void]> = [
           expect(mapped.message).not.toContain("stored secret");
         } else expect(mapped.message).toBe("stored secret never sent");
       }
+    },
+  ],
+  [
+    "INV-6: a vendor's wait window reaches classification capped at one day",
+    () => {
+      const waits: Array<number | undefined> = [];
+      const vendor: VendorErrors = {
+        ...VENDOR,
+        classify: [
+          (input) => {
+            waits.push(input.retryAfterMs);
+            return undefined;
+          },
+        ],
+      };
+      for (const retryAfter of ["999999999", "86400", "86399"])
+        toConnectorCallError(status(429, { "retry-after": retryAfter }), vendor, {
+          classification: "read",
+          dispatches: [],
+        });
+      expect(waits).toEqual([86_400_000, 86_400_000, 86_399_000]);
+    },
+  ],
+  [
+    "INV-5: a visibility hook that throws withholds a defect's text instead of exposing it",
+    () => {
+      const defect = new Error("defect names tok-alice-123456789");
+      const dispatches = [{ write: false, state: "answered", status: 500, operation: OPERATION }] as Dispatch[];
+      expect(withheldDefect(defect, { dispatches, withholds: () => false })).toBe(defect);
+      const shed = withheldDefect(defect, {
+        dispatches,
+        withholds: () => {
+          throw new Error("hook broke");
+        },
+      });
+      expect(shed).toBeInstanceOf(Error);
+      expect(shed).not.toBe(defect);
+      expect((shed as Error).message).not.toContain("tok-alice");
+    },
+  ],
+  [
+    "INV-9: a stopped resend reports the first attempt's answer with that attempt's provenance, in a read call too",
+    () => {
+      const request = { dispatched: true, status: 403, auxiliary: false, provider: "Acme" } as ProviderRequest;
+      const first = {
+        write: true,
+        state: "answered",
+        status: 403,
+        headers: new Headers(),
+        operation: OPERATION,
+        request,
+      } as Dispatch;
+      for (const classification of ["read", "write"] as const) {
+        const mapped = toConnectorCallError(new ResendRefused({ first }), VENDOR, {
+          classification,
+          dispatches: [first],
+        });
+        expect(mapped).toMatchObject({
+          code: "provider_permission_denied",
+          message:
+            "Acme returned HTTP 403. A second attempt to send it was stopped before it left: connecta sends a write once.",
+        });
+        expect(refusalRequest(mapped)).toBe(request);
+      }
+    },
+  ],
+  [
+    "INV-9: a write's 401 is judged from its own answer, and counts as refused before execution only on nonblank evidence whose predicate matches it",
+    () => {
+      const mark = (proof: NonNullable<VendorErrors["authBeforeExecution"]>) => {
+        const request = { dispatched: true, status: 401, auxiliary: false, provider: "Acme" } as ProviderRequest;
+        const dispatch = {
+          write: true,
+          state: "answered",
+          status: 401,
+          headers: new Headers(),
+          operation: OPERATION,
+          request,
+        } as Dispatch;
+        toConnectorCallError(
+          status(401),
+          { ...VENDOR, authBeforeExecution: proof },
+          { classification: "write", dispatches: [dispatch] },
+        );
+        return { proved: request.authBeforeExecution, answer: unauthorizedAnswer(request)?.code };
+      };
+      expect(mark({ evidence: "https://docs.example/auth", matches: () => true })).toEqual({
+        proved: true,
+        answer: "auth_required",
+      });
+      expect(mark({ evidence: "  ", matches: () => true })).toEqual({ proved: undefined, answer: "auth_required" });
+      const request = { dispatched: true, status: 401, auxiliary: false, provider: "Acme" } as ProviderRequest;
+      const later = status(403);
+      const answered = {
+        write: true,
+        state: "answered",
+        status: 401,
+        headers: new Headers(),
+        operation: OPERATION,
+        request,
+        failure: later,
+      } as Dispatch;
+      toConnectorCallError(later, VENDOR, { classification: "write", dispatches: [answered] });
+      expect(unauthorizedAnswer(request)?.code).toBe("auth_required");
+      expect(mark({ evidence: "https://docs.example/auth", matches: () => false })).toEqual({
+        proved: undefined,
+        answer: "auth_required",
+      });
+    },
+  ],
+  [
+    "INV-9: a 421 advises an explicit retry only for the read request it answered",
+    () => {
+      const mapped = (write: boolean) => {
+        const failure = status(421);
+        const dispatch = { write, state: "answered", status: 421, operation: OPERATION, failure } as Dispatch;
+        return toConnectorCallError(failure, VENDOR, {
+          classification: write ? "write" : "read",
+          dispatches: [dispatch],
+        });
+      };
+      expect(mapped(false)).toMatchObject({ code: "unavailable", retryable: true });
+      expect(mapped(true)).toMatchObject({ code: "connector_call_failed", retryable: false });
     },
   ],
 ];
@@ -2028,6 +2154,31 @@ describe("value-safety boundary", NODE, () => {
     expect(JSON.stringify(page.rows)).not.toMatch(/sk_live|alice/);
   });
 
+  it("lookahead reports another page only when the vendor returns the extra row it asked for", async () => {
+    const asks: number[] = [];
+    const page = (count: number) =>
+      runEdge(
+        lookahead({
+          provider: "Acme",
+          idKey: "id",
+          limit: 2,
+          fetch: (ask) => {
+            asks.push(ask);
+            return Effect.succeed(Array.from({ length: count }, (_, at) => ({ id: `row-${at}` })));
+          },
+        }),
+      );
+    expect(await page(2)).toEqual({
+      rows: [{ id: "row-0" }, { id: "row-1" }],
+      page: { hasMore: false, nextCursor: null },
+    });
+    expect(await page(3)).toEqual({
+      rows: [{ id: "row-0" }, { id: "row-1" }],
+      page: { hasMore: true, nextCursor: "row-1" },
+    });
+    expect(asks).toEqual([3, 3]);
+  });
+
   it("INV-11: refuses a connection with neither a reviewed table nor a reason for none", () => {
     expect(() => resultSafety({ sensitiveFields: { names: [], choice: "drop" } })).toThrow(/review/);
     expect(() => resultSafety({ review: "x", sensitiveFields: { names: [], choice: "keep" as "drop" } })).toThrow(
@@ -2500,6 +2651,32 @@ describe("one dispatch per logical write", () => {
       expect(sent).toEqual([]);
     },
   );
+
+  it("INV-9: write keys never merge repeated, escaped or numerically equal identifying content", NODE, () => {
+    const jsonKey = (json: string) => writeRequestKey({ ...POST_ITEMS, json });
+    expect(() => jsonKey('{"id":"a","\\u0069d":"b"}')).toThrow(/Duplicate identifying keys/);
+    expect(() => jsonKey('{"nested":{"id":"a","\\u0069d":"b"}}')).toThrow(/Duplicate identifying keys/);
+    expect(
+      writeRequestKey({ ...POST_ITEMS, json: '{"id":"a","\\u0069d":"b"}', multiValue: { json: ["/id"] } }),
+    ).not.toBe(writeRequestKey({ ...POST_ITEMS, json: '{"id":"b","\\u0069d":"a"}', multiValue: { json: ["/id"] } }));
+    for (const [one, other] of [
+      ["12345678901234567890", "12345678901234567891"],
+      ["-0", "0"],
+      ["1e400", "2e400"],
+      ["1e400", "null"],
+    ])
+      expect(jsonKey(`{"amount":${one}}`)).not.toBe(jsonKey(`{"amount":${other}}`));
+    for (const invalid of ["{'id':'a'}", '{"id":"a",}', '{"id":0x1}', '["a",]'])
+      expect(() => jsonKey(invalid), invalid).toThrow(SyntaxError);
+    const query = (pairs: Array<[string, string]>) =>
+      writeRequestKey({ ...POST_ITEMS, query: pairs, multiValue: { query: ["id"] } });
+    expect(
+      query([
+        ["id", "a"],
+        ["id", "b"],
+      ]),
+    ).not.toBe(query([["id", "b"]]));
+  });
 
   it("INV-9: explicit multi-value contracts preserve value order and JSON paths", NODE, async () => {
     for (const encoding of ["query", "form", "json"] as const) {

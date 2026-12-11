@@ -199,6 +199,24 @@ describe("clerkAuth organization membership on MCP OAuth tokens", () => {
   });
 
   it.each([
+    ["a member whom the gate refuses", true, false, "gate_denied"],
+    ["a non-member whom the gate admits", false, true, "organization_membership_denied"],
+  ])("INV-4: membership and the gate each decide alone: %s", async (_name, member, admitted, reason) => {
+    if (member) members.add(`${ORG}/${ALICE}`);
+    oauth(jwt());
+    const gate = vi.fn(() => admitted);
+    const auth = orgAuth({ gate });
+    for (let request = 0; request < 2; request++) {
+      const result = await auth.authorize(mcp(), BASE);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.response.status).toBe(403);
+    }
+    expect(lookups()).toHaveLength(1);
+    expect(gate).toHaveBeenCalledTimes(member ? 1 : 0);
+    expect(denials(warn)[0]).toEqual({ reason });
+  });
+
+  it.each([
     ["a row for another user", () => Response.json({ data: [membershipRow(ORG, BOB)], total_count: 1 })],
     [
       "a row for another organization",
@@ -572,6 +590,62 @@ describe("clerkAuth membership cache under clock steps", () => {
       { reason: "organization_lookup_failed" },
       { reason: "organization_membership_denied" },
     ]);
+  });
+
+  describe("with the monotonic clock apart from the wall clock", () => {
+    const HOUR = 60 * 60 * 1000;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    });
+
+    it("INV-4: a member's answer is asked again once its lookup is 60 seconds old on the monotonic clock, though the wall clock stepped back", async () => {
+      const auth = await removedAfterAdmission();
+      vi.setSystemTime(start - HOUR);
+      vi.advanceTimersByTime(HOUR + 30_000);
+      expect(Date.now()).toBe(start + 30_000);
+      expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
+      expect(lookups()).toHaveLength(2);
+    });
+
+    it("INV-4: a member's answer past its window that no request read is not revived by a step back into it", async () => {
+      const auth = await removedAfterAdmission();
+      vi.advanceTimersByTime(61_000);
+      vi.setSystemTime(start + 30_000);
+      expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
+      expect(lookups()).toHaveLength(2);
+    });
+
+    it("INV-4: a member's answer ends by the wall clock while the monotonic clock is paused", async () => {
+      const monotonic = performance.now();
+      const auth = await removedAfterAdmission();
+      vi.setSystemTime(start + 61_000);
+      expect(performance.now()).toBe(monotonic);
+      expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
+      expect(lookups()).toHaveLength(2);
+    });
+
+    it.each(["monotonic", "wall-following"] as const)(
+      "INV-4: caches no answer when the clock steps back during its lookup, with a %s performance clock",
+      async (model) => {
+        if (model === "wall-following") vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+        mocks.fetch.mockImplementationOnce(async (input: RequestInfo | URL) => {
+          vi.setSystemTime(start - HOUR);
+          return backendApi(input);
+        });
+        const auth = await removedAfterAdmission();
+        vi.setSystemTime(start + 30_000);
+        expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
+        expect(lookups()).toHaveLength(2);
+      },
+    );
+
+    it("INV-4: a member's answer is asked again when the monotonic clock reads no number", async () => {
+      const auth = await removedAfterAdmission();
+      vi.spyOn(performance, "now").mockReturnValue(Number.NaN);
+      expect((await auth.authorize(mcp(), BASE)).ok).toBe(false);
+      expect(lookups()).toHaveLength(2);
+    });
   });
 });
 

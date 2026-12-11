@@ -1,7 +1,3 @@
-// Lossless identifying content for bulk reservations. In particular, never
-// turn wire parameters or JSON properties into an Object: vendors disagree
-// about first/last-value semantics, so duplicate keys require an explicit
-// per-key contract and their value order always remains significant.
 import { parseExpressionAt, type Expression } from "acorn";
 
 export type Parameters = Readonly<Record<string, string>> | ReadonlyArray<readonly [string, string]>;
@@ -26,7 +22,6 @@ export function parameterPairs(parameters: Parameters | undefined): Array<[strin
   return Array.isArray(parameters) ? parameters.map(([key, value]) => [key, value]) : Object.entries(parameters ?? {});
 }
 
-/** Sort distinct names only; stable sorting preserves every repeated value's order. */
 function ordered(pairs: Array<[string, unknown]>, allowed: readonly string[] = []): Array<[string, unknown]> {
   const seen = new Set<string>();
   for (const [key] of pairs) {
@@ -38,8 +33,6 @@ function ordered(pairs: Array<[string, unknown]>, allowed: readonly string[] = [
 }
 
 function jsonContent(text: string, allowed: readonly string[] = []): unknown {
-  // Validate the JSON grammar first. Acorn retains every property, including
-  // escaped duplicate names; JSON.parse alone would silently discard them.
   JSON.parse(text);
   const visit = (node: Expression, path: string): unknown => {
     switch (node.type) {
@@ -66,8 +59,6 @@ function jsonContent(text: string, allowed: readonly string[] = []): unknown {
         return ["array", node.elements.map((element, index) => visit(element as Expression, `${path}/${index}`))];
       default: {
         const raw = text.slice(node.start, node.end);
-        // Never round large identifiers, coerce -0, or collapse overflow to
-        // null while making the key. Retain numeric lexemes losslessly.
         return /^[-0-9]/.test(raw) ? ["number", raw] : ["value", JSON.parse(raw)];
       }
     }
