@@ -2808,6 +2808,7 @@ describe("remoteMcp() early renewal before dispatch", () => {
     expect(refused).toMatchObject({ code: "downstream_oauth_required" });
     expect(latched).toMatchObject({ code: "downstream_oauth_required" });
     expect(server.sent).toEqual(["token", "tools/call Bearer access-new", "tools/call Bearer access-new", "token"]);
+    expect(server.counts.rejected).toBe(0);
   });
 
   it.each(layouts)("keeps renewal on a 401 for a %s grant stored without an expiry", async (layout) => {
