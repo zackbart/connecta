@@ -2357,7 +2357,12 @@ describe("INV-5: the sent-secret string checker", () => {
       c: ["[redacted]"],
     });
     expect(tiny.redact(["\\u0078y", "x\\u0079", "\\\\u0078y"])).toEqual(["[redacted]", "[redacted]", "[redacted]"]);
-    expect(tiny.redact(["ZUhrPQ==", "public words"])).toEqual(["[redacted]", "public words"]);
+    expect(tiny.redact(["eHk=", "ZUhrPQ==", "\\u0065\\u0048\\u006b\\u003d", "public words"])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+      "public words",
+    ]);
     expect(submitted(["42"]).redact({ a: 42, b: 420, c: 4.2 })).toEqual({ a: "[redacted]", b: 420, c: 4.2 });
     expect(submitted(["true"]).redact({ a: true, b: false })).toEqual({ a: "[redacted]", b: false });
     expect(submitted(["ä"]).redact([new Uint8Array([0xc3, 0xa4]), new Uint8Array([0xc3, 0xa5])])).toEqual([
@@ -2527,6 +2532,11 @@ describe("INV-5: the sent-secret string checker", () => {
       "[redacted]",
     ]);
     expect(secrets.redact(`see ${btoa(CREDENTIAL)} end`)).toBe("see [redacted] end");
+    expect(secrets.redact(`see ${btoa(CREDENTIAL)} and ${SHIFTED}`)).toBe("[redacted]");
+    expect(secrets.redact([`a ${btoa("public words here")}`, `b ${SHIFTED}`])).toEqual([
+      `a ${btoa("public words here")}`,
+      "[redacted]",
+    ]);
   });
 
   it("withholds every part with an escape once a decoded view is escaped deeper than eight layers", () => {
@@ -2595,6 +2605,8 @@ describe("INV-5: the sent-secret string checker", () => {
         ]),
       ),
     ).toEqual(["xx[redacted]", "[redacted]", "[redacted]yy", "public words", "[redacted]"]);
+    const numbers = submitted(["qq"], credential("31415926"));
+    expect(sizes(numbers.redact([huge, "3141", 5926]))).toEqual(["[redacted]", "[redacted]", 5926]);
   }, 120_000);
 
   it("rechecks only the parts a round changed and their seams, keeping a neighbour that would not fit again", () => {
