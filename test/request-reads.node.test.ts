@@ -23,6 +23,7 @@ import { silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { api } from "../src/connectors/api.js";
 import { CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
+import { readStoredCredential } from "../src/credential-reads.js";
 import { d1ActivityStore, d1Storage, type D1DatabaseBinding } from "../src/d1.js";
 import { agentAdmissionFixture, issueAgentToken } from "./helpers/agent-tokens.js";
 import { AccessTokenManager, accessTokens } from "../src/access-tokens.js";
@@ -1124,6 +1125,30 @@ describe("credential reads honor vault overrides", () => {
     );
     expect(await response.text()).toMatch(SAVED);
     expect(sent).toEqual(["first-secret-123456", "rotated-secret-654321"]);
+  });
+
+  it("re-reads the snapshot fresh after a getAll override, so another isolate's save in between never loses its bindings", async () => {
+    const db = new DatabaseSync(":memory:");
+    const isolate = () => d1Storage(countingD1(db, { roundTrips: 0, statements: 0, log: [] }));
+    const other = new CredentialVault(isolate(), TEST_VAULT_KEY);
+    const binding = { apiKey: { source: "fake", reference: "fake://team/crm/api-key" } };
+    let saved = false;
+    class SavingVault extends CredentialVault {
+      override async getAll(connectorId: string, owner?: string) {
+        if (!saved) {
+          saved = true;
+          await other.setBound(connectorId, { email: "bob@example.com" }, binding, "bob", owner);
+        }
+        return super.getAll(connectorId, owner);
+      }
+    }
+    const vault = new SavingVault(isolate(), TEST_VAULT_KEY);
+    await vault.setAll("crm", { email: "alice@example.com", apiKey: "sk_plain_7Vb3nQ8xLp" }, "alice");
+    expect(await readStoredCredential(vault, requestReads({}), "crm", undefined)).toEqual({
+      values: { email: "bob@example.com" },
+      bindings: binding,
+    });
+    expect(saved).toBe(true);
   });
 
   it("still memoizes the built-in vault and sends its stored credential", async () => {

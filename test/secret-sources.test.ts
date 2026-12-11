@@ -8,6 +8,7 @@ import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { credentialSaveTestNotice, credentialTestNotice } from "../src/operator-ui/view.js";
+import { observeStorageWrites } from "../src/runtime/request-reads.js";
 import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
 import { runEdge } from "../src/runtime/run.js";
 import { resolveCredential, secretSourceMap } from "../src/secret-resolution.js";
@@ -596,6 +597,98 @@ describe("resolving bound credentials", () => {
     await expect(readStoredCredential(vault, requestReads({}), "crm", undefined, true)).rejects.toMatchObject({
       code: "unavailable",
       retryable: true,
+    });
+  });
+
+  it.each([
+    [2, "answers the third read"],
+    [3, "refuses"],
+  ] as const)(
+    "reads a built-in vault's getAll override at most three times between snapshots: %i saves in between %s",
+    async (saves, _verdict) => {
+      let saved = 0;
+      let reads = 0;
+      class SavingVault extends CredentialVault {
+        override async getAll(connectorId: string, owner?: string) {
+          reads++;
+          if (saved < saves) {
+            saved++;
+            await super.setAll(
+              connectorId,
+              { email: "bob@example.com", apiKey: `sk_plain_${saved}Kd9wQ4rTz` },
+              "bob",
+              owner,
+            );
+          }
+          return super.getAll(connectorId, owner);
+        }
+      }
+      const vault = new SavingVault(memoryStorage(), TEST_VAULT_KEY);
+      await vault.setAll("crm", { email: "alice@example.com", apiKey: "sk_plain_7Vb3nQ8xLp" }, "alice");
+      const read = readStoredCredential(vault, requestReads({}), "crm", undefined, true);
+      if (saves === 2)
+        await expect(read).resolves.toEqual({
+          values: { email: "bob@example.com", apiKey: "sk_plain_2Kd9wQ4rTz" },
+          bindings: {},
+        });
+      else await expect(read).rejects.toMatchObject({ code: "unavailable", retryable: true });
+      expect(reads).toBe(3);
+    },
+  );
+
+  it("answers a built-in vault's own reads from the request memo, and calls any read a subclass or instance overrides", async () => {
+    const base = memoryStorage();
+    await new CredentialVault(base, TEST_VAULT_KEY).setBound("crm", STORED.values, STORED.bindings, "alice");
+    await new CredentialVault(base, TEST_VAULT_KEY).setAll("plain", { value: "sk_plain_7Vb3nQ8xLp" }, "alice");
+    const get = vi.fn((key: string) => base.get(key));
+    const storage = observeStorageWrites({ ...base, get }, { storage: base, prefix: "" });
+    const twice = async (vault: Vault) => {
+      const reads = requestReads({});
+      return [
+        await readStoredCredential(vault, reads, "crm", undefined),
+        await readStoredCredential(vault, reads, "crm", undefined),
+      ];
+    };
+
+    expect(await twice(new CredentialVault(storage, TEST_VAULT_KEY))).toEqual([STORED, STORED]);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    get.mockClear();
+    const unbound = new CredentialVault(storage, TEST_VAULT_KEY);
+    Object.defineProperty(unbound, "snapshot", { value: undefined });
+    expect(await twice(unbound)).toEqual([
+      { values: STORED.values, bindings: {} },
+      { values: STORED.values, bindings: {} },
+    ]);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    let overridden = 0;
+    class Snapshotting extends CredentialVault {
+      override async snapshot(connectorId: string, owner?: string) {
+        overridden++;
+        return super.snapshot(connectorId, owner);
+      }
+    }
+    get.mockClear();
+    expect(await twice(new Snapshotting(storage, TEST_VAULT_KEY))).toEqual([STORED, STORED]);
+    expect(overridden).toBe(2);
+    expect(get).toHaveBeenCalledTimes(2);
+
+    const refusing = new CredentialVault(storage, TEST_VAULT_KEY);
+    refusing.snapshot = async () => null;
+    expect(await twice(refusing)).toEqual([null, null]);
+    const withdrawn = new CredentialVault(storage, TEST_VAULT_KEY);
+    Object.defineProperty(withdrawn, "snapshot", { value: undefined });
+    withdrawn.getAll = async () => null;
+    expect(await twice(withdrawn)).toEqual([null, null]);
+    const hiding = new CredentialVault(storage, TEST_VAULT_KEY);
+    hiding.getAll = async () => null;
+    expect(await readStoredCredential(hiding, requestReads({}), "plain", undefined)).toBeNull();
+    expect(
+      await readStoredCredential(new CredentialVault(storage, TEST_VAULT_KEY), requestReads({}), "plain", undefined),
+    ).toEqual({
+      values: { value: "sk_plain_7Vb3nQ8xLp" },
+      bindings: {},
     });
   });
 
