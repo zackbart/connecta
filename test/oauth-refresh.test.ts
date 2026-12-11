@@ -7,7 +7,7 @@ beforeTransportTest(() => {
 
 import { UnauthorizedError } from "@modelcontextprotocol/client";
 import type { FetchLike, OAuthTokens } from "@modelcontextprotocol/client";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   earlyRenewalFetch,
   KvOAuthProvider,
@@ -166,6 +166,10 @@ function mcpAnswer(init: RequestInit): Response {
         : { tools: [] },
   });
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("OAuthRefreshCoordinator", () => {
   it.each([
@@ -1062,7 +1066,7 @@ describe("waiting on another isolate's refresh", () => {
       holder: "elsewhere",
       state: "dispatched",
       activeKey: active("elsewhere"),
-      expiresAt: Date.now() - 60_000,
+      expiresAt: 0,
     });
     await backing.set(lease, sent);
     await backing.set(active("elsewhere"), JSON.stringify({ connectaOAuthRefresh: 1 }), HOLDER_ALIVE);

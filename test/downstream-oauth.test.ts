@@ -106,11 +106,25 @@ async function claimedCodeExchange() {
   const { state } = await publish(publisher, "secret-verifier");
   const sending: { onRecheckRead?: () => unknown } = {};
   let grantReads: number | undefined;
+  let rechecked = false;
+  const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
   const storage: KVStorage = {
     ...backing,
     get: async (key) => {
-      if (grantReads !== undefined && key === GRANT && ++grantReads === 2) await sending.onRecheckRead?.();
+      if (rechecked) await nextTask();
+      if (grantReads !== undefined && key === GRANT && ++grantReads === 2) {
+        rechecked = true;
+        await sending.onRecheckRead?.();
+      }
       return backing.get(key);
+    },
+    set: async (...args) => {
+      if (rechecked) await nextTask();
+      return backing.set(...args);
+    },
+    compareAndSet: async (...args) => {
+      if (rechecked) await nextTask();
+      return backing.compareAndSet(...args);
     },
   };
   const reader = provider(storage);
@@ -765,6 +779,9 @@ describe("KvOAuthProvider sealed state", () => {
       setTimeout(() => {
         otherTaskRan = true;
       }, 0);
+      setImmediate(() => {
+        otherTaskRan = true;
+      });
     };
     const send = vi.fn(async () => {
       sentAfterOtherTask.push(otherTaskRan);
