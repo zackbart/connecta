@@ -679,7 +679,7 @@ describe("the walks these checks rely on", () => {
 describe("Workers project membership", { timeout: 30_000 }, () => {
   const ROOT = resolve(SRC, "..");
   const WORKERS_ONLY_MODULE = /["'](?:cloudflare:(?:test|workers)|virtual:connecta-[\w-]+)["']/;
-  const WORKERD_RUNTIME_SUITES = new Map([
+  const WORKERD_RUNTIME_SUITES: ReadonlyMap<string, string> = new Map([
     [
       "test/unhandled-rejections.test.ts",
       "checks workerd's own unhandled-rejection reporting, which needs its isolate and no binding",
@@ -691,6 +691,62 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
       .map((file) => `${dir}/${file}`);
   const reachesWorkersOnlyModule = (suite: string) =>
     [...testGraph(join(ROOT, suite))].some((file) => WORKERS_ONLY_MODULE.test(codeOnly(file)));
+
+  function membershipProblems(
+    suites: readonly string[],
+    listed: ReadonlySet<string>,
+    reaches: (suite: string) => boolean,
+    reasons: ReadonlyMap<string, string>,
+  ): string[] {
+    const problems: string[] = [];
+    for (const suite of suites)
+      if (reaches(suite) && !listed.has(suite))
+        problems.push(`${suite} reaches a Workers-only module but is not listed`);
+    for (const suite of listed) {
+      if (!suites.includes(suite)) problems.push(`${suite} is listed but is no suite`);
+      else if (!reaches(suite) && !reasons.has(suite)) problems.push(`${suite} is listed with no reason`);
+    }
+    for (const [suite, reason] of reasons) {
+      if (!listed.has(suite)) problems.push(`${suite} has a reason but is not listed: ${reason}`);
+      else if (reaches(suite))
+        problems.push(`${suite} reaches a Workers-only module, so its reason is no longer needed`);
+    }
+    return problems;
+  }
+
+  it("names each suite workerd should run and does not, and each it runs without a binding or a reason", () => {
+    const reaching = new Set(["binding.test.ts", "reasoned-but-reaching.test.ts", "unlisted.test.ts"]);
+    expect(
+      membershipProblems(
+        [
+          "binding.test.ts",
+          "reasoned.test.ts",
+          "reasoned-but-reaching.test.ts",
+          "unreasoned.test.ts",
+          "unlisted.test.ts",
+        ],
+        new Set([
+          "binding.test.ts",
+          "reasoned.test.ts",
+          "reasoned-but-reaching.test.ts",
+          "unreasoned.test.ts",
+          "missing.test.ts",
+        ]),
+        (suite) => reaching.has(suite),
+        new Map([
+          ["reasoned.test.ts", "needs the isolate"],
+          ["reasoned-but-reaching.test.ts", "needs the isolate"],
+          ["unlisted-reason.test.ts", "needs the isolate"],
+        ]),
+      ),
+    ).toEqual([
+      "unlisted.test.ts reaches a Workers-only module but is not listed",
+      "unreasoned.test.ts is listed with no reason",
+      "missing.test.ts is listed but is no suite",
+      "reasoned-but-reaching.test.ts reaches a Workers-only module, so its reason is no longer needed",
+      "unlisted-reason.test.ts has a reason but is not listed: needs the isolate",
+    ]);
+  });
 
   it("runs on workerd exactly the suites that reach a Workers binding or bundle, and each that needs workerd's own runtime for a named reason", async () => {
     const v8Flags = process.env.MINIFLARE_WORKERD_V8_FLAGS;
@@ -704,24 +760,9 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
     const roots = include("node")?.map((glob) => glob.replace(/\/\*\*\/\*\.test\.ts$/, "")) ?? [];
     expect(roots).toContain("test");
     for (const root of roots) expect(existsSync(join(ROOT, root)), root).toBe(true);
-    const suites = roots.flatMap(suitesUnder);
     expect(listed.size).toBeGreaterThan(0);
-    for (const suite of suites)
-      if (reachesWorkersOnlyModule(suite))
-        expect(listed.has(suite), `${suite} reaches a Workers-only module, so the Workers project runs it`).toBe(true);
-    for (const suite of listed) {
-      expect(suites, suite).toContain(suite);
-      expect(
-        reachesWorkersOnlyModule(suite) ? "reaches a Workers-only module" : WORKERD_RUNTIME_SUITES.get(suite),
-        `${suite} runs on workerd with no reason`,
-      ).toBeDefined();
-    }
-    for (const [suite, reason] of WORKERD_RUNTIME_SUITES) {
-      expect(listed.has(suite), `${suite}: ${reason}`).toBe(true);
-      expect(
-        reachesWorkersOnlyModule(suite),
-        `${suite} reaches a Workers-only module, so its reason is no longer needed`,
-      ).toBe(false);
-    }
+    expect(
+      membershipProblems(roots.flatMap(suitesUnder), listed, reachesWorkersOnlyModule, WORKERD_RUNTIME_SUITES),
+    ).toEqual([]);
   });
 });
