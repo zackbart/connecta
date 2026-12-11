@@ -11,6 +11,8 @@ import { registerTestMaintainer } from "./helpers/machine-auth.js";
 import { CONFIG_DEFAULTS } from "../src/config-defaults.js";
 import { recordRecovery } from "../src/call-recovery.js";
 import { customExecutor } from "../src/executor-contract.js";
+import { accessTokens } from "../src/access-tokens.js";
+import { issueAgentToken } from "./helpers/agent-tokens.js";
 
 const BASE = "https://connecta.test";
 const PRINCIPAL = { namespace: "connecta:test", id: "operator" };
@@ -45,6 +47,91 @@ async function waitFor(predicate: () => boolean | Promise<boolean>): Promise<voi
     await settle();
   }
   throw new Error("Condition was not reached.");
+}
+
+function tracked(pending: Promise<Response>) {
+  let done = false;
+  const response = pending.then(
+    (value) => value,
+    (error: unknown) => error,
+  );
+  void response.finally(() => {
+    done = true;
+  });
+  return { response, done: () => done };
+}
+
+async function expectLifetimeRefusal(response: unknown): Promise<void> {
+  expect(response).toBeInstanceOf(Response);
+  if (!(response instanceof Response)) return;
+  expect(response.status).toBe(504);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  expect(await response.json()).toEqual({
+    jsonrpc: "2.0",
+    error: { code: -33003, message: "MCP request lifetime exceeded." },
+  });
+}
+
+async function expectIdle(connecta: { fetch(request: Request): Promise<Response> }): Promise<void> {
+  const health = await connecta.fetch(new Request(`${BASE}/health`));
+  expect(await health.json()).toMatchObject({ admission: { requests: { active: 0 } } });
+}
+
+function signalledCall() {
+  let aborted = 0;
+  const started = deferred<void>();
+  const connector: Connector = {
+    ...calcConnector,
+    callTool(_name, _args, ctx) {
+      started.resolve();
+      return new Promise((resolve) => {
+        ctx.signal?.addEventListener(
+          "abort",
+          () => {
+            aborted++;
+            resolve({ stopped: true });
+          },
+          { once: true },
+        );
+      });
+    },
+  };
+  return { connector, started: started.promise, aborted: () => aborted };
+}
+
+function lifetimeAgentDeployment(connector: Connector = calcConnector) {
+  const memory = memoryStorage();
+  let stalled = false;
+  let stalledReads = 0;
+  const storage = new Proxy(memory, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        if (!stalled) return Reflect.apply(value, target, args);
+        stalledReads++;
+        return new Promise(() => {});
+      };
+    },
+  });
+  const connecta = createTestConnecta({
+    connectors: [connector],
+    auth: registerTestMaintainer({ kind: "test", authorize: () => ({ ok: true, principal: PRINCIPAL }) }, PRINCIPAL),
+    storage,
+    agents: ["assistant"],
+    accessTokens: accessTokens(storage),
+    pools: { team: { tools: [connector.id], members: ["agent:assistant"] } },
+    logger: silentLogger,
+    admission: { requests: { concurrency: 1, maxQueueSize: 0, queueTimeoutMs: 1_000, maxDurationMs: 100 } },
+  });
+  return {
+    connecta,
+    storage: memory,
+    stall: () => {
+      stalled = true;
+    },
+    stalledReads: () => stalledReads,
+  };
 }
 
 describe("request admission", () => {
@@ -526,6 +613,152 @@ describe("request admission", () => {
     const health = await connecta.fetch(new Request(`${BASE}/health`));
     expect(await health.json()).toMatchObject({ admission: { requests: { active: 0 } } });
     gate.release();
+  });
+
+  it("answers 504 -33003 at the lifetime when authentication observes the request signal", WORKERS, async () => {
+    let started = 0;
+    const auth: InboundAuth = registerTestMaintainer(
+      {
+        kind: "test",
+        authorize(request) {
+          started++;
+          return new Promise((_, reject) => {
+            request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true });
+          });
+        },
+      },
+      PRINCIPAL,
+    );
+    const connecta = createTestConnecta({
+      connectors: [],
+      auth,
+      logger: silentLogger,
+      admission: { requests: { concurrency: 1, maxQueueSize: 0, queueTimeoutMs: 1_000, maxDurationMs: 100 } },
+    });
+    const settled = tracked(connecta.fetch(mcpRpc("tools/list", {}, { id: 1 })));
+    await waitFor(() => started === 1);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(settled.done()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expectLifetimeRefusal(await settled.response);
+    await expectIdle(connecta);
+  });
+
+  it(
+    "answers 504 -33003 at the lifetime when authentication answers on abort, and cancels that answer",
+    WORKERS,
+    async () => {
+      let started = 0;
+      let cancellations = 0;
+      const auth: InboundAuth = registerTestMaintainer(
+        {
+          kind: "test",
+          authorize(request) {
+            started++;
+            return new Promise((resolve) => {
+              request.signal.addEventListener(
+                "abort",
+                () =>
+                  resolve({
+                    ok: false,
+                    response: new Response(
+                      new ReadableStream<Uint8Array>({
+                        start(controller) {
+                          controller.enqueue(new TextEncoder().encode("open"));
+                        },
+                        cancel() {
+                          cancellations++;
+                        },
+                      }),
+                      { status: 401 },
+                    ),
+                  }),
+                { once: true },
+              );
+            });
+          },
+        },
+        PRINCIPAL,
+      );
+      const connecta = createTestConnecta({
+        connectors: [],
+        auth,
+        logger: silentLogger,
+        admission: { requests: { concurrency: 1, maxQueueSize: 0, queueTimeoutMs: 1_000, maxDurationMs: 100 } },
+      });
+      const settled = tracked(connecta.fetch(mcpRpc("tools/list", {}, { id: 1 })));
+      await waitFor(() => started === 1);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(settled.done()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expectLifetimeRefusal(await settled.response);
+      expect(cancellations).toBe(1);
+      await expectIdle(connecta);
+    },
+  );
+
+  it("answers 504 -33003 at the lifetime while an agent token lookup is pending", WORKERS, async () => {
+    const pending = lifetimeAgentDeployment();
+    const token = await issueAgentToken(pending.storage, "assistant");
+    pending.stall();
+    const settled = tracked(pending.connecta.fetch(mcpRpc("ping", {}, { id: 1, token, path: "/agent/team" })));
+    await waitFor(() => pending.stalledReads() > 0);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(settled.done()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expectLifetimeRefusal(await settled.response);
+    await expectIdle(pending.connecta);
+  });
+
+  it.each(["/mcp", "/agent/team"])(
+    "answers 504 -33003 at the lifetime during a tool call on %s and stops the call",
+    WORKERS,
+    async (path) => {
+      const call = signalledCall();
+      const deployment = lifetimeAgentDeployment(call.connector);
+      const token = await issueAgentToken(deployment.storage, "assistant");
+      const settled = tracked(
+        deployment.connecta.fetch(
+          mcpRpc(
+            "tools/call",
+            { name: "call_tool", arguments: { address: "calc.add", args: { a: 1, b: 2 } } },
+            { id: 1, ...(path === "/mcp" ? {} : { token, path }) },
+          ),
+        ),
+      );
+      await call.started;
+      await vi.advanceTimersByTimeAsync(99);
+      expect(call.aborted()).toBe(0);
+      expect(settled.done()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(call.aborted()).toBe(1);
+      await expectLifetimeRefusal(await settled.response);
+      await expectIdle(deployment.connecta);
+    },
+  );
+
+  it("ends a caller's own disconnect during a tool call with the caller's reason, not -33003", WORKERS, async () => {
+    const call = signalledCall();
+    const deployment = lifetimeAgentDeployment(call.connector);
+    const controller = new AbortController();
+    const settled = tracked(
+      deployment.connecta.fetch(
+        mcpRpc(
+          "tools/call",
+          { name: "call_tool", arguments: { address: "calc.add", args: { a: 1, b: 2 } } },
+          { id: 1, signal: controller.signal },
+        ),
+      ),
+    );
+    await call.started;
+    await vi.advanceTimersByTimeAsync(50);
+    const reason = new Error("caller left");
+    controller.abort(reason);
+    await settle();
+    expect(call.aborted()).toBe(1);
+    expect(await settled.response).toBe(reason);
+    await vi.advanceTimersByTimeAsync(100);
+    await expectIdle(deployment.connecta);
   });
 
   it("ends a still-live response at its configured lifetime and frees admission", WORKERS, async () => {
