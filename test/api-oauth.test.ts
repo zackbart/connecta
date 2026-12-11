@@ -2723,6 +2723,51 @@ describe("api() oauth replay is for reads only", () => {
     },
   );
 
+  it.each(["while the refresh is in flight", "after the refresh answers"])(
+    "rejects a handler's fetch whose own signal ends %s with that signal's reason, never an authorization verdict",
+    async (when) => {
+      const provider = fakeProvider();
+      const request = new AbortController();
+      const reason = new DOMException("The handler's request left.", "AbortError");
+      let failed: unknown;
+      const connector = ccb({
+        tools: [
+          {
+            name: "whoami",
+            description: "Read the signed-in individual, reporting how the fetch failed",
+            annotations: { readOnlyHint: true },
+            async handler(_args, ctx) {
+              return ctx.oauth!.fetch(`${API}/me`, { signal: request.signal }).then(
+                (response) => response.status,
+                (error: unknown) => {
+                  failed = error;
+                  return "failed";
+                },
+              );
+            },
+          },
+        ],
+      });
+      const registry = makeRegistry([connector]);
+      install(provider);
+      await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+      provider.expireAccess();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+          if (when === "while the refresh is in flight" && String(input) === TOKEN) request.abort(reason);
+          const response = await provider.fetchStub(input, init);
+          if (when === "after the refresh answers" && String(input) === TOKEN) request.abort(reason);
+          return response;
+        }),
+      );
+      expect(await connector.callTool("whoami", {}, registry.contextFor("ccb", BASE))).toBe("failed");
+      expect(failed).toBe(reason);
+      expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+      expect(refreshes(provider)).toBe(1);
+    },
+  );
+
   it("INV-1 INV-9: deployment classification and GET/HEAD evidence jointly decide whether a call may be resent", async () => {
     const provider = fakeProvider();
     install(provider);
