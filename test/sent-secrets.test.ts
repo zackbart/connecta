@@ -2321,3 +2321,233 @@ describe("INV-5: the output walk's bounds", () => {
     expect(leaf(secrets.redact({ field: nested("public words", 18) }).field)).toEqual([8, "[redacted]"]);
   });
 });
+
+describe("sent-secret match spans and replacement", () => {
+  const credential = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    for (const value of values) secrets.add(value);
+    return secrets;
+  };
+  const identifier = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    for (const value of values) secrets.identifier(value);
+    return secrets;
+  };
+  const polynomial = (text: string, base: number) => {
+    let value = 0;
+    for (let index = 0; index < text.length; index++) value = (Math.imul(value, base) + text.charCodeAt(index)) | 0;
+    return value;
+  };
+  const noise = (length: number, seed: number) => {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const units: string[] = [];
+    for (let index = 0; index < length; index++) {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+      units.push(alphabet[(seed >>> 16) % 62]!);
+    }
+    return units.join("");
+  };
+  const escaped = (text: string, layers: number) => {
+    for (let layer = 0; layer < layers; layer++) text = JSON.stringify(text).slice(1, -1);
+    return text;
+  };
+
+  it("matches a run that agrees with an indexed run on both hashes, and keeps one that agrees on either alone", () => {
+    const [run, firstOnly] = ["Mq7rTk2S", "No8nPi8W"];
+    expect(polynomial(firstOnly, 0x01_00_01_93)).toBe(polynomial(run, 0x01_00_01_93));
+    expect(polynomial(firstOnly, 0x5b_d1_e9_95)).not.toBe(polynomial(run, 0x5b_d1_e9_95));
+    const ascii = credential(`${run}-0001`);
+    expect(ascii.text(`<${run}>`)).toBe("<[redacted]>");
+    expect(ascii.text(`<${firstOnly}>`)).toBe(`<${firstOnly}>`);
+    const wide = "怀怇怎怕怜怣怪怱";
+    const secondOnly = "怋念怺性怇恊怠恚";
+    const top = (text: string) => Math.imul(polynomial(text, 0x01_00_01_93), 0x9e_37_79_b1) >>> 16;
+    expect(polynomial(secondOnly, 0x5b_d1_e9_95)).toBe(polynomial(wide, 0x5b_d1_e9_95));
+    expect(polynomial(secondOnly, 0x01_00_01_93)).not.toBe(polynomial(wide, 0x01_00_01_93));
+    expect(top(secondOnly)).toBe(top(wide));
+    const cjk = credential(wide);
+    expect(cjk.text(`<${wide}>`)).toBe("<[redacted]>");
+    expect(cjk.text(`<${secondOnly}>`)).toBe(`<${secondOnly}>`);
+  });
+
+  it("indexes both cases of a run's first two hex letters, for a run cut from its percent escape or following a foreign one", () => {
+    expect(encodeURIComponent("xyé-QRSTUV")).toBe("xy%C3%A9-QRSTUV");
+    const cut = credential("xyé-QRSTUV");
+    expect(cut.text("<c3%a9-QR>")).toBe("<[redacted]>");
+    expect(cut.text("<a9-QRSTU>")).toBe("<[redacted]>");
+    expect(cut.text("<c4%a9-QR>")).toBe("<c4%a9-QR>");
+    expect(credential("xy-fadeQRST9").text("<100%fadeQRST>")).toBe("<100%[redacted]>");
+    expect(credential("xy-9fQRSTUV").text("<%9fQRSTUV>")).toBe("<%[redacted]>");
+  });
+
+  it("folds the two units after a percent sign in scanned text as forms fold them, in every matcher and the open-tail search", () => {
+    expect(credential("xyé-QRSTUV").text("<xy%c3%a9-QRSTUV>")).toBe("<[redacted]>");
+    expect(credential("éabc-12345").text("<%C3%A9abc-12345>")).toBe("<[redacted]>");
+    expect(identifier("é-client-id").text("<%c3%a9-client-id>")).toBe("<[redacted]>");
+    expect(identifier("é-client-id").text("<%C3%A9-client-id>")).toBe("<[redacted]>");
+    expect(credential("é-Zq7Lm5Np3").redactOpenTail("<x %c3")).toBe("<x [redacted]");
+  });
+
+  it("keeps a run inside a placeholder already in the text, and replaces a run reaching past one", () => {
+    const secrets = credential("Q[redacted]Zx-41");
+    expect(secrets.text("<[redacted]>")).toBe("<[redacted]>");
+    expect(secrets.text("<[redacted] and [redacted]>")).toBe("<[redacted] and [redacted]>");
+    expect(secrets.text("<[redacted]Z>")).toBe("<[re[redacted]>");
+    expect(secrets.text("<Q[redacted]Zx-41>")).toBe("<[redacted]>");
+  });
+
+  it("replaces the matches of every scanner and decoded layer once, ordered and merged, from the original text", () => {
+    const secrets = credential("Zq7Lm5Np3Rt8");
+    secrets.identifier("client-ident-0042");
+    expect(secrets.text("<Zq7Lm5Np3Rt8client-ident-0042>")).toBe("<[redacted]>");
+    expect(secrets.text("<client-ident-0042Zq7Lm5Np3Rt8>")).toBe("<[redacted]>");
+    expect(secrets.text("<client-ident-0042 Zq7Lm5Np3Rt8>")).toBe("<[redacted] [redacted]>");
+    expect(credential('ab"cd-Zq7Lm5Np3').text('<ab\\"cd-Zq7Lm5Np3>')).toBe("<[redacted]>");
+    expect(credential('Zq7Lm5Np3"').text('<x Zq7Lm5Np3\\">')).toBe("<x [redacted]>");
+    expect(credential('"Zq7Lm5Np3').text('<x \\"Zq7Lm5Np3>')).toBe("<x [redacted]>");
+  });
+
+  it("withholds an echo's auth framing with it, written with a space, a plus or %20", () => {
+    const secrets = credential("Zq7Lm5Np3Rt8");
+    const framed = ["Bearer ", "Bearer+", "Bearer%20", "token ", "token+", "token%20"];
+    expect(framed.map((framing) => secrets.text(`<${framing}Zq7Lm5Np3Rt8>`))).toEqual(framed.map(() => "<[redacted]>"));
+    expect(secrets.text("<bearer Zq7Lm5Np3Rt8>")).toBe("<bearer [redacted]>");
+    expect(secrets.text("<Bearer  Zq7Lm5Np3Rt8>")).toBe("<Bearer  [redacted]>");
+  });
+
+  it("withholds the value of every sensitive header line in a text an echo touches, and of none in a text it does not", () => {
+    const secrets = credential("Zq7Lm5Np3Rt8");
+    const lines = [
+      "cookie: a=1; b=2",
+      "set-cookie: sid=abc; Path=/",
+      "x-api-key: public-1",
+      "x-auth-token: public-2",
+      "client-secret: public-3",
+      "authorization: Basic public-4",
+      "x-signature: public-5",
+      "session-id: public-6",
+      "content-type: text/plain",
+      "  X-Api-Key :\tpublic-7",
+      "x-keys-list: public-8",
+    ];
+    expect(secrets.text(lines.join("\n"))).toBe(lines.join("\n"));
+    expect(secrets.text([...lines, "body Zq7Lm5Np3Rt8 end"].join("\n"))).toBe(
+      [
+        "cookie: [redacted]",
+        "set-cookie: [redacted]",
+        "x-api-key: [redacted]",
+        "x-auth-token: [redacted]",
+        "client-secret: [redacted]",
+        "authorization: [redacted]",
+        "x-signature: [redacted]",
+        "session-id: [redacted]",
+        "content-type: text/plain",
+        "  X-Api-Key :\t[redacted]",
+        "x-keys-list: [redacted]",
+        "body [redacted] end",
+      ].join("\n"),
+    );
+    expect(secrets.parts(["x-api-key: v\n", "Zq7Lm5Np3Rt8", "\nx-api-key: w"])).toEqual([
+      "x-api-key: v\n",
+      "[redacted]",
+      "\nx-api-key: w",
+    ]);
+  });
+
+  it("reads a header line before replacement, so an echo taking part of its name or its colon still withholds its value", () => {
+    expect(credential("Zq7Lm5Np3Rt8").text("x-Zq7Lm5Np3Rt8-token: tail-value\nnext line")).toBe(
+      "x-[redacted]-token: [redacted]\nnext line",
+    );
+    expect(credential("y:Zq7Lm5Np3").text("x-api-key:Zq7Lm5Np3 tail\nnext line")).toBe("x-api-ke[redacted]\nnext line");
+  });
+
+  it("withholds a header's whole value with every cookie pair and any tail, to the end of its line", () => {
+    const secrets = credential("Zq7Lm5Np3Rt8");
+    expect(secrets.text("Cookie: a=1; sid=Zq7Lm5Np3Rt8; b=2\nnext")).toBe("Cookie: [redacted]\nnext");
+    expect(secrets.text("Authorization: Bearer Zq7Lm5Np3Rt8.x\nnext")).toBe("Authorization: [redacted]\nnext");
+    expect(secrets.text("x-api-key: public-1\r\nbody Zq7Lm5Np3Rt8\r\nnext")).toBe(
+      "x-api-key: [redacted]\r\nbody [redacted]\r\nnext",
+    );
+    expect(secrets.text("x-api-key:\nordinary words\nZq7Lm5Np3Rt8")).toBe("x-api-key:\n[redacted]\n[redacted]");
+  });
+
+  it("replaces a match across joined pieces in each piece it touches, keeping every other piece", () => {
+    const secrets = credential("Zq7Lm5Np3Rt8");
+    expect(secrets.parts(["abc Zq7Lm", "5Np3Rt8 def", "untouched"])).toEqual([
+      "abc [redacted]",
+      "[redacted] def",
+      "untouched",
+    ]);
+    expect(secrets.parts(["abc Zq7Lm5Np3Rt8", "next", "x"])).toEqual(["abc [redacted]", "next", "x"]);
+    expect(secrets.parts(["abc ", "Zq7Lm5Np3Rt8 def"])).toEqual(["abc ", "[redacted] def"]);
+    expect(secrets.parts(["abc Zq7Lm", "", "5Np3Rt8 def"])).toEqual(["abc [redacted]", "", "[redacted] def"]);
+  });
+
+  it("withholds serialized JSON whole when a run spans its tokens, and replaces a run inside one string or number in place", () => {
+    expect(credential("1234,5678").redact({ v: "[1234,5678]" })).toEqual({ v: "[redacted]" });
+    expect(credential("1234,5678").redact({ v: '["x 1234,5678 y"]' })).toEqual({ v: '["x [redacted] y"]' });
+    expect(credential("Zq7Lm5Np").redact({ v: '["Zq7Lm5Np"]' })).toEqual({ v: '["[redacted]"]' });
+    expect(credential("Zq7Lm5Np").redact({ v: '{"Zq7Lm5Np":1}' })).toEqual({ v: '{"[redacted]":1}' });
+    expect(credential('Zq7Lm5Np"').redact({ v: '["xZq7Lm5Np"]' })).toEqual({ v: "[redacted]" });
+    expect(credential('"Zq7Lm5Np').redact({ v: '["Zq7Lm5Npx"]' })).toEqual({ v: "[redacted]" });
+    expect(credential('ab":"cdefgh').redact({ v: '{"ab":"cdefgh"}' })).toEqual({ v: "[redacted]" });
+    expect(credential("Zq7Lm5Np3").redact({ v: '["x\\" Zq7Lm5Np3 y"]' })).toEqual({ v: '["x\\" [redacted] y"]' });
+    expect(credential("14159265358").redact({ v: "[3.14159265358]" })).toEqual({ v: '["[redacted]"]' });
+    expect(credential("1.5e+300").redact({ v: "[-1.5e+300]" })).toEqual({ v: '["[redacted]"]' });
+  });
+
+  it("keeps an empty piece empty among short pieces withheld together", () => {
+    const over = new SentSecrets();
+    over.arguments(
+      { p0: "g".repeat(224_682), p1: "gggggggg" },
+      { type: "object", properties: { p0: { writeOnly: true }, p1: { writeOnly: true } } },
+    );
+    expect(over.redact({ a: "abc", b: "", c: "defgh" })).toEqual({ a: "[redacted]", b: "", c: "[redacted]" });
+    expect(over.parts(["abc", "", "defgh", "ordinary", "x"])).toEqual([
+      "[redacted]",
+      "",
+      "[redacted]",
+      "[redacted]",
+      "x",
+    ]);
+  });
+
+  it("withholds from the earliest suffix a form begins with, at the raw text and every decoded layer", () => {
+    const secrets = credential("abab1234xyz");
+    expect(secrets.redactOpenTail("<x plain")).toBe("<x plain");
+    expect(secrets.redactOpenTail("<x abab")).toBe("<x [redacted]");
+    expect(secrets.redactOpenTail("<x \\q plain")).toBe("<x \\q plain");
+    expect(secrets.redactOpenTail("<x plain \\u00")).toBe("<x plain [redacted]");
+    const quoted = credential('ab"cdefgh12');
+    expect(quoted.redactOpenTail(`<x ${escaped('ab"cd', 1)}`)).toBe("<x [redacted]");
+    expect(quoted.redactOpenTail(`<x ${escaped('ab"cd', 2)}`)).toBe("<x [redacted]");
+    expect(quoted.redactOpenTail(`<x ${escaped('ab"cd', 8)}`)).toBe("<x [redacted]");
+    expect(quoted.redactOpenTail(`<x ${escaped('ab"cd', 9)}`)).toBe("[redacted]");
+  });
+
+  it("withholds from a long form's matched prefix when the form's length runs past the text", () => {
+    const prefix = "k".repeat(256);
+    const single = identifier(`${prefix}-tail`);
+    expect(single.redactOpenTail(`<${prefix}-tXi`)).toBe("<[redacted]");
+    expect(single.redactOpenTail(`<${prefix}-tXil`)).toBe(`<${prefix}-tXil`);
+    expect(single.redactOpenTail(`<${prefix}-tXil and more`)).toBe(`<${prefix}-tXil and more`);
+    const both = identifier(`${prefix}-tail`, `${prefix}-longer-tail-01`);
+    expect(both.redactOpenTail(`<${prefix}-tail-and`)).toBe("<[redacted]");
+    expect(both.redactOpenTail(`<${prefix}-tXil-and-more-text!`)).toBe(`<${prefix}-tXil-and-more-text!`);
+  });
+
+  it("records 16,383 long-form prefix occurrences in a text and withholds from the first once it holds 16,384", () => {
+    const secrets = identifier(`${"ab".repeat(128)}QQQQQQQQQQ`);
+    const text = (occurrences: number) => `${"ab".repeat(occurrences + 127)}${"x".repeat(20)}`;
+    expect(secrets.redactOpenTail(text(16_383))).toBe(text(16_383));
+    expect(secrets.redactOpenTail(text(16_384))).toBe("[redacted]");
+  });
+
+  it("extends a run of long-form checks only by occurrences at its own step, within 256 units", () => {
+    const periodic = `${"ab".repeat(128)}${noise(300, 7)}`;
+    expect(identifier(periodic).text(`${"ab".repeat(129)}c${periodic}!`)).toBe(`${"ab".repeat(129)}c[redacted]!`);
+    const prefix = noise(256, 11);
+    const distant = `${prefix}${noise(600, 13)}`;
+    expect(identifier(distant).text(`${prefix}x${prefix}y${distant}!`)).toBe(`${prefix}x${prefix}y[redacted]!`);
+  });
+});
