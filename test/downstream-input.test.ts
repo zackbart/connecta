@@ -513,6 +513,25 @@ describe("downstream input relay", { tags: ["node"] }, () => {
     },
   );
 
+  it("INV-4 INV-5: keeps every relayed input key when a credential the call sent holds their text, so each decline reaches the downstream", async () => {
+    const prompt = (message: string) => ({
+      method: "elicitation/create",
+      params: { mode: "form", message, requestedSchema: { type: "object", properties: {} } },
+    });
+    const flow = setup({
+      credential: "downstream.0123456789abcdef",
+      raw: { requestState: OPAQUE, inputRequests: { first: prompt("First"), second: prompt("Second") } },
+    });
+    const first = (await flow.rpc()).result;
+    expect(Object.keys(first.inputRequests)).toEqual(["downstream/service/0", "downstream/service/1"]);
+    const responses = Object.fromEntries(Object.keys(first.inputRequests).map((key) => [key, { action: "decline" }]));
+    await flow.rpc({ state: first.requestState, responses });
+    expect(flow.call).toHaveBeenLastCalledWith("read", { id: 1 }, OPAQUE, {
+      first: { action: "decline" },
+      second: { action: "decline" },
+    });
+  });
+
   it("INV-4: namespaces downstream connecta keys and ignores unrelated input responses", async () => {
     const flow = setup({ key: "connecta_auth" });
     const first = (await flow.rpc()).result;

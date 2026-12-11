@@ -33,6 +33,7 @@ function setup(
     catalogTtlSeconds?: number;
     program?: (call: (address: string, args: unknown) => Promise<unknown>) => Promise<unknown>;
     urlElicitation?: boolean;
+    logs?: string[];
   } = {},
 ) {
   const storage = memoryStorage();
@@ -54,7 +55,12 @@ function setup(
           await call("service.write", {});
           return { result: await call("service.read", {}) };
         } catch (error) {
-          return { result: undefined, error: guestErrorText(error), failure: guestFailureFacts(error) };
+          return {
+            result: undefined,
+            error: guestErrorText(error),
+            failure: guestFailureFacts(error),
+            ...(options.logs ? { logs: options.logs } : {}),
+          };
         }
       },
     },
@@ -108,7 +114,17 @@ function setup(
   };
 }
 
-function apiFlow(options: { plain?: boolean; guarded?: boolean; resetScope?: boolean; accessToken?: string } = {}) {
+function apiFlow(
+  options: {
+    plain?: boolean;
+    guarded?: boolean;
+    resetScope?: boolean;
+    accessToken?: string;
+    extraReads?: string[];
+    program?: (call: (address: string, args: unknown) => Promise<unknown>) => Promise<unknown>;
+    logs?: string[];
+  } = {},
+) {
   let items = 0;
   let audits = 0;
   let entries = 0;
@@ -141,31 +157,44 @@ function apiFlow(options: { plain?: boolean; guarded?: boolean; resetScope?: boo
       clientId: "client",
       apiOrigins: [API],
     },
-    tools: ["write", "read"].map((name) => ({
-      name,
-      description: name === "write" ? "Create an item and read its audit" : "Read the audit",
-      annotations: { readOnlyHint: name === "read" },
-      handler: async (_args, ctx) => {
-        entries++;
-        if (options.resetScope) ctx.requestScope = {};
-        if (options.guarded) {
-          if (name === "write") await transport({ method: "POST", path: "/items" }, ctx, (response) => response.json());
-          return transport({ method: "GET", path: "/audit" }, ctx, (response) => {
-            if (response.status === 401)
-              throw new ConnectorCallError("auth_required", "Audit requires authentication.");
-            return response.json();
-          });
-        }
-        const send = options.plain ? ctx.fetch : ctx.oauth!.fetch;
-        if (name === "write") await send(`${API}/items`, { method: "POST" });
-        const audit = await send(`${API}/audit`);
-        if (audit.status === 401) throw new ConnectorCallError("auth_required", "Audit requires authentication.");
-        return audit.json();
-      },
-    })),
+    tools: ["write", "read"]
+      .map((name) => ({
+        name,
+        description: name === "write" ? "Create an item and read its audit" : "Read the audit",
+        annotations: { readOnlyHint: name === "read" },
+        handler: async (_args, ctx) => {
+          entries++;
+          if (options.resetScope) ctx.requestScope = {};
+          if (options.guarded) {
+            if (name === "write")
+              await transport({ method: "POST", path: "/items" }, ctx, (response) => response.json());
+            return transport({ method: "GET", path: "/audit" }, ctx, (response) => {
+              if (response.status === 401)
+                throw new ConnectorCallError("auth_required", "Audit requires authentication.");
+              return response.json();
+            });
+          }
+          const send = options.plain ? ctx.fetch : ctx.oauth!.fetch;
+          if (name === "write") await send(`${API}/items`, { method: "POST" });
+          const audit = await send(`${API}/audit`);
+          if (audit.status === 401) throw new ConnectorCallError("auth_required", "Audit requires authentication.");
+          return audit.json();
+        },
+      }))
+      .concat(
+        (options.extraReads ?? []).map((name) => ({
+          name,
+          description: "Read a record",
+          annotations: { readOnlyHint: true },
+          handler: async () => ({}),
+        })),
+      ),
   });
   return {
-    ...setup(connector),
+    ...setup(connector, {
+      ...(options.program ? { program: options.program } : {}),
+      ...(options.logs ? { logs: options.logs } : {}),
+    }),
     sends,
     items: () => items,
     audits: () => audits,
@@ -579,6 +608,30 @@ describe("auth recovery invocation eligibility", () => {
       expect(kept(declined)).not.toContain(accessToken);
     },
   );
+
+  it("INV-5: an over-long request state hands off the link without a prompt and keeps the prompt key unexempt", async () => {
+    const extraReads = Array.from({ length: 19 }, (_, index) => `read_${index}_${"r".repeat(240)}`);
+    const flow = apiFlow({
+      accessToken: "connecta_auth",
+      extraReads,
+      logs: [JSON.stringify({ connecta_auth: "listed" })],
+      program: async (call) => {
+        for (const name of extraReads) await call(`service.${name}`, {});
+        return call("service.read", {});
+      },
+    });
+    await flow.connect();
+    const result = await flow.rpc("execute_code");
+    expect(result.resultType).not.toBe("input_required");
+    expect(result.inputRequests).toBeUndefined();
+    expect(result.requestState).toBeUndefined();
+    expect(result.structuredContent.error.authorizationUrl).toMatch(
+      /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/,
+    );
+    expect(flow.audits()).toBe(1);
+    expect(result.structuredContent.logs).toBe(JSON.stringify({ "[redacted]": "listed" }));
+    expect(JSON.stringify(result)).not.toContain("connecta_auth");
+  });
 
   it("INV-9: a read with a mid-handler 401 elicits and can re-run after connection", async () => {
     const flow = apiFlow();

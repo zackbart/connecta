@@ -175,13 +175,17 @@ describe("call-scoped sent credentials", () => {
       nested: { note: `answer under ${key}`, list: [key, { [`${key}_extra`]: 1 }] },
       json: JSON.stringify({ [key]: key }),
       error: new ConnectorCallError("invalid_args", `refused ${key}`),
+      containing: { [`x_${key}`]: 1 },
+      contained: { connecta: 1 },
+      cased: { [key.toUpperCase()]: 1 },
     });
+    const secrets = new SentSecrets();
+    secrets.add(key);
+    secrets.add(key.toUpperCase());
+    secrets.mintedKey(key);
     const unminted = new SentSecrets();
     unminted.add(key);
     expect(Object.keys((unminted.redact(output()) as any).inputRequests)).toEqual(["[redacted]"]);
-    const secrets = new SentSecrets();
-    secrets.add(key);
-    secrets.mintedKey(key);
     const redacted = secrets.redact(output()) as any;
     expect(Object.keys(redacted.inputRequests)).toEqual([key]);
     expect(redacted.inputRequests[key].params).toEqual({
@@ -195,6 +199,9 @@ describe("call-scoped sent credentials", () => {
     expect(JSON.parse(redacted.json)).toEqual({ [key]: "[redacted]" });
     expect(redacted.error.message).toBe("refused [redacted]");
     expect(redacted.error.stack).not.toContain(key);
+    expect(redacted.containing).toEqual({ "x_[redacted]": 1 });
+    expect(redacted.contained).toEqual({ "[redacted]": 1 });
+    expect(redacted.cased).toEqual({ "[redacted]": 1 });
     const rest = JSON.stringify(redacted).replaceAll(`"${key}":`, "").replaceAll(`\\"${key}\\":`, "");
     expect(rest).not.toContain(key);
   });
