@@ -6,6 +6,7 @@ import { classifyCallError, ConnectorCallError } from "../src/errors.js";
 import { InvocationService } from "../src/invocation.js";
 import { createMetaTools } from "../src/meta-tools.js";
 import { tracksEveryRequest } from "../src/provider-call.js";
+import { sentSecretsForRequest } from "../src/sent-secrets.js";
 import { classifyWriteOutcome } from "../src/write-outcome.js";
 import type { Logger } from "../src/types.js";
 import { connectorContext as ctx, deferred } from "./fixtures/misc.js";
@@ -106,6 +107,61 @@ describe("api() connector", () => {
   ])("refuses a tool with %s at construction", (_label, change, message) => {
     const tool = { name: "read", description: "Read", annotations: { readOnlyHint: true }, handler: () => null };
     expect(() => api("crm", { tools: [{ ...tool, ...change } as ApiTool] })).toThrow(message);
+  });
+
+  it("INV-5: lists a tool whose schema names hold a sent credential by refusing the catalog, and serves free text redacted with every name intact", async () => {
+    const secret = "sk9QwR4tXk2MvBLz7Yp3Nc8Hd5Jf1Gs6Te0Ua2Vb";
+    const connector = (inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown>) =>
+      api("crm", {
+        tools: [
+          {
+            name: "read",
+            description: "Read",
+            annotations: { readOnlyHint: true },
+            inputSchema,
+            ...(outputSchema ? { outputSchema } : {}),
+            handler: () => ({}),
+          },
+        ],
+      });
+    const listed = async (inputSchema: Record<string, unknown>, outputSchema?: Record<string, unknown>) => {
+      const context = { ...ctx(), requestScope: {} };
+      sentSecretsForRequest(context.requestScope).add(secret);
+      return connector(inputSchema, outputSchema).listTools(context);
+    };
+    for (const [inputSchema, outputSchema] of [
+      [{ type: "object", properties: { [`q_${secret}`]: { type: "string" } } }],
+      [
+        { type: "object", properties: { q: { type: "string" } } },
+        { type: "object", properties: { [secret]: {} } },
+      ],
+      [
+        { type: "object", properties: { q: { type: "string" } } },
+        { type: "object", properties: { q: {} }, required: [`${secret.slice(-16)}_q`] },
+      ],
+    ] as const) {
+      const error = await listed(inputSchema, outputSchema).then(
+        () => undefined,
+        (failure: unknown) => failure as Error,
+      );
+      expect(error).toBeInstanceOf(ConnectorCallError);
+      expect(error).toMatchObject({ code: "connector_call_failed", retryable: false });
+      for (const text of [error!.message, error!.stack, String(error!.cause)])
+        expect(text).not.toContain(secret.slice(-16));
+    }
+    const [tool] = await listed(
+      { type: "object", properties: { q: { type: "string", description: `Query ${secret}` } }, required: ["q"] },
+      { type: "object", properties: { found: { type: "boolean", title: `${secret.slice(0, 16)} found` } } },
+    );
+    expect(tool!.inputSchema).toEqual({
+      type: "object",
+      properties: { q: { type: "string", description: "Query [redacted]" } },
+      required: ["q"],
+    });
+    expect(tool!.outputSchema).toEqual({
+      type: "object",
+      properties: { found: { type: "boolean", title: "[redacted] found" } },
+    });
   });
 
   it("enters a custom handler synchronously within callTool", () => {

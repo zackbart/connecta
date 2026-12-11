@@ -111,6 +111,7 @@ async function fixture(
     operatorShared?: boolean;
     nextPage?: { ttl: number; scope: "public" | "private" };
     onStalled?: () => void;
+    inputSchema?: Record<string, unknown>;
   } = {},
 ) {
   const openStorage = await database();
@@ -244,10 +245,10 @@ async function fixture(
                       ? "downstream-private-name"
                       : "read",
               description: options.description ?? `Read ${token}`,
-              inputSchema: {
+              inputSchema: options.inputSchema ?? {
                 type: "object",
                 properties: {
-                  [token]: { const: encodeURIComponent(token) },
+                  query: { type: "string", description: `Query ${token}`, default: encodeURIComponent(token) },
                   ...(mode === "header" ? { bad: { type: "object", "x-mcp-header": "bad private declaration" } } : {}),
                   ...(mode === "numberHeader" ? { amount: { type: "number", "x-mcp-header": "Amount" } } : {}),
                 },
@@ -2094,6 +2095,227 @@ describe("stored catalog reads", NODE, () => {
       expect(leaks(stale)).toEqual([]);
     },
   );
+  it("INV-5 INV-8: a stored tool whose property name becomes a credential's echo is refused, current, stale and peeked", async () => {
+    const later = "Lz9QwR4tXk2MvBsk7Yp3Nc8Hd5Jf";
+    const f = await fixture({
+      ttl: 1_000,
+      inputSchema: { type: "object", properties: { [`q_${later}`]: { type: "string" } }, required: [`q_${later}`] },
+    });
+    const time = clock();
+    const root = f.registry();
+    expect((await f.read(root)).map((tool) => tool.inputSchema)).toEqual([
+      { type: "object", properties: { [`q_${later}`]: { type: "string" } }, required: [`q_${later}`] },
+    ]);
+    const requestScope = {};
+    const browse = (service: CatalogService) => service.search({ query: "" });
+    const first = await f.discover(f.viewFor(root), browse, { requestScope });
+    expect(first.entries.map((entry) => entry.tool.name)).toEqual(["read"]);
+    const peek = await f.viewFor(root).peekCatalog(f.id, BASE, requestScope);
+    sentSecretsForRequest(requestScope).add(later);
+    expect(() => peek!.tools()).toThrow(ConnectorCallError);
+    expect(await f.viewFor(root).peekCatalog(f.id, BASE, requestScope)).toBeUndefined();
+    const echoes = (value: unknown) =>
+      JSON.stringify(value).includes(later.slice(0, 8)) || JSON.stringify(value).includes("[redacted]");
+    const current = await f.discover(f.viewFor(root), browse, { requestScope });
+    expect(current.entries).toEqual([]);
+    expect(echoes(current)).toBe(false);
+    time.now += 2_000;
+    f.mode("stalled");
+    const stale = await f.discover(f.viewFor(root), browse, { requestScope });
+    expect(stale.entries).toEqual([]);
+    expect(stale.catalogErrors[0]?.stale).toBeUndefined();
+    expect(echoes(stale)).toBe(false);
+  });
+});
+
+describe("tool schema names at catalog intake", NODE, () => {
+  const SECRET = "sk9QwR4tXk2MvBLz7Yp3Nc8Hd5Jf1Gs6Te0Ua2Vb";
+  const PIECES = Array.from({ length: SECRET.length - 7 }, (_, index) => SECRET.slice(index, index + 8));
+  const holdsSecret = (value: unknown) => {
+    const text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+    return PIECES.some((piece) => text.includes(piece));
+  };
+  const OVERLAPS = [
+    ["equal to", SECRET],
+    ["holding", `q_${SECRET}_q`],
+    ["ending in the start of", `q_${SECRET.slice(0, 16)}`],
+    ["starting with the end of", `${SECRET.slice(-16)}_q`],
+  ] as const;
+  const PLACES: [string, (name: string) => Record<string, unknown>][] = [
+    ["a property name", (name) => ({ type: "object", properties: { [name]: { type: "string" } } })],
+    [
+      "a nested property name",
+      (name) => ({
+        type: "object",
+        properties: {
+          rows: { type: "array", items: { type: "object", properties: { [name]: { type: "string" } } } },
+        },
+      }),
+    ],
+    ["a required entry", (name) => ({ type: "object", properties: { q: { type: "string" } }, required: ["q", name] })],
+    [
+      "a dependentRequired key",
+      (name) => ({ type: "object", properties: { q: { type: "string" } }, dependentRequired: { [name]: ["q"] } }),
+    ],
+    [
+      "a dependentRequired entry",
+      (name) => ({ type: "object", properties: { q: { type: "string" } }, dependentRequired: { q: [name] } }),
+    ],
+    ["a dependentSchemas key", (name) => ({ type: "object", dependentSchemas: { [name]: { required: ["q"] } } })],
+    ["a patternProperties key", (name) => ({ type: "object", patternProperties: { [`^${name}$`]: {} } })],
+    [
+      "a $defs key and its $ref",
+      (name) => ({
+        type: "object",
+        $defs: { [name]: { type: "string" } },
+        properties: { q: { $ref: `#/$defs/${name}` } },
+      }),
+    ],
+    [
+      "a definitions key and its $ref",
+      (name) => ({
+        type: "object",
+        definitions: { [name]: { type: "string" } },
+        properties: { q: { $ref: `#/definitions/${name}` } },
+      }),
+    ],
+    [
+      "a dependencies key",
+      (name) => ({ type: "object", properties: { q: { type: "string" } }, dependencies: { [name]: ["q"] } }),
+    ],
+    [
+      "a dependencies entry",
+      (name) => ({ type: "object", properties: { q: { type: "string" } }, dependencies: { q: [name] } }),
+    ],
+    [
+      "a property name inside a property named description",
+      (name) => ({
+        type: "object",
+        properties: { description: { type: "object", properties: { [name]: { type: "string" } } } },
+      }),
+    ],
+    ["a property name inside allOf", (name) => ({ allOf: [{ type: "object", properties: { [name]: {} } }] })],
+    ["a propertyNames value", (name) => ({ type: "object", propertyNames: { enum: ["q", name] } })],
+    [
+      "an object enum value's description",
+      (name) => ({ type: "object", properties: { q: { enum: [{ description: name }] } } }),
+    ],
+    ["an enum value", (name) => ({ type: "object", properties: { q: { enum: ["a", name] } } })],
+    ["a const value", (name) => ({ type: "object", properties: { q: { const: name } } })],
+    [
+      "one of two property names served alike",
+      (name) => ({
+        type: "object",
+        properties: { [`p_${name}`]: { type: "string" }, [`p_${SECRET}`]: { type: "number" } },
+      }),
+    ],
+  ];
+  const refusal = async (f: Awaited<ReturnType<typeof fixture>>) => {
+    const error = await f.read(f.registry()).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(error).toBeInstanceOf(ConnectorCallError);
+    expect(error).toMatchObject({ code: "connector_call_failed", retryable: false });
+    const { message, stack, cause } = error as Error;
+    for (const text of [message, stack, String(cause)]) {
+      expect(holdsSecret(text)).toBe(false);
+      expect(text).not.toContain("[redacted]");
+    }
+  };
+
+  it.each(
+    PLACES.flatMap(([place, schema]) => OVERLAPS.map(([overlap, name]) => [place, overlap, schema(name)] as const)),
+  )(
+    "INV-5 INV-8: a listing whose tool has %s %s a sent credential is refused whole on every listing and never stored",
+    async (_place, _overlap, inputSchema) => {
+      const f = await fixture({ ttl: 60_000, inputSchema });
+      f.rotate(SECRET);
+      await refusal(f);
+      await refusal(f);
+      expect(f.listings()).toBe(2);
+      const keys = await f.store.list(responseCacheKeys.prefix(f.id));
+      expect(keys.filter((key) => key.includes(":chunk:"))).toEqual([]);
+      for (const key of keys) {
+        const stored = await f.store.get(key);
+        expect(holdsSecret(stored)).toBe(false);
+        expect(stored).not.toContain("[redacted]");
+      }
+      const page = await f.discover(f.viewFor(f.registry()), (service) => service.search({ query: "" }));
+      expect(page.entries).toEqual([]);
+      expect(page.catalogErrors).toHaveLength(1);
+      expect(holdsSecret(page)).toBe(false);
+      expect(JSON.stringify(page)).not.toContain("[redacted]");
+    },
+  );
+
+  it("INV-5: a sent credential in schema descriptions, titles, examples and defaults is redacted there, and the tool is served and stored with every name intact", async () => {
+    const f = await fixture({
+      ttl: 60_000,
+      description: "Read notes",
+      inputSchema: {
+        type: "object",
+        title: `Notes ${SECRET}`,
+        description: `Search with ${SECRET.slice(0, 16)}`,
+        properties: {
+          q: { type: "string", description: `Query ${SECRET}`, examples: [SECRET], default: `q_${SECRET}` },
+          mode: { enum: ["a", "b"], title: `${SECRET.slice(-16)} mode` },
+        },
+        required: ["q"],
+      },
+    });
+    f.rotate(SECRET);
+    const expected = {
+      type: "object",
+      title: "Notes [redacted]",
+      description: "Search with [redacted]",
+      properties: {
+        q: { type: "string", description: "Query [redacted]", examples: ["[redacted]"], default: "q_[redacted]" },
+        mode: { enum: ["a", "b"], title: "[redacted] mode" },
+      },
+      required: ["q"],
+    };
+    const first = await f.read(f.registry());
+    const second = await f.read(f.registry());
+    expect(f.listings()).toBe(1);
+    for (const served of [first, second]) {
+      expect(served.map((tool) => tool.name)).toEqual(["read"]);
+      expect(served[0]!.inputSchema).toEqual(expected);
+      expect(holdsSecret(served)).toBe(false);
+      const schema = served[0]!.inputSchema as { properties: Record<string, unknown>; required: string[] };
+      expect(schema.required.filter((name) => !Object.hasOwn(schema.properties, name))).toEqual([]);
+    }
+    const chunks = (await f.store.list(responseCacheKeys.prefix(f.id))).filter((key) => key.includes(":chunk:"));
+    const stored = await Promise.all(chunks.map(async (key) => (await f.store.get(key))!));
+    expect(stored.some(holdsSecret)).toBe(false);
+    const listings = stored
+      .map((text) => JSON.parse(text) as { tools?: { inputSchema: unknown }[] })
+      .filter((value) => !Array.isArray(value));
+    expect(listings.map((listing) => listing.tools?.map((tool) => tool.inputSchema))).toEqual([[expected]]);
+  });
+
+  it("INV-5: a tool whose schema shares nothing with a sent credential is served exactly as listed", async () => {
+    const inputSchema = {
+      type: "object",
+      properties: {
+        q: { $ref: "#/$defs/query", description: "Query", examples: ["notes"], default: "notes" },
+        mode: { enum: ["a", "b"] },
+        kind: { const: "note" },
+      },
+      required: ["q"],
+      title: "Notes",
+      description: "Search notes",
+      $defs: { query: { type: "string", minLength: 1 } },
+      patternProperties: { "^x_": { type: "string" } },
+      dependentRequired: { mode: ["q"] },
+      propertyNames: { enum: ["q", "mode", "kind"] },
+    };
+    const f = await fixture({ ttl: 60_000, description: "Read notes", inputSchema });
+    f.rotate(SECRET);
+    for (const served of [await f.read(f.registry()), await f.read(f.registry())])
+      expect(JSON.stringify(served[0]!.inputSchema)).toBe(JSON.stringify(inputSchema));
+    expect(f.listings()).toBe(1);
+  });
 });
 
 describe("stale catalog listing", NODE, () => {
