@@ -52,15 +52,20 @@ export interface FetchJwksOptions {
 
 type Keys = JwksKeys;
 
+interface Instant {
+  readonly wall: number;
+  readonly elapsed: number;
+}
+
 interface JwksState {
   readonly keys: Keys | undefined;
-  readonly fetchedAt: number | undefined;
+  readonly fetchedAt: Instant | undefined;
   readonly keysAttempt: number;
-  readonly admittedAt: number;
+  readonly admittedAt: Instant;
   readonly admittedAttempt: number;
-  readonly inFlightUntil: number;
+  readonly inFlightUntil: Instant;
   readonly settledAttempt: number;
-  readonly failedAt: number | undefined;
+  readonly failedAt: Instant | undefined;
   readonly failedAttempt: number;
 }
 
@@ -175,16 +180,29 @@ export const fetchJwks = async (url: string, options: FetchJwksOptions = {}): Pr
   }
 };
 
-const isFresh = (state: JwksState | undefined, now: number): boolean =>
-  state?.fetchedAt !== undefined && now - state.fetchedAt < jwksTtlMs;
+const instant = (wall: number): Instant => ({ wall, elapsed: performance.now() });
 
-const heldKey = (state: JwksState | undefined, kid: string, now: number): CryptoKey | undefined =>
-  state?.fetchedAt !== undefined && now - state.fetchedAt < jwksMaxStaleMs ? state.keys?.get(kid) : undefined;
+const plus = (start: Instant, ms: number): Instant => ({ wall: start.wall + ms, elapsed: start.elapsed + ms });
 
-const refreshInFlight = (state: JwksState, now: number): boolean =>
-  state.admittedAttempt > state.settledAttempt && now < state.inFlightUntil;
+const later = (a: Instant, b: Instant): Instant => ({
+  wall: Math.max(a.wall, b.wall),
+  elapsed: Math.max(a.elapsed, b.elapsed),
+});
 
-const emptyState = (admittedAt: number, admittedAttempt: number): JwksState => ({
+const before = (end: Instant, at: Instant): boolean => Math.min(end.wall - at.wall, end.elapsed - at.elapsed) > 0;
+
+const within = (start: Instant | undefined, ms: number, at: Instant): boolean =>
+  start !== undefined && before(plus(start, ms), at);
+
+const isFresh = (state: JwksState | undefined, at: Instant): boolean => within(state?.fetchedAt, jwksTtlMs, at);
+
+const heldKey = (state: JwksState | undefined, kid: string, at: Instant): CryptoKey | undefined =>
+  within(state?.fetchedAt, jwksMaxStaleMs, at) ? state?.keys?.get(kid) : undefined;
+
+const refreshInFlight = (state: JwksState, at: Instant): boolean =>
+  state.admittedAttempt > state.settledAttempt && before(state.inFlightUntil, at);
+
+const emptyState = (admittedAt: Instant, admittedAttempt: number): JwksState => ({
   keys: undefined,
   fetchedAt: undefined,
   keysAttempt: 0,
@@ -196,15 +214,15 @@ const emptyState = (admittedAt: number, admittedAttempt: number): JwksState => (
   failedAttempt: 0,
 });
 
-const admit = (source: KeySource, now: number): number => {
+const admit = (source: KeySource, at: Instant): number => {
   const current = cache.get(source.url);
   const attempt = (current?.admittedAttempt ?? 0) + 1;
-  const base = current ?? emptyState(now, 0);
+  const base = current ?? emptyState(at, 0);
   cache.set(source.url, {
     ...base,
-    admittedAt: Math.max(base.admittedAt, now),
+    admittedAt: later(base.admittedAt, at),
     admittedAttempt: attempt,
-    inFlightUntil: Math.max(base.inFlightUntil, now + timeoutOf(source)),
+    inFlightUntil: later(base.inFlightUntil, plus(at, timeoutOf(source))),
   });
   return attempt;
 };
@@ -212,13 +230,13 @@ const admit = (source: KeySource, now: number): number => {
 const settle = (
   url: string,
   attempt: number,
-  startedAt: number,
+  startedAt: Instant,
   keys: Keys | undefined,
-  settledAt: number,
+  settledAt: Instant,
 ): JwksState => {
   const current = cache.get(url);
   const base = current ?? emptyState(startedAt, attempt);
-  const at = Number.isFinite(settledAt) ? settledAt : startedAt;
+  const at = Number.isFinite(settledAt.wall) ? settledAt : startedAt;
   const settled = { ...base, settledAttempt: Math.max(base.settledAttempt, attempt) };
   const next: JwksState =
     keys !== undefined
@@ -235,7 +253,7 @@ const settle = (
         ? settled
         : {
             ...settled,
-            failedAt: Math.max(base.failedAt ?? 0, at),
+            failedAt: base.failedAt === undefined ? at : later(base.failedAt, at),
             failedAttempt: Math.max(base.failedAttempt, attempt),
           };
   cache.set(url, next);
@@ -248,24 +266,25 @@ const found = (key: CryptoKey | undefined, otherwise: KeyLookup): KeyLookup =>
 /**
  * The verification key for `kid` at `source.url`: cached keys serve for `jwksTtlMs`; an unknown `kid` refetches at
  * most every `jwksRefetchAfterMs`; a failed fetch waits `jwksRetryAfterMs` before the next one, and keys fetched
- * within `jwksMaxStaleMs` keep verifying meanwhile. `unknown` only when keys in hand say there is no such key;
- * `unavailable` when we could not find out.
+ * within `jwksMaxStaleMs` keep verifying meanwhile. Each period ends after its length on `performance.now()`, or
+ * sooner once `source.now` passes its end. `unknown` only when keys in hand say there is no such key; `unavailable`
+ * when we could not find out.
  */
 export const keyFor = async (source: KeySource, kid: string): Promise<KeyLookup> => {
   const now = readClock(source.now);
   if (!Number.isFinite(now)) return { kind: "unavailable" };
+  const at = instant(now);
   const state = cache.get(source.url);
-  const fresh = isFresh(state, now);
-  const held = heldKey(state, kid, now);
+  const fresh = isFresh(state, at);
+  const held = heldKey(state, kid, at);
   if (held !== undefined && fresh) return { kind: "key", key: held };
-  if (state?.failedAt !== undefined && now - state.failedAt < jwksRetryAfterMs)
-    return found(held, { kind: "unavailable" });
-  if (state !== undefined && fresh && now - state.admittedAt < jwksRefetchAfterMs) {
-    return refreshInFlight(state, now) ? { kind: "unavailable" } : { kind: "unknown" };
+  if (within(state?.failedAt, jwksRetryAfterMs, at)) return found(held, { kind: "unavailable" });
+  if (state !== undefined && fresh && within(state.admittedAt, jwksRefetchAfterMs, at)) {
+    return refreshInFlight(state, at) ? { kind: "unavailable" } : { kind: "unknown" };
   }
-  const attempt = admit(source, now);
+  const attempt = admit(source, at);
   const keys = await fetchJwks(source.url, source);
-  const after = settle(source.url, attempt, now, keys, readClock(source.now));
+  const after = settle(source.url, attempt, at, keys, instant(readClock(source.now)));
   if (after.keysAttempt >= attempt) return found(after.keys?.get(kid), { kind: "unknown" });
-  return found(heldKey(after, kid, readClock(source.now)), { kind: "unavailable" });
+  return found(heldKey(after, kid, instant(readClock(source.now))), { kind: "unavailable" });
 };

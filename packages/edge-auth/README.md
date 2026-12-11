@@ -144,6 +144,8 @@ One cache per isolate, keyed by JWKS URL, shared by every verifier:
 
 - keys serve for 10 minutes (`jwksTtlMs`); a `kid` they lack (a rotation)
   refetches at most every 30 s (`jwksRefetchAfterMs`);
+- each period here ends after its length on `performance.now()`, or sooner
+  once `now` passes its end; token claims are checked against `now` alone;
 - each fetch has a 5 s deadline over the response and its body (`timeoutMs`,
   `defaultJwksTimeoutMs`), aborted when it passes, even if the `fetch` ignores
   the signal; a body still streaming then is cancelled; a `NaN` `timeoutMs`
@@ -188,6 +190,10 @@ The types need `Request`, `Response` and `CryptoKey` (`@cloudflare/workers-types
 or the DOM lib).
 
 ## History
+
+In 0.2.2 every JWKS cache period (key lifetime, keys held through failed
+fetches, both fetch hold-offs and a running refetch) ends after its length on
+`performance.now()`, or sooner once `now` passes its end. The API is unchanged.
 
 0.2.1 corrects this README only; the code is unchanged. It no longer claims
 that nothing throws or rejects, since only the token-verification calls
