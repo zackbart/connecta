@@ -56,6 +56,53 @@ function mergeItems(left: Plan, right: Plan): Plan {
 }
 
 const DANGLING = Symbol("dangling reference");
+const BRANCH_KEYWORDS = ["allOf", "oneOf", "anyOf"];
+const SUBSCHEMA_KEYWORDS = [
+  "additionalProperties",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "contains",
+  "not",
+  "if",
+  "then",
+  "else",
+];
+const SCHEMA_MAP_KEYWORDS = ["patternProperties", "dependentSchemas", "dependencies"];
+const COMPILED_KEYWORDS = [
+  "properties",
+  "prefixItems",
+  "items",
+  "additionalItems",
+  ...BRANCH_KEYWORDS,
+  ...SUBSCHEMA_KEYWORDS,
+  ...SCHEMA_MAP_KEYWORDS,
+];
+const NAMED_SCHEMA_MAPS = new Set(["properties", "$defs", "definitions", ...SCHEMA_MAP_KEYWORDS]);
+const COMPILED_KEYWORD_SET = new Set(COMPILED_KEYWORDS);
+const IN_PLACE_SUBSCHEMA_KEYWORDS = ["not", "if", "then", "else", "propertyNames"];
+
+type Position = "schema" | "map" | "dependencies" | "resource";
+interface PrivateSchema {
+  plan: Plan | undefined;
+  argumentNamesPlaced?: boolean;
+}
+const privateSchemas = new WeakMap<object, PrivateSchema | null>();
+
+function identified(node: Record<string, unknown>, position: Position = "schema"): boolean {
+  return position === "map"
+    ? typeof node["$id"] === "string" || typeof node["id"] === "string"
+    : node["$id"] !== undefined || Boolean(node["id"]);
+}
+
+function inMap(position: Position): boolean {
+  return position === "map" || position === "dependencies";
+}
+
+function childPosition(position: Position, holder: unknown, key: string): Position {
+  if (position === "resource") return "resource";
+  if (position !== "schema" || Array.isArray(holder) || !NAMED_SCHEMA_MAPS.has(key)) return "schema";
+  return key === "dependencies" ? "dependencies" : "map";
+}
 
 function reference(root: JsonSchema, ref: unknown): unknown {
   if (typeof ref !== "string" || !ref.startsWith("#")) return DANGLING;
@@ -63,10 +110,13 @@ function reference(root: JsonSchema, ref: unknown): unknown {
   if (pointer === "") return root;
   if (!pointer?.startsWith("/")) return DANGLING;
   let target: unknown = root;
+  let position: Position = "schema";
   for (const encoded of pointer.slice(1).split("/")) {
     if (/~[^01]|~$/.test(encoded)) return DANGLING;
     const key = encoded.replace(/~1/g, "/").replace(/~0/g, "~");
     if (target === null || typeof target !== "object" || !Object.hasOwn(target, key)) return DANGLING;
+    if (target !== root && identified(target as Record<string, unknown>, position)) return DANGLING;
+    position = childPosition(position, target, key);
     target = (target as Record<string, unknown>)[key];
   }
   return target;
@@ -81,6 +131,10 @@ function unplaced(root: JsonSchema, schema: Record<string, unknown>): boolean {
   );
 }
 
+function marked(root: JsonSchema, schema: Record<string, unknown>): boolean {
+  return schema["writeOnly"] === true || unplaced(root, schema);
+}
+
 function compile(root: JsonSchema, unionAlternatives = false): Plan {
   let visited = 0;
   const active = new Set<object>();
@@ -92,7 +146,7 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
     if (typeof schema === "boolean") return PUBLIC;
     if (!isRecord(schema) || active.has(schema)) return unresolved();
     if (schema["writeOnly"] === true) return OMIT;
-    if (unplaced(root, schema) || (schema !== root && schema["$id"] !== undefined)) return unresolved();
+    if (unplaced(root, schema) || (schema !== root && identified(schema))) return unresolved();
     active.add(schema);
     try {
       let plan: Plan = PUBLIC;
@@ -115,7 +169,7 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
         ...(tail !== undefined ? { items: child(tail) } : {}),
       };
       plan = merge(plan, arrayPlan);
-      for (const keyword of ["allOf", "oneOf", "anyOf"]) {
+      for (const keyword of BRANCH_KEYWORDS) {
         const branches = schema[keyword];
         if (branches === undefined) continue;
         if (!Array.isArray(branches) || !branches.length) return unresolved();
@@ -126,18 +180,9 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
           plan = merge(plan, plans[0]!);
         }
       }
-      for (const keyword of [
-        "additionalProperties",
-        "unevaluatedProperties",
-        "unevaluatedItems",
-        "contains",
-        "not",
-        "if",
-        "then",
-        "else",
-      ])
+      for (const keyword of SUBSCHEMA_KEYWORDS)
         if (schema[keyword] !== undefined && sensitive(child(schema[keyword]))) return unresolved();
-      for (const keyword of ["patternProperties", "dependentSchemas", "dependencies"]) {
+      for (const keyword of SCHEMA_MAP_KEYWORDS) {
         if (schema[keyword] === undefined) continue;
         if (!isRecord(schema[keyword])) return unresolved();
         for (const value of Object.values(schema[keyword])) {
@@ -174,30 +219,111 @@ function apply(value: unknown, plan: Plan, mark: (value: unknown) => void, depth
   );
 }
 
-/** Output redaction protects the union of private fields across alternatives. A schema
- * that echo redaction cannot place makes every argument private once it holds a
- * `writeOnly` other than `false` or a reference that cannot be followed. */
-export function visitPrivateCallArguments(args: unknown, schema: JsonSchema, visit: (value: unknown) => void): void {
-  const pending: unknown[] = [schema];
-  const seen = new Set<object>();
-  let privateSchema = false;
-  while (pending.length) {
-    const value = pending.pop();
-    if (value === null || typeof value !== "object" || seen.has(value)) continue;
-    seen.add(value);
+function schemaKeys(node: object): string[] | Set<string> {
+  const names = Object.getOwnPropertyNames(node);
+  const enumerable = (name: string) => Object.prototype.propertyIsEnumerable.call(node, name);
+  const keys = names.filter(enumerable);
+  const prototype = Object.getPrototypeOf(node);
+  const inherits = prototype !== Object.prototype && prototype !== null;
+  const hides =
+    keys.length !== names.length && names.some((name) => COMPILED_KEYWORD_SET.has(name) && !enumerable(name));
+  return inherits || hides ? new Set([...keys, ...COMPILED_KEYWORDS]) : keys;
+}
+
+function someSchemaNode(root: JsonSchema, found: (node: Record<string, unknown>, position: Position) => boolean) {
+  const values: unknown[] = [root];
+  const positions: Position[] = ["schema"];
+  const seen: Record<Position, Set<object>> = {
+    schema: new Set(),
+    map: new Set(),
+    dependencies: new Set(),
+    resource: new Set(),
+  };
+  while (values.length) {
+    const value = values.pop();
+    const reached = positions.pop()!;
+    if (value === null || typeof value !== "object") continue;
     const node = value as Record<string, unknown>;
-    if (node["writeOnly"] === true || unplaced(schema, node)) {
-      privateSchema = true;
-      break;
+    const array = Array.isArray(node);
+    const position = node !== root && !array && identified(node, reached) ? "resource" : reached;
+    if (seen[position].has(node)) continue;
+    seen[position].add(node);
+    if (found(node, position)) return true;
+    if (typeof node["$ref"] === "string") {
+      values.push(reference(root, node["$ref"]));
+      positions.push("schema");
     }
-    for (const entry of Object.values(value)) pending.push(entry);
+    const keys = !inMap(position) && !array ? schemaKeys(node) : Object.keys(node);
+    for (const key of keys) {
+      const child = node[key];
+      if (child === null || typeof child !== "object") continue;
+      values.push(child);
+      positions.push(childPosition(position, node, key));
+    }
   }
-  if (!privateSchema) return;
+  return false;
+}
+
+function argumentNamesPlaced(root: JsonSchema): boolean {
+  if (someSchemaNode(root, (_, position) => position === "resource")) return false;
+  const pending: unknown[] = [root];
+  const seen = new Set<unknown>();
+  while (pending.length) {
+    const schema = pending.pop();
+    if (typeof schema === "boolean" || seen.has(schema)) continue;
+    if (!isRecord(schema) || marked(root, schema)) return false;
+    seen.add(schema);
+    if (schema["$ref"] !== undefined) pending.push(reference(root, schema["$ref"]));
+    for (const keyword of BRANCH_KEYWORDS) {
+      const branches = schema[keyword];
+      if (branches === undefined) continue;
+      if (!Array.isArray(branches)) return false;
+      for (const branch of branches) pending.push(branch);
+    }
+    for (const keyword of IN_PLACE_SUBSCHEMA_KEYWORDS) if (schema[keyword] !== undefined) pending.push(schema[keyword]);
+    for (const keyword of ["dependentSchemas", "dependencies"]) {
+      const map = schema[keyword];
+      if (map === undefined) continue;
+      if (!isRecord(map)) return false;
+      for (const value of Object.values(map))
+        if (!(keyword === "dependencies" && Array.isArray(value))) pending.push(value);
+    }
+  }
+  return true;
+}
+
+function privateSchema(schema: JsonSchema): PrivateSchema | null {
+  const known = privateSchemas.get(schema);
+  if (known !== undefined) return known;
+  const scanned = someSchemaNode(schema, (node, position) => !inMap(position) && marked(schema, node))
+    ? { plan: orAbsent(() => compile(schema, true)) }
+    : null;
+  privateSchemas.set(schema, scanned);
+  return scanned;
+}
+
+function applied(args: unknown, plan: Plan, visit: (value: unknown) => void): boolean {
   try {
-    apply(args, compile(schema, true), visit);
+    apply(args, plan, visit);
+    return true;
   } catch {
-    visit(args);
+    return false;
   }
+}
+
+/** Output redaction protects the union of private fields across alternatives. A schema
+ * that echo redaction cannot place makes every argument value private once one of its
+ * subschemas holds a `writeOnly` other than `false` or a reference that cannot be
+ * followed; argument names join them unless every schema applying to the arguments
+ * object itself can be placed and the schema opens no nested `$id` or `id` resource. A schema
+ * object's answer is remembered, never anything derived from the arguments. */
+export function visitPrivateCallArguments(args: unknown, schema: JsonSchema, visit: (value: unknown) => void): void {
+  if (schema === null || typeof schema !== "object") return;
+  const known = privateSchema(schema);
+  if (!known || (known.plan && applied(args, known.plan, visit))) return;
+  if (isRecord(args) && (known.argumentNamesPlaced ??= argumentNamesPlaced(schema)))
+    for (const value of Object.values(args)) visit(value);
+  else visit(args);
 }
 
 /** Internal schema filter; the single echo helper owns snapshotting and byte budgeting. */
