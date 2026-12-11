@@ -804,7 +804,11 @@ describe("Node listen adapter", () => {
   });
 
   describe("a response body that fails while it streams", () => {
-    type BodyEnd = "fails-before-first-chunk" | "fails-after-first-chunk" | "client-leaves-after-first-chunk";
+    type BodyEnd =
+      | "fails-before-first-chunk"
+      | "fails-after-first-chunk"
+      | "client-leaves-after-first-chunk"
+      | "fails-because-the-client-left";
 
     async function streamBody(end: BodyEnd): Promise<{ received: string; logged: unknown[][] }> {
       const logged: unknown[][] = [];
@@ -820,7 +824,7 @@ describe("Node listen adapter", () => {
         markCancelled = resolve;
       });
       const app = {
-        fetch: async () =>
+        fetch: async (request: Request) =>
           new Response(
             new ReadableStream<Uint8Array>({
               start(controller) {
@@ -829,6 +833,13 @@ describe("Node listen adapter", () => {
                   return;
                 }
                 controller.enqueue(new TextEncoder().encode("first-chunk"));
+                if (end === "fails-because-the-client-left") {
+                  request.signal.addEventListener("abort", () => {
+                    controller.error(new RangeError("PRIVATE_STREAM_FAILURE"));
+                    markCancelled();
+                  });
+                  return;
+                }
                 void bodyFails.then(() => controller.error(new RangeError("PRIVATE_STREAM_FAILURE")));
               },
               cancel: () => markCancelled(),
@@ -838,8 +849,8 @@ describe("Node listen adapter", () => {
         close: async () => {},
       } as unknown as Connecta;
       const server = listen(app, { port: 0, host: "127.0.0.1", gracefulShutdown: false });
-      const responseClosed = new Promise<void>((resolve) => {
-        server.once("request", (_request, response) => response.once("close", () => resolve()));
+      const serverSocketClosed = new Promise<void>((resolve) => {
+        server.once("connection", (serverSocket: Socket) => serverSocket.once("close", () => resolve()));
       });
       await once(server, "listening");
       const { port } = server.address() as { port: number };
@@ -850,13 +861,13 @@ describe("Node listen adapter", () => {
       socket.on("data", (chunk: string) => {
         received += chunk;
         if (!received.includes("first-chunk")) return;
-        if (end === "client-leaves-after-first-chunk") socket.destroy();
+        if (end === "client-leaves-after-first-chunk" || end === "fails-because-the-client-left") socket.destroy();
         else failBody();
       });
       socket.write("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
       try {
-        await Promise.all([once(socket, "close"), responseClosed]);
-        if (end === "client-leaves-after-first-chunk") await bodyCancelled;
+        await Promise.all([once(socket, "close"), serverSocketClosed]);
+        if (end !== "fails-before-first-chunk" && end !== "fails-after-first-chunk") await bodyCancelled;
         await new Promise((resolve) => setImmediate(resolve));
         return { received, logged };
       } finally {
@@ -881,6 +892,12 @@ describe("Node listen adapter", () => {
 
     it("logs nothing when the client leaves while the body streams", async () => {
       const { received, logged } = await streamBody("client-leaves-after-first-chunk");
+      expect(received.endsWith("\r\n\r\nb\r\nfirst-chunk\r\n")).toBe(true);
+      expect(logged).toEqual([]);
+    });
+
+    it("logs nothing when the body fails because the client left", async () => {
+      const { received, logged } = await streamBody("fails-because-the-client-left");
       expect(received.endsWith("\r\n\r\nb\r\nfirst-chunk\r\n")).toBe(true);
       expect(logged).toEqual([]);
     });

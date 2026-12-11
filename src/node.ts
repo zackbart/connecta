@@ -260,7 +260,7 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
         }
         if (controller.signal.aborted && !bodyFailedBeforeClientLeft) return;
         logFailure(console, "request failed", failureRecord({}, error), "error");
-        if (res.headersSent) {
+        if (res.headersSent || res.destroyed) {
           res.destroy();
           return;
         }
