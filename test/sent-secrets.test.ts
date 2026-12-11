@@ -2679,6 +2679,32 @@ describe("the sent-secret set's methods and exported functions", () => {
     await invocation.invoke("crm.read", { pin: SHORT }, { source: "call_tool", processResult: processed });
     expect(processed).toHaveBeenCalledOnce();
     expect(processed.mock.calls[0]![0]).toEqual({ "k [redacted]": "v [redacted]" });
+    const failing = api("crm", {
+      tools: [
+        {
+          name: "read",
+          description: "Read",
+          annotations: { readOnlyHint: true },
+          handler: async () => {
+            throw new ConnectorCallError("invalid_args", `refused ${SHORT}`);
+          },
+        },
+      ],
+    });
+    await expect(failing.callTool("read", {}, context(scope))).rejects.toMatchObject({ message: "refused [redacted]" });
+    const throwing: Connector = {
+      ...raw,
+      callTool: async () => {
+        throw new ConnectorCallError("invalid_args", `refused ${SHORT}`);
+      },
+    };
+    const failingRegistry = makeRegistry([throwing]);
+    const outcome = await new InvocationService(
+      failingRegistry,
+      new CatalogService(failingRegistry, BASE),
+      activitySink().activity,
+    ).invoke("crm.read", { pin: SHORT }, { source: "call_tool" });
+    expect(outcome).toMatchObject({ ok: false, error: { message: "refused [redacted]" } });
   });
 
   it("gives an upstream request one set, which takes in a set passed for it", async () => {
