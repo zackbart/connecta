@@ -2237,6 +2237,50 @@ describe("api() oauth replay is for reads only", () => {
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
   });
 
+  it.each(["post_note", "search"] as const)(
+    "latches a program's request scope once %s's renewal meets a dead grant, even after another isolate reconnects",
+    async (tool) => {
+      const provider = fakeProvider();
+      install(provider);
+      const storage = memoryStorage();
+      const connector = ccb({ tools });
+      const registry = makeRegistry([connector], { storage });
+      const elsewhere = ccb({ tools });
+      const elsewhereCtx = () => makeRegistry([elsewhere], { storage }).contextFor("ccb", BASE);
+      await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+      provider.expireAccess();
+      provider.control.refresh = "dead";
+      const outcomes: unknown[] = [];
+      const execute = createExecuteTool(
+        registry,
+        BASE,
+        scriptedExecutor(async (fns) => {
+          for (let call = 0; call < 2; call++) {
+            outcomes.push(
+              await fns.call!(`ccb.${tool}`, {}).then(
+                () => "ok",
+                (error: { code?: string }) => error.code,
+              ),
+            );
+            if (call === 0) {
+              provider.control.refresh = "rotate";
+              await authorize(elsewhere, elsewhereCtx, provider);
+            }
+          }
+          return "done";
+        }),
+        silentLogger,
+        undefined,
+        { readOnly: false },
+      );
+      await execute({ code: "async () => null" });
+      expect(outcomes).toEqual(["downstream_oauth_required", "downstream_oauth_required"]);
+      expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
+      expect(await connector.callTool(tool, {}, registry.contextFor("ccb", BASE))).toEqual({ owner: "alice" });
+      expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1", "Bearer access-alice-2"]);
+    },
+  );
+
   it("INV-9: static OAuth records its 401 verdict, so a handler that swallows it still gets that verdict", async () => {
     const provider = fakeProvider();
     const swallowing = ccb({
