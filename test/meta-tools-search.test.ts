@@ -32,6 +32,7 @@ import {
 } from "../src/operation-vocabulary.js";
 import type { Connector, ToolDef } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
+import { scriptedExecutor } from "./fixtures/misc.js";
 import { BASE, connectorIds, textOf, toolsByConnector, type SearchResult } from "./fixtures/meta-tools.js";
 import { calcConnector, makeRegistry, remoteConnector, required, silentLogger } from "./helpers.js";
 import { fixture as overflowFixture } from "../src/providers/overflow/fixtures.js";
@@ -3082,5 +3083,330 @@ describe("search page rules", () => {
     expect(absent.references).toEqual(["crm"]);
     const scoped = await pageOf(connectors, { query: "", connector: "crm" });
     expect(scoped.references).toEqual(["crm", "crm.list_notes"]);
+  });
+});
+
+describe("INV-5: discovery shows tool and schema names as listed", () => {
+  const sent = "customer_reference_code";
+  const short = "refcode";
+  const vault = connectorWith({
+    id: "vault",
+    kind: "api",
+    tools: [
+      {
+        name: "submit",
+        annotations: { readOnlyHint: true },
+        inputSchema: {
+          type: "object",
+          properties: { secret: { type: "string", writeOnly: true } },
+        },
+      },
+    ],
+    call: async () => ({ ok: true }),
+  });
+  const ledger = connectorWith({
+    id: "ledger",
+    kind: "api",
+    tools: [
+      {
+        name: "list_entries",
+        description: `Lists entries; a lookup by ${sent} is served elsewhere.`,
+        annotations: { readOnlyHint: true },
+        inputSchema: {
+          type: "object",
+          properties: { account: { type: "string" } },
+          required: ["account"],
+        },
+      },
+    ],
+    call: async () => ({ ok: true }),
+  });
+  const crm = (tool: Partial<ToolDef>) => {
+    const calls: unknown[] = [];
+    const connector = connectorWith({
+      id: "crm",
+      kind: "api",
+      tools: [{ name: "lookup", annotations: { readOnlyHint: true }, ...tool }],
+      call: async (_name, args) => {
+        calls.push(args);
+        return { ok: true };
+      },
+    });
+    return { connector, calls };
+  };
+  const string = { type: "string" };
+  const shapes: Array<[string, Partial<ToolDef>]> = [
+    ["a property key equal to the value", { inputSchema: { type: "object", properties: { [sent]: string } } }],
+    [
+      "a property key containing the value",
+      {
+        inputSchema: {
+          type: "object",
+          properties: { [`order_${sent}`]: string },
+        },
+      },
+    ],
+    [
+      "two property keys that one placeholder would merge",
+      {
+        inputSchema: {
+          type: "object",
+          properties: { [sent]: string, reference_code: string },
+        },
+      },
+    ],
+    [
+      "a required entry",
+      {
+        inputSchema: {
+          type: "object",
+          properties: { note: string },
+          required: [sent],
+        },
+      },
+    ],
+    [
+      "an enum value",
+      {
+        inputSchema: {
+          type: "object",
+          properties: { kind: { type: "string", enum: ["basic", sent] } },
+        },
+      },
+    ],
+    [
+      "a $ref",
+      {
+        inputSchema: {
+          type: "object",
+          $defs: { entry: string },
+          properties: { kind: { $ref: `#/$defs/${sent}` } },
+        },
+      },
+    ],
+    ["an output schema property key", { outputSchema: { type: "object", properties: { [sent]: string } } }],
+    ["the tool name", { name: sent }],
+  ];
+  type Page = {
+    tools: {
+      address: string;
+      description?: string;
+      inputSchema?: unknown;
+      inputKeys?: unknown;
+    }[];
+    catalogErrors?: { connector: string; code: string }[];
+  };
+  type Described = {
+    tools: {
+      address: string;
+      name?: string;
+      inputSchema?: unknown;
+      errorDetails?: { code: string };
+    }[];
+  };
+  const searchOf = async (mt: ReturnType<typeof createMetaTools>, connector?: string) =>
+    textOf(
+      await mt.searchTools({
+        query: "",
+        ...(connector ? { connector } : {}),
+        includeSchemas: "json",
+      }),
+    ) as Page;
+  const programOf = (
+    registry: ReturnType<typeof makeRegistry>,
+    scope: object,
+    run: Parameters<typeof scriptedExecutor>[0],
+    logger = silentLogger,
+  ) => createExecuteTool(registry, BASE, scriptedExecutor(run), logger, undefined, { requestScope: scope });
+  const resultOf = async <T>(program: ReturnType<typeof programOf>) =>
+    (
+      JSON.parse(
+        (
+          (await program({ code: "async () => null" })) as {
+            content: { text: string }[];
+          }
+        ).content[0]!.text,
+      ) as {
+        result: T;
+      }
+    ).result;
+  const refused = (page: Page) => {
+    expect(page.tools.filter((tool) => tool.address.startsWith("crm."))).toEqual([]);
+    expect(page.catalogErrors).toEqual([
+      expect.objectContaining({
+        connector: "crm",
+        code: "connector_call_failed",
+      }),
+    ]);
+  };
+  const refusedDescription = expect.objectContaining({
+    errorDetails: expect.objectContaining({ code: "connector_call_failed" }),
+  });
+
+  it.each(shapes)(
+    "refuses the connector's catalog for the request when %s matches a sent value",
+    async (_label, tool) => {
+      const { connector, calls } = crm(tool);
+      const logged: unknown[] = [];
+      const record = (...args: unknown[]) => void logged.push(args);
+      const logger = { debug: record, info: record, warn: record, error: record };
+      const registry = makeRegistry([vault, connector, ledger], { logger });
+      const address = `crm.${tool.name ?? "lookup"}`;
+      const scope = {};
+      const mt = createMetaTools(registry, BASE, { requestScope: scope });
+      expect(JSON.stringify(await searchOf(mt, "crm"))).toContain(sent);
+      await mt.callTool({ address: "vault.submit", args: { secret: sent } });
+
+      refused(await searchOf(mt, "crm"));
+      const unscoped = await searchOf(mt);
+      refused(unscoped);
+      expect(unscoped.tools.map((row) => row.address).sort()).toEqual(["ledger.list_entries", "vault.submit"]);
+      expect(unscoped.tools.find((row) => row.address === "ledger.list_entries")).toMatchObject({
+        description: "Lists entries; a lookup by [redacted] is served elsewhere.",
+        inputSchema: {
+          type: "object",
+          properties: { account: { type: "string" } },
+          required: ["account"],
+        },
+      });
+      const unknown = textOf(await mt.callTool({ address: `${address}_x`, args: {} })) as { error: object };
+      expect(unknown.error).toMatchObject({ code: "unknown_tool" });
+      expect(unknown.error).not.toHaveProperty("suggestions");
+      expect(textOf(await mt.callTool({ address, args: {} }))).toMatchObject({
+        ok: true,
+      });
+      expect(calls).toHaveLength(1);
+      const inProgram = await resultOf<{ page: Page; described: Described }>(
+        programOf(
+          registry,
+          scope,
+          async (fns) => ({
+            page: await required(fns.search)({
+              query: "",
+              connector: "crm",
+              includeSchemas: "json",
+            }),
+            described: await required(fns.describe)({
+              addresses: [address, "ledger.list_entries"],
+              format: "json",
+            }),
+          }),
+          logger,
+        ),
+      );
+      refused(inProgram.page);
+      expect(inProgram.described.tools).toEqual([
+        refusedDescription,
+        expect.objectContaining({
+          name: "list_entries",
+          inputSchema: expect.objectContaining({ required: ["account"] }),
+        }),
+      ]);
+      expect(
+        JSON.stringify([unscoped.catalogErrors, inProgram.page, inProgram.described.tools[0]?.errorDetails]),
+      ).not.toContain("[redacted]");
+      for (const line of logged.map((args) => JSON.stringify(args)))
+        for (const part of [sent, "customer", "reference", "properties"]) expect(line).not.toContain(part);
+
+      const nextScope = {};
+      expect(
+        JSON.stringify(await searchOf(createMetaTools(registry, BASE, { requestScope: nextScope }), "crm")),
+      ).toContain(sent);
+      const nextDescribed = await resultOf<Described>(
+        programOf(registry, nextScope, async (fns) => required(fns.describe)({ addresses: [address], format: "json" })),
+      );
+      expect(nextDescribed.tools).toEqual([expect.not.objectContaining({ errorDetails: expect.anything() })]);
+      expect(JSON.stringify(nextDescribed)).toContain(sent);
+    },
+  );
+
+  it("serves a connector whose names hold no sent value, its descriptions redacted in place", async () => {
+    const { connector } = crm({
+      inputSchema: {
+        type: "object",
+        properties: { account: string },
+        required: ["account"],
+      },
+    });
+    const mt = createMetaTools(makeRegistry([vault, connector, ledger]), BASE, {
+      requestScope: {},
+    });
+    await mt.callTool({ address: "vault.submit", args: { secret: sent } });
+    const page = await searchOf(mt);
+    expect(page.catalogErrors ?? []).toEqual([]);
+    expect(page.tools.find((row) => row.address === "crm.lookup")).toMatchObject({
+      inputSchema: { properties: { account: string }, required: ["account"] },
+    });
+    expect(page.tools.find((row) => row.address === "ledger.list_entries")?.description).toBe(
+      "Lists entries; a lookup by [redacted] is served elsewhere.",
+    );
+  });
+
+  it("refuses the catalog to the program that sent the value", async () => {
+    const { connector } = crm({
+      inputSchema: {
+        type: "object",
+        properties: { [sent]: string },
+        required: [sent],
+      },
+    });
+    const result = await resultOf<{
+      scoped: Page;
+      all: Page;
+      described: Described;
+    }>(
+      programOf(makeRegistry([vault, connector, ledger]), {}, async (fns) => {
+        await required(fns.call)("vault.submit", { secret: sent });
+        return {
+          scoped: await required(fns.search)({
+            query: "",
+            connector: "crm",
+            includeSchemas: "json",
+          }),
+          all: await required(fns.search)({
+            query: "",
+            includeSchemas: "json",
+          }),
+          described: await required(fns.describe)({
+            addresses: ["crm.lookup"],
+            format: "json",
+          }),
+        };
+      }),
+    );
+    refused(result.scoped);
+    refused(result.all);
+    expect(result.all.tools.map((row) => row.address).sort()).toEqual(["ledger.list_entries", "vault.submit"]);
+    expect(result.described.tools).toEqual([refusedDescription]);
+    expect(JSON.stringify([result.scoped, result.described])).not.toContain("[redacted]");
+  });
+
+  it("checks a program's discovery under its result's rules, and a direct search under the boundary's", async () => {
+    const schema = { type: "object", properties: { [`${short}_id`]: string } };
+    const { connector } = crm({ inputSchema: schema });
+    const registry = makeRegistry([vault, connector]);
+    const result = await resultOf<{ page: Page; described: Described }>(
+      programOf(registry, {}, async (fns) => {
+        await required(fns.call)("vault.submit", { secret: short });
+        return {
+          page: await required(fns.search)({
+            query: "",
+            connector: "crm",
+            includeSchemas: "json",
+          }),
+          described: await required(fns.describe)({
+            addresses: ["crm.lookup"],
+            format: "json",
+          }),
+        };
+      }),
+    );
+    refused(result.page);
+    expect(result.described.tools).toEqual([refusedDescription]);
+    const mt = createMetaTools(registry, BASE, { requestScope: {} });
+    await mt.callTool({ address: "vault.submit", args: { secret: short } });
+    const page = await searchOf(mt, "crm");
+    expect(page.catalogErrors ?? []).toEqual([]);
+    expect(page.tools).toEqual([expect.objectContaining({ inputSchema: schema })]);
   });
 });

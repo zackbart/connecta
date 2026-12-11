@@ -646,6 +646,7 @@ function sandboxProvider(
     readOnly: limits.readOnly,
     searchRoute: "connecta.search",
     markUncallableWrites: limits.readProgram,
+    discoveryOutputRules: "payload",
     concurrency: limits.discoveryConcurrency,
     probeTimeoutMs: limits.probeTimeoutMs,
     defer: limits.defer,

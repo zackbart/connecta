@@ -1522,6 +1522,10 @@ export class SentSecrets {
     return !this.forms.size && this.unmatched === Infinity;
   }
 
+  holdsPrivate(): boolean {
+    return this.privateChars > 0 || this.unmatched < Infinity;
+  }
+
   private remember(text: string, payload: boolean): void {
     this.memo.set(text, payload);
     this.memoWrites++;
@@ -1627,7 +1631,7 @@ export class SentSecrets {
   }
 
   private credentials(): SentSecrets {
-    if (!this.privateChars && this.unmatched === Infinity) return this;
+    if (!this.holdsPrivate()) return this;
     if (!this.views.credentials) {
       const view = new SentSecrets();
       for (const [form, kind] of this.forms)
@@ -2864,30 +2868,43 @@ interface ListedTool {
 /** A later pass over a catalog `redactCatalog` accepted sees different neighbours, so it can
  * match across a name too: the same refusal applies to whatever it returns. */
 export function assertToolsKept(tools: readonly ListedTool[], redacted: unknown): void {
-  if (
-    !Array.isArray(redacted) ||
-    redacted.length !== tools.length ||
-    redacted.some((tool: { name?: unknown } | null, index) => tool?.name !== tools[index]!.name)
-  ) {
+  const changed = changedName(tools, redacted);
+  if (changed === "tool")
     throw new ConnectorCallError(
       "connector_call_failed",
       "Downstream catalog contains a tool name that echoes a sent credential; refusing the complete catalog.",
       { retryable: false },
     );
-  }
+  if (changed === "schema")
+    throw new ConnectorCallError(
+      "connector_call_failed",
+      "Downstream catalog contains a tool schema that echoes a sent credential; refusing the complete catalog.",
+      { retryable: false },
+    );
+}
+
+function changedName(tools: readonly ListedTool[], redacted: unknown): "tool" | "schema" | undefined {
+  if (
+    !Array.isArray(redacted) ||
+    redacted.length !== tools.length ||
+    redacted.some((tool: { name?: unknown } | null, index) => tool?.name !== tools[index]!.name)
+  )
+    return "tool";
   if (
     redacted.some(
       (tool: ListedTool, index) =>
         !schemaNamesKept(tools[index]!.inputSchema, tool.inputSchema) ||
         !schemaNamesKept(tools[index]!.outputSchema, tool.outputSchema),
     )
-  ) {
-    throw new ConnectorCallError(
-      "connector_call_failed",
-      "Downstream catalog contains a tool schema that echoes a sent credential; refusing the complete catalog.",
-      { retryable: false },
-    );
-  }
+  )
+    return "schema";
+  return undefined;
+}
+
+export type AgentOutputRules = "payload" | "envelope";
+
+export function namesShownWhole(secrets: SentSecrets, tools: readonly ListedTool[], rules: AgentOutputRules): boolean {
+  return changedName(tools, secrets.redact(tools, rules)) === undefined;
 }
 
 /** Register only after the transport has assembled the request it sends. */

@@ -39,6 +39,7 @@ import {
 import { resolveDiscoveryConcurrency } from "./concurrency.js";
 import { boundedEchoText, classifyCallError, ConnectorCallError, framingError } from "./errors.js";
 import type { CallErrorDetails } from "./errors.js";
+import { namesShownWhole, sentSecretsForRequest, type AgentOutputRules, type SentSecrets } from "./sent-secrets.js";
 import type { CatalogPeek, ConnectorOperationOptions, RegistryView } from "./registry.js";
 import type { DeferredWork } from "./connector-scope.js";
 import {
@@ -943,6 +944,8 @@ export class CatalogService {
   private readonly requestSignal: AbortSignal | undefined;
   private readonly readOnly: boolean;
   private readonly markUncallableWrites: boolean;
+  private readonly discoveryOutputRules: AgentOutputRules;
+  private readonly namesShown = new WeakMap<ToolDef[], { revision: number; shown: boolean }>();
   private readonly catalogs = new Map<string, RetainedCatalog>();
   private readonly revalidations = new Map<
     string,
@@ -987,6 +990,7 @@ export class CatalogService {
        * keeps the marker on the entry it selects.
        */
       markUncallableWrites?: boolean | undefined;
+      discoveryOutputRules?: AgentOutputRules | undefined;
       /** The serving surface's names: declared schema descriptions are listed in its wording. */
       routes?: AgentRouteNames | undefined;
     } = {},
@@ -1004,6 +1008,7 @@ export class CatalogService {
     this.defer = options.defer;
     this.readOnly = options.readOnly === true;
     this.markUncallableWrites = options.markUncallableWrites === true;
+    this.discoveryOutputRules = options.discoveryOutputRules ?? "envelope";
   }
 
   /**
@@ -1386,6 +1391,31 @@ export class CatalogService {
     );
   }
 
+  private shownWhole(catalogs: Array<Result.Result<ToolDef[], unknown>>): Array<Result.Result<ToolDef[], unknown>> {
+    const secrets = sentSecretsForRequest(this.requestScope);
+    if (!secrets.holdsPrivate()) return catalogs;
+    return catalogs.map((catalog) =>
+      Result.isSuccess(catalog) && !this.listedNamesShown(secrets, catalog.success)
+        ? Result.fail(
+            new ConnectorCallError(
+              "connector_call_failed",
+              "This connector's catalog holds a tool or schema name that matches a value sent in this request, so it is not listed in this request.",
+              { retryable: false },
+            ),
+          )
+        : catalog,
+    );
+  }
+
+  private listedNamesShown(secrets: SentSecrets, tools: ToolDef[]): boolean {
+    if (!secrets.holdsPrivate()) return true;
+    const known = this.namesShown.get(tools);
+    if (known?.revision === secrets.revision) return known.shown;
+    const shown = namesShownWhole(secrets, tools, this.discoveryOutputRules);
+    this.namesShown.set(tools, { revision: secrets.revision, shown });
+    return shown;
+  }
+
   private searchCatalogs(
     ids: readonly string[],
     mode: "scoped" | "unscoped" | "native",
@@ -1644,7 +1674,9 @@ export class CatalogService {
         const visible = connectors ?? this.registry.listConnectors();
         const ids = visible.map((connector) => connector.id);
         return Effect.map(
-          allowStale ? this.searchCatalogs(ids, "native") : this.discoveryCatalogs(ids, "tools/list"),
+          allowStale
+            ? Effect.map(this.searchCatalogs(ids, "native"), (catalogs) => this.shownWhole(catalogs))
+            : this.discoveryCatalogs(ids, "tools/list"),
           (results) =>
             results.map((result, index) => {
               const connector = visible[index]!;
@@ -1700,7 +1732,10 @@ export class CatalogService {
     started: number,
     tools: ToolDef[],
   ): CatalogResolution {
-    const suggestions = hasControlCharacters(toolName) ? [] : describeSuggestions(connector.id, toolName, tools);
+    const suggestions =
+      hasControlCharacters(toolName) || !this.listedNamesShown(sentSecretsForRequest(this.requestScope), tools)
+        ? []
+        : describeSuggestions(connector.id, toolName, tools);
     const unknown = hasControlCharacters(toolName)
       ? `Unknown tool on connector "${connector.id}"`
       : `Unknown tool "${boundedEchoText(toolName)}" on connector "${connector.id}"`;
@@ -1898,9 +1933,11 @@ export class CatalogService {
           }
         : undefined;
       const connectors = absence ? [] : args.connector ? (scopedConnector ? [scopedConnector] : []) : visibleConnectors;
-      const catalogs = yield* this.searchCatalogs(
-        connectors.map((connector) => connector.id),
-        args.connector !== undefined ? "scoped" : "unscoped",
+      const catalogs = this.shownWhole(
+        yield* this.searchCatalogs(
+          connectors.map((connector) => connector.id),
+          args.connector !== undefined ? "scoped" : "unscoped",
+        ),
       );
       const searchableCatalogs = catalogs.map((catalog, index) =>
         Result.map(catalog, (tools) => {
@@ -2595,7 +2632,7 @@ export class CatalogService {
       const connectorIds = [
         ...new Set(resolved.map((entry) => entry.resolved?.connector.id).filter((id): id is string => Boolean(id))),
       ];
-      const loaded = yield* this.discoveryCatalogs(connectorIds, "connecta.describe");
+      const loaded = this.shownWhole(yield* this.discoveryCatalogs(connectorIds, "connecta.describe"));
       const catalogs = new Map(connectorIds.map((id, index) => [id, loaded[index]]));
       const authFailures = new Map(
         yield* Effect.forEach(

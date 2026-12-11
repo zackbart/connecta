@@ -1460,6 +1460,12 @@ an echo only to identify the target; a new call needs the original arguments.
 Submitted `writeOnly` values also join the call's output redaction: downstream
 text quoting them is redacted before any output, log, emit or stash, under the
 [output redaction](./auth.md#what-a-servers-errors-may-say) contract.
+Search, describe and native listing show every tool and schema name as the
+downstream listed it: a connector whose names a value sent in the same request
+would change is a non-retryable `connector_call_failed` catalog error for that
+request only, an unknown tool on it gets no `suggestions`, and its tools stay
+callable. A program's discovery is checked under the rules its result and logs
+pass.
 
 Activity records refusals with a `friction` class (`tool_not_found`,
 `schema_retry`, `destructive_reroute`, `auth_required`) and clamps the
