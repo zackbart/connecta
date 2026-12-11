@@ -143,6 +143,26 @@ describe("quickJsExecutor", () => {
     );
   });
 
+  it("fails a guest call to a member the provider does not own closed at the parent", async () => {
+    const out = await executor.execute(
+      `async () => {
+        const seen = [];
+        for (const name of ["constructor", "toString", "hasOwnProperty", "valueOf", "__proto__"]) {
+          try { seen.push([name, await host[name](1)]); } catch (error) { seen.push([name, error.message]); }
+        }
+        return seen;
+      }`,
+      [{ name: "host", fns: { get: async () => 1 } }],
+    );
+    expect(out.result).toEqual([
+      ["constructor", "Unknown function host.constructor"],
+      ["toString", "Unknown function host.toString"],
+      ["hasOwnProperty", "Unknown function host.hasOwnProperty"],
+      ["valueOf", "Unknown function host.valueOf"],
+      ["__proto__", "Unknown function host.__proto__"],
+    ]);
+  });
+
   it("[X5] runs guest local time in UTC whatever zone the host process is in", async () => {
     vi.stubEnv("TZ", "America/New_York");
     onTestFinished(() => {
@@ -933,6 +953,27 @@ describe("the QuickJS runtime inside the child", () => {
     },
   );
 
+  it.each([
+    ["passes", 262_144],
+    ["refuses", 262_145],
+  ])("%s a host result of %i serialized UTF-8 bytes written in fewer UTF-16 units", async (verdict, bytes) => {
+    const room = bytes - JSON.stringify({ ok: true, value: "" }).length;
+    const text = "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
+    const json = JSON.stringify({ ok: true, value: text });
+    expect(Buffer.byteLength(json)).toBe(bytes);
+    expect(json.length).toBeLessThan(262_144);
+    const outcome = await finished(`async () => (await host.get()).length`, [
+      { name: "host", fns: { get: async () => text } },
+    ]);
+    if (verdict === "passes") expect(outcome).toEqual({ result: text.length });
+    else {
+      expect(outcome).toMatchObject({
+        result: undefined,
+        error: "Host result from host.get exceeds the 262144-byte serialized bridge limit.",
+      });
+    }
+  });
+
   it("names the called address when a host result cannot be serialized", async () => {
     const outcome = await finished(`async () => host.get()`, [{ name: "host", fns: { get: async () => 1n } }]);
     expect(outcome.error).toBe(
@@ -1064,7 +1105,7 @@ describe("the QuickJS runtime inside the child", () => {
     const call = vi.spyOn(QuickJSContext.prototype, "callFunction");
     const outcome = await finished(`async () => { for (;;) {} }`, [], { cpuTimeMs: 100 });
     expect(outcome.error).toBe("Execution exceeded the 100ms guest CPU budget.");
-    expect(call).not.toHaveBeenCalled();
+    expect(call.mock.calls.length).toBe(0);
   });
 
   it.each([
@@ -1125,6 +1166,21 @@ describe("the QuickJS runtime inside the child", () => {
 
   it("sleeps between straggler settles instead of spinning the microtask queue", async () => {
     const answers: Array<(value: unknown) => void> = [];
+    const turns = async () => {
+      for (let turn = 0; turn < 1_000; turn++) await Promise.resolve();
+    };
+    let created = 0;
+    const counting = () =>
+      promiseHooks.onInit(() => {
+        created++;
+      });
+    const stopControl = counting();
+    try {
+      await turns();
+    } finally {
+      stopControl();
+    }
+    const control = created;
     const { tornDown, ...outcome } = await run(`async () => { host.slow(); host.slow(); return "answer"; }`, [
       {
         name: "host",
@@ -1133,15 +1189,10 @@ describe("the QuickJS runtime inside the child", () => {
     ]);
     expect(outcome).toEqual({ result: "answer" });
     expect(answers).toHaveLength(2);
-    const turns = async () => {
-      for (let turn = 0; turn < 1_000; turn++) await Promise.resolve();
-    };
-    let created = 0;
     let idle = 0;
     let draining = 0;
-    const stop = promiseHooks.onInit(() => {
-      created++;
-    });
+    created = 0;
+    const stop = counting();
     try {
       await turns();
       idle = created;
@@ -1155,6 +1206,7 @@ describe("the QuickJS runtime inside the child", () => {
     }
     expect(await tornDown).toBe(true);
     expect(idle).toBeGreaterThanOrEqual(1_000);
+    expect(idle - control).toBeLessThan(100);
     expect(draining - idle).toBeLessThan(100);
   });
 
