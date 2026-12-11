@@ -1223,12 +1223,14 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     accepted?: Step;
     serverScopes?: number;
     sized?: { step: Step; bytes: number };
+    scopeCount?: number;
   }
 
   function downstream(oversize?: { step: Step; shape: Shape; valid?: boolean }, served: Served = {}) {
     const requests: string[] = [];
     const metadataUrl = served.atMcpUrl ? mcpUrl : resourceMetadataUrl;
     const registrationUrl = served.atMcpUrl ? mcpUrl : `${issuer}/register`;
+    const offered = served.scopeCount === undefined ? scopes : scopes.slice(0, served.scopeCount);
     let read: { bytes: number; cancelled: boolean } | undefined;
     let oversizedAt: number | undefined;
     const answer = async (step: Step, normal: () => Response) => {
@@ -1259,7 +1261,7 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
       const stream = new Headers(init.headers).get("accept")?.includes("text/event-stream") === true;
       if (url.href === metadataUrl && method === "GET" && !stream) {
         return answer("resource metadata", () =>
-          Response.json({ resource: mcpUrl, authorization_servers: [issuer], scopes_supported: scopes }),
+          Response.json({ resource: mcpUrl, authorization_servers: [issuer], scopes_supported: offered }),
         );
       }
       if (url.href === `${issuer}/.well-known/oauth-authorization-server`) {
@@ -1274,7 +1276,7 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
             token_endpoint_auth_methods_supported: ["none"],
             scopes_supported: served.serverScopes
               ? Array.from({ length: served.serverScopes }, (_, i) => `https://scopes.example/auth/server-${i}.read`)
-              : scopes,
+              : offered,
           }),
         );
       }
@@ -1373,9 +1375,9 @@ describe("remoteMcp() OAuth response byte bounds (#1373)", () => {
     async (bytes, fits) => {
       const storage = memoryStorage();
       const c = connector();
-      downstream();
+      downstream(undefined, { scopeCount: 1 });
       const started = await c.startAuth!(scope(storage), { force: true });
-      downstream(undefined, { sized: { step: "code exchange", bytes } });
+      downstream(undefined, { sized: { step: "code exchange", bytes }, scopeCount: 1 });
       const state = stateOf(started.authorizationUrl);
       const error = await c.finishAuth!("code", scope(storage), new URLSearchParams({ code: "code", state })).then(
         () => undefined,
