@@ -576,7 +576,6 @@ export const PENDING = [
   "src/providers/forms/tools.ts",
   "src/registry.ts",
   "src/runtime/call.ts",
-  "src/runtime/request-reads.ts",
   "src/secret-resolution.ts",
   "src/sent-secrets.ts",
   "src/worker.ts",
