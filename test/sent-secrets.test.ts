@@ -1882,3 +1882,70 @@ describe("INV-5: a credential's registered forms", () => {
     expect(secrets.text(`<${encoded.slice(8, 16)}>`)).toBe(`<${encoded.slice(8, 16)}>`);
   });
 });
+
+describe("INV-5: a credential's public label, for outbound arguments alone", () => {
+  const REST = "Q4w9Zr2Tx7Lm5Np3";
+  it.each([
+    ["one segment", "xoxb-", 5],
+    ["two segments", "sk_test_", 8],
+    ["a seven-unit segment", "github_pat_", 11],
+    ["three segments", "aa_bb_cc_", 9],
+    ["three of four segments", "aa_bb_cc_dd_", 9],
+    ["no segment longer than seven units", "abcdefgh_", 0],
+    ["a JWT's header segment", "eyJhbGciOiJIUzI1NiJ9.", 21],
+  ] as const)("reads %s as the label, and matches eight units past it", (_name, opening, label) => {
+    const credential = `${opening}${REST}`;
+    const secrets = new SentSecrets();
+    secrets.add(credential);
+    const outbound = (text: string) => secrets.filterCredentials({ note: `${text}~public~` }).changed;
+    expect(outbound(credential.slice(0, label + 7))).toBe(false);
+    expect(outbound(credential.slice(0, label + 8))).toBe(true);
+    if (label) expect(outbound(credential.slice(label - 1, label + 7))).toBe(false);
+    expect(secrets.text(`<${credential.slice(1, 9)}>`)).toBe("<[redacted]>");
+  });
+});
+
+describe("INV-5: private values match by length tier", () => {
+  const submitted = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    secrets.arguments(
+      Object.fromEntries(values.map((value, index) => [`p${index}`, value])),
+      { type: "object", properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])) },
+    );
+    return secrets;
+  };
+
+  it("matches a value of one to three units only as a whole field, and only in payload", () => {
+    const secrets = submitted("xyz");
+    expect(secrets.redact(["xyz", "axyzb", "xy"])).toEqual(["[redacted]", "axyzb", "xy"]);
+    expect(secrets.redact(["xyz", "axyzb"], "envelope")).toEqual(["xyz", "axyzb"]);
+  });
+
+  it("matches a value of four to seven units as a substring of payload text and its decoded views, never in envelope", () => {
+    for (const value of ["wxyz", "abcdefg"]) {
+      const secrets = submitted(value);
+      const encoded = btoa(`--${value}--`);
+      expect(secrets.redact([`a${value}b`, `q${value.slice(1)}q`, `<${encoded}>`]), value).toEqual([
+        "a[redacted]b",
+        `q${value.slice(1)}q`,
+        "[redacted]",
+      ]);
+      expect(secrets.redact([`a${value}b`, value, `<${encoded}>`], "envelope"), value).toEqual([
+        `a${value}b`,
+        value,
+        `<${encoded}>`,
+      ]);
+    }
+  });
+
+  it("matches a value of eight units or more by every eight-unit run, in payload and envelope alike", () => {
+    const secrets = submitted("abcdefgh-0123");
+    for (const mode of ["payload", "envelope"] as const)
+      expect(secrets.redact(["xabcdefghx", "x-012345", "xbcdefgh-x", "xabcdefgx"], mode), mode).toEqual([
+        "x[redacted]x",
+        "x-012345",
+        "x[redacted]x",
+        "xabcdefgx",
+      ]);
+  });
+});
