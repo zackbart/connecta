@@ -2567,4 +2567,10 @@ describe("sent-secret match spans and replacement", () => {
     const distant = `${prefix}${noise(600, 13)}`;
     expect(identifier(distant).text(`${prefix}x${prefix}y${distant}!`)).toBe(`${prefix}x${prefix}y[redacted]!`);
   });
+
+  it("extends one run of checks over prefix occurrences exactly 256 units apart", () => {
+    const prefix = noise(256, 17);
+    const text = prefix.repeat(16_385);
+    expect(identifier(`${prefix}${"x".repeat(4_211_000)}`).text(text)).toBe(text);
+  }, 60_000);
 });
