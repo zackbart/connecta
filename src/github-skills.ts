@@ -29,7 +29,9 @@ import { GITHUB_SKILL_SNAPSHOT_TTL_MS, MAX_GITHUB_SKILL_FILE_BYTES, skillSourceK
 export { MAX_GITHUB_SKILL_FILE_BYTES };
 
 /**
- * A GitHub token, or a function the source calls when it contacts GitHub. The function receives a signal that
+ * A GitHub token, or a function that returns one. The source calls the function on every read that finds no fresh
+ * snapshot under the last token the function returned in this process, or under `tokenIdentity` when one is set,
+ * including reads that then serve a stored snapshot without contacting GitHub. The function receives a signal that
  * aborts when the check's deadline passes.
  */
 export type GitHubSkillsToken = string | ((context: { signal: AbortSignal }) => string | Promise<string>);
@@ -551,7 +553,9 @@ function parseManifest(serialized: string): Manifest {
  * child directory of `path` that holds a `SKILL.md` is one skill. Snapshots
  * live in the deployment's storage, so every process and isolate serves the
  * same one; a snapshot is revalidated after `freshFor` seconds by one caller
- * at a time and expires seven days after its last revalidation.
+ * at a time and expires seven days after its last revalidation, or 30 days
+ * after the oldest stored file or manifest chunk it relies on was written if
+ * that is sooner.
  */
 export function githubSkills(id: string, options: GitHubSkillsOptions): SkillSource {
   const label = `githubSkills(${JSON.stringify(String(id))})`;
