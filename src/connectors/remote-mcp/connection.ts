@@ -112,7 +112,7 @@ export function remoteMcpConnection(
   | "cachedCatalog"
   | "peekCatalog"
   | "cacheOwner"
-  | "reset"
+  | "retire"
   | "states"
 > {
   const {
@@ -228,7 +228,7 @@ export function remoteMcpConnection(
       const owned = state;
       owner.own(() => {
         void closeConnectionScope(owned);
-        reset(owned);
+        retire(owned);
       });
     }
     return state;
@@ -294,7 +294,7 @@ export function remoteMcpConnection(
         resourceOrigin: destination.origin,
       },
     );
-    if (state) state.provider = provider;
+    if (state && !isClosed(state)) state.provider = provider;
     return provider;
   };
 
@@ -309,6 +309,11 @@ export function remoteMcpConnection(
     state.connectedGeneration = null;
     state.admittedEpoch = null;
     state.credentialDigest = null;
+  };
+
+  const retire = (state: ConnectionState) => {
+    reset(state);
+    state.attemptProvider = null;
   };
 
   const closeHalf = (state: ConnectionState): void => {
@@ -920,7 +925,7 @@ export function remoteMcpConnection(
     cachedCatalog,
     peekCatalog,
     cacheOwner,
-    reset,
+    retire,
     states,
   };
 }
