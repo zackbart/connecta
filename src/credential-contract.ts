@@ -35,6 +35,13 @@ export interface CredentialMetadata {
   fields?: Record<string, CredentialFieldMetadata>;
 }
 
+/** One save's values, metadata and bindings, read together. */
+export interface CredentialSnapshot {
+  values: ConnectorCredentialValues;
+  metadata: CredentialMetadata;
+  bindings?: CredentialBindings;
+}
+
 export interface CredentialVault {
   get(connectorId: string, field?: string, owner?: string): Promise<string | null>;
   getAll(connectorId: string, owner?: string): Promise<ConnectorCredentialValues | null>;
@@ -52,10 +59,7 @@ export interface CredentialVault {
    * from a later save. Without it, a Test of the stored credential records
    * no verification.
    */
-  snapshot?(
-    connectorId: string,
-    owner?: string,
-  ): Promise<{ values: ConnectorCredentialValues; metadata: CredentialMetadata; bindings?: CredentialBindings } | null>;
+  snapshot?(connectorId: string, owner?: string): Promise<CredentialSnapshot | null>;
   /**
    * Store `values` and `bindings` as one save, the bindings beside the values
    * and never inside them. `getAll` and `get` keep returning stored values

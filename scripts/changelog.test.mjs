@@ -11,6 +11,7 @@ function fixture(run) {
     mkdirSync(join(root, "scripts"));
     mkdirSync(join(root, ".changes"));
     copyFileSync(new URL("./changelog.mjs", import.meta.url), join(root, "scripts/changelog.mjs"));
+    copyFileSync(new URL("./markdown-links.mjs", import.meta.url), join(root, "scripts/markdown-links.mjs"));
     writeFileSync(join(root, "CHANGELOG.md"), "# Changelog\n\n## 0.28.1 — 2026-10-05\n\nPrevious release.\n");
     writeFileSync(
       join(root, "narrative.md"),
@@ -180,6 +181,35 @@ test("rejects malformed metadata and empty entries without changing history or c
       assert.notEqual(command(assemble).status, 0, text);
       assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), before);
       assert.equal(readFileSync(join(root, ".changes/bad.md"), "utf8"), text);
+    });
+  }
+});
+
+test("accepts links written from the repository root and rejects links that climb out of it", () => {
+  for (const [body, accepted] of [
+    ["See [auth](documentation/auth.md#agent-tokens).", true],
+    ["See [auth](./documentation/auth.md) and [notes](https://example.com/../x).", true],
+    ["See [guide](documentation/../README.md).", true],
+    ["See [auth](../documentation/auth.md#agent-tokens).", false],
+    ["See [auth](./documentation/../../auth.md).", false],
+    ["See [auth](<../documentation/auth.md>).", false],
+    ["See [upgrading][guide].\n\n[guide]: ../documentation/upgrading.md", false],
+    ["See [root](..).", false],
+  ]) {
+    fixture(({ root, command, assemble, commit }) => {
+      writeFileSync(join(root, ".changes/link.md"), `---\ntype: fixed\n---\n\n${body}\n`);
+      commit();
+      const check = command(["--check"]);
+      if (accepted) {
+        assert.equal(check.status, 0, check.stderr);
+        return;
+      }
+      assert.notEqual(check.status, 0, body);
+      assert.match(check.stderr, /link\.md: link ".*" leaves the repository root/, body);
+      const before = readFileSync(join(root, "CHANGELOG.md"), "utf8");
+      assert.notEqual(command(assemble).status, 0, body);
+      assert.equal(readFileSync(join(root, "CHANGELOG.md"), "utf8"), before);
+      assert.ok(readdirSync(join(root, ".changes")).includes("link.md"));
     });
   }
 });

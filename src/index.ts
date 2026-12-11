@@ -35,6 +35,7 @@ export type {
   CredentialMetadata,
   CredentialBinding,
   CredentialBindings,
+  CredentialSnapshot,
 } from "./credential-contract.js";
 export { SecretSourceError } from "./secret-source.js";
 export type { SecretSource, SecretSourceFailure, SecretReferenceCheck, SecretResolveOptions } from "./secret-source.js";
@@ -459,7 +460,8 @@ export type {
   ProviderSkill,
 } from "./provider.js";
 export { ConnectorCallError } from "./errors.js";
-export type { ConnectorCallErrorCode, CallErrorDetails } from "./errors.js";
+export { ConfigError } from "./config-schema.js";
+export type { ConnectorCallErrorCode, CallErrorDetails, RetryVerdict, UnavailableDetails } from "./errors.js";
 export { validateToolInput } from "./validate.js";
 export type { ValidateToolInputOptions } from "./validate.js";
 export { memoryStorage } from "./storage/memory.js";

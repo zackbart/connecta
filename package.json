@@ -56,6 +56,9 @@
       "import": "./dist/sqlite.js"
     },
     "./deadbolt": {
+      "workerd": null,
+      "worker": null,
+      "browser": null,
       "types": "./dist/deadbolt.d.ts",
       "node": "./dist/deadbolt.js"
     },

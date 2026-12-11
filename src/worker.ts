@@ -41,7 +41,7 @@ function routeGuestImports(source: string): string {
   return source;
 }
 
-interface WorkerExecutorOptions {
+export interface WorkerExecutorOptions {
   loader: DynamicWorkerExecutorOptions["loader"];
   timeout?: number;
   admission?: AdmissionControllerOptions;
