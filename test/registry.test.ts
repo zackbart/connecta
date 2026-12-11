@@ -1,13 +1,16 @@
 import { api } from "../src/connectors/api.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { gmail } from "../src/providers/gmail/index.js";
+import { encryptedCredentialVault } from "../src/credentials.js";
+import { googleAccount } from "../src/google-account.js";
+import { oauthSealerFor } from "../src/oauth-sealing.js";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "../src/catalog-limits.js";
 import { Registry } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { Connector, KVStorage, Logger, ToolDef } from "../src/types.js";
+import type { AuthenticatedIdentity, Connector, KVStorage, Logger, ToolDef } from "../src/types.js";
 import { connectorWith } from "./fixtures/connectors.js";
-import { calcConnector, makeRegistry, silentLogger } from "./helpers.js";
+import { calcConnector, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
 const BASE = "https://connecta.test";
 
@@ -178,6 +181,64 @@ describe("personal OAuth handoffs", () => {
     expect((await registry.oauthCallbackView("calc", "reused-state"))?.principalKey).toBe(winner);
     await registry.storeOAuthHandoff("calc", "reused-state", winner);
     expect((await registry.oauthCallbackView("calc", "reused-state"))?.principalKey).toBe(winner);
+  });
+
+  it("serves a personal OAuth callback a view of only its connector that members do not narrow", async () => {
+    const connector = (id: string, members?: string[]): Connector =>
+      connectorWith({
+        id,
+        kind: "mcp",
+        authScope: "personal",
+        ...(members ? { members } : {}),
+        tools: [],
+        call: async () => null,
+      });
+    const registry = new Registry([connector("notes", ["bob"]), connector("other")], {
+      storage: memoryStorage(),
+      logger: silentLogger,
+      connectorMembers: new Map([["notes", [{ kind: "human", namespace: "test", id: "bob" }]]]),
+    });
+    await registry.storeOAuthHandoff("notes", "state", "alice");
+    const callback = (await registry.oauthCallbackView("notes", "state"))!;
+    expect(callback.principalKey).toBe("alice");
+    expect(callback.registry.listConnectors().map(({ id }) => id)).toEqual(["notes"]);
+    expect(callback.registry.getConnector("notes")?.id).toBe("notes");
+    const alice: AuthenticatedIdentity = {
+      actor: { kind: "human", id: "alice", namespace: "test" },
+      principal: { namespace: "test", id: "alice" },
+      interactive: true,
+    };
+    expect(
+      registry.scoped({ connectorIds: "all", principalKey: "alice", viewer: alice }).getConnector("notes"),
+    ).toBeUndefined();
+  });
+
+  it("seals OAuth state for the grant's owning connector and principal: a member opens it, no other account or principal does", async () => {
+    const storage = memoryStorage();
+    const account = (id: string) =>
+      googleAccount(id, {
+        purpose: "Mail",
+        oauth: { clientId: "client-1.apps.googleusercontent.com", clientSecret: "client-secret" },
+        authScope: "personal",
+        products: ["gmail"],
+      });
+    const registry = new Registry([...account("work"), ...account("home")], {
+      storage,
+      logger: silentLogger,
+      credentialVault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
+    });
+    const sealer = (principal: string, id: string) =>
+      oauthSealerFor(registry.personalRegistry(principal).contextFor(id, BASE))!;
+    const sealed = await sealer("alice", "work").seal("grant", "alice-token");
+    expect(await sealer("alice", "work").open("grant", sealed)).toBe("alice-token");
+    expect(await sealer("alice", "work_gmail").open("grant", sealed)).toBe("alice-token");
+    for (const [principal, id] of [
+      ["alice", "home"],
+      ["alice", "home_gmail"],
+      ["bob", "work"],
+      ["bob", "work_gmail"],
+    ] as const)
+      await expect(sealer(principal, id).open("grant", sealed)).rejects.toThrow();
   });
 });
 
