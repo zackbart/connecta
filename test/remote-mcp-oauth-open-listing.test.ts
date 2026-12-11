@@ -693,6 +693,7 @@ describe("remoteMcp() OAuth when the downstream lists without authorization, as 
     const started = await c.startAuth!(ctx);
 
     expect(started.state).toBe("auth_required");
+    expect(typeof started.authorizationUrl).toBe("string");
     expect(started.authorizationUrl).toMatch(new RegExp(`^${issuer}/authorize\\?`));
   });
 

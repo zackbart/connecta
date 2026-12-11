@@ -568,13 +568,24 @@ describe("a reply the SDK cannot parse", () => {
 
 describe("the SDK seams OAuth flows are bounded at", () => {
   it.each([
-    ["no auth provider", (transport: Record<string, unknown>) => (transport._authProvider = undefined)],
+    [
+      "no auth provider",
+      (transport: Record<string, unknown>): void => {
+        transport._authProvider = undefined;
+      },
+    ],
     [
       "an auth provider without onUnauthorized",
-      (transport: Record<string, unknown>) =>
-        (transport._authProvider = { ...(transport._authProvider as object), onUnauthorized: undefined }),
+      (transport: Record<string, unknown>): void => {
+        transport._authProvider = { ...(transport._authProvider as object), onUnauthorized: undefined };
+      },
     ],
-    ["no _stepUpAuthorize", (transport: Record<string, unknown>) => (transport._stepUpAuthorize = undefined)],
+    [
+      "no _stepUpAuthorize",
+      (transport: Record<string, unknown>): void => {
+        transport._stepUpAuthorize = undefined;
+      },
+    ],
   ] as const)(
     "refuses to build a transport with %s, before any request, under a class its status names",
     async (_label, edit) => {
