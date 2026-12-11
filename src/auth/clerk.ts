@@ -74,7 +74,11 @@ export interface ClerkAuthOptions {
    * access token has no email to read and is admitted without a domain check.
    */
   allowedDomains?: readonly string[];
-  /** Optional allow-list hook using Connecta's bundled user lookup client. */
+  /**
+   * Optional allow-list hook using Connecta's bundled user lookup client. Its
+   * verdict, together with `allowedDomains`, is cached per user for 60 seconds
+   * from the start of the lookup (30 for a refusal).
+   */
   gate?: (userId: string, clerk: ClerkGateClient) => boolean | Promise<boolean>;
   /** Advertised scopes in protected-resource metadata. */
   scopes?: string[];
@@ -131,11 +135,16 @@ const ACTIVITY_LABEL_MAX_IN_FLIGHT = 8;
 const GATE_CACHE_MAX_IDENTITIES = 1_024;
 const ACTIVITY_LABEL_MAX_LENGTH = 160;
 
-function readIdentityCache<K, V extends { exp: number }>(cache: Map<K, V>, key: K): V | undefined {
+function withinTtl(started: number, ttl: number): boolean {
+  const age = Date.now() - started;
+  return age >= 0 && age < ttl;
+}
+
+function readIdentityCache<K, V extends { started: number; ttl: number }>(cache: Map<K, V>, key: K): V | undefined {
   const hit = cache.get(key);
   if (!hit) return undefined;
   cache.delete(key);
-  if (Date.now() >= hit.exp) return undefined;
+  if (!withinTtl(hit.started, hit.ttl)) return undefined;
   cache.set(key, hit);
   return hit;
 }
@@ -359,11 +368,6 @@ interface MembershipVerdict {
   readonly sequence: number;
 }
 
-function withinTtl(started: number, ttl: number): boolean {
-  const age = Date.now() - started;
-  return age >= 0 && age < ttl;
-}
-
 function oauthBindingRejection(
   claims: Readonly<Record<string, unknown>>,
   resource: string,
@@ -478,7 +482,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
     throw new Error("clerkAuth: `scopes` must contain OAuth scope tokens without whitespace, quotes, or backslashes.");
   }
   const scopes = [...requestedScopes];
-  const gateCache = new Map<string, { allowed: boolean; exp: number }>();
+  const gateCache = new Map<string, { allowed: boolean; started: number; ttl: number }>();
   const membershipCache = new Map<string, MembershipVerdict>();
   let membershipLookupsStarted = 0;
   let evictedMembershipSequence = 0;
@@ -526,7 +530,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
       }
     });
   });
-  const activityLabelCache = new Map<string, { label?: string; exp: number }>();
+  const activityLabelCache = new Map<string, { label?: string; started: number; ttl: number }>();
   const inFlightActivityLabelIds = new Set<string>();
   let activeActivityLabelLookups = 0;
 
@@ -535,7 +539,8 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
   const cacheActivityLabel = (userId: string, label: string | undefined): void => {
     writeIdentityCache(activityLabelCache, userId, {
       ...(label ? { label } : {}),
-      exp: Date.now() + (label ? ACTIVITY_LABEL_TTL_MS : ACTIVITY_LABEL_MISS_TTL_MS),
+      started: Date.now(),
+      ttl: label ? ACTIVITY_LABEL_TTL_MS : ACTIVITY_LABEL_MISS_TTL_MS,
     });
   };
 
@@ -716,6 +721,7 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
       if (!opts.gate && !allowedDomains) return true;
       const hit = readIdentityCache(gateCache, userId);
       if (hit) return hit.allowed;
+      const started = Date.now();
       let allowed: boolean;
       try {
         const domainAllowed = (yield authCall(checkDomain, [userId, clerk])) as boolean | undefined;
@@ -730,7 +736,8 @@ export function clerkAuth(opts: ClerkAuthOptions): InboundAuth {
       }
       writeIdentityCache(gateCache, userId, {
         allowed,
-        exp: Date.now() + (allowed ? GATE_ALLOWED_TTL_MS : GATE_FORBIDDEN_TTL_MS),
+        started,
+        ttl: allowed ? GATE_ALLOWED_TTL_MS : GATE_FORBIDDEN_TTL_MS,
       });
       return allowed;
     });

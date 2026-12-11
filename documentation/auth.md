@@ -2410,6 +2410,14 @@ supplies only the JWT decoder. `gate` receives Connecta's `ClerkGateClient`,
 which declares `users.getUser` and the identity, name, and email fields
 Connecta uses, without importing the consumer's Clerk types.
 
+`allowedDomains` and `gate` share one cached verdict per user in each
+`clerkAuth` instance (per isolate on Workers), timed from its lookup's start:
+an admission lasts 60 seconds, a refusal 30. Once `gate` refuses a user, or
+their verified primary email leaves `allowedDomains`, they are refused within
+60 seconds. A clock step forward or back out of a verdict's window, or a clock
+that reads no number, makes the next request look it up again; a step back
+that stays inside the window can extend the verdict by the step.
+
 ### Enable resource audiences in Clerk
 
 Set `aud_claim_enabled: true` in the instance's OAuth application settings

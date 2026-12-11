@@ -623,6 +623,152 @@ describe("clerkAuth inbound auth", () => {
     });
   });
 
+  describe("gate verdict cache under clock steps", () => {
+    const start = new Date("2026-10-20T12:00:00Z").getTime();
+    const HOUR = 60 * 60 * 1000;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(start);
+      mocks.authenticateRequest.mockResolvedValue({ toAuth: () => browserFlowMcpAuth("alice") });
+    });
+
+    function deployment(check: "gate" | "allowedDomains" = "gate") {
+      let admitted = true;
+      let email = "alice@example.com";
+      const gate = vi.fn((_userId: string) => admitted);
+      mocks.getUser.mockImplementation(async () => ({
+        primaryEmailAddressId: "idn_primary",
+        emailAddresses: [{ id: "idn_primary", emailAddress: email, verification: { status: "verified" } }],
+      }));
+      const auth = clerkAuth({
+        publishableKey,
+        secretKey: "sk_test_fake",
+        publicUrl: BASE,
+        ...(check === "gate" ? { gate } : { allowedDomains: ["example.com"] }),
+      });
+      return {
+        gate,
+        authorize: async () => {
+          const request = new Request(`${BASE}/mcp`, {
+            method: "POST",
+            headers: { Authorization: "Bearer oauth-token" },
+          });
+          const result = await auth.authorize(request, BASE);
+          return result.ok ? 200 : result.response.status;
+        },
+        setAdmitted: (value: boolean) => {
+          if (check === "gate") admitted = value;
+          else email = value ? "alice@example.com" : "alice@example.org";
+        },
+        asked: () => (check === "gate" ? gate : mocks.getUser).mock.calls.length,
+      };
+    }
+
+    it.each([
+      ["no step, at the lookup's start", 0, 200, 1],
+      ["no step, a millisecond before 60 seconds", 59_999, 200, 1],
+      ["a step forward to 60 seconds", 60_000, 403, 2],
+      ["a step forward of an hour", HOUR, 403, 2],
+      ["a step back of a millisecond", -1, 403, 2],
+      ["a step back of an hour", -HOUR, 403, 2],
+    ])(
+      "INV-4: serves a cached admission only inside its 60-second window: %s",
+      async (_label, offset, status, asked) => {
+        const alice = deployment();
+        expect(await alice.authorize()).toBe(200);
+        alice.setAdmitted(false);
+        vi.setSystemTime(start + offset);
+        expect(await alice.authorize()).toBe(status);
+        expect(alice.asked()).toBe(asked);
+      },
+    );
+
+    it.each([
+      ["no step, a millisecond before 30 seconds", 29_999, 403, 1],
+      ["a step forward to 30 seconds", 30_000, 200, 2],
+      ["a step back of a millisecond", -1, 200, 2],
+    ])("serves a cached refusal only inside its 30-second window: %s", async (_label, offset, status, asked) => {
+      const alice = deployment();
+      alice.setAdmitted(false);
+      expect(await alice.authorize()).toBe(403);
+      alice.setAdmitted(true);
+      vi.setSystemTime(start + offset);
+      expect(await alice.authorize()).toBe(status);
+      expect(alice.asked()).toBe(asked);
+    });
+
+    it.each(["gate", "allowedDomains"] as const)(
+      "INV-4: asks %s again after the clock steps back an hour and refuses a user it now denies",
+      async (check) => {
+        const alice = deployment(check);
+        expect(await alice.authorize()).toBe(200);
+        alice.setAdmitted(false);
+        for (const minutes of [0, 30, 59]) {
+          vi.setSystemTime(start - HOUR + minutes * 60_000);
+          expect(await alice.authorize()).toBe(403);
+        }
+        expect(alice.asked()).toBe(4);
+      },
+    );
+
+    it.each([
+      ["runs for ten seconds", 10_000, start + 60_000],
+      ["sees the clock step back an hour", -HOUR, start - HOUR],
+    ])("INV-4: measures an admission from its lookup's start when the lookup %s", async (_label, step, next) => {
+      const alice = deployment();
+      alice.gate.mockImplementationOnce(() => {
+        vi.setSystemTime(start + step);
+        return true;
+      });
+      expect(await alice.authorize()).toBe(200);
+      alice.setAdmitted(false);
+      vi.setSystemTime(next);
+      expect(await alice.authorize()).toBe(403);
+      expect(alice.asked()).toBe(2);
+    });
+
+    it("INV-4: an admission found expired stays expired when the clock steps back", async () => {
+      const alice = deployment();
+      expect(await alice.authorize()).toBe(200);
+      vi.setSystemTime(start + 61_000);
+      alice.gate.mockImplementationOnce(() => {
+        throw new Error("gate unavailable");
+      });
+      expect(await alice.authorize()).toBe(403);
+      alice.setAdmitted(false);
+      vi.setSystemTime(start + 30_000);
+      expect(await alice.authorize()).toBe(403);
+      expect(alice.asked()).toBe(3);
+    });
+
+    it("INV-4: asks the gate again when the clock read at the lookup is not a number", async () => {
+      const alice = deployment();
+      const now = vi.spyOn(Date, "now").mockReturnValue(Number.NaN);
+      try {
+        expect(await alice.authorize()).toBe(200);
+      } finally {
+        now.mockRestore();
+      }
+      alice.setAdmitted(false);
+      expect(await alice.authorize()).toBe(403);
+      expect(alice.asked()).toBe(2);
+    });
+
+    it("INV-4: asks the gate again when the clock read at the cache is not a number", async () => {
+      const alice = deployment();
+      expect(await alice.authorize()).toBe(200);
+      alice.setAdmitted(false);
+      const now = vi.spyOn(Date, "now").mockReturnValue(Number.NaN);
+      try {
+        expect(await alice.authorize()).toBe(403);
+      } finally {
+        now.mockRestore();
+      }
+      expect(alice.asked()).toBe(2);
+    });
+  });
+
   describe("allowedDomains", () => {
     const userWithEmail = (emailAddress: string, status: string | null = "verified") => ({
       primaryEmailAddressId: "idn_primary",
