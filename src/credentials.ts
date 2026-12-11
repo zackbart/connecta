@@ -37,30 +37,14 @@ interface CredentialPlaintext {
   values: ConnectorCredentialValues;
   updatedAt: string;
   updatedBy: string;
-  /**
-   * Random and unique to the save, sealed with the values. A row written
-   * before revisions existed reads its envelope's random IV instead, which
-   * is just as unique to that save and bound to it by AES-GCM.
-   */
   revision: string;
-  /**
-   * Fields read from a secret source, beside `values` and never inside it.
-   * A build that predates bindings ignores this key, finds the bound fields
-   * missing from `values`, and reports a credential mismatch.
-   */
   bindings?: CredentialBindings;
 }
 
 type Snapshot = { values: ConnectorCredentialValues; metadata: CredentialMetadata; bindings?: CredentialBindings };
 
-/** Version tag of the compact `seal` output: `v1.<iv>.<ciphertext>`. */
 const SEALED_VERSION = "v1";
 
-/**
- * Binds sealed OAuth state to its connector, owner, and physical storage key
- * (which carries the authorization epoch), so ciphertext copied anywhere else
- * does not open. Connector ids cannot contain `|`, and the owner is a hash.
- */
 function oauthStateAdditionalData(connectorId: string, purpose: string, owner?: string): Uint8Array {
   return encoder.encode(`connecta:oauth-state:v1|${connectorId}|${owner ?? ""}|${purpose}`);
 }
@@ -198,8 +182,6 @@ function metadataOf(credential: CredentialPlaintext | null): CredentialMetadata 
       field,
       {
         configured: true as const,
-        // Only reveal the tail on values comfortably longer than four chars;
-        // for a short secret those four would be half of it.
         ...(value.length >= 12 ? { lastFour: value.slice(-4) } : {}),
         updatedAt: credential.updatedAt,
       },
@@ -243,7 +225,6 @@ export class CredentialVault implements Vault {
     this.retryKey = deriveRequestStateKey(raw);
     this.digestKey = deriveStorageDigestKey(raw);
     this.key = crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
-    // The base class's original methods, so an override is never replaced.
     registerCredentialReads(this, canonicalReads, {
       getAll: async (connectorId, owner, reads, fresh) => {
         const credential = await this.read(connectorId, owner, { reads, fresh });
@@ -332,9 +313,7 @@ export class CredentialVault implements Vault {
   }
 
   async set(connectorId: string, value: string, updatedBy: string, owner?: string): Promise<CredentialMetadata> {
-    // `await` (not a bare promise return) so a validation throw inside setAll
-    // never sits handler-less for the thenable-adoption microtask — workerd
-    // reports that gap as an unhandled rejection.
+    // Upstream: https://developers.cloudflare.com/workers/configuration/compatibility-flags/#defer-unhandled-rejection-processing-to-after-microtask-checkpoint before 2026-03-03 without this flag, workerd reports a returned rejected promise as unhandled before its caller adopts it, so set awaits setAll's refusal
     return await this.setAll(connectorId, { value }, updatedBy, owner);
   }
 
@@ -388,8 +367,6 @@ export class CredentialVault implements Vault {
     };
     await this.storage.set(storageKey(connectorId, owner), JSON.stringify(envelope));
     advanceCatalogRevision(this);
-    // What this write stored, never a re-read: a concurrent save may already
-    // have replaced it, and its revision must not be reported as this one's.
     return metadataOf(plaintext)!;
   }
 
@@ -436,8 +413,6 @@ export class CredentialVault implements Vault {
   }
 }
 
-// Captured once at definition: a later subclass, instance or prototype
-// override of either method is always called itself (credential-reads.ts).
 const canonicalReads = {
   getAll: CredentialVault.prototype.getAll,
   metadata: CredentialVault.prototype.metadata,

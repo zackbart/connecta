@@ -297,6 +297,8 @@ describe("credential bindings in the vault", () => {
 });
 
 describe("resolving bound credentials", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("sends mixed values and references, resolving each reference once per request and never across requests", async () => {
     const { registry, source } = await boundRegistry({
       connector: crm(async (ctx) => {
@@ -681,6 +683,9 @@ describe("resolving bound credentials", () => {
     Object.defineProperty(withdrawn, "snapshot", { value: undefined });
     withdrawn.getAll = async () => null;
     expect(await twice(withdrawn)).toEqual([null, null]);
+    vi.spyOn(CredentialVault.prototype, "snapshot").mockResolvedValue(null);
+    expect(await twice(new CredentialVault(storage, TEST_VAULT_KEY))).toEqual([null, null]);
+    vi.restoreAllMocks();
     const hiding = new CredentialVault(storage, TEST_VAULT_KEY);
     hiding.getAll = async () => null;
     expect(await readStoredCredential(hiding, requestReads({}), "plain", undefined)).toBeNull();
