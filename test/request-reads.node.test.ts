@@ -19,6 +19,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { KvOAuthProvider } from "../src/auth/downstream-oauth.js";
+import { authCall, authMethod } from "../src/auth/native.js";
 import { vaultOAuthSealer } from "../src/oauth-sealing.js";
 import { silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
@@ -41,7 +42,7 @@ import { resolveCredential, secretSourceMap } from "../src/secret-resolution.js"
 import type { SecretSource } from "../src/secret-source.js";
 import { runEdge } from "../src/runtime/run.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { KVStorage } from "../src/types.js";
+import type { Connector, ConnectorContext, KVStorage } from "../src/types.js";
 import { oauthGrantKeys, responseCacheKeys, resultKeys, scopes } from "../src/storage/keys.js";
 import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
@@ -807,8 +808,10 @@ describe("request read memo", () => {
     });
 
     const connect = Client.prototype.connect;
+    const beginFlow = KvOAuthProvider.prototype.beginFlow;
     afterEach(() => {
       Client.prototype.connect = connect;
+      KvOAuthProvider.prototype.beginFlow = beginFlow;
     });
 
     it("INV-7: a closed request that is still referenced keeps none of its connection", async () => {
@@ -886,6 +889,82 @@ describe("request read memo", () => {
       expect(await collect("closed OAuth connection")).toBe(true);
       expect(connector.id).toBe("down");
     });
+
+    const closePaths = {
+      "the connector's closeScope": (connector: Connector, context: ConnectorContext) => connector.closeScope!(context),
+      "its owner": async (_connector: Connector, context: ConnectorContext) =>
+        requestOwner(context.requestScope!).close(),
+    };
+    const authTypes = { unauthenticated: null, credential: "Bearer service-token", OAuth: "Bearer tok" } as const;
+    it.each(
+      (Object.keys(authTypes) as (keyof typeof authTypes)[]).flatMap((auth) =>
+        (Object.keys(closePaths) as (keyof typeof closePaths)[]).map((closer) => [auth, closer] as const),
+      ),
+    )(
+      "INV-7: a request (%s) closed by %s that is still referenced keeps none of its connection",
+      async (auth, closer) => {
+        const authorizations = new Set<string | null>();
+        let recordedSends: { mockClear(): void } | undefined;
+        const downstream = httpDownstream(
+          (server) => {
+            server.registerTool(
+              "echo",
+              { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+              async ({ text }) => ({ content: [{ type: "text", text }] }),
+            );
+          },
+          { capture: (request) => void authorizations.add(request.headers.get("authorization")) },
+        );
+        const storage = memoryStorage();
+        if (auth === "OAuth") {
+          await seedGrant(storage, { tokens: { access_token: "tok", token_type: "Bearer" } });
+          vi.stubGlobal("fetch", downstream.fetch);
+          recordedSends = installOwnedTransport().send;
+        }
+        const connector = remoteMcp(
+          "down",
+          auth === "OAuth"
+            ? { url: downstream.url, auth: { type: "oauth" } }
+            : {
+                url: downstream.url,
+                fetch: downstream.fetch,
+                ...(auth === "credential" ? { auth: { type: "credential" as const } } : {}),
+              },
+        );
+        const name = `${auth} request's client closed by ${closer}`;
+        let clients = 0;
+        Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
+          clients++;
+          registry.register(this, name);
+          return connect.apply(this, args);
+        };
+        let providers = 0;
+        KvOAuthProvider.prototype.beginFlow = authMethod(function (this: KvOAuthProvider, expectedEpoch?: string) {
+          providers++;
+          registry.register(this, `${name}'s OAuth provider`);
+          return authCall<string>(beginFlow, [expectedEpoch], this);
+        });
+        const context: ConnectorContext = {
+          ...connectorContext(storage),
+          ...(auth === "credential"
+            ? { credential: { get: async () => "service-token", getAll: async () => ({ value: "service-token" }) } }
+            : {}),
+          requestScope: {},
+        };
+        await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
+          content: [{ type: "text", text: "x" }],
+        });
+        expect([...authorizations]).toEqual([authTypes[auth]]);
+        recordedSends?.mockClear();
+        expect(clients).toBe(1);
+        expect(providers).toBe(auth === "OAuth" ? 1 : 0);
+        expect(await collect(name)).toBe(false);
+        await closePaths[closer](connector, context);
+        expect(await collect(name)).toBe(true);
+        if (auth === "OAuth") expect(await collect(`${name}'s OAuth provider`)).toBe(true);
+        expect(context.requestScope).toEqual({});
+      },
+    );
 
     it("INV-7: forgets a collected memo that never closed once another memo reads its store", async () => {
       const storage = memoryStorage();
