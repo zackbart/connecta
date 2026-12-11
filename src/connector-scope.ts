@@ -2,9 +2,6 @@ import type { Connector, ConnectorContext } from "./types.js";
 import { closeScope } from "./runtime/connector-scope.js";
 import { runEdge } from "./runtime/run.js";
 
-// Internal ownership for credential probes invoked by a route. Context copies
-// keep the requestScope, and each connector retains its own cleanup ownership.
-// Standalone connector tests still close themselves.
 const cleanupOwners = new WeakMap<object, Map<string, number>>();
 
 export function claimConnectorScopeCleanup(ctx: ConnectorContext, connectorId: string): () => void {
@@ -42,7 +39,5 @@ export type DeferredWork = (promise: Promise<unknown>) => void;
  * again after this returns.
  */
 export function closeConnectorScope(connector: Connector, ctx: ConnectorContext, defer?: DeferredWork): Promise<void> {
-  // The Promise face of closeScope (src/runtime/connector-scope.ts), which
-  // owns the budgets; an Effect caller registers it as a Scope finalizer.
   return runEdge(closeScope(connector, ctx, defer));
 }
