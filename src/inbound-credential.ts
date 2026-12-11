@@ -10,8 +10,6 @@ export function authorizationCredential(request: Request): AuthorizationCredenti
   const header = request.headers.get("authorization");
   const cached = parsed.get(request);
   if (cached?.header === header) return cached.credential;
-  // Exactly one separator and one token68 value. Reject combined duplicate
-  // headers and malformed spacing rather than letting an SDK repair them.
   const match = header === null ? null : /^Bearer ([A-Za-z0-9._~+/-]+=*)$/i.exec(header);
   const credential: AuthorizationCredential =
     header === null
@@ -40,8 +38,6 @@ export function authorizationRequest(request: Request): Request {
     headers.get("authorization") === request.headers.get("authorization")
   )
     return request;
-  // Share the body without cloning/teeing or transferring the original
-  // request: the route must still be able to read it after authentication.
   const normalized = new Request(url, {
     method: request.method,
     headers,

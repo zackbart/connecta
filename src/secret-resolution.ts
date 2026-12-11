@@ -19,7 +19,6 @@ export function secretSourceMap(sources: readonly SecretSource[] | undefined): S
   return new Map((sources ?? []).map((source) => [source.id, source]));
 }
 
-/** One request's resolutions, by source and reference; released with the request object. */
 const memos = new WeakMap<object, Map<string, SharedResolution>>();
 
 class DeadlineExceeded extends Error {}
@@ -40,11 +39,6 @@ class ResolutionFailed extends Error {
   }
 }
 
-/**
- * One reference's resolution, shared by every reader in the request. It
- * belongs to no reader: it stops only when the request ends, its deadline
- * passes, or the last reader leaves before it settles. It never restarts.
- */
 interface SharedResolution {
   readonly value: Promise<string>;
   readonly stop: AbortController;
@@ -131,7 +125,6 @@ function startResolution(request: object, source: SecretSource, reference: strin
   return shared;
 }
 
-/** Wait on the request's one resolution of `reference`; `signal` stops only this reader's wait. */
 function readResolution(
   memo: Map<string, SharedResolution>,
   request: object,
@@ -171,7 +164,6 @@ function declaredFields(config: ConnectorCredentialConfig): ReadonlySet<string> 
   return new Set(config.fields?.length ? config.fields.map((field) => field.name) : ["value"]);
 }
 
-/** The declared fields' bindings: a stale one for a field no longer declared is never resolved. */
 function declaredBindings(stored: StoredCredential, config: ConnectorCredentialConfig): [string, CredentialBinding][] {
   const declared = declaredFields(config);
   return Object.entries(stored.bindings).filter(([field]) => declared.has(field));
