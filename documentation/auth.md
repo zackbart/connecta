@@ -2416,22 +2416,19 @@ which declares `users.getUser` and the identity, name, and email fields
 Connecta uses, without importing the consumer's Clerk types.
 
 `allowedDomains` and `gate` share one cached verdict per user and `clerkAuth`
-instance: an admission for 60 seconds, a refusal for 30, so a user whom `gate`
-starts refusing, or whose verified primary email leaves `allowedDomains`, is
-refused within 60 seconds, subject to the clock rules below.
-A newer verdict is never replaced by an older one, and `gate` admits only by
-returning `true`.
+instance: 60 seconds for an admission, 30 for a refusal. A user `gate` starts
+refusing, or whose verified primary email leaves `allowedDomains`, is refused
+within 60 seconds under the clock rules below. A newer verdict is never
+replaced by an older one, and `gate` admits only by returning `true`.
 
 These verdicts and Organization membership answers are timed from their
-lookup's start on the wall clock and `performance.now()`, cached only if both
-are still inside their lifetime when the lookup ends, and served only while
-both are and read finite numbers; one found expired stays expired. On Node,
-`performance.now()` is monotonic, so while the host is awake an answer is never
-served more than its lifetime after its lookup began, whatever the wall clock
-does; a suspend pauses that clock, and the wall clock ends the answer instead
-unless it also steps back across the suspend.
-On Cloudflare Workers it follows the wall clock, so a backward step of the
-platform clock can extend a cached answer by up to the step's size.
+lookup's start on the wall clock and `performance.now()`. One is cached only
+if both are inside its lifetime when the lookup ends, and served only while
+both are; one found expired stays expired. On Node, whatever the wall clock
+does, an answer is not served more than its lifetime after its lookup began
+while the host is awake; across a suspend the wall clock ends it, unless that
+clock also steps back. On Cloudflare Workers the two clocks are one, so a
+backward step of the platform clock can extend an answer by the step's size.
 
 ### Enable resource audiences in Clerk
 
