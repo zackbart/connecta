@@ -5,6 +5,7 @@ import { machineAuth } from "./helpers/machine-auth.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { identityStorageKey } from "../src/identity.js";
 import { tagGrantOwner } from "../src/oauth-grant-owner.js";
+import { trackOAuthStartReset } from "../src/auth/oauth-start-reset.js";
 import { sha256Hex } from "../src/bytes.js";
 import { oauthConnectKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
@@ -315,6 +316,30 @@ it("INV-4: accepts pre-upgrade JSON tokens only with their original signature an
   expect((await flow.browser(url.href, "alice")).status).toBe(400);
 });
 
+it("INV-4: verifies a pre-upgrade token's exact text, so whitespace around a signed payload is refused", async () => {
+  const flow = setup("clerk", "personal");
+  const principal = await identityStorageKey({ namespace: "https://clerk.example.test", id: "alice" });
+  const payload = btoa(
+    JSON.stringify({
+      connector: "service",
+      owner: principal,
+      principal,
+      origin: BASE,
+      expiresAt: Date.now() + 15 * 60_000,
+      nonce: crypto.randomUUID(),
+      force: false,
+    }),
+  );
+  const signature = await flow.vault.signOAuthHandoff!(payload);
+  const padded = new URL(`${BASE}/connect/service`);
+  padded.searchParams.set("h", ` ${payload} . ${signature} `);
+  expect((await flow.browser(padded.href, "alice")).status).toBe(400);
+  expect(flow.startAuth).not.toHaveBeenCalled();
+  const exact = new URL(`${BASE}/connect/service`);
+  exact.searchParams.set("h", `${payload}.${signature}`);
+  expect((await flow.browser(exact.href, "alice")).status).toBe(302);
+});
+
 describe.each([
   ["clerk", "personal"],
   ["access", "shared"],
@@ -494,6 +519,30 @@ describe("clerk OAuth connection", () => {
     expect((await flow.callback("alice")).status).toBe(200);
     expect((await flow.browser(authorizationUrl, "alice")).status).toBe(400);
     expect(flow.startAuth).toHaveBeenCalledOnce();
+  });
+
+  it("INV-7: answers a connect visit only after every storage reset its start began has settled", async () => {
+    const flow = setup("clerk", "personal");
+    const { authorizationUrl } = await flow.authorize();
+    let release!: () => void;
+    const reset = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = flow.startAuth.getMockImplementation()!;
+    flow.startAuth.mockImplementationOnce(async (ctx, opts) => {
+      trackOAuthStartReset(ctx.requestScope ?? ctx, reset);
+      return original(ctx, opts);
+    });
+    let answered = false;
+    const visit = flow.browser(authorizationUrl, "alice").then((response) => {
+      answered = true;
+      return response;
+    });
+    await vi.waitFor(() => expect(flow.startAuth).toHaveBeenCalledOnce());
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(answered).toBe(false);
+    release();
+    expect((await visit).status).toBe(302);
   });
 
   it("keeps status reads passive and replaces a connector's consent URL", async () => {

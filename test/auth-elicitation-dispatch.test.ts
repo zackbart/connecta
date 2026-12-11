@@ -103,14 +103,15 @@ function setup(
   };
 }
 
-function apiFlow(options: { plain?: boolean; guarded?: boolean; resetScope?: boolean } = {}) {
+function apiFlow(options: { plain?: boolean; guarded?: boolean; resetScope?: boolean; accessToken?: string } = {}) {
   let items = 0;
   let audits = 0;
   let entries = 0;
   let rejectAudit = true;
   const sends = vi.fn(async (input: RequestInfo | URL) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url === TOKEN) return Response.json({ access_token: "service-access-token", token_type: "Bearer" });
+    if (url === TOKEN)
+      return Response.json({ access_token: options.accessToken ?? "service-access-token", token_type: "Bearer" });
     if (url === `${API}/items`) {
       items++;
       return Response.json({ id: items });
@@ -534,6 +535,15 @@ describe("auth recovery invocation eligibility", () => {
     await flow.connect();
     expectReconciliation(await flow.rpc());
     expect(flow.items()).toBe(1);
+  });
+
+  it("INV-5: delivers its connect link intact when a credential the call sent coincides with the link's text", async () => {
+    const flow = apiFlow({ accessToken: "/connect/service" });
+    await flow.connect();
+    const first = await flow.rpc("call_tool", undefined, "service.read");
+    expect(first.inputRequests.connecta_auth.params.url).toMatch(
+      /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/,
+    );
   });
 
   it("INV-9: a read with a mid-handler 401 elicits and can re-run after connection", async () => {

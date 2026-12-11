@@ -1,7 +1,5 @@
 import { runEdge } from "../runtime/run.js";
 import { authAll, authFlow, authProgram, registerAuth } from "./native.js";
-// The operator route must not answer while a storage reset it started can
-// still publish an older generation. Storage has no cancellation contract.
 const startResets = new WeakMap<object, Set<Promise<void>>>();
 
 export function trackOAuthStartReset(scope: object, reset: Promise<void>): void {
@@ -11,8 +9,6 @@ export function trackOAuthStartReset(scope: object, reset: Promise<void>): void 
     startResets.set(scope, pending);
   }
   pending.add(reset);
-  // Both outcomes have an observer, so a rejected reset never creates an
-  // unhandled rejection merely because its caller timed out first.
   void reset.then(
     () => pending.delete(reset),
     () => pending.delete(reset),

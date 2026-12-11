@@ -1,6 +1,3 @@
-// The token endpoint as one connector runtime's OAuth flows reach it: one
-// redemption per refresh generation, joined by concurrent requests, and early
-// renewal of a token about to expire.
 import type { FetchLike, OAuthTokens } from "@modelcontextprotocol/client";
 import { UnauthorizedError } from "@modelcontextprotocol/client";
 import { Effect, Exit } from "effect";
@@ -38,16 +35,13 @@ import type { RefreshLease } from "./refresh-records.js";
 
 type RefreshFlightOutcome =
   | { status: "refreshed"; tokens: OAuthTokens }
-  /** A reset fenced the epoch: joiners read again and find their flow superseded. */
   | { status: "retired" }
-  /** `verdict` is present when the token endpoint's answer (or silence) decided it. */
   | { status: "failed"; error: unknown; verdict?: RefreshFailure };
 
 const REFRESH_REQUEST_DEADLINE_MS = 20_000;
 const REFRESH_COMMIT_DEADLINE_MS = 20_000;
 const REFRESH_WAIT_DEADLINE_MS = 35_000;
 
-/** The access token an early renewal replaces, carried on its token request's init. */
 const EARLY_RENEWAL: unique symbol = Symbol("connecta.oauth.earlyRenewal");
 
 /**
@@ -120,8 +114,6 @@ export function refreshWait(signal?: AbortSignal, timeoutMs = REFRESH_WAIT_DEADL
     },
     run: authMethod(<T>(operation: () => Promise<T>) => {
       return authFlow<T | T>(function* () {
-        // A race's losing operation may still start. Check before constructing it,
-        // then again before handing a late result back to preparation.
         if (deadline.signal.aborted) return (yield Effect.fail(aborted(deadline.signal))) as Awaited<T>;
         return (yield authThen(
           Effect.raceAllFirst<Effect.Effect<T, unknown>>([fromSignal(deadline.signal), authCall<T>(operation, [])]),
@@ -135,8 +127,6 @@ export function refreshWait(signal?: AbortSignal, timeoutMs = REFRESH_WAIT_DEADL
     transfer: () => {
       if (deadline.signal.aborted) throw aborted(deadline.signal);
       if (transferred) return;
-      // Synchronous with CAS submission: cancellation can prevent the write
-      // only before this point. Keep the independent preparation timer alive.
       signal?.removeEventListener("abort", abort);
       transferred = true;
     },
@@ -165,22 +155,12 @@ export function aborted(signal: AbortSignal | undefined): unknown {
   return signal?.reason ?? new DOMException("This operation was aborted", "AbortError");
 }
 
-/**
- * The outcome of a flight another request owns, failures included. Rejects
- * only with this caller's own abort.
- *
- * The owner settles the flight from its own request. Settlement wakes this
- * waiter through a Promise this request created, so the wait — and the
- * caller's storage reads after it — resume here, never inside the owner's
- * call (src/runtime/settlement.ts).
- */
 function waitForRefreshFlight(
   flight: RefreshFlight,
   signal?: AbortSignal,
   deadline?: AbortSignal,
 ): Promise<RefreshFlightOutcome> {
   const settled = flight.outcome.wait();
-  // The abort goes first, so a caller that has already left never joins.
   return runEdge(
     Effect.raceAllFirst<Effect.Effect<RefreshFlightOutcome, unknown>>([
       ...(signal ? [fromSignal(signal)] : []),
@@ -256,19 +236,11 @@ export class OAuthRefreshCoordinator {
     return authMethod((input: string | URL, init: RequestInit | undefined) => {
       return authFlow<Response>(
         function* (this: OAuthRefreshCoordinator) {
-          // Freeze the form before any await: classification and the spent digest
-          // must describe the exact token sent, even if its caller mutates a form.
           const early = earlyRenewalOf(init);
           init = init
             ? { ...init, ...(init.body instanceof URLSearchParams ? { body: new URLSearchParams(init.body) } : {}) }
             : undefined;
           if (early !== undefined) delete (init as { [EARLY_RENEWAL]?: string })[EARLY_RENEWAL];
-          // Production adapters resolve the required host policy before a code or
-          // refresh claim can consume its single-use credential. Custom SDK leaves
-          // may supply their own policy; this hook performs no I/O and owns no data.
-          // Each also registers the request's credentials before this point, as `api()`
-          // does in this hook: a refresh outlives its caller once claimed, and a sealing
-          // run must not publish ahead of that. `remoteMcp()` does so around its SDK flows.
           if (isOAuthCredentialRequest(init)) prepareCredentialRequest?.(input, init);
           if (isRefreshTokenRequest(init)) {
             const signal =
@@ -301,9 +273,6 @@ export class OAuthRefreshCoordinator {
                     ? AbortSignal.any([requestSignal, init.signal])
                     : requestSignal
                   : init?.signal;
-                // Credential-bearing OAuth requests use the raw send path. A redirect
-                // is a dispatched failure, never authority to send the form again.
-                // Its tokens' lifetime starts no later than this send.
                 if (grantType !== undefined) provider.tokenRequestSent = Date.now();
                 return (yield tokenRequest
                   ? authCall(baseFetch, [input, { ...init, redirect: "manual", ...(signal ? { signal } : {}) }])
@@ -311,13 +280,10 @@ export class OAuthRefreshCoordinator {
               }.bind(this),
             );
           });
-          // Await the composed fetch here so workerd associates a rejection with
-          // the fetch the SDK is already awaiting.
           const response = (yield exchange
             ? authInvoke(provider, "dispatchCodeExchange", [dispatch, input])
             : authCall(dispatch, [])) as Response;
           if (!tokenRequest) return response;
-          // A code exchange's failure is the SDK's to log as well.
           let forSdk: Response;
           try {
             forSdk = (yield authCall(sdkSafeTokenResponse, [
@@ -329,7 +295,6 @@ export class OAuthRefreshCoordinator {
                 : undefined,
             ])) as Response;
           } catch (error) {
-            // A code exchange has claimed its consent, so its code is never sent again.
             if (isOversizedTokenResponse(error))
               throw new OAuthResponseTooLargeError(provider.connectorId, "token request", MAX_TOKEN_RESPONSE_BYTES);
             throw error;
@@ -387,7 +352,6 @@ export class OAuthRefreshCoordinator {
             const waiting = refreshWait(signal);
             let redeeming = false;
             try {
-              // A verdict belongs to one refresh; never let an older one decide this.
               provider.recordRefreshFailure(undefined);
               const epoch = (yield authInvoke(waiting, "run", [
                 authMethod(() => {
@@ -412,7 +376,6 @@ export class OAuthRefreshCoordinator {
                   if (outcome.status === "refreshed") return provider.adoptRefresh(outcome.tokens);
                   continue;
                 }
-                // Preparation reads share the same bound as later claim waits.
                 const current = (yield authInvoke(waiting, "run", [
                   authMethod(() => {
                     return authInvoke(provider, "storedTokens", [waiting.signal]) as Effect.Effect<
@@ -426,8 +389,6 @@ export class OAuthRefreshCoordinator {
                   current?.refresh_token &&
                   (current.refresh_token !== requested ||
                     provider.refreshedSinceRead(current, epoch) ||
-                    // An early renewal is answered by any token that replaced the
-                    // one it found near expiry, whoever refreshed it.
                     (early !== undefined && current.access_token !== early))
                 ) {
                   return provider.adoptRefresh(current);
@@ -440,10 +401,6 @@ export class OAuthRefreshCoordinator {
                   );
                 }
                 redeeming = true;
-                // Claim submission transfers renewal, including preparation, token
-                // request and commit, to a bounded native coordinator. Only
-                // this caller's wait races its signal; the coordinator receives
-                // no request/call Context authority or caller-owned deadline.
                 const redemption = authDetached(
                   authInvoke<Response>(this, "redeem", [
                     provider,
@@ -483,7 +440,6 @@ export class OAuthRefreshCoordinator {
           function* (this: OAuthRefreshCoordinator) {
             const flight: RefreshFlight = { outcome: new Settlement() };
             this.flights.set(epoch, flight);
-            // Pin the owner partition until this coordinator exits, whoever is waiting.
             const release = this.retainPartition();
             let settled = false;
             const settle = (outcome: RefreshFlightOutcome) => {
@@ -491,7 +447,6 @@ export class OAuthRefreshCoordinator {
               settled = true;
               if (this.flights.get(epoch) === flight) this.flights.delete(epoch);
               release();
-              // Last: joined waiters wake in their own requests, after this.
               flight.outcome.settle(Exit.succeed(outcome));
             };
             const fail = (error: unknown, verdict?: RefreshFailure) => {
@@ -499,13 +454,9 @@ export class OAuthRefreshCoordinator {
               settle({ status: "failed", error, ...(verdict ? { verdict } : {}) });
             };
             let dispatched = false;
-            /** When the token request left: the earliest its tokens' lifetime can start. */
             let issuedAt = 0;
             const unknownOutcome = () =>
               new UnauthorizedError("OAuth refresh outcome is unknown; authorization required.");
-            // One budget for the entire commit/cleanup phase, including retries
-            // and lease release. Interrupt native continuations, never detach a
-            // Promise whose late read could still start a credential write.
             const complete = authMethod(<A>(operation: () => Promise<A>) => {
               const completion = refreshWait(undefined, REFRESH_COMMIT_DEADLINE_MS);
               return authInvoke<A>(completion, "run", [operation]).pipe(
@@ -514,7 +465,6 @@ export class OAuthRefreshCoordinator {
               );
             });
             try {
-              // The authorization server this redemption answers to, fixed now.
               const issuer = provider.refreshIssuer(epoch);
               let lease: RefreshLease;
               try {
@@ -581,8 +531,6 @@ export class OAuthRefreshCoordinator {
                 if (deadline.aborted) throw aborted(deadline);
               } catch (error) {
                 if (!dispatched) {
-                  // Only the coordinator's own preparation deadline can interrupt a
-                  // submitted claim. Caller cancellation no longer reaches this work.
                   if (!waiting.signal.aborted) {
                     (yield authCatch(
                       authInvoke(waiting, "run", [
@@ -610,9 +558,6 @@ export class OAuthRefreshCoordinator {
                   fail(failure, provider.refreshVerdict());
                   throw failure;
                 }
-                // A sent request without a definitive answer may have rotated the token.
-                // Persist the refusal before dropping tokens, so interrupted cleanup or a
-                // later write of the same fingerprint cannot make it redeemable again.
                 const failure = new UnauthorizedError("OAuth refresh outcome is unknown; authorization required.");
                 (yield authCall(complete, [
                   authMethod(() =>
@@ -630,17 +575,12 @@ export class OAuthRefreshCoordinator {
               return (yield authCall(complete, [
                 authMethod(() =>
                   authFlow<Response>(function* () {
-                    // An answer exists from here on, and is committed whatever the owner does.
                     if (outcome.failure) {
-                      // Drop a refused grant while the flight still stands: a caller arriving
-                      // meanwhile joins it instead of redeeming the dead token again.
                       (yield authInvoke(provider, "discardRefusedGrant", [requested, epoch])) as void;
                       (yield authCall(releaseLease, [outcome.verdict, "resolved"])) as void;
                       fail(outcome.failure, outcome.verdict);
                       return outcome.forSdk;
                     }
-                    // The server consumed the old refresh token; the SDK merges it back the
-                    // same way when a rotation omits one.
                     const accepted: OAuthTokens = {
                       ...outcome.tokens,
                       ...(outcome.tokens.refresh_token === undefined && requested !== null
@@ -666,7 +606,6 @@ export class OAuthRefreshCoordinator {
                       throw failure;
                     }
                     if (!committed) {
-                      // Restart, Disconnect, or another consent decides the newer grant.
                       (yield authCall(releaseLease, [{ kind: "dead" }, "resolved"])) as void;
                       const failure = new UnauthorizedError("OAuth refresh grant is no longer active.");
                       fail(failure, { kind: "dead" });
@@ -683,8 +622,6 @@ export class OAuthRefreshCoordinator {
               throw error;
             } finally {
               waiting.close();
-              // No storage in this finalizer: even interruption or a failed
-              // cleanup must drop the local flight and its owner retention.
               if (!settled) fail(unknownOutcome(), dispatched ? { kind: "dead" } : provider.refreshVerdict());
             }
           }.bind(this),

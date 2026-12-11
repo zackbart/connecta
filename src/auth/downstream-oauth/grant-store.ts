@@ -1,6 +1,3 @@
-// The grant record and its epochs for KvOAuthProvider: reading, sealing and
-// compare-and-set writes of one owner's grant, flow binding to an epoch, and
-// the resets and disconnects that replace it.
 import type {
   FetchLike,
   OAuthClientInformationMixed,
@@ -18,9 +15,7 @@ import { aborted } from "./refresh-coordinator.js";
 import { type FlowBinding, discoveryBinding } from "./consent.js";
 
 export const GRANT = oauthGrantKeys.grant;
-/** The epoch of an owner with no grant record yet. */
 const INITIAL_EPOCH = "initial";
-/** The epoch of a record that does not parse: readers see no grant in it. */
 const UNREADABLE_EPOCH = "unreadable";
 export const ACTIVE_EPOCH_PREFIX = "v3:";
 const DISCONNECTED_EPOCH_PREFIX = "disconnected:";
@@ -66,7 +61,6 @@ export interface Grant {
   body: GrantBody;
 }
 
-/** A grant as stored: the body sealed when the vault can seal. */
 interface StoredGrant {
   tokenRevision?: number;
   observation?: GrantObservation;
@@ -108,7 +102,6 @@ export function epochOf(raw: string | null): string {
   return storedGrant(raw)?.epoch ?? UNREADABLE_EPOCH;
 }
 
-/** Nothing here trusts stored bytes: keep only what has the expected shape. */
 function grantBody(value: unknown): GrantBody {
   if (!plainObject(value)) return {};
   const { issuer, client, tokens, expiresAt, account, discovery, refreshConsent } = value;
@@ -130,7 +123,6 @@ function grantBody(value: unknown): GrantBody {
         }
       : {}),
     ...(hasTokens ? { tokens: tokens as unknown as OAuthTokens } : {}),
-    // Meaningful only beside the tokens it describes.
     ...(hasTokens && typeof expiresAt === "number" && Number.isFinite(expiresAt) ? { expiresAt } : {}),
     ...(hasTokens && typeof account === "string" ? { account } : {}),
     ...(discoveryIssuer(discovery) !== undefined ? { discovery: discovery as unknown as OAuthDiscoveryState } : {}),
@@ -306,7 +298,6 @@ export const grantStoreMethods = {
               signal,
             ])) as string | null);
         if (raw === null) {
-          // Inspect names only: retired credentials are never opened or copied.
           const keys = (yield authInvoke(this, "wait", [
             authMethod(() => authStorage(this.storage, "list", [retiredOAuthKeys.scan])),
             signal,
@@ -392,7 +383,6 @@ export const grantStoreMethods = {
             if (options.quiet || !this.bound) return false;
             throw this.flowSuperseded();
           }
-          // A disconnect's epoch holds nothing until an explicit start replaces it.
           if (isDisconnectedEpoch(epoch)) return false;
           const next = change(grant);
           if (next === undefined) return true;
@@ -413,7 +403,6 @@ export const grantStoreMethods = {
             ])) as boolean;
           } catch {
             if (signal?.aborted) throw aborted(signal);
-            // A store's own error can quote the value it refused.
             throw this.credentialWriteError();
           }
           if (written) {
@@ -435,10 +424,7 @@ export const grantStoreMethods = {
   ) {
     return authFlow<void>(
       function* (this: KvOAuthProvider) {
-        // The SDK saves a code exchange's tokens once its answer is read;
-        // their lifetime started when its request was sent.
         const issuedAt = (field === "tokens" ? this.tokenRequestSent : undefined) ?? Date.now();
-        // An admitted exchange that commits under a new epoch: the epoch it replaced.
         let retired: string | undefined;
         const written = (yield authInvoke(this, "updateGrant", [
           (grant: Grant) => {
@@ -447,7 +433,6 @@ export const grantStoreMethods = {
             if (field === "client") body.client = value as NonNullable<GrantBody["client"]>;
             else {
               const tokens = value as OAuthTokens;
-              // The same access token saved again keeps the expiry it was issued with.
               const expiresAt =
                 body.tokens?.access_token === tokens.access_token && body.expiresAt !== undefined
                   ? body.expiresAt
@@ -455,8 +440,6 @@ export const grantStoreMethods = {
               body.tokens = tokens;
               delete body.expiresAt;
               if (expiresAt !== undefined) body.expiresAt = expiresAt;
-              // A code exchange states its account, or that it has none; a
-              // refresh, which states nothing, keeps the label it renewed.
               if (this.exchangeAccount !== undefined) {
                 delete body.account;
                 if (this.exchangeAccount !== null) body.account = this.exchangeAccount;
@@ -466,10 +449,6 @@ export const grantStoreMethods = {
             }
             const next = this.withIssuer(grant, body);
             if (field === "tokens" && this.exchangeNewEpoch) {
-              // The tokens, label and a fresh epoch land in this one
-              // compare-and-set. Every refresh, lease and refusal begun under
-              // the replaced epoch is fenced by its epoch check, and the new
-              // grant starts its own refresh generation.
               retired = grant.epoch;
               return nextTokenGrant(
                 {
@@ -488,12 +467,9 @@ export const grantStoreMethods = {
         if (written && retired !== undefined) {
           this.exchangeNewEpoch = false;
           this.refreshCoordinator?.retire(retired);
-          // As after a reset: what the old epoch left is unusable, so its
-          // removal is housekeeping, never a condition of the commit.
           (yield authCatch(authInvoke(this, "sweepConsents", []), () => {})) as void | undefined;
           (yield authCatch(authInvoke(this, "sweepRefreshLeases", []), () => {})) as void | undefined;
         }
-        // A flow may invalidate what it wrote itself.
         this.seen[field] = fingerprint(field === "client" ? (value as NonNullable<GrantBody["client"]>).value : value);
       }.bind(this),
     );
@@ -654,8 +630,6 @@ export const grantStoreMethods = {
             raw: string | null;
             grant: Grant;
           };
-          // Compare again on every CAS attempt: recovery may have changed the
-          // epoch, token revision, or observation since Connect read it.
           if (
             refused &&
             (grant.epoch !== refused.epoch ||

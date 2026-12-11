@@ -14,12 +14,20 @@ import {
   OAuthRefreshCoordinator,
   oauthStateDigest,
 } from "../src/auth/downstream-oauth.js";
+import { refreshTokensDigest, refreshWait } from "../src/auth/downstream-oauth/refresh-coordinator.js";
+import { classifyCallError } from "../src/errors.js";
 import { refreshResponseOutcome } from "../src/auth/oauth-token-response.js";
 import { invalidateCatalogCache } from "../src/catalog-cache.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { identityStorageKey } from "../src/identity.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import { oauthGrantKeys, oauthRefreshKeys, oauthRefreshSpentKeys, scopes as keyScopes } from "../src/storage/keys.js";
+import {
+  oauthGrantKeys,
+  oauthRefreshActiveKeys,
+  oauthRefreshKeys,
+  oauthRefreshSpentKeys,
+  scopes as keyScopes,
+} from "../src/storage/keys.js";
 import type { KVStorage } from "../src/types.js";
 import { makeRegistry } from "./helpers.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
@@ -238,6 +246,71 @@ describe("OAuthRefreshCoordinator", () => {
     expect((await storedGrant(backing))?.body?.tokens?.access_token).toBe("access-2");
   });
 
+  it("redeems the refresh token its caller passed, even when the caller rewrites the form afterwards", async () => {
+    const storage = await grantStore();
+    const coordinator = new OAuthRefreshCoordinator();
+    const server = tokenServer();
+    const init = refreshInit("refresh-old");
+    const pending = coordinator.coordinatedFetch(await flow(storage, coordinator), server.fetch)(TOKEN_URL, init);
+    (init.body as URLSearchParams).set("refresh_token", "refresh-forged");
+    expect((await pending).status).toBe(200);
+    expect(server.redeemed).toEqual(["refresh-old"]);
+    expect((await storedGrant(storage))?.body?.tokens).toEqual({ ...bearer("access-new", "refresh-new"), issuer });
+  });
+
+  it("sends every credential-bearing token request with redirects unfollowed, and a redirect sends nothing again", async () => {
+    const storage = await grantStore();
+    const coordinator = new OAuthRefreshCoordinator();
+    const sent: RequestInit[] = [];
+    const redirecting: FetchLike = async (_input, init) => {
+      sent.push(init!);
+      return new Response(null, { status: 302, headers: { Location: `${issuer}/elsewhere` } });
+    };
+    const provider = await flow(storage, coordinator);
+    const forms = [
+      new URLSearchParams({ grant_type: "client_credentials", client_secret: "secret" }),
+      new URLSearchParams({ token: "refresh-old", token_type_hint: "refresh_token" }),
+    ];
+    for (const body of forms)
+      await coordinator
+        .coordinatedFetch(provider, redirecting)(TOKEN_URL, { method: "POST", body })
+        .catch(() => {});
+    await refresh(coordinator, provider, redirecting).catch(() => {});
+    expect(sent).toHaveLength(3);
+    for (const init of sent) expect(init.redirect).toBe("manual");
+  });
+
+  it("judges each refresh by its own verdict, never one an earlier refresh on the same flow recorded", async () => {
+    const storage = await grantStore();
+    const coordinator = new OAuthRefreshCoordinator();
+    const provider = await flow(storage, coordinator, { passive: true });
+    provider.recordRefreshFailure({ kind: "contended" });
+    expect(classifyCallError(provider.authorizationRefused())).toMatchObject({ retryable: true });
+    expect((await refresh(coordinator, provider, tokenServer().fetch)).status).toBe(200);
+    expect(provider.authorizationRefused()).toBeInstanceOf(UnauthorizedError);
+  });
+
+  it("INV-7: gives a commit that never lands one bounded budget, then answers that the outcome is unknown", async () => {
+    const backing = await grantStore();
+    const held = holdingStore(backing, (next) => next !== null && next.includes("refresh-new"));
+    const coordinator = new OAuthRefreshCoordinator();
+    const provider = await flow(held.storage, coordinator);
+    vi.useFakeTimers();
+    try {
+      const refreshing = refresh(coordinator, provider, tokenServer().fetch).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await held.entered;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await refreshing).toEqual(
+        new UnauthorizedError("OAuth refresh outcome is unknown; authorization required."),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hands a scope whose token read predates a rotation the stored result without a token request", async () => {
     const expected = bearer("access-new", "refresh-new");
     const storage = await grantStore();
@@ -391,6 +464,100 @@ describe("OAuthRefreshCoordinator", () => {
       expect(before).not.toContain("refresh-slow");
     },
   );
+
+  it("INV-7: sends and commits a refresh whose caller left after its claim was submitted", async () => {
+    const backing = await grantStore();
+    const submitted = deferred<void>();
+    const release = deferred<void>();
+    let armed = true;
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, options) => {
+        if (armed && key.startsWith(oauthRefreshKeys.prefix)) {
+          armed = false;
+          submitted.resolve();
+          await release.promise;
+        }
+        return backing.compareAndSet(key, expected, next, options);
+      },
+    };
+    const coordinator = new OAuthRefreshCoordinator();
+    const server = tokenServer();
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    const owner = await flow(storage, coordinator, { signal: controller.signal });
+    const committing = vi.spyOn(owner, "storeRefresh");
+    const owning = refresh(coordinator, owner, server.fetch, "refresh-old", controller.signal);
+    await submitted.promise;
+    controller.abort(reason);
+    await expect(owning).rejects.toBe(reason);
+    release.resolve();
+    await vi.waitFor(() => expect(committing).toHaveBeenCalledTimes(1));
+    await committing.mock.results[0]!.value;
+    expect(server.redeemed).toEqual(["refresh-old"]);
+    expect((await storedGrant(backing))?.body?.tokens).toEqual({ ...bearer("access-new", "refresh-new"), issuer });
+  });
+
+  it("INV-9: records a sent refresh's refusal before dropping its tokens, so an interrupted drop still refuses the token at once", async () => {
+    const backing = await grantStore();
+    const held = holdingStore(backing, (next) => next !== null && !next.includes("refresh-old"));
+    const coordinator = new OAuthRefreshCoordinator();
+    const owner = await flow(held.storage, coordinator);
+    const lost: FetchLike = async () => {
+      throw new TypeError("connection reset after send");
+    };
+    vi.useFakeTimers();
+    try {
+      const owning = refresh(coordinator, owner, lost).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await held.entered;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await owning).toBeInstanceOf(UnauthorizedError);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await storedGrant(backing))?.body?.tokens?.refresh_token).toBe("refresh-old");
+    const server = tokenServer();
+    const isolate = new OAuthRefreshCoordinator();
+    await expect(
+      refresh(isolate, await flow(backing, isolate), server.fetch, "refresh-old", AbortSignal.timeout(1_000)),
+    ).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(server.redeemed).toEqual([]);
+  });
+
+  it("INV-7: a cleanup whose every write fails still releases joined scopes and the owner partition", async () => {
+    const backing = await grantStore();
+    let answered = false;
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, options) => {
+        if (answered) throw new Error("storage unavailable");
+        return backing.compareAndSet(key, expected, next, options);
+      },
+    };
+    const released = vi.fn();
+    const coordinator = new OAuthRefreshCoordinator(() => released);
+    const gate = deferred<void>();
+    const server = tokenServer(async () => {
+      await gate.promise;
+      answered = true;
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    });
+    const owning = refresh(coordinator, await flow(storage, coordinator), server.fetch);
+    await server.entered;
+    const joined = refresh(coordinator, await flow(storage, coordinator), server.fetch).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await drain();
+    gate.resolve();
+    await owning.catch(() => undefined);
+    expect(await joined).toBeInstanceOf(Error);
+    expect(released).toHaveBeenCalledOnce();
+    expect(server.redeemed).toEqual(["refresh-old"]);
+  });
 
   it.each(["the grant still holds them", "a consent landed meanwhile"])(
     "drops refused tokens by compare-and-set before releasing joiners when %s",
@@ -768,7 +935,373 @@ describe("refresh response classification", () => {
   });
 });
 
+describe("a caller's wait on refresh preparation", () => {
+  it("INV-7: starts no preparation read once its caller has left, and rejects with the caller's reason", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    const waiting = refreshWait(controller.signal);
+    controller.abort(reason);
+    const read = vi.fn(async () => "grant");
+    await expect(waiting.run(read)).rejects.toBe(reason);
+    expect(read).not.toHaveBeenCalled();
+    waiting.close();
+  });
+
+  it("INV-7: hands back no preparation read that settles as its caller leaves", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    const waiting = refreshWait(controller.signal);
+    const settledAsCallerLeaves = () =>
+      Promise.resolve("grant").then((value) => {
+        controller.abort(reason);
+        return value;
+      });
+    await expect(waiting.run(settledAsCallerLeaves)).rejects.toBe(reason);
+    waiting.close();
+  });
+
+  it("INV-7: cancellation stops reaching the wait once the claim is submitted, while the wait's own deadline still runs", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const waiting = refreshWait(controller.signal, 1_000);
+      waiting.transfer();
+      controller.abort(new Error("caller left"));
+      expect(waiting.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(waiting.signal.aborted).toBe(true);
+      waiting.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("INV-7: bounds a preparation read that never answers by the caller's cancellation", async () => {
+    const backing = await grantStore();
+    let reads = Infinity;
+    const storage: KVStorage = {
+      ...backing,
+      get: (key) => (key === GRANT && reads-- <= 0 ? new Promise<never>(() => {}) : backing.get(key)),
+    };
+    const coordinator = new OAuthRefreshCoordinator();
+    const provider = await flow(storage, coordinator);
+    const server = tokenServer();
+    const controller = new AbortController();
+    const reason = new Error("caller left");
+    reads = 1;
+    const refreshing = refresh(coordinator, provider, server.fetch, "refresh-old", controller.signal);
+    await drain();
+    controller.abort(reason);
+    await expect(refreshing).rejects.toBe(reason);
+    expect(server.redeemed).toEqual([]);
+  });
+
+  it("INV-7: a joined scope that leaves as the flight answers rejects with its own reason and adopts nothing", async () => {
+    const storage = await grantStore();
+    const coordinator = new OAuthRefreshCoordinator();
+    const gate = deferred<void>();
+    const server = tokenServer(async () => {
+      await gate.promise;
+      return Response.json(bearer("access-new", "refresh-new"));
+    });
+    const owning = refresh(coordinator, await flow(storage, coordinator), server.fetch);
+    await server.entered;
+    const controller = new AbortController();
+    const reason = new Error("joiner left");
+    const joiner = await flow(storage, coordinator);
+    const joined = refresh(coordinator, joiner, server.fetch, "refresh-old", controller.signal);
+    await drain();
+    gate.resolve();
+    controller.abort(reason);
+    await expect(joined).rejects.toBe(reason);
+    expect((await owning).status).toBe(200);
+    expect(server.redeemed).toEqual(["refresh-old"]);
+  });
+});
+
 describe("waiting on another isolate's refresh", () => {
+  const HOLDER_ALIVE = { ttlSeconds: 120 };
+  async function records(epoch = "v3:seeded") {
+    const backing = await grantStore();
+    const digest = await oauthStateDigest("refresh-old");
+    return {
+      backing,
+      lease: oauthRefreshKeys.lease(epoch, digest),
+      spent: oauthRefreshSpentKeys.spent(digest),
+      active: (holder: string, at = epoch) => oauthRefreshActiveKeys.holder(at, holder),
+      tokens: await refreshTokensDigest(bearer("access-old", "refresh-old")),
+    };
+  }
+  const leaseRecord = (fields: Record<string, unknown>) =>
+    JSON.stringify({ connectaOAuthRefresh: 1, expiresAt: Date.now() + 120_000, ...fields });
+  const spentRecord = (fields: Record<string, unknown>) =>
+    JSON.stringify({ connectaOAuthRefreshSpent: 1, epoch: "v3:seeded", ...fields });
+
+  it("takes over another isolate's unsent claim once its lease has expired", async () => {
+    const { backing, lease } = await records();
+    await backing.set(lease, leaseRecord({ holder: "elsewhere", state: "claimed", expiresAt: Date.now() - 1 }));
+    const provider = await flow(backing, new OAuthRefreshCoordinator());
+    const claim = await provider.claimRefresh("v3:seeded", "refresh-old", AbortSignal.timeout(1_000));
+    expect(claim).toMatchObject({ key: lease });
+    expect(JSON.parse((await backing.get(lease))!)).toMatchObject({ state: "claimed" });
+    expect(JSON.parse((await backing.get(lease))!).holder).not.toBe("elsewhere");
+  });
+
+  it("INV-9: keeps waiting on a sent refresh whose holder is alive, whatever the lease's clock says", async () => {
+    const { backing, lease, spent, active } = await records();
+    const sent = leaseRecord({
+      holder: "elsewhere",
+      state: "dispatched",
+      activeKey: active("elsewhere"),
+      expiresAt: Date.now() - 60_000,
+    });
+    await backing.set(lease, sent);
+    await backing.set(active("elsewhere"), JSON.stringify({ connectaOAuthRefresh: 1 }), HOLDER_ALIVE);
+    await backing.set(
+      spent,
+      spentRecord({ holder: "elsewhere", activeKey: active("elsewhere"), state: "outstanding" }),
+    );
+    const provider = await flow(backing, new OAuthRefreshCoordinator());
+    await expect(provider.claimRefresh("v3:seeded", "refresh-old", AbortSignal.timeout(600))).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(await backing.get(lease)).toBe(sent);
+  });
+
+  it("INV-9: leaves a live holder's outstanding send outstanding after a reset swept its lease", async () => {
+    const { backing, spent, active } = await records();
+    const outstanding = spentRecord({
+      epoch: "v3:before-reset",
+      holder: "elsewhere",
+      activeKey: active("elsewhere", "v3:before-reset"),
+      state: "outstanding",
+    });
+    await backing.set(spent, outstanding);
+    await backing.set(
+      active("elsewhere", "v3:before-reset"),
+      JSON.stringify({ connectaOAuthRefresh: 1 }),
+      HOLDER_ALIVE,
+    );
+    const provider = await flow(backing, new OAuthRefreshCoordinator());
+    await expect(provider.claimRefresh("v3:seeded", "refresh-old", AbortSignal.timeout(1_000))).rejects.toBeInstanceOf(
+      UnauthorizedError,
+    );
+    expect(await backing.get(spent)).toBe(outstanding);
+  });
+
+  it.each([
+    ["the holder that completed it", "done", "claims"],
+    ["another holder", "other", "refuses"],
+  ] as const)(
+    "INV-9: reuses a completed refresh's token only when its resolved send belongs to %s",
+    async (_name, resolvedBy, verdict) => {
+      const { backing, lease, spent, active, tokens } = await records();
+      await backing.set(
+        lease,
+        leaseRecord({ holder: "done", state: "dispatched", completed: true, tokenDigest: tokens }),
+      );
+      await backing.set(
+        spent,
+        spentRecord({ holder: resolvedBy, activeKey: active(resolvedBy), state: "resolved", resolvedAt: Date.now() }),
+      );
+      const provider = await flow(backing, new OAuthRefreshCoordinator());
+      const claiming = provider.claimRefresh("v3:seeded", "refresh-old", AbortSignal.timeout(1_000));
+      if (verdict === "claims") await expect(claiming).resolves.toMatchObject({ key: lease });
+      else await expect(claiming).rejects.toBeInstanceOf(UnauthorizedError);
+    },
+  );
+
+  it("INV-9: an isolate whose unsent claim another isolate took over sends nothing", async () => {
+    const { backing, lease } = await records();
+    const provider = await flow(backing, new OAuthRefreshCoordinator());
+    const claim = await provider.claimRefresh("v3:seeded", "refresh-old", AbortSignal.timeout(1_000));
+    if (claim instanceof Response) throw new Error("expected a lease");
+    const takenOver = leaseRecord({ holder: "elsewhere", state: "claimed" });
+    await backing.set(lease, takenOver);
+    const send = vi.fn(async () => Response.json(bearer("access-new", "refresh-new")));
+    const waiting = refreshWait(AbortSignal.timeout(1_000));
+    try {
+      await expect(provider.dispatchRefresh(claim, send, waiting)).rejects.toMatchObject({ code: "unavailable" });
+    } finally {
+      waiting.close();
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(await backing.get(lease)).toBe(takenOver);
+  });
+
+  it("INV-9: rereads a lease that a newer generation advanced between its reads instead of refusing a live grant", async () => {
+    const { backing, lease, spent, active, tokens } = await records();
+    const completedBy = (holder: string) =>
+      leaseRecord({ holder, state: "dispatched", completed: true, tokenDigest: tokens });
+    await backing.set(lease, completedBy("first"));
+    await backing.set(
+      spent,
+      spentRecord({ holder: "second", activeKey: active("second"), state: "resolved", resolvedAt: Date.now() }),
+    );
+    let leaseReads = 0;
+    const storage: KVStorage = {
+      ...backing,
+      get: async (key) => {
+        if (key === lease && ++leaseReads === 2) await backing.set(lease, completedBy("second"));
+        return backing.get(key);
+      },
+    };
+    const provider = await flow(storage, new OAuthRefreshCoordinator());
+    await expect(provider.claimRefresh("v3:seeded", "refresh-old", AbortSignal.timeout(1_000))).resolves.toMatchObject({
+      key: lease,
+    });
+  });
+
+  it("INV-9: sends nothing when another isolate spends the refresh token between its claim and its send", async () => {
+    const { backing, spent, active } = await records();
+    const elsewhere = spentRecord({ holder: "elsewhere", activeKey: active("elsewhere"), state: "outstanding" });
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, options) => {
+        if (key === spent && (await backing.get(spent)) === null) await backing.set(spent, elsewhere);
+        return backing.compareAndSet(key, expected, next, options);
+      },
+    };
+    const coordinator = new OAuthRefreshCoordinator();
+    const server = tokenServer();
+    await expect(refresh(coordinator, await flow(storage, coordinator), server.fetch)).rejects.toBeInstanceOf(
+      UnauthorizedError,
+    );
+    expect(server.redeemed).toEqual([]);
+    expect(await backing.get(spent)).toBe(elsewhere);
+  });
+
+  it("INV-9: answers a committed refresh even when recording its send as resolved fails", async () => {
+    const { backing, spent } = await records();
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, options) => {
+        if (key === spent && next?.includes('"resolved"')) throw new Error("storage unavailable");
+        return backing.compareAndSet(key, expected, next, options);
+      },
+    };
+    const coordinator = new OAuthRefreshCoordinator();
+    const server = tokenServer();
+    const answer = await refresh(coordinator, await flow(storage, coordinator), server.fetch);
+    expect(answer.status).toBe(200);
+    expect(server.redeemed).toEqual(["refresh-old"]);
+    expect((await storedGrant(backing))?.body?.tokens).toMatchObject({ refresh_token: "refresh-new" });
+    expect(JSON.parse((await backing.get(spent))!)).toMatchObject({ state: "outstanding" });
+  });
+
+  it("INV-9: commits a refresh whose grant write landed but whose answer was lost, with one token request", async () => {
+    const backing = await grantStore();
+    let lost = true;
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, options) => {
+        const written = await backing.compareAndSet(key, expected, next, options);
+        if (lost && key === GRANT && next?.includes("refresh-new")) {
+          lost = false;
+          throw new Error("answer lost");
+        }
+        return written;
+      },
+    };
+    const coordinator = new OAuthRefreshCoordinator();
+    const server = tokenServer();
+    const answer = await refresh(coordinator, await flow(storage, coordinator), server.fetch);
+    expect(answer.status).toBe(200);
+    expect(server.redeemed).toEqual(["refresh-old"]);
+    expect((await storedGrant(backing))?.body?.tokens).toMatchObject({ refresh_token: "refresh-new" });
+  });
+
+  it("INV-9: answers a refused refresh as refused even when dropping the refused tokens fails", async () => {
+    const backing = await grantStore();
+    let answered = false;
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, options) => {
+        if (answered && key === GRANT) throw new Error("storage unavailable");
+        return backing.compareAndSet(key, expected, next, options);
+      },
+    };
+    const coordinator = new OAuthRefreshCoordinator();
+    const server = tokenServer(() => {
+      answered = true;
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    });
+    const answer = await refresh(coordinator, await flow(storage, coordinator), server.fetch);
+    expect(answer.status).toBe(400);
+    expect(server.redeemed).toEqual(["refresh-old"]);
+  });
+
+  it("INV-9: tells a later isolate that a refused refresh was refused, not that its outcome is unknown", async () => {
+    const backing = await grantStore();
+    const epoch = (await storedGrant(backing))!.epoch;
+    let answered = false;
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, options) => {
+        if (answered && key === GRANT) throw new Error("storage unavailable");
+        return backing.compareAndSet(key, expected, next, options);
+      },
+    };
+    const coordinator = new OAuthRefreshCoordinator();
+    const server = tokenServer(() => {
+      answered = true;
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    });
+    expect((await refresh(coordinator, await flow(storage, coordinator), server.fetch)).status).toBe(400);
+    const later = await flow(backing, new OAuthRefreshCoordinator());
+    await expect(later.claimRefresh(epoch, "refresh-old", AbortSignal.timeout(1_000))).rejects.toThrow(
+      "OAuth refresh grant is no longer active.",
+    );
+    expect(server.redeemed).toEqual(["refresh-old"]);
+  });
+
+  it("INV-7: sends nothing when the refresh's own deadline passes while its send is being recorded", async () => {
+    const { backing, spent } = await records();
+    const recording = deferred<void>();
+    const release = deferred<void>();
+    const storage: KVStorage = {
+      ...backing,
+      compareAndSet: async (key, expected, next, options) => {
+        if (key === spent && next?.includes('"outstanding"')) {
+          recording.resolve();
+          await release.promise;
+        }
+        return backing.compareAndSet(key, expected, next, options);
+      },
+    };
+    const coordinator = new OAuthRefreshCoordinator();
+    const server = tokenServer();
+    const owner = await flow(storage, coordinator);
+    vi.useFakeTimers();
+    try {
+      const owning = refresh(coordinator, owner, server.fetch).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await recording.promise;
+      await vi.advanceTimersByTimeAsync(40_000);
+      release.resolve();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(await owning).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(server.redeemed).toEqual([]);
+  });
+
+  it("INV-9: a reset keeps the liveness of a refresh still in flight in the replaced epoch", async () => {
+    const backing = await grantStore();
+    const provider = await flow(backing, new OAuthRefreshCoordinator());
+    const replaced = (await storedGrant(backing))!.epoch;
+    const { lease, active } = await records(replaced);
+    await backing.set(lease, leaseRecord({ holder: "elsewhere", state: "dispatched", activeKey: active("elsewhere") }));
+    await backing.set(active("elsewhere"), JSON.stringify({ connectaOAuthRefresh: 1 }), HOLDER_ALIVE);
+    await provider.resetAuthorization(false);
+    expect((await storedGrant(backing))!.epoch).not.toBe(replaced);
+    expect(await backing.get(lease)).toBeNull();
+    expect(await backing.get(active("elsewhere"))).not.toBeNull();
+  });
+
   it("INV-7: polls one batch of lease, grant and spent record, backing off until the caller's deadline", async () => {
     const backing = await grantStore();
     const digest = await oauthStateDigest("refresh-old");
