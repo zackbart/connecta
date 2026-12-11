@@ -1,13 +1,7 @@
-// Code-declared agents: the names deployment code lists in `agents`,
-// the identity an admitted agent carries, and the built-in providers trusted
-// to assert it. Pure, so core reads it without reaching credential modules.
-
 import { ConfigError } from "./config-schema.js";
 import type { InboundAuth } from "./types.js";
 
-/** Agent names: lowercase letters, digits, `_` and `-`. */
 const AGENT_NAME_RE = /^[a-z0-9_-]+$/u;
-/** Longest accepted agent name, so a name always fits a storage key. */
 const MAX_AGENT_NAME_LENGTH = 64;
 /** Directory namespace of agent subjects and activity actors. */
 export const AGENT_NAMESPACE = "connecta:access-tokens:v1";

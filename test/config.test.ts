@@ -414,6 +414,21 @@ describe("ConnectaConfig resolution", () => {
     expect((await resolved.accessTokens!.slots()).map((slot) => slot.name)).toEqual(["assistant"]);
   });
 
+  it("INV-11: accepts agent names of 1 to 64 lowercase letters, digits, _ and -, and refuses every other", () => {
+    const withAgent = (name: string) => () =>
+      resolveConfig({
+        readOnly: false,
+        connectors: [],
+        executor,
+        agents: [name],
+        accessTokens: accessTokens(memoryStorage()),
+      });
+    for (const name of ["a", "0", "ci_bot-2", "x".repeat(64)])
+      expect(withAgent(name), JSON.stringify(name)).not.toThrow();
+    for (const name of ["", "x".repeat(65), "Bot", "bot.ci", "bot ci", "bøt", "bot\n", "bot:ci"])
+      expect(withAgent(name), JSON.stringify(name)).toThrow("ConnectaConfig.agents[0] must be an agent name");
+  });
+
   it.each(["https://operator:secret@connecta.example", "https://operator@connecta.example"])(
     "INV-11: refuses a publicUrl with credentials (%s)",
     (publicUrl) => {
