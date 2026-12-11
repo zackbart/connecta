@@ -475,6 +475,7 @@ export class AuthElicitation {
             );
             sentSecretsForRequest(self.options.requestScope).mintedState(wire);
             sentSecretsForRequest(self.options.requestScope).mintedState(link.url);
+            sentSecretsForRequest(self.options.requestScope).mintedKey(INPUT_KEY);
             if (wire.length > 8192) {
               const structuredContent = {
                 ...result.structuredContent,

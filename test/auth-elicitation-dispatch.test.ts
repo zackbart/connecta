@@ -60,7 +60,12 @@ function setup(
     },
   });
   apps.push(app);
-  const rpc = async (name = "call_destructive_tool", state?: string, address = "service.write") => {
+  const rpc = async (
+    name = "call_destructive_tool",
+    state?: string,
+    address = "service.write",
+    inputResponses: Record<string, unknown> = { connecta_auth: { action: "accept" } },
+  ) => {
     const args =
       name === "execute_code"
         ? { code: "write" }
@@ -72,7 +77,7 @@ function setup(
     const request = mcpRpc("tools/call", {
       name,
       arguments: args,
-      ...(state ? { requestState: state, inputResponses: { connecta_auth: { action: "accept" } } } : {}),
+      ...(state ? { requestState: state, inputResponses } : {}),
       _meta: {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities":
@@ -545,6 +550,35 @@ describe("auth recovery invocation eligibility", () => {
       /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/,
     );
   });
+
+  it.each(["connecta.test/0123456789abcdef", "eyJhbGciOi.connecta.c2lnbmF0dXJlLXBhcnQ", "connecta", "connecta_auth"])(
+    "INV-5: keeps the prompt's input key when a credential the call sent holds its text (%s), so a decline is final",
+    async (accessToken) => {
+      const flow = apiFlow({ accessToken });
+      await flow.connect();
+      const first = await flow.rpc("call_tool", undefined, "service.read");
+      expect(Object.keys(first.inputRequests)).toEqual(["connecta_auth"]);
+      expect(first.inputRequests.connecta_auth.params.url).toMatch(
+        /^https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}$/,
+      );
+      expect(flow.audits()).toBe(1);
+      const [shown] = Object.keys(first.inputRequests);
+      const declined = await flow.rpc("call_tool", first.requestState, "service.read", {
+        [shown!]: { action: "decline" },
+      });
+      expect(declined.resultType).not.toBe("input_required");
+      expect(declined.inputRequests).toBeUndefined();
+      expect(declined.structuredContent.error.code).toBe("auth_declined");
+      expect(flow.audits()).toBe(1);
+      const kept = (result: unknown) =>
+        JSON.stringify(result)
+          .replaceAll(/https:\/\/connecta\.test\/connect\/service\?h=[a-z2-7]{26}/g, "")
+          .replaceAll('"connecta_auth":{', "")
+          .replaceAll(/connecta\.search\(|"name":"connecta"/g, "");
+      expect(kept(first)).not.toContain(accessToken);
+      expect(kept(declined)).not.toContain(accessToken);
+    },
+  );
 
   it("INV-9: a read with a mid-handler 401 elicits and can re-run after connection", async () => {
     const flow = apiFlow();
