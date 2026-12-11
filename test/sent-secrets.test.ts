@@ -2478,6 +2478,9 @@ describe("sent-secret match spans and replacement", () => {
     expect(secrets.text("x-api-key: public-1\r\nbody Zq7Lm5Np3Rt8\r\nnext")).toBe(
       "x-api-key: [redacted]\r\nbody [redacted]\r\nnext",
     );
+    expect(secrets.text("note: a\rx-api-key: public-9\rbody Zq7Lm5Np3Rt8")).toBe(
+      "note: a\rx-api-key: [redacted]\rbody [redacted]",
+    );
     expect(secrets.text("x-api-key:\nordinary words\nZq7Lm5Np3Rt8")).toBe("x-api-key:\n[redacted]\n[redacted]");
     expect(credential("Zq7Lm5\nNp3Rt8").text("x-api-key: Zq7Lm5\nNp3Rt8 tail\nnext")).toBe(
       "x-api-key: [redacted]\nnext",
