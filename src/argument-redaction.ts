@@ -81,7 +81,7 @@ const NAMED_SCHEMA_MAPS = new Set(["properties", "$defs", "definitions", ...SCHE
 const COMPILED_KEYWORD_SET = new Set(COMPILED_KEYWORDS);
 const IN_PLACE_SUBSCHEMA_KEYWORDS = ["not", "if", "then", "else", "propertyNames"];
 
-const SCHEMA_TEXT_KEYWORDS = new Set(["description", "title", "$comment", "examples", "default"]);
+const SCHEMA_EXAMPLE_KEYWORDS = new Set(["examples", "default"]);
 const SCHEMA_NAME_KEYWORDS = new Set(["required", "dependentRequired", "$ref", "enum", "const"]);
 type NamePlace = "schema" | "names" | "verbatim";
 
@@ -94,9 +94,9 @@ function namePlace(place: NamePlace, holder: object, key: string, child: unknown
 }
 
 /** Whether `served` keeps every name of `listed` that a caller sends back or a reference
- * resolves: each object key outside annotation text (`description`, `title`, `$comment`,
- * `examples`, `default`), and every `required`, `dependentRequired`, `dependencies`
- * entry, `$ref`, `enum` and `const` value. */
+ * resolves: each object key outside `examples` and `default` values, and every `required`,
+ * `dependentRequired` and `dependencies` entry, `$ref`, `enum` and `const` value. Other
+ * strings, such as `description`, `title` and `pattern`, are not names. */
 export function schemaNamesKept(listed: unknown, served: unknown): boolean {
   const pending: [unknown, unknown, NamePlace][] = [[listed, served, "schema"]];
   for (let next = pending.pop(); next; next = pending.pop()) {
@@ -111,7 +111,7 @@ export function schemaNamesKept(listed: unknown, served: unknown): boolean {
     const servedKeys = Object.keys(right);
     if (keys.length !== servedKeys.length || keys.some((key, index) => key !== servedKeys[index])) return false;
     for (const key of keys) {
-      if (place === "schema" && !Array.isArray(left) && SCHEMA_TEXT_KEYWORDS.has(key)) continue;
+      if (place === "schema" && !Array.isArray(left) && SCHEMA_EXAMPLE_KEYWORDS.has(key)) continue;
       const child = (left as Record<string, unknown>)[key];
       pending.push([child, (right as Record<string, unknown>)[key], namePlace(place, left, key, child)]);
     }
