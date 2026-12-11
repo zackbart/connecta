@@ -647,6 +647,7 @@ describe("call-scoped sent credentials", () => {
           { oneOf: [{ $id: "urn:connecta-test:input", properties: fields }] },
           { properties: fields, $defs: { other: { $id: "urn:connecta-test:other", type: "string" } } },
           { properties: fields, patternProperties: { $id: "urn:connecta-test:pattern" } },
+          { properties: fields, patternProperties: { id: "urn:connecta-test:pattern" } },
           {
             $defs: {
               y: {},
