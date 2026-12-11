@@ -1959,3 +1959,36 @@ it("INV-1: derives a kit index through recursive references and key-level descri
   const create = index.operation("POST", "/trees")!;
   expect(() => index.check(create, {}, { root: { name: "a", children: [{ name: "b", children: [] }] } })).not.toThrow();
 });
+
+it("INV-1: derives a number a kit vendor carries in a query or form string as a number", NODE, () => {
+  const index = vendorIndex(
+    vendor(
+      "ledger",
+      get("listEntries", "/entries", {
+        query: Schema.Struct({ limit: Schema.Finite, after: Schema.optionalKey(Schema.Finite), tag: Schema.String }),
+        success: Schema.Struct({}),
+      }),
+      post("createEntry", "/entries", {
+        payload: form(Schema.Struct({ amount: Schema.Finite, memo: Schema.String })),
+        success: Schema.Struct({}),
+      }),
+    ),
+    { prefix: "ledger", title: "Ledger", revision: "r1" },
+  );
+  const list = index.operation("GET", "/entries")!;
+  expect(index.contract(list).parameters).toEqual([
+    { name: "limit", in: "query", required: true, schema: { type: "number" } },
+    { name: "after", in: "query", required: false, schema: { type: "number" } },
+    { name: "tag", in: "query", required: true, schema: { type: "string" } },
+  ]);
+  expect(index.contract(index.operation("POST", "/entries")!).body).toEqual({
+    contentType: "application/x-www-form-urlencoded",
+    required: true,
+    schema: {
+      type: "object",
+      properties: { amount: { type: "number" }, memo: { type: "string" } },
+      required: ["amount", "memo"],
+    },
+  });
+  expect(() => index.check(list, { limit: 25, after: "1.5", tag: "fees" }, undefined)).not.toThrow();
+});

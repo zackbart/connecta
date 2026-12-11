@@ -1,11 +1,3 @@
-// A program's retained results are unreadable to any other request by default. Chunk 0,
-// which holds the header a reader needs, stays in this memory-only ledger while the run
-// lasts, so every way a run can end leaves nothing a reader can open unless sealing wrote
-// that chunk. Sealing waits until the run can no longer add to its secret set, and only
-// then writes the headers of entries that pass that set. Stored bytes never change, so an
-// offset issued for an entry stays valid. A reclaimed transfer leaves this ledger first and
-// gets no header. Sealing costs no extra writes, and reads stored bytes back only for
-// entries the set grew past.
 import { Duration, Effect } from "effect";
 import { authStorage } from "./auth/native.js";
 import { PendingWork } from "./runtime/request-scope.js";
@@ -15,15 +7,12 @@ import { resultKeys } from "./storage/keys.js";
 import type { KVStorage } from "./types.js";
 import { orAbsent } from "./failure.js";
 
-// A BOM is payload here, as it is on every page of the same bytes.
-const dec = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
+const pageDecoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
 
 export const RESULT_ENVELOPE_V4 = "connecta-result-v4:";
-/** Stored for an entry sealing did not publish, so its id can say why. Its binding and no bytes. */
 const RESULT_REFUSED_V4 = "connecta-result-refused-v4:";
 
 const SEAL_CONCURRENCY = 8;
-/** Kept back from sealing's time for the markers and cleanup of unpublished entries. */
 const REFUSAL_RESERVE_MS = 1000;
 
 export interface HeldResult {
@@ -56,7 +45,6 @@ export class HeldResults {
   private closed = false;
   constructor(
     readonly secrets: SentSecrets,
-    /** The request's credential reads, which outlast the host calls that started them. */
     private readonly credentialReads: PendingWork,
   ) {}
 
@@ -91,7 +79,7 @@ export class HeldResults {
     this.entries.clear();
     return entries;
   }
-  /** Succeeds once nothing the run started can add to the secret set. */
+  /** Succeeds once the run's guest host calls and credential reads have settled. */
   readonly settled = Effect.suspend(() => this.hostCalls.idle).pipe(
     Effect.andThen(Effect.suspend(() => this.credentialReads.idle)),
     Effect.repeat({ until: () => !this.hostCalls.pending && !this.credentialReads.pending }),
@@ -109,9 +97,7 @@ function bytesOf(encoded: readonly string[], total: number): Uint8Array {
   return bytes;
 }
 
-/** The checks a result takes on its way into the stash, repeated over the whole stored value.
- * Structured redaction joins text blocks, so a form split across two of them is found. */
-function passesSet(secrets: SentSecrets, text: string, format: "json" | "text"): boolean {
+function passesStashChecks(secrets: SentSecrets, text: string, format: "json" | "text"): boolean {
   if (format === "json") {
     if (orAbsent(() => secrets.changes(JSON.parse(text)))) return false;
   }
@@ -128,10 +114,11 @@ export interface SealOutcome {
 const SEALED: SealOutcome = { refused: 0, refusedWrite: false, published: new Set() };
 
 /**
- * Publish what can be published. Never fails. Nothing is published until the run's work
- * has settled, and anything still pending when the budget ends leaves every entry
- * unpublished, which is the refusal. Markers only improve what a later page is told, so
- * a failed marker, a timeout or a cancellation changes nothing a reader can get.
+ * Publish what can be published. Never fails. Nothing is published until the run's guest
+ * host calls and credential reads have settled, and anything still pending when the budget
+ * ends leaves every entry unpublished, which is the refusal. Markers only improve what a
+ * later page is told, so a failed marker, a timeout or a cancellation changes nothing a
+ * reader can get.
  */
 export function sealHeldResults(
   held: HeldResults,
@@ -152,12 +139,11 @@ export function sealHeldResults(
         const parts = [entry.first];
         for (let index = 1; index < entry.chunks; index++) {
           const chunk = yield* authStorage<string | null>(storage, "get", [key(entry, index)]);
-          // Expired or evicted under a held header: nothing left to check, so nothing to offer.
           if (chunk === null) return false;
           parts.push(chunk);
         }
-        const text = dec.decode(bytesOf(parts, entry.total));
-        return passesSet(secrets, text, entry.format);
+        const text = pageDecoder.decode(bytesOf(parts, entry.total));
+        return passesStashChecks(secrets, text, entry.format);
       });
 
     const seal = Effect.gen(function* () {
@@ -168,7 +154,6 @@ export function sealHeldResults(
         (entry) =>
           Effect.gen(function* () {
             if (entry.passed !== stable && (entry.binary || !(yield* passes(entry)))) return;
-            // Nothing the run started is left, so this holds. If it ever fails, stop.
             if (secrets.revision !== stable) return;
             yield* authStorage(storage, "set", [key(entry, 0), envelope(entry), { expiresAtMs: entry.expiresAtMs }]);
             published.add(entry);
@@ -177,8 +162,6 @@ export function sealHeldResults(
       );
     });
 
-    // A header write that commits after its timeout can replace a marker, so a marker is no
-    // publication fence. That write only ever carries bytes this seal already checked.
     const refuse = (entry: HeldResult) =>
       Effect.gen(function* () {
         yield* authStorage(storage, "set", [
