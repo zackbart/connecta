@@ -709,6 +709,38 @@ describe("api() oauth authorization start", () => {
     expect((await connector.status!(registry.contextFor("ccb", BASE))).state).toBe("ok");
   });
 
+  it("answers a start that fails in Connecta's words with its resend advice, and any other failure from its record", async () => {
+    const connector = api("ccb", { oauth: OAUTH, tools: [] });
+    const refused = memoryStorage();
+    refused.compareAndSet = async () => {
+      throw new Error("storage detail 7Qz");
+    };
+    expect(await connector.startAuth!(makeRegistry([connector], { storage: refused }).contextFor("ccb", BASE))).toEqual(
+      {
+        state: "error",
+        message: 'Connector "ccb" could not store its OAuth credentials; try again shortly.',
+      },
+    );
+
+    const broken = memoryStorage();
+    const get = broken.get.bind(broken);
+    const compareAndSet = broken.compareAndSet.bind(broken);
+    let begun = false;
+    broken.compareAndSet = async (...args: Parameters<KVStorage["compareAndSet"]>) => {
+      const swapped = await compareAndSet(...args);
+      begun = true;
+      return swapped;
+    };
+    broken.get = async (key: string) => {
+      if (begun) throw new Error("storage detail 7Qz");
+      return get(key);
+    };
+    expect(await connector.startAuth!(makeRegistry([connector], { storage: broken }).contextFor("ccb", BASE))).toEqual({
+      state: "error",
+      message: 'Connector "ccb" failed (Error).',
+    });
+  });
+
   it("INV-10: reports auth_required from status without starting authorization", async () => {
     const storage = memoryStorage();
     const connector = ccb();
