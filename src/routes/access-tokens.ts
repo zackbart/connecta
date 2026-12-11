@@ -8,15 +8,8 @@ import {
   type RouteContext,
 } from "./shared.js";
 
-/** The longest body, in characters, a token mutation accepts: `{ "expect": "<revision>" }` with room to spare. */
 const MAX_BODY_CHARS = 1_024;
 
-/**
- * The slot revision a mutation names. POST takes it only as a JSON body,
- * `{ "expect": "<revision>" }`; DELETE takes that body or, for clients that
- * cannot send a body with DELETE, `?expect=<revision>`, but not both. Read
- * only after the caller is authorized.
- */
 async function expectedRevision(request: Request): Promise<{ expect: string } | { status: number; error: string }> {
   const query = new URL(request.url).searchParams.getAll("expect");
   if (query.length > 0 && request.method !== "DELETE") {
@@ -78,8 +71,6 @@ export async function routeAccessTokens(context: RouteContext, manager: AccessTo
     opts.config.logger,
   );
   if (!admin.ok) return admin.response;
-  // Interactive maintainers alone manage agent tokens; anyone else
-  // gets the same private 404 every operator route gives them.
   if (!managesAgentTokens(opts, admin) || !admin.identity.principal) {
     return privateJson({ error: "not found" }, { status: 404 });
   }
@@ -95,9 +86,6 @@ export async function routeAccessTokens(context: RouteContext, manager: AccessTo
     }
     const expected = await expectedRevision(request);
     if (!("expect" in expected)) return privateJson({ error: expected.error }, { status: expected.status });
-    // The request's signal bounds each mutation: a caller that leaves before
-    // the slot commit publishes nothing, and one that leaves after a rotation
-    // commits has the slot revoked, since its secret cannot be delivered.
     const options = { signal: request.signal, expect: expected.expect };
     if (request.method === "POST") return privateJson(await manager.rotate(name, operator, options));
     return privateJson({ agent: await manager.revoke(name, options) });
@@ -109,7 +97,6 @@ export async function routeAccessTokens(context: RouteContext, manager: AccessTo
       return privateJson({ error: "request ended" }, { status: 499 });
     }
     if (error instanceof AccessTokenError && error.code === "outcome_unknown") {
-      // A fixed, operation-specific sentence; it never carries storage text.
       return privateJson({ error: error.message }, { status: 503 });
     }
     if (error instanceof AccessTokenError && error.code === "slot_changed") {

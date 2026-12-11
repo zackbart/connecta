@@ -15,15 +15,6 @@ import { actorKey, resolveActorLabels } from "./actor-labels.js";
 import { authorized, refuse, serveOperator, type Answer, visibleRegistry } from "./operator.js";
 import { privateJson, readsActivity, type RouteContext } from "./shared.js";
 
-/**
- * Add display-only actor labels to one authorized activity page. Resolution is
- * best-effort, bounded, and read-time only: stored events retain stable ids and
- * a profile-provider outage falls back to those ids without failing the page.
- *
- * At most eight lookups run at once, and the page waits for them for 1.5
- * seconds in all: whatever has resolved by then is used, and the rest are
- * abandoned, as they are when the reader leaves.
- */
 function enrichActivityActorLabels(page: ActivityPage, auth: readonly InboundAuth[]): Effect.Effect<ActivityReadPage> {
   return resolveActorLabels(
     page.events.map((event) => event.actor),
@@ -33,14 +24,11 @@ function enrichActivityActorLabels(page: ActivityPage, auth: readonly InboundAut
       ...page,
       events: page.events.map((event) => {
         const resolved = event.actor.id ? labels.get(actorKey(event.actor)) : undefined;
-        // Never trust or echo a `label` supplied by storage. The persisted event
-        // schema has no label; only this authenticated read path may add one.
         const actor: ActivityActor = {
           kind: event.actor.kind,
           ...(event.actor.id ? { id: event.actor.id } : {}),
           ...(event.actor.namespace ? { namespace: event.actor.namespace } : {}),
         };
-        // Re-check stored client facts, including custom readers and old rows.
         const {
           packageVersion: suppliedPackageVersion,
           clientName: suppliedName,
@@ -76,8 +64,6 @@ function activityRead(context: RouteContext): Effect.Effect<Response, Answer> {
   const { url, opts } = context;
   return Effect.gen(function* () {
     const authz = yield* authorized(context);
-    // A maintainer principal, interactive or not (#837); members and agents
-    // get the private 404 every operator route gives them.
     if (!readsActivity(context.opts, authz)) return yield* refuse("not found", 404);
     const registry = yield* visibleRegistry(context, authz);
     if (
@@ -101,9 +87,6 @@ function activityRead(context: RouteContext): Effect.Effect<Response, Answer> {
     return yield* Effect.gen(function* () {
       let page = yield* readPage(cursor, limit);
       const events = page.events.filter(visible);
-      // Store cursors may encode their boundary row's timestamp and id. A
-      // rejected boundary must never reach the caller. Advance one row at a
-      // time until the boundary is visible or history is exhausted.
       const seen = new Set<string>();
       let boundaryReads = 0;
       while (page.nextCursor && (!page.events.length || !visible(page.events[page.events.length - 1]!))) {
@@ -117,8 +100,6 @@ function activityRead(context: RouteContext): Effect.Effect<Response, Answer> {
     }).pipe(
       Effect.flatMap((page) => enrichActivityActorLabels(page, authz.identity.interactive ? opts.config.auth : [])),
       Effect.map((page) => privateJson(page)),
-      // A page too malformed to label or serialize is the store's failure,
-      // like any other.
       Effect.catchDefect((defect) => Effect.fail(defect)),
       Effect.catch((error) => {
         if (error instanceof InvalidActivityCursorError) {
@@ -137,6 +118,5 @@ export async function routeActivity(context: RouteContext): Promise<Response | n
   if (request.method !== "GET") {
     return privateJson({ error: "method not allowed" }, { status: 405 });
   }
-  // A read: a reader who leaves stops the label lookups still queued.
   return serveOperator(activityRead(context), request.signal);
 }

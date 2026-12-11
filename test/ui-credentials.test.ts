@@ -3,6 +3,7 @@ import { api } from "../src/connectors/api.js";
 import { STORED_CREDENTIAL_SHAPE_MISMATCH_ERROR } from "../src/credential-rules.js";
 import { CredentialVault, encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError, unavailableCallError } from "../src/errors.js";
+import { responseCacheKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { buildUiData } from "../src/ui.js";
 import { openRequest } from "../src/runtime/call.js";
@@ -299,6 +300,220 @@ async function detailRow(registry: Parameters<typeof buildUiData>[0], id: string
   const data = await buildUiData(registry, BASE, { name: "test", version: "0" }, vault);
   return data.connectors.find((connector) => connector.id === id)!;
 }
+
+describe("credential writes", () => {
+  it("INV-7: a save or clear whose caller leaves mid-write still finishes and invalidates the connector's cache", async () => {
+    const storage = memoryStorage();
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
+    let entered!: () => void;
+    let release!: () => void;
+    const gate = () => {
+      const reached = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { reached, released };
+    };
+    let pending: ReturnType<typeof gate> | undefined;
+    const held =
+      <T>(write: () => Promise<T>) =>
+      async () => {
+        const current = pending;
+        if (!current) return write();
+        entered();
+        await current.released;
+        return write();
+      };
+    const slow = new Proxy(vault, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target) as unknown;
+        if (typeof value !== "function") return value;
+        if (key === "set" || key === "delete")
+          return (...args: unknown[]) =>
+            held(() => (value as (...a: unknown[]) => Promise<unknown>).apply(target, args))();
+        return value.bind(target);
+      },
+    });
+    const connecta = createTestConnecta({
+      connectors: [credentialConnector()],
+      auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
+      storage,
+      publicUrl: BASE,
+      vault: slow,
+    });
+    const generation = responseCacheKeys.generation("vaulted");
+    const abandoned = async (init: RequestInit) => {
+      await storage.set(generation, "stale");
+      pending = gate();
+      const browser = new AbortController();
+      const writing = credentialRequest(connecta, "/ui/credentials/vaulted", { ...init, signal: browser.signal });
+      writing.catch(() => {});
+      await pending.reached;
+      browser.abort();
+      release();
+      pending = undefined;
+      await vi.waitFor(async () => expect(await storage.get(generation)).not.toBe("stale"));
+    };
+    try {
+      await abandoned({
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: "valid-secret-9876" }),
+      });
+      expect(await vault.metadata("vaulted")).not.toBeNull();
+      await abandoned({ method: "DELETE" });
+      expect(await vault.metadata("vaulted")).toBeNull();
+    } finally {
+      await connecta.close();
+    }
+  });
+
+  it("records no verification for a vault that keeps no save revision, so a record can never vouch for another save", async () => {
+    const storage = memoryStorage();
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
+    const unrevised = new Proxy(vault, {
+      get(target, key) {
+        if (key === "snapshot") return undefined;
+        const value = Reflect.get(target, key, target) as unknown;
+        if (key === "set")
+          return async (...args: Parameters<typeof vault.set>) => {
+            const { revision: _revision, ...metadata } = await vault.set(...args);
+            return metadata;
+          };
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const connecta = createTestConnecta({
+      connectors: [credentialConnector()],
+      auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
+      storage,
+      publicUrl: BASE,
+      vault: unrevised,
+    });
+    try {
+      const saved = await credentialRequest(connecta, "/ui/credentials/vaulted", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: "valid-secret-9876" }),
+      });
+      const body = (await saved.json()) as Record<string, unknown>;
+      expect(body.saved).toBe(true);
+      expect(body).not.toHaveProperty("verification");
+      const tested = await credentialRequest(connecta, "/ui/credentials/vaulted/test", { method: "POST" });
+      expect(await tested.json()).toEqual({ ok: true });
+      expect((await storage.list("")).filter((key) => key.includes("verification:v1"))).toEqual([]);
+    } finally {
+      await connecta.close();
+    }
+  });
+
+  it("INV-10: a stored detail still reads the credential's verification fresh, beside the observation it answers from", async () => {
+    const storage = memoryStorage();
+    const connecta = createTestConnecta({
+      connectors: [credentialConnector()],
+      auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
+      storage,
+      publicUrl: BASE,
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
+    });
+    try {
+      const saved = await credentialRequest(connecta, "/ui/credentials/vaulted", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: "valid-secret-9876", verify: "test" }),
+      });
+      expect(await saved.json()).toMatchObject({ saved: true, verification: { outcome: "ok" } });
+      const read = async () =>
+        (await (await credentialRequest(connecta, "/ui/connectors/vaulted?observation=stored")).json()) as {
+          observedAgeMs?: number;
+          verification?: { outcome: string };
+        };
+      const live = await read();
+      expect(live.observedAgeMs).toBeUndefined();
+      expect(live.verification).toMatchObject({ outcome: "ok" });
+      const stored = await read();
+      expect(stored.observedAgeMs).toBeGreaterThanOrEqual(0);
+      expect(stored.verification).toMatchObject({ outcome: "ok" });
+    } finally {
+      await connecta.close();
+    }
+  });
+
+  it("clears a stored credential that cannot be read, since removing it is how one recovers", async () => {
+    const storage = memoryStorage();
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
+    await vault.set("vaulted", "valid-secret-9876", "alice");
+    const unreadable = new Proxy(vault, {
+      get(target, key) {
+        if (key === "metadata") return async () => Promise.reject(new Error("undecryptable record"));
+        const value = Reflect.get(target, key, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const connecta = createTestConnecta({
+      connectors: [credentialConnector()],
+      auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
+      storage,
+      publicUrl: BASE,
+      vault: unreadable,
+    });
+    try {
+      const cleared = await credentialRequest(connecta, "/ui/credentials/vaulted", { method: "DELETE" });
+      expect(cleared.status).toBe(204);
+      expect(await vault.metadata("vaulted")).toBeNull();
+    } finally {
+      await connecta.close();
+    }
+  });
+
+  it("refuses a body of JSON null as invalid JSON", async () => {
+    const { connecta } = makeCredentialConnecta();
+    try {
+      const response = await credentialRequest(connecta, "/ui/credentials/vaulted", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: "null",
+      });
+      expect({ status: response.status, body: await response.json() }).toEqual({
+        status: 400,
+        body: { error: "invalid JSON body" },
+      });
+    } finally {
+      await connecta.close();
+    }
+  });
+
+  it("INV-7: a test hook that turns its deadline's abort into a pass still reports a timeout", async () => {
+    const storage = memoryStorage();
+    const vault = encryptedCredentialVault(storage, TEST_VAULT_KEY);
+    const connecta = createTestConnecta({
+      connectors: [
+        api("late", {
+          credential: { label: "Token" },
+          testCredential: (_value, ctx) =>
+            new Promise((resolve) =>
+              ctx.signal?.addEventListener("abort", () => resolve({ ok: true }), { once: true }),
+            ),
+          tools: [],
+        }),
+      ],
+      auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
+      storage,
+      publicUrl: BASE,
+      vault,
+      discovery: { probeTimeoutMs: 50 },
+    });
+    try {
+      await vault.set("late", "stored-secret-1234", "alice");
+      const tested = await credentialRequest(connecta, "/ui/credentials/late/test", { method: "POST" });
+      expect(await tested.json()).toEqual({ ok: false, failure: "timeout" });
+    } finally {
+      await connecta.close();
+    }
+  });
+});
 
 describe("test then save", () => {
   const STORED = "stored-secret-value-1234";

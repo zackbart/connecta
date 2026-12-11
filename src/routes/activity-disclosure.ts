@@ -6,7 +6,6 @@ import type { ActivityPage } from "../activity.js";
 import type { Authorized } from "./operator.js";
 import type { RouteContext } from "./shared.js";
 
-/** A recorded tool is shown only when its name passes the record grammar and its endpoint granted it. */
 function activityToolVisible(access: ConnectorAccess, event: ActivityPage["events"][number]): boolean {
   const allowed = access.toolAccess?.get(event.connectorId);
   return recordedToolName({ name: event.toolName }) === event.toolName && (!allowed || allowed.has(event.toolName));
@@ -77,7 +76,6 @@ export function activityEventVisible(
       return false;
   }
   if (access.connectorIds !== "all" && !access.connectorIds.includes(event.connectorId)) return false;
-  // Connector-wide counts reveal tools outside an address-only grant.
   if (event.kind === "catalog_drift") return !access.toolAccess?.has(event.connectorId);
   return activityToolVisible(access, event);
 }
