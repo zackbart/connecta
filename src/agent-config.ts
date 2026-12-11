@@ -77,8 +77,6 @@ export const agentConfig: Field<readonly AgentConfig[], readonly ResolvedAgent[]
       if (!a) continue;
       for (const prior of agents.slice(0, i)) {
         const b = prior.vercel;
-        // A project name and an ID can designate the same project. Refuse possible
-        // overlap rather than let declaration order select another identity.
         if (
           b &&
           a.team === b.team &&

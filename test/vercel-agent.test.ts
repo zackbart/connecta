@@ -658,4 +658,41 @@ describe("Vercel agent configuration and endpoint isolation", () => {
     }
     expect(getter).not.toHaveBeenCalled();
   });
+
+  it("INV-11: refuses a project name beside a prj_ ID in the same team and environment, and only that overlap", () => {
+    const team = "team_assistant";
+    const build = (a: Record<string, unknown>, b: Record<string, unknown>) => () =>
+      createTestConnecta({
+        agents: [
+          { name: "assistant", vercel: { team, ...a } },
+          { name: "other", vercel: { team, ...b } },
+        ] as AgentConfig[],
+        connectors: [],
+      });
+    const overlap = /agents\[1\]\.vercel overlaps another agent's workload binding/;
+    expect(build({ project: "assistant" }, { project: "prj_assistant" })).toThrow(overlap);
+    expect(build({ project: "prj_assistant" }, { project: "assistant" })).toThrow(overlap);
+    expect(build({ project: "web" }, { project: "web" })).toThrow(overlap);
+    expect(
+      build(
+        { project: "web", environments: ["production", "preview"] },
+        { project: "prj_web", environments: ["preview"] },
+      ),
+    ).toThrow(overlap);
+
+    expect(build({ project: "web" }, { project: "api" })).not.toThrow();
+    expect(build({ project: "prj_web" }, { project: "prj_api" })).not.toThrow();
+    expect(
+      build({ project: "web", environments: ["production"] }, { project: "prj_web", environments: ["preview"] }),
+    ).not.toThrow();
+    expect(() =>
+      createTestConnecta({
+        agents: [
+          { name: "assistant", vercel: { team, project: "web" } },
+          { name: "other", vercel: { team: "team_other", project: "prj_web" } },
+        ],
+        connectors: [],
+      }),
+    ).not.toThrow();
+  });
 });
