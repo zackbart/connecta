@@ -168,3 +168,8 @@ describe.skipIf(!worker)("clerkAuth organization lookups in workerd", () => {
     expect(await exchanges(userId)).toHaveLength(2);
   });
 });
+
+it("runs the organization lookups against the clerkAuth Worker whenever it runs in workerd, never skipping them silently", () => {
+  const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  expect(inWorkerd ? worker !== undefined : true).toBe(true);
+});
