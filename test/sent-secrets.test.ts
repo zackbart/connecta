@@ -5217,3 +5217,26 @@ describe("the sent-secret set's methods and exported functions", () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("INV-5: long-form checks in the order they fall due", () => {
+  const prefix = `${"p".repeat(255)}-`;
+  const lengths = [300, 350, 400, 450, 500, 550, 600];
+  const forms = lengths.map((length, index) => `${prefix}${String.fromCharCode(0x41 + index).repeat(length - 256)}`);
+  const registered = (order: readonly string[]) => {
+    const secrets = new SentSecrets();
+    for (const form of order) secrets.identifier(form);
+    return secrets;
+  };
+
+  it("confirms each of several whole-only forms sharing a 256-unit prefix at its own length, whatever the registration order", () => {
+    for (const order of [
+      forms,
+      [...forms].reverse(),
+      [forms[3]!, forms[0]!, forms[6]!, forms[1]!, forms[5]!, forms[2]!, forms[4]!],
+    ]) {
+      const secrets = registered(order);
+      for (const form of forms) expect(secrets.text(`<${form}>`), String(form.length)).toBe("<[redacted]>");
+      expect(secrets.text(forms.map((form) => `<${form}>`).join(" "))).toBe(forms.map(() => "<[redacted]>").join(" "));
+    }
+  });
+});
