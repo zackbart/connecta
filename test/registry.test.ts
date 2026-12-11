@@ -227,6 +227,51 @@ describe("request-local catalogs", () => {
 });
 
 describe("personal registry eviction", () => {
+  it("serves a retained view through its principal's current registry, and admits its calls only through the one it was built on", async () => {
+    const connector: Connector = connectorWith({
+      id: "mine",
+      kind: "mcp",
+      authScope: "personal",
+      callAdmission: { rules: [{ maxConcurrency: 4 }] },
+      tools: [{ name: "read" }],
+      call: async () => null,
+    });
+    const root = new Registry([connector], { storage: memoryStorage(), logger: silentLogger });
+    const retained = root.scoped({ connectorIds: "all", principalKey: "0" });
+    await retained.getTools("mine", BASE);
+    expect(retained.catalogAgeMs("mine")).not.toBeNull();
+    for (let i = 1; i <= 1_024; i++) root.scoped({ connectorIds: "all", principalKey: String(i) });
+    const current = root.scoped({ connectorIds: "all", principalKey: "0" });
+    expect(current.catalogAgeMs("mine")).toBeNull();
+    expect(retained.catalogAgeMs("mine")).toBeNull();
+    await current.getTools("mine", BASE);
+    expect(retained.catalogAgeMs("mine")).not.toBeNull();
+    const input = { toolName: "read", args: {} };
+    await expect(retained.admitCall("mine", input)).rejects.toMatchObject({ admissionKind: "closed" });
+    (await current.admitCall("mine", input)).release();
+    root.closeCallAdmission();
+  });
+
+  it("closes admission in every personal registry, one first built after the close included, and still releases an active permit", async () => {
+    const connector: Connector = connectorWith({
+      id: "mine",
+      kind: "mcp",
+      authScope: "personal",
+      callAdmission: { rules: [{ maxConcurrency: 4 }] },
+      tools: [{ name: "read" }],
+      call: async () => null,
+    });
+    const root = new Registry([connector], { storage: memoryStorage(), logger: silentLogger });
+    const input = { toolName: "read", args: {} };
+    const alice = root.scoped({ connectorIds: "all", principalKey: "alice" });
+    const active = await alice.admitCall("mine", input);
+    root.closeCallAdmission();
+    await expect(alice.admitCall("mine", input)).rejects.toMatchObject({ admissionKind: "closed" });
+    const bob = root.scoped({ connectorIds: "all", principalKey: "bob" });
+    await expect(bob.admitCall("mine", input)).rejects.toMatchObject({ admissionKind: "closed" });
+    active.release();
+  });
+
   it("keeps a personal registry with catalog work in flight, so its refresh cannot outlive an invalidation", async () => {
     const storage = memoryStorage();
     let release!: () => void;
