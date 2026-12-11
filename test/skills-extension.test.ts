@@ -4603,7 +4603,7 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
       t.advance(301);
       const token = `Wp${index}Hd3kWq8Zp1Lr6Vn9Bt4Xc7Mf2Js5Ga`;
       expect(await t.names(t.isolate({ token: () => token, tokenIdentity: IDENTITY }))).toEqual(TEAM);
-      marks.push(((await snapshotOf(t)).record.checked as unknown[]).at(-1));
+      marks.push(((await snapshotOf(t)).record.checked as unknown[] | undefined)?.at(-1));
     }
     expect(new Set(marks).size).toBe(9);
     expect((await snapshotOf(t)).record.checked).toEqual(marks.slice(-8));
