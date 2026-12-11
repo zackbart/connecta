@@ -10,8 +10,18 @@ import {
 import { responseCacheKeys } from "../src/storage/keys.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { withAbortableTimeout } from "../src/timeout.js";
-import type { Connector, ConnectorStatus, InboundAuth } from "../src/types.js";
-import { droppedThemeTokens } from "../src/branding.js";
+import type { ConnectaBranding, Connector, ConnectorStatus, InboundAuth } from "../src/types.js";
+import {
+  droppedBrandingUrls,
+  droppedThemeTokens,
+  droppedUiAuthUrls,
+  isSafeHttpUrl,
+  notFoundResponse,
+  renderPage,
+  resolveBranding,
+  type PageLayout,
+} from "../src/branding.js";
+import { PAGE_FONTS, TOKENS_CSS } from "../src/page-styles.js";
 import { buildUiData, isSafeHttpsUrl, isSafeIconHref, operatorUi } from "../src/ui.js";
 import { CONNECTA_VERSION } from "../src/version.js";
 import { calcApi, fakeClerkAuth, makeDeployment } from "./fixtures/http.js";
@@ -927,6 +937,254 @@ describe("droppedThemeTokens", () => {
   });
 });
 
+describe("branding", () => {
+  const page = (branding: unknown, layout: Partial<PageLayout> = {}) =>
+    renderPage(branding as ConnectaBranding, { title: "T", uiMounted: false, body: "<main></main>", ...layout });
+  const masthead = (html: string) => /<div class="mast-nav">([\s\S]*?)<\/div>/.exec(html)![1]!.trim();
+  const themeBlock = (theme: unknown) => /<style>([\s\S]*)<\/style>/.exec(page({ theme }, { styles: "" }))![1]!;
+  const tokens = (accent: string) =>
+    Object.fromEntries(
+      [...themeBlock({ accent }).matchAll(/--([\w-]+):([^;}]+)/g)].map(([, name, value]) => [name, value]),
+    );
+  const rgb = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  const contrast = (a: number[], b: number[]) => {
+    const luminance = (color: number[]) =>
+      color
+        .map((value) => value / 255)
+        .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, c, index) => sum + c * [0.2126, 0.7152, 0.0722][index]!, 0);
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const mixed = (accent: string, share: number) => rgb(accent).map((c) => c * share + 255 * (1 - share));
+  const hex = (color: number[]) => `#${color.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("")}`;
+  const darkPalettes = () =>
+    [...TOKENS_CSS.matchAll(/(?:html:not\(\[data-scheme=light\]\)|html\[data-scheme=dark\])\{(--bg:[^}]*)\}/g)].map(
+      ([, palette]) => palette!,
+    );
+
+  it("reads a branding field that is not a string as unset, and renders the defaults without throwing", () => {
+    const odd = {
+      productName: 42,
+      ownerName: {},
+      productUrl: ["https://example.com"],
+      ownerUrl: null,
+      description: true,
+      pageTitle: 7,
+      favicon: { href: 9 },
+      themeColor: 5,
+      theme: { accent: 1, radius: "x", fontFamily: {}, monoFamily: [], colorScheme: 3 },
+    };
+    expect(resolveBranding(odd as never)).toEqual(resolveBranding(undefined));
+    expect(page(odd)).toBe(page(undefined));
+  });
+
+  it("links the product and owner only to absolute http(s) URLs, owner first, and shows the product alone without an owner", () => {
+    for (const [url, linked] of [
+      ["https://example.com/p", true],
+      ["http://example.com", true],
+      ["javascript:alert(1)", false],
+      ["data:text/html,x", false],
+      ["/relative", false],
+      ["//example.com", false],
+    ] as const) {
+      expect(masthead(page({ productName: "Acme", productUrl: url, ownerName: "Org", ownerUrl: url })), url).toBe(
+        linked
+          ? `<a class="brand navlink" href="${url}">Org</a>\n      <a class="product navlink" href="${url}">Acme</a>`
+          : `<span class="brand">Org</span>\n      <span class="product">Acme</span>`,
+      );
+    }
+    expect(
+      masthead(page({ productName: "Acme", productUrl: "https://example.com", ownerUrl: "https://org.example" })),
+    ).toBe('<a class="brand navlink" href="https://example.com">Acme</a>');
+    expect(masthead(page({ productName: "Acme", ownerName: "Org", ownerUrl: "https://org.example" }))).toBe(
+      '<a class="brand navlink" href="https://org.example">Org</a>\n      <span class="product">Acme</span>',
+    );
+    expect(isSafeHttpUrl("https://example.com")).toBe(true);
+    for (const url of ["javascript:alert(1)", "/relative", "example.com", 42]) expect(isSafeHttpUrl(url)).toBe(false);
+  });
+
+  it("accepts an accent only as #rgb, #rgba, #rrggbb or #rrggbbaa", () => {
+    for (const accent of ["#abc", "#ABCD", "#a1b2c3", "#a1b2c3d4", " #abc "])
+      expect(droppedThemeTokens({ accent }), accent).toEqual([]);
+    for (const accent of [
+      "abc",
+      "#ab",
+      "#abcde",
+      "#abcdefa",
+      "#abcdef123",
+      "#ggg",
+      "red",
+      "url(#abc)",
+      "var(--accent)",
+      "#abc}",
+      "#abc;x",
+      "rgb(0,0,0)",
+    ])
+      expect(droppedThemeTokens({ accent }), accent).toEqual(["theme.accent"]);
+  });
+
+  it("reads radius as a 0 to 999 pixel number, or one length in px, rem or em, a bare number of pixels, or 0", () => {
+    const radius = (value: unknown) => /--radius:([^;}]*)/.exec(themeBlock({ radius: value }))?.[1];
+    expect([0, 10, 999, 12.5].map(radius)).toEqual(["0px", "10px", "999px", "12.5px"]);
+    expect([-1, 1000, Number.NaN, Number.POSITIVE_INFINITY].map(radius)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(["0", "10", "10px", "1.5rem", "2em", "999.999px", " 4px "].map(radius)).toEqual([
+      "0",
+      "10px",
+      "10px",
+      "1.5rem",
+      "2em",
+      "999.999px",
+      "4px",
+    ]);
+    for (const value of ["1000px", "1.2345px", "-1px", "10%", "10 px", "10vh", "calc(1px)", "1px;x", ".5px", "1."])
+      expect(radius(value), value).toBeUndefined();
+    expect(droppedThemeTokens({ radius: "10%" })).toEqual(["theme.radius"]);
+  });
+
+  it("accepts a font list only as comma-separated names", () => {
+    expect(droppedThemeTokens({ fontFamily: "Inter, Arial" })).toEqual([]);
+    for (const fontFamily of ["Inter,,Arial", "Inter,", ",Inter", "Inter Arial; x"])
+      expect(droppedThemeTokens({ fontFamily }), fontFamily).toEqual(["theme.fontFamily"]);
+    const names = (count: number) => Array.from({ length: count }, (_, index) => `F${index}`).join(",");
+    expect(droppedThemeTokens({ fontFamily: names(12) })).toEqual([]);
+    expect(droppedThemeTokens({ fontFamily: names(13) })).toEqual(["theme.fontFamily"]);
+    expect(droppedThemeTokens({ fontFamily: "A".repeat(200) })).toEqual([]);
+    expect(droppedThemeTokens({ fontFamily: "A".repeat(201) })).toEqual(["theme.fontFamily"]);
+  });
+
+  it("puts the theme after the page's styles, and nothing when no theme token is set", () => {
+    const styled = (theme: unknown) =>
+      /<style>([\s\S]*)<\/style>/.exec(page({ theme }, { styles: "BASE", extraStyles: "EXTRA" }))![1];
+    expect(styled({ accent: "#abc", radius: 4, fontFamily: "Inter", monoFamily: "Mono" })).toBe(
+      `BASEEXTRA:root{--accent:#abc;--custom-on-accent:${tokens("#abc")["custom-on-accent"]};--custom-accent-text:${tokens("#abc")["custom-accent-text"]};--radius:4px;--sans:Inter;--mono:Mono}`,
+    );
+    expect(styled({ colorScheme: "dark", accent: "red" })).toBe("BASEEXTRA");
+    expect(styled(undefined)).toBe("BASEEXTRA");
+  });
+
+  it("writes near-black or white on an accent's fill, whichever contrasts more", () => {
+    for (const accent of ["#ffffff", "#ffcc00", "#7fd4ff"])
+      expect(tokens(accent)["custom-on-accent"], accent).toBe("#0f0e1f");
+    for (const accent of ["#000000", "#1a1a6e", "#c0392b"])
+      expect(tokens(accent)["custom-on-accent"], accent).toBe("#ffffff");
+  });
+
+  it("mixes accent text for dark surfaces with white from 80% of the accent, only as far as 4.5:1 against the dark palette's #24221e", () => {
+    const ground = rgb("#24221e");
+    expect(tokens("#ffcc00")["custom-accent-text"]).toBe(hex(mixed("#ffcc00", 0.8)));
+    const shares = Array.from({ length: 17 }, (_, step) => 0.8 - step * 0.05);
+    for (const accent of ["#1a1a6e", "#5b2a86", "#c0392b", "#2d6a4f"]) {
+      const text = tokens(accent)["custom-accent-text"]!;
+      const reached = shares.findIndex((share) => contrast(mixed(accent, share), ground) >= 4.5);
+      expect(reached, accent).toBeGreaterThan(0);
+      expect(text, accent).toBe(hex(mixed(accent, shares[reached]!)));
+      expect(contrast(mixed(accent, shares[reached - 1]!), ground), accent).toBeLessThan(4.5);
+    }
+    expect(darkPalettes()).toHaveLength(2);
+    for (const palette of darkPalettes()) expect(palette).toContain("--hover: #24221e;");
+  });
+
+  it("reads a short accent's digits doubled and ignores its alpha for contrast", () => {
+    const derived = (accent: string) => {
+      const { accent: _accent, ...rest } = tokens(accent);
+      return rest;
+    };
+    expect(derived("#abc")).toEqual(derived("#aabbcc"));
+    expect(derived("#abc0")).toEqual(derived("#aabbcc"));
+    expect(derived("#aabbcc00")).toEqual(derived("#aabbcc"));
+    expect(derived("#abc")).not.toEqual(derived("#0a0b0c"));
+  });
+
+  it("sets the scheme attribute for light or dark and leaves it off for system, reading a trimmed scheme as applied", () => {
+    const root = (theme: unknown) => /<html[^>]*>/.exec(page({ theme }))![0];
+    expect(root({ colorScheme: "dark" })).toBe('<html lang="en" data-scheme="dark">');
+    expect(root({ colorScheme: "light" })).toBe('<html lang="en" data-scheme="light">');
+    expect(root({ colorScheme: " dark " })).toBe('<html lang="en" data-scheme="dark">');
+    for (const colorScheme of ["system", "DARK", "sepia", undefined])
+      expect(root({ colorScheme })).toBe('<html lang="en">');
+    expect(droppedThemeTokens({ colorScheme: " dark " as never })).toEqual([]);
+    expect(droppedThemeTokens({ colorScheme: "DARK" as never })).toEqual(["theme.colorScheme"]);
+  });
+
+  it("paints browser chrome with the configured theme color, or each scheme's top bar color", () => {
+    const metas = (branding: unknown) => page(branding).match(/<meta name="theme-color"[^>]*>/g);
+    expect(metas({ themeColor: " #123456 ", theme: { colorScheme: "dark" } })).toEqual([
+      '<meta name="theme-color" content="#123456">',
+    ]);
+    expect(resolveBranding({ themeColor: " #123456 " }).themeColor).toBe("#123456");
+    expect(resolveBranding({}).themeColor).toBe("#ffffff");
+    expect(metas({ theme: { colorScheme: "dark" } })).toEqual(['<meta name="theme-color" content="#12110f">']);
+    expect(metas({ theme: { colorScheme: "light" } })).toEqual(['<meta name="theme-color" content="#f6f4ef">']);
+    expect(metas({})).toEqual([
+      '<meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">',
+      '<meta name="theme-color" content="#12110f" media="(prefers-color-scheme: dark)">',
+    ]);
+    expect(TOKENS_CSS).toMatch(/^:root\{[^}]*--bg: #f6f4ef;/);
+    expect(darkPalettes()).toHaveLength(2);
+    for (const palette of darkPalettes()) expect(palette).toMatch(/^--bg: #12110f;/);
+  });
+
+  it("resolves a root-relative icon against the origin that serves it, and leaves an absolute one", () => {
+    const icons = (href: string | undefined, iconOrigin?: string) =>
+      page(href ? { favicon: { href } } : {}, { uiMounted: true, ...(iconOrigin ? { iconOrigin } : {}) }).match(
+        /<link rel="[^"]*icon"[^>]*>/g,
+      );
+    expect(icons("/brand/icon.svg", "https://public.example/base/")).toEqual([
+      '<link rel="icon" href="https://public.example/brand/icon.svg" type="image/svg+xml">',
+      '<link rel="shortcut icon" href="https://public.example/favicon.ico">',
+    ]);
+    expect(icons("https://cdn.example/icon.svg", "https://public.example")).toEqual([
+      '<link rel="icon" href="https://cdn.example/icon.svg" type="image/svg+xml">',
+      '<link rel="shortcut icon" href="https://public.example/favicon.ico">',
+    ]);
+    expect(icons(undefined)).toEqual([
+      '<link rel="icon" href="/favicon.svg" type="image/svg+xml">',
+      '<link rel="shortcut icon" href="/favicon.ico">',
+    ]);
+  });
+
+  it("links the page fonts, root-relative, only where the operator UI serves them", () => {
+    const mounted = page(undefined, { uiMounted: true });
+    const sources = [...mounted.matchAll(/@font-face\{[^}]*src:url\("([^"]+)"\)/g)].map(([, source]) => source);
+    expect(sources).toEqual(PAGE_FONTS.map((font) => font.path));
+    for (const source of sources) expect(source).toMatch(/^\/ui\/assets\//);
+    expect(page(undefined, { uiMounted: false })).not.toContain("@font-face");
+  });
+
+  it("answers an unserved page with the same bytes on any host, its icons and home link from the public origin", async () => {
+    const html = { Accept: "text/html" };
+    const opts = { ui: { branding: {} }, publicUrl: "https://public.example" };
+    const own = await notFoundResponse(new Request("https://public.example/a", { headers: html }), opts).text();
+    const other = await notFoundResponse(new Request("http://10.0.0.7:8787/b", { headers: html }), opts).text();
+    expect(other).toBe(own);
+    expect(own).toContain('<link rel="icon" href="https://public.example/favicon.svg" type="image/svg+xml">');
+    expect(own).toContain('<a class="btn" href="https://public.example/">Go to Connecta</a>');
+  });
+
+  it("warns about a dropped URL or token only when the operator set it: any non-string counts, a blank does not", () => {
+    expect(droppedBrandingUrls({ productUrl: 42 as never, ownerUrl: "  ", favicon: { href: "javascript:x" } })).toEqual(
+      ["productUrl", "favicon.href"],
+    );
+    expect(droppedBrandingUrls({ productUrl: null as never, ownerUrl: "ftp://example.com" })).toEqual(["ownerUrl"]);
+    expect(droppedBrandingUrls({ favicon: { href: " /icon.svg " } })).toEqual([]);
+    expect(droppedThemeTokens({ accent: 0 as never, radius: "  ", fontFamily: false as never })).toEqual([
+      "theme.accent",
+      "theme.fontFamily",
+    ]);
+    const clerk = { kind: "clerk", publishableKey: "pk", frontendApiUrl: "https://clerk.example" } as const;
+    expect(droppedUiAuthUrls({ ...clerk, signInUrl: 42 as never, signUpUrl: "  " })).toEqual(["uiAuth.signInUrl"]);
+    expect(droppedUiAuthUrls({ ...clerk, signInUrl: null as never, signUpUrl: false as never })).toEqual([
+      "uiAuth.signUpUrl",
+    ]);
+  });
+});
+
 describe("isSafeIconHref", () => {
   it("rejects relative-looking values that carry an authority", () => {
     expect(isSafeIconHref("//evil.test/icon.svg")).toBe(false);
@@ -935,7 +1193,15 @@ describe("isSafeIconHref", () => {
     expect(isSafeIconHref("\\\\evil.test/icon.svg")).toBe(false);
   });
 
+  it("accepts an absolute http(s) icon or one path rooted at this origin, and nothing document-relative", () => {
+    for (const href of ["/favicon.svg", "/brand/icon.svg", "https://cdn.example/icon.svg", "http://cdn.example/i.svg"])
+      expect(isSafeIconHref(href), href).toBe(true);
+    for (const href of ["icon.svg", "./icon.svg", "../icon.svg", "javascript:alert(1)", "", 42])
+      expect(isSafeIconHref(href), String(href)).toBe(false);
+  });
+
   it("rejects an authority that collides with the probe origin", () => {
+    expect(isSafeIconHref("/\r/connecta.invalid/x")).toBe(false);
     expect(isSafeIconHref("//connecta.invalid/x.svg")).toBe(false);
     expect(isSafeIconHref("//CONNECTA.INVALID/x")).toBe(false);
     expect(isSafeIconHref("/\\connecta.invalid/x")).toBe(false);
