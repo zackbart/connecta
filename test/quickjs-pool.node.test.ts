@@ -2,6 +2,7 @@
 
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { Deferred } from "effect";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const { forkMock } = vi.hoisted(() => ({ forkMock: vi.fn() }));
@@ -119,9 +120,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+type ChildRecord = { process: ScriptedChild; ready: Deferred.Deferred<void, Error> };
+type PoolInternals = { slots: Array<{ child?: ChildRecord; active?: { id: number } }> };
 type Settled =
   | { settled: "resolved"; value: ExecuteResult }
   | { settled: "rejected"; error: Error & { logs?: string[]; code?: string } };
+
+const internals = (executor: AdmittingExecutor) => executor as unknown as PoolInternals;
 
 async function hangingRun(executor: AdmittingExecutor, providers: ExecutorProvider[] = [], signal?: AbortSignal) {
   const lease = await executor.acquire(signal ? { signal } : {});
@@ -524,6 +529,76 @@ describe("QuickJS pool crash backoff", () => {
     expect(children).toHaveLength(2);
     await executor.close?.();
   });
+
+  it("waits 100 ms after the first crash, doubling after each further crash up to 5 s", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    behaviour = "crash";
+    await expect(executor.execute("async () => 1", [])).rejects.toThrow("exited unexpectedly");
+    for (const delay of [100, 200, 400, 800, 1_600, 3_200, 5_000, 5_000]) {
+      const spawned = children.length;
+      const next = executor.execute("async () => 1", []).catch((error: Error) => error);
+      await settle();
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(children, `${delay} ms`).toHaveLength(spawned);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(children, `${delay} ms`).toHaveLength(spawned + 1);
+      expect(await next).toMatchObject({ message: expect.stringContaining("exited unexpectedly") });
+    }
+    await executor.close?.();
+  });
+
+  it("starts the backoff over at 100 ms once a child returns a result", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    behaviour = "crash";
+    await expect(executor.execute("async () => 1", [])).rejects.toThrow("exited unexpectedly");
+    const second = executor.execute("async () => 1", []).catch((error: Error) => error);
+    await settle();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await second).toMatchObject({ message: expect.stringContaining("exited unexpectedly") });
+    behaviour = "succeed";
+    const recovered = executor.execute("async () => 1", []);
+    await settle();
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(recovered).resolves.toMatchObject({ result: expect.any(Number) });
+    behaviour = "crash";
+    await expect(executor.execute("async () => 1", [])).rejects.toThrow("exited unexpectedly");
+    expect(children).toHaveLength(3);
+    const next = executor.execute("async () => 1", []).catch((error: Error) => error);
+    await settle();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(children).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children).toHaveLength(4);
+    await next;
+    await executor.close?.();
+  });
+
+  it("charges a crash before failing readiness, so the caller queued behind it still backs off", async () => {
+    scriptChildren({ ready: false });
+    const executor = quickJsExecutor();
+    const first = executor.execute("async () => 1", []).catch((error: Error) => error);
+    await settle();
+    const second = executor.execute("async () => 2", []);
+    await settle();
+    expect(children).toHaveLength(1);
+    const crashed = children[0]!;
+    crashed.connected = false;
+    crashed.emit("exit", 1, null);
+    crashed.emit("close", 1, null);
+    expect(children).toHaveLength(1);
+    expect(await first).toMatchObject({ message: "QuickJS child exited before becoming ready (code 1)." });
+    await settle();
+    expect(children).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(children).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children).toHaveLength(2);
+    children[1]!.emit("message", { type: "ready" });
+    await expect(second).resolves.toMatchObject({ result: expect.any(Number) });
+    await executor.close?.();
+  });
 });
 
 describe("QuickJS pool startup watchdog", () => {
@@ -544,6 +619,70 @@ describe("QuickJS pool startup watchdog", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(children[0]!.kills).toEqual([undefined]);
     await executor.close?.();
+  });
+
+  it("fails a child still silent at 10,000 ms, and not at 9,999 ms", async () => {
+    scriptChildren({ ready: false });
+    const executor = quickJsExecutor();
+    let outcome: unknown;
+    void executor.execute("async () => 1", []).catch((error: unknown) => {
+      outcome = error;
+    });
+    await settle();
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(children[0]!.kills).toEqual([]);
+    expect(outcome).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children[0]!.kills).toEqual([undefined]);
+    await settle();
+    expect(outcome).toMatchObject({ message: "QuickJS child did not become ready within 10000ms." });
+    await executor.close?.();
+  });
+
+  it("leaves no timer behind once its child reports ready and its run ends", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    await expect(executor.execute("async () => 1", [])).resolves.toMatchObject({ result: expect.any(Number) });
+    expect(vi.getTimerCount()).toBe(0);
+    await executor.close?.();
+  });
+
+  it("stops with a child retired before it reported ready", async () => {
+    scriptChildren({ ready: false });
+    const executor = quickJsExecutor();
+    const running = executor.execute("async () => 1", []).catch((error: unknown) => error);
+    await settle();
+    expect(vi.getTimerCount()).toBe(1);
+    await executor.close?.();
+    expect(await running).toMatchObject({ message: "Executor is shutting down." });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops with a starting child retired because it disconnected, though its readiness never settles", async () => {
+    scriptChildren({ ready: false, obeys: new Set() });
+    const executor = quickJsExecutor();
+    const controller = new AbortController();
+    const lease = await executor.acquire({ signal: controller.signal });
+    const cancelled = lease.execute("async () => 1", []).catch((error: unknown) => error);
+    await settle();
+    controller.abort();
+    expect(await cancelled).toMatchObject({ code: "executor_cancelled" });
+    lease.release();
+    const silent = internals(executor).slots[0]!.child!;
+    silent.process.connected = false;
+    const next = executor.execute("async () => 2", []);
+    await settle();
+    expect(children).toHaveLength(2);
+    expect(silent.process.kills).toEqual([undefined]);
+    children[1]!.emit("message", { type: "ready" });
+    await expect(next).resolves.toMatchObject({ result: expect.any(Number) });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(silent.process.kills).toEqual([undefined, "SIGKILL"]);
+    expect(Deferred.isDoneUnsafe(silent.ready)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    const closing = executor.close?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await closing;
   });
 });
 
@@ -665,5 +804,151 @@ describe("QuickJS pool child retirement", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await closing;
     expect(children[0]!.kills).toEqual([undefined, "SIGKILL"]);
+  });
+
+  it("stops waiting for a child that ignores SIGKILL too once the 1,000 ms grace ends", async () => {
+    scriptChildren({ obeys: new Set() });
+    const executor = quickJsExecutor();
+    await expect(executor.execute("async () => 1", [])).resolves.toMatchObject({ result: expect.any(Number) });
+    let closed = false;
+    void Promise.resolve(executor.close?.()).then(() => {
+      closed = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(children[0]!.kills).toEqual([undefined, "SIGKILL"]);
+    expect(closed).toBe(true);
+  });
+
+  it.each([["exit"], ["close"]] as const)(
+    "stops waiting, without SIGKILL, for a child that reports only %s after SIGTERM",
+    async (event) => {
+      scriptChildren({ exitEvents: new Set([event]) });
+      const executor = quickJsExecutor();
+      await expect(executor.execute("async () => 1", [])).resolves.toMatchObject({ result: expect.any(Number) });
+      let closed = false;
+      void Promise.resolve(executor.close?.()).then(() => {
+        closed = true;
+      });
+      await settle();
+      expect(closed).toBe(true);
+      expect(children[0]!.kills).toEqual([undefined]);
+    },
+  );
+
+  it("signals no child that has already exited", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    behaviour = "crash";
+    await expect(executor.execute("async () => 1", [])).rejects.toThrow("exited unexpectedly");
+    await executor.close?.();
+    expect(children[0]!.kills).toEqual([]);
+  });
+
+  it("spawns a released run's replacement child at once, since a retired child's exit is no crash", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    behaviour = "hang";
+    const run = await hangingRun(executor);
+    run.lease.release();
+    await run.running;
+    behaviour = "succeed";
+    const next = executor.execute("async () => 1", []);
+    await settle();
+    expect(children).toHaveLength(2);
+    await expect(next).resolves.toMatchObject({ result: expect.any(Number) });
+    await executor.close?.();
+  });
+
+  it("retires a disconnected child that has not closed before it spawns the next", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    await expect(executor.execute("async () => 1", [])).resolves.toMatchObject({ result: expect.any(Number) });
+    children[0]!.connected = false;
+    await expect(executor.execute("async () => 2", [])).resolves.toMatchObject({ result: expect.any(Number) });
+    expect(children).toHaveLength(2);
+    expect(children[0]!.kills).toEqual([undefined]);
+    await executor.close?.();
+  });
+
+  it("retires a child that fails to start off its slot first, SIGTERMs it before returning, and fails its readiness last", async () => {
+    const seen: Array<{ onSlot: boolean; readyFailed: boolean; timers: number }> = [];
+    let record: ChildRecord | undefined;
+    let pool: PoolInternals | undefined;
+    scriptChildren({
+      ready: false,
+      onKill: () => {
+        seen.push({
+          onSlot: pool!.slots[0]!.child === record,
+          readyFailed: Deferred.isDoneUnsafe(record!.ready),
+          timers: vi.getTimerCount(),
+        });
+      },
+    });
+    const executor = quickJsExecutor();
+    pool = internals(executor);
+    const running = executor.execute("async () => 1", []).catch((error: unknown) => error);
+    await settle();
+    record = pool.slots[0]!.child;
+    expect(record?.process).toBe(children[0]);
+    expect(vi.getTimerCount()).toBe(1);
+    children[0]!.emit("error", new Error("spawn failed"));
+    expect(seen).toEqual([{ onSlot: false, readyFailed: false, timers: 1 }]);
+    expect(Deferred.isDoneUnsafe(record!.ready)).toBe(true);
+    expect(await running).toMatchObject({ message: "spawn failed" });
+    expect(vi.getTimerCount()).toBe(0);
+    await executor.close?.();
+  });
+
+  it("refuses a run whose caller aborted before it started, without spawning a child", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    const controller = new AbortController();
+    const lease = await executor.acquire({ signal: controller.signal });
+    controller.abort();
+    await expect(lease.execute("async () => 1", [])).rejects.toMatchObject({
+      code: "executor_cancelled",
+      message: "Execution was cancelled before it started.",
+    });
+    expect(children).toHaveLength(0);
+    lease.release();
+    await executor.close?.();
+  });
+
+  it("refuses a run whose caller aborted before it started, without sending it to the warm child", async () => {
+    scriptChildren();
+    const executor = quickJsExecutor();
+    await expect(executor.execute("async () => 1", [])).resolves.toMatchObject({ result: expect.any(Number) });
+    const controller = new AbortController();
+    const lease = await executor.acquire({ signal: controller.signal });
+    controller.abort();
+    await expect(lease.execute("async () => 2", [])).rejects.toMatchObject({
+      code: "executor_cancelled",
+      message: "Execution was cancelled before it started.",
+    });
+    expect(children).toHaveLength(1);
+    expect(children[0]!.runs).toBe(1);
+    expect(children[0]!.kills).toEqual([]);
+    lease.release();
+    await executor.close?.();
+  });
+
+  it("keeps the child of a settled run when its deadline passes and its caller aborts afterwards", async () => {
+    scriptChildren();
+    behaviour = "hang";
+    const executor = quickJsExecutor({ timeoutMs: 1_000 });
+    const controller = new AbortController();
+    const run = await hangingRun(executor, [], controller.signal);
+    run.emit({ type: "result", payloadJson: JSON.stringify({ outcome: { result: "kept" } }) });
+    expect(await run.running).toEqual({ settled: "resolved", value: { result: "kept" } });
+    await vi.advanceTimersByTimeAsync(1_250);
+    controller.abort();
+    await settle();
+    expect(run.child.kills).toEqual([]);
+    run.lease.release();
+    const next = await hangingRun(executor);
+    expect(next.child).toBe(run.child);
+    next.lease.release();
+    await executor.close?.();
   });
 });
