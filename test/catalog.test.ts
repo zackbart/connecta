@@ -231,14 +231,17 @@ describe("bounded catalog rendering", () => {
 
   it("refuses an oversized scalar by its length before encoding it", () => {
     const encode = vi.spyOn(TextEncoder.prototype, "encode");
-    const huge = "x".repeat(1_000_000);
-    const result = compactSchema({
-      type: "object",
-      properties: { [huge]: { type: "string" }, value: { type: "string", description: huge } },
-    });
-    expect(result).toContain("/* truncated */");
-    expect(encode.mock.calls.every(([text]) => (text ?? "").length <= 8_192)).toBe(true);
-    encode.mockRestore();
+    try {
+      const huge = "x".repeat(1_000_000);
+      const result = compactSchema({
+        type: "object",
+        properties: { [huge]: { type: "string" }, value: { type: "string", description: huge } },
+      });
+      expect(result).toContain("/* truncated */");
+      expect(encode.mock.calls.every(([text]) => (text ?? "").length <= 8_192)).toBe(true);
+    } finally {
+      encode.mockRestore();
+    }
   });
 
   it("spends the work budget on every const value and unknown keyword value it serializes", () => {
@@ -546,6 +549,15 @@ describe("request-free lexical reuse", () => {
       expect(rankTools(visible, "remove")).toEqual([]);
       expect(rankTools(visible, "ticket").map((match) => match.tool)).toEqual([tools[0]]);
     }
+  });
+  it("ranks a catalog whose only change is a tool title by its new title, not a reused index", () => {
+    const titled = (title: string): ToolDef[] =>
+      catalog().map((tool, position) => (position === 0 ? { ...tool, title } : tool));
+    prepareLexicalCatalog(titled("Ledger export"), "crm:alice:titles");
+    const renamed = titled("Invoice archive");
+    prepareLexicalCatalog(renamed, "crm:alice:titles");
+    expect(rankTools(renamed, "invoice").map((match) => match.tool)).toEqual([renamed[0]]);
+    expect(rankTools(renamed, "ledger")).toEqual([]);
   });
   it("reuses more than four catalogs searched in rotation", () => {
     const partitions = Array.from({ length: 6 }, (_, i) => `rotation:${i}`);

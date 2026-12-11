@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Effect } from "effect";
 import { NODE } from "./fixtures/runtime-tags.js";
 import { Client, InMemoryTransport, specTypeSchemas } from "@modelcontextprotocol/client";
 import { Server, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
@@ -16,22 +17,25 @@ import {
 import { fingerprintSerializedCatalog } from "../src/catalog-fingerprint.js";
 import {
   carryCatalogFreshness,
+  catalogGenerationFor,
   catalogIsFresh,
   catalogStaleness,
   markCatalogFreshness,
+  markCatalogGeneration,
 } from "../src/catalog-freshness.js";
 import { sha256Hex } from "../src/bytes.js";
+import { authCall } from "../src/auth/native.js";
 import { CatalogService } from "../src/catalog-service.js";
 import { CredentialVault } from "../src/credentials.js";
 import { MAX_CATALOG_CHUNK_BYTES } from "../src/catalog-limits.js";
 import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { callerOf } from "../src/connector-caller.js";
-import { d1Storage } from "../src/d1.js";
+import { d1Storage, type D1DatabaseBinding } from "../src/d1.js";
 import { claimDiscoveryProbe, type HealthSlot } from "../src/discovery-health.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { createExecuteTool } from "../src/execute.js";
 import { Registry } from "../src/registry.js";
-import { requestOwner, requestReads } from "../src/runtime/request-scope.js";
+import { RequestScope, requestOwner, requestReads } from "../src/runtime/request-scope.js";
 import { runEdge } from "../src/runtime/run.js";
 import { sqlStorage, type SqlStatement, type SqlDriver } from "../src/storage/sql.js";
 import { sentSecretsForRequest } from "../src/sent-secrets.js";
@@ -61,7 +65,7 @@ afterEach(async () => {
 async function storage(): Promise<KVStorage> {
   return (await database())();
 }
-async function database(onRead?: () => void): Promise<() => KVStorage> {
+async function database(onRead?: (statement: SqlStatement) => void): Promise<() => KVStorage> {
   try {
     const module = "cloudflare:test";
     const { env } = (await import(/* @vite-ignore */ module)) as { env: { STORAGE_DB: D1Database } };
@@ -73,7 +77,7 @@ async function database(onRead?: () => void): Promise<() => KVStorage> {
     closers.push(() => db.close());
     const driver: SqlDriver = {
       async all<Row>({ sql, params }: SqlStatement) {
-        onRead?.();
+        onRead?.({ sql, params });
         return db.prepare(sql).all(...params) as Row[];
       },
       async run({ sql, params }) {
@@ -1709,6 +1713,14 @@ it("keeps catalog freshness on host copies and never on a serialized listing or 
   expect(catalogIsFresh(JSON.parse(JSON.stringify(fresh)) as typeof fresh)).toBe(false);
   expect(catalogIsFresh(structuredClone(fresh))).toBe(false);
   expect(catalogIsFresh([...fresh])).toBe(false);
+  expect(catalogIsFresh(carryCatalogFreshness([...fresh], [...fresh]))).toBe(false);
+});
+
+it("keeps a request's accepted catalog generation beside that request alone", NODE, () => {
+  const alice = {};
+  markCatalogGeneration(alice, "crm", "generation-a");
+  expect(catalogGenerationFor(alice, "crm")).toBe("generation-a");
+  expect(catalogGenerationFor({}, "crm")).toBeUndefined();
 });
 
 it(
@@ -2442,6 +2454,100 @@ describe("stale catalog listing", NODE, () => {
         await publish(next);
       });
       expect(await read(await instance())).toBeDefined();
+    });
+
+    it("INV-5 INV-8: a listing that read one fence lifts only that fence, never one written while it ran", async () => {
+      const store = await storage();
+      const id = `refence_${crypto.randomUUID().replaceAll("-", "")}`;
+      await invalidateCatalogCache(store, id);
+      const instance = async () => {
+        const ctx = { ...connectorContext(store), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["server", cache.cachePartition]) };
+        return { ctx, cache, key, store: cache.responseCacheStore! };
+      };
+      const fence = async () => {
+        const other = await instance();
+        await other.cache.fenceTools(other.ctx, await other.cache.bindListing(other.ctx));
+      };
+      const tools = [{ name: "read", inputSchema: { type: "object" as const } }];
+      const publish = (a: Awaited<ReturnType<typeof instance>>) =>
+        a.store.set(a.key, { value: JSON.stringify({ tools, ttlMs: 60_000 }), expiresAt: Date.now() + 60_000 });
+      const read = (a: Awaited<ReturnType<typeof instance>>) =>
+        a.cache.withListing(a.ctx, () => a.store.get(a.key) as Promise<unknown>);
+      await fence();
+      const running = await instance();
+      await running.cache.withListing(running.ctx, async () => {
+        await running.store.get(running.key);
+        await fence();
+        await publish(running);
+      });
+      expect(await read(await instance())).toBeUndefined();
+    });
+
+    it("INV-5 INV-8: a refusal that lands after an expired catalog was kept withholds it from the timeout fallback", async () => {
+      const store = await storage();
+      const id = `fallback_fence_${crypto.randomUUID().replaceAll("-", "")}`;
+      await invalidateCatalogCache(store, id);
+      const instance = async () => {
+        const ctx = { ...connectorContext(store), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["server", cache.cachePartition]) };
+        return { ctx, cache, key, store: cache.responseCacheStore! };
+      };
+      const tools = [{ name: "read", inputSchema: { type: "object" as const } }];
+      const writer = await instance();
+      await writer.cache.withListing(writer.ctx, async () => {
+        await writer.store.get(writer.key);
+        await writer.store.set(writer.key, {
+          value: JSON.stringify({ tools, ttlMs: 1_000 }),
+          expiresAt: Date.now() + 1_000,
+        });
+      });
+      const time = clock();
+      time.now += 2_000;
+      const fallback = async (refuse: boolean) => {
+        const waiting = await instance();
+        return waiting.cache.withListing(waiting.ctx, async () => {
+          expect(await waiting.store.get(waiting.key)).toBeUndefined();
+          if (refuse) {
+            const other = await instance();
+            await other.cache.fenceTools(other.ctx, await other.cache.bindListing(other.ctx));
+          }
+          return waiting.cache.fallbackTools();
+        });
+      };
+      expect((await fallback(false))?.tools.map((tool) => tool.name)).toEqual(["read"]);
+      expect(await fallback(true)).toBeUndefined();
+    });
+
+    it("INV-5 INV-8: a stale catalog this request already peeked is withheld once another isolate refuses it", async () => {
+      const open = await database();
+      const store = open();
+      const id = `memo_fence_${crypto.randomUUID().replaceAll("-", "")}`;
+      await invalidateCatalogCache(store, id);
+      const instance = async (storage: KVStorage) => {
+        const ctx = { ...connectorContext(storage), requestScope: {} };
+        const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+        const key = { method: "tools/list", partition: JSON.stringify(["", cache.cachePartition]) };
+        return { ctx, cache, key, store: cache.responseCacheStore! };
+      };
+      const tools = [{ name: "read", inputSchema: { type: "object" as const } }];
+      const writer = await instance(store);
+      await writer.cache.withListing(writer.ctx, async () => {
+        await writer.store.get(writer.key);
+        await writer.store.set(writer.key, {
+          value: JSON.stringify({ tools, ttlMs: 1_000 }),
+          expiresAt: Date.now() + 1_000,
+        });
+      });
+      const time = clock();
+      time.now += 2_000;
+      const reader = await instance(store);
+      expect((await reader.cache.peekTools(reader.ctx))?.result.tools.map((tool) => tool.name)).toEqual(["read"]);
+      const isolate = await instance(open());
+      await isolate.cache.fenceTools(isolate.ctx, await isolate.cache.bindListing(isolate.ctx));
+      expect(await reader.cache.peekTools(reader.ctx)).toBeUndefined();
     });
 
     it("INV-10: a pre-connect read or peek of a connector with no stored generation writes nothing", async () => {
@@ -4433,4 +4539,184 @@ it("keeps only the newest 256 catalog slots' chunk hints", { ...NODE, timeout: 3
     return reads - before;
   };
   expect(await readsFor(owners[0]!)).toBe((await readsFor(owners[256]!)) + 1);
+});
+
+it("times a cache read for the request that owns the cache, whichever request calls it", NODE, async () => {
+  const module = "node:sqlite";
+  const { DatabaseSync } = (await import(/* @vite-ignore */ module)) as typeof import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  closers.push(() => db.close());
+  const run = (sql: string, params: unknown[]) => ({
+    meta: { changes: Number(db.prepare(sql).run(...(params as never[])).changes) },
+  });
+  type Statement = ReturnType<D1DatabaseBinding["prepare"]> & { sql: string; params: unknown[] };
+  const statement = (sql: string, params: unknown[] = []): Statement => ({
+    sql,
+    params,
+    bind: (...values: unknown[]) => statement(sql, values),
+    all: async () => ({ results: db.prepare(sql).all(...(params as never[])) }),
+    run: async () => run(sql, params),
+  });
+  const binding: D1DatabaseBinding = {
+    prepare: (sql) => statement(sql),
+    batch: async (list) => (list as Statement[]).map(({ sql, params }) => run(sql, params)),
+  };
+  const store = d1Storage(binding);
+  const traced = (identity: object) => {
+    const records: Array<{ operations: Record<string, { count: number }> }> = [];
+    const finish = startTimingTrace(identity, 1, {
+      ...silentLogger,
+      info: (_message: string, record: unknown) => {
+        records.push(record as (typeof records)[number]);
+      },
+    })!;
+    return () => {
+      finish();
+      return records[0]?.operations["d1.read"]?.count ?? 0;
+    };
+  };
+  const owner = {};
+  const ctx = { ...connectorContext(store), requestScope: owner };
+  attachCatalogCache(ctx, { storage: store, partition: "alice", defaultTtlMs: 60_000, minTtlMs: 0, maxTtlMs: 60_000 });
+  const cache = await catalogClientOptions(
+    ctx,
+    `owner_trace_${crypto.randomUUID().slice(0, 8)}`,
+    "configuration",
+    "grant",
+  );
+  const key = { method: "tools/list", params: "", partition: JSON.stringify(["server", cache.cachePartition]) };
+  const ownerReads = traced(owner);
+  const caller = {};
+  const callerReads = traced(caller);
+  await runEdge(
+    authCall(cache.responseCacheStore!.get, [key], cache.responseCacheStore).pipe(
+      Effect.provideService(RequestScope, requestOwner(caller)),
+    ),
+  );
+  expect(callerReads()).toBe(0);
+  expect(ownerReads()).toBeGreaterThan(0);
+});
+
+it("reads a stored catalog's chunks at most eight to a storage read", NODE, async () => {
+  const chunkReads: number[] = [];
+  const open = await database(({ params }) => {
+    const chunks = params.filter((param) => typeof param === "string" && param.includes(":chunk:")).length;
+    if (chunks) chunkReads.push(chunks);
+  });
+  const store = open();
+  const id = `chunk_batches_${crypto.randomUUID().replaceAll("-", "")}`;
+  const instance = async () => {
+    const ctx = { ...connectorContext(store), requestScope: {} };
+    attachCatalogCache(ctx, {
+      storage: store,
+      partition: "alice",
+      defaultTtlMs: 60_000,
+      minTtlMs: 0,
+      maxTtlMs: 60_000,
+    });
+    const cache = await catalogClientOptions(ctx, id, "configuration", "grant");
+    const key = { method: "tools/list", params: "", partition: JSON.stringify(["server", cache.cachePartition]) };
+    return { ctx, cache, key, store: cache.responseCacheStore! };
+  };
+  const description = "x".repeat(MAX_CATALOG_CHUNK_BYTES * 8 + 100);
+  const writer = await instance();
+  await writer.cache.withListing(writer.ctx, async () => {
+    await writer.store.get(writer.key);
+    await writer.store.set(writer.key, {
+      value: JSON.stringify({ tools: [{ name: "read", description, inputSchema: { type: "object" } }], ttlMs: 60_000 }),
+      expiresAt: Date.now() + 60_000,
+      scope: "private",
+    });
+  });
+  chunkReads.length = 0;
+  const reader = await instance();
+  expect(
+    await reader.cache.withListing(reader.ctx, () => reader.store.get(reader.key) as Promise<unknown>),
+  ).toBeDefined();
+  expect(chunkReads.reduce((total, count) => total + count, 0)).toBeGreaterThanOrEqual(9);
+  expect(Math.max(...chunkReads)).toBeLessThanOrEqual(8);
+});
+
+it(
+  "serves another caller a shared connector's catalog, fresh or stale, only when it was written as public",
+  NODE,
+  async () => {
+    const store = await storage();
+    const id = `shared_slot_${crypto.randomUUID().replaceAll("-", "")}`;
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const open = async (owner: string) => {
+      const ctx = { ...connectorContext(store), requestScope: {} };
+      attachCatalogCache(ctx, {
+        storage: store,
+        partition: owner,
+        sharedPartition: "deployment",
+        defaultTtlMs: 60_000,
+        minTtlMs: 0,
+        maxTtlMs: 60_000,
+      });
+      const cache = await catalogClientOptions(ctx, id, "configuration", "grant", undefined, undefined, "shared");
+      return { ctx, cache };
+    };
+    const key = { method: "tools/list", params: "", partition: JSON.stringify(["", ""]) };
+    const publish = async (cacheScope: "public" | "private") => {
+      const writer = await open("alice");
+      await writer.cache.withListing(writer.ctx, async () => {
+        await writer.cache.responseCacheStore!.get(key);
+        await writer.cache.responseCacheStore!.set(key, {
+          value: JSON.stringify({
+            tools: [{ name: "read", inputSchema: { type: "object" } }],
+            ttlMs: 1_000,
+            cacheScope,
+          }),
+          expiresAt: now + 1_000,
+          scope: cacheScope,
+        });
+      });
+    };
+    const cached = async () => {
+      const reader = await open("bob");
+      return reader.cache.cachedTools(reader.ctx);
+    };
+    const peeked = async () => {
+      const reader = await open("bob");
+      return (await reader.cache.peekTools(reader.ctx))?.result;
+    };
+    await publish("private");
+    expect(await cached()).toBeUndefined();
+    expect(await peeked()).toBeUndefined();
+    now += 2_000;
+    expect(await peeked()).toBeUndefined();
+    await publish("public");
+    expect((await cached())?.tools.map((tool) => tool.name)).toEqual(["read"]);
+    now += 2_000;
+    expect((await peeked())?.tools.map((tool) => tool.name)).toEqual(["read"]);
+  },
+);
+
+it("keeps a listing queued behind one whose waiter was cancelled until the listing ahead finishes", NODE, async () => {
+  const store = await storage();
+  const ctx = { ...connectorContext(store), requestScope: {} };
+  const cache = await catalogClientOptions(ctx, `queue_${crypto.randomUUID().slice(0, 8)}`, "configuration", "grant");
+  const entered: string[] = [];
+  const holding = deferred<void>();
+  const first = cache.withListing(ctx, async () => {
+    entered.push("first");
+    await holding.promise;
+  });
+  const cancel = deferred<void>();
+  const second = runEdge(
+    Effect.raceFirst(
+      authCall<void>(cache.withListing, [ctx, async () => void entered.push("second")], cache),
+      Effect.promise(() => cancel.promise),
+    ),
+  );
+  const third = cache.withListing(ctx, async () => void entered.push("third"));
+  cancel.resolve();
+  await second;
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  expect(entered).toEqual(["first"]);
+  holding.resolve();
+  await Promise.all([first, third]);
+  expect(entered).toEqual(["first", "third"]);
 });
