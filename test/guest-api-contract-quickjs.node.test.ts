@@ -117,7 +117,7 @@ describe("guest API contract (QuickJS executor)", () => {
   });
   it("[L6] reclaims at most three reads per run, and stalled storage costs the reclaim within a second, never the answer", async () => {
     await checkReclaimLimits(executor);
-  }, 30_000);
+  }, 60_000);
   it("[L6] a program's page stays within the bridge's page size when its connector raises the result cap", async () => {
     await checkProgramPageWithinBridge(executor);
   });

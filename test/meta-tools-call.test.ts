@@ -173,6 +173,27 @@ describe("a direct call with no response time left", () => {
     expect(listed).toBe(0);
   });
 
+  it("L3: bounds a call's deadline by the time left before the response ceiling, never the default alone", async () => {
+    const deadlines: Array<number | undefined> = [];
+    const connector = connectorWith({
+      id: "tracker",
+      kind: "api",
+      tools: [{ name: "get", annotations: { readOnlyHint: true } }],
+      call: async (_name, _args, ctx) => {
+        deadlines.push(ctx.timeoutMs);
+        return { ok: true };
+      },
+    });
+    const tools = createMetaTools(makeRegistry([connector]), BASE, {
+      responseCeilingMs: 1_500,
+      defaultToolTimeoutMs: 60_000,
+    });
+    const out = await tools.callTool({ address: "tracker.get", args: {} });
+    expect(out.isError).toBeFalsy();
+    expect(deadlines).toHaveLength(1);
+    expect(deadlines[0]).toBeLessThanOrEqual(1_500);
+  });
+
   it("L3: one with time left still runs", async () => {
     const { calls, registry } = world();
     const tools = createMetaTools(registry, BASE, {
@@ -700,6 +721,17 @@ describe("connecta.result offset validation and alignment", () => {
     const page = pageOf(await mt.readResult({ id: resultId, offset: EMOJI_START, maxBytes: 1 }));
     expect(page).toMatchObject({ offset: EMOJI_START, text: "😀", nextOffset: EMOJI_START + 4 });
   });
+
+  it("pages narrower than a character still reassemble the result with no character served twice", async () => {
+    const { mt, resultId } = await stashEmoji();
+    const texts: string[] = [];
+    for (let page = 0; page < 20; page++) {
+      const served = pageOf(await mt.readResult({ id: resultId, page, maxBytes: 1 }));
+      texts.push(served.text);
+      if (served.nextOffset === undefined) break;
+    }
+    expect(texts.join("")).toBe(EMOJI_FULL);
+  });
 });
 
 describe("result handling never repeats a completed call; refusal names and permits stay bounded", () => {
@@ -1082,6 +1114,7 @@ describe("bounded result stash", () => {
 
   it("INV-7: answers a page cancelled during its storage read as cancelled, even when the read then finds nothing", async () => {
     let hold: Promise<void> | undefined;
+    let entered: (() => void) | undefined;
     const inner = memoryStorage();
     const storage = new Proxy(inner, {
       get(target, name, receiver) {
@@ -1089,6 +1122,7 @@ describe("bounded result stash", () => {
         if (name !== "get" || typeof member !== "function") return member;
         return async (key: string) => {
           const value = (await Reflect.apply(member, target, [key])) as unknown;
+          entered?.();
           if (hold) await hold;
           return value;
         };
@@ -1112,9 +1146,10 @@ describe("bounded result stash", () => {
     for (const id of [resultId, "00000000-0000-4000-8000-000000000000"]) {
       let release!: () => void;
       hold = new Promise((resolve) => (release = resolve));
+      const reading = new Promise<void>((resolve) => (entered = resolve));
       const cancel = new AbortController();
       const page = mt.readResult({ id, offset: 0 }, { signal: cancel.signal });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await reading;
       cancel.abort(new Error("caller left"));
       release();
       await expect(page, id).rejects.toThrow("caller left");

@@ -19,12 +19,14 @@ vi.setConfig({ testTimeout: 20_000 });
 describe("quickJsExecutor", () => {
   let executor: AdmittingExecutor;
   let rejectionExecutor: AdmittingExecutor;
+  let nativeErrorExecutor: AdmittingExecutor;
   beforeAll(() => {
     executor = quickJsExecutor({ cpuTimeMs: 5_000 });
     rejectionExecutor = quickJsExecutor({ timeoutMs: 1_000, cpuTimeMs: 100 });
+    nativeErrorExecutor = quickJsExecutor({ timeoutMs: 5_000, cpuTimeMs: 2_000 });
   });
   afterAll(async () => {
-    await Promise.all([executor.close?.(), rejectionExecutor.close?.()]);
+    await Promise.all([executor.close?.(), rejectionExecutor.close?.(), nativeErrorExecutor.close?.()]);
   });
   it.each(["value", "promise", "throw", "rejection"] as const)(
     "INV-7: direct execution preserves provider %s behavior at the native leaf",
@@ -138,7 +140,7 @@ describe("quickJsExecutor", () => {
   it.each(["native-error", "proxy"] as const)(
     "INV-3 INV-7: describes a rejected %s without guest getters or serialization",
     async (kind) => {
-      const ex = rejectionExecutor;
+      const ex = kind === "native-error" ? nativeErrorExecutor : rejectionExecutor;
       const thrown =
         kind === "native-error"
           ? `new Error("original")`

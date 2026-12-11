@@ -314,6 +314,25 @@ describe("repairing error envelopes", () => {
       expect(error.retry).toContain("notes.find");
       expect(JSON.stringify(error)).not.toMatch(/sentinel/);
     }
+    const schemaless = makeRegistry([
+      connectorWith({
+        id: "notes",
+        kind: "api",
+        tools: [{ name: "find", annotations: { readOnlyHint: true } }],
+        call: async () => {
+          throw new ConnectorCallError("invalid_args", "Bad.", {
+            validation: { issues: [{ path: "/query", expected: "a string" }], example: args },
+          });
+        },
+      }),
+    ]);
+    const unpublished = await new InvocationService(schemaless, new CatalogService(schemaless, BASE)).invoke(
+      "notes.find",
+      args,
+      { source: "call_tool", readOnly: false },
+    );
+    expect(unpublished.ok).toBe(false);
+    expect(JSON.stringify(unpublished)).not.toMatch(/sentinel/);
     expect(schemaExample({ type: "object", required: ["id"], properties: { id: { type: "string" } } }).example).toEqual(
       { id: "<id>" },
     );
