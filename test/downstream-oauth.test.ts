@@ -90,6 +90,38 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function claimedCodeExchange() {
+  const backing = memoryStorage();
+  const publisher = provider(backing);
+  await publisher.saveDiscoveryState({
+    authorizationServerUrl: ISSUER,
+    authorizationServerMetadata: {
+      issuer: ISSUER,
+      authorization_endpoint: `${ISSUER}/authorize`,
+      token_endpoint: `${ISSUER}/token`,
+      response_types_supported: ["code"],
+    },
+  });
+  await publisher.saveClientInformation(client, ctxA);
+  const { state } = await publish(publisher, "secret-verifier");
+  const sending: { onRecheckRead?: () => unknown } = {};
+  let grantReads: number | undefined;
+  const storage: KVStorage = {
+    ...backing,
+    get: async (key) => {
+      if (grantReads !== undefined && key === GRANT && ++grantReads === 2) await sending.onRecheckRead?.();
+      return backing.get(key);
+    },
+  };
+  const reader = provider(storage);
+  expect(await reader.verifyState(state)).toBe(true);
+  reader.validateCallbackIssuer(ISSUER);
+  await reader.bindFlow();
+  await reader.claimCodeExchange();
+  grantReads = 0;
+  return { backing, reader, sending };
+}
+
 describe("KvOAuthProvider over memoryStorage", () => {
   it("persists discovery state across OAuth callback request scopes", async () => {
     const storage = memoryStorage();
@@ -718,37 +750,28 @@ describe("KvOAuthProvider sealed state", () => {
   });
 
   it("sends no code exchange when the grant changes while its record is being opened", async () => {
-    const backing = memoryStorage();
-    const publisher = provider(backing);
-    await publisher.saveDiscoveryState({
-      authorizationServerUrl: ISSUER,
-      authorizationServerMetadata: {
-        issuer: ISSUER,
-        authorization_endpoint: `${ISSUER}/authorize`,
-        token_endpoint: `${ISSUER}/token`,
-        response_types_supported: ["code"],
-      },
-    });
-    await publisher.saveClientInformation(client, ctxA);
-    const { state } = await publish(publisher, "secret-verifier");
-    let grantReads: number | undefined;
-    const storage: KVStorage = {
-      ...backing,
-      get: async (key) => {
-        if (grantReads !== undefined && key === GRANT && ++grantReads === 2)
-          await provider(backing).saveTokens(tokens, ctxA);
-        return backing.get(key);
-      },
-    };
-    const reader = provider(storage);
-    expect(await reader.verifyState(state)).toBe(true);
-    reader.validateCallbackIssuer(ISSUER);
-    await reader.bindFlow();
-    await reader.claimCodeExchange();
+    const { backing, reader, sending } = await claimedCodeExchange();
     const send = vi.fn(async () => new Response(JSON.stringify(tokens)));
-    grantReads = 0;
+    sending.onRecheckRead = () => provider(backing).saveTokens(tokens, ctxA);
     expectSuperseded(await rejection(reader.dispatchCodeExchange(send)));
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("sends a code exchange in the same reaction that rechecked its grant, before any other task runs", async () => {
+    const { reader, sending } = await claimedCodeExchange();
+    let otherTaskRan = false;
+    const sentAfterOtherTask: boolean[] = [];
+    sending.onRecheckRead = () => {
+      setTimeout(() => {
+        otherTaskRan = true;
+      }, 0);
+    };
+    const send = vi.fn(async () => {
+      sentAfterOtherTask.push(otherTaskRan);
+      return new Response(JSON.stringify(tokens));
+    });
+    await reader.dispatchCodeExchange(send);
+    expect(sentAfterOtherTask).toEqual([false]);
   });
 
   it("does not open a sealed verifier moved into the record slot, or a record into the verifier slot", async () => {
