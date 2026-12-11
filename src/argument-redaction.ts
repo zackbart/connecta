@@ -82,7 +82,18 @@ const COMPILED_KEYWORD_SET = new Set(COMPILED_KEYWORDS);
 const IN_PLACE_SUBSCHEMA_KEYWORDS = ["not", "if", "then", "else", "propertyNames"];
 
 const SCHEMA_EXAMPLE_KEYWORDS = new Set(["examples", "default"]);
-const SCHEMA_NAME_KEYWORDS = new Set(["required", "dependentRequired", "$ref", "enum", "const"]);
+const SCHEMA_NAME_KEYWORDS = new Set([
+  "required",
+  "dependentRequired",
+  "$ref",
+  "$dynamicRef",
+  "$id",
+  "$anchor",
+  "$dynamicAnchor",
+  "enum",
+  "const",
+  "x-mcp-header",
+]);
 type NamePlace = "schema" | "names" | "verbatim";
 
 function namePlace(place: NamePlace, key: string, child: unknown): NamePlace {
@@ -94,8 +105,9 @@ function namePlace(place: NamePlace, key: string, child: unknown): NamePlace {
 
 /** Whether `served` keeps every name of `listed` that a caller sends back or a reference
  * resolves: each object key outside `examples` and `default` values, and every `required`,
- * `dependentRequired` and `dependencies` entry, `$ref`, `enum` and `const` value. Other
- * strings, such as `description`, `title` and `pattern`, are not names. */
+ * `dependentRequired` and `dependencies` entry, `$ref`, `$dynamicRef`, `$id`, `$anchor`,
+ * `$dynamicAnchor`, `enum`, `const` and `x-mcp-header` value. Other strings, such as
+ * `description`, `title` and `pattern`, are not names. */
 export function schemaNamesKept(listed: unknown, served: unknown): boolean {
   const pending: [unknown, unknown, NamePlace][] = [[listed, served, "schema"]];
   for (let next = pending.pop(); next; next = pending.pop()) {

@@ -2095,37 +2095,38 @@ describe("stored catalog reads", NODE, () => {
       expect(leaks(stale)).toEqual([]);
     },
   );
-  it("INV-5 INV-8: a stored tool whose property name becomes a credential's echo is refused, current, stale and peeked", async () => {
-    const later = "Lz9QwR4tXk2MvBsk7Yp3Nc8Hd5Jf";
-    const f = await fixture({
-      ttl: 1_000,
-      inputSchema: { type: "object", properties: { [`q_${later}`]: { type: "string" } }, required: [`q_${later}`] },
-    });
-    const time = clock();
-    const root = f.registry();
-    expect((await f.read(root)).map((tool) => tool.inputSchema)).toEqual([
-      { type: "object", properties: { [`q_${later}`]: { type: "string" } }, required: [`q_${later}`] },
-    ]);
-    const requestScope = {};
-    const browse = (service: CatalogService) => service.search({ query: "" });
-    const first = await f.discover(f.viewFor(root), browse, { requestScope });
-    expect(first.entries.map((entry) => entry.tool.name)).toEqual(["read"]);
-    const peek = await f.viewFor(root).peekCatalog(f.id, BASE, requestScope);
-    sentSecretsForRequest(requestScope).add(later);
-    expect(() => peek!.tools()).toThrow(ConnectorCallError);
-    expect(await f.viewFor(root).peekCatalog(f.id, BASE, requestScope)).toBeUndefined();
-    const echoes = (value: unknown) =>
-      JSON.stringify(value).includes(later.slice(0, 8)) || JSON.stringify(value).includes("[redacted]");
-    const current = await f.discover(f.viewFor(root), browse, { requestScope });
-    expect(current.entries).toEqual([]);
-    expect(echoes(current)).toBe(false);
-    time.now += 2_000;
-    f.mode("stalled");
-    const stale = await f.discover(f.viewFor(root), browse, { requestScope });
-    expect(stale.entries).toEqual([]);
-    expect(stale.catalogErrors[0]?.stale).toBeUndefined();
-    expect(echoes(stale)).toBe(false);
-  });
+  const later = "Lz9QwR4tXk2MvBsk7Yp3Nc8Hd5Jf";
+  it.each([
+    ["property name", { type: "object", properties: { [`q_${later}`]: { type: "string" } }, required: [`q_${later}`] }],
+    ["header declaration", { type: "object", properties: { q: { type: "string", "x-mcp-header": `X-Q-${later}` } } }],
+  ])(
+    "INV-5 INV-8: a stored tool whose %s becomes a credential's echo is refused, current, stale and peeked",
+    async (_name, inputSchema) => {
+      const f = await fixture({ ttl: 1_000, inputSchema });
+      const time = clock();
+      const root = f.registry();
+      expect((await f.read(root)).map((tool) => tool.inputSchema)).toEqual([inputSchema]);
+      const requestScope = {};
+      const browse = (service: CatalogService) => service.search({ query: "" });
+      const first = await f.discover(f.viewFor(root), browse, { requestScope });
+      expect(first.entries.map((entry) => entry.tool.name)).toEqual(["read"]);
+      const peek = await f.viewFor(root).peekCatalog(f.id, BASE, requestScope);
+      sentSecretsForRequest(requestScope).add(later);
+      expect(() => peek!.tools()).toThrow(ConnectorCallError);
+      expect(await f.viewFor(root).peekCatalog(f.id, BASE, requestScope)).toBeUndefined();
+      const echoes = (value: unknown) =>
+        JSON.stringify(value).includes(later.slice(0, 8)) || JSON.stringify(value).includes("[redacted]");
+      const current = await f.discover(f.viewFor(root), browse, { requestScope });
+      expect(current.entries).toEqual([]);
+      expect(echoes(current)).toBe(false);
+      time.now += 2_000;
+      f.mode("stalled");
+      const stale = await f.discover(f.viewFor(root), browse, { requestScope });
+      expect(stale.entries).toEqual([]);
+      expect(stale.catalogErrors[0]?.stale).toBeUndefined();
+      expect(echoes(stale)).toBe(false);
+    },
+  );
 });
 
 describe("tool schema names at catalog intake", NODE, () => {
@@ -2210,6 +2211,14 @@ describe("tool schema names at catalog intake", NODE, () => {
     ["an enum value", (name) => ({ type: "object", properties: { q: { enum: ["a", name] } } })],
     ["a const value", (name) => ({ type: "object", properties: { q: { const: name } } })],
     [
+      "an x-mcp-header value",
+      (name) => ({ type: "object", properties: { q: { type: "string", "x-mcp-header": `X-${name}` } } }),
+    ],
+    ["an $id value", (name) => ({ type: "object", $defs: { q: { $id: `${name}.json`, type: "string" } } })],
+    ["an $anchor value", (name) => ({ type: "object", $defs: { q: { $anchor: name, type: "string" } } })],
+    ["a $dynamicAnchor value", (name) => ({ type: "object", $defs: { q: { $dynamicAnchor: name, type: "string" } } })],
+    ["a $dynamicRef value", (name) => ({ type: "object", properties: { q: { $dynamicRef: `#${name}` } } })],
+    [
       "one of two property names served alike",
       (name) => ({
         type: "object",
@@ -2269,6 +2278,7 @@ describe("tool schema names at catalog intake", NODE, () => {
           q: { type: "string", description: `Query ${SECRET}`, examples: [SECRET], default: `q_${SECRET}` },
           mode: { enum: ["a", "b"], title: `${SECRET.slice(-16)} mode` },
           filter: { type: "object", default: { [`k_${SECRET}`]: true }, examples: [{ [SECRET]: 1 }] },
+          const: { type: "string", description: `Fixed ${SECRET}` },
         },
         required: ["q"],
       },
@@ -2282,6 +2292,7 @@ describe("tool schema names at catalog intake", NODE, () => {
         q: { type: "string", description: "Query [redacted]", examples: ["[redacted]"], default: "q_[redacted]" },
         mode: { enum: ["a", "b"], title: "[redacted] mode" },
         filter: { type: "object", default: { "k_[redacted]": true }, examples: [{ "[redacted]": 1 }] },
+        const: { type: "string", description: "Fixed [redacted]" },
       },
       required: ["q"],
     };
