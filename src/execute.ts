@@ -93,37 +93,16 @@ import {
 import type { ConnectorInventoryFacts } from "./skills.js";
 import type { AdmittingExecutor, ExecuteResult, Executor, ExecutorLease, ExecutorProvider, Logger } from "./types.js";
 
-/** Keep one model-written program from amplifying into an unbounded fan-out. */
 const EXECUTE_MAX_HOST_CALLS = CONFIG_DEFAULTS.execute.maxHostCalls;
 const EXECUTE_HOST_CALL_TIMEOUT_MS = CONFIG_DEFAULTS.execute.hostCallTimeoutMs;
-/** Above every program in the recorded evals, below the QuickJS IPC ceiling. */
 const EXECUTE_MAX_CODE_BYTES = 64 * 1024;
 const MAX_LOGGED_ADDRESS_BYTES = 256;
-/** All of one run's stash reclaim, in milliseconds of waiting on storage. */
 const RECLAIM_BUDGET_MS = 1_000;
-/**
- * Reclaims per run. Each freed slot lets another read stash and page again, so unbounded
- * reclaim keeps a program spending storage queries that a full stash would have ended.
- */
 const RECLAIM_MAX_PER_RUN = 3;
-/**
- * The outer ceiling on one execution. It sits above both executors' own
- * deadlines (QuickJS 30s, the Dynamic Worker 60s), so a healthy executor
- * always reports its own timeout first and this fires only for one that
- * never settles at all.
- */
 const EXECUTE_WATCHDOG_MS = CONFIG_DEFAULTS.execute.watchdogMs;
-/**
- * How long before a deadline a program's reads stop: the time the guest gets
- * to receive their `timeout` and return what it has.
- */
 const READ_DEADLINE_MARGIN_MS = 1_000;
 const readMarginMs = (deadlineMs: number) => Math.min(READ_DEADLINE_MARGIN_MS, Math.floor(deadlineMs / 10));
 
-/**
- * When a run's reads stop: before the executor's deadline, measured from now,
- * and before the response ceiling, which queueing may already have spent.
- */
 function readDeadlineAt(executor: Executor, ceiling: ResponseCeiling): number {
   const beforeCeiling = ceiling.at - readMarginMs(ceiling.ms);
   const { deadlineMs } = executor;
@@ -131,7 +110,6 @@ function readDeadlineAt(executor: Executor, ceiling: ResponseCeiling): number {
   return Math.min(beforeCeiling, Date.now() + deadlineMs - readMarginMs(deadlineMs));
 }
 
-/** The least time before reads stop that a run's downstream call is sent with. */
 function runDispatchFloorMs(executor: Executor, ceiling: ResponseCeiling): number {
   return dispatchFloorMs(Math.min(executor.deadlineMs ?? ceiling.ms, ceiling.ms));
 }
@@ -141,22 +119,14 @@ type ProgramRoute = "execute_code" | typeof READ_PROGRAM_SOURCE;
 const programRoute = (readProgram: boolean | undefined): ProgramRoute =>
   readProgram ? READ_PROGRAM_SOURCE : "execute_code";
 
-/** The time by which a request must have its answer, counted from its arrival (`execute.watchdogMs`). */
 interface ResponseCeiling {
-  /** The program tool whose request this ceiling bounds; its messages name it. */
   route: ProgramRoute;
   ms: number;
   at: number;
   startedAt: number;
-  /**
-   * The absolute deadline for work after the run that may still hold its
-   * response, such as storing what it leaves for recovery. Past `at`, because a
-   * run the ceiling ended has this to do too; still short of the client's limit.
-   */
   answerBy: number;
 }
 
-/** Past the ceiling, room to store what a run leaves behind. Default 57 s against a 60 s client. */
 const RESPONSE_STORAGE_MARGIN_MS = 2_000;
 
 function responseCeiling(route: ProgramRoute, startedAt: number, ms: number): ResponseCeiling {
@@ -164,7 +134,6 @@ function responseCeiling(route: ProgramRoute, startedAt: number, ms: number): Re
   return { route, ms, at, startedAt, answerBy: at + Math.min(RESPONSE_STORAGE_MARGIN_MS, Math.floor(ms / 10)) };
 }
 
-/** Refuse a run with no time left to start. Nothing has run, so running it again is safe. */
 const startable = (ceiling: ResponseCeiling): Effect.Effect<void, InvocationFailure> =>
   Effect.suspend(() => {
     const elapsedMs = Date.now() - ceiling.startedAt;
@@ -218,8 +187,6 @@ class ExecuteDiagnostics {
   executorWallMs = 0;
   private emitted?: { count: number; bytes: number };
 
-  /** Numbers only, per R8 — and only once something was emitted, so a
-   * non-emitting run's diagnostics stay byte-for-byte what they were. */
   recordEmitted(count: number, bytes: number): void {
     if (count > 0) this.emitted = { count, bytes };
   }
@@ -302,19 +269,8 @@ class ExecuteDiagnostics {
   }
 }
 
-/**
- * Guest-authored blocks exclude pointers (INV-3). Native call blocks are
- * retained on the host and forwarded only through request-local references.
- */
-
 const EMIT_SHAPE_HINT = '{ type: "text", text } or { type: "image" | "audio", data (base64), mimeType }';
 
-/**
- * Strict M1 validation: required fields present and string-valued, nothing
- * else — no `annotations`, no `_meta`, no sugar forms. Rejected rather than
- * stripped, because silently deleting fields would deliver something the
- * program did not ask to emit.
- */
 function requireEmittedBlock(raw: unknown): GuestBlock {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw guestFailure("invalid_args", `connecta.emit accepts exactly one content block: ${EMIT_SHAPE_HINT}`);
@@ -365,8 +321,6 @@ function requireEmittedBlock(raw: unknown): GuestBlock {
       );
     }
     const data = block.data as string;
-    // RFC 4648 alphabet, complete quads and canonical padding, including zero
-    // pad bits. Decode only the last quad; validation does not copy the image.
     if (
       !data.length ||
       !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data) ||
@@ -417,8 +371,6 @@ export class EmitCollector {
         );
       }
       textChars += block.type === "text" ? serialized.length : 0;
-      // Embedded resource text shares the result cap too; binary blobs use
-      // the transport budget, just like images and audio.
       if (block.type === "resource" && "text" in block.resource) textChars += serialized.length;
       if (textChars > this.maxResultChars - 512) {
         throw guestFailure(
@@ -436,14 +388,11 @@ export class EmitCollector {
   }
 }
 
-/** Bound both JSON size and object amplification before retaining native blocks. */
 class NativePresentationLimit extends Error {}
 
 function boundedNativeValue<T>(value: T, maxBytes: number, copy: boolean): { value: T; bytes: number } {
   let bytes = 0;
   let nodes = 0;
-  // Empty objects cost only two JSON bytes but much more heap. Derive the
-  // allocation ceiling from the transport budget, with a fixed stack ceiling.
   const maxNodes = Math.floor(Math.min(maxBytes, PROGRAM_RESULT_INLINE_BYTES) / 32);
   const active = new Set<object>();
   const charge = (size: number) => {
@@ -451,8 +400,6 @@ function boundedNativeValue<T>(value: T, maxBytes: number, copy: boolean): { val
     if (bytes > maxBytes) throw new NativePresentationLimit();
   };
   const string = (text: string) => {
-    // Count JSON escapes and UTF-8 directly, without allocating a potentially
-    // six-times-larger escaped string or byte buffer just to reject it.
     if (text.length > maxBytes - bytes) throw new NativePresentationLimit();
     charge(2);
     for (let i = 0; i < text.length; i++) {
@@ -526,7 +473,6 @@ function boundedNativeValue<T>(value: T, maxBytes: number, copy: boolean): { val
   return { value: visit(value, 0) as T, bytes };
 }
 
-/** A positive whole-number budget, or the default when the value is unusable. */
 function resolveBudget(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.trunc(value) : fallback;
 }
@@ -536,8 +482,6 @@ function serializedDiagnosticBytes(value: unknown): number {
     const text = JSON.stringify(value);
     return text === undefined ? 0 : diagnosticsEncoder.encode(text).byteLength;
   } catch {
-    // The executor's normal result guard owns the error. Diagnostics must
-    // never turn measurement into a second failure path.
     return 0;
   }
 }
@@ -550,20 +494,12 @@ function guestFailure(code: string, message: string, retryable = false): Invocat
   );
 }
 
-/**
- * E1/X11: bound typed host failure metadata, including JSON escapes, before transport.
- * The guest keeps this text, and may return it after a later call registers a credential it
- * holds, so the message is cut between tokens.
- * Keep optional recovery whole: clipping an address or echoed args could turn
- * recovery into a different call. Oversized metadata is omitted instead.
- */
 function boundedGuestFailure(failure: InvocationFailure): InvocationFailure {
   let details: CallErrorDetails = {
     ...failure.details,
     code: clipSerialized(failure.details.code, 128),
     message: clipSerialized(failure.details.message, 2_000),
   };
-  // Keep typed metadata below the executor bridge bound.
   if (JSON.stringify(details).length > 3_700) {
     details = {
       code: details.code,
@@ -596,58 +532,36 @@ export async function buildSandboxProviders(
 }
 
 interface SandboxLimits {
-  /** Route names for text the program's calls write: the request's surface. */
   routes?: AgentRouteNames | undefined;
-  /** A read-only program on a writable endpoint: refuse write-like calls, mark them in discovery. */
   readProgram?: boolean | undefined;
-  /** Names paging and other read follow-ups from a program, whichever program route it ran on. */
   followUpRoutes?: AgentRouteNames | undefined;
   resultDependencies?: ProgramResultDependency[];
   sentSecrets?: SentSecrets;
   defaultToolTimeoutMs?: number | undefined;
   programDeadlineAt?: number | undefined;
-  /** When reads stop, shortly before the executor's own deadline. Writes are exempt (W9). */
   readDeadlineAt?: number | undefined;
-  /** No downstream call is sent with less than this left before reads stop. Default 0. */
   dispatchFloorMs?: number | undefined;
   signal?: AbortSignal | undefined;
   hostCalls?: HostCalls | undefined;
   maxHostCalls?: number | undefined;
   hostCallTimeoutMs?: number | undefined;
   discoveryConcurrency?: number | undefined;
-  /** Per-connector deadline for in-program catalog probes. Default 30_000. */
   probeTimeoutMs?: number | undefined;
-  /** Terminal host refusal, never delivered as a guest rejection. */
   onHostCallBudgetExceeded?: ((failure: InvocationFailure) => void) | undefined;
   diagnostics?: ExecuteDiagnostics | undefined;
-  /**
-   * Where `connecta.emit` collects. The handler that will deliver the
-   * blocks owns it; without one, emit fails loudly rather than accept
-   * blocks nobody will ever return.
-   */
   emitCollector?: EmitCollector | undefined;
-  /** Runtime-owned tail for stale catalog refreshes. */
   defer?: DeferredWork | undefined;
-  /** The endpoint refuses every write. Resolved by the host route; default writable. */
   readOnly?: boolean | undefined;
-  /** Writes one program may send on a writable endpoint. Default 10. */
   maxWrites?: number | undefined;
-  /** The program's writes, for close and drain. */
   programWrites?: ProgramWrites | undefined;
-  /** What `connecta.result(id, { all: true })` delivers. */
   readBytes?: number | undefined;
-  /** The run's read bytes held for transfer, closed with the run; past its limit reads stash. */
   transferMemory: TransferMemory;
-  /** Cancel calls still resolving or waiting for admission at run end. */
   dispatchController?: AbortController | undefined;
-  /** Set when a program read a result field off an unawaited host call. */
   unawaited?: { read: boolean } | undefined;
-  /** The run's retained results, which it seals when it ends. */
   heldResults?: HeldResults | undefined;
   programCalls?: ProgramCalls | undefined;
 }
 
-/** Numeric accounting only; no addresses, arguments, or results. */
 class HostCallBudgetExceeded extends InvocationFailure {
   constructor(
     readonly hostCalls: {
@@ -695,7 +609,6 @@ interface Sending {
 
 type GuestOperation = (...args: unknown[]) => Effect.Effect<unknown, unknown>;
 
-/** The host implementation of each registry function; a missing or extra binding fails typecheck. */
 type GuestBindings = {
   [F in GuestFunctionSpec as F["name"]]: F["budget"] extends "once" ? () => void : GuestOperation;
 };
@@ -716,16 +629,6 @@ function nativeDirectStep(error: CallErrorDetails, resolved: ResolvedCatalogTool
   );
 }
 
-/**
- * The `connecta` provider for one execution.
- *
- * Building it is synchronous and loads nothing. Each function is a Promise
- * edge the executor awaits, and behind it one host call is one fiber: spend
- * the budget, do the operation, and retain a typed failure for the
- * executor bridge to rebuild inside the guest. Nothing is shared between those fibers
- * but the budget counters and this request's catalog. Budget exhaustion ends
- * the whole run, including calls the program never awaits.
- */
 function sandboxProvider(
   registry: RegistryView,
   baseUrl: string,
@@ -734,8 +637,6 @@ function sandboxProvider(
   requestScope: object = {},
 ): ExecutorProvider {
   const sentSecrets = sentSecretsForRequest(requestScope, limits.sentSecrets);
-  // All host calls made by one execute_code invocation share a downstream
-  // connection, while a later invocation receives a fresh request scope.
   const hostAccessSignal = limits.dispatchController
     ? AbortSignal.any([limits.dispatchController.signal, ...(limits.signal ? [limits.signal] : [])])
     : limits.signal;
@@ -743,7 +644,6 @@ function sandboxProvider(
     requestScope,
     requestSignal: hostAccessSignal,
     readOnly: limits.readOnly,
-    // A program that just missed an address cannot call search_tools.
     searchRoute: "connecta.search",
     markUncallableWrites: limits.readProgram,
     concurrency: limits.discoveryConcurrency,
@@ -756,15 +656,10 @@ function sandboxProvider(
   const maxHostCalls = Math.max(1, Math.trunc(limits.maxHostCalls ?? EXECUTE_MAX_HOST_CALLS));
   const hostCallTimeoutMs = Math.max(1, Math.trunc(limits.hostCallTimeoutMs ?? EXECUTE_HOST_CALL_TIMEOUT_MS));
   const { signal, diagnostics, programWrites } = limits;
-  /** The part of `requestedMs` left before reads stop; never below one tick. */
   const readBudget = (requestedMs: number) =>
     Math.min(requestedMs, Math.max(1, (limits.readDeadlineAt ?? Infinity) - Date.now()));
-  // With no more than this left, a call could not finish one round trip before
-  // reads stop: it is refused unsent instead of dispatched on the last tick (L3).
   const floorMs = Math.max(1, Math.trunc(limits.dispatchFloorMs ?? 0));
-  /** The run's time is spent for downstream calls: no more than the floor is left. */
   const outOfTime = (at = limits.readDeadlineAt) => at !== undefined && Date.now() >= at - floorMs;
-  /** A call refused unsent because the run is out of time, and what the program does next. */
   const outOfTimeRefusal = (operation: string, stage: string, at = limits.readDeadlineAt): CallErrorDetails => {
     const remainingMs = Math.max(0, (at ?? Date.now()) - Date.now());
     return {
@@ -779,21 +674,14 @@ function sandboxProvider(
   let emitAttempts = 0;
   const maxEmitAttempts =
     Math.max(EXECUTE_MAX_EMITTED_BLOCKS, limits.emitCollector?.maxBlocks ?? EXECUTE_MAX_EMITTED_BLOCKS) * 4;
-  // A rejected bridge promise is catchable in both sandboxes. End the host
-  // run instead and leave that bridge pending: an awaiting guest cannot catch
-  // the refusal and loop. Later calls, including emit, lose host access too.
   const stopped = new Promise<never>((_resolve, reject) => {
     const ended = () => reject(new Error("The host run ended."));
     if (signal?.aborted) ended();
     else signal?.addEventListener("abort", ended, { once: true });
   });
-  // Stay pending until the lease has disposed the sandbox, then settle the
-  // abandoned host RPC waits without retaining request resources forever.
   stopped.catch(() => {});
   const maxWrites = resolveBudget(limits.maxWrites, DEFAULT_MAX_WRITES);
   let writes = 0;
-  // `reclaim` marks a read's stash only this transfer can name, because the guest never saw
-  // its handle. A guest-supplied id stays readable until it expires; a write's stash expires too.
   const readBytes = limits.readBytes ?? PROGRAM_RESULT_READ_BYTES;
   const transfers = new Map<string, StashTransfer | MemoryTransfer>();
   const memoryHandles = new WeakMap<ProgramResultHandle, string>();
@@ -855,8 +743,6 @@ function sandboxProvider(
     }
     return value;
   };
-  // Slow storage may cost a run its reclaim, never its answer: all of a run's reclaim shares
-  // this much time, and once it's spent the rest of the run's entries just wait to expire.
   let reclaimLeftMs = RECLAIM_BUDGET_MS;
   let reclaimsLeft = RECLAIM_MAX_PER_RUN;
   const reclaim = (id: string, totalBytes: number) =>
@@ -875,7 +761,6 @@ function sandboxProvider(
       );
     });
   const dispatchDeadlineAt = limits.readDeadlineAt ?? limits.programDeadlineAt;
-  /** Budget and account for writes a writable endpoint admits. */
   const invocationContext = (
     sending: Sending,
     timeoutMs: number,
@@ -886,14 +771,12 @@ function sandboxProvider(
     sentSecrets,
     timeoutMs,
     writeTimeoutMs,
-    // Nothing resolves: a call's classification would cost time the run no longer has.
     ...(refusal ? { refusal } : {}),
     ...(limits.routes ? { routes: limits.routes } : {}),
     ...(signal !== undefined ? { requestSignal: signal } : {}),
     ...(limits.dispatchController ? { dispatchSignal: limits.dispatchController.signal } : {}),
     ...(dispatchDeadlineAt !== undefined
       ? {
-          // Past the gate's time, a call's answer could not reach the program either.
           dispatchDeadline: {
             at: dispatchDeadlineAt - floorMs,
             refusal: (address: string) => outOfTimeRefusal(address, "dispatch gate", dispatchDeadlineAt),
@@ -905,8 +788,6 @@ function sandboxProvider(
     processResult: authMethod(
       (value: unknown, resolved: ResolvedCatalogTool, secrets: SentSecrets, format: "json" | "text", raw: unknown) =>
         Effect.gen(function* () {
-          // Dispatch succeeded before presentation began. Cancellation of paging
-          // cannot turn this completed write into an unknown or failed write.
           sending.settle?.("ok");
           const write = resolved.definition.classification !== "read";
           const page = (data: unknown, valueFormat: "json" | "text", wireBytes?: number, keep?: KeepTransfer) =>
@@ -967,8 +848,6 @@ function sandboxProvider(
                 ? "structuredContent"
                 : undefined
             : undefined;
-          // Preserve #788 before even inspecting presentation. Paging serializes
-          // the structured value synchronously; no native metadata is visited.
           if (
             dataKey !== undefined &&
             diagnosticsEncoder.encode(JSON.stringify(value)).byteLength > PROGRAM_RESULT_INLINE_BYTES
@@ -992,8 +871,6 @@ function sandboxProvider(
           let snapshot: Record<string, unknown>;
           let retained: GuestNativeBlock[] | undefined;
           try {
-            // Oversized but bounded envelopes may still use the existing stash.
-            // Measure without copying them; only inline native blocks are retained.
             const measured = boundedNativeValue(
               envelope,
               Math.max(EXECUTE_MAX_EMITTED_BYTES, limits.emitCollector?.maxBytes ?? 0),
@@ -1012,9 +889,6 @@ function sandboxProvider(
             const notice = unavailablePresentation();
             return result ? { value: result, native: { value: notice } } : notice;
           }
-          // Snapshot blocks before either stash operation yields. Start both
-          // serializations now so an oversized presentation's pages also own the
-          // original bytes even if the structured-data stash pauses.
           const resultPending =
             dataKey === undefined ? undefined : page(value, format, PROGRAM_RESULT_WIRE_BYTES - 1024);
           const nativePending = page(snapshot, "json");
@@ -1029,9 +903,6 @@ function sandboxProvider(
               return valueResult ? { value: valueResult, native: { value: native } } : native;
             }
           }
-          // Redaction can shrink an oversized original below the inline cap. It
-          // still has no retained snapshot: keep its handle, never mint a ref to
-          // absent or connector-owned blocks.
           if (!retained) {
             const notice = native.format === "paged" ? native : unavailablePresentation();
             const valueResult = result ? transportResult(result, write) : undefined;
@@ -1058,8 +929,6 @@ function sandboxProvider(
             unrecorded: true,
           };
         }
-        // A write is exactly what its program asked for, or it stays here. Reads
-        // keep the filtered value: sending one changes nothing it could not repeat.
         if (sending.rewritten) {
           return {
             kind: "refuse",
@@ -1070,8 +939,6 @@ function sandboxProvider(
             },
           };
         }
-        // Its answer could not reach the program, so refuse now while the outcome
-        // is known. Earlier writes go out and drain past the deadline (W9).
         if (outOfTime()) {
           return {
             kind: "refuse",
@@ -1095,9 +962,6 @@ function sandboxProvider(
       }),
   });
 
-  // A call brings its own cancellation: the invocation pipeline reads the
-  // run's signal, refuses a call that starts after it, and records the
-  // cancelled attempt in activity like any other outcome.
   const call = (address: unknown, args: unknown, options?: unknown) =>
     Effect.gen(function* () {
       let timeout: unknown;
@@ -1137,8 +1001,6 @@ function sandboxProvider(
         hostCallTimeoutMs;
       const timeoutMs = readBudget(requestedMs);
       const writeTimeoutMs = Math.min(requestedMs, Math.max(1, (limits.programDeadlineAt ?? Infinity) - Date.now()));
-      // A program write settles here — unknown if the call never returned an
-      // outcome. Credentials are filtered from arguments; submitted private values are not.
       const filtered = sentSecrets.filterCredentials(args ?? {});
       const sending: Sending = { rewritten: filtered.changed };
       const refusal = outOfTime() ? outOfTimeRefusal(boundedEchoText(address, 512), "run deadline") : undefined;
@@ -1170,13 +1032,9 @@ function sandboxProvider(
           connector: resolved.connector.id,
           tool: resolved.definition.name,
           classification: outcome.dispatched && resolved.definition.classification !== "read" ? "write" : "read",
-          // A refusal exposes catalog metadata, not a completed write's result.
           ...(!outcome.dispatched ? { access: "catalog" as const } : {}),
         });
       } else {
-        // Resolution failures can expose a catalog error or connector metadata
-        // without ever finding a tool. Such bytes depend on connector visibility,
-        // not on the existence of the requested (possibly unknown) tool.
         const target = registry.resolveAddress(address);
         if (target) catalogDependency(target.connector.id);
         if (!outcome.ok) for (const connector of outcome.error.configuredConnectors ?? []) catalogDependency(connector);
@@ -1194,11 +1052,6 @@ function sandboxProvider(
       return account.account ? { ...(outcome.value as object), ...account } : outcome.value;
     });
 
-  // Discovery gets the same treatment from here (L2): once the run has
-  // ended no search or describe starts, and one still in flight fails
-  // `cancelled` instead of holding the program until its probe deadline.
-  // Policy failures use the same thrown vocabulary as calls and utilities;
-  // the transport below reconstructs their code inside the guest.
   const discovery = <T>(
     operation: "search" | "describe",
     read: () => Effect.Effect<T, unknown>,
@@ -1206,9 +1059,6 @@ function sandboxProvider(
     Effect.suspend(() => {
       const started = Date.now();
       const cancelled = () => guestFailure("cancelled", `connecta.${operation} was cancelled because the run ended.`);
-      // In the race itself, not behind a Promise: losing interrupts the catalog
-      // work and aborts its listing before the program hears the outcome (L3).
-      // The catalog hears the run's end as well, so its failure may arrive first.
       const reading = Effect.suspend(read).pipe(
         Effect.catchDefect((err) => Effect.fail(err)),
         Effect.mapError((err) =>
@@ -1220,7 +1070,6 @@ function sandboxProvider(
         ),
       );
       const contenders: Array<Effect.Effect<unknown, unknown>> = [reading];
-      // A catalog probe may outlast the run; end it as a catchable timeout first.
       if (limits.readDeadlineAt !== undefined)
         contenders.push(
           Effect.suspend(() => {
@@ -1278,13 +1127,10 @@ function sandboxProvider(
     if (resolved) catalogDependency(resolved.connector.id, resolved.toolName);
   };
   const operations: GuestBindings = {
-    // Uncounted: a program read a result field off an unawaited host call.
     unawaited: () => {
       if (limits.unawaited) limits.unawaited.read = true;
     },
     call,
-    // workerd runs no timer while a guest awaits back-to-back RPC replies, so a
-    // polling loop would starve both deadlines; replying after a timer turn yields.
     budget: () =>
       Effect.sleep(Duration.millis(1)).pipe(
         Effect.map(() => ({
@@ -1298,7 +1144,6 @@ function sandboxProvider(
     result: (id, options, signal, onStage) => {
       const current = typeof id === "string" ? transfers.get(id) : undefined;
       if (current?.finished) {
-        // The prelude has the whole value, so a read gives its bytes back.
         transfers.delete(id as string);
         return current.kind === "stash" && current.reclaim
           ? reclaim(current.id, current.reclaim.totalBytes).pipe(Effect.as({}))
@@ -1352,7 +1197,6 @@ function sandboxProvider(
               ),
             );
           }
-          // A page must fit every shipped bridge even when the connector cap is raised.
           args.maxBytes = Math.min(
             (args.maxBytes as number | undefined) ?? PROGRAM_RESULT_PAGE_BYTES,
             PROGRAM_RESULT_PAGE_BYTES,
@@ -1398,7 +1242,6 @@ function sandboxProvider(
     skill: (name, options, utilitySignal) =>
       Effect.tryPromise({
         try: async () => {
-          // Accept the top-level skills tool's { name, file } shape too: models copy it into programs.
           const shape = name && typeof name === "object" ? (name as { name?: unknown; file?: unknown }) : undefined;
           const skillName = shape ? shape.name : name;
           if (typeof skillName !== "string")
@@ -1473,10 +1316,6 @@ function sandboxProvider(
           ),
         );
       }),
-    // Emission is a provider function, never an ExecuteResult field —
-    // that is what keeps the Executor contract untouched and parity
-    // structural (M8). It spends no host-call budget (M7); its own
-    // budgets live in the collector.
     emit: (block) =>
       Effect.try({
         try: () => {
@@ -1579,15 +1418,12 @@ function sandboxProvider(
         );
       }),
   };
-  // Recoverable failures remain typed at the host-owned executor bridge. Terminal host-budget exhaustion bypasses it.
-  // Anything that is not an InvocationFailure crosses unchanged.
   const typedFailure = (err: unknown): Effect.Effect<never, unknown> =>
     Effect.suspend(() => {
       if (!(err instanceof InvocationFailure)) return Effect.fail(err);
       const failure = boundedGuestFailure(redactAgentOutput(sentSecrets, err));
       return Effect.fail(failure);
     });
-  /** End the whole run: later bridge calls, including emit, lose host access. */
   const endRun = (failure: InvocationFailure) => {
     budgetFailure = failure;
     programWrites?.close();
@@ -1597,9 +1433,7 @@ function sandboxProvider(
   };
   return {
     name: "connecta",
-    // Trusted host code the program runs after and cannot undo.
     prelude: guestPrelude(),
-    // One bridge function per registry entry, admitted by its budget class.
     fns: Object.fromEntries(
       GUEST_FUNCTIONS.map((fn) => {
         const { name, budget } = fn;
@@ -1609,17 +1443,13 @@ function sandboxProvider(
         return [
           name,
           (...args: unknown[]) => {
-            // Once sealing begins the run's secret set is final, so nothing new may start.
             if (budgetFailure || limits.heldResults?.accepts() === false) return stopped;
-            // Uncounted: one per run; any further call through the bridge ends the run.
             if (budget === "once") {
               if (++notices > 1)
                 return endRun(guestFailure("budget_exceeded", `${route} ${fn.label} is limited to one per run.`));
               operation();
               return Promise.resolve();
             }
-            // Invalid emits still allocate guest promises and typed rejections.
-            // Bound those attempts without consuming the invocation budget or discarding identities.
             if (budget === "emission" && ++emitAttempts > maxEmitAttempts)
               return endRun(
                 guestFailure(
@@ -1627,9 +1457,6 @@ function sandboxProvider(
                   `${route} emission-attempt budget exceeded (${maxEmitAttempts} attempts maximum).`,
                 ),
               );
-            // L4/M7: spend on entry, before even invalid arguments are checked;
-            // emission has a separate budget and never spends this one.
-            // Transparent transfer pages consume the already-admitted call, not guest host calls.
             const counted =
               budget === "hostCall" && !(name === "result" && typeof args[0] === "string" && transfers.has(args[0]));
             if (counted && ++hostCalls.attempted > maxHostCalls) {
@@ -1702,11 +1529,6 @@ function sandboxProvider(
                 throw redactAgentOutput(sentSecrets, err);
               },
             );
-            // The executor owns this promise, and a program may abandon a call
-            // that the run's end then cancels before anyone has awaited it.
-            // The rejection is still there for whoever does; it is just not an
-            // unhandled rejection of the host's, which workerd reports as soon
-            // as a microtask passes without a handler.
             settled.catch(() => {});
             return settled;
           },
@@ -1716,29 +1538,6 @@ function sandboxProvider(
   };
 }
 
-/**
- * Await executor work without trusting it to settle.
- *
- * An executor's deadline is its own business, and the Dynamic Worker's lives
- * inside the sandbox: a wedged isolate never fires it, so the call never
- * settles, the handler never returns, and the admission lease is held for
- * good. Two of those fill the default code pool and every later execute_code
- * queues behind them (executor hit this in production). An `acquire()` that
- * ignores its signal holds a cancelled request the same way.
- *
- * So the host races the promise against the request's signal and, for a run,
- * a ceiling of its own. Cancellation settles as the same `executor_cancelled`
- * the QuickJS pool reports, unless the executor reports its own first; the
- * ceiling as an untyped executor failure naming the key that sets it. Either
- * way the handler releases the lease. Losing native programs are interrupted
- * and their finalizers awaited, so native interruption cleanup must remain
- * synchronous or bounded to avoid delaying the watchdog or terminal response.
- * Custom Promise leaves may continue, with late settlements still observed;
- * lease release recycles the QuickJS child or disposes Worker handles without
- * waiting for the guest. A lease granted after its request gave up goes to
- * `late`. The result contract is untouched — this only decides when to stop
- * waiting for one.
- */
 function awaitExecutor<A>(
   start: (() => A | Promise<A>) | Effect.Effect<A, unknown>,
   signal: AbortSignal,
@@ -1768,10 +1567,6 @@ function awaitExecutor<A>(
               )
             : settling;
         }),
-    // An executor that honors the signal rejects in the abort event itself,
-    // with the logs it captured attached, and that report beats ours by one
-    // timer turn. (A 1ms sleep, not 0: Effect.sleep(0) waits a microtask,
-    // which the executor's promise chain can still lose to.)
     fromSignal(signal).pipe(
       Effect.catch(() => Effect.sleep(Duration.millis(1))),
       Effect.andThen(Effect.fail(new ExecutorAdmissionError("executor_cancelled", "Execution was cancelled."))),
@@ -1786,8 +1581,6 @@ function awaitExecutor<A>(
           Effect.suspend(() => {
             const { ms: deadlineMs, startedAt, route } = watchdog.ceiling;
             const elapsedMs = Date.now() - startedAt;
-            // Time ran out before the executor's own deadline could: queueing
-            // spent it, or that deadline is set past the ceiling. Nothing is wedged.
             if (watchdog.executorDeadlineAt !== undefined && Date.now() < watchdog.executorDeadlineAt) {
               return Effect.fail(
                 new InvocationFailure({
@@ -1817,15 +1610,9 @@ function awaitExecutor<A>(
   return Effect.raceAllFirst(contenders);
 }
 
-/** Waits until the ceiling; already past it, one timer turn. */
 const untilCeiling = (ceiling: ResponseCeiling) =>
   Effect.suspend(() => Effect.sleep(Duration.millis(Math.max(1, ceiling.at - Date.now()))));
 
-/**
- * The run's own signal, aborted however the run ends. It follows the
- * caller's, and aborting it on the way out is what releases outstanding host
- * waits and tells cooperative connectors to stop.
- */
 function runSignal(caller: AbortSignal | undefined): Effect.Effect<AbortSignal, never, Scope.Scope> {
   return Effect.acquireRelease(
     Effect.sync(() => {
@@ -1843,15 +1630,6 @@ function runSignal(caller: AbortSignal | undefined): Effect.Effect<AbortSignal, 
   ).pipe(Effect.map(({ controller }) => controller.signal));
 }
 
-/**
- * An admitting executor's lease, released when the run's scope closes.
- *
- * A queued request is handed its lease from inside whichever request released
- * one. The built-in queues wake it through a Promise its own request created
- * (src/runtime/settlement.ts), and `acquire()` is awaited as a Promise for any
- * executor, so this request's providers and program run here, never in the
- * releasing request, which workerd refuses.
- */
 function leased(
   executor: AdmittingExecutor,
   signal: AbortSignal,
@@ -1860,7 +1638,6 @@ function leased(
   return Effect.acquireRelease(
     awaitExecutor(() => executor.acquire({ signal, wait: true }), signal, {
       late: (lease) => lease.release(),
-      // A queue configured to outwait the client still answers it.
       terminal: untilCeiling(ceiling).pipe(
         Effect.andThen(
           Effect.suspend(() =>
@@ -1878,11 +1655,8 @@ function leased(
   );
 }
 
-/** The execute_code configuration a runner enforces. */
 interface RunnerConfig {
-  /** An HTTP request shares its scope with every registered tool. */
   requestScope?: object | undefined;
-  /** When the inbound request arrived; the response ceiling counts from it. Otherwise from the call. */
   requestStartedAt?: number | undefined;
   defaultToolTimeoutMs?: number | undefined;
   discoveryConcurrency?: number | undefined;
@@ -1893,23 +1667,15 @@ interface RunnerConfig {
   hostCallTimeoutMs?: number | undefined;
   watchdogMs?: number | undefined;
   defer?: DeferredWork | undefined;
-  /** The endpoint refuses every write. Resolved by the host route; default writable. */
   readOnly?: boolean | undefined;
-  /** Writes one program may send on a writable endpoint (`execute.maxWrites`). Default 10. */
   maxWrites?: number | undefined;
-  /** Serialized characters a program may return, shared with emitted text. Default 24_000. */
   maxResultChars?: number | undefined;
-  /** Route names for text the program's calls write: the request's surface. */
   routes?: AgentRouteNames | undefined;
-  /** A read-only program on a writable endpoint. See `READ_PROGRAM_DESCRIPTION`. */
   readProgram?: boolean | undefined;
-  /** Where the endpoint lists `execute_read_code`: paging a result needs no write approval. */
   followUpRoutes?: AgentRouteNames | undefined;
-  /** Read bytes a run holds in memory for transfer at once. Default 4 MiB. */
   transferMemoryBytes?: number | undefined;
 }
 
-/** Runs one `execute_code` program and answers as the tool does. */
 type ExecuteHandler = (
   args: { code: string; diagnostics?: boolean },
   options?: { signal?: AbortSignal },
@@ -1960,14 +1726,7 @@ export function createExecuteTool(
       const terminal = Deferred.makeUnsafe<never, InvocationFailure>();
       let budgetFailure: InvocationFailure | undefined;
       let executorLogs: unknown;
-      // The run's scope holds its signal and its lease. However the run
-      // ends — a result, a thrown executor, the watchdog, cancellation —
-      // closing it releases the lease and then aborts the signal, so
-      // nothing the run started outlives the request.
       const run = Effect.gen(function* () {
-        // Per-call signals cancel individual fetches, but do not close the
-        // shared transport. Close its scope after the run's signal ends, on
-        // every exit, using the existing bounded cleanup and deferred tail.
         yield* Effect.addFinalizer(() =>
           Effect.forEach(
             registry.listConnectors(),
@@ -1978,8 +1737,6 @@ export function createExecuteTool(
         );
         const signal = yield* runSignal(callerSignal);
         yield* startable(ceiling);
-        // Admission comes before provider construction: queued calls retain
-        // no catalogs or provider closures.
         let lease: ExecutorLease | undefined;
         if (isAdmittingExecutor(executor)) {
           lease = yield* timed(
@@ -2048,10 +1805,6 @@ export function createExecuteTool(
         }
         yield* startable(ceiling);
         const admitted = lease;
-        // A program write may still be on the wire when the program settles:
-        // close, so a write gated after this is not sent, then let the ones
-        // already dispatched finish before the scope aborts them — an
-        // abandoned write would be one whose outcome nobody knows.
         return yield* timed(
           (elapsed) => {
             if (diagnostics) diagnostics.executorWallMs = elapsed;
@@ -2076,7 +1829,6 @@ export function createExecuteTool(
             {
               watchdog: {
                 ceiling,
-                // With no published deadline, a run that queued has not shown it is wedged.
                 executorDeadlineAt:
                   executor.deadlineMs !== undefined
                     ? Date.now() + executor.deadlineMs
@@ -2092,8 +1844,6 @@ export function createExecuteTool(
               Effect.suspend(() => {
                 programWrites.close();
                 dispatchController.abort();
-                // Finalizers are masked by default. The request must be able
-                // to stop this wait as well as the invocations being drained.
                 return programWrites.drain().pipe(Effect.interruptible);
               }),
             ),
@@ -2106,7 +1856,6 @@ export function createExecuteTool(
         diagnostics,
         program,
         unawaited,
-        // Emitted text shares the return cap; a follow-up page run gets all of it.
         guardResult: (value: unknown) =>
           authCall<unknown>(guardProgramReturn, [
             value,
@@ -2127,14 +1876,9 @@ export function createExecuteTool(
       };
       const exited = Effect.exit(Effect.scoped(run)).pipe(
         Effect.flatMap((exit) =>
-          // Releasing a QuickJS lease ends its child and rejects execute() with
-          // the retained log prefix. Give that report one timer turn, just as
-          // cancellation does in awaitExecutor; never wait on a Worker isolate.
           budgetFailure ? Effect.sleep(Duration.millis(1)).pipe(Effect.as(exit)) : Effect.succeed(exit),
         ),
       );
-      // Every way a run answers can carry a result id, so every one of them seals, by the
-      // time the response must be on its way. A sealing cut short leaves entries unreadable.
       const sealRun = Effect.suspend(() =>
         sealHeldResults(heldResults, registry.resultsStorage(), ceiling.answerBy, callerSignal),
       ).pipe(
@@ -2148,8 +1892,6 @@ export function createExecuteTool(
         ),
       );
       const answered = Effect.flatMap(exited, (exit) => {
-        // A synchronous fire-and-forget burst can also settle its executor in
-        // this turn. The host's terminal refusal always wins over that value.
         if (budgetFailure instanceof HostCallBudgetExceeded) {
           const failed = failureResponse(budgetFailure.details.message, {
             code: budgetFailure.details,
@@ -2162,9 +1904,6 @@ export function createExecuteTool(
         if (Exit.isFailure(exit)) {
           return Effect.succeed(failedRun(redactAgentOutput(sentSecrets, Cause.squash(exit.cause)), logger, reported));
         }
-        // The executor lease is already released, but presenting its return
-        // still belongs to the caller. Compose the registered stash program
-        // here so cancellation interrupts storage waits and their continuations.
         const cancelled = new ExecutorAdmissionError(
           "executor_cancelled",
           "Execution was cancelled during result processing.",
@@ -2215,8 +1954,6 @@ export function createExecuteTool(
           watchdog.ms,
         );
         const response = Effect.suspend(() => {
-          // A code-unit count above the cap is already too large in UTF-8. Check
-          // that first so a huge direct-call string is never encoded in full.
           if (
             code.length > EXECUTE_MAX_CODE_BYTES ||
             new TextEncoder().encode(code).byteLength > EXECUTE_MAX_CODE_BYTES
@@ -2247,14 +1984,10 @@ export function createExecuteTool(
           response.pipe(
             Effect.provideService(RequestScope, owner),
             Effect.map((unfinished) => {
-              // Every response, including intake refusals, crosses accounting and
-              // exactly one envelope check at this operation boundary.
               const result = redactAgentOutput(
                 sentSecrets,
                 programWrites.finish(unfinished, sentSecrets, maxResultChars),
               );
-              // Calls abandoned by the guest are failed when the run cancels them.
-              // Connecta attaches its own integers after the envelope check.
               const counts = { ...hostCalls, failed: hostCalls.attempted - hostCalls.succeeded };
               const note = [
                 finishedRunNote(result, hostCalls.attempted, programWrites.sent, unawaited.read),
@@ -2295,11 +2028,6 @@ const UNAWAITED_HINT =
 const SENT_NOTE =
   "Its writes were already sent. Do not rerun it, even with a fix: read their targets in a new program.";
 
-/**
- * A completed run that gave the agent nothing to read looks like nothing
- * happened, and a write inside it is exactly what must not run again (INV-9).
- * Fixed text only: attached after the envelope check, like the counters.
- */
 function finishedRunNote(
   result: ToolResult,
   attempted: number,
@@ -2335,7 +2063,6 @@ function executorFailureOnRoute(failure: CallErrorDetails, route: ProgramRoute):
   };
 }
 
-/** An execution that never produced an ExecuteResult, as the model sees it. */
 function failedRun(err: unknown, logger: Logger, { route, emitted, diagnostics, program }: RunReport): ToolResult {
   const logs = err !== null && typeof err === "object" && "logs" in err ? executeLogs(err.logs) : undefined;
   if (err instanceof InvocationFailure) {
@@ -2376,7 +2103,6 @@ function failedRun(err: unknown, logger: Logger, { route, emitted, diagnostics, 
   });
 }
 
-/** The response for an ExecuteResult: the program's error or its value. */
 function finishedRun(
   outcome: ExecuteResult,
   { route, emitted, diagnostics, program, unawaited, guardResult }: RunReport,
@@ -2433,9 +2159,6 @@ function finishedRun(
           ),
       });
     }
-    // A result crossing back as a host BigInt (or otherwise unserializable
-    // value) makes JSON.stringify throw — keep that inside the structured
-    // error path so captured logs survive instead of a raw SDK 500.
     let result: unknown;
     try {
       result = yield* guardResult(outcome.result);
@@ -2455,9 +2178,6 @@ function finishedRun(
       ...(diagnostics ? { diagnostics: diagnostics.finish() } : {}),
     });
     if (emitted.blocks.length > 0) {
-      // Emitted image/audio blocks are valid MCP content that ToolResult's
-      // text-only typing does not model — the same acknowledged gap
-      // guardContent lives with for downstream block passthrough.
       response.content.push(...(emitted.blocks as unknown as typeof response.content));
     }
     return response;
@@ -2496,19 +2216,14 @@ function failureResponse(
   return result;
 }
 
-/**
- * A failed program delivers no blocks and reports how many were discarded.
- */
 function discardedEmits(emitted: EmitCollector): {
   emittedDiscarded?: number;
 } {
   return emitted.blocks.length > 0 ? { emittedDiscarded: emitted.blocks.length } : {};
 }
 
-/** Follows the inventory only when an entry shown carries the mark; `*` cannot appear in an id. */
 const REQUIRED_GUIDE_LEGEND = ' *Read connecta.skill("connector:<id>") before its first call.';
 
-/** Deployment configuration, normalized and capped like a title: a one-line purpose, never a paragraph. */
 const CONNECTOR_PURPOSE_MAX_BYTES = 57;
 
 type InventoryConnector = ReturnType<RegistryView["listConnectors"]>[number];
@@ -2541,7 +2256,6 @@ const inventoryInputs = (connector: InventoryConnector): readonly unknown[] => {
   ];
 };
 
-/** The inputs as the connector they were read from, so an entry's text is a function of its key alone. */
 const inventoryFacts = (
   connector: InventoryConnector,
 ): {
@@ -2623,16 +2337,6 @@ function inventoryLines(entries: readonly InventoryEntry[]): readonly InventoryL
   });
 }
 
-/**
- * Every connector the caller sees, from configuration alone. Detail degrades before
- * names do: purposes go first, from the end of registry order, then titles and
- * account labels, then product headings, and only past the byte cap do whole
- * entries give way to an exact omission count. Entries are separated by "; "
- * beside a product's own comma-separated accounts.
- * The cap is the smaller of CONNECTOR_INVENTORY_MAX_BYTES and the room the
- * longest program-tool description leaves under the host cut-off.
- * Search and describe name optional guides.
- */
 function connectorInventory(connectors: readonly InventoryConnector[], maxBytes: number): string {
   const prefix = "Connectors: ";
   if (connectors.length === 0) return `${prefix}none.`;
@@ -2647,7 +2351,6 @@ function connectorInventory(connectors: readonly InventoryConnector[], maxBytes:
   const described = (purposes: number) =>
     `${prefix}${lines.map((line, index) => (index < purposes ? line.described : line.titled)).join(separator)}.${fullLegend}`;
   if (fits(described(0))) {
-    // The most entries, in registry order, whose purposes still fit.
     let shown = 0;
     let over = lines.length + 1;
     while (over - shown > 1) {
@@ -2671,12 +2374,6 @@ function connectorInventory(connectors: readonly InventoryConnector[], maxBytes:
   return truncated(shown);
 }
 
-/**
- * Short by design: Codex carries every description in each turn's tool list and
- * `execute_code` already holds the full declaration. It still names the guest
- * calls and the connectors, so a host that loads only this tool can write a
- * program and tell similar connectors apart.
- */
 const READ_PROGRAM_DESCRIPTION = (hostLimits: { maxHostCalls: number }, inventory: string) =>
   `Run a JavaScript program for reads with no write approval; programs that write: ${META_ROUTES.program}.
 Same API as ${META_ROUTES.program}; ${hostLimits.maxHostCalls} host calls. Search and describe mark refused tools callable: false; refused calls remain unsent if caught. Read-repeatable tools can write at source: check an unknown write's target first; never rerun for output. Check search_tools for the exact address before ${META_ROUTES.write} or ${META_ROUTES.program}. Use async () => { ... }, connecta.search({ query }), connecta.describe({ address }), connecta.call(address, args), connecta.result(resultId, { offset }). Check await connecta.budget(); return partial results and nextOffset or provider cursor.
@@ -2716,9 +2413,6 @@ ${connectorGuides ? " Read guides for guideRequired rows." : ""} Search defaults
 
 Never repeat writes for output; read the target or report it unavailable. Reconcile unknown writes before fresh ones. Emit native content or text, base64 image/audio: ${emitBudgets.maxBlocks} blocks/${emitBudgets.maxBytes} bytes; text shares return cap. connecta.skill("usage"): repair.`;
 
-// Module scope, like the other five meta-tool inputs: its JSON Schema is
-// derived once per process. Budgets and connectors vary by deployment and
-// view, so they live in the description, never here.
 const EXECUTE_INPUT = advertisedInputSchema(
   z.object({
     code: z
@@ -2778,14 +2472,10 @@ export function registerExecuteTool(
     readRoute?: boolean | undefined;
   },
 ): void {
-  // Resolved once so the description and the collector cannot disagree about
-  // the budgets this deployment actually enforces.
   const emitBudgets = {
     maxBytes: resolveBudget(ctx.maxEmittedBytes, EXECUTE_MAX_EMITTED_BYTES),
     maxBlocks: resolveBudget(ctx.maxEmittedBlocks, EXECUTE_MAX_EMITTED_BLOCKS),
   };
-  // Same rule for host-call limits: the description advertises exactly what
-  // the sandbox enforces, so a raised deadline is visible to the model.
   const hostLimits = {
     maxHostCalls: resolveBudget(ctx.maxHostCalls, EXECUTE_MAX_HOST_CALLS),
     hostCallTimeoutMs: resolveBudget(ctx.hostCallTimeoutMs, EXECUTE_HOST_CALL_TIMEOUT_MS),
@@ -2797,7 +2487,6 @@ export function registerExecuteTool(
       emitBudgets,
       {
         ...hostLimits,
-        // connecta.call falls back to calls.defaultTimeoutMs; result, skill and read always use hostCallTimeoutMs.
         callTimeoutMs: normalizeTimeoutMs(ctx.defaultToolTimeoutMs) ?? hostLimits.hostCallTimeoutMs,
         ...(ctx.executor.deadlineMs !== undefined
           ? { runDeadlineMs: Math.min(ctx.executor.deadlineMs, resolveBudget(ctx.watchdogMs, EXECUTE_WATCHDOG_MS)) }
@@ -2884,7 +2573,6 @@ export function registerExecuteTool(
       inputSchema: EXECUTE_INPUT,
       outputSchema: EXECUTE_OUTPUT,
       ...toolMeta(programResultMeta, ctx.native || ctx.readRoute ? {} : ALWAYS_LOAD_META),
-      // The client sees execute_code as a write exactly when the endpoint writes.
       annotations: {
         readOnlyHint: ctx.readOnly === true,
         destructiveHint: ctx.readOnly !== true,

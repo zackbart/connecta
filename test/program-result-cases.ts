@@ -6,7 +6,7 @@ import { remoteMcp } from "../src/connectors/remote-mcp.js";
 import { CredentialVault } from "../src/credentials.js";
 import { createExecuteTool } from "../src/execute.js";
 import { createMetaTools, releaseStashedResult } from "../src/meta-tools.js";
-import { PROGRAM_RESULT_INLINE_BYTES } from "../src/program-result.js";
+import { PROGRAM_RESULT_INLINE_BYTES, PROGRAM_RESULT_PAGE_BYTES } from "../src/program-result.js";
 import { routeNames } from "../src/route-names.js";
 import { HeldResults, sealHeldResults, type HeldResult, type SealOutcome } from "../src/result-seal.js";
 import { closeScope } from "../src/runtime/connector-scope.js";
@@ -1785,6 +1785,64 @@ export async function checkTransferReclaim(executor: Executor): Promise<void> {
   expect(await charges()).toBe(4);
 }
 
+export async function checkReclaimLimits(executor: Executor): Promise<void> {
+  const bytes = 600_000;
+  const reads = `async () => { let total = 0; for (let i = 0; i < 4; i++) total += (await connecta.call("store.read")).data.length; return total; }`;
+  const storeRegistry = (storage: KVStorage) =>
+    new Registry(
+      [
+        {
+          id: "store",
+          kind: "api",
+          async listTools() {
+            return [{ name: "read", annotations: { readOnlyHint: true } }];
+          },
+          async callTool() {
+            return "x".repeat(bytes);
+          },
+        },
+      ],
+      { storage, logger: silentLogger },
+    );
+  const charges = async (storage: KVStorage) => {
+    const raw = await storage.get("result-stash:v1:ledger");
+    return raw === null ? 0 : (JSON.parse(raw) as { entries: unknown[] }).entries.length;
+  };
+
+  const storage = memoryStorage();
+  const execute = createExecuteTool(storeRegistry(storage), BASE, executor, silentLogger, undefined, {
+    readOnly: false,
+    transferMemoryBytes: 0,
+  });
+  const out = await execute({ code: reads });
+  expect(out.structuredContent!.result, JSON.stringify(out.structuredContent)).toBe(4 * bytes);
+  expect(await charges(storage)).toBe(1);
+
+  const stalled = memoryStorage();
+  let stalledDeletes = 0;
+  const stalling = new Proxy(stalled, {
+    get(target, name, receiver) {
+      const member = Reflect.get(target, name, receiver) as unknown;
+      if (name !== "delete" || typeof member !== "function") return member;
+      return (key: string) => {
+        if (!key.startsWith(RESULT_PREFIX)) return Reflect.apply(member, target, [key]);
+        stalledDeletes++;
+        return new Promise<void>(() => {});
+      };
+    },
+  });
+  const slow = createExecuteTool(storeRegistry(stalling), BASE, executor, silentLogger, undefined, {
+    readOnly: false,
+    transferMemoryBytes: 0,
+    hostCallTimeoutMs: 20_000,
+  });
+  const started = Date.now();
+  const answered = await slow({ code: reads });
+  expect(answered.structuredContent!.result, JSON.stringify(answered.structuredContent)).toBe(4 * bytes);
+  expect(stalledDeletes).toBeGreaterThan(0);
+  expect(Date.now() - started).toBeLessThan(10_000);
+}
+
 const STASHED_TRANSFERS = { readOnly: false, transferMemoryBytes: 0 } as const;
 
 const LEDGER = "result-stash:v1:ledger";
@@ -1852,6 +1910,69 @@ const TRANSFER_READS = `async () => {
     row: json.data.rows.at(-1).name,
   };
 }`;
+
+export async function checkProgramPageWithinBridge(executor: Executor): Promise<void> {
+  const registry = new Registry(
+    [
+      {
+        id: "store",
+        kind: "api",
+        maxResultBytes: 200_000,
+        async listTools() {
+          return [{ name: "read", annotations: { readOnlyHint: true } }];
+        },
+        async callTool() {
+          return "x".repeat(1_200_000);
+        },
+      },
+    ],
+    { storage: memoryStorage(), logger: silentLogger },
+  );
+  const execute = createExecuteTool(registry, BASE, executor, silentLogger, undefined, { transferMemoryBytes: 0 });
+  const out = await execute({
+    code: `async () => {
+      const handle = await connecta.call("store.read");
+      const page = await connecta.result(handle.resultId, { offset: 0, maxBytes: 150_000 });
+      return { bytes: page.bytes, hasMore: page.hasMore };
+    }`,
+  });
+  expect(out.structuredContent!.result, JSON.stringify(out.structuredContent)).toEqual({
+    bytes: PROGRAM_RESULT_PAGE_BYTES,
+    hasMore: true,
+  });
+}
+
+export async function checkRefusedWriteReturnPages(executor: Executor): Promise<void> {
+  let writes = 0;
+  const registry = new Registry(
+    [
+      {
+        id: "store",
+        kind: "api",
+        async listTools() {
+          return [{ name: "write", annotations: { readOnlyHint: false, destructiveHint: true } }];
+        },
+        async callTool() {
+          writes++;
+          return "done";
+        },
+      },
+    ],
+    { storage: memoryStorage(), logger: silentLogger },
+  );
+  const execute = createExecuteTool(registry, BASE, executor, silentLogger, undefined, { readOnly: true });
+  const refused = await execute({
+    code: `async () => { try { await connecta.call("store.write"); } catch (e) { return e.message.padEnd(40, "x").repeat(2_000); } }`,
+  });
+  expect(refused.isError, JSON.stringify(refused.structuredContent)).toBeFalsy();
+  const id = (refused.structuredContent!.result as { resultId: string }).resultId;
+  expect(id).toMatch(/^[a-f0-9-]{36}$/);
+  const paged = await execute({
+    code: `async () => (await connecta.result(${JSON.stringify(id)}, { offset: 0, maxBytes: 100 })).bytes`,
+  });
+  expect(paged.structuredContent, JSON.stringify(paged.structuredContent)).toMatchObject({ result: 100 });
+  expect(writes).toBe(0);
+}
 
 export async function checkEndedRunReleasesHeldRead(executor: Executor): Promise<void> {
   const memory = watchTransferMemory();

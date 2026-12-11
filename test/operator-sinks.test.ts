@@ -32,6 +32,7 @@ import { SentSecrets } from "../src/sent-secrets.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import type { Connector, JsonSchema, Logger, ToolDef } from "../src/types.js";
 import { activitySink, createTestConnecta, makeRegistry } from "./helpers.js";
+import { connectorWith } from "./fixtures/connectors.js";
 import { machineAuth } from "./helpers/machine-auth.js";
 
 const planted = (position: string) => `planted-${position}-7f3a9c`;
@@ -511,6 +512,32 @@ describe("the operator record", () => {
     expect(lines).toEqual([
       '[connecta] call failed {"connector":"svc","tool":"read","attempts":2,"errorClass":"TypeError"}',
     ]);
+  });
+
+  it("INV-6: labels a downstream tool's isError answer apart from a transport failure", async () => {
+    const tool = (name: string, call: Connector["callTool"]) =>
+      connectorWith({ id: name, kind: "mcp", tools: [{ name: "read", annotations: { readOnlyHint: true } }], call });
+    const { logger, lines } = capturingLogger();
+    const mt = createMetaTools(
+      makeRegistry(
+        [
+          tool("answers", async () => ({ isError: true, content: [{ type: "text", text: planted("answer") }] })),
+          tool("breaks", async () => {
+            throw new TypeError(planted("transport"));
+          }),
+        ],
+        { logger },
+      ),
+      BASE,
+    );
+    expect((await mt.callTool({ address: "answers.read" })).isError).toBe(true);
+    expect((await mt.callTool({ address: "breaks.read" })).isError).toBe(true);
+    const failed = lines.filter((line) => line.includes("call failed"));
+    expect(failed).toEqual([
+      expect.stringMatching(/"connector":"answers".*"errorClass":"DownstreamToolError"/),
+      expect.stringMatching(/"connector":"breaks".*"errorClass":"TypeError"/),
+    ]);
+    expect(lines.join("\n")).not.toMatch(ANY_PLANTED);
   });
 
   it("INV-6: checks inbound diagnostic facts at the sink and preserves refusal reasons across response wrapping", () => {

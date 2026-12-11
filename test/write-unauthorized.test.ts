@@ -1,3 +1,4 @@
+import { recordRecovery } from "../src/call-recovery.js";
 import { refusalRequest } from "../src/provider-call-facts.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/connectors/api.js";
@@ -139,7 +140,11 @@ const retryingRefusal = (): never => {
   );
 };
 
-function ticketsAround(kind: "sole" | "composite" | "later" | "renewed" | "reused" | "unrelated", tracked = true) {
+function ticketsAround(
+  kind: "sole" | "composite" | "later" | "renewed" | "reused" | "unrelated",
+  tracked = true,
+  idempotencyKey?: string,
+) {
   const sent: string[] = [];
   const send = guardedFetch({
     provider: "Tickets",
@@ -164,6 +169,16 @@ function ticketsAround(kind: "sole" | "composite" | "later" | "renewed" | "reuse
         description: "Create a ticket",
         annotations: { readOnlyHint: false },
         handler: async (_args, ctx) => {
+          if (kind === "renewed" && idempotencyKey) {
+            recordRecovery(ctx, { idempotencyKey });
+            const rejected = await send(
+              { method: "POST", path: "/tickets", idempotencyKey },
+              ctx,
+              retryingRefusal,
+            ).catch((error: unknown) => error);
+            renewedAfterUnauthorized(refusalRequest(rejected), "token-1", "token-2");
+            throw new ConnectorCallError("timeout", "Tickets did not confirm the ticket in time.");
+          }
           if (kind === "renewed" || kind === "reused" || kind === "unrelated") {
             if (kind === "unrelated")
               await send({ method: "POST", path: "/tickets" }, ctx, retryingRefusal).catch(() => undefined);
@@ -549,6 +564,19 @@ describe("a write answered 401 is decided before every other exception", () => {
     expect(error).toMatchObject({ code: "connector_call_failed", retryable: false, writeOutcome: "unknown" });
     expect(error).not.toHaveProperty("nextAction");
     expect(sent).toEqual(["GET /tickets/t-1", "GET /tickets/t-1", "POST /failing"]);
+  });
+
+  it("INV-9: a renewed write's settled verdict gets no key-reuse advice, even from a key that protects the call", async () => {
+    const { connector } = ticketsAround("renewed", true, "fixed-key");
+    const error = await call(connector, "create", true);
+    expect(error).toMatchObject({
+      code: "connector_call_failed",
+      retryable: false,
+      writeOutcome: "unknown",
+      uncertainCall: { recovery: { idempotencyKey: "fixed-key" } },
+    });
+    expect(error.retry).toContain("Check whether the write took effect first.");
+    expect(error.retry).not.toContain("idempotencyKey");
   });
 
   it("INV-9: a renewal that hands back the token the request sent renews nothing; its 401 decides", async () => {

@@ -74,15 +74,14 @@ export const EXECUTE_OUTPUT = declaredOutput(
   },
 );
 
-// The server validates every page against the full catalog contract; clients get the open summary.
-const searchValidator = new Validator(CATALOG_SEARCH_RESULT_SCHEMA, "2020-12", false);
+const fullCatalogContract = new Validator(CATALOG_SEARCH_RESULT_SCHEMA, "2020-12", false);
 export const SEARCH_OUTPUT = declaredOutput<CatalogSearchResult, CatalogSearchResult>(
   {
     "~standard": {
       version: 1,
       vendor: "connecta",
       validate: (value) =>
-        searchValidator.validate(value).valid
+        fullCatalogContract.validate(value).valid
           ? { value: value as CatalogSearchResult }
           : { issues: [{ message: "Expected a CatalogSearchResult." }] },
       jsonSchema: {
