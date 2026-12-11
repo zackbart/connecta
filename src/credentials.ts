@@ -1,9 +1,10 @@
 import { advanceCatalogRevision } from "./catalog-revision.js";
-import type {
-  CredentialBinding,
-  CredentialBindings,
-  CredentialMetadata,
-  CredentialVault as Vault,
+import {
+  CredentialInputError,
+  type CredentialBinding,
+  type CredentialBindings,
+  type CredentialMetadata,
+  type CredentialVault as Vault,
 } from "./credential-contract.js";
 import type { ConnectorCredentialValues, KVStorage } from "./types.js";
 
@@ -147,28 +148,28 @@ function validateCredential(
 ): { values: ConnectorCredentialValues; bindings: CredentialBindings } {
   const entries = Object.entries(values);
   const bound = Object.entries(bindings);
-  if (entries.length === 0 && bound.length === 0) throw new Error("Credential cannot be empty");
+  if (entries.length === 0 && bound.length === 0) throw new CredentialInputError("Credential cannot be empty");
   const normalized: ConnectorCredentialValues = {};
   for (const [field, value] of entries) {
     if (!FIELD_NAME.test(field)) {
-      throw new Error(`Invalid credential field "${field}"`);
+      throw new CredentialInputError(`Invalid credential field "${field}"`);
     }
     if (typeof value !== "string" || !value.trim()) {
-      throw new Error(`Credential field "${field}" cannot be empty`);
+      throw new CredentialInputError(`Credential field "${field}" cannot be empty`);
     }
     normalized[field] = value;
   }
   const references: CredentialBindings = {};
   for (const [field, binding] of bound) {
-    if (!FIELD_NAME.test(field)) throw new Error(`Invalid credential field "${field}"`);
+    if (!FIELD_NAME.test(field)) throw new CredentialInputError(`Invalid credential field "${field}"`);
     if (Object.hasOwn(normalized, field)) {
-      throw new Error(`Credential field "${field}" cannot hold both a value and a reference`);
+      throw new CredentialInputError(`Credential field "${field}" cannot hold both a value and a reference`);
     }
-    if (!isBinding(binding)) throw new Error(`Credential field "${field}" has an invalid reference`);
+    if (!isBinding(binding)) throw new CredentialInputError(`Credential field "${field}" has an invalid reference`);
     references[field] = { source: binding.source, reference: binding.reference };
   }
   if (encoder.encode(JSON.stringify([normalized, references])).byteLength > MAX_CREDENTIAL_BYTES) {
-    throw new Error(`Credential cannot exceed ${MAX_CREDENTIAL_BYTES} bytes`);
+    throw new CredentialInputError(`Credential cannot exceed ${MAX_CREDENTIAL_BYTES} bytes`);
   }
   return { values: normalized, bindings: references };
 }

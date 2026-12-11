@@ -50,7 +50,7 @@ function httpUrl(value: unknown, path: string): void {
   }
 }
 
-function isExactOrigin(value: unknown): value is string {
+export function isExactOrigin(value: unknown): value is string {
   if (typeof value !== "string") return false;
   try {
     const url = new URL(value);

@@ -1,0 +1,5 @@
+---
+type: fixed
+---
+
+A browser management write (`PUT`, `DELETE` and `POST …/test` on `/ui/credentials/<id>`, `POST` and `DELETE` on `/ui/oauth/<id>`, `POST` and `DELETE` on `/ui/access-tokens/<agent>`) is served only when its `Origin` header equals the deployment's serialized origin exactly, by the same rule `/mcp` applies to browser origins; an `Origin` with a path, a trailing slash, a query, a fragment, userinfo, a written default port or other letter case in its scheme or host answers 403 `same-origin request required`. A credential save answers 400 only with Connecta's own input refusal, such as `Credential cannot exceed 16384 bytes`. A save or clear the vault cannot complete answers 500 `credential could not be saved` or `credential could not be cleared`, a failed OAuth disconnect answers 500 `OAuth disconnect failed`, and an access token list, rotation or revocation that storage cannot serve answers 500 `Access token operation failed; check storage`; each is logged for the operator with its error class, never with a stored value or the error's own text.

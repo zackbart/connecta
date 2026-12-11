@@ -20,8 +20,7 @@ import { assertsAgents, isAgentName } from "../agent-identity.js";
 import { authenticate } from "../auth-admission.js";
 import { attachFailureFacts, carryFailureFacts, failureRecord, logFailure } from "../operator-record.js";
 import type { Logger } from "../types.js";
-import type { ResolvedConfig } from "../config.js";
-export { msg } from "../errors.js";
+import { isExactOrigin, type ResolvedConfig } from "../config.js";
 
 import { authCall, authFlow, authInvoke, authProgram, registerAuth } from "../auth/native.js";
 import { runEdge } from "../runtime/run.js";
@@ -652,12 +651,7 @@ const authorizeUiIdentityNative = /* @__PURE__ */ registerAuth(
 
 export function isSameOrigin(request: Request, baseUrl: string): boolean {
   const origin = request.headers.get("origin");
-  if (!origin) return false;
-  try {
-    return new URL(origin).origin === new URL(baseUrl).origin;
-  } catch {
-    return false;
-  }
+  return isExactOrigin(origin) && origin === new URL(baseUrl).origin;
 }
 
 export function withSecurityHeaders(response: Response, requestUrl: URL): Response {

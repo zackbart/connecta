@@ -1,4 +1,5 @@
 import { AccessTokenError, isSlotRevision, type AccessTokenManager } from "../access-tokens.js";
+import { failureRecord, logFailure } from "../operator-record.js";
 import {
   authorizeUiIdentity,
   boundedText,
@@ -108,6 +109,7 @@ export async function routeAccessTokens(context: RouteContext, manager: AccessTo
     if (error instanceof AccessTokenError && error.code === "conflict") {
       return privateJson({ error: "The agent's token changed meanwhile; reload and retry" }, { status: 409 });
     }
-    return privateJson({ error: "Access token operation failed; check storage" }, { status: 400 });
+    logFailure(opts.config.logger, "access token operation failed", failureRecord({}, error));
+    return privateJson({ error: "Access token operation failed; check storage" }, { status: 500 });
   }
 }
