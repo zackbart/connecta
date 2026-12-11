@@ -20,6 +20,38 @@ export async function authoredTools(
   return tools;
 }
 
+export interface SuiteEvidence {
+  readonly suite: string;
+  readonly says: string;
+}
+
+export const CONVENTION_EVIDENCE = {
+  H1: [{ suite: "test/provider-definition.test.ts", says: "requires a non-empty purpose" }],
+  H9: [
+    { suite: "src/providers/docs/provider.test.ts", says: 'describe("reading a document (H9)' },
+    { suite: "src/providers/gmail/provider.test.ts", says: 'describe("reading mail (H9, H10)' },
+    { suite: "src/providers/sheets/provider.test.ts", says: 'describe("reading values (H9, H10)' },
+    { suite: "src/providers/slides/provider.test.ts", says: 'describe("reading a deck (H9, H10)' },
+    { suite: "src/providers/tithely/provider.test.ts", says: 'describe("named reads (H9, H10)' },
+  ],
+  H11: [
+    { suite: "src/providers/ccb/provider.test.ts", says: 'describe("ccb() typed failures (H11)' },
+    {
+      suite: "src/providers/docs/provider.test.ts",
+      says: 'describe("failures, mapped to what the caller does next (H11)',
+    },
+    { suite: "src/providers/sheets/provider.test.ts", says: 'describe("errors (H11)' },
+  ],
+} as const satisfies Readonly<Record<string, readonly SuiteEvidence[]>>;
+
+export function conventionEvidenceGaps(read: (suite: string) => string | undefined): string[] {
+  return Object.entries(CONVENTION_EVIDENCE).flatMap(([id, evidence]) =>
+    evidence
+      .filter(({ suite, says }) => !read(suite)?.includes(says))
+      .map(({ suite, says }) => `${id}: ${suite} no longer says ${says}`),
+  );
+}
+
 export interface ProviderFacts {
   readonly name: string;
   readonly kind: string;

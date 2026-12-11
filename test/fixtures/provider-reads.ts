@@ -2,7 +2,7 @@ import { expect, vi } from "vitest";
 import { makeRegistry } from "../helpers.js";
 import { providerFixtures } from "../providers.generated.js";
 import type { Connector, ConnectorContext } from "../../src/types.js";
-import { apiFixture, connection as githubConnection } from "./github-api.js";
+import { INSTALLATION_TOKEN_PREFIX, apiFixture, connection as githubConnection } from "./github-api.js";
 import { connectorContext } from "./misc.js";
 import { installOwnedTransport } from "./owned-transport.js";
 
@@ -23,6 +23,15 @@ const VALUES = {
 };
 
 const TOKEN = { access_token: "fixture-access", refresh_token: "fixture-refresh", expires_in: 3600, token_type: "bearer" };
+
+export const HARNESS_CREDENTIALS: readonly string[] = [
+  ...Object.values(VALUES),
+  TOKEN.access_token,
+  TOKEN.refresh_token,
+  INSTALLATION_TOKEN_PREFIX,
+];
+
+export const QUICKBOOKS_REALM = "123456789";
 
 function grant(url: URL, init: RequestInit | undefined): boolean {
   const body = typeof init?.body === "string" ? init.body : init?.body instanceof URLSearchParams ? `${init.body}` : "";
@@ -60,7 +69,7 @@ export async function readWorld(name: string): Promise<ReadWorld> {
     const started = await connector.startAuth(context());
     const state = new URL(started.authorizationUrl!).searchParams.get("state")!;
     await connector.verifyState?.(state, context());
-    await connector.finishAuth("fixture-code", context(), new URLSearchParams({ state, realmId: "123456789" }));
+    await connector.finishAuth("fixture-code", context(), new URLSearchParams({ state, realmId: QUICKBOOKS_REALM }));
   }
   return { connector, context, serve: (body) => void (served = body) };
 }

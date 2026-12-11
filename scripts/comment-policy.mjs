@@ -550,11 +550,4 @@ export function jsdocAnchors(file, text, { program, visitorKeys = defaultVisitor
   return anchors;
 }
 
-export const PENDING = [
-  "src/auth/static-oauth.ts",
-  "src/providers/forms/tools.ts",
-  "src/sent-secrets.ts",
-  "test/provider-conventions.test.ts",
-  "test/purity.node.test.ts",
-  "vitest.config.ts",
-];
+export const PENDING = ["src/providers/forms/tools.ts", "src/sent-secrets.ts"];

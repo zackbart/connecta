@@ -290,9 +290,14 @@ describe("2026-07-28 core", () => {
       });
       try {
         const response = await c.fetch(modern("tools/list"));
-        expect(response.status).toBe(status);
+        expect(response.status).toBe(504);
         expect(cancelled).toBe(true);
-        expect(await response.text()).toBe("");
+        expect(response.headers.get("Content-Type")).toBe("application/json");
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(await response.json()).toEqual({
+          jsonrpc: "2.0",
+          error: { code: -33003, message: "MCP request lifetime exceeded." },
+        });
         const health = await c.fetch(new Request(`${BASE}/health`));
         expect(await health.json()).toMatchObject({ admission: { requests: { active: 0 } } });
       } finally {

@@ -31,15 +31,25 @@ function truncationEnvelope(
     totalChars,
     hint,
   };
-  let budget = Math.max(0, maxChars - JSON.stringify(base).length);
-  for (let attempt = 0; attempt < 8 && budget > 0; attempt += 1) {
-    const candidate = { ...base, preview: text.slice(0, budget) };
-    const size = JSON.stringify(candidate).length;
-    if (size <= maxChars) return candidate;
-    budget = Math.max(0, Math.floor(budget * (maxChars / size)) - 8);
+  const room = maxChars - JSON.stringify(base).length;
+  const fits = (end: number) => JSON.stringify(text.slice(0, end)).length - 2 <= room;
+  let low = 0;
+  let high = Math.min(text.length, room);
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(pairSafeEnd(text, mid))) low = mid;
+    else high = mid - 1;
   }
-  return { ...base, preview: text.slice(0, budget) };
+  return { ...base, preview: text.slice(0, pairSafeEnd(text, low)) };
 }
+
+function pairSafeEnd(text: string, end: number): number {
+  const splitsPair = isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end));
+  return splitsPair ? end - 1 : end;
+}
+
+const isHighSurrogate = (unit: number) => unit >= 0xd800 && unit <= 0xdbff;
+const isLowSurrogate = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff;
 
 export function guardExecuteResultValue(
   value: unknown,

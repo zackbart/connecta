@@ -239,9 +239,10 @@ never fails the call. A failed entry has `error` and `errorDetails`
 canonical `suggestions` on a close miss, auth recovery as in `E1`, else only
 `retryAfterMs`), and its echoed `address` is clipped to 512 UTF-8 bytes with
 `…`; entry order ties it to its request, and successes keep canonical
-addresses. Format defaults to JSON Schema (`schemaFormat: "json"`). More than 100
-addresses is `invalid_args`; the whole response must fit 256,000 bytes, and
-the batch is never shrunk to fit.
+addresses. A catalog failure's `message` is Connecta's own fixed text,
+never connector-supplied error text. Format defaults to JSON Schema
+(`schemaFormat: "json"`). More than 100 addresses is `invalid_args`; the
+whole response must fit 256,000 bytes, and the batch is never shrunk to fit.
 Full descriptions share a 32 KiB budget per call in address order; an entry
 that does not fit gets its search summary (at most 160 UTF-16 code units and
 480 bytes, outside the budget, so 100 addresses return at most 80,288 bytes of

@@ -386,7 +386,7 @@ export function remoteMcpCatalog(
           listingContexts.delete(options);
         }
       }
-      state.toolDefinitions = new Map(clean.map((tool: Tool) => [tool.name, tool]));
+      if (!rt.isClosed(state)) state.toolDefinitions = new Map(clean.map((tool: Tool) => [tool.name, tool]));
       return toolDefinitions(clean);
     }),
   );
