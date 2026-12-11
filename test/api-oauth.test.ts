@@ -2719,6 +2719,39 @@ describe("api() oauth access boundaries", () => {
     expect(provider.apiAuthorizations).toEqual(["Bearer access-alice-1"]);
   });
 
+  it.each([200, 401])("cancels the body of a %i answer that arrives after its caller left", async (status) => {
+    const provider = fakeProvider();
+    install(provider);
+    const connector = ccb();
+    const registry = makeRegistry([connector]);
+    await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
+    const controller = new AbortController();
+    const reason = new DOMException("The caller left.", "AbortError");
+    let cancelled = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        controller.abort(reason);
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(stream) {
+              stream.enqueue(new TextEncoder().encode('{"owner":"alice"}'));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status },
+        );
+      }),
+    );
+    const { error } = await failure(
+      connector.callTool("whoami", {}, registry.contextFor("ccb", BASE, undefined, { signal: controller.signal })),
+    );
+    expect(error).toBe(reason);
+    expect(cancelled).toBe(true);
+  });
+
   it("INV-3 INV-5: plain ctx.fetch carries no grant, even to an API origin, and its sent credentials are redacted", async () => {
     const provider = fakeProvider();
     const elsewhere: Array<string | null> = [];
