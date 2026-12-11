@@ -430,7 +430,8 @@ describe("the Workers test project", { timeout: 60_000 }, () => {
       const dist = required(typeof target === "string" ? target : (target.import ?? target.node));
       const source = join(ROOT, dist.replace(/^\.\/dist\//, "src/").replace(/\.js$/, ".ts"));
       const specifier = `@zackbart/connecta${subpath.slice(1)}`;
-      expect(await import(/* @vite-ignore */ specifier), specifier).toBe(await import(/* @vite-ignore */ source));
+      const resolved = await import(/* @vite-ignore */ specifier).catch((error: unknown) => error);
+      expect(resolved, specifier).toBe(await import(/* @vite-ignore */ source));
     }
   });
 });
