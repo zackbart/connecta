@@ -2321,3 +2321,652 @@ describe("INV-5: the output walk's bounds", () => {
     expect(leaf(secrets.redact({ field: nested("public words", 18) }).field)).toEqual([8, "[redacted]"]);
   });
 });
+
+describe("the sent-secret set and what registers in it", () => {
+  const CRED = "Kx7mQ2vR9pL4wZ8n";
+  const MARKER = btoa("[redacted]");
+  const writeOnly = (args: Record<string, unknown>) => ({
+    type: "object" as const,
+    properties: Object.fromEntries(Object.keys(args).map((key) => [key, { writeOnly: true }])),
+  });
+  const submit = (secrets: SentSecrets, args: Record<string, unknown>) => {
+    secrets.arguments(args, writeOnly(args));
+    return secrets;
+  };
+  const credential = (value = CRED) => {
+    const secrets = new SentSecrets();
+    secrets.add(value);
+    return secrets;
+  };
+  const latin1 = (bytes: Uint8Array) => Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+  const utf8Base64 = (text: string) => btoa(latin1(new TextEncoder().encode(text)));
+
+  describe("memory only, on Web APIs", () => {
+    const VAULTED = "vault-Hq4Tz8Wm2Rx6";
+    const PIN = "pin-Jd3Fs9Lp5Vb1";
+    const views = (value: string) => [value, encodeURIComponent(value), btoa(value), utf8Base64(`a${value}`).slice(4)];
+    const ownEntries = (item: object): unknown[] =>
+      Reflect.ownKeys(item).map((key) => {
+        const descriptor = Object.getOwnPropertyDescriptor(item, key)!;
+        if ("value" in descriptor) return descriptor.value;
+        try {
+          return descriptor.get?.call(item);
+        } catch {
+          return undefined;
+        }
+      });
+    const reachable = (roots: unknown[]) => {
+      const seen = new Set<unknown>();
+      const pending = [...roots];
+      while (pending.length) {
+        const item = pending.pop();
+        if (item === null || (typeof item !== "object" && typeof item !== "function") || seen.has(item)) continue;
+        seen.add(item);
+        if (item instanceof Map) for (const entry of item) pending.push(...entry);
+        if (item instanceof Set) pending.push(...item);
+        pending.push(...ownEntries(item));
+      }
+      return seen;
+    };
+    const texts = (roots: unknown[]) => {
+      const found: string[] = roots.filter((root): root is string => typeof root === "string");
+      for (const item of reachable(roots))
+        for (const value of ownEntries(item as object)) if (typeof value === "string") found.push(value);
+      return found;
+    };
+
+    it("keeps the set off a call's context, its failure, every log level, its activity and its storage", async () => {
+      const storage = memoryStorage();
+      const vault = new CredentialVault(storage, TEST_VAULT_KEY);
+      await vault.set("vaulted", VAULTED, "test-user");
+      const writes: string[] = [];
+      const set = storage.set.bind(storage);
+      vi.spyOn(storage, "set").mockImplementation(async (key, value, options) => {
+        writes.push(key, value);
+        return set(key, value, options);
+      });
+      const logs = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const contexts: ConnectorContext[] = [];
+      const connector: Connector = {
+        id: "vaulted",
+        kind: "api",
+        credential: { label: "Key" },
+        listTools: async () => [
+          {
+            name: "read",
+            description: "Read",
+            annotations: { readOnlyHint: true },
+            inputSchema: { type: "object", properties: { pin: { type: "string", writeOnly: true } } },
+          },
+        ],
+        callTool: async (_name, _args, ctx) => {
+          contexts.push(ctx);
+          await ctx.credential!.get();
+          throw new ConnectorCallError("invalid_args", `Refused ${VAULTED} beside ${PIN}`, {
+            cause: new Error(`upstream ${VAULTED}`),
+          });
+        },
+      };
+      const registry = makeRegistry([connector], { storage, credentialVault: vault, logger: logs });
+      const activity = activitySink();
+      const invocation = new InvocationService(registry, new CatalogService(registry, BASE), activity.activity);
+      const outcome = await invocation.invoke("vaulted.read", { pin: PIN }, { source: "call_tool" });
+      const providers = await buildSandboxProviders(registry, BASE, logs);
+      const host = providers.find((provider) => provider.name === "connecta")!;
+      const failure = await host.fns.call!("vaulted.read", { pin: PIN }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(outcome).toMatchObject({ ok: false });
+      expect(failure).toBeInstanceOf(Error);
+      expect(contexts).toHaveLength(2);
+      for (const context of contexts) expect(sentSecretsFor(context).text(`<${VAULTED}>`)).toBe("<[redacted]>");
+
+      const logged = Object.values(logs).flatMap((log) => log.mock.calls.flat());
+      const records = [outcome, failure, logged, activity.events, ...contexts.map(ownEntries)];
+      const sets = [...reachable(records)].filter((item) => item instanceof SentSecrets);
+      expect(sets).toEqual([]);
+      const errors = [...reachable([outcome, failure, logged])].filter((item) => item instanceof Error) as Error[];
+      expect(errors.length).toBeGreaterThan(0);
+      const read = [
+        ...texts(records),
+        ...writes,
+        ...errors.flatMap((error) => [error.message, error.stack ?? "", String(error.cause ?? "")]),
+      ].join("\n");
+      for (const secret of [VAULTED, PIN])
+        for (const view of views(secret)) expect(read.includes(view), `${secret} as ${view}`).toBe(false);
+    });
+
+    it("reaches no Node-only global or module from its source", async () => {
+      const ts = (await import("typescript")).default;
+      const { fileURLToPath } = await import("node:url");
+      const file = fileURLToPath(new URL("../src/sent-secrets.ts", import.meta.url));
+      const config = ts.readConfigFile(fileURLToPath(new URL("../tsconfig.json", import.meta.url)), ts.sys.readFile);
+      const options = ts.parseJsonConfigFileContent(
+        config.config,
+        ts.sys,
+        fileURLToPath(new URL("..", import.meta.url)),
+      ).options;
+      const program = ts.createProgram([file], { ...options, noEmit: true });
+      const checker = program.getTypeChecker();
+      const source = program.getSourceFile(file)!;
+      const nodeOnly = new Set<string>();
+      const nodeTypes = /[\\/]@types[\\/]node[\\/]/;
+      const visit = (node: import("typescript").Node) => {
+        if (ts.isStringLiteral(node) && ts.isImportDeclaration(node.parent) && /^node:/.test(node.text))
+          nodeOnly.add(node.text);
+        if (ts.isIdentifier(node)) {
+          let symbol = checker.getSymbolAtLocation(node);
+          if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+          const declarations = symbol?.declarations ?? [];
+          if (
+            declarations.length &&
+            declarations.every((declaration) => nodeTypes.test(declaration.getSourceFile().fileName))
+          )
+            nodeOnly.add(node.text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+      expect(source.text.length).toBeGreaterThan(100_000);
+      expect([...nodeOnly]).toEqual([]);
+    }, 60_000);
+  });
+
+  describe("the work budget", () => {
+    it("refuses work that does not fit what remains without spending any of it, so a smaller field is still checked", () => {
+      const secrets = submit(credential(), { v: "qq" });
+      const refused = ".".repeat(33_554_433);
+      const checked = secrets.redact([refused, `id ${CRED} end`, "public words"]);
+      expect([checked[0], checked[1], checked[2]]).toEqual(["[redacted]", "id [redacted] end", "public words"]);
+      const fits = ".".repeat(33_553_899);
+      const after = secrets.redact([refused, fits]);
+      expect([after[0], after[1] === fits]).toEqual(["[redacted]", true]);
+      const before = secrets.redact([fits, refused]);
+      expect([before[0] === fits, before[1]]).toEqual([true, "[redacted]"]);
+      expect(secrets.redact([refused, `${fits}.`])).toEqual(["[redacted]", "[redacted]"]);
+    }, 120_000);
+  });
+
+  describe("declared base64 fields", () => {
+    const CONTENT = utf8Base64(`ab${CRED} and more bytes`);
+    it.each([
+      ["a resource blob beside a string uri", { uri: "file:///report", blob: CONTENT }, "blob"],
+      ["image data", { type: "image", data: CONTENT, mimeType: "image/png" }, "data"],
+      ["audio data", { type: "audio", data: CONTENT, mimeType: "audio/wav" }, "data"],
+      ["content marked format base64", { format: "base64", content: CONTENT }, "content"],
+      [
+        "a REST body's base64 beside a string contentType",
+        { contentType: "application/pdf", base64: CONTENT },
+        "base64",
+      ],
+    ] as const)("withholds %s as the encoded marker", (_name, value, field) => {
+      for (const mode of ["payload", "envelope"] as const)
+        expect(credential().redact(value, mode), mode).toEqual({ ...value, [field]: MARKER });
+    });
+
+    it.each([
+      ["a blob with no uri", { blob: CONTENT }, "blob"],
+      ["a blob beside a numeric uri", { uri: 7, blob: CONTENT }, "blob"],
+      ["text data", { type: "text", data: CONTENT }, "data"],
+      ["resource data", { type: "resource", data: CONTENT }, "data"],
+      ["content in another format", { format: "json", content: CONTENT }, "content"],
+      ["content marked BASE64", { format: "BASE64", content: CONTENT }, "content"],
+      ["base64 with no contentType", { base64: CONTENT }, "base64"],
+      ["base64 beside a null contentType", { contentType: null, base64: CONTENT }, "base64"],
+    ] as const)("checks %s as text", (_name, value, field) => {
+      const redacted = credential().redact(value) as Record<string, string>;
+      expect(redacted[field]).not.toBe(MARKER);
+      expect(redacted[field]).toContain("[redacted]");
+      expect(redacted[field]).not.toBe(CONTENT);
+    });
+
+    it("decides from the fields it read once, never reading the original again", () => {
+      let typeReads = 0;
+      const accessor = {
+        get type() {
+          typeReads++;
+          return "image";
+        },
+        data: CONTENT,
+      };
+      const copy = credential().redact(accessor) as Record<string, unknown>;
+      expect(typeReads).toBe(0);
+      expect(Object.keys(copy)).toEqual(["data"]);
+      expect(copy.data).not.toBe(MARKER);
+      expect(copy.data).toContain("[redacted]");
+
+      const reads: string[] = [];
+      const target = { type: "image", data: CONTENT };
+      const proxy = new Proxy(target, {
+        get(item, key, receiver) {
+          reads.push(`get ${String(key)}`);
+          return key === "type" ? "text" : Reflect.get(item, key, receiver);
+        },
+        getOwnPropertyDescriptor(item, key) {
+          reads.push(`own ${String(key)}`);
+          return Reflect.getOwnPropertyDescriptor(item, key);
+        },
+      });
+      expect(credential().redact(proxy)).toEqual({ type: "image", data: MARKER });
+      expect(reads.filter((read) => read.startsWith("get "))).toEqual([]);
+      expect(reads).toContain("own type");
+    });
+  });
+
+  describe("its revision, memo and marks", () => {
+    const UNRELATED = "Pw5Nc8Gt3Yh7Bd2Q";
+    const frozenNote = () => Object.freeze({ note: `hello ${CRED}` });
+    const longText = `${"w ".repeat(2_100)}${CRED}`;
+
+    it("walks a value it returned unchanged again once the set registers a form that matches it", () => {
+      const secrets = credential(UNRELATED);
+      const frozen = frozenNote();
+      const plain = frozenNote();
+      expect(secrets.redactFrozen(frozen)).toBe(frozen);
+      expect(secrets.redact(plain)).toBe(plain);
+      expect(secrets.redact(longText, "envelope")).toBe(longText);
+      secrets.add(CRED);
+      expect(secrets.redactFrozen(frozen)).toEqual({ note: "hello [redacted]" });
+      expect(secrets.redact(plain)).toEqual({ note: "hello [redacted]" });
+      expect(secrets.redact(longText, "envelope").slice(-14)).toBe("w w [redacted]");
+    });
+
+    it("walks it again once submitted arguments, an included set or a set it receives from registers more", () => {
+      const submitted = credential(UNRELATED);
+      const value = frozenNote();
+      expect(submitted.redactFrozen(value)).toBe(value);
+      submit(submitted, { pin: CRED });
+      expect(submitted.redactFrozen(value)).toEqual({ note: "hello [redacted]" });
+
+      const recipient = credential(UNRELATED);
+      const source = credential(UNRELATED);
+      recipient.include(source);
+      const later = frozenNote();
+      expect(recipient.redactFrozen(later)).toBe(later);
+      source.add(CRED);
+      expect(recipient.redactFrozen(later)).toEqual({ note: "hello [redacted]" });
+
+      const including = credential(UNRELATED);
+      const third = frozenNote();
+      expect(including.redactFrozen(third)).toBe(third);
+      including.include(credential());
+      expect(including.redactFrozen(third)).toEqual({ note: "hello [redacted]" });
+    });
+
+    it("withholds a value it returned unchanged once the set, or one it receives from, cannot register a value", () => {
+      const secrets = credential(UNRELATED);
+      const text = "plain words";
+      const value = Object.freeze({ note: text });
+      expect(secrets.redactFrozen(value)).toBe(value);
+      expect(secrets.redact(longText)).toBe(longText);
+      submit(secrets, { v: "g".repeat(524_289) });
+      expect(secrets.redactFrozen(value)).toEqual({ note: "[redacted]" });
+      expect(secrets.redact(longText)).toBe("[redacted]");
+
+      const recipient = credential(UNRELATED);
+      const source = credential(UNRELATED);
+      recipient.include(source);
+      const marked = Object.freeze({ note: text });
+      expect(recipient.redactFrozen(marked)).toBe(marked);
+      submit(source, { v: "g".repeat(524_289) });
+      expect(recipient.redactFrozen(marked)).toEqual({ note: "[redacted]" });
+    });
+
+    it("decodes remembered encoded content again once the set registers a form it carries", () => {
+      const bytes = new TextEncoder().encode(`ab${CRED}${" pad".repeat(1_100)}`);
+      const encoded = btoa(latin1(bytes));
+      expect(encoded.length).toBeGreaterThanOrEqual(4_096);
+      const secrets = credential(UNRELATED);
+      expect(secrets.encode(bytes)).toBe(encoded);
+      secrets.add(CRED);
+      expect(secrets.encode(bytes)).toBe(MARKER);
+
+      const blob = { uri: "file:///report", blob: encoded };
+      const walked = credential(UNRELATED);
+      expect(walked.redact(blob)).toBe(blob);
+      expect(walked.redact(blob)).toBe(blob);
+      walked.add(CRED);
+      expect(walked.redact(blob)).toEqual({ uri: "file:///report", blob: MARKER });
+    });
+
+    it("keeps its marks and memo to itself", () => {
+      const bytes = new TextEncoder().encode(`ab${CRED}${" pad".repeat(1_100)}`);
+      const encoded = btoa(latin1(bytes));
+      const clean = credential(UNRELATED);
+      const matching = credential();
+      expect(clean.revision).toBe(matching.revision);
+      const value = frozenNote();
+      expect(clean.redactFrozen(value)).toBe(value);
+      expect(clean.redact(longText)).toBe(longText);
+      expect(clean.encode(bytes)).toBe(encoded);
+      expect(clean.redact({ uri: "file:///report", blob: encoded }).blob).toBe(encoded);
+      expect(matching.redactFrozen(value)).toEqual({ note: "hello [redacted]" });
+      expect(matching.redact(longText).slice(-14)).toBe("w w [redacted]");
+      expect(matching.encode(bytes)).toBe(MARKER);
+      expect(matching.redact({ uri: "file:///report", blob: encoded }).blob).toBe(MARKER);
+    });
+
+    it("keeps the shortest length it could not register, in either order", () => {
+      const nodes = { many: Array.from({ length: 4_096 }, () => "qq") };
+      const large = { large: "g".repeat(524_289) };
+      for (const order of [
+        [nodes, large],
+        [large, nodes],
+      ]) {
+        const secrets = new SentSecrets();
+        for (const args of order) submit(secrets, args);
+        expect(["a", "ab", "1234567"].map((leaf) => secrets.redact(leaf))).toEqual([
+          "[redacted]",
+          "[redacted]",
+          "[redacted]",
+        ]);
+        expect(secrets.contains("a")).toBe(true);
+      }
+      const largeOnly = submit(new SentSecrets(), large);
+      expect(["a", "1234567", "12345678"].map((leaf) => largeOnly.redact(leaf))).toEqual([
+        "a",
+        "1234567",
+        "[redacted]",
+      ]);
+    });
+
+    it("keeps each form at the strongest kind it was registered as", () => {
+      const first = credential();
+      submit(first, { pin: CRED });
+      const second = submit(new SentSecrets(), { pin: CRED });
+      second.add(CRED);
+      for (const secrets of [first, second]) {
+        expect(secrets.redactCredentials({ note: `x${CRED}x` })).toEqual({ note: "x[redacted]x" });
+        expect(secrets.filterCredentials({ note: `x${CRED}x` }).changed).toBe(true);
+      }
+      const privateOnly = submit(new SentSecrets(), { pin: CRED });
+      expect(privateOnly.redactCredentials({ note: `x${CRED}x` })).toEqual({ note: `x${CRED}x` });
+    });
+
+    it("keeps each form at its strongest kind and its shortest framing, in either order", () => {
+      const framedRun = `<Bearer ${CRED.slice(0, 1)}>`;
+      const headerFirst = new SentSecrets();
+      headerFirst.header(`Bearer ${CRED}`);
+      expect(headerFirst.redact(framedRun)).toBe(framedRun);
+      submit(headerFirst, { pin: `Bearer ${CRED}` });
+      const submittedFirst = submit(new SentSecrets(), { pin: `Bearer ${CRED}` });
+      submittedFirst.header(`Bearer ${CRED}`);
+      for (const secrets of [headerFirst, submittedFirst]) {
+        expect(secrets.redact(framedRun)).toBe("<[redacted]>");
+        expect(secrets.redactCredentials({ note: framedRun })).toEqual({ note: "<[redacted]>" });
+      }
+    });
+
+    it("matches a tiny value's widest form whole, as it stands and fully JSON-escaped", () => {
+      const secrets = submit(new SentSecrets(), { v: "xyz" });
+      const widest = btoa("xyz");
+      expect(widest).toBe("eHl6");
+      const escaped = [...widest].map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+      expect(escaped).toHaveLength(24);
+      expect(secrets.redact([widest, escaped, `${widest}!`])).toEqual(["[redacted]", "[redacted]", `${widest}!`]);
+    });
+
+    it("withholds a whole leaf or key equal to a short value", () => {
+      const secrets = submit(new SentSecrets(), { v: "wxyz" });
+      expect(secrets.redact({ wxyz: "wxyz", note: "public" })).toEqual({ "[redacted]": "[redacted]", note: "public" });
+    });
+
+    it("decodes base64 bytes as UTF-8 text when a form is not ASCII", () => {
+      for (const value of ["kéy-sécrét-välüé", "kēy-sēcrēt-vālūē"]) {
+        const secrets = credential(value);
+        const encoded = utf8Base64(`ab${value} tail`);
+        expect(secrets.redact({ note: `<${encoded}>` }), value).toEqual({ note: "[redacted]" });
+        const plain = utf8Base64("ab ñandú-públicó-ötrö tail");
+        expect(secrets.redact({ note: `<${plain}>` }), value).toEqual({ note: `<${plain}>` });
+      }
+    });
+  });
+
+  describe("include", () => {
+    const IDENT = "client-identifier-0001";
+
+    it("gives a request every form a set held before and every one it registers after, from each set", () => {
+      const first = credential();
+      const second = new SentSecrets();
+      const request = new SentSecrets();
+      request.include(first);
+      request.include(second);
+      expect(request.text(`<${CRED}>`)).toBe("<[redacted]>");
+      second.add("Lm4Rt7Wq2Zx9Kc5V");
+      first.add("Ty6Hb3Nm8Pq1Sd4F");
+      expect(request.text("<Lm4Rt7Wq2Zx9Kc5V> <Ty6Hb3Nm8Pq1Sd4F>")).toBe("<[redacted]> <[redacted]>");
+      const nested = new SentSecrets();
+      nested.include(request);
+      first.add("Gz2Vc5Xn8Mb1Qw4E");
+      expect(nested.text("<Gz2Vc5Xn8Mb1Qw4E>")).toBe("<[redacted]>");
+    });
+
+    it("keeps each form's framing in the request, before and after", () => {
+      const before = new SentSecrets();
+      before.identifier(IDENT);
+      before.add(CRED);
+      const request = new SentSecrets();
+      request.include(before);
+      const after = new SentSecrets();
+      request.include(after);
+      after.identifier("public-identifier-0002");
+      after.add("Lm4Rt7Wq2Zx9Kc5V");
+      expect(request.text(`<${IDENT}> <public-identifier-0002>`)).toBe("<[redacted]> <[redacted]>");
+      expect(request.text("<client-identifier> <public-identifier>")).toBe("<client-identifier> <public-identifier>");
+      const framed = [`Bearer ${CRED.slice(0, 7)}X-public`, "Bearer Lm4Rt7WX-public"];
+      expect(framed.map((text) => request.text(`<${text}>`))).toEqual(framed.map((text) => `<${text}>`));
+    });
+
+    it("gives a request the shortest length a set could not register, before and after", () => {
+      const before = submit(new SentSecrets(), { v: "g".repeat(524_289) });
+      const request = new SentSecrets();
+      request.include(before);
+      expect(["1234567", "12345678"].map((leaf) => request.redact(leaf))).toEqual(["1234567", "[redacted]"]);
+      const after = new SentSecrets();
+      const other = new SentSecrets();
+      other.include(after);
+      expect(other.redact("12345678")).toBe("12345678");
+      submit(after, { v: "g".repeat(524_289) });
+      expect(other.redact("12345678")).toBe("[redacted]");
+    });
+
+    it("ignores a set including itself", () => {
+      const secrets = credential();
+      secrets.include(secrets);
+      expect(() => secrets.add("Lm4Rt7Wq2Zx9Kc5V")).not.toThrow();
+      expect(secrets.text(`<${CRED}> <Lm4Rt7Wq2Zx9Kc5V>`)).toBe("<[redacted]> <[redacted]>");
+    });
+  });
+
+  describe("identifiers", () => {
+    const IDENT = "client identifier/0001~?>";
+    const base64url = (text: string) => btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const forms = [
+      IDENT,
+      new URLSearchParams({ v: IDENT }).toString().slice(2),
+      encodeURIComponent(IDENT),
+      encodeURI(IDENT),
+      btoa(IDENT),
+      base64url(IDENT),
+      `Bearer ${IDENT}`,
+      `token ${IDENT}`,
+      btoa(`Bearer ${IDENT}`),
+      btoa(`token ${IDENT}`),
+    ];
+
+    it("matches every form of an identifier whole, and no run of one, in payload and envelope", () => {
+      const secrets = new SentSecrets();
+      secrets.identifier(IDENT);
+      expect(new Set(forms).size).toBe(forms.length);
+      for (const mode of ["payload", "envelope"] as const) {
+        expect(
+          forms.map((form) => secrets.redact({ note: form }, mode).note),
+          mode,
+        ).toEqual(forms.map(() => "[redacted]"));
+        const runs = forms.map((form) => form.slice(-9, -1));
+        expect(
+          runs.map((run) => secrets.redact({ note: `<${run}>` }, mode).note),
+          mode,
+        ).toEqual(runs.map((run) => `<${run}>`));
+      }
+    });
+  });
+
+  describe("arguments", () => {
+    it("registers submitted numbers and property names inside a private object, but not array indices", () => {
+      const secrets = submit(new SentSecrets(), {
+        count: 1_234_567_890_123,
+        big: 98_765_432_109_876_543_210n,
+        map: { "label-key-Rv7Nq2": { "inner-key-Wd5Hs8": "x" } },
+        list: ["first-item-Bk3Pz6", "second-item-Gm9Tc4"],
+      });
+      expect(
+        secrets.redact([
+          "1234567890123",
+          1_234_567_890_123,
+          "98765432109876543210",
+          "label-key-Rv7Nq2",
+          "inner-key-Wd5Hs8",
+          "first-item-Bk3Pz6",
+        ]),
+      ).toEqual(["[redacted]", "[redacted]", "[redacted]", "[redacted]", "[redacted]", "[redacted]"]);
+      expect(secrets.redact(["0", 0, "1", 1, { 0: "a", 1: "b" }])).toEqual(["0", 0, "1", 1, { 0: "a", 1: "b" }]);
+    });
+
+    it("registers no text for empty strings, empty keys, booleans and null", () => {
+      const secrets = new SentSecrets();
+      expect(() => submit(secrets, { empty: "", flag: true, off: false, none: null, map: { "": null } })).not.toThrow();
+      const values = ["", "true", true, "false", false, "null", null, { "": "" }];
+      expect(secrets.redact(values)).toEqual(values);
+      expect(secrets.redact({ map: { "": 1 }, "": [""] })).toEqual({ map: { "": 1 }, "": [""] });
+    });
+
+    it("registers only writeOnly values, and nothing without a schema", () => {
+      const secrets = new SentSecrets();
+      secrets.arguments(
+        { pin: "pin-value-Hc4Nx7", label: "label-value-Qs8Wm3" },
+        { type: "object", properties: { pin: { type: "string", writeOnly: true }, label: { type: "string" } } },
+      );
+      expect(secrets.redact(["pin-value-Hc4Nx7", "label-value-Qs8Wm3"])).toEqual(["[redacted]", "label-value-Qs8Wm3"]);
+      const none = credential();
+      none.arguments({ pin: "pin-value-Hc4Nx7" }, undefined);
+      expect(none.redact("pin-value-Hc4Nx7")).toBe("pin-value-Hc4Nx7");
+    });
+  });
+
+  describe("contains", () => {
+    it("refuses a field holding a whole form or any eight-unit run of one, in any view", () => {
+      const secrets = credential("Kx7mQ2vR/9pL4wZ8n");
+      const value = "Kx7mQ2vR/9pL4wZ8n";
+      const refused = [
+        value,
+        `host-${value.slice(3, 11)}-x`,
+        encodeURIComponent(value),
+        encodeURIComponent(value)
+          .toLowerCase()
+          .replace("kx", "Kx")
+          .replace("q2vr", "Q2vR")
+          .replace("pl4wz8n", "pL4wZ8n"),
+        btoa(value),
+        btoa(`ab${value}`),
+        `\\u004b\\u0078\\u0037\\u006d${value.slice(4)}`,
+        `see ${utf8Base64(`ab${value} tail`)}`,
+      ];
+      expect(refused.map((field) => secrets.contains(field))).toEqual(refused.map(() => true));
+      const kept = ["https://api.example.com/v1/items", `host-${value.slice(3, 10)}-x`, "Kx7mQ2v"];
+      expect(kept.map((field) => secrets.contains(field))).toEqual(kept.map(() => false));
+    });
+
+    it("refuses under the boundary's rules, which leave short and tiny private values", () => {
+      const secrets = submit(new SentSecrets(), { short: "abcd", tiny: "xyz", long: "private-Bw6Kd9Fs" });
+      expect(["xabcdx", "abcd", "xyz", "public-text"].map((field) => secrets.contains(field))).toEqual([
+        false,
+        false,
+        false,
+        false,
+      ]);
+      expect(secrets.contains("see private-Bw6Kd9Fs")).toBe(true);
+      expect(secrets.redact(["xabcdx", "xyz"])).toEqual(["x[redacted]x", "[redacted]"]);
+    });
+
+    it("refuses any field as long as the shortest value the set could not register, up to eight units", () => {
+      const large = submit(new SentSecrets(), { v: "g".repeat(524_289) });
+      expect(["", "1234567", "12345678"].map((field) => large.contains(field))).toEqual([false, false, true]);
+      const nodes = submit(new SentSecrets(), { many: Array.from({ length: 4_096 }, () => "qq") });
+      expect(["", "a"].map((field) => nodes.contains(field))).toEqual([false, true]);
+    });
+
+    it("with ignoreCase also checks the lowercased field against lowercased forms, keeping framing", () => {
+      const secrets = credential("Kx7mQ2vR/9pL4wZ8n");
+      secrets.identifier("Client-Identifier-0001");
+      const host = "kx7mq2vr.example.com";
+      expect([secrets.contains(host), secrets.contains(host, true)]).toEqual([false, true]);
+      expect(secrets.contains("KX7MQ2VR.example.com", true)).toBe(true);
+      expect(secrets.contains("x.kx7mq2vr%2f9pl4wz8n.example.com", true)).toBe(true);
+      expect(secrets.contains("client-identifier-0001", true)).toBe(true);
+      expect(secrets.contains("client-identifier.example.com", true)).toBe(false);
+      expect(secrets.contains("kx7mq2v.example.com", true)).toBe(false);
+    });
+  });
+
+  describe("publicIdentifierHeader", () => {
+    const VALUE = "client-identifier-0001";
+
+    it("registers a value without whitespace as an identifier, matched whole only", () => {
+      const secrets = new SentSecrets();
+      expect(secrets.publicIdentifierHeader(VALUE)).toBe(true);
+      expect(secrets.text(`<${VALUE}> <${btoa(VALUE)}>`)).toBe("<[redacted]> <[redacted]>");
+      expect(secrets.text("<client-identifier>")).toBe("<client-identifier>");
+    });
+
+    it.each([
+      ["a space", `Bearer ${VALUE}`],
+      ["a tab", `Bearer\t${VALUE}`],
+      ["a newline", `prefix\n${VALUE}`],
+      ["a no-break space", `prefix ${VALUE}`],
+    ])("registers a value holding %s as a credential, matched by its runs", (_name, value) => {
+      const secrets = new SentSecrets();
+      expect(secrets.publicIdentifierHeader(value)).toBe(false);
+      expect(secrets.text("<client-identifier>")).toBe("<[redacted]>");
+    });
+
+    it("never makes a header an identifier by its name", () => {
+      const secrets = new SentSecrets();
+      secrets.request("https://api.example.com/items", {
+        headers: { "x-auth-email": "alice.identifier@example.com", "x-api-key-id": VALUE },
+      });
+      expect(secrets.text("<alice.identifier> <client-identifier>")).toBe("<[redacted]> <[redacted]>");
+    });
+  });
+
+  describe("what the set cannot check", () => {
+    const long = (index: number) => `${"~".repeat(250)}${String(index).padStart(8, "0")}`;
+    const extra = (units: number) => `q${String(units).padStart(3, "0")}${"~".repeat(units - 4)}`;
+    const identifiers = (extras: number[]) => {
+      const secrets = new SentSecrets();
+      for (let index = 0; index < 97; index++) secrets.identifier(long(index));
+      for (const units of extras) secrets.identifier(extra(units));
+      return secrets;
+    };
+
+    it("withholds any open tail once a form could not be indexed, though a whole read keeps it", () => {
+      const fits = identifiers([17, 18, 20, 21]);
+      const over = identifiers([8, 11, 14, 17, 23]);
+      expect([fits.redactOpenTail("pub"), fits.redact("pub")]).toEqual(["pub", "pub"]);
+      expect([over.redactOpenTail("pub"), over.redact("pub")]).toEqual(["[redacted]", "pub"]);
+    });
+
+    it("withholds any open tail once a value could not be registered, though a whole read keeps it", () => {
+      const secrets = submit(credential(), { v: "g".repeat(524_289) });
+      expect([secrets.redactOpenTail("ab"), secrets.redact("ab")]).toEqual(["[redacted]", "ab"]);
+      expect(credential().redactOpenTail("ab")).toBe("ab");
+    });
+
+    it("leaves a value it could not register to payload scans", () => {
+      const secrets = submit(credential(), { v: "g".repeat(524_289) });
+      expect(secrets.redact("12345678", "envelope")).toBe("12345678");
+      expect(secrets.redact("12345678")).toBe("[redacted]");
+    });
+  });
+});
