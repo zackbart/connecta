@@ -803,6 +803,89 @@ describe("Node listen adapter", () => {
     }
   });
 
+  describe("a response body that fails while it streams", () => {
+    type BodyEnd = "fails-before-first-chunk" | "fails-after-first-chunk" | "client-leaves-after-first-chunk";
+
+    async function streamBody(end: BodyEnd): Promise<{ received: string; logged: unknown[][] }> {
+      const logged: unknown[][] = [];
+      for (const level of ["error", "warn", "info", "log", "debug"] as const) {
+        vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push([level, ...args]));
+      }
+      let failBody!: () => void;
+      const bodyFails = new Promise<void>((resolve) => {
+        failBody = resolve;
+      });
+      let markCancelled!: () => void;
+      const bodyCancelled = new Promise<void>((resolve) => {
+        markCancelled = resolve;
+      });
+      const app = {
+        fetch: async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                if (end === "fails-before-first-chunk") {
+                  controller.error(new RangeError("PRIVATE_STREAM_FAILURE"));
+                  return;
+                }
+                controller.enqueue(new TextEncoder().encode("first-chunk"));
+                void bodyFails.then(() => controller.error(new RangeError("PRIVATE_STREAM_FAILURE")));
+              },
+              cancel: () => markCancelled(),
+            }),
+            { headers: { "content-type": "text/plain" } },
+          ),
+        close: async () => {},
+      } as unknown as Connecta;
+      const server = listen(app, { port: 0, host: "127.0.0.1", gracefulShutdown: false });
+      const responseClosed = new Promise<void>((resolve) => {
+        server.once("request", (_request, response) => response.once("close", () => resolve()));
+      });
+      await once(server, "listening");
+      const { port } = server.address() as { port: number };
+      const socket = connect(port, "127.0.0.1");
+      socket.on("error", () => {});
+      socket.setEncoding("utf8");
+      let received = "";
+      socket.on("data", (chunk: string) => {
+        received += chunk;
+        if (!received.includes("first-chunk")) return;
+        if (end === "client-leaves-after-first-chunk") socket.destroy();
+        else failBody();
+      });
+      socket.write("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+      try {
+        await Promise.all([once(socket, "close"), responseClosed]);
+        if (end === "client-leaves-after-first-chunk") await bodyCancelled;
+        await new Promise((resolve) => setImmediate(resolve));
+        return { received, logged };
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
+
+    it("logs one request failure at error and closes the connection after the chunk already sent", async () => {
+      const { received, logged } = await streamBody("fails-after-first-chunk");
+      expect(received.startsWith("HTTP/1.1 200 OK\r\n")).toBe(true);
+      expect(received.endsWith("\r\n\r\nb\r\nfirst-chunk\r\n")).toBe(true);
+      expect(received).not.toContain("PRIVATE_STREAM_FAILURE");
+      expect(logged).toEqual([["error", "[connecta] request failed", { errorClass: "RangeError" }]]);
+    });
+
+    it("logs one request failure at error and closes the connection when no chunk was sent", async () => {
+      const { received, logged } = await streamBody("fails-before-first-chunk");
+      expect(received).toBe("");
+      expect(logged).toEqual([["error", "[connecta] request failed", { errorClass: "RangeError" }]]);
+    });
+
+    it("logs nothing when the client leaves while the body streams", async () => {
+      const { received, logged } = await streamBody("client-leaves-after-first-chunk");
+      expect(received.endsWith("\r\n\r\nb\r\nfirst-chunk\r\n")).toBe(true);
+      expect(logged).toEqual([]);
+    });
+  });
+
   describe("graceful shutdown by default", () => {
     afterEach(() => vi.useRealTimers());
 

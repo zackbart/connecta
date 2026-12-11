@@ -102,14 +102,16 @@ async function toRequest(
   } as RequestInit);
 }
 
-async function writeResponse(res: ServerResponse, response: Response): Promise<void> {
+async function writeResponse(res: ServerResponse, response: Response, onBodyError: () => void): Promise<void> {
   res.statusCode = response.status;
   response.headers.forEach((value, key) => res.setHeader(key, value));
   if (!response.body) {
     res.end();
     return;
   }
-  await pipeline(Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0]), res);
+  const body = Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0]);
+  body.once("error", onBodyError);
+  await pipeline(body, res);
 }
 
 class ClosingServer extends Server {
@@ -228,6 +230,10 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
         heldBodyBytes += bytes;
         return true;
       };
+      let bodyFailedBeforeClientLeft = false;
+      const noteBodyError = () => {
+        bodyFailedBeforeClientLeft = !controller.signal.aborted;
+      };
       try {
         const request = await toRequest(req, maxBodyBytes, holdBodyBytes, controller.signal);
         if (request === BODIES_AT_CAPACITY) {
@@ -244,7 +250,7 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
           return;
         }
         const response = await connecta.fetch(request, undefined, { ...ctx, requestArrivedAt });
-        await writeResponse(res, response);
+        await writeResponse(res, response, noteBodyError);
       } catch (error) {
         if (error instanceof InvalidRequestUrl) {
           res.statusCode = 400;
@@ -252,7 +258,7 @@ export function listen(connecta: Connecta, portOrOptions: number | ListenOptions
           res.end("Bad Request");
           return;
         }
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted && !bodyFailedBeforeClientLeft) return;
         logFailure(console, "request failed", failureRecord({}, error), "error");
         if (res.headersSent) {
           res.destroy();
