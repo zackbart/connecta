@@ -596,7 +596,7 @@ export class Registry implements RegistryView {
     this.observedOutputSchemas = new ObservedOutputSchemas();
     this.maxResultBytes = resolveMaxResultBytes(opts.maxResultBytes, DEFAULT_MAX_RESULT_BYTES);
     for (const c of connectors) {
-      assertStaticToolNames(c.staticTools ?? [], `Connector(${JSON.stringify(c.id)}).staticTools`);
+      assertStaticToolNames(c.staticTools ?? [], `Connector(${quotedForLogLine(c.id)}).staticTools`);
       for (const tool of c.staticTools ?? []) {
         if (hasInvalidHeaderDeclaration(tool.inputSchema))
           throw new Error(
@@ -606,7 +606,7 @@ export class Registry implements RegistryView {
       }
       if ("handleRequest" in c) {
         throw new Error(
-          `Connector "${c.id}" declares removed handleRequest. ` +
+          `Connector ${quotedForLogLine(c.id)} declares removed handleRequest. ` +
             "Move custom HTTP routes into the deployment's fetch handler.",
         );
       }

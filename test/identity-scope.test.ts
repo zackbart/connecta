@@ -1422,11 +1422,17 @@ describe("pools serve exactly their tools", () => {
     expect(messageOf(build({ team: { tools: ["wiki"], members: ["bob"], [`memb${zeroWidth}ers`]: [] } }))).toBe(
       'Unknown Connecta configuration option:\n- ConnectaConfig.pools.team["memb\\u200bers"]',
     );
+    expect(messageOf(build({ [`te${lineSeparator}am`]: { tools: ["wiki"], members: ["bob"], bogus: true } }))).toBe(
+      'Unknown Connecta configuration option:\n- ConnectaConfig.pools["te\\u2028am"].bogus',
+    );
     expect(
       messageOf(
         build({ team: { tools: ["wiki"], readOnly: true, writes: [`notes.no${override}pe`], members: ["bob"] } }),
       ),
     ).toBe('ConnectaConfig.pools.team.writes: connector "notes" has no tool "no\\u202epe".');
+    expect(messageOf(build({ team: { tools: ["wiki"], members: [`agent:gh${override}ost`] } }))).toBe(
+      'ConnectaConfig.pools.team.members[0] names agent "gh\\u202eost", which ConnectaConfig.agents does not declare.',
+    );
     const admitted = build({ team: { tools: ["remote.anything"], members: ["bob"] } })();
     expect(admitted.describeConfig().pools[0]).toMatchObject({ name: "team" });
     for (const address of ["remote.anything", "remote.read"]) {

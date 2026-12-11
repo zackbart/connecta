@@ -60,6 +60,14 @@ describe("Registry construction", () => {
       'Invalid connector id "bad\\n\\u202e": must match ^[a-z0-9_-]+$',
     );
     expect(
+      thrown(() => makeRegistry([svc({ id: `s${override}`, staticTools: [{ name: `a${String.fromCharCode(1)}` }] })])),
+    ).toBe('Connector("s\\u202e").staticTools[0].name contains a control character.');
+    expect(
+      thrown(() => makeRegistry([{ ...svc({ id: `s${override}` }), handleRequest: () => null } as Connector])),
+    ).toBe(
+      'Connector "s\\u202e" declares removed handleRequest. Move custom HTTP routes into the deployment\'s fetch handler.',
+    );
+    expect(
       thrown(() => makeRegistry([svc({ staticTools: [{ name: `t${zeroWidth}`, inputSchema: headerSchema }] })])),
     ).toBe(
       'Connector "svc" tool "t\\u200b" has an invalid x-mcp-header declaration: use one per header name, on a string, integer or boolean property of inputSchema.',
@@ -71,6 +79,16 @@ describe("Registry construction", () => {
       thrown(() => makeRegistry([svc()], { classification: { svc: { [`x\n${override}`]: "never" as never } } })),
     ).toBe(
       'ConnectaConfig.classification.svc["x\\n\\u202e"]: expected "read", "read-repeatable", "write", or "hidden"',
+    );
+    expect(
+      thrown(() => makeRegistry([svc()], { classification: { [`s${lineSeparator}c`]: { x: "never" as never } } })),
+    ).toBe('ConnectaConfig.classification["s\\u2028c"].x: expected "read", "read-repeatable", "write", or "hidden"');
+    expect(
+      thrown(() =>
+        makeRegistry([svc({ id: `s${override}`, staticTools: [{ name: "t", inputSchema: headerSchema }] })]),
+      ),
+    ).toBe(
+      'Connector "s\\u202e" tool "t" has an invalid x-mcp-header declaration: use one per header name, on a string, integer or boolean property of inputSchema.',
     );
     expect(
       thrown(() =>
