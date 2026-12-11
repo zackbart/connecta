@@ -1245,7 +1245,7 @@ describe("api() oauth callback exchange", () => {
     const connector = ccb();
     const registry = makeRegistry([connector]);
     const ctx = () => registry.contextFor("ccb", BASE);
-    const sent: Array<{ grant: string | null; redirect: RequestRedirect | undefined }> = [];
+    const sent: Array<{ grant: string | null; redirect: RequestInit["redirect"] }> = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string | URL, init: RequestInit = {}) => {
@@ -2868,7 +2868,7 @@ describe("api() oauth access boundaries", () => {
     });
     const registry = makeRegistry([connector]);
     await authorize(connector, () => registry.contextFor("ccb", BASE), provider);
-    const redirects: Array<RequestRedirect | undefined> = [];
+    const redirects: Array<RequestInit["redirect"]> = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string | URL, init: RequestInit = {}) => {
@@ -3449,7 +3449,7 @@ describe("api() oauth account-checked reconnect", () => {
   });
 
   it("fails a forced reconnect whose grant a disconnect replaced after the start read it, beginning no consent", async () => {
-    const { connector, ctx, storage } = await connected();
+    const { connector, storage } = await connected();
     const key = `${scopes.connector("ccb")}${oauthGrantKeys.grant}`;
     let reads = 0;
     const get = storage.get.bind(storage);

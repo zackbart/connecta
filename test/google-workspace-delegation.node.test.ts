@@ -83,7 +83,7 @@ import { sharedGuides } from "../src/skills.js";
 import { activitySink, createTestConnecta, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 import { fakeClerkAuth, mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { GOOGLE_PRODUCTS, googleAccount, type GoogleAccountOptions } from "../src/google-account.js";
-import { scriptedExecutor } from "./fixtures/misc.js";
+import { deferred as pending, scriptedExecutor } from "./fixtures/misc.js";
 import { issueAgentToken } from "./helpers/agent-tokens.js";
 import { accessTokens } from "../src/access-tokens.js";
 
@@ -4046,9 +4046,9 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
         const as = (id: string) => () => registry.scoped({ connectorIds: "all", principalKey }).contextFor(id, BASE);
         await connect(owner, as("work"), "alice");
         google.access.clear();
-        const answered = Promise.withResolvers<void>();
-        const refreshing = Promise.withResolvers<void>();
-        const held = Promise.withResolvers<void>();
+        const answered = pending<void>();
+        const refreshing = pending<void>();
+        const held = pending<void>();
         const answer = globalThis.fetch;
         globalThis.fetch = vi.fn(async (input: unknown, init: RequestInit = {}) => {
           if (String(input) === TOKEN_URL) {
