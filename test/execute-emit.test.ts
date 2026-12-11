@@ -293,6 +293,39 @@ describe("createExecuteTool delivery (M2, M3, M4, M10)", () => {
     expect(JSON.stringify((await run(true)).structuredContent?.diagnostics)).toContain('"emitted"');
   });
 
+  it("never collects the emit its attempt cap refused", async () => {
+    const run = (attempts: (emit: (block: unknown) => Promise<unknown>) => Promise<void>) =>
+      emitHandler(
+        scriptedExecutor(async (fns) => {
+          const emit = required(fns.emit);
+          await attempts(async (block) => Promise.resolve(emit(block)).catch(() => {}));
+          return "must not be returned";
+        }),
+      )({ code: "ignored" }).then((out) => required(out.structuredContent));
+    const valid = { type: "text", text: "a collected block" };
+    const invalid = "not a block";
+
+    const capped = await run(async (emit) => {
+      for (let attempt = 0; attempt < 100_000; attempt++) await emit(invalid);
+    });
+    const cap = Number(/\((\d+) attempts maximum\)/.exec(String((capped.error as { message: string }).message))?.[1]);
+    expect(cap).toBeGreaterThan(1);
+    expect(capped).not.toHaveProperty("emittedDiscarded");
+
+    const collectedFirst = await run(async (emit) => {
+      await emit(valid);
+      for (let attempt = 1; attempt <= cap; attempt++) await emit(invalid);
+    });
+    expect(collectedFirst).toMatchObject({ error: { code: "budget_exceeded" }, emittedDiscarded: 1 });
+
+    const refusedLast = await run(async (emit) => {
+      for (let attempt = 0; attempt < cap; attempt++) await emit(invalid);
+      void emit(valid);
+    });
+    expect(refusedLast).toMatchObject({ error: { code: "budget_exceeded" } });
+    expect(refusedLast).not.toHaveProperty("emittedDiscarded");
+  });
+
   it("discards blocks on failure and says so, structured and plain", async () => {
     const failing = scriptedExecutor(async (fns) => {
       await required(fns.emit)({ type: "text", text: "doomed" });

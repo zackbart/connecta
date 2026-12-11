@@ -301,6 +301,9 @@ describe("meta-tool output schemas", () => {
       expect(searchValidator.validate({ ...flat, catalogErrors: [{ ...failure, extra: 1 }] }).valid).toBe(true);
       const execute = list.result.tools.find((tool: { name: string }) => tool.name === "execute_code");
       expect(execute.description).toContain("return partial results with nextOffset or provider cursor");
+      expect(execute.description).toContain(
+        " Page only with resultId. budget and emit spend no host call; over limit returns nothing.",
+      );
       expect(new Validator(execute.outputSchema).validate({ result: null }).valid).toBe(false);
       const hostCalls = { attempted: -1, admitted: 0, succeeded: 0, failed: 0 };
       expect(new Validator(execute.outputSchema).validate({ hostCalls }).valid).toBe(true);

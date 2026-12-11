@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { routeNames } from "../src/agent-routes.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { buildSandboxProviders, createExecuteTool } from "../src/execute.js";
@@ -27,6 +27,10 @@ import { deferred, scriptedExecutor, watchTransferMemory } from "./fixtures/misc
 import { activitySink, calcConnector, makeRegistry, required, silentLogger } from "./helpers.js";
 
 const BASE = "https://connecta.test";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function fakeExecutor(
   outcome: { result?: unknown; error?: string; logs?: string[] } = {},
@@ -198,6 +202,42 @@ describe("buildSandboxProviders", () => {
     expect(text).toBe("x".repeat(600_000));
     await required(connecta.fns.result)(reply.transfer).catch(() => undefined);
     expect(await storage.get(`results:result:${reply.handle.resultId}`)).not.toBeNull();
+  });
+
+  it("L3: a finished read transfer's reclaim the host-call deadline cuts short names result storage, the stage it started in", async () => {
+    vi.useFakeTimers();
+    const inner = memoryStorage();
+    const storage = { ...inner, delete: () => new Promise<never>(() => {}) };
+    const docs = connectorWith({
+      id: "docs",
+      kind: "api",
+      tools: [{ name: "read", annotations: { readOnlyHint: true } }],
+      call: async () => "x".repeat(600_000),
+    });
+    const providers = await buildSandboxProviders(makeRegistry([docs], { storage }), BASE, silentLogger, undefined, {
+      hostCallTimeoutMs: 7,
+    });
+    const connecta = connectaProvider(providers);
+    const reply = (await required(connecta.fns.call)("docs.read", {})) as { transfer: string; reclaim?: true };
+    expect(reply.reclaim).toBe(true);
+    for (let page = 0; page < 40; page++) {
+      const served = (await required(connecta.fns.result)(reply.transfer)) as { hasMore: boolean };
+      if (!served.hasMore) break;
+    }
+    let failure: InvocationFailure | undefined;
+    void Promise.resolve(required(connecta.fns.result)(reply.transfer)).catch((error: InvocationFailure) => {
+      failure = error;
+    });
+    await vi.advanceTimersByTimeAsync(6);
+    expect(failure).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toBeInstanceOf(InvocationFailure);
+    expect(failure!.details).toEqual({
+      code: "timeout",
+      message: 'Operation "connecta.result" timed out during result storage after 7ms (effective deadline 7ms).',
+      retryable: true,
+      details: { operation: "connecta.result", stage: "result storage", elapsedMs: 7, deadlineMs: 7 },
+    });
   });
 
   it("lets programs discover only calls the sandbox can execute", async () => {
@@ -1763,6 +1803,17 @@ describe("connecta.budget (L9)", () => {
     const body = required(out.structuredContent) as { hostCalls: unknown; calls: { outcome: string }[] };
     expect(body.hostCalls).toEqual({ attempted: 2, admitted: 2, succeeded: 1, failed: 1 });
     expect(body.calls.map(({ outcome }) => outcome)).toEqual(["success", "refused"]);
+  });
+
+  it("has no attempt cap: a thousand checks spend no host call and end nothing", async () => {
+    let checks = 0;
+    const out = await run({}, async (fns) => {
+      for (; checks < 1_000; checks++) await required(fns.budget)();
+      return "done";
+    });
+    expect(out.isError).toBeFalsy();
+    expect(checks).toBe(1_000);
+    expect(required(out.structuredContent).hostCalls).toEqual({ attempted: 0, admitted: 0, succeeded: 0, failed: 0 });
   });
 
   it("counts a write its gate admitted that fails unsent, never one refused before the gate", async () => {
