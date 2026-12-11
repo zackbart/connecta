@@ -574,7 +574,7 @@ describe("test then save", () => {
     await new CredentialVault(storage, TEST_VAULT_KEY).set("key", STORED, "operator");
     const logged: unknown[] = [];
     const logger = {
-      debug: () => {},
+      debug: (...args: unknown[]) => logged.push(args),
       info: (...args: unknown[]) => logged.push(args),
       warn: (...args: unknown[]) => logged.push(args),
       error: (...args: unknown[]) => logged.push(args),
@@ -609,10 +609,11 @@ describe("test then save", () => {
     const vault = () => new CredentialVault(storage, TEST_VAULT_KEY);
     const stored = () => vault().getAll("key");
     const everything = async () =>
-      JSON.stringify([
-        await Promise.all((await storage.list("")).map(async (key) => [key, await storage.get(key)])),
-        logged,
-      ]);
+      JSON.stringify(
+        [await Promise.all((await storage.list("")).map(async (key) => [key, await storage.get(key)])), logged],
+        (_key, value: unknown) =>
+          value instanceof Error ? { message: value.message, stack: value.stack, cause: value.cause } : value,
+      );
     return { connecta, storage, put, stored, vault, everything, testCredential, logged };
   }
 
@@ -642,6 +643,8 @@ describe("test then save", () => {
     ["failed", async () => ({ ok: false, message: `vendor said ${CANDIDATE}` })],
     ["scope", async () => ({ ok: false, message: `vendor said ${CANDIDATE}`, failure: "scope" })],
     ["failed", async () => ({ ok: false, failure: "not-a-class" })],
+    ["failed", async () => ({ ok: false, failure: "ok" })],
+    ["failed", async () => ({ ok: false, failure: "unverified" })],
     ["failed", async () => Promise.reject(new Error(`boom ${CANDIDATE}`))],
   ] as const)("a %s candidate is never stored or echoed", async (failure, outcome) => {
     const { connecta, put, stored, vault, everything } = await bearer(outcome as any);
@@ -701,14 +704,35 @@ describe("test then save", () => {
       { ...record, observedAt: dated(64) },
       { ...record, credential: "another-save" },
       { outcome: record.outcome, observedAt: record.observedAt },
-    ])
-      expect(await shown(malformed), JSON.stringify(malformed)).toBeUndefined();
+    ]) {
+      await storage.set(key, typeof malformed === "string" ? malformed : JSON.stringify(malformed));
+      const stored = await everything();
+      expect(
+        (await detailRow(connecta.registry, "key", vault())).verification,
+        JSON.stringify(malformed),
+      ).toBeUndefined();
+      expect(await everything(), JSON.stringify(malformed)).toBe(stored);
+    }
     const connectorStorage = connecta.registry.contextFor("key", BASE).storage;
     await storage.set(key, "not json");
     await expect(readVerification(connectorStorage, record.credential)).resolves.toBeUndefined();
     await expect(readVerification(connectorStorage)).resolves.toBeUndefined();
     vi.spyOn(storage, "get").mockRejectedValue(new Error("storage offline"));
     await expect(readVerification(connectorStorage, record.credential)).resolves.toBeUndefined();
+  });
+
+  it("INV-10: still lists a connector whose credential metadata cannot be read, with its status and no verification", async () => {
+    const { connecta, put, vault } = await bearer(async () => ({ ok: true }));
+    expect((await put({ value: "passing-secret-value-0000", verify: "test" })).body).toMatchObject({
+      verification: { outcome: "ok" },
+    });
+    const readable = await detailRow(connecta.registry, "key", vault());
+    expect(readable.verification).toMatchObject({ outcome: "ok" });
+    const unreadable = vault();
+    unreadable.metadata = async () => Promise.reject(new Error("vault offline"));
+    const row = await detailRow(connecta.registry, "key", unreadable);
+    expect(row).toMatchObject({ id: "key", status: readable.status, toolCount: readable.toolCount });
+    expect(row.verification).toBeUndefined();
   });
 
   it("saves anyway unverified, and a passing candidate verified", async () => {

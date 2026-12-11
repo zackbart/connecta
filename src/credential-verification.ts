@@ -50,11 +50,6 @@ function checkedVerification(value: unknown): CredentialVerification | undefined
     : undefined;
 }
 
-/**
- * The stored observation, or undefined when there is none or it cannot be
- * read. With `credential`, only one made about that vault credential (its
- * `updatedAt`) counts: a replacement saved since is unverified.
- */
 export async function readVerification(
   storage: KVStorage,
   credential?: string,
@@ -67,7 +62,6 @@ export async function readVerification(
   }
 }
 
-/** Record an outcome, bound to the vault credential's `updatedAt` when it is about one; `null` removes the record. */
 export async function writeVerification(
   storage: KVStorage,
   outcome: CredentialVerification["outcome"] | null,
