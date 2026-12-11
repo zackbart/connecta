@@ -85,10 +85,9 @@ const SCHEMA_EXAMPLE_KEYWORDS = new Set(["examples", "default"]);
 const SCHEMA_NAME_KEYWORDS = new Set(["required", "dependentRequired", "$ref", "enum", "const"]);
 type NamePlace = "schema" | "names" | "verbatim";
 
-function namePlace(place: NamePlace, holder: object, key: string, child: unknown): NamePlace {
+function namePlace(place: NamePlace, key: string, child: unknown): NamePlace {
   if (place === "verbatim") return "verbatim";
   if (place === "names") return Array.isArray(child) ? "verbatim" : "schema";
-  if (Array.isArray(holder)) return "schema";
   if (SCHEMA_NAME_KEYWORDS.has(key)) return "verbatim";
   return NAMED_SCHEMA_MAPS.has(key) ? "names" : "schema";
 }
@@ -112,7 +111,7 @@ export function schemaNamesKept(listed: unknown, served: unknown): boolean {
     for (const key of keys) {
       if (place === "schema" && !Array.isArray(left) && SCHEMA_EXAMPLE_KEYWORDS.has(key)) continue;
       const child = (left as Record<string, unknown>)[key];
-      pending.push([child, (right as Record<string, unknown>)[key], namePlace(place, left, key, child)]);
+      pending.push([child, (right as Record<string, unknown>)[key], namePlace(place, key, child)]);
     }
   }
   return true;
