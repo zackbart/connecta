@@ -1,7 +1,7 @@
 import { recordToolActivity } from "../src/activity.js";
 import { describe, expect, it, vi } from "vitest";
 import { connectorWith } from "./fixtures/connectors.js";
-import { CallAdmissionError, ConnectorCallAdmissionController } from "../src/call-admission.js";
+import { CallAdmissionError, ConnectorCallAdmissionController, type CallAdmissionPermit } from "../src/call-admission.js";
 import { chargeConnectorCall } from "../src/call-admission-context.js";
 import { buildSandboxProviders } from "../src/execute.js";
 import { createMetaTools } from "../src/meta-tools.js";
@@ -310,9 +310,10 @@ describe("connector call admission queue", () => {
     const queued = admission.acquire({ ...input, signal: caller.signal });
     held.release();
     caller.abort(new Error("caller left"));
-    const permit = await queued;
+    const permit = await queued.catch((error: unknown) => error);
+    expect(permit).not.toBeInstanceOf(CallAdmissionError);
     expect(admission.snapshot()).toMatchObject({ active: 1, queued: 0, totals: { admitted: 2, cancelled: 0 } });
-    permit.release();
+    (permit as CallAdmissionPermit).release();
     expect(admission.snapshot()).toMatchObject({ active: 0 });
   });
 
@@ -328,6 +329,22 @@ describe("connector call admission queue", () => {
     await expect(queued).rejects.toMatchObject({ admissionKind: "cancelled", code: "timeout" });
     expect(admission.snapshot()).toMatchObject({ active: 1, queued: 0, totals: { cancelled: 1 } });
     held.release();
+  });
+
+  it("refuses as cancelled a queued Effect caller whose signal aborted before its wait began", async () => {
+    const admission = new ConnectorCallAdmissionController(
+      "limited",
+      policy({ maxConcurrency: 1, queueTimeoutMs: 60_000 }),
+    );
+    const held = await admission.acquire(input);
+    const caller = new AbortController();
+    const wait = startCallAdmission(admission, { ...input, signal: caller.signal });
+    expect(admission.snapshot().queued).toBe(1);
+    caller.abort(new Error("caller left"));
+    const outcome = runEdge(wait).catch((error: unknown) => error);
+    held.release();
+    expect(await outcome).toMatchObject({ admissionKind: "cancelled", code: "timeout" });
+    expect(admission.snapshot()).toMatchObject({ active: 0, queued: 0, totals: { admitted: 1, cancelled: 1 } });
   });
 
   it("withdraws an interrupted queued caller and counts it cancelled", async () => {
