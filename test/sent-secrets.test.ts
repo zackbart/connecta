@@ -2321,3 +2321,342 @@ describe("INV-5: the output walk's bounds", () => {
     expect(leaf(secrets.redact({ field: nested("public words", 18) }).field)).toEqual([8, "[redacted]"]);
   });
 });
+
+describe("sent-secret decoding layers and thresholds", () => {
+  const KEY = "key>?~0~>?value";
+  const SHIFTED = "eHlrZXk+P34wfj4/dmFsdWU";
+  const WRITE_ONLY = { type: "object", properties: { v: { writeOnly: true } } } as const;
+  const credentialSet = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    for (const value of values) secrets.add(value);
+    return secrets;
+  };
+  const privateSet = (...values: string[]) => {
+    const secrets = new SentSecrets();
+    secrets.arguments(Object.fromEntries(values.map((value, index) => [`p${index}`, value])), {
+      type: "object",
+      properties: Object.fromEntries(values.map((_, index) => [`p${index}`, { writeOnly: true }])),
+    });
+    return secrets;
+  };
+  const utf8Units = (text: string) => String.fromCharCode(...new TextEncoder().encode(text));
+  const escaped = (text: string, layers: number) => {
+    for (let layer = 0; layer < layers; layer++) text = JSON.stringify(text).slice(1, -1);
+    return text;
+  };
+  const attempt = <T>(run: () => T): T | Error => {
+    try {
+      return run();
+    } catch (error) {
+      return error as Error;
+    }
+  };
+  const unicodeEscape = (unit: string) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`;
+
+  it("shifts the credential's encoding off every registered alignment", () => {
+    expect(btoa(`xy${KEY}`)).toBe(`${SHIFTED}=`);
+    for (const registered of [KEY, `Bearer ${KEY}`, `token ${KEY}`])
+      for (let at = 0; at + 8 <= SHIFTED.length; at++)
+        expect(btoa(registered)).not.toContain(SHIFTED.slice(at, at + 8));
+  });
+
+  it("decodes a whole view of six base64 units or more, padding aside, and no shorter one", () => {
+    const fourBytes = privateSet("😀");
+    expect(btoa(utf8Units("😀"))).toBe("8J+YgA==");
+    expect(fourBytes.redact(["8J+YgA", "8J+YgA=", "<8J+YgA>", "8J+YgA==="])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "<8J+YgA>",
+      "8J+YgA===",
+    ]);
+    const threeBytes = privateSet("€");
+    expect(btoa(utf8Units("€"))).toBe("4oKs");
+    expect(threeBytes.redact(["4oKsA", "4oKs"])).toEqual(["4oKsA", "[redacted]"]);
+  });
+
+  it("decodes a run inside a view from six units under payload rules with a short value registered, and from eleven otherwise", () => {
+    const short = privateSet("wxy", "wxyz");
+    expect(atob("d3h5eh")).toBe("wxyz");
+    expect(atob("d3h5")).toBe("wxy");
+    expect(short.redact(["<d3h5eh>", "<d3h5e>", "<d3h5e=>"])).toEqual(["[redacted]", "<d3h5e>", "<d3h5e=>"]);
+    const tiny = privateSet("😀€");
+    expect(btoa(utf8Units("😀€"))).toBe("8J+YgOKCrA==");
+    expect(tiny.redact(["<8J+YgOKCrA>", "8J+YgOKCrA"])).toEqual(["<8J+YgOKCrA>", "[redacted]"]);
+    const credential = credentialSet(KEY);
+    const run = btoa(KEY.slice(1, 9)).replace(/=+$/, "");
+    expect(run).toHaveLength(11);
+    for (const mode of ["payload", "envelope"] as const)
+      expect(credential.redact([`<${run}>`], mode), mode).toEqual(["[redacted]"]);
+  });
+
+  it("decodes base64 three encodings deep and no deeper", () => {
+    const secrets = credentialSet(KEY);
+    expect(secrets.redact([`<${btoa(btoa(SHIFTED))}>`])).toEqual(["[redacted]"]);
+    const deep = escaped('p"u"b"l"i"c', 9);
+    const thrice = btoa(btoa(btoa(deep)));
+    expect(secrets.redact([`<${thrice}>`, `<${btoa(thrice)}>`])).toEqual(["[redacted]", `<${btoa(thrice)}>`]);
+  });
+
+  it("withholds a decoded view whose JSON escapes run deeper than eight layers", () => {
+    const secrets = credentialSet(KEY);
+    const eight = `<${btoa(escaped('p"u"b"l"i"c', 8))}>`;
+    expect(secrets.redact([eight])).toEqual([eight]);
+    expect(secrets.redact([`<${btoa(escaped('p"u"b"l"i"c', 9))}>`])).toEqual(["[redacted]"]);
+  });
+
+  it("decodes base64url and mixed runs from their first unit, and a run cut one unit past a whole quad", () => {
+    const secrets = credentialSet(KEY);
+    const url = SHIFTED.replace(/\+/g, "-").replace(/\//g, "_");
+    const mixed = SHIFTED.replace(/\//g, "_");
+    const cut = SHIFTED.slice(0, 17);
+    expect(atob(cut.slice(0, 16))).toBe("xykey>?~0~>?");
+    expect(secrets.redact([`<${url}>`, `<${mixed}>`, `<${cut}>`])).toEqual(["[redacted]", "[redacted]", "[redacted]"]);
+  });
+
+  it("finds base64 behind percent escapes in either hex case, and behind form encoding's plus with or without them", () => {
+    const secrets = credentialSet(KEY);
+    const upper = SHIFTED.replace(/\+/g, "%2B").replace(/\//g, "%2F");
+    const lower = SHIFTED.replace(/\+/g, "%2b").replace(/\//g, "%2f");
+    const url = SHIFTED.replace(/\+/g, "-").replace(/\//g, "_");
+    expect(secrets.redact([`<${upper}>`, `<${lower}>`, `<q+${upper}>`, `<q+${url}>`])).toEqual([
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+      "[redacted]",
+    ]);
+    const kept = ["<cHVibGlj%2Bd29yZHM>", "<q+cHVibGljLXdvcmRz>"];
+    expect(secrets.redact(kept)).toEqual(kept);
+  });
+
+  it("finds base64 behind one layer of JSON escapes", () => {
+    const secrets = credentialSet(KEY);
+    const view = SHIFTED.replace("+", "\\u002B").replace("/", "\\/");
+    expect(secrets.redact([`<${view}>`])).toEqual(["[redacted]"]);
+  });
+
+  it("decodes UTF-8 with invalid sequences replaced", () => {
+    const secrets = credentialSet("pässwörd-ünïcode");
+    const hidden = `<${btoa(`\xff\xfe${utf8Units("pässwörd-ünïcode")}`)}>`;
+    const kept = `<${btoa(`\xff\xfe${utf8Units("plàin-wòrds-ëxample")}`)}>`;
+    expect(attempt(() => secrets.redact([hidden, kept]))).toEqual(["[redacted]", kept]);
+  });
+
+  it("turns a megabyte of bytes into text whole, in encoding and in the output walk", () => {
+    const secrets = credentialSet(KEY);
+    const bytes = (length: number, tail: string) => {
+      const array = new Uint8Array(length);
+      array.set(new TextEncoder().encode(tail), length - tail.length);
+      return array;
+    };
+    const publicBytes = bytes(1_048_576, "public-words");
+    expect(attempt(() => secrets.encode(publicBytes))).toBe(Buffer.from(publicBytes).toString("base64"));
+    expect(attempt(() => secrets.encode(bytes(1_048_576, KEY)))).toBe(btoa("[redacted]"));
+    const walked = bytes(524_288, "public-words");
+    expect(attempt(() => secrets.redact({ data: walked }))).toEqual({ data: walked });
+    expect(attempt(() => secrets.redact({ data: bytes(524_288, KEY) }))).toEqual({ data: "[redacted]" });
+  });
+
+  it("decodes a declared field whole without its trailing padding, and keeps one that is not base64", () => {
+    const secrets = credentialSet(KEY);
+    const spaced = `${SHIFTED.match(/.{1,4}/g)!.join(" ")}==`;
+    expect(
+      attempt(() =>
+        secrets.redact([
+          { blob: spaced, uri: "x" },
+          { blob: "not base64!", uri: "x" },
+        ]),
+      ),
+    ).toEqual([
+      { blob: btoa("[redacted]"), uri: "x" },
+      { blob: "not base64!", uri: "x" },
+    ]);
+  });
+
+  it("maps a match in a JSON-unescaped layer to its escaped source span, short and unicode escapes alike", () => {
+    const secrets = credentialSet('"cd/ef/gh"');
+    expect(
+      secrets.redact([
+        String.raw`<x\"cd\/ef\/gh\"y>`,
+        `<x${escaped('"cd/ef/gh"', 2)}y>`,
+        String.raw`<x\u0022cd\u002Fef\u002fgh\u0022y>`,
+      ]),
+    ).toEqual(["<x[redacted]y>", "<x[redacted]y>", "<x[redacted]y>"]);
+    const unknown = String.raw`C:\x public \q words \u00zz`;
+    expect(secrets.redact(unknown)).toBe(unknown);
+  });
+
+  it("scans a decoded layer as far as the widest form on each side of each decoded escape", () => {
+    const identifier = "identifier-value-0001";
+    const widest = btoa(`Bearer ${identifier}`);
+    expect(widest).toHaveLength(40);
+    const secrets = new SentSecrets();
+    secrets.identifier(identifier);
+    const pad = ".".repeat(100);
+    const starting = `${pad}${unicodeEscape(widest[0]!)}${widest.slice(1)}${pad}`;
+    const ending = `${pad}${widest.slice(0, -1)}${unicodeEscape(widest.at(-1)!)}${pad}`;
+    expect(secrets.redact([starting, ending])).toEqual([`${pad}[redacted]${pad}`, `${pad}[redacted]${pad}`]);
+    const credential = credentialSet(KEY);
+    const startingRun = `${pad}${unicodeEscape(KEY[0]!)}${KEY.slice(1, 8)}${pad}`;
+    const endingRun = `${pad}${KEY.slice(0, 7)}${unicodeEscape(KEY[7]!)}${pad}`;
+    expect(credential.redact([startingRun, endingRun])).toEqual([`${pad}[redacted]${pad}`, `${pad}[redacted]${pad}`]);
+  });
+
+  it("windows a decoded layer for forms up to 4,096 units and scans it whole for wider ones", () => {
+    const identifier = (length: number) =>
+      Array.from({ length }, (_, index) => (index < 543 ? "/" : "abcdefghijklmnopqrstuvwxyz"[index % 26])).join("");
+    const widestForm = (value: string) =>
+      Math.max(
+        ...["", "Bearer ", "token "].flatMap((framing) =>
+          [
+            framing + value,
+            encodeURIComponent(framing + value),
+            new URLSearchParams({ v: framing + value }).toString().slice(2),
+            btoa(framing + value),
+          ].map((form) => form.length),
+        ),
+      );
+    const [narrow, wide] = [identifier(3_001), identifier(3_002)];
+    expect([widestForm(narrow), widestForm(wide)]).toEqual([4_096, 4_097]);
+    const text = `${".".repeat(6_000_000)}\\"${".".repeat(6_000_000)}`;
+    const check = (value: string) => {
+      const secrets = new SentSecrets();
+      secrets.identifier(value);
+      secrets.arguments({ v: "private-value-0001" }, WRITE_ONLY);
+      return secrets.redact(text);
+    };
+    expect(check(narrow) === text).toBe(true);
+    expect(check(wide)).toBe("[redacted]");
+  }, 60_000);
+
+  it("matches a run across two leaves matched alone 512 units deep on each side of their seam", () => {
+    const letters = (length: number, alphabet: string) =>
+      Array.from({ length }, (_, index) => alphabet[index % alphabet.length]).join("");
+    const fill = ".".repeat(2_000);
+    const over = ".".repeat(17_000_000);
+    const split = (value: string, cuts: number[]) => {
+      const secrets = new SentSecrets();
+      secrets.identifier(value);
+      secrets.arguments({ v: "private-value-0001" }, WRITE_ONLY);
+      const pieces = [0, ...cuts].map((cut, index, all) => value.slice(cut, all[index + 1]));
+      pieces[0] = fill + pieces[0];
+      pieces[pieces.length - 1] += fill;
+      return secrets.parts([...pieces, over]);
+    };
+    const seam = letters(1_024, "abcdefghijklmnopqrstuvwxyz");
+    expect(split(seam, [512])).toEqual([`${fill}[redacted]`, `[redacted]${fill}`, "[redacted]"]);
+    for (const cut of [511, 513])
+      expect(split(seam, [cut]), String(cut)).toEqual([
+        fill + seam.slice(0, cut),
+        seam.slice(cut) + fill,
+        "[redacted]",
+      ]);
+    const through = letters(1_424, "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    expect(split(through, [200, 1_224])).toEqual([
+      `${fill}[redacted]`,
+      "[redacted]",
+      `[redacted]${fill}`,
+      "[redacted]",
+    ]);
+    const past = letters(1_425, "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    expect(split(past, [200, 1_225])).toEqual([
+      fill + past.slice(0, 200),
+      past.slice(200, 1_225),
+      past.slice(1_225) + fill,
+      "[redacted]",
+    ]);
+  });
+
+  it("remembers encoded content of 4,096 units it checked clean, and does not decode it again under the same set", () => {
+    const filler = ".".repeat(33_548_000);
+    const fresh = () => privateSet("private-value-0001");
+    const remembered = fresh();
+    const encoded = remembered.encode(new Uint8Array(3_072));
+    expect(encoded).toBe("A".repeat(4_096));
+    expect(remembered.redact([encoded, filler])).toEqual([encoded, filler]);
+    expect(fresh().redact([encoded, filler])).not.toEqual([encoded, filler]);
+    const shorter = fresh();
+    const short = shorter.encode(new Uint8Array(3_071), { url: true });
+    expect(short).toBe("A".repeat(4_095));
+    expect(shorter.redact([short, filler])).not.toEqual([short, filler]);
+  }, 60_000);
+
+  it("remembers a declared field of 4,096 units it checked clean, and does not decode it again under the same set", () => {
+    const filler = ".".repeat(33_550_000);
+    const fresh = () => privateSet("private-value-0001");
+    const pass = (secrets: SentSecrets, units: number) => {
+      const blob = "A".repeat(units);
+      const result = secrets.redact([{ blob, uri: "x" }, filler]) as [{ blob: string }, string];
+      return result[0].blob === blob && result[1] === filler;
+    };
+    const remembered = fresh();
+    expect(remembered.redact({ blob: "A".repeat(4_096), uri: "x" })).toEqual({ blob: "A".repeat(4_096), uri: "x" });
+    expect(pass(remembered, 4_096)).toBe(true);
+    expect(pass(fresh(), 4_096)).toBe(false);
+    const shorter = fresh();
+    expect(shorter.redact({ blob: "A".repeat(4_095), uri: "x" })).toEqual({ blob: "A".repeat(4_095), uri: "x" });
+    expect(pass(shorter, 4_095)).toBe(false);
+  }, 60_000);
+
+  it("gives a credential-only set 1 GiB of work for one call", () => {
+    const secrets = credentialSet("credential-value-0001");
+    secrets.identifier("identifier-value-0001");
+    const fits = [..."[[[[", ".".repeat(268_435_451)];
+    expect(secrets.redact(fits)).toBe(fits);
+    expect(secrets.redact(["[", ".".repeat(268_435_455)])).toEqual(["[", "[redacted]"]);
+  }, 180_000);
+
+  it("matches a tiny value whole under eight layers of JSON escapes", () => {
+    const secrets = privateSet('x"y');
+    secrets.add("c".repeat(100));
+    expect(secrets.redact([escaped('x"y', 7), escaped('x"y', 8)])).toEqual(["[redacted]", "[redacted]"]);
+  });
+
+  it("withholds an open tail whose text a ninth JSON layer could still decode", () => {
+    const secrets = credentialSet(KEY);
+    const seven = escaped(String.raw`public \x words`, 7);
+    const eight = escaped(String.raw`public \x words`, 8);
+    expect(secrets.redactOpenTail(seven)).toBe(seven);
+    expect(secrets.redactOpenTail(eight)).toBe("[redacted]");
+    expect(secrets.redact(eight)).toBe(eight);
+  });
+
+  it("sets aside an incomplete escape an open tail ends with, at every decoded layer, from where it begins", () => {
+    const secrets = credentialSet(KEY);
+    const tails = [
+      String.raw`public words \u00`,
+      String.raw`public words \u004`,
+      String.raw`public words \u`,
+      "public words \\",
+      String.raw`public words \\u00`,
+      String.raw`public words \\\\u00`,
+      String.raw`public words \\`,
+    ];
+    expect(tails.map((text) => secrets.redactOpenTail(text))).toEqual(tails.map(() => "public words [redacted]"));
+    const complete = [String.raw`public words \u0030`, String.raw`public words \/`, String.raw`public \u00 words`];
+    expect(complete.map((text) => secrets.redactOpenTail(text))).toEqual(complete);
+  });
+
+  it("finds an open tail of a form that only a decoded layer spells, in either hex case", () => {
+    const secrets = credentialSet('"cd/ef/gh"');
+    expect(
+      [String.raw`public \u0022cd\/e`, String.raw`public \u0022cd\u002fef\u002F`].map((text) =>
+        secrets.redactOpenTail(text),
+      ),
+    ).toEqual(["public [redacted]", "public [redacted]"]);
+  });
+
+  it("folds percent hex in forms, and in the first two units of a form scanned after a percent sign", () => {
+    const secrets = new SentSecrets();
+    secrets.identifier("ab-identifier-01");
+    secrets.identifier("id%2fvalue-0001");
+    expect(
+      secrets.redact([
+        "x%ab-identifier-01",
+        "x%5ab-identifier-01",
+        "x%zab-identifier-01",
+        "id%2fvalue-0001",
+        "id%2Fvalue-0001",
+      ]),
+    ).toEqual(["x%[redacted]", "x%5[redacted]", "x%z[redacted]", "[redacted]", "[redacted]"]);
+  });
+});
