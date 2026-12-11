@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ConfigError } from "../src/config-schema.js";
 import { accessTokens } from "../src/access-tokens.js";
 import { api } from "../src/connectors/api.js";
-import { callerOf } from "../src/connector-caller.js";
+import { attachCaller, callerOf } from "../src/connector-caller.js";
 import { encryptedCredentialVault } from "../src/credentials.js";
 import { ConnectorCallError } from "../src/errors.js";
 import { googleAccount } from "../src/google-account.js";
@@ -13,7 +13,7 @@ import type { OperatorUiContractV2 } from "../src/operator-ui/contract.js";
 import { memberPage } from "../src/operator-ui/member-page.js";
 import { memoryStorage } from "../src/storage/memory.js";
 import { operatorUi } from "../src/ui.js";
-import type { Connector, InboundAuth, ToolDef } from "../src/types.js";
+import type { Connector, ConnectorContext, InboundAuth, ToolDef } from "../src/types.js";
 import { mcpRpc, readJsonRpc } from "./fixtures/http.js";
 import { scriptedExecutor } from "./fixtures/misc.js";
 import { createTestConnecta, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
@@ -479,6 +479,65 @@ describe("maintainers and plain /mcp", () => {
     expect((await rpc(admitted, "/mcp", "alice", "call_tool", { address: "probe.whoami" })).result.isError).toBeFalsy();
     await admitted.close();
     expect(seen).toEqual([false, true]);
+  });
+
+  it("INV-4: hands a deployment's connector and an api() handler a context that names no caller, beside which Connecta's own code reads the admitted one", async () => {
+    const contextKeys = new Set<PropertyKey>([
+      "allowAuthorization",
+      "storage",
+      "logger",
+      "baseUrl",
+      "publicUrl",
+      "oauthClientName",
+      "credential",
+      "requestScope",
+      "signal",
+      "defer",
+      "timeoutMs",
+      "routes",
+      "forwardedCredential",
+      "fetch",
+      "callerFetch",
+      "oauth",
+    ]);
+    const seen: { keys: PropertyKey[]; caller: string | undefined }[] = [];
+    const look = (ctx: ConnectorContext) => {
+      seen.push({ keys: Reflect.ownKeys(ctx), caller: callerOf(ctx)?.identity.principal?.id });
+    };
+    const probe: Connector = {
+      id: "probe",
+      async listTools() {
+        return [{ name: "whoami", description: "Who is calling", annotations: { readOnlyHint: true } }];
+      },
+      async callTool(_name, _args, ctx) {
+        look(ctx);
+        return { content: [{ type: "text", text: "ok" }] };
+      },
+    };
+    const handled = api("handled", {
+      tools: [
+        {
+          name: "whoami",
+          description: "Who is calling",
+          annotations: { readOnlyHint: true },
+          handler: async (_args, ctx) => {
+            look(ctx);
+            return { ok: true };
+          },
+        },
+      ],
+    });
+    const admitted = deployment({ connectors: [probe, handled], maintainers: ["alice"] });
+    for (const address of ["probe.whoami", "handled.whoami"])
+      expect((await rpc(admitted, "/mcp", "alice", "call_tool", { address })).result.isError, address).toBeFalsy();
+    await admitted.close();
+    expect(seen.map((entry) => entry.caller)).toEqual(["alice", "alice"]);
+    for (const { keys } of seen) expect(keys.filter((key) => !contextKeys.has(key))).toEqual([]);
+    const bare: ConnectorContext = { storage: memoryStorage(), logger: silentLogger, baseUrl: BASE };
+    expect(callerOf(bare)).toBeUndefined();
+    const caller = { identity: { actor: { kind: "test-users", id: "alice" }, interactive: true }, authenticated: true };
+    expect(callerOf(attachCaller(bare, caller))).toBe(caller);
+    expect(Reflect.ownKeys(bare)).toEqual(["storage", "logger", "baseUrl"]);
   });
 
   it("INV-4: an open deployment keeps anonymous /mcp and answers every pool path with the 404", async () => {
