@@ -361,6 +361,11 @@ function serveMcp(
   principalActor?: ActivityActor,
 ): Effect.Effect<Response, unknown, Scope.Scope> {
   const sentSecrets = sentSecretsForRequest(requestScope);
+  const keepMintedLink = (url: string) => {
+    if (opts.config.publicUrl) sentSecrets.mintedState(url);
+  };
+  const credentialHandoffUrl = opts.config.ui?.credentialHandoffUrl(baseUrl);
+  if (credentialHandoffUrl) keepMintedLink(credentialHandoffUrl);
   const servers: McpServer[] = [];
   const native = pool !== undefined ? opts.pools.get(pool)?.native : undefined;
   const readRoute = opts.config.execute.readRoute && !native && !readOnly && opts.routes === META_ROUTES;
@@ -386,7 +391,7 @@ function serveMcp(
             force,
             Boolean(opts.config.vault?.seal && opts.config.vault.open),
             flow,
-          ]),
+          ]).pipe(Effect.tap((link) => Effect.sync(() => keepMintedLink(link.url)))),
         ),
         linkStarted: authMethod((id: string, nonce: string) =>
           authCall<boolean>(oauthConnectLinkStarted, [opts, baseUrl, id, nonce]),
@@ -396,7 +401,7 @@ function serveMcp(
         ),
         unavailable: oauthConnectUnavailable(opts),
         credentialUi: Boolean(opts.config.ui && opts.config.vault),
-        credentialHandoffUrl: opts.config.ui?.credentialHandoffUrl(baseUrl),
+        credentialHandoffUrl,
         routes: directRoutes,
         requestSignal,
         requestScope,
@@ -485,10 +490,10 @@ function serveMcp(
             principalKey,
             force,
             Boolean(opts.config.vault?.seal && opts.config.vault.open),
-          ]),
+          ]).pipe(Effect.tap((url) => Effect.sync(() => keepMintedLink(url)))),
         ),
         oauthConnectUnavailable: oauthConnectUnavailable(opts),
-        credentialHandoffUrl: opts.config.ui?.credentialHandoffUrl(baseUrl),
+        credentialHandoffUrl,
         ...(activity ? { activity } : {}),
         defaultToolTimeoutMs: opts.config.calls.defaultTimeoutMs ?? opts.config.execute.hostCallTimeoutMs,
         responseCeilingMs: opts.config.execute.watchdogMs,
