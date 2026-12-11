@@ -434,7 +434,7 @@ describe("token slot mutations over HTTP", () => {
   });
 
   it("INV-6: a commit that stalls past the two-second operation window answers 503 with the fixed rotate-again sentence", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const base = memoryStorage();
     let commits = 0;
     const storage: KVStorage = {
@@ -1054,7 +1054,7 @@ describe("token operation commit points", () => {
   });
 
   it("races each removal of an uncommitted rotation on its own, so a stalled first never starts the second after the window", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const base = memoryStorage();
     const { calls, storage } = intercepted(base, ({ method, key }, proceed) => {
       if (method === "compareAndSet" && key === SIMON_SLOT) return false;
@@ -1541,7 +1541,7 @@ describe("the token operation window", () => {
     async ({ name, index, call, leaves, code }) => {
       const operation = operations[name]!;
       const base = await operation.base();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
       const caller = new AbortController();
       const { calls, storage } = intercepted(base, (storageCall, proceed) => {
         if (storageCall.index !== index) return proceed();
@@ -1689,7 +1689,7 @@ describe("the token operation window", () => {
     async ({ name, index, call }) => {
       const operation = reconciliations[name]!;
       const base = await operation.base();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
       const caller = new AbortController();
       const drive = operation.drive(base, () => caller.abort());
       const { calls, storage } = intercepted(base, (storageCall, proceed) =>
@@ -1708,7 +1708,7 @@ describe("the token operation window", () => {
   );
 
   it("ends revoking an undeliverable rotation when its window's timer fires, even after the clock steps back", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const left = new AbortController();
     const { calls, storage } = intercepted(memoryStorage(), async ({ method, key, index }, proceed) => {
       if (index === 5) {
@@ -1732,8 +1732,107 @@ describe("the token operation window", () => {
     expect(calls).toHaveLength(6);
   });
 
+  const settledAfter = (pending: Promise<unknown>) => {
+    const startedAt = performance.now();
+    return pending.then(
+      () => performance.now() - startedAt,
+      () => performance.now() - startedAt,
+    );
+  };
+  const commits: Array<[name: string, index: number, call: string]> = [
+    ["rotate", 4, `compareAndSet ${SIMON_SLOT}`],
+    ["revoke", 1, `compareAndSet ${SIMON_SLOT}`],
+    ["adopt", 8, `compareAndSet ${LEGACY_SLOT}`],
+  ];
+
+  it.each(commits)(
+    "%s: ends two seconds of elapsed time after it starts, whatever the wall clock does",
+    async (name, index, call) => {
+      const operation = operations[name]!;
+      const base = await operation.base();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      const { calls, storage } = intercepted(base, (storageCall, proceed) => {
+        if (storageCall.index === 0) vi.setSystemTime(Date.now() - 10_000);
+        return storageCall.index === index ? never() : proceed();
+      });
+      const pending = operation.start(storage, new AbortController().signal);
+      const outcome = track(pending);
+      const settled = settledAfter(pending);
+      await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
+      expect(calls[index]).toBe(call);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await settled).toBe(2_000);
+      expect(codeOf(outcome.error)).toBe("outcome_unknown");
+      expect(calls).toHaveLength(index + 1);
+    },
+  );
+
+  it.each(
+    commits.flatMap(([name, index]) => [
+      { name, index, after: 1_999, reported: true },
+      { name, index, after: 2_000, reported: false },
+    ]),
+  )(
+    "$name: a commit acknowledged $after ms of elapsed time after it starts is reported: $reported, whatever the wall clock does",
+    async ({ name, index, after, reported }) => {
+      const operation = operations[name]!;
+      const base = await operation.base();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      const { calls, storage } = intercepted(base, (storageCall, proceed) => {
+        if (storageCall.index === 0) vi.setSystemTime(Date.now() - 10_000);
+        if (storageCall.index === index) return new Promise((resolve) => setTimeout(resolve, after)).then(proceed);
+        return proceed();
+      });
+      const outcome = track(operation.start(storage, new AbortController().signal));
+      await vi.waitFor(() => expect(calls).toHaveLength(index + 1), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(after);
+      await vi.waitFor(() => expect(outcome.settled).toBe(true), { interval: 0, timeout: 500 });
+      expect(Object.hasOwn(outcome, "value")).toBe(reported);
+      if (!reported) expect(codeOf(outcome.error)).toBe("outcome_unknown");
+    },
+  );
+
+  it("rotate: starts no storage call after two seconds of elapsed time, whatever the wall clock does", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    const base = memoryStorage();
+    const { calls, storage } = intercepted(base, ({ index }, proceed) => {
+      if (index === 0) vi.setSystemTime(Date.now() - 10_000);
+      if (index === 1) return new Promise((resolve) => setTimeout(resolve, 5_000)).then(proceed);
+      return proceed();
+    });
+    const pending = new AccessTokenManager(storage, { agents: ["simon"] }).rotate("simon");
+    const outcome = track(pending);
+    const settled = settledAfter(pending);
+    await vi.waitFor(() => expect(calls).toHaveLength(2), { interval: 0 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await settled).toBe(2_000);
+    expect(codeOf(outcome.error)).toBe("outcome_unknown");
+    expect(calls).toEqual([`get ${SIMON_SLOT}`, expect.stringMatching(/^get access-token:v1:lookup:/u)]);
+    expect(await base.list("")).toEqual([]);
+  });
+
+  it.each(Object.keys(operations))(
+    "%s: ends once the wall clock passes two seconds after it starts, before that much time has elapsed",
+    async (name) => {
+      const operation = operations[name]!;
+      const base = await operation.base();
+      const before = await snapshot(base);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      const { calls, storage } = intercepted(base, async ({ index }, proceed) => {
+        const value = await proceed();
+        if (index === 0) vi.setSystemTime(Date.now() + 2_000);
+        return value;
+      });
+      await expect(operation.start(storage, new AbortController().signal)).rejects.toMatchObject({
+        code: "outcome_unknown",
+      });
+      expect(calls).toHaveLength(1);
+      expect(await snapshot(base)).toEqual(before);
+    },
+  );
+
   it("counts the window from the operation's entry, not from its commit", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const { calls, storage } = intercepted(memoryStorage(), ({ method, key }, proceed) => {
       if (method === "get" && key === SIMON_SLOT)
         return new Promise((resolve) => setTimeout(resolve, 1_500)).then(proceed);
@@ -1754,7 +1853,7 @@ describe("the token operation window", () => {
     [500, 500],
     [5_000, 2_000],
   ])("with a request deadline %i ms away, ends at %i ms", async (deadline, endsAt) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const { calls, storage } = intercepted(memoryStorage(), ({ method, key }, proceed) =>
       method === "compareAndSet" && key === SIMON_SLOT ? never() : proceed(),
     );
@@ -1772,7 +1871,7 @@ describe("the token operation window", () => {
   });
 
   it("with a request deadline of Infinity, ends at the two-second bound", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const { calls, storage } = intercepted(memoryStorage(), ({ method, key }, proceed) =>
       method === "compareAndSet" && key === SIMON_SLOT ? never() : proceed(),
     );
@@ -1855,6 +1954,9 @@ describe("the token operation window", () => {
     ["null", () => null],
     ["a Date", () => new Date(Date.now() + 60_000)],
     ["a bigint", () => BigInt(Date.now() + 60_000)],
+    ["a boxed number", () => new Number(Date.now() + 60_000)],
+    ["an object whose valueOf is a time", () => ({ valueOf: () => Date.now() + 60_000 })],
+    ["a boolean", () => true],
   ];
   const attempt = async (name: string, deadline: unknown) => {
     const operation = deadlineOperations[name]!;
@@ -1878,9 +1980,40 @@ describe("the token operation window", () => {
       const { base, before, calls, error, keeps } = await attempt(name, deadline());
       expect(calls).toEqual([]);
       expect(await snapshot(base)).toEqual(before);
+      expect(error).toBeInstanceOf(TypeError);
       expect(error).toBeInstanceOf(ConfigError);
       expect(error).toMatchObject({ message: "deadline must be a time in epoch milliseconds" });
       await keeps(base);
+    },
+  );
+
+  it.each([
+    {
+      name: "rotate",
+      start: (manager: AccessTokenManager, options: Record<string, unknown>) =>
+        manager.rotate("ghost", "operator", options),
+    },
+    {
+      name: "revoke",
+      start: (manager: AccessTokenManager, options: Record<string, unknown>) => manager.revoke("ghost", options),
+    },
+    {
+      name: "adopt",
+      start: (manager: AccessTokenManager, options: Record<string, unknown>) =>
+        manager.adopt(fixture.unbound.accessToken.id, "ghost", options),
+    },
+  ])(
+    "$name: an aborted signal, then an undeclared agent, is refused ahead of an unusable deadline, with no storage call",
+    async ({ start }) => {
+      const { calls, storage } = intercepted(await legacyStorage(), (_call, proceed) => proceed());
+      const manager = new AccessTokenManager(storage, { agents: ["legacy"] });
+      const left = new AbortController();
+      left.abort();
+      await expect(start(manager, { deadline: Number.NaN, signal: left.signal })).rejects.toMatchObject({
+        code: "aborted",
+      });
+      await expect(start(manager, { deadline: Number.NaN })).rejects.toMatchObject({ code: "unknown_agent" });
+      expect(calls).toEqual([]);
     },
   );
 
@@ -1969,7 +2102,7 @@ describe("the token operation window", () => {
       const removal = stalledRemovals[name]!;
       const [index, call] = removal.stall;
       const base = await removal.base();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
       const drive = removal.drive(base);
       const { calls, storage } = intercepted(base, (storageCall, proceed) => {
         if (storageCall.index !== index) return drive(storageCall, proceed);
@@ -1995,7 +2128,7 @@ describe("the token operation window", () => {
     ["adopt", "Adoption outcome unknown; run the same adoption again"],
   ])("does not report a %s whose commit is acknowledged after the window closed", async (name, message) => {
     const base = await operations[name]!.base();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const slot = name === "adopt" ? LEGACY_SLOT : SIMON_SLOT;
     const { storage } = intercepted(base, async ({ method, key }, proceed) => {
       const value = await proceed();
@@ -2014,7 +2147,7 @@ describe("the token operation window", () => {
     ["adopt", { state: "issued" }],
   ])("reports a %s whose commit is acknowledged a millisecond before the window closes", async (name, result) => {
     const base = await operations[name]!.base();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const slot = name === "adopt" ? LEGACY_SLOT : SIMON_SLOT;
     const { storage } = intercepted(base, async ({ method, key }, proceed) => {
       const value = await proceed();
@@ -2139,7 +2272,7 @@ describe("the token operation window", () => {
   it.each(Object.keys(lateSuccesses))("does not report %s acknowledged after the window closed", async (name) => {
     const operation = lateSuccesses[name]!;
     const base = await operation.base();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     let jumped = false;
     const late = operation.late(base);
     const { storage } = intercepted(base, (call, proceed) =>
@@ -2202,7 +2335,7 @@ describe("the token operation window", () => {
       const loop = loops[name]!;
       const [index, call] = loop.stall;
       const base = await loop.base();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
       const { calls, storage } = intercepted(base, (storageCall, proceed) => {
         if (storageCall.index !== index) return loop.drive(storageCall, proceed);
         vi.setSystemTime(Date.now() - 1_000);
@@ -2242,7 +2375,7 @@ describe("adoption claims and completion", () => {
   });
 
   it("reports outcome_unknown when a leaving caller's claim goes unacknowledged, and the claim that lands keeps the token for that agent", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     try {
       const base = await legacyStorage();
       const caller = new AbortController();

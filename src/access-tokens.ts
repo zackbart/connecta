@@ -105,9 +105,12 @@ export interface AccessTokenOperationOptions {
   signal?: AbortSignal;
   /**
    * The request's own deadline, in epoch milliseconds, when it has one. The
-   * operation ends at the earlier of this and two seconds after it starts, so
-   * `Infinity` leaves only the two seconds. A value that is not a number, or
-   * is `NaN`, is refused with a `TypeError` before any storage call.
+   * operation's end is the earlier of this and two seconds after it starts;
+   * it ends when the wall clock reaches that end or when that much time has
+   * elapsed since it started, whichever comes first, so a wall clock that
+   * steps backward never extends it. `Infinity` leaves only the two seconds.
+   * A value that is not a number, or is `NaN`, is refused with a `TypeError`
+   * before any storage call.
    */
   deadline?: number;
   /**
@@ -142,6 +145,7 @@ const OPERATION_WINDOW_MS = 2_000;
 
 class OperationWindow {
   private readonly endsAt: number;
+  private readonly elapsedEndsAt: number;
   private timerFired = false;
 
   constructor(
@@ -151,8 +155,10 @@ class OperationWindow {
     if (deadline !== undefined && (typeof deadline !== "number" || Number.isNaN(deadline))) {
       throw new ConfigError("deadline must be a time in epoch milliseconds");
     }
-    const window = Date.now() + OPERATION_WINDOW_MS;
+    const startedAt = Date.now();
+    const window = startedAt + OPERATION_WINDOW_MS;
     this.endsAt = deadline === undefined ? window : Math.min(window, deadline);
+    this.elapsedEndsAt = performance.now() + (this.endsAt - startedAt);
   }
 
   unknown(): AccessTokenError {
@@ -160,7 +166,7 @@ class OperationWindow {
   }
 
   private remaining(): number {
-    return this.timerFired ? 0 : this.endsAt - Date.now();
+    return this.timerFired ? 0 : Math.min(this.endsAt - Date.now(), this.elapsedEndsAt - performance.now());
   }
 
   get open(): boolean {
