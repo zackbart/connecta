@@ -9,6 +9,7 @@ import { callbackAuth, bindCallback, consentKey, storedGrant } from "./fixtures/
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveInvocationAuthEffect } from "../src/invocation-auth.js";
 import { runEdge } from "../src/runtime/run.js";
+import { openRequest } from "../src/runtime/call.js";
 import { api } from "../src/connectors/api.js";
 import { guardedFetch } from "../src/connectors/guarded-fetch.js";
 import { configureGuardedTransport } from "../src/guarded-transport.js";
@@ -1160,6 +1161,61 @@ describe("api() oauth callback exchange", () => {
       expect(await connector.callTool("echo", {}, ctx())).toEqual({
         echo: registered ? "value [redacted]" : `value ${value}`,
       });
+    },
+  );
+
+  it.each([
+    ["while the token transport records it", 0],
+    ["once it is handed on for reading", 1],
+  ] as const)(
+    "lands no tokens from a code exchange answer whose callback request is revoked %s, and cancels its body",
+    async (_when, revokeAtRead) => {
+      const storage = memoryStorage();
+      const connector = api("ccb", { oauth: OAUTH, tools: [] });
+      const registry = makeRegistry([connector], { storage });
+      const started = await connector.startAuth!(registry.contextFor("ccb", BASE));
+      const state = new URL(started.authorizationUrl!).searchParams.get("state")!;
+      const callback = registry.contextFor("ccb", BASE);
+      expect(await connector.verifyState!(state, callback)).toBe(true);
+      let cancelled = false;
+      let statusReads = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          const tokens = new TextEncoder().encode(
+            JSON.stringify({ access_token: "late-access", token_type: "Bearer", refresh_token: "late-refresh" }),
+          );
+          const answer = new Response(
+            new ReadableStream<Uint8Array>(
+              {
+                pull(controller) {
+                  controller.enqueue(tokens);
+                  controller.close();
+                },
+                cancel() {
+                  cancelled = true;
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+            { headers: { "content-type": "application/json" } },
+          );
+          return new Proxy(answer, {
+            get(target, key) {
+              if (key === "status" && statusReads++ === revokeAtRead) openRequest(callback.requestScope!).close();
+              const value = Reflect.get(target, key, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+        }),
+      );
+      await expect(
+        connector.finishAuth!("code-1", callback, new URLSearchParams({ code: "code-1", state })),
+      ).rejects.toThrow("The request ended.");
+      expect(statusReads).toBeGreaterThan(revokeAtRead);
+      expect(cancelled).toBe(true);
+      expect((await storedGrant(storage, scopes.connector("ccb")))?.body?.tokens).toBeUndefined();
+      expect((await connector.status!(registry.contextFor("ccb", BASE))).state).toBe("auth_required");
     },
   );
 
