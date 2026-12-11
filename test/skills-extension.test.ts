@@ -4659,6 +4659,33 @@ describe("GitHub skill source tokenIdentity snapshots checked against the curren
     await expect(t.names()).rejects.toMatchObject({ code: "unavailable" });
   });
 
+  it.each([
+    { others: 63, reads: 0 },
+    { others: 64, reads: 5 },
+  ])(
+    "reads $reads stored files to check a tokenIdentity snapshot again under a token one process passed before $others others",
+    async ({ others, reads: expected }) => {
+      let current = OTHER;
+      const t = await githubDeployment({ token: () => current, tokenIdentity: IDENTITY });
+      await t.fixture.commit(monorepo());
+      expect(await t.names()).toEqual(TEAM);
+      current = TOKEN;
+      t.advance(301);
+      expect(await t.names()).toEqual(TEAM);
+      for (let index = 0; index < others; index++) {
+        current = `Vb${String(index).padStart(2, "0")}Hd3kWq8Zp1Lr6Vn9Bt4Xc7Mf2Js5G`;
+        t.advance(301);
+        expect(await t.names()).toEqual(TEAM);
+      }
+      expect((await snapshotOf(t)).record.checked).toHaveLength(8);
+      const reads = countReads(t);
+      current = TOKEN;
+      t.advance(301);
+      expect(await t.names()).toEqual(TEAM);
+      expect(new Set(reads).size).toBe(expected);
+    },
+  );
+
   it("keeps a token function without tokenIdentity partitioned by token, with no token digests in its records", async () => {
     let current = TOKEN;
     const t = await githubDeployment({ token: () => current });
