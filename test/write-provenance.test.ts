@@ -1,19 +1,3 @@
-// A dispatched write is a known failure only on refusal provenance recorded
-// where the evidence was observed (#902 round 11): the ledger shows it never
-// left, or the downstream served a refusing HTTP status (a 4xx other than
-// 408). An error code thrown after dispatch (a mapper's rate_limited, an
-// output validator's invalid_args, a JSON-RPC -32602) is never that evidence,
-// on direct and served calls and in program accounting alike. Nor is an
-// operation hint: only an idempotency key the vendor honors makes a direct
-// write repeatable. Round 12: a custom connector, an input_required
-// suspension, and a provider that reads a refusing status as `unavailable`
-// prove nothing either. Round 13: refusal evidence holds only for its whole
-// logical call, and a write's MCP isError is no evidence at all. Round 14:
-// the identities that decide a logical call are captured when they run.
-// Round 15: they are invoked with Reflect.apply and bound to the objects that
-// own them, so a function's own `call` or a copy of a boundary borrows nothing.
-// Round 16: key-reuse advice holds only when its key protects the whole
-// logical call: one boundary, one write sent, carrying that key.
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { z } from "zod";
 import { Effect, Schema } from "effect";
@@ -189,6 +173,38 @@ describe("an error code after dispatch is no refusal", () => {
       expect(classifyWriteOutcome(served)).toBe(marked ? "unknown" : "failed");
     },
   );
+
+  it("INV-9: a served write answered 408 is unknown even when its mapper throws a refusal code", async () => {
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 408 }));
+    const send = guardedFetch({
+      provider: "Tickets",
+      baseUrl: "https://tickets.test",
+      authenticate: () => ({}),
+      maxResponseBytes: 1024,
+    });
+    const connector = tracksEveryRequest(
+      api("tickets", {
+        tools: [
+          {
+            name: "create",
+            description: "Create",
+            annotations: { readOnlyHint: false },
+            handler: (_args, ctx) =>
+              send({ method: "POST", path: "/items" }, ctx, () => {
+                throw new ConnectorCallError("invalid_args", "Rejected.", { retryable: false });
+              }),
+          },
+        ],
+      }),
+    );
+    const registry = makeRegistry([connector]);
+    const served = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
+      "tickets.create",
+      {},
+      { source: "call_destructive_tool" },
+    );
+    expect(classifyWriteOutcome(served)).toBe("unknown");
+  });
 
   it.each([false, true])(
     "INV-9: a direct write that never left is a known failure unless its connector marks the outcome unknown (%s)",
@@ -456,8 +472,6 @@ describe("an error code after dispatch is no refusal", () => {
       }
     }
 
-    // A kit auxiliary POST (or method override) is physical write work even
-    // though its declaration calls it a read. Non-timeout failures agree too.
     for (const method of ["POST", "override"] as const) {
       for (const status of [503, 400]) {
         const sends: string[] = [];
@@ -537,8 +551,6 @@ describe("an error code after dispatch is no refusal", () => {
       }
     }
 
-    // A proven auth refusal of the call's own write stays failed in both
-    // the direct recovery advice and program accounting.
     for (const complete of [true, false]) {
       const untracked: string[] = [];
       vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
@@ -559,8 +571,6 @@ describe("an error code after dispatch is no refusal", () => {
             description: "Send",
             annotations: { readOnlyHint: false },
             handler: async (_args, ctx) => {
-              // This untracked write makes the following refused resource request
-              // only part of the call: it cannot prove the whole call failed.
               if (!complete) await fetch("https://untracked.test/items", { method: "POST" });
               return authRefusal({ method: "POST", path: "/items" }, ctx, () => {
                 throw new ConnectorCallError("auth_required", "Credential refused.");
@@ -604,8 +614,6 @@ describe("an error code after dispatch is no refusal", () => {
       }
     }
 
-    // A token POST alone supplies no auxiliary-read proof. Its direct auth
-    // handoff and the caught program must both report an uncertain write.
     const token = guardedFetch({
       provider: "Tickets",
       baseUrl: "https://tickets.test",
@@ -644,9 +652,6 @@ describe("an error code after dispatch is no refusal", () => {
       error: { reconciliationRequired: true, writes: { succeeded: 0, failed: 0, unknown: 1 } },
     });
 
-    // Maintained providers supply the same auxiliary-only evidence as the
-    // synthetic rows: GitHub installation discovery and an unpinned zone's
-    // ownership lookup both fail before the resource write can depart.
     for (const scenario of ["github-401", "cloudflare-401", "cloudflare-503"] as const) {
       const githubLookup = scenario === "github-401";
       const status = scenario === "cloudflare-503" ? 503 : 401;
@@ -695,7 +700,6 @@ describe("an error code after dispatch is no refusal", () => {
       });
       expect(served.error, scenario).not.toHaveProperty("writeOutcome");
       expect(served.error, scenario).not.toHaveProperty("reconciliationRequired");
-      // Fail after catching so program accounting renders its failed count.
       const program = await catchingProgram(registry, address, args, true);
       expect(program.structuredContent, scenario).toMatchObject({
         error: { writes: { succeeded: 0, failed: 1, unknown: 0 } },
@@ -703,8 +707,6 @@ describe("an error code after dispatch is no refusal", () => {
       expect(requests, scenario).toEqual([`GET ${path}`, `GET ${path}`]);
     }
 
-    // Without complete auxiliary-read proof, a custom entry's declaration
-    // and recovery facts cannot prove that a timed-out write never left.
     const overrides = {
       "declared-override": "X-HTTP-Method-Override",
       "declared-x-http-method": "X-HTTP-Method",
@@ -804,12 +806,6 @@ describe("an error code after dispatch is no refusal", () => {
   });
 });
 
-/**
- * A remote MCP server whose create_item runs (counted in `applied`) and then
- * fails on the way back: `output` lists an output schema its result breaks,
- * `invalidParams` has the server answer a malformed result the client
- * rejects as -32602.
- */
 function brokenResult(mode: "output" | "invalidParams") {
   const state = { applied: 0 };
   const downstream = httpDownstream((server) => {
@@ -886,14 +882,11 @@ describe("a remote MCP write that was sent is a known failure only on a 4xx JSON
     expect(served.error.retry).toContain("No safe replay action exists.");
     expect(classifyWriteOutcome(served)).toBe("unknown");
 
-    // A program that catches the failure still reports the unknown write.
     const executor: Executor = {
       async execute(_code, providers) {
         try {
           await providers.find((provider) => provider.name === "connecta")!.fns["call"]!("tickets.create_item", {});
-        } catch {
-          /* caught by the guest */
-        }
+        } catch {}
         return { result: "caught and continued" };
       },
     };
@@ -921,7 +914,6 @@ describe("a remote MCP write that was sent is a known failure only on a 4xx JSON
       const response = await downstream.fetch(String(input), init);
       if (rpc.method !== "tools/list") return response;
       await response.body?.cancel();
-      // A task-only tool: refused before its tools/call reaches fetch.
       return Response.json({
         jsonrpc: "2.0",
         id: rpc.id,
@@ -960,8 +952,6 @@ describe("a remote MCP write that was sent is a known failure only on a 4xx JSON
     expect(calls).not.toContain("tools/call");
     await connector.closeScope?.(ctx);
 
-    // Hold the warmed catalog, then force reconnect inside callTool to
-    // receive a 401 before tools/call. An empty ledger supplies no auth proof.
     let deny = false;
     const authCalls: string[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -999,8 +989,6 @@ describe("a remote MCP write that was sent is a known failure only on a 4xx JSON
   });
 
   it("INV-9: control: a 4xx JSON-RPC refusal of the tools/call stays known; a bare 4xx or a 408 is unknown", async () => {
-    // A bare 4xx may be a gateway's answer after the server acted; only a
-    // JSON-RPC error body proves the server refused the call.
     for (const [status, state, body] of [
       [422, "failed", "json-rpc"],
       [422, "unknown", "bare"],
@@ -1041,7 +1029,6 @@ describe("a remote MCP write that was sent is a known failure only on a 4xx JSON
       expect(served.error.retryable).toBe(false);
       expect(dispatched).toBe(2);
       if (state === "unknown") {
-        // A timeout is reported as such; a bare 4xx keeps its code, marked unknown.
         expect(served.error).toMatchObject(
           status === 408
             ? { code: "write_outcome_unknown", uncertainCall: { address: "tickets.create_item" } }
@@ -1070,15 +1057,23 @@ describe("an operation hint grants no retry credit", () => {
     );
     const connector = sheets("sheets", { ...googleOptions, subject: "alice@example.com", purpose: "Review" });
     const registry = makeRegistry([connector]);
+    const delivered = async () =>
+      ((await (await real(`${origin}/exchanges`)).json()) as Array<{ bytes: number }>).filter(
+        (exchange) => exchange.bytes > 0,
+      ).length;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const ctx = registry.contextFor("sheets", BASE, undefined, { signal: AbortSignal.timeout(300) });
-      const error = await failure(
+      const deadline = new AbortController();
+      const ctx = registry.contextFor("sheets", BASE, undefined, { signal: deadline.signal });
+      const pending = failure(
         connector.callTool(
           "update_values",
           { spreadsheetId: "sheet-1", range: "Sheet1!A1", values: [["changed"]], valueInputOption: "RAW" },
           ctx,
         ),
       );
+      await expect.poll(delivered).toBe(attempt + 1);
+      deadline.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      const error = await pending;
       expect(classifyCallError(error)).toMatchObject({ code: "timeout", retryable: false, writeOutcome: "unknown" });
     }
     const received = (await (await real(`${origin}/exchanges`)).json()) as Array<{ method: string }>;
@@ -1086,7 +1081,6 @@ describe("an operation hint grants no retry credit", () => {
   });
 });
 
-/** A program that calls `address` once, catches its failure, and returns. */
 function catchingProgram(
   registry: ReturnType<typeof makeRegistry>,
   address: string,
@@ -1097,9 +1091,7 @@ function catchingProgram(
     async execute(_code, providers) {
       try {
         await providers.find((provider) => provider.name === "connecta")!.fns["call"]!(address, args);
-      } catch {
-        /* caught by the guest */
-      }
+      } catch {}
       return failAfterCatch
         ? { result: undefined, error: "Stopped after the caught call." }
         : { result: "caught and continued" };
@@ -1111,10 +1103,6 @@ function catchingProgram(
 }
 
 describe("a served write's unknown outcome is final before any advice", () => {
-  /**
-   * A custom connector (neither api() nor remoteMcp()) that applies each
-   * call, counted in `applied`, and then throws `failure`.
-   */
   function custom(failure: () => ConnectorCallError) {
     const state = { applied: 0 };
     const connector = {
@@ -1171,7 +1159,6 @@ describe("a served write's unknown outcome is final before any advice", () => {
 });
 
 describe("a write's input_required suspension is no proof the handler never ran", () => {
-  /** A real SDK server whose tools suspend for input after `create_item` applied. */
   function suspending() {
     const state = { applied: 0 };
     const downstream = httpDownstream((server) => {
@@ -1221,7 +1208,6 @@ describe("a write's input_required suspension is no proof the handler never ran"
 describe("refusal evidence holds only for its whole logical call", () => {
   const stripeWrite = (id: string) => ({ method: "DELETE", path: `/v1/customers/${id}` });
 
-  /** A Stripe connection whose odd-numbered requests delete and even-numbered ones are refused 429. */
   async function billing() {
     const state = { sent: 0, applied: 0 };
     vi.stubGlobal("fetch", async () => {
@@ -1239,7 +1225,6 @@ describe("refusal evidence holds only for its whole logical call", () => {
     return { state, connector, storage, vault };
   }
 
-  /** A custom connector whose one tool composes `run` over the Stripe connection. */
   function composite(inner: Connector, run: (inner: Connector, ctx: ConnectorContext) => Promise<unknown>): Connector {
     return {
       id: "billing",
@@ -1271,7 +1256,6 @@ describe("refusal evidence holds only for its whole logical call", () => {
     if (served.ok) throw new Error("expected the served write to fail");
     expect(served.answered).toBe(false);
     expect(served.error).toMatchObject({ code: "rate_limited", retryable: false, writeOutcome: "unknown" });
-    // Stripe's own back-off advice held only for the refused request.
     expect(served.error.message).toBe("Stripe rate_limit_error: Rate limit");
     expect(served.error.retry).toContain("No safe replay action exists.");
     expect(classifyWriteOutcome(served)).toBe("unknown");
@@ -1304,7 +1288,7 @@ describe("refusal evidence holds only for its whole logical call", () => {
 
   it("INV-9: control: Stripe's own single DELETE refused 429 stays a known failure with its advice", async () => {
     const { state, connector, storage, vault } = await billing();
-    state.sent = 1; // The next request is refused.
+    state.sent = 1;
     const registry = makeRegistry([connector], { storage, credentialVault: vault });
     const served = await new InvocationService(registry, new CatalogService(registry, BASE)).invoke(
       "billing.stripe_api_write",
@@ -1318,7 +1302,7 @@ describe("refusal evidence holds only for its whole logical call", () => {
     expect(served.error.writeOutcome).toBeUndefined();
     expect(served.error.message).toMatch(/Back off before retrying\.$/);
     expect(classifyWriteOutcome(served)).toBe("failed");
-    state.sent++; // The direct request is refused too.
+    state.sent++;
     const direct = classifyCallError(
       await failure(connector.callTool("stripe_api_write", stripeWrite("cus_4"), registry.contextFor("billing", BASE))),
     );
@@ -1330,7 +1314,6 @@ describe("refusal evidence holds only for its whole logical call", () => {
 describe("a logical call's identities are captured when they run", () => {
   const stripeWrite = { method: "DELETE", path: "/v1/customers/cus_2" };
 
-  /** Stripe, behind a vault, whose odd-numbered requests apply and even-numbered ones are refused 429. */
   async function billing() {
     const state = { sent: 0, applied: 0 };
     vi.stubGlobal("fetch", async () => {
@@ -1348,7 +1331,6 @@ describe("a logical call's identities are captured when they run", () => {
     return { state, connector, storage, vault };
   }
 
-  /** A custom write whose `run` gets the connector itself, so it can reassign its own callTool. */
   function wrapping(inner: Connector, run: (self: Connector, ctx: ConnectorContext) => Promise<unknown>): Connector {
     const self: Connector = {
       id: "billing",
@@ -1456,7 +1438,6 @@ describe("a logical call's identities are captured when they run", () => {
             description: "Create",
             annotations: { readOnlyHint: false },
             inputSchema: { type: "object" },
-            // Refused before anything left: the ledger is empty.
             handler: async () => {
               throw new ConnectorCallError("invalid_args", "Tickets refused the item before sending it.");
             },
@@ -1497,7 +1478,6 @@ describe("a logical call's identities are captured when they run", () => {
 describe("a logical call's identities are bound to the objects that own them", () => {
   const stripeWrite = { method: "DELETE", path: "/v1/customers/cus_2" };
 
-  /** Stripe behind a vault: side requests apply, every Stripe request is refused 429. */
   async function billing() {
     const state = { applied: 0, refused: 0 };
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
@@ -1515,7 +1495,6 @@ describe("a logical call's identities are bound to the objects that own them", (
     return { state, connector, storage, vault };
   }
 
-  /** Give `fn` an own `call` that runs `replacement` instead; returns the undo. */
   function shadowCall(fn: Connector["callTool"], replacement: (...args: unknown[]) => unknown): () => void {
     Object.defineProperty(fn, "call", { configurable: true, value: replacement });
     return () => delete (fn as { call?: unknown }).call;
@@ -1558,7 +1537,6 @@ describe("a logical call's identities are bound to the objects that own them", (
       expect(shadowed).toBe(0);
       expect(state).toEqual({ applied: 0, refused: 0 });
       if (outcome.ok) throw new Error("expected the delegator's refusal");
-      // GitHub's own function refused the unknown tool, but on a copy: no standing.
       expect(outcome.answered).toBe(false);
       expect(outcome.error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
       expect(classifyWriteOutcome(outcome)).toBe("unknown");
@@ -1596,7 +1574,6 @@ describe("a logical call's identities are bound to the objects that own them", (
       expect(outcome.error.message).toBe("Stripe rate_limit_error: Rate limit");
       expect(classifyWriteOutcome(outcome)).toBe("unknown");
 
-      // Control: the genuine boundary, shadow still in place, stays known with its advice.
       const genuine = await invoke(
         makeRegistry([connector], { storage, credentialVault: vault }),
         "billing.stripe_api_write",
@@ -1636,7 +1613,6 @@ describe("a logical call's identities are bound to the objects that own them", (
 });
 
 describe("a write's MCP isError is a 2xx reply, never a known failure", () => {
-  /** A real SDK server whose write applies, then answers isError over HTTP 200. */
   function erroring() {
     const state = { applied: 0, statuses: [] as number[] };
     const downstream = httpDownstream((server) => {
@@ -1697,10 +1673,6 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     name: string | null;
   }
 
-  /**
-   * Stripe behind a vault. Every request is recorded with its key; `answer`
-   * decides each reply. A create applies once per key, as Stripe's do.
-   */
   async function billing(answer: (request: Sent, applied: number) => Response | Promise<Response>) {
     const state = { sent: [] as Sent[], applied: new Map<string, number>(), ticketsApplied: 0 };
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1729,7 +1701,6 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
   const refused = () =>
     Response.json({ error: { type: "invalid_request_error", message: "No such thing" } }, { status: 400 });
 
-  /** A custom connector whose one write runs `run` over the Stripe connection. */
   function wrapper(inner: Connector, run: (args: Record<string, unknown>, ctx: ConnectorContext) => Promise<unknown>) {
     return {
       id: "billing",
@@ -1755,7 +1726,6 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     });
   }
 
-  /** A program that catches the call's failure, then reuses the key it was handed. */
   async function reusingProgram(registry: ReturnType<typeof makeRegistry>, address: string) {
     const seen: unknown[] = [];
     const executor: Executor = {
@@ -1809,10 +1779,8 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     if (first.ok) throw new Error("expected the composite to fail");
     expect(first.error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
     expectNoKeyAdvice(first.error);
-    // The key stays as a diagnostic.
     expect(first.error.uncertainCall?.recovery).toEqual({ idempotencyKey: "stable-first" });
     expect(classifyWriteOutcome(first)).toBe("unknown");
-    // Why: the same arguments again create one customer and a second ticket.
     await invoke(registry, "billing.create_pair", { idempotencyKey: "stable-first" });
     expect(state.applied.get("first")).toBe(1);
     expect(state.ticketsApplied).toBe(2);
@@ -1848,7 +1816,6 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     expectNoKeyAdvice(first.error);
     expect(first.error.uncertainCall?.recovery).toEqual({ idempotencyKey: "stable-second" });
     await invoke(registry, "billing.create_pair", { idempotencyKey: "stable-second" });
-    // The first create's generated key was never the one reused.
     expect(state.applied.get("first")).toBe(2);
 
     const { program, seen } = await reusingProgram(registry, "billing.create_pair");
@@ -1873,7 +1840,6 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     if (served.ok) throw new Error("expected the write to fail");
     expect(served.error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
     expectNoKeyAdvice(served.error);
-    // The generated key is still reported, as a diagnostic.
     const key = state.sent[0]!.key!;
     expect(served.error.message).toContain(`Idempotency-Key: ${key}.`);
     expect(served.error.uncertainCall?.recovery).toEqual({ idempotencyKey: key });
@@ -1900,13 +1866,10 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     expect(served.error.uncertainCall?.recovery).toEqual({ idempotencyKey: "pending-key" });
   });
 
-  /** A tracked api() over Stripe's own write tool, which `before` precedes in the same call. */
   async function lookupThenCreate(before: (ctx: ConnectorContext & { fetch: typeof fetch }) => Promise<unknown>) {
     const setup = await billing((sent) => (sent.method === "GET" ? Response.json({ data: [] }) : lost()));
     const options = { purpose: "Review", auth: { type: "apiKey" }, mode: "sandbox" } as const;
     const connection = stripeConnection(options);
-    // Use the shipped hatch/binding's raw handler inside this one api()
-    // boundary; nesting another connector call would change the provenance.
     const write = hatch({
       name: "stripe",
       index: stripeIndex,
@@ -1996,8 +1959,6 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
     let answer: () => Response = lost;
     const { state, connector, storage, vault } = await billing(() => answer());
     const registry = makeRegistry([connector], { storage, credentialVault: vault });
-    // The socket-only suite also covers these inputs on Node. Keep the same
-    // pre-dispatch and recovery guarantees under workerd's native Headers.
     for (const idempotencyKey of [" ", "a\nb"]) {
       const args = { ...create("invalid"), idempotencyKey };
       const direct = classifyCallError(
@@ -2013,19 +1974,16 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
       expect(served.error).not.toHaveProperty("uncertainCall");
     }
     expect(state.sent).toEqual([]);
-    // Served, outcome unknown: the retry names the recovery key.
     const unknown = await invoke(registry, "billing.stripe_api_write", create("a"));
     if (unknown.ok) throw new Error("expected the write to fail");
     expect(unknown.error).toMatchObject({ retryable: false, writeOutcome: "unknown" });
     expect(unknown.error.uncertainCall?.recovery).toEqual({ idempotencyKey: state.sent[0]!.key });
     expect(unknown.error.retry).toContain("cannot repeat the write");
-    // Served, a known refusal: the generated key's advice joins the message.
     answer = refused;
     const known = await invoke(registry, "billing.stripe_api_write", create("b"));
     if (known.ok) throw new Error("expected the refusal");
     expect(known.answered).toBe(true);
     expect(known.error.message).toContain(`Idempotency-Key: ${state.sent[1]!.key}. Reusing it with the exact`);
-    // Direct: the boundary's own failure carries the advice.
     answer = lost;
     const direct = classifyCallError(
       await failure(connector.callTool("stripe_api_write", create("c"), registry.contextFor("billing", BASE))),
@@ -2036,7 +1994,6 @@ describe("key-reuse advice needs its key to protect the whole logical call", () 
 
   it("INV-9: a generated key that was never sent keeps its diagnostic, with no reuse advice, direct or served", async () => {
     const { state, connector } = await billing(() => lost());
-    // No credential is configured, so the write fails before any request leaves.
     const storage = memoryStorage();
     const registry = makeRegistry([connector], {
       storage,

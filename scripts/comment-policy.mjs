@@ -587,13 +587,7 @@ export const PENDING = [
   "src/secret-resolution.ts",
   "src/sent-secrets.ts",
   "src/worker.ts",
-  "test/fixtures/fake-deadbolt.mjs",
-  "test/fixtures/request-bound-async-resource.ts",
-  "test/package-surface.node.test.ts",
   "test/provider-conventions.test.ts",
   "test/purity.node.test.ts",
-  "test/secret-sources.test.ts",
-  "test/write-provenance.test.ts",
-  "vitest.config.node.ts",
   "vitest.config.ts",
 ];

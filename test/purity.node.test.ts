@@ -214,6 +214,30 @@ describe("src/index.ts import purity (Workers-clean entry)", { timeout: 30_000 }
   it("keeps the operator contract type-only, so the browser bundle and connecta/ui share it with no runtime code", () => {
     expect(codeOnly(join(SRC, "operator-ui", "contract.ts")).trim()).toBe("export {};");
   });
+
+  it("keeps api-connector free of the grant machinery api() supplies to it", () => {
+    expect(importGraph(join(SRC, "connectors", "api-connector.ts")).has(join(SRC, "auth", "static-oauth.ts"))).toBe(
+      false,
+    );
+  });
+
+  it("keeps every provider's eval deploy module loadable in workerd", async () => {
+    const providers = await discoverProviders(resolve(SRC, ".."));
+    const deploys = providers
+      .map((provider) => join(dirname(provider.index), "eval", "deploy.ts"))
+      .filter((file) => existsSync(file));
+    expect(deploys.length).toBeGreaterThan(0);
+    for (const deploy of deploys) {
+      const entries = [deploy];
+      for (const [, name] of readFileSync(deploy, "utf8").matchAll(/["']@zackbart\/connecta\/providers\/([\w-]+)["']/g))
+        entries.push(join(SRC, "providers", required(name), "index.ts"));
+      for (const file of entries.flatMap((entry) => [...importGraph(entry)])) {
+        const source = readFileSync(file, "utf8");
+        for (const pattern of [FORBIDDEN_NODE_IMPORT, FORBIDDEN_NODE_DYNAMIC_IMPORT, /\bimport\s+["']node:/])
+          expect(pattern.test(source), `${file} via ${deploy}`).toBe(false);
+      }
+    }
+  });
 });
 
 // Effect is the core's implementation, never its API, and never a license to

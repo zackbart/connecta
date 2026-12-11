@@ -1,4 +1,8 @@
-import { ownedByThisRequest, requestToken } from "./request-bound-async-resource.js";
+import {
+  effectFibersOnRequestBoundResources,
+  ownedByThisRequest,
+  requestToken,
+} from "./request-bound-async-resource.js";
 import { createConnecta, remoteMcp, type Connector } from "../../src/index.js";
 import { workerExecutor } from "../../src/worker.js";
 import { sentSecretsFor } from "../../src/sent-secrets.js";
@@ -28,13 +32,19 @@ function enter(resource: Probe): string {
   }
 }
 
-function probeRoute(url: URL): Response {
+function probeResource(): Probe {
   const runtime = globalThis as unknown as {
     process: { getBuiltinModule(name: string): { AsyncResource: new (type: string) => Probe } };
   };
   const { AsyncResource } = runtime.process.getBuiltinModule("node:async_hooks");
+  return new AsyncResource("probe");
+}
+const moduleScopeProbe = probeResource();
+
+function probeRoute(url: URL): Response {
+  if (url.pathname === "/probe/module-scope") return Response.json({ outcome: enter(moduleScopeProbe) });
   if (url.pathname === "/probe/create") {
-    const created = new AsyncResource("probe");
+    const created = probeResource();
     probe = created;
     return Response.json({ outcome: requestToken.exit(() => enter(created)) });
   }
@@ -125,6 +135,7 @@ function serve(request: Request, url: URL, env: Env, ctx: ExecutionContext): Res
       standard: executors.standard.admissionSnapshot?.(),
       tight: executors.tight.admissionSnapshot?.(),
       failures,
+      effectFibers: effectFibersOnRequestBoundResources(),
     });
   }
   if (url.pathname === "/call-failures") return Response.json(callFailures);

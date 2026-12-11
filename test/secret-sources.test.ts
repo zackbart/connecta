@@ -49,7 +49,6 @@ function bytes(base64: string): Uint8Array {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 }
 
-/** The plaintext of a stored credential record, read the way any build decrypts it. */
 async function storedPlaintext(storage: KVStorage, connectorId: string): Promise<Record<string, unknown>> {
   const envelope = JSON.parse((await storage.get(credentialKeys.credential(connectorId)))!) as {
     iv: string;
