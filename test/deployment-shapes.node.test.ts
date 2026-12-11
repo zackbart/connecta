@@ -406,10 +406,10 @@ describe("the Workers test project", { timeout: 60_000 }, () => {
       );
   });
 
-  it("runs the executor request Worker on a compatibility date after 2025-06-16, where workerd binds async context to its request", async () => {
+  it("runs the executor request Worker on a compatibility date from 2025-06-16, where workerd binds async context to its request", async () => {
     const { compatibilityDate } = workerNamed(await (await workersHarness()).resolveOptions(), "executor-requests");
     expect(compatibilityDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(compatibilityDate > "2025-06-16", compatibilityDate).toBe(true);
+    expect(compatibilityDate >= "2025-06-16", compatibilityDate).toBe(true);
   });
 
   it("starts workerd with --expose-gc, so a collection scenario can force a full collection", async () => {

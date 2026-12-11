@@ -17,8 +17,8 @@ const SRC = resolve(HERE, "..", "src");
 const ENTRY = join(SRC, "index.ts");
 
 const FORBIDDEN_NODE_IMPORT = /\bfrom\s+["']node:/;
-const FORBIDDEN_NODE_REQUIRE = /\brequire\(\s*["']node:/;
-const FORBIDDEN_NODE_DYNAMIC_IMPORT = /\bimport\(\s*["']node:/;
+const FORBIDDEN_NODE_REQUIRE = /\brequire\(\s*["'`]node:/;
+const FORBIDDEN_NODE_DYNAMIC_IMPORT = /\bimport\(\s*["'`]node:/;
 const FORBIDDEN_NODE_SIDE_EFFECT_IMPORT = /\bimport\s+["']node:/;
 const NODE_BUILTIN_FORMS = [
   FORBIDDEN_NODE_IMPORT,
@@ -318,6 +318,24 @@ function codeOnly(file: string): string {
   return code;
 }
 
+const relativeEdges = new Map<string, string[]>();
+function relativeEdgesOf(file: string): string[] {
+  let edges = relativeEdges.get(file);
+  if (edges === undefined) {
+    edges = allSpecifiers(sourceOf(file)).flatMap((spec) => {
+      if (!spec.startsWith(".")) return [];
+      const base = resolve(dirname(file), spec);
+      const stem = base.replace(/\.js$/, "");
+      const target = [`${stem}.ts`, join(base, "index.ts"), base].find(
+        (candidate) => candidate.endsWith(".ts") && existsSync(candidate),
+      );
+      return target ? [target] : [];
+    });
+    relativeEdges.set(file, edges);
+  }
+  return edges;
+}
+
 function testGraph(entry: string): Set<string> {
   const visited = new Set<string>();
   const queue = [entry];
@@ -325,15 +343,7 @@ function testGraph(entry: string): Set<string> {
     const file = queue.pop()!;
     if (visited.has(file)) continue;
     visited.add(file);
-    for (const spec of allSpecifiers(sourceOf(file))) {
-      if (!spec.startsWith(".")) continue;
-      const base = resolve(dirname(file), spec);
-      const stem = base.replace(/\.js$/, "");
-      const target = [`${stem}.ts`, join(base, "index.ts"), base].find(
-        (candidate) => candidate.endsWith(".ts") && existsSync(candidate),
-      );
-      if (target && !visited.has(target)) queue.push(target);
-    }
+    for (const target of relativeEdgesOf(file)) if (!visited.has(target)) queue.push(target);
   }
   return visited;
 }
@@ -591,6 +601,8 @@ describe("the walks these checks rely on", () => {
       [FORBIDDEN_NODE_REQUIRE, 'const fs = require( "node:fs");'],
       [FORBIDDEN_NODE_DYNAMIC_IMPORT, 'const fs = await import("node:fs");'],
       [FORBIDDEN_NODE_DYNAMIC_IMPORT, "const fs = await import( 'node:fs');"],
+      [FORBIDDEN_NODE_DYNAMIC_IMPORT, "const fs = await import(`node:fs`);"],
+      [FORBIDDEN_NODE_REQUIRE, "const fs = require(`node:fs`);"],
       [FORBIDDEN_NODE_SIDE_EFFECT_IMPORT, 'import "node:fs";'],
       [FORBIDDEN_NODE_SIDE_EFFECT_IMPORT, "import 'node:fs';"],
     ];
@@ -647,7 +659,9 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
       .filter((file) => file.endsWith(".test.ts") && !file.endsWith(".node.test.ts") && !file.includes("node_modules"))
       .map((file) => `${dir}/${file}`);
   const reachesWorkersOnlyModule = (suite: string) =>
-    [...testGraph(join(ROOT, suite))].some((file) => WORKERS_ONLY_MODULE.test(codeOnly(file)));
+    [...testGraph(join(ROOT, suite))].some(
+      (file) => WORKERS_ONLY_MODULE.test(sourceOf(file)) && WORKERS_ONLY_MODULE.test(codeOnly(file)),
+    );
 
   function membershipProblems(
     suites: readonly string[],
@@ -721,5 +735,24 @@ describe("Workers project membership", { timeout: 30_000 }, () => {
     expect(
       membershipProblems(roots.flatMap(suitesUnder), listed, reachesWorkersOnlyModule, WORKERD_RUNTIME_SUITES),
     ).toEqual([]);
+  });
+
+  it("knows each Workers-only module a suite can reach workerd through, and no other module", () => {
+    for (const module of [
+      "cloudflare:test",
+      "cloudflare:workers",
+      "virtual:connecta-minified-upstream",
+      "virtual:connecta-duplicate-worker",
+    ])
+      expect(WORKERS_ONLY_MODULE.test(`const module = "${module}";`), module).toBe(true);
+    for (const module of ["node:fs", "effect", "virtual:other", "cloudflare-test"])
+      expect(WORKERS_ONLY_MODULE.test(`const module = "${module}";`), module).toBe(false);
+  });
+
+  it("scans nested suites under a root and leaves every .node suite to Node", () => {
+    const suites = suitesUnder("src/providers");
+    expect(suites).toContain("src/providers/stripe/provider.test.ts");
+    expect(suites.filter((suite) => suite.endsWith(".node.test.ts"))).toEqual([]);
+    expect(existsSync(join(ROOT, "src/providers/cloudflare/provider.safety.node.test.ts"))).toBe(true);
   });
 });

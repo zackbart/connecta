@@ -258,3 +258,16 @@ it.skipIf(!worker)(
   },
   30_000,
 );
+
+it("runs the admission and collection scenarios against their Worker bindings whenever it runs in workerd, never skipping them silently", () => {
+  const inWorkerd = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  const names = [
+    "AUTH_ADMISSION",
+    ...["MIDDLEWARE", "ENDED"].flatMap((key) => [
+      `AUTH_ADMISSION_ENTRY_${key}`,
+      `AUTH_ADMISSION_ENTRY_${key}_CONTROL`,
+      `AUTH_ADMISSION_ENTRY_${key}_MIDDLEWARE`,
+    ]),
+  ];
+  expect(inWorkerd ? names.filter((name) => !bindings?.[name]) : []).toEqual([]);
+});
