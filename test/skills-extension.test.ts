@@ -1244,6 +1244,18 @@ it("reads source skills, their bodies and supporting files on the skills tool an
   expect(order).toEqual(["usage", "team:release", "team:review", "ops:release", "ops:review", "investigate"]);
 });
 
+it("INV-4: a scoped view sees no skill source unless it names them, and only those it names", () => {
+  const root = makeRegistry([], { skillSources: [teamSkills(), teamSkills("ops")] } as never);
+  const sources = (skillSources?: "all" | string[]) =>
+    root
+      .scoped({ connectorIds: "all", ...(skillSources ? { skillSources } : {}) })
+      .listSkillSources()
+      .map(({ id }) => id);
+  expect(sources("all")).toEqual(["team", "ops"]);
+  expect(sources(["ops"])).toEqual(["ops"]);
+  expect(sources()).toEqual([]);
+});
+
 it("INV-4: scopes source skills to pools that list them and serves unknown-skill responses otherwise", async () => {
   const person = (id: string) => ({ namespace: "https://clerk.skills.test", id });
   const config = (skills: ReturnType<typeof inlineSkills>[], poolSkills?: string[]) =>

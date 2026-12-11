@@ -6,9 +6,10 @@ import { googleAccount } from "../src/google-account.js";
 import { oauthSealerFor } from "../src/oauth-sealing.js";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_CATALOG_TOOLS, MAX_SERIALIZED_CATALOG_BYTES } from "../src/catalog-limits.js";
-import { Registry } from "../src/registry.js";
+import { Registry, resolveMaxResultBytes, splitAddress } from "../src/registry.js";
 import { memoryStorage } from "../src/storage/memory.js";
-import type { AuthenticatedIdentity, Connector, KVStorage, Logger, ToolDef } from "../src/types.js";
+import type { AuthenticatedIdentity, Connector, ConnectorStatus, KVStorage, Logger, ToolDef } from "../src/types.js";
+import { tagWorkspaceSubject } from "../src/workspace-subject.js";
 import { connectorWith } from "./fixtures/connectors.js";
 import { calcConnector, makeRegistry, silentLogger, TEST_VAULT_KEY } from "./helpers.js";
 
@@ -99,6 +100,18 @@ describe("Registry construction", () => {
       makeRegistry([tool({ type: "object", properties: { amount: { type: "integer", "x-mcp-header": "Amount" } } })]),
     ).not.toThrow();
   });
+});
+
+it("splits an address on its first dot, so a tool name may hold dots and a connector id never does", () => {
+  expect(splitAddress("crm.files.read")).toEqual({ connectorId: "crm", toolName: "files.read" });
+  for (const address of ["crm", ".read", "crm.", ""]) expect(splitAddress(address), address).toBeNull();
+});
+
+it("resolves a usable result cap and falls back to the inherited one for any other value", () => {
+  expect(resolveMaxResultBytes(1, 24_000)).toBe(1);
+  expect(resolveMaxResultBytes(undefined, 24_000)).toBe(24_000);
+  for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])
+    expect(resolveMaxResultBytes(value, 24_000), String(value)).toBe(24_000);
 });
 
 it("serves no tool whose name holds a control character", async () => {
@@ -211,6 +224,27 @@ describe("personal OAuth handoffs", () => {
     expect(
       registry.scoped({ connectorIds: "all", principalKey: "alice", viewer: alice }).getConnector("notes"),
     ).toBeUndefined();
+  });
+
+  it("shows a connector whose members were never resolved to management only, so an unresolved list never fails open", () => {
+    const notes = connectorWith({ id: "notes", kind: "mcp", members: ["alice"], tools: [], call: async () => null });
+    const alice: AuthenticatedIdentity = {
+      actor: { kind: "human", id: "alice", namespace: "test" },
+      principal: { namespace: "test", id: "alice" },
+      interactive: true,
+    };
+    const visible = (registry: Registry, viewer: AuthenticatedIdentity | "management") =>
+      registry.scoped({ connectorIds: "all", viewer }).getConnector("notes")?.id;
+    const resolved = new Registry([notes], {
+      storage: memoryStorage(),
+      logger: silentLogger,
+      connectorMembers: new Map([["notes", [{ kind: "human", namespace: "test", id: "alice" }]]]),
+    });
+    expect(visible(resolved, alice)).toBe("notes");
+    const unresolved = new Registry([notes], { storage: memoryStorage(), logger: silentLogger });
+    expect(unresolved.connectorMembers("notes")).toEqual([]);
+    expect(visible(unresolved, alice)).toBeUndefined();
+    expect(visible(unresolved, "management")).toBe("notes");
   });
 
   it("seals OAuth state for the grant's owning connector and principal: a member opens it, no other account or principal does", async () => {
@@ -497,4 +531,69 @@ describe("operator log lines quote deployment names", () => {
     expect(lines).toHaveLength(1_026);
     expect(lines.at(-1)!.text).toContain('"svc.missing_0"');
   });
+});
+
+it("INV-6: rebuilds a connector's own status from its state alone, beside a copy of this registry's catalog observation", async () => {
+  const forged = { state: "fresh", observedAt: "1999-01-01T00:00:00.000Z" };
+  const connector: Connector = {
+    ...connectorWith({
+      id: "svc",
+      kind: "mcp",
+      description: "Service",
+      tools: [{ name: "read" }],
+      call: async () => null,
+    }),
+    status: async () =>
+      ({
+        state: "ok",
+        message: "private-message-7f3a9c",
+        account: "private-account-7f3a9c",
+        catalogAccess: forged,
+        extra: "private-extra-7f3a9c",
+      }) as unknown as ConnectorStatus,
+  };
+  const registry = makeRegistry([connector]);
+  expect(await registry.statusFor("svc", BASE)).toEqual({ state: "ok" });
+  await registry.getTools("svc", BASE);
+  const status = await registry.statusFor("svc", BASE);
+  expect(status).toEqual({ state: "ok", catalogAccess: { state: expect.any(String), observedAt: expect.any(String) } });
+  expect(status.catalogAccess).not.toEqual(forged);
+  const observed = { ...status.catalogAccess };
+  Object.assign(status.catalogAccess!, forged);
+  expect((await registry.statusFor("svc", BASE)).catalogAccess).toEqual(observed);
+});
+
+it("INV-4: shows an agent a mapping Workspace connector only through a pool whose owner is a Workspace address", () => {
+  const mapped = tagWorkspaceSubject(
+    connectorWith({ id: "mail", kind: "mcp", description: "Mail", tools: [], call: async () => null }),
+    () => "alice@org.example",
+  );
+  const fixed = tagWorkspaceSubject(
+    connectorWith({ id: "inbox", kind: "mcp", description: "Inbox", tools: [], call: async () => null }),
+    "inbox@org.example",
+  );
+  const registry = makeRegistry([mapped, fixed]);
+  const agent: AuthenticatedIdentity = {
+    actor: { kind: "access_token", id: "agent:assistant" },
+    subject: { namespace: "connecta:agent", id: "assistant" },
+    agent: "assistant",
+    interactive: false,
+  };
+  const human: AuthenticatedIdentity = { actor: { kind: "human", id: "alice", namespace: "test" }, interactive: true };
+  const visible = (caller: { identity: AuthenticatedIdentity; pool?: string; poolOwner?: string }) => {
+    const view = registry.scoped({ connectorIds: "all", caller: { authenticated: true, ...caller } });
+    return { listed: view.listConnectors().map(({ id }) => id), mail: view.getConnector("mail")?.id };
+  };
+  expect(visible({ identity: agent, pool: "team", poolOwner: "bob@org.example" })).toEqual({
+    listed: ["mail", "inbox"],
+    mail: "mail",
+  });
+  for (const caller of [
+    { identity: agent, pool: "team" },
+    { identity: agent, pool: "team", poolOwner: "bob" },
+    { identity: agent, poolOwner: "bob@org.example" },
+  ])
+    expect(visible(caller), JSON.stringify(caller)).toEqual({ listed: ["inbox"], mail: undefined });
+  for (const caller of [{ identity: human }, { identity: human, pool: "team" }])
+    expect(visible(caller), JSON.stringify(caller)).toEqual({ listed: ["mail", "inbox"], mail: "mail" });
 });
