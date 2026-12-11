@@ -1,7 +1,6 @@
 import { isRecord } from "./json-record.js";
 import type { JsonSchema } from "./types.js";
 
-/** Sensitivity only, independent of validation or which alternative matches. */
 interface Plan {
   omit?: true;
   properties?: Record<string, Plan>;
@@ -24,7 +23,6 @@ function item(plan: Plan, index: number): Plan {
   return plan.prefix?.[index] ?? plan.items ?? PUBLIC;
 }
 
-/** Combine restrictions from references, siblings, and allOf without losing array indices. */
 function merge(left: Plan, right: Plan): Plan {
   if (left.omit || right.omit) return OMIT;
   const names = new Set([...Object.keys(left.properties ?? {}), ...Object.keys(right.properties ?? {})]);
@@ -43,7 +41,6 @@ function merge(left: Plan, right: Plan): Plan {
   const prefix = Array.from({ length: Math.max(left.prefix?.length ?? 0, right.prefix?.length ?? 0) }, (_, index) =>
     mergeItems(item(left, index), item(right, index)),
   );
-  // Equivalent plans compare equally even when one schema spells out public prefixes.
   while (prefix.length && equal(prefix.at(-1)!, items)) prefix.pop();
   return {
     ...(names.size ? { properties } : {}),
@@ -57,7 +54,6 @@ function mergeItems(left: Plan, right: Plan): Plan {
   return merge(left, right);
 }
 
-/** Compile a bounded plan. Unknown sensitivity refuses the entire echo, never just a branch. */
 function compile(root: JsonSchema, unionAlternatives = false): Plan {
   let visited = 0;
   const active = new Set<object>();
@@ -123,8 +119,6 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
           plan = merge(plan, plans[0]!);
         }
       }
-      // These applicators need matching/evaluation rules we do not implement.
-      // Public-only schemas are harmless; sensitivity or an unresolved reference fails closed.
       for (const keyword of [
         "additionalProperties",
         "unevaluatedProperties",
@@ -152,7 +146,6 @@ function compile(root: JsonSchema, unionAlternatives = false): Plan {
   return walk(root, 0);
 }
 
-/** Omit whole array values when private elements cannot be removed without shifting indices. */
 function apply(value: unknown, plan: Plan, mark: (value: unknown) => void, depth = 0): unknown {
   if (!sensitive(plan)) return value;
   if (depth > MAX_DEPTH) throw new Error("Argument redaction depth exceeded");
@@ -177,8 +170,6 @@ function apply(value: unknown, plan: Plan, mark: (value: unknown) => void, depth
 /** Output redaction protects the union of private fields across alternatives.
  * Other sensitivity rules and unresolved-schema handling follow echo redaction. */
 export function visitPrivateCallArguments(args: unknown, schema: JsonSchema, visit: (value: unknown) => void): void {
-  // Public-only schemas need no sensitivity compilation, regardless of size.
-  // Iterative traversal visits each object once, including definitions and cycles.
   const pending: unknown[] = [schema];
   const seen = new Set<object>();
   let privateSchema = false;
@@ -196,8 +187,6 @@ export function visitPrivateCallArguments(args: unknown, schema: JsonSchema, vis
   try {
     apply(args, compile(schema, true), visit);
   } catch {
-    // When a private annotation exists but its location cannot be resolved,
-    // treat every submitted value as private, just as the echo is withheld.
     visit(args);
   }
 }
