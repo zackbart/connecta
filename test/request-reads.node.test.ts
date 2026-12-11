@@ -47,6 +47,7 @@ import { CLERK_OPTIONS } from "./fixtures/ui.js";
 import { fakeClerkAuth } from "./fixtures/http.js";
 import { httpDownstream } from "./fixtures/downstream-mcp.js";
 import { connectorContext } from "./fixtures/misc.js";
+import { seedGrant } from "./fixtures/oauth.js";
 import { installOwnedTransport } from "./fixtures/owned-transport.js";
 import { createTestConnecta } from "./helpers.js";
 import { machineAuth } from "./helpers/machine-auth.js";
@@ -833,6 +834,36 @@ describe("request read memo", () => {
         state: "error",
         message: expect.stringContaining("(ScopeEndedError)"),
       });
+    });
+
+    it("INV-7: an OAuth connection its request closed and dropped is collectable while the connector lives on", async () => {
+      const downstream = httpDownstream((server) => {
+        server.registerTool(
+          "echo",
+          { inputSchema: z.object({ text: z.string() }), annotations: { readOnlyHint: true } },
+          async ({ text }) => ({ content: [{ type: "text", text }] }),
+        );
+      });
+      const storage = memoryStorage();
+      await seedGrant(storage, { tokens: { access_token: "tok", token_type: "Bearer" } });
+      const connector = remoteMcp("down", {
+        url: downstream.url,
+        auth: { type: "oauth" },
+        _transportFactory: downstream.transport,
+      });
+      Client.prototype.connect = function (this: Client, ...args: Parameters<Client["connect"]>) {
+        registry.register(this, "closed OAuth connection");
+        return connect.apply(this, args);
+      };
+      await (async () => {
+        const context = { ...connectorContext(storage), requestScope: {} };
+        await expect(connector.callTool("echo", { text: "x" }, context)).resolves.toMatchObject({
+          content: [{ type: "text", text: "x" }],
+        });
+        await connector.closeScope!(context);
+      })();
+      expect(await collect("closed OAuth connection")).toBe(true);
+      expect(connector.id).toBe("down");
     });
 
     it("INV-7: forgets a collected memo that never closed once another memo reads its store", async () => {

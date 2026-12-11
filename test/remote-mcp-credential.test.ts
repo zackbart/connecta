@@ -69,6 +69,25 @@ function sessionOpenAuthorizations(captured: Captured[]): (string | null)[] {
     .map((entry) => entry.headers.get("authorization"));
 }
 
+function failingTransport(error: Error) {
+  return {
+    start: async () => {
+      throw error;
+    },
+    send: async () => {},
+    close: async () => {},
+  };
+}
+
+function exposed(value: unknown, seen = new Set<unknown>()): string {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return String(value);
+  if (seen.has(value)) return "";
+  seen.add(value);
+  const parts = Object.entries(value).map(([key, field]) => `${key}: ${exposed(field, seen)}`);
+  if (value instanceof Error) parts.push(value.name, value.message, value.stack ?? "", exposed(value.cause, seen));
+  return parts.join("\n");
+}
+
 function credentialCtx(read: () => string | null): ConnectorContext {
   return {
     storage: memoryStorage(),
@@ -438,6 +457,75 @@ describe("remoteMcp() credential auth — a value a header cannot carry", () => 
       await connector.closeScope?.(ctx);
     }
   });
+
+  const REENTER = {
+    code: "auth_required",
+    message: expect.stringContaining("re-enter it in this connection in the operator UI"),
+  };
+  it.each([
+    [
+      "a transport error's message",
+      (secret: string) => ({
+        _transportFactory: () => failingTransport(new TypeError(`Cannot send Bearer ${secret}`)),
+      }),
+      REENTER,
+    ],
+    [
+      "a transport error's cause",
+      (secret: string) => ({
+        _transportFactory: () =>
+          failingTransport(
+            new Error("The transport could not start.", {
+              cause: new TypeError(`Invalid header value: Bearer ${secret}`),
+            }),
+          ),
+      }),
+      REENTER,
+    ],
+    [
+      "a handshake refusal's body",
+      (secret: string) => {
+        vi.stubGlobal(
+          "fetch",
+          async () => new Response(`credential Bearer ${secret} is not accepted`, { status: 403 }),
+        );
+        return {};
+      },
+      { code: "provider_permission_denied" },
+    ],
+    [
+      "a transport that cannot be built",
+      (secret: string) => ({
+        _transportFactory: () => {
+          throw new TypeError(`Invalid header value: Bearer ${secret}`);
+        },
+      }),
+      REENTER,
+    ],
+  ])(
+    "a connect failure that quotes the credential in %s keeps it out of the error and every log",
+    async (_, failure, expected) => {
+      const secret = "private-header-secret";
+      const logged: unknown[][] = [];
+      const record = (...args: unknown[]) => void logged.push(args);
+      const logger = { debug: record, info: record, warn: record, error: record };
+      const connector = remoteMcp("down", {
+        url: URL_UNDER_TEST,
+        auth: { type: "credential" },
+        logger,
+        ...failure(secret),
+      });
+      const ctx = { ...credentialCtx(() => secret), logger };
+      try {
+        const err = await connector.listTools(ctx).catch((error: unknown) => error);
+        expect(err).toMatchObject(expected);
+        expect(exposed(err)).not.toContain(secret);
+        expect(exposed(logged)).not.toContain(secret);
+      } finally {
+        await connector.closeScope?.(ctx);
+      }
+    },
+  );
 
   it("tells a call whose header the runtime refused, quoting it, to re-enter the credential", async () => {
     const secret = "private-header-secret";
