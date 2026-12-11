@@ -1252,6 +1252,122 @@ describe("native tool surface", () => {
     expect(listed.error.message).toContain("over the 1000-tool native listing cap");
   });
 
+  it("lists a pool of exactly 1,000 tools, the native cap itself", async () => {
+    const storage = memoryStorage();
+    const connecta = createTestConnecta({
+      connectors: [
+        api("bulk", {
+          description: "Bulk",
+          tools: Array.from({ length: 1_000 }, (_, index) => ({
+            name: `read_${index}`,
+            description: `Read item ${index}`,
+            annotations: { readOnlyHint: true },
+            inputSchema: { type: "object" as const },
+            handler: async () => ({}),
+          })),
+        }),
+      ],
+      agents: ["assistant"],
+      pools: { bulk: { tools: ["bulk"], members: ["agent:assistant"], surface: "native" } },
+      logger: silentLogger,
+      storage,
+      accessTokens: accessTokens(storage),
+    });
+    const listed = await rpc(connecta, await issueAgentToken(storage, "assistant"), "bulk", "tools/list", {});
+    expect(listed.error).toBeUndefined();
+    expect(listed.result.tools.filter((tool: { name: string }) => tool.name.startsWith("bulk__")).length).toBe(1_000);
+  });
+
+  it("INV-2: resolves a hashed read whose connector head lost its separator, and a hashed write that keeps 24 characters of its connector", async () => {
+    const storage = memoryStorage();
+    const sent: string[] = [];
+    let failingLoads = 0;
+    const longRead = "d".repeat(40);
+    const longWrite = "c".repeat(30);
+    const fixture = (id: string, name: string, read: boolean): Connector => ({
+      id,
+      listTools: async () => [{ name, annotations: { readOnlyHint: read } }],
+      callTool: async () => {
+        sent.push(id);
+        return {};
+      },
+    });
+    const app = createTestConnecta({
+      connectors: [
+        fixture(longRead, "get_all_items", true),
+        fixture(longWrite, "set.all", false),
+        {
+          id: "x",
+          listTools: async () => {
+            failingLoads++;
+            throw new Error("down");
+          },
+          callTool: async () => ({}),
+        },
+        fixture("x_y", "get.it", true),
+      ],
+      agents: ["assistant"],
+      pools: {
+        native: { tools: [longRead, longWrite, "x", "x_y"], members: ["agent:assistant"], surface: "native" },
+      },
+      storage,
+      accessTokens: accessTokens(storage),
+      logger: silentLogger,
+    });
+    try {
+      const names = [
+        await nativeToolName(longRead, "get_all_items", "read"),
+        await nativeToolName(longWrite, "set.all", "write"),
+        await nativeToolName("x_y", "get.it", "read"),
+      ];
+      expect(names[0]).toMatch(/^d{40}_[0-9a-f]{6}$/);
+      expect(names[1]).toMatch(/^c{24}__WRITE__set_all_w[0-9a-f]{6}$/);
+      expect(names[2]).toMatch(/^x_y__get_it_[0-9a-f]{6}$/);
+      const token = await issueAgentToken(storage, "assistant");
+      const listed = await rpc(app, token, "native", "tools/list", {});
+      expect(listed.result.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(names));
+      const before = failingLoads;
+      for (const name of names) {
+        const called = await rpc(app, token, "native", "tools/call", { name, arguments: {} });
+        expect(called.result.isError, name).toBeUndefined();
+      }
+      expect(sent).toEqual([longRead, longWrite, "x_y"]);
+      expect(failingLoads).toBe(before);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("INV-8: refuses a modern native request whose Mcp-Method or Mcp-Name header disagrees with its body before serving a partial list or calling", async () => {
+    const { connecta, token, sent } = await admitted();
+    const disagreeing = [
+      ["tools/list", {}, { "Mcp-Method": "tools/call", "Mcp-Name": "crm__get_person" }],
+      ["tools/list", {}, { "Mcp-Method": "ping" }],
+      ["tools/call", { name: "crm__get_person", arguments: { id: "p1" } }, { "Mcp-Method": "tools/list" }],
+      [
+        "tools/call",
+        { name: "crm__WRITE__create_person", arguments: { name: "Bob" } },
+        { "Mcp-Name": "crm__get_person" },
+      ],
+    ] as const;
+    for (const [method, params, headers] of disagreeing) {
+      const response = await connecta.fetch(
+        mcpRpc(method, params, { agentPool: "native", token, id: 1, modern: true, headers }),
+      );
+      expect(response.status, JSON.stringify(headers)).toBe(400);
+      const body = (await response.json()) as { error?: { code: number }; result?: unknown };
+      expect(body.result).toBeUndefined();
+      expect(body.error?.code).toEqual(expect.any(Number));
+    }
+    expect(sent).toEqual([]);
+    const agreeing = await rpc(connecta, token, "native", "tools/call", {
+      name: "crm__get_person",
+      arguments: { id: "p1" },
+    });
+    expect(agreeing.result.isError).toBeUndefined();
+    expect(sent).toEqual(["get_person"]);
+  });
+
   it("INV-2: resolves truncated connector prefixes, refuses collisions, and ignores unrelated failing siblings", async () => {
     const longId = `a__${"b".repeat(50)}`;
     const name = await nativeToolName(longId, "get", "read");
@@ -1819,6 +1935,17 @@ describe("native tool names", () => {
     for (const name of [await nativeToolName("1pass", "get", "read"), await nativeToolName("crm", "é", "read")]) {
       expect(name).toMatch(/^[A-Za-z][A-Za-z0-9_-]*$/);
     }
+  });
+
+  it("stay plain up to 48 characters and hash past them", { tags: ["node"] }, async () => {
+    expect(NATIVE_NAME_MAX).toBe(48);
+    expect(await nativeToolName("crm", "x".repeat(43), "read")).toBe(`crm__${"x".repeat(43)}`);
+    const hashed = await nativeToolName("crm", "x".repeat(44), "read");
+    expect(hashed).toMatch(new RegExp(`^crm__${"x".repeat(36)}_[0-9a-f]{6}$`));
+    expect(await nativeToolName("crm", "x".repeat(36), "write")).toBe(`crm__WRITE__${"x".repeat(36)}`);
+    expect(await nativeToolName("crm", "x".repeat(37), "write")).toMatch(
+      new RegExp(`^crm__WRITE__${"x".repeat(28)}_w[0-9a-f]{6}$`),
+    );
   });
 
   it(
