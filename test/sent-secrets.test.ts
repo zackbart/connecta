@@ -2659,16 +2659,26 @@ describe("INV-5: the sent-secret string checker", () => {
     expect(sizes(numbers.redact([huge, "3141", 5926]))).toEqual(["[redacted]", "[redacted]", 5926]);
   }, 120_000);
 
-  it("withholds kept leaves whose seam the work budget cannot check, and a leaf escaped too deep checked alone", () => {
+  it("withholds kept leaves whose seam the work budget cannot check", () => {
     const half = ".".repeat(16_777_000);
     expect(sizes(privateBudget().redact([half, half, ".".repeat(500)]))).toEqual([
       "[redacted]",
       "[redacted]",
       "[redacted]",
     ]);
+  }, 120_000);
+
+  it("withholds a leaf escaped deeper than eight layers when leaves are checked one by one", () => {
     const huge = ".".repeat(33_554_433);
     expect(sizes(privateBudget().redact([escaped('p"u"b"l"i"c', 9), huge]))).toEqual(["[redacted]", "[redacted]"]);
     expect(sizes(privateBudget().redact(["public words", huge]))).toEqual(["public words", "[redacted]"]);
+  }, 120_000);
+
+  it("checks a leaf's seam with a placeholder the walk put beside it, withholding the leaf when that check cannot be paid", () => {
+    const lane = (units: number) =>
+      Object.values(privateBudget().redact({ [".".repeat(units)]: ["public words", () => "public"] }))[0];
+    expect(lane(33_554_400)).toEqual(["public words", "[redacted]"]);
+    expect(lane(33_554_417)).toEqual(["[redacted]", "[redacted]"]);
   }, 120_000);
 
   it("rechecks only the parts a round changed and their seams, keeping a neighbour that would not fit again", () => {
