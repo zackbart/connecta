@@ -85,6 +85,53 @@ describe("status UI credential management", () => {
     );
   });
 
+  it("names at most five leftover fields, sorted, and counts the rest", async () => {
+    const storage = memoryStorage();
+    const vault = new CredentialVault(storage, TEST_VAULT_KEY);
+    const leftovers = ["gamma", "zeta", "alpha", "eta", "epsilon", "delta", "beta"];
+    const stores = { one: 1, five: 5, six: 6, seven: 7 };
+    for (const [id, count] of Object.entries(stores)) {
+      await vault.setAll(
+        id,
+        {
+          apiKey: `${id}-key-secret`,
+          ...Object.fromEntries(leftovers.slice(0, count).map((name) => [name, `${id}-${name}-secret`])),
+        },
+        "user_123",
+      );
+    }
+    const connecta = createTestConnecta({
+      connectors: Object.keys(stores).map((id) =>
+        api(id, {
+          description: "Dropped fields",
+          credential: { label: "Service credentials", fields: [{ name: "apiKey", label: "API key" }] },
+          tools: [],
+        }),
+      ),
+      auth: [machineAuth(TOKEN), fakeClerkAuth(CLERK_OPTIONS)],
+      storage,
+      publicUrl: BASE,
+      vault: encryptedCredentialVault(storage, TEST_VAULT_KEY),
+    });
+
+    const data = await fetchTestUiDetails(
+      connecta,
+      new Request(`${BASE}/ui/data`, { headers: { Authorization: "Bearer clerk-token" } }),
+    );
+    const notices = Object.fromEntries(
+      ((await data.json()) as any).connectors.map((connector: any) => [connector.id, connector.credential.notice]),
+    );
+    const plural = (named: string) =>
+      `Stored credential also holds fields this connector no longer declares (${named}). It keeps working; replace the credential to drop them.`;
+    expect(notices).toEqual({
+      one: "Stored credential also holds a field this connector no longer declares (gamma). It keeps working; replace the credential to drop it.",
+      five: plural("alpha, epsilon, eta, gamma, zeta"),
+      six: plural("alpha, delta, epsilon, eta, gamma, and 1 more"),
+      seven: plural("alpha, beta, delta, epsilon, eta, and 2 more"),
+    });
+    expect(JSON.stringify(notices)).not.toContain("secret");
+  });
+
   it("detects named-to-single storage drift and recovers after replacement", async () => {
     const storage = memoryStorage();
     await new CredentialVault(storage, TEST_VAULT_KEY).setAll(

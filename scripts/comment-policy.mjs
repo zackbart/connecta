@@ -558,7 +558,6 @@ export const PENDING = [
   "src/connectors/remote-mcp/connection.ts",
   "src/connectors/remote-mcp/oauth.ts",
   "src/credential-reads.ts",
-  "src/credential-rules.ts",
   "src/credential-url.ts",
   "src/credential-verification.ts",
   "src/credentials.ts",
