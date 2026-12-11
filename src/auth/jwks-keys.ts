@@ -40,6 +40,19 @@ const readKeysNative = /* @__PURE__ */ registerAuth(readKeys, function (url: str
   );
 });
 
+interface Deadline {
+  readonly wall: number;
+  readonly elapsed: number;
+}
+
+function deadlineIn(ms: number): Deadline {
+  return { wall: Date.now() + ms, elapsed: performance.now() + ms };
+}
+
+function remainingMs(deadline: Deadline | undefined): number {
+  return deadline ? Math.min(deadline.wall - Date.now(), deadline.elapsed - performance.now()) : 0;
+}
+
 export type JwksLookup = (kid: string, signal: AbortSignal) => Promise<CryptoKey | undefined>;
 
 /**
@@ -56,11 +69,13 @@ export type JwksLookup = (kid: string, signal: AbortSignal) => Promise<CryptoKey
  * deadline on the monotonic clock is replaced: its waiters wait for the
  * replacement, and its own late outcome is discarded. The lookup resolves the
  * key, or undefined for an unknown `kid`; it throws when it cannot read the set.
+ * Each of these periods ends after its length on the monotonic clock, or sooner
+ * once the wall clock passes its end.
  */
 export function jwksKeys(url: string): JwksLookup {
-  let cache: { expires: number; keys: JwksKeys } | undefined;
-  let refreshAfter = 0;
-  let retryAfter = 0;
+  let cache: { expires: Deadline; keys: JwksKeys } | undefined;
+  let refreshAfter: Deadline | undefined;
+  let retryAfter: Deadline | undefined;
   let pending: { outcomes: Settlement<void, unknown>[]; abandonAfter: number } | undefined;
 
   function load(signal: AbortSignal): Promise<void> {
@@ -70,12 +85,11 @@ export function jwksKeys(url: string): JwksLookup {
     return Effect.flatMap(Effect.serviceOption(AuthenticationWork), (work) =>
       Effect.suspend(() => {
         if (signal.aborted) return Effect.fail(signal.reason);
-        const now = Date.now();
         const elapsed = performance.now();
         const superseded = pending && elapsed > pending.abandonAfter ? pending.outcomes : [];
         if (superseded.length > 0) pending = undefined;
         if (!pending) {
-          const delay = Math.max(0, retryAfter - now);
+          const delay = Math.max(0, remainingMs(retryAfter));
           const outcome = new Settlement<void, unknown>();
           const started = {
             outcomes: [outcome, ...superseded],
@@ -88,8 +102,8 @@ export function jwksKeys(url: string): JwksLookup {
               Effect.sync(() => {
                 if (pending !== started) return;
                 pending = undefined;
-                if (Exit.isSuccess(exit)) cache = { expires: Date.now() + CACHE_MS, keys: exit.value };
-                else retryAfter = Date.now() + RETRY_MS;
+                if (Exit.isSuccess(exit)) cache = { expires: deadlineIn(CACHE_MS), keys: exit.value };
+                else retryAfter = deadlineIn(RETRY_MS);
                 const result = Exit.isSuccess(exit) ? Exit.void : Exit.fail(new Error("JWKS unavailable"));
                 for (const waiting of started.outcomes) waiting.settle(result);
               }),
@@ -110,11 +124,11 @@ export function jwksKeys(url: string): JwksLookup {
   }
   const keyNative = /* @__PURE__ */ registerAuth(key, function (kid: string, signal: AbortSignal) {
     return authFlow<CryptoKey | undefined>(function* () {
-      const fresh = cache && cache.expires > Date.now();
+      const fresh = cache && remainingMs(cache.expires) > 0;
       if (!fresh) (yield authCall(load, [signal])) as void;
       let found = cache?.keys.get(kid);
-      if (!found && fresh && Date.now() >= refreshAfter) {
-        refreshAfter = Date.now() + REFRESH_MS;
+      if (!found && fresh && remainingMs(refreshAfter) <= 0) {
+        refreshAfter = deadlineIn(REFRESH_MS);
         (yield authCall(load, [signal])) as void;
         found = cache?.keys.get(kid);
       }

@@ -3149,6 +3149,33 @@ describe("OAuth mode: each connected Google account's own grant (#1375)", () => 
       expect(await open.status!(bob())).toEqual({ state: "ok" });
     });
 
+    it("keeps Google's signing keys five minutes of elapsed time at most, whatever the wall clock reads", NODE, async () => {
+      vi.useFakeTimers({ toFake: ["Date", "performance"] });
+      try {
+        const people = ["alice", "bob", "carol"] as const;
+        const connector = restricted({ accounts: Object.fromEntries(people.map((id) => [id, `${id}@org.example`])) });
+        const registry = makeRegistry([connector]);
+        const signIn = async (id: (typeof people)[number]) => {
+          const person = await asPerson(registry, id);
+          await signsInAs(id, `${id}@org.example`);
+          await connect(connector, person, id);
+          expect((await connector.status!(person())).account).toBe(`${id}@org.example`);
+        };
+        vi.setSystemTime(Date.now() + 86_400_000);
+        await signIn("alice");
+        expect(google.jwksReads).toBe(1);
+        vi.setSystemTime(Date.now() - 600_000);
+        vi.advanceTimersByTime(299_999);
+        await signIn("bob");
+        expect(google.jwksReads).toBe(1);
+        vi.advanceTimersByTime(1);
+        await signIn("carol");
+        expect(google.jwksReads).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("refuses another account, stores nothing, and names only the expected one", NODE, async () => {
       const connector = restricted({ accounts: { alice: ["alice@org.example", { domain: "alt.example" }] } });
       const registry = makeRegistry([connector]);

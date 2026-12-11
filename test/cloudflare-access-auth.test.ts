@@ -1205,6 +1205,90 @@ describe("Access assertion verification without context", () => {
     expect(fetcher).toHaveBeenCalledTimes(4);
   });
 
+  const BOTH_CLOCKS = { toFake: ["setTimeout", "clearTimeout", "Date", "performance"] } as const;
+
+  it.each([
+    ["set back ten minutes", -600_000, 299_999],
+    ["left alone", 0, 299_999],
+    ["set forward to a millisecond before the end", 299_999, 0],
+    ["set forward past the end", 600_000, undefined],
+  ])(
+    "INV-7: keeps a key set five minutes of elapsed time at most, and until the wall clock passes that end, with the wall clock %s",
+    async (_clock, step, held) => {
+      vi.useFakeTimers(BOTH_CLOCKS);
+      const fetcher = certs();
+      const auth = cloudflareAccessAuth({ assertion });
+      await expect(auth.authorize(asserted(await token()), BASE)).resolves.toMatchObject({ ok: true });
+      vi.setSystemTime(Date.now() + step);
+      const value = await token();
+      if (held !== undefined) {
+        await vi.advanceTimersByTimeAsync(held);
+        await expect(auth.authorize(asserted(value), BASE)).resolves.toMatchObject({ ok: true });
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await expect(auth.authorize(asserted(value), BASE)).resolves.toMatchObject({ ok: true });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    ["set back ten minutes", -600_000, 29_999],
+    ["left alone", 0, 29_999],
+    ["set forward to a millisecond before the end", 29_999, 0],
+    ["set forward past the end", 60_000, undefined],
+  ])(
+    "INV-7: refreshes for an unknown kid at most once per 30 seconds of elapsed time, and again once the wall clock passes that end, with the wall clock %s",
+    async (_clock, step, held) => {
+      vi.useFakeTimers(BOTH_CLOCKS);
+      const fetcher = certs();
+      const auth = cloudflareAccessAuth({ assertion });
+      await expect(auth.authorize(asserted(await token()), BASE)).resolves.toMatchObject({ ok: true });
+      await refused(await auth.authorize(asserted(await token({}, { kid: "unknown" })), BASE));
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(Date.now() + step);
+      const unknown = await token({}, { kid: "unknown" });
+      if (held !== undefined) {
+        await vi.advanceTimersByTimeAsync(held);
+        await refused(await auth.authorize(asserted(unknown), BASE));
+        expect(fetcher).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      await refused(await auth.authorize(asserted(unknown), BASE));
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each([
+    ["set back ten minutes", -600_000, 999],
+    ["left alone", 0, 999],
+    ["set forward to a millisecond before the end", 999, 0],
+    ["set forward past the end", 600_000, undefined],
+  ])(
+    "INV-7: starts the next key read one second of elapsed time after a failed one at most, and once the wall clock passes that end, with the wall clock %s",
+    async (_clock, step, held) => {
+      vi.useFakeTimers(BOTH_CLOCKS);
+      const fetcher = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json({ keys: [{ ...publicCurrent, kid: "current" }] }))
+        .mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
+      const auth = cloudflareAccessAuth({ assertion });
+      await refused(await auth.authorize(asserted(await token()), BASE));
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + step);
+      const value = await token();
+      if (held !== undefined) await vi.advanceTimersByTimeAsync(held);
+      const pending = auth.authorize(asserted(value), BASE);
+      await vi.advanceTimersByTimeAsync(0);
+      if (held !== undefined) {
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      await expect(pending).resolves.toMatchObject({ ok: true });
+    },
+  );
+
   it("admits a fresh isolate's first request and logs classified assertion failures through the route", async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const deployment = makeDeployment({
